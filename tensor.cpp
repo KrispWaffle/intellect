@@ -11,7 +11,7 @@ Tensor::Tensor(std::vector<int> shape_) : shape(shape_), op(Op::ADD) {
         stride *= shape[i];
     }
     numel = stride;
-    data = malloc(numel * sizeof(float));
+    data = new float[numel];
     if (data == nullptr) {
         throw std::bad_alloc();
     }
@@ -50,14 +50,12 @@ std::shared_ptr<Tensor> Tensor::sub(const std::shared_ptr<Tensor>& other) {
     return x;
 }
 
-// Destructor implementation
 Tensor::~Tensor() { 
     if (data != nullptr) {
-        free(data); 
+        delete[] data; 
     }
 }
 
-// Operator overloading implementations
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b) {
     return a->add(b);
 }
