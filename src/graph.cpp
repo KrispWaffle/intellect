@@ -14,7 +14,6 @@ void ComputationGraph::clear() {
 }
 
 int ComputationGraph::print() const {
-    std::this_thread::sleep_for(std::chrono::seconds(3));
     std::cout << "\r";
     for (const auto& comp : computation) {
         std::cout << "Op: " << static_cast<int>(comp->op) 
