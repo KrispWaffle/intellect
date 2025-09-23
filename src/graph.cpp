@@ -13,12 +13,100 @@ void ComputationGraph::clear() {
     computation.clear();
 }
 
-int ComputationGraph::print() const {
+int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth  )  {
+    
     std::cout << "\r";
-    for (const auto& comp : computation) {
-        std::cout << "Op: " << static_cast<int>(comp->op) 
-                  << ", Tensor1 ID: " << comp->id
-                  << ", Tensor2 ID: " << comp->id << std::endl;
+    std::string indent(depth*2, ' ');
+    std::cout << indent << "Tensor op=" << static_cast<int>(t->op) << " id=" << t->id<< "\n";
+    for (auto& s : t->src) {
+        print(s, depth+1);
     }
     return 0;
+}
+std::string op_to_str(Op op) {
+    switch (op) {
+        case Op::ADD: return "ADD";
+        case Op::SUB: return "SUB";
+        case Op::MUL: return "MUL";
+        case Op::DIV: return "DIV";
+        case Op::CONST: return "CONST";
+
+        default: return "UNK";
+    }
+}
+
+std::string dtype_to_str(Dtype dt) {
+    switch (dt) {
+        case Dtype::FLOAT: return "float";
+
+        default: return "unk";
+    }
+}
+// from tensor to IOp
+IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor>& t) {
+        auto it = lowered.find(t->id);
+        if (it != lowered.end()) return it->second;
+
+        auto node = std::make_shared<IOp>();
+        lowered[t->id] = node;
+
+        node->op = t->op;
+        node->dtype = Dtype::FLOAT; 
+        node->name = "t" + std::to_string(t->id);
+
+        if (t->op == Op::CONST) {
+            node->arg = std::to_string(t->const_value);
+        }
+        
+        for (auto &child : t->src) {
+            node->src.push_back(lower(child));
+        }
+
+        return node;
+    }
+
+void ComputationGraph::render()
+{
+    std::cout << "rendered\n";
+}
+
+std::string ComputationGraph::pretty_print(IOp* x,
+                     std::unordered_map<IOp*, std::tuple<int,int,bool>>& cache,
+                   int d=0) {
+    auto &entry = cache[x];
+    if (std::get<1>(entry) == 0) {
+        std::get<0>(entry) = (int)cache.size()-1; 
+        for (auto& s : x->src) {
+            auto &child = cache[s.get()];
+            std::get<1>(child)++;
+            if (std::get<1>(child) == 1) pretty_print(s.get(), cache, d+2);
+        }
+    }
+
+    if (std::get<2>(entry)) {
+        return std::string(d, ' ') + "x" + std::to_string(std::get<0>(entry));
+    }
+
+    std::get<2>(entry) = true;
+
+    std::string out(d, ' ');
+    if (std::get<1>(entry) > 1) out += "x" + std::to_string(std::get<0>(entry)) + ":=";
+    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype);
+    if (!x->arg.empty()) out += ", arg=" + x->arg;
+    if (!x->src.empty()) {
+        out += ", src=(";
+        for (size_t i=0; i<x->src.size(); i++) {
+            if (i>0) out += ",";
+            out += "\n" + pretty_print(x->src[i].get(), cache, d+2);
+        }
+        out += ")";
+    }
+    out += ")";
+    return out;
+}
+
+std::string ComputationGraph::pretty_print(IOp* root) {
+    std::unordered_map<IOp*, std::tuple<int,int,bool>> cache;
+    cache[root] = {0,1,false}; 
+    return pretty_print(root, cache, 0);
 }

@@ -1,5 +1,5 @@
-#ifndef TENSOR_HPP
-#define TENSOR_HPP
+#ifndef Tensor_HPP
+#define Tensor_HPP
 #include "graph.hpp"
 #include <memory>
 #include <vector>
@@ -8,7 +8,7 @@
 #include <thread>
 #include <chrono>
 #include <future>
-enum class Op { ADD, SUB, DIV, MUL };
+enum class Op { ADD, SUB, DIV, MUL, CONST};
 
 struct Tensor;
 
@@ -17,12 +17,12 @@ class ComputationGraph;
 struct Tensor : std::enable_shared_from_this<Tensor> {
     std::vector<int> shape;
     std::vector<int> strides;   
-    void* data;
+    float* data;
     int id; 
     std::vector<std::shared_ptr<Tensor>> src;
     Op op;
     int numel;
-
+    float const_value =0;
     Tensor(std::vector<int> shape_);
 
     std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor>& other);
