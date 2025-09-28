@@ -4,14 +4,12 @@
 #include "tensor.hpp"
 #include "graph.hpp"
 
-int main() {
-    auto a = std::make_shared<Tensor>(std::vector<int>{2,3});
-    auto b = std::make_shared<Tensor>(std::vector<int>{2,3});
-    auto c = std::make_shared<Tensor>(std::vector<int>{2,3});
-    auto h = a->mul(b);
+int main()
+{
+    auto a = make_tensor({2, 3});
+    auto b = make_tensor({2, 3});
+    auto z = a+b;
+    z->render();
 
-    h->compute();
-    
-}   
 
-    
+}

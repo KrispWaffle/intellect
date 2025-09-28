@@ -5,19 +5,23 @@
 #include <memory>
 #include <tuple>
 #include <unordered_map>
+#include <variant>
 enum class Op;
-enum class Dtype{
+
+enum class Dtype {
     FLOAT
 };
+
 struct Tensor;
 struct IOp;
 using IOpPtr = std::shared_ptr<IOp>;
+using Args = std::variant<float, std::string>;
 struct IOp {
     Op op;
     Dtype dtype;
-    std::string arg;             // keep arg simple (can store a name, number as string, etc)
-    std::vector<IOpPtr> src;     // children
-    std::string name;            // optional: for debugging/pretty_print-print
+    Args arg;            
+    std::vector<IOpPtr> src;    
+    std::string name;            
 };
 
 class ComputationGraph {
@@ -31,7 +35,6 @@ public:
     void render();
     std::string pretty_print(IOp *root);
     std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
-  
 };
 
 #endif
