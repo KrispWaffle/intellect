@@ -77,17 +77,9 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     {
     case Op::CONST:
         node->arg = t->const_value;
-
-    case Op::STORE:
-        
-
     default:
         node->arg = t->const_value;
     }
-    if (t->op == Op::CONST)
-    {
-    }else if(t)
-
     for (auto &child : t->src)
     {
         node->src.push_back(lower(child));
@@ -95,7 +87,27 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
 
     return node;
 }
+void ComputationGraph::optimize(){
+    for(auto &i: this->lowered){
+        if (i.second->src.size() < 2) continue;
+        if(i.second->src[0]->op == Op::CONST && i.second->src[1]->op == Op::CONST){
 
+            float a{};
+            float b{};
+            if(std::holds_alternative<float>(i.second->src[0]->arg) && std::holds_alternative<float>(i.second->src[1]->arg)){
+                a = std::get<float>(i.second->src[0]->arg);
+                b =  std::get<float>(i.second->src[1]->arg);
+                
+            }else{
+                break;
+            }
+            std::string name = i.second->name;
+            i.second->src.clear();
+            auto node  = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT,a+b,  {},name});
+            i.second->src.push_back(node);
+        }
+    }
+}
 /*
 
 void ComputationGraph::render()
@@ -144,7 +156,7 @@ std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std
     }else if(std::holds_alternative<std::string>(x->arg)){
         out+=", arg=" + std::get<std::string>(x->arg);
     }
-
+    out+= " name=" +  x->name;
         
     if (!x->src.empty())
     {

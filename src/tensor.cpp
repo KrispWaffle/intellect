@@ -72,6 +72,7 @@ void Tensor::render()
 {
     ComputationGraph cg; 
     auto root = cg.lower(shared_from_this());
+    cg.optimize();
     std::cout << cg.pretty_print(root.get()) << std::endl;
 }
 

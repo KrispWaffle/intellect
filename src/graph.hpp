@@ -20,7 +20,7 @@ struct IOp {
     Op op;
     Dtype dtype;
     Args arg;            
-    std::vector<IOpPtr> src;    
+    std::vector<IOpPtr> src{};    
     std::string name;            
 };
 
@@ -35,6 +35,7 @@ public:
     void render();
     std::string pretty_print(IOp *root);
     std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
+    void optimize();
 };
 
 #endif
