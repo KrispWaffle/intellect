@@ -7,11 +7,12 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
-#include <future>
+#include <future> 
+#include <variant>
 
 class ComputationGraph;
 
-enum class Op { ADD, SUB, DIV, MUL, CONST, STORE};
+enum class Op { ADD, SUB, DIV, MUL, CONST, STORE,BUFFER,ARRAY};
 
 struct Tensor;
 
@@ -20,13 +21,14 @@ extern int ids;
 struct Tensor : std::enable_shared_from_this<Tensor> {
     std::vector<int> shape;
     std::vector<int> strides;   
-    float* data;
+    std::variant<float*, float>data;
     int id; 
     std::vector<std::shared_ptr<Tensor>> src;
     Op op;
     int numel;
     float const_value = 0;
-    Tensor(std::vector<int> shape_);
+    Tensor(std::vector<int> shape_,  std::variant<float*, float>data_);
+
 
     std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor>& other);
     std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor>& other);
@@ -34,12 +36,13 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
     std::shared_ptr<Tensor> sub(const std::shared_ptr<Tensor>& other);
     std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor>& other);
     void render();
+    void print_data();
     Tensor(const Tensor& other) = delete;
     
     ~Tensor();
 };
 
-std::shared_ptr<Tensor> make_tensor(std::vector<int>&& shape);
+std::shared_ptr<Tensor> make_tensor(std::vector<int>&& shape, std::variant<float*, float>data);
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator*(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);

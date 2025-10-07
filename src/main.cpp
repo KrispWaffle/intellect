@@ -4,13 +4,19 @@
 #include "tensor.hpp"
 #include "graph.hpp"
 
+
+void test_const(){
+    auto a = make_tensor({2,3},1.0f);
+    auto b = make_tensor({2,3},2.0f);
+    auto z  = a + b;
+    z->render();
+}
+
+
 int main()
 {
-    auto a = make_tensor({2, 3});
-    auto b = make_tensor({2, 3});
-    auto z = a+b;
-    
-    z->render();
+    test_const();
+
 
 
 }

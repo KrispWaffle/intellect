@@ -42,7 +42,10 @@ std::string op_to_str(Op op)
         return "CONST";
     case Op::STORE:
         return "STORE";
-
+    case Op::BUFFER:
+        return "BUFFER";
+    case Op::ARRAY:
+        return "ARRAY";
     default:
         return "UNK";
     }
@@ -72,11 +75,24 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
 
     node->op = t->op;
     node->dtype = Dtype::FLOAT;
-    node->name = "t" + std::to_string(t->id);
     switch (t->op)
     {
     case Op::CONST:
         node->arg = t->const_value;
+        break;
+    case Op::ARRAY:{
+        
+        if(std::holds_alternative<float*>(t->data)){
+            auto buffer = std::make_shared<IOp>();
+            buffer->op = Op::BUFFER;
+            buffer->arg = static_cast<int>(t->numel);
+            node->src.push_back(buffer);
+        }else{
+            break;
+        }
+        
+    }
+        
     default:
         node->arg = t->const_value;
     }
@@ -96,15 +112,59 @@ void ComputationGraph::optimize(){
             float b{};
             if(std::holds_alternative<float>(i.second->src[0]->arg) && std::holds_alternative<float>(i.second->src[1]->arg)){
                 a = std::get<float>(i.second->src[0]->arg);
-                b =  std::get<float>(i.second->src[1]->arg);
+                b = std::get<float>(i.second->src[1]->arg);
                 
             }else{
                 break;
             }
-            std::string name = i.second->name;
             i.second->src.clear();
-            auto node  = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT,a+b,  {},name});
+            auto node  = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT,a+b, {}});
             i.second->src.push_back(node);
+        }
+    }
+}
+
+
+void ComputationGraph::optimize2() {
+    std::unordered_map<IOpPtr, IOpPtr> replacements;
+
+
+    for (auto const& [id, op_ptr] : this->lowered) {
+        if (op_ptr->src.size() != 2) continue;
+
+        IOpPtr src0 = op_ptr->src[0];
+        IOpPtr src1 = op_ptr->src[1];
+
+        if (replacements.count(src0)) src0 = replacements[src0];
+        if (replacements.count(src1)) src1 = replacements[src1];
+
+        if (src0->op == Op::CONST && src1->op == Op::CONST) {
+            if (std::holds_alternative<float>(src0->arg) && std::holds_alternative<float>(src1->arg)) {
+                float val1 = std::get<float>(src0->arg);
+                float val2 = std::get<float>(src1->arg);
+                float result = 0.0f;
+
+                switch (op_ptr->op) {
+                    case Op::ADD: result = val1 + val2; break;
+                    case Op::SUB: result = val1 - val2; break;
+                    case Op::MUL: result = val1 * val2; break;
+                    case Op::DIV: result = val1 / val2; break; 
+                    default: continue; 
+                }
+   
+                auto new_const_node = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT, result, {}});
+                std::cout << "Optimized\n";
+                replacements[op_ptr] = new_const_node;
+            }
+        }
+    }
+
+    if (replacements.empty()) return; 
+    for (auto const& [id, op_ptr] : this->lowered) {
+        for (size_t i = 0; i < op_ptr->src.size(); ++i) {
+            if (replacements.count(op_ptr->src[i])) {
+                op_ptr->src[i] = replacements[op_ptr->src[i]];
+            }
         }
     }
 }
@@ -151,12 +211,13 @@ std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std
 
     out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype);
     if (std::holds_alternative<float>(x->arg)){
-        float x_arg = std::get<float>(x->arg);
-        out += ", arg=" + std::to_string(x_arg);
+        out+=", arg=" + std::to_string(std::get<float>(x->arg));
     }else if(std::holds_alternative<std::string>(x->arg)){
-        out+=", arg=" + std::get<std::string>(x->arg);
+        
+    }else if(std::holds_alternative<int>(x->arg)){
+        int x_arg = std::get<int>(x->arg);
+        out += ", arg=" + std::to_string(x_arg);
     }
-    out+= " name=" +  x->name;
         
     if (!x->src.empty())
     {

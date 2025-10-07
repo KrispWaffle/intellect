@@ -15,13 +15,14 @@ enum class Dtype {
 struct Tensor;
 struct IOp;
 using IOpPtr = std::shared_ptr<IOp>;
-using Args = std::variant<float, std::string>;
+using Args = std::variant<float, std::string, int>;
 struct IOp {
     Op op;
     Dtype dtype;
-    Args arg;            
+    Args arg{
+        "NONE"
+    };            
     std::vector<IOpPtr> src{};    
-    std::string name;            
 };
 
 class ComputationGraph {
@@ -36,6 +37,7 @@ public:
     std::string pretty_print(IOp *root);
     std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
     void optimize();
+    void optimize2();
 };
 
 #endif
