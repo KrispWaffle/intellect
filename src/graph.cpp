@@ -78,7 +78,8 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     switch (t->op)
     {
     case Op::CONST:
-        node->arg = t->const_value;
+        
+        node->arg = std::get<float>(t->data);
         break;
     case Op::ARRAY:{
         
@@ -93,8 +94,6 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
         
     }
         
-    default:
-        node->arg = t->const_value;
     }
     for (auto &child : t->src)
     {
@@ -104,26 +103,39 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     return node;
 }
 void ComputationGraph::optimize(){
-    for(auto &i: this->lowered){
-        if (i.second->src.size() < 2) continue;
-        if(i.second->src[0]->op == Op::CONST && i.second->src[1]->op == Op::CONST){
+    for(auto  &i: this->lowered){
+        auto node = i.second;
+        if (node->src.size() < 2) continue;
+        if(node->src[0]->op == Op::CONST && node->src[1]->op == Op::CONST){
 
-            float a{};
-            float b{};
-            if(std::holds_alternative<float>(i.second->src[0]->arg) && std::holds_alternative<float>(i.second->src[1]->arg)){
-                a = std::get<float>(i.second->src[0]->arg);
-                b = std::get<float>(i.second->src[1]->arg);
+            float val1{};
+            float val2{};
+            float result{};
+            if(std::holds_alternative<float>(node->src[0]->arg) && std::holds_alternative<float>(node->src[1]->arg)){
+                val1 = std::get<float>(node->src[0]->arg);
+                val2 = std::get<float>(node->src[1]->arg);
                 
             }else{
-                break;
+                continue;
             }
-            i.second->src.clear();
-            auto node  = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT,a+b, {}});
-            i.second->src.push_back(node);
+            switch (node->op) {
+                    case Op::ADD: result = val1 + val2; break;
+                    case Op::SUB: result = val1 - val2; break;
+                    case Op::MUL: result = val1 * val2; break;
+                    case Op::DIV: result = val1 / val2; break; 
+                    default: continue; 
+                }
+   
+            node->src.clear();
+            node->dtype = Dtype::FLOAT;
+            node->arg=result;
+            node->op = Op::CONST;
+
         }
     }
 }
 
+/*
 
 void ComputationGraph::optimize2() {
     std::unordered_map<IOpPtr, IOpPtr> replacements;
@@ -168,13 +180,8 @@ void ComputationGraph::optimize2() {
         }
     }
 }
-/*
-
-void ComputationGraph::render()
-{
-    std::cout << "rendered\n";
-}
 */
+
 std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d = 0)
 {
     if (cache.find(x) != cache.end() && std::get<2>(cache[x]))
@@ -213,7 +220,7 @@ std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std
     if (std::holds_alternative<float>(x->arg)){
         out+=", arg=" + std::to_string(std::get<float>(x->arg));
     }else if(std::holds_alternative<std::string>(x->arg)){
-        
+        out+=", arg=" + std::get<std::string>(x->arg);
     }else if(std::holds_alternative<int>(x->arg)){
         int x_arg = std::get<int>(x->arg);
         out += ", arg=" + std::to_string(x_arg);
