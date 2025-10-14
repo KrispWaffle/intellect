@@ -9,6 +9,8 @@
 #include <chrono>
 #include <future> 
 #include <variant>
+#include <cstdlib>
+#include <cstring>
 
 class ComputationGraph;
 
@@ -28,7 +30,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
     int numel;
     float const_value = 0;
     Tensor(std::vector<int> shape_,  std::variant<float*, float>data_);
-
+    
 
     std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor>& other);
     std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor>& other);
