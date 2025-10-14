@@ -1,6 +1,6 @@
 #include "tensor.hpp"
 #include "graph.hpp"
-#include <cstdlib>
+
 int ids = 0;
 std::shared_ptr<Tensor> make_tensor(std::vector<int>&& shape, std::variant<float*, float> data) {
     return std::make_shared<Tensor>(std::move(shape),data);
@@ -21,9 +21,11 @@ Tensor::Tensor(std::vector<int> shape_, std::variant<float*, float> data_) : sha
             throw std::bad_alloc();
         }
         op = Op::ARRAY;
+    }else if(std::holds_alternative<float>(data_)){
+        data = std::get<float>(data_);
     }else{
-        std::cout << "ERROR data type not supported\n" << static_cast<int>(op);
-        throw std::bad_variant_access();    
+        std::cout << "ERROR operation type not supported " << static_cast<int>(op) << "\n";
+        throw std::bad_variant_access();
     }
     
     id = ids++;
@@ -82,8 +84,17 @@ void Tensor::render()
 {
     ComputationGraph cg; 
     auto root = cg.lower(shared_from_this());
-    cg.optimize2();
-    std::cout << cg.pretty_print(root.get()) << std::endl;
+    const char* noopt = std::getenv("NOOPT");
+    if(noopt && std::strcmp(noopt, "TRUE") == 0){
+        std::cout << cg.pretty_print(root.get()) << std::endl;
+        return;
+    }else{
+        cg.optimize();
+        std::cout << cg.pretty_print(root.get()) << std::endl;
+    }
+    
+    
+
 }
 
 void Tensor::print_data()
