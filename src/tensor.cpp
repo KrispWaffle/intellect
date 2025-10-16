@@ -89,7 +89,7 @@ void Tensor::render()
         std::cout << cg.pretty_print(root.get()) << std::endl;
         return;
     }else{
-        cg.optimize();
+        cg.optimize(root);
         std::cout << cg.pretty_print(root.get()) << std::endl;
     }
     

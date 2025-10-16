@@ -102,85 +102,75 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
 
     return node;
 }
-void ComputationGraph::optimize(){
-    for(auto  &i: this->lowered){
-        auto node = i.second;
-        if (node->src.size() < 2) continue;
-        if(node->src[0]->op == Op::CONST && node->src[1]->op == Op::CONST){
+IOpPtr apply_optimizations(IOpPtr root, const std::vector<OptimizationRule>& rules) {
+  std::unordered_map<IOp*, IOpPtr> cache;
 
-            float val1{};
-            float val2{};
-            float result{};
-            if(std::holds_alternative<float>(node->src[0]->arg) && std::holds_alternative<float>(node->src[1]->arg)){
-                val1 = std::get<float>(node->src[0]->arg);
-                val2 = std::get<float>(node->src[1]->arg);
-                
-            }else{
-                continue;
-            }
-            switch (node->op) {
-                    case Op::ADD: result = val1 + val2; break;
-                    case Op::SUB: result = val1 - val2; break;
-                    case Op::MUL: result = val1 * val2; break;
-                    case Op::DIV: result = val1 / val2; break; 
-                    default: continue; 
-                }
-   
-            node->src.clear();
-            node->dtype = Dtype::FLOAT;
-            node->arg=result;
-            node->op = Op::CONST;
+  std::function<IOpPtr(IOpPtr)> rewrite = [&](IOpPtr node) -> IOpPtr {
+    if (!node) return nullptr;
 
-        }
+    if (auto it = cache.find(node.get()); it != cache.end())
+      return it->second;
+
+    std::vector<IOpPtr> new_src;
+    for (auto& s : node->src) {
+      new_src.push_back(rewrite(s));
     }
+
+    auto new_node = std::make_shared<IOp>(*node);
+    new_node->src = std::move(new_src);
+
+    for (const auto& rule : rules) {
+      if (rule.match(new_node)) {
+        auto result = rule.rewrite(new_node);
+        cache[node.get()] = result;
+        return result;
+      }
+    }
+
+    cache[node.get()] = new_node;
+    return new_node;
+  };
+
+  return rewrite(root);
 }
 
-/*
-
-void ComputationGraph::optimize2() {
-    std::unordered_map<IOpPtr, IOpPtr> replacements;
-
-
-    for (auto const& [id, op_ptr] : this->lowered) {
-        if (op_ptr->src.size() != 2) continue;
-
-        IOpPtr src0 = op_ptr->src[0];
-        IOpPtr src1 = op_ptr->src[1];
-
-        if (replacements.count(src0)) src0 = replacements[src0];
-        if (replacements.count(src1)) src1 = replacements[src1];
-
-        if (src0->op == Op::CONST && src1->op == Op::CONST) {
-            if (std::holds_alternative<float>(src0->arg) && std::holds_alternative<float>(src1->arg)) {
-                float val1 = std::get<float>(src0->arg);
-                float val2 = std::get<float>(src1->arg);
-                float result = 0.0f;
-
-                switch (op_ptr->op) {
-                    case Op::ADD: result = val1 + val2; break;
-                    case Op::SUB: result = val1 - val2; break;
-                    case Op::MUL: result = val1 * val2; break;
-                    case Op::DIV: result = val1 / val2; break; 
-                    default: continue; 
-                }
-   
-                auto new_const_node = std::make_shared<IOp>(IOp{Op::CONST, Dtype::FLOAT, result, {}});
-                std::cout << "Optimized\n";
-                replacements[op_ptr] = new_const_node;
-            }
-        }
+OptimizationRule const_fold = {
+  "const_fold",
+  [](IOpPtr n) {
+    return n->src.size() == 2 &&
+           n->src[0]->op == Op::CONST &&
+           n->src[1]->op == Op::CONST &&
+           std::holds_alternative<float>(n->src[0]->arg) &&
+           std::holds_alternative<float>(n->src[1]->arg);
+  },
+  [](IOpPtr n) {
+    float a = std::get<float>(n->src[0]->arg);
+    float b = std::get<float>(n->src[1]->arg);
+    float res;
+    switch (n->op) {
+      case Op::ADD: res = a + b; break;
+      case Op::MUL: res = a * b; break;
+      case Op::SUB: res = a - b; break;
+      case Op::DIV: res = (b != 0) ? a / b : 0; break;
+      default: return n;
     }
+      n->src.clear();
+      n->dtype = Dtype::FLOAT;
+      n->arg=res;
+      n->op = Op::CONST;
+    return n;
+  }
+};
+std::vector<OptimizationRule> constant_propagation = {
+  const_fold,
 
-    if (replacements.empty()) return; 
-    for (auto const& [id, op_ptr] : this->lowered) {
-        for (size_t i = 0; i < op_ptr->src.size(); ++i) {
-            if (replacements.count(op_ptr->src[i])) {
-                op_ptr->src[i] = replacements[op_ptr->src[i]];
-            }
-        }
-    }
+};
+
+void ComputationGraph::optimize(IOpPtr &root) {
+    root = apply_optimizations(root, constant_propagation);
+  
 }
-*/
+
 
 std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d = 0)
 {

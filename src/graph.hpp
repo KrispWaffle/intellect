@@ -6,7 +6,7 @@
 #include <tuple>
 #include <unordered_map>
 #include <variant>
-
+#include <functional>
 enum class Op;
 
 
@@ -26,7 +26,12 @@ struct IOp {
     };            
     std::vector<IOpPtr> src{};    
 };
-
+using OptRule = std::function<IOpPtr(IOpPtr)>;
+struct OptimizationRule {
+  std::string name;
+  std::function<bool(IOpPtr)> match;       
+  OptRule rewrite;    
+};
 class ComputationGraph {
 public:
     std::vector<std::shared_ptr<Tensor>> computation;
@@ -38,8 +43,7 @@ public:
     void render();
     std::string pretty_print(IOp *root);
     std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
-    void optimize();
-    void optimize2();
+    void optimize(IOpPtr &root);
 };
 
 #endif
