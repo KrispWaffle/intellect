@@ -7,6 +7,11 @@
 #include <unordered_map>
 #include <variant>
 #include <functional>
+#include <chrono>
+#include <thread>
+#include <iostream>
+#include <cassert>
+#include "tensor.hpp"
 enum class Op;
 
 
@@ -23,7 +28,8 @@ struct IOp {
     Dtype dtype;
     Args arg{
         "NONE"
-    };            
+    };         
+    int id{};   
     std::vector<IOpPtr> src{};    
 };
 using OptRule = std::function<IOpPtr(IOpPtr)>;
@@ -40,10 +46,10 @@ public:
     void clear();
     int print(const std::shared_ptr<Tensor> &t, int depth=0);  
     IOpPtr lower(const std::shared_ptr<Tensor> &t);
-    void render();
     std::string pretty_print(IOp *root);
     std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
     void optimize(IOpPtr &root);
+    void analyze_graph(IOp* node, std::unordered_map<IOp*, std::tuple<int, int, bool>>& cache);
 };
-
+void hash_test(IOpPtr n);
 #endif

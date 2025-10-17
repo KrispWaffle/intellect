@@ -93,7 +93,6 @@ void Tensor::render()
         std::cout << cg.pretty_print(root.get()) << std::endl;
     }
     
-    
 
 }
 
