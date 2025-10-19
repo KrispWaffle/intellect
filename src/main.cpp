@@ -16,12 +16,18 @@ void test_basic_cse() {
     z->render();
 }
 
+void test_non_const(){
+    auto a = make_tensor({2,3}, static_cast<float*>(new float[4]{1,2,3,4}));
+    auto b = make_tensor({2,3}, static_cast<float*>(new float[4]{1,2,3,4}));
+    auto c = a+b;
+    c->render();
+}
 
 
 int main()
 {
 
     test_basic_cse();
-
+    test_non_const();
 
 }
