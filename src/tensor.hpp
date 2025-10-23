@@ -29,8 +29,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
     Op op;
     int numel;
     float const_value = 0;
-    Tensor(std::vector<int> shape_,  std::variant<float*, float>data_);
-    
+    Tensor(std::vector<int> shape_, std::vector<float> data_);
+    Tensor(float data_);
 
     std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor>& other);
     std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor>& other);
@@ -44,7 +44,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
     ~Tensor();
 };
 
-std::shared_ptr<Tensor> make_tensor(std::vector<int>&& shape, std::variant<float*, float>data);
+std::shared_ptr<Tensor> make_tensor(std::vector<int> shape, std::initializer_list<float> values);
+std::shared_ptr<Tensor> make_tensor(float value);
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator*(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);

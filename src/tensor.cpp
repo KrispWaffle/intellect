@@ -2,11 +2,21 @@
 #include "graph.hpp"
 
 int ids = 0;
-std::shared_ptr<Tensor> make_tensor(std::vector<int>&& shape, std::variant<float*, float> data) {
-    return std::make_shared<Tensor>(std::move(shape),data);
+std::shared_ptr<Tensor> make_tensor(float value) {
+    return std::make_shared<Tensor>(value);
 }
-//std::unique_ptr<ComputationGraph> Graph = std::make_unique<ComputationGraph>();
-Tensor::Tensor(std::vector<int> shape_, std::variant<float*, float> data_) : shape(shape_),   src({}), op(Op::CONST) {
+std::shared_ptr<Tensor> make_tensor(std::vector<int> shape, std::initializer_list<float> values) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(values));
+}
+
+Tensor::Tensor(float data_) :  src({}), op(Op::CONST) {
+    data = data_;
+    id = ids++;
+}
+
+Tensor::Tensor(std::vector<int> shape_, std::vector<float> data_)
+    : shape(shape_), op(Op::ARRAY)
+{
     strides.resize(shape.size());
     int stride = 1;
     for (int i = shape.size() - 1; i >= 0; i--) {
@@ -15,28 +25,28 @@ Tensor::Tensor(std::vector<int> shape_, std::variant<float*, float> data_) : sha
     }
     numel = stride;
 
-    if(std::holds_alternative<float*>(data_)){
-        std::get<float*>(data) = new float[numel];
-        if (std::get<float*>(data) == nullptr) {
-            throw std::bad_alloc();
-        }
-        op = Op::ARRAY;
-    }else if(std::holds_alternative<float>(data_)){
-        data = std::get<float>(data_);
-    }else{
-        std::cout << "ERROR operation type not supported " << static_cast<int>(op) << "\n";
-        throw std::bad_variant_access();
+    if (data_.size() != numel) {
+        throw std::runtime_error("Tensor data size does not match shape");
     }
-    
+
+    data = new float[numel];
+    std::copy(data_.begin(), data_.end(), std::get<float*>(data));
     id = ids++;
-    
-    //Graph->computation.push_back(shared_from_this());
 }
+static std::vector<float> copy_data_from_variant(const std::variant<float*, float>& data, int numel) {
+    std::vector<float> copy;
 
+    if (std::holds_alternative<float*>(data)) {
+        float* ptr = std::get<float*>(data);
+        copy.assign(ptr, ptr + numel);
+    } else {
+        copy = { std::get<float>(data) };
+    }
 
-std::shared_ptr<Tensor> Tensor::add(const std::shared_ptr<Tensor> &other)
-{
-    auto x = std::make_shared<Tensor>(shape, data);
+    return copy;
+}
+std::shared_ptr<Tensor> Tensor::add(const std::shared_ptr<Tensor>& other) {
+    auto x = std::make_shared<Tensor>(shape, copy_data_from_variant(data, numel));
     x->op = Op::ADD;
     x->src.push_back(shared_from_this());
     x->src.push_back(other);
@@ -44,15 +54,15 @@ std::shared_ptr<Tensor> Tensor::add(const std::shared_ptr<Tensor> &other)
 }
 
 std::shared_ptr<Tensor> Tensor::mul(const std::shared_ptr<Tensor>& other) {
-    auto x = std::make_shared<Tensor>(shape,data);
+    auto x = std::make_shared<Tensor>(shape, copy_data_from_variant(data, numel));
     x->op = Op::MUL;
     x->src.push_back(shared_from_this());
     x->src.push_back(other);
     return x;
-}            
+}
 
 std::shared_ptr<Tensor> Tensor::div(const std::shared_ptr<Tensor>& other) {
-    auto x = std::make_shared<Tensor>(shape,data);
+    auto x = std::make_shared<Tensor>(shape, copy_data_from_variant(data, numel));
     x->op = Op::DIV;
     x->src.push_back(shared_from_this());
     x->src.push_back(other);
@@ -60,19 +70,21 @@ std::shared_ptr<Tensor> Tensor::div(const std::shared_ptr<Tensor>& other) {
 }
 
 std::shared_ptr<Tensor> Tensor::sub(const std::shared_ptr<Tensor>& other) {
-    auto x = std::make_shared<Tensor>(shape,data);
+    auto x = std::make_shared<Tensor>(shape, copy_data_from_variant(data, numel));
     x->op = Op::SUB;
     x->src.push_back(shared_from_this());
     x->src.push_back(other);
     return x;
 }
 
-std::shared_ptr<Tensor> Tensor::store(const std::shared_ptr<Tensor> &other)
-{
-    auto x =  std::make_shared<Tensor>(shape,data);
+std::shared_ptr<Tensor> Tensor::store(const std::shared_ptr<Tensor>& other) {
+    auto x = std::make_shared<Tensor>(shape, copy_data_from_variant(data, numel));
     x->op = Op::STORE;
+    x->src.push_back(shared_from_this());
+    x->src.push_back(other);
     return x;
 }
+
 
 
 
