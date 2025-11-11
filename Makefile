@@ -1,5 +1,5 @@
 CXX = g++
-CXXFLAGS =  -fimplicit-constexpr -std=c++20
+CXXFLAGS =  -fimplicit-constexpr -std=c++20 -g 
 SRC = src/graph.cpp \
       src/main.cpp \
       src/tensor.cpp \
