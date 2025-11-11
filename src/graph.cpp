@@ -229,7 +229,7 @@ OptimizationRule alg1 = {
     "alg",
     [](IOpPtr n)
     {
-        return n->op == Op::MUL && n->src.size()>2;
+        return n->op == Op::MUL && n->src.size()>=2;
     },
     [](IOpPtr n)
     {
@@ -241,11 +241,11 @@ OptimizationRule alg1 = {
         };
 
         if (is_zero_const(a) || is_zero_const(b)) {
-            auto zero = std::make_shared<IOp>();
-            zero->op = Op::CONST;
-            zero->dtype = Dtype::FLOAT;
-            zero->arg = 0.0f;
-            return zero;
+            n->src.clear();
+            n->op = Op::CONST;
+            n->dtype = Dtype::FLOAT;
+            n->arg = 0.0f;
+            return n;
         }
         
         return n;
@@ -320,9 +320,9 @@ std::string ComputationGraph::pretty_print(IOp *root)
 {
     /*
         Cache
-        0: Node ID
-        1: Ref count
-        2: Printed Flag
+        int: Node ID
+        int: Ref count
+        bool: Printed Flag
     */
     std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
     analyze_graph(root, cache);
