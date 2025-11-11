@@ -2,10 +2,10 @@
 #include "graph.hpp"
 
 int ids = 0;
-std::shared_ptr<Tensor> make_tensor(float value) {
+std::shared_ptr<Tensor> tensor(float value) {
     return std::make_shared<Tensor>(value);
 }
-std::shared_ptr<Tensor> make_tensor(std::vector<int> shape, std::initializer_list<float> values) {
+std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::initializer_list<float> values) {
     return std::make_shared<Tensor>(shape, std::vector<float>(values));
 }
 
@@ -117,13 +117,6 @@ void Tensor::print_data()
     }
 }
 
-/*
-std::shared_ptr<Tensor> Tensor::operator=(const std::shared_ptr<Tensor> &other)
-{
-
-    return shared_from_this()->store(other);
-}
-*/
 Tensor::~Tensor() {
     if(std::holds_alternative<float*>(data)){
         if (std::get<float*>(data) != nullptr ) {

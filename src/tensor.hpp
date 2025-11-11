@@ -44,8 +44,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
     ~Tensor();
 };
 
-std::shared_ptr<Tensor> make_tensor(std::vector<int> shape, std::initializer_list<float> values);
-std::shared_ptr<Tensor> make_tensor(float value);
+std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::initializer_list<float> values);
+std::shared_ptr<Tensor> tensor(float value);
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator*(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor>& a, const std::shared_ptr<Tensor>& b);
