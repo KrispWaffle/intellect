@@ -225,8 +225,8 @@ OptimizationRule const_fold = {
         return n;
     }};
 
-OptimizationRule alg1 = {
-    "alg",
+OptimizationRule mul_zero = {
+    "mul_zero",
     [](IOpPtr n)
     {
         return n->op == Op::MUL && n->src.size()>=2;
@@ -250,12 +250,40 @@ OptimizationRule alg1 = {
         
         return n;
     }};
+OptimizationRule add_zero ={
+    "add_zero",
+    [](IOpPtr n)
+    {
+        return n->op == Op::ADD && n->src.size()>=2;
+    },
+    [](IOpPtr n)
+    {
+      
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        auto is_zero_const = [](IOpPtr x) {
+            return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
+        };
+
+        if (is_zero_const(a) ) {
+            n->src.clear();
+            n = b; 
+            return n;
+        }else if(is_zero_const(b)){
+            n->src.clear();
+            n=a;
+        }
+        
+        return n;
+}};
+
 std::vector<OptimizationRule> constant_propagation = {
     const_fold,
 
 };
 std::vector<OptimizationRule> algebra = {
-    alg1,
+    mul_zero,
+    add_zero,
 };
 void ComputationGraph::optimize(IOpPtr &root)
 {
