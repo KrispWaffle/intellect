@@ -96,13 +96,11 @@ void hash_test(IOpPtr n)
 // from tensor to IOp
 IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
 {
-    static std::unordered_map<std::string, IOpPtr> seen;
     auto it = lowered.find(t->id);
     if (it != lowered.end())
         return it->second;
 
     auto node = std::make_shared<IOp>();
-    lowered[t->id] = node;
 
     node->op = t->op;
     node->dtype = Dtype::FLOAT;
@@ -128,6 +126,7 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
         {
             break;
         }
+        break;
     }
     }
 
@@ -135,10 +134,16 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     {
         node->src.push_back(lower(child));
     }
+    lowered[t->id] = node;
+    static std::unordered_map<std::string, IOpPtr> seen;
+
     std::string key = hash_node(node);
     auto it_seen = seen.find(key);
-    if (it_seen != seen.end())
+    if (it_seen != seen.end()){
+        lowered[t->id] = it_seen->second;
         return it_seen->second;
+    }
+        
 
     seen[key] = node;
     return node;
@@ -252,7 +257,6 @@ std::vector<OptimizationRule> constant_propagation = {
 std::vector<OptimizationRule> algebra = {
     alg1,
 };
-std::vector<OptimizationRule> alg_opts = {};
 void ComputationGraph::optimize(IOpPtr &root)
 {
     root = apply_optimizations(root, constant_propagation);

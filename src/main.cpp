@@ -27,7 +27,8 @@ void test_non_const()
 }
 void test_mul_zero(){
     auto a = make_tensor({2, 3}, {1,3,4,5,3,4});
-    auto c = a*0;
+    auto b = make_tensor({2,3}, {0.0f});
+    auto c = a*b;
     c->render();
 }
 int main()
