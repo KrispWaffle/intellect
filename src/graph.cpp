@@ -1,5 +1,5 @@
 #include "graph.hpp"
-
+int unique{};
 size_t ComputationGraph::size() const
 {
     return computation.size();
@@ -62,27 +62,29 @@ std::string dtype_to_str(Dtype dt)
 std::string hash_node(const IOpPtr &node)
 {
     std::ostringstream oss;
+    oss << std::to_string(node->id) << "_";
     oss << op_to_str(node->op) << "_";
     oss << dtype_to_str(node->dtype) << "_";
-
-    if (std::holds_alternative<float>(node->arg))
+    if (node->op == Op::CONST)
     {
-        oss << "f" << std::get<float>(node->arg) << "_";
+        if (std::holds_alternative<float>(node->arg))
+        {
+            oss << "f" << std::get<float>(node->arg) << "_";
+        }
+        else if (std::holds_alternative<int>(node->arg))
+        {
+            oss << "i" << std::get<int>(node->arg) << "_";
+        }
+        else if (std::holds_alternative<std::string>(node->arg))
+        {
+            oss << "s" << std::get<std::string>(node->arg) << "_";
+        }
     }
-    else if (std::holds_alternative<int>(node->arg))
-    {
-        oss << "i" << std::get<int>(node->arg) << "_";
-    }
-    else if (std::holds_alternative<std::string>(node->arg))
-    {
-        oss << "s" << std::get<std::string>(node->arg) << "_";
-    }
-
     for (auto &s : node->src)
     {
         oss << "[" << hash_node(s) << "]";
     }
-
+ 
     return oss.str();
 }
 
@@ -134,7 +136,6 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
         node->src.push_back(lower(child));
     }
     std::string key = hash_node(node);
-
     auto it_seen = seen.find(key);
     if (it_seen != seen.end())
         return it_seen->second;
@@ -219,17 +220,45 @@ OptimizationRule const_fold = {
         return n;
     }};
 
+OptimizationRule alg1 = {
+    "alg",
+    [](IOpPtr n)
+    {
+        return n->op == Op::MUL && n->src.size()>2;
+    },
+    [](IOpPtr n)
+    {
+      
+        IOpPtr a  = n->src[0];
+        IOpPtr b = n->src[1];
+        auto is_zero_const = [](IOpPtr x) {
+            return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
+        };
+
+        if (is_zero_const(a) || is_zero_const(b)) {
+            auto zero = std::make_shared<IOp>();
+            zero->op = Op::CONST;
+            zero->dtype = Dtype::FLOAT;
+            zero->arg = 0.0f;
+            return zero;
+        }
+        
+        return n;
+    }};
 std::vector<OptimizationRule> constant_propagation = {
     const_fold,
 
+};
+std::vector<OptimizationRule> algebra = {
+    alg1,
 };
 std::vector<OptimizationRule> alg_opts = {};
 void ComputationGraph::optimize(IOpPtr &root)
 {
     root = apply_optimizations(root, constant_propagation);
+    root = apply_optimizations(root, algebra);
 }
-void ComputationGraph::analyze_graph(IOp *node,
-                                     std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache)
+void ComputationGraph::analyze_graph(IOp *node, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache)
 {
     if (cache.find(node) != cache.end())
         return;
@@ -244,8 +273,7 @@ void ComputationGraph::analyze_graph(IOp *node,
     }
 }
 
-std::string ComputationGraph::pretty_print(IOp *x,
-                                           std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d)
+std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d)
 {
     auto &entry = cache[x];
     int id = std::get<0>(entry);
