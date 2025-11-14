@@ -9,7 +9,9 @@ void ComputationGraph::clear()
 {
     computation.clear();
 }
-
+bool is_ConstValue(IOpPtr x){
+    return x->op == Op::CONST;
+}
 int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth)
 {
 
@@ -234,8 +236,8 @@ OptimizationRule mul_zero = {
     [](IOpPtr n)
     {
       
-        IOpPtr a  = n->src[0];
-        IOpPtr b = n->src[1];
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
         auto is_zero_const = [](IOpPtr x) {
             return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
         };
@@ -268,7 +270,6 @@ OptimizationRule add_zero ={
         if (is_zero_const(a) ) {
             n->src.clear();
             n = b; 
-            return n;
         }else if(is_zero_const(b)){
             n->src.clear();
             n=a;
@@ -300,6 +301,55 @@ OptimizationRule mul_one ={
             n=a;
         }
         
+        return n;
+}};
+OptimizationRule times_two ={
+    "times_two",
+    [](IOpPtr n)
+    {
+        return n->op == Op::MUL && n->src.size()==2;
+    },
+    [](IOpPtr n)
+    {
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        if (is_ConstValue(a) && std::get<float>(a->arg) == 2.0f ) {
+            n->src[0] = b;
+            n->op = Op::ADD;
+             
+         
+        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 2.0f){
+            n->src[1] = a;
+            n->op = Op::ADD;
+
+        }
+
+        
+
+        return n;
+}};
+OptimizationRule div_one ={
+    "div_one",
+    [](IOpPtr n)
+    {
+        return n->op == Op::DIV && n->src.size()==2;
+    },
+    [](IOpPtr n)
+    {
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        if (is_ConstValue(a) && std::get<float>(a->arg) == 1.0f ) {
+            n->src.clear();
+            n=b;
+             
+         
+        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 1.0f){
+            n->src.clear();
+            n=a;
+        }
+
+        
+
         return n;
 }};
 OptimizationRule self_sub ={
@@ -335,6 +385,7 @@ std::vector<OptimizationRule> algebra = {
     add_zero,
     mul_one,
     self_sub,
+    times_two,
 };
 void ComputationGraph::optimize(IOpPtr &root)
 {
