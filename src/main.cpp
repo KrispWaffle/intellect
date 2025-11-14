@@ -45,8 +45,7 @@ void test_mul_one(){
 }
 void test_self_sub(){
     auto a = tensor({2, 3}, {1,3,4,5,3,4});
-    auto b = tensor({2, 3}, {1,3,4,5,3,4});
-    auto c = a-b;
+    auto c = a-a;
     c->render();
 }
 int main()
