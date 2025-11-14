@@ -386,6 +386,7 @@ std::vector<OptimizationRule> algebra = {
     mul_one,
     self_sub,
     times_two,
+    div_one,
 };
 void ComputationGraph::optimize(IOpPtr &root)
 {
