@@ -276,56 +276,6 @@ OptimizationRule add_zero ={
         
         return n;
 }};
-OptimizationRule mul_one ={
-    "mul_one",
-    [](IOpPtr n)
-    {
-        return n->op == Op::MUL && n->src.size()>=2;
-    },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        auto is_one_const = [](IOpPtr x) {
-            return x->op == Op::CONST && std::get<float>(x->arg) == 1.0f;
-        };
-
-        if (is_one_const(a) ) {
-            n->src.clear();
-            n = b; 
-         
-        }else if(is_one_const(b)){
-            n->src.clear();
-            n=a;
-        }
-        
-        return n;
-}};
-OptimizationRule self_sub ={
-    "self_sub",
-    [](IOpPtr n)
-    {
-        return n->op == Op::SUB && n->src.size()==2;
-    },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        
-        const IOpPtr b = n->src[1];
-        if(a->id==b->id){
-            n->src.clear();
-            n->op = Op::CONST;
-            n->dtype = Dtype::FLOAT;
-            n->arg = 0.0f;
-            return n;
-        }
-
-        
-        
-        return n;
-}};
 
 std::vector<OptimizationRule> constant_propagation = {
     const_fold,
@@ -334,8 +284,6 @@ std::vector<OptimizationRule> constant_propagation = {
 std::vector<OptimizationRule> algebra = {
     mul_zero,
     add_zero,
-    mul_one,
-    self_sub,
 };
 void ComputationGraph::optimize(IOpPtr &root)
 {
