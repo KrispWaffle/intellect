@@ -1,2 +1,6 @@
 # intellect
-DL Compiler 
+ML/DL Compiler 
+
+Status 
+-
+- currently working on IR 

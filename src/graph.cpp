@@ -9,7 +9,9 @@ void ComputationGraph::clear()
 {
     computation.clear();
 }
-
+bool is_ConstValue(IOpPtr x){
+    return x->op == Op::CONST;
+}
 int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth)
 {
 
@@ -58,7 +60,15 @@ std::string dtype_to_str(Dtype dt)
         return "unk";
     }
 }
-
+std::string shape_to_str(std::vector<int> shape){
+    if (shape.empty()) return "[]"; 
+    if (shape.size() < 2) return "[" + std::to_string(shape[0]) + "]"; 
+    
+  
+    std::string ret{"["};
+    ret+= std::to_string(shape[0]) + "," + std::to_string(shape[1]) + "]";
+    return ret;
+}
 std::string hash_node(const IOpPtr &node)
 {
     std::ostringstream oss;
@@ -106,6 +116,7 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     node->dtype = Dtype::FLOAT;
     assert(t->id >= 0);
     node->id = t->id;
+    node->shape = t->shape;
     switch (t->op)
     {
     case Op::CONST:
@@ -120,12 +131,11 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
             auto buffer = std::make_shared<IOp>();
             buffer->op = Op::BUFFER;
             buffer->arg = static_cast<int>(t->numel);
+            buffer->shape = {static_cast<int>(t->numel)};
             node->src.push_back(buffer);
+            
         }
-        else
-        {
-            break;
-        }
+       
         break;
     }
     }
@@ -225,37 +235,166 @@ OptimizationRule const_fold = {
         return n;
     }};
 
-OptimizationRule alg1 = {
-    "alg",
+OptimizationRule mul_zero = {
+    "mul_zero",
     [](IOpPtr n)
     {
-        return n->op == Op::MUL && n->src.size()>2;
+        return n->op == Op::MUL && n->src.size()>=2;
     },
     [](IOpPtr n)
     {
       
-        IOpPtr a  = n->src[0];
-        IOpPtr b = n->src[1];
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
         auto is_zero_const = [](IOpPtr x) {
             return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
         };
 
         if (is_zero_const(a) || is_zero_const(b)) {
-            auto zero = std::make_shared<IOp>();
-            zero->op = Op::CONST;
-            zero->dtype = Dtype::FLOAT;
-            zero->arg = 0.0f;
-            return zero;
+            n->src.clear();
+            n->op = Op::CONST;
+            n->dtype = Dtype::FLOAT;
+            n->arg = 0.0f;
+            return n;
         }
         
         return n;
     }};
+OptimizationRule add_zero ={
+    "add_zero",
+    [](IOpPtr n)
+    {
+        return n->op == Op::ADD && n->src.size()>=2;
+    },
+    [](IOpPtr n)
+    {
+      
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        auto is_zero_const = [](IOpPtr x) {
+            return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
+        };
+
+        if (is_zero_const(a) ) {
+            n->src.clear();
+            n = b; 
+        }else if(is_zero_const(b)){
+            n->src.clear();
+            n=a;
+        }
+        
+        return n;
+}};
+OptimizationRule mul_one ={
+    "mul_one",
+    [](IOpPtr n)
+    {
+        return n->op == Op::MUL && n->src.size()>=2;
+    },
+    [](IOpPtr n)
+    {
+      
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        auto is_one_const = [](IOpPtr x) {
+            return x->op == Op::CONST && std::get<float>(x->arg) == 1.0f;
+        };
+
+        if (is_one_const(a) ) {
+            n->src.clear();
+            n = b; 
+         
+        }else if(is_one_const(b)){
+            n->src.clear();
+            n=a;
+        }
+        
+        return n;
+}};
+OptimizationRule times_two ={
+    "times_two",
+    [](IOpPtr n)
+    {
+        return n->op == Op::MUL && n->src.size()==2;
+    },
+    [](IOpPtr n)
+    {
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        if (is_ConstValue(a) && std::get<float>(a->arg) == 2.0f ) {
+            n->src[0] = b;
+            n->op = Op::ADD;
+             
+         
+        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 2.0f){
+            n->src[1] = a;
+            n->op = Op::ADD;
+
+        }
+
+        
+
+        return n;
+}};
+OptimizationRule div_one ={
+    "div_one",
+    [](IOpPtr n)
+    {
+        return n->op == Op::DIV && n->src.size()==2;
+    },
+    [](IOpPtr n)
+    {
+        const IOpPtr a  = n->src[0];
+        const IOpPtr b = n->src[1];
+        if (is_ConstValue(a) && std::get<float>(a->arg) == 1.0f ) {
+            n->src.clear();
+            n=b;
+             
+         
+        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 1.0f){
+            n->src.clear();
+            n=a;
+        }
+
+        
+
+        return n;
+}};
+OptimizationRule self_sub ={
+    "self_sub",
+    [](IOpPtr n)
+    {
+        return n->op == Op::SUB && n->src.size()==2;
+    },
+    [](IOpPtr n)
+    {
+      
+        const IOpPtr a  = n->src[0];
+        
+        const IOpPtr b = n->src[1];
+        if(a->id==b->id){
+            n->src.clear();
+            n->op = Op::CONST;
+            n->dtype = Dtype::FLOAT;
+            n->arg = 0.0f;
+            return n;
+        }
+
+        
+        
+        return n;
+}};
 std::vector<OptimizationRule> constant_propagation = {
     const_fold,
 
 };
 std::vector<OptimizationRule> algebra = {
-    alg1,
+    mul_zero,
+    add_zero,
+    mul_one,
+    self_sub,
+    times_two,
+    div_one,
 };
 void ComputationGraph::optimize(IOpPtr &root)
 {
@@ -293,14 +432,13 @@ std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std
     if (refcount > 1)
         out += "x" + std::to_string(id) + ":=";
 
-    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype);
+    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype) + ", " + shape_to_str(x->shape);
     if (std::holds_alternative<float>(x->arg))
         out += ", arg=" + std::to_string(std::get<float>(x->arg));
     else if (std::holds_alternative<std::string>(x->arg))
         out += ", arg=" + std::get<std::string>(x->arg);
     else if (std::holds_alternative<int>(x->arg))
         out += ", arg=" + std::to_string(std::get<int>(x->arg));
-
     if (!x->src.empty())
     {
         out += ", src=(";
@@ -320,9 +458,9 @@ std::string ComputationGraph::pretty_print(IOp *root)
 {
     /*
         Cache
-        0: Node ID
-        1: Ref count
-        2: Printed Flag
+        int: Node ID
+        int: Ref count
+        bool: Printed Flag
     */
     std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
     analyze_graph(root, cache);
