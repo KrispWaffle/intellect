@@ -60,7 +60,15 @@ std::string dtype_to_str(Dtype dt)
         return "unk";
     }
 }
-
+std::string shape_to_str(std::vector<int> shape){
+    if (shape.empty()) return "[]"; 
+    if (shape.size() < 2) return "[" + std::to_string(shape[0]) + "]"; 
+    
+  
+    std::string ret{"["};
+    ret+= std::to_string(shape[0]) + "," + std::to_string(shape[1]) + "]";
+    return ret;
+}
 std::string hash_node(const IOpPtr &node)
 {
     std::ostringstream oss;
@@ -108,6 +116,7 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
     node->dtype = Dtype::FLOAT;
     assert(t->id >= 0);
     node->id = t->id;
+    node->shape = t->shape;
     switch (t->op)
     {
     case Op::CONST:
@@ -122,12 +131,11 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
             auto buffer = std::make_shared<IOp>();
             buffer->op = Op::BUFFER;
             buffer->arg = static_cast<int>(t->numel);
+            buffer->shape = {static_cast<int>(t->numel)};
             node->src.push_back(buffer);
+            
         }
-        else
-        {
-            break;
-        }
+       
         break;
     }
     }
@@ -424,14 +432,13 @@ std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std
     if (refcount > 1)
         out += "x" + std::to_string(id) + ":=";
 
-    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype);
+    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype) + ", " + shape_to_str(x->shape);
     if (std::holds_alternative<float>(x->arg))
         out += ", arg=" + std::to_string(std::get<float>(x->arg));
     else if (std::holds_alternative<std::string>(x->arg))
         out += ", arg=" + std::get<std::string>(x->arg);
     else if (std::holds_alternative<int>(x->arg))
         out += ", arg=" + std::to_string(std::get<int>(x->arg));
-
     if (!x->src.empty())
     {
         out += ", src=(";
