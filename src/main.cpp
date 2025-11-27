@@ -6,8 +6,9 @@
 
 void test_basic_cse()
 {
-    auto a = tensor(1.0f);
-    auto b = tensor(2.0f);
+    
+    auto a = tensor(1.0);
+    auto b = tensor(2.0);
 
     auto x = a + b;
     auto y = a + b;
@@ -40,7 +41,7 @@ void test_add_zero(){
 void test_mul_one(){
     auto a = tensor({2, 3}, {1,3,4,5,3,4});
     auto b = tensor(0.0f);
-    auto c = a+b;
+    auto c = a*b;
     c->render();
 }
 void test_self_sub(){
@@ -51,7 +52,6 @@ void test_self_sub(){
 }
 int main()
 {
-
     test_basic_cse();
     std::cout << "\n";
     test_non_const();
@@ -64,5 +64,7 @@ int main()
     std::cout << "\n";
     test_self_sub();
     std::cout << "\n";
+
+
     
 }

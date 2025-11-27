@@ -11,6 +11,8 @@
 #include <thread>
 #include <iostream>
 #include <cassert>
+#include <algorithm>
+#include <iterator>
 #include "tensor.hpp"
 enum class Op;
 
@@ -31,6 +33,7 @@ struct IOp {
     };         
     int id{};   
     std::vector<IOpPtr> src{};    
+    std::vector<int> shape{};
 };
 using OptRule = std::function<IOpPtr(IOpPtr)>;
 struct OptimizationRule {
