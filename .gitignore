@@ -1,3 +1,8 @@
 main
 todo.md
 /.vscode
+*.exe
+*.out
+*.o
+*.ll
+*.s
