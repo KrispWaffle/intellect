@@ -1,5 +1,11 @@
 #include "tensor.hpp"
 #include "graph.hpp"
+#include "linearize.hpp"
+#include "render/codegen.hpp"
+#include "render/codegen_c.hpp"
+#include "render/codegen_llvm.hpp"
+#include <cstring>
+#include <iostream> 
 int ids = 0;
 std::shared_ptr<Tensor> tensor(float value) {
   return std::make_shared<Tensor>(value);
@@ -79,19 +85,41 @@ std::shared_ptr<Tensor> Tensor::mul(const std::shared_ptr<Tensor> &other) {
 }
 
 
-/*
-Renders the ast
-*/
-void Tensor::render() {
+
+void Tensor::render(genType type) {
   ComputationGraph cg;
+  Linearizer lin;
   auto root = cg.lower(shared_from_this());
   const char *noopt = std::getenv("NOOPT");
   if (noopt && std::strcmp(noopt, "TRUE") == 0) {
-    std::cout << cg.pretty_print(root.get()) << std::endl;
+    //std::cout << cg.pretty_print(root.get()) << std::endl;
     return;
   } else {
     cg.optimize(root);
-    std::cout << cg.pretty_print(root.get()) << std::endl;
+    lin.linearize(root);
+
+    switch(type){
+      case genType::LLVM: {
+          CodegenLLVM codegen_llvm;
+          std::string llvm_src = codegen_llvm.generate(lin);
+          std::cout << llvm_src;
+        break;
+      }
+      case genType::C: {
+          CodegenC codegen_c;
+          std::string c_src = codegen_c.generate(lin);
+          std::cout << c_src;
+        break;
+      }
+      case genType::ASM: {
+          CodegenX86 codegen_asm;
+          std::string asm_src = codegen_asm.generate(lin);
+          std::cout << asm_src;
+        break;
+      }
+    }
+
+    //std::cout << cg.pretty_print(root.get()) << std::endl;
   }
 }
 

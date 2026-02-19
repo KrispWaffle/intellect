@@ -1,7 +1,7 @@
 #ifndef CODEGEN_LLVM_HPP
 #define CODEGEN_LLVM_HPP
 
-#include "linearize.hpp"
+#include "../linearize.hpp"
 #include <sstream>
 #include <string>
 #include <unordered_map>

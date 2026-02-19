@@ -12,7 +12,6 @@
 #include <variant>
 #include <vector>
 
-// Forward declarations to avoid circular dependencies
 class ComputationGraph;
 struct IOp;
 typedef std::shared_ptr<IOp> IOpPtr;
@@ -32,7 +31,11 @@ enum class Op {
   ENDLOOP,
   DEFINE_ACC
 };
-
+enum class genType{
+  LLVM,
+  C,
+  ASM
+};
 struct Tensor;
 
 extern int ids;
@@ -54,7 +57,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> div(const std::shared_ptr<Tensor> &other);
   std::shared_ptr<Tensor> sub(const std::shared_ptr<Tensor> &other);
   std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor> &other);
-  void render();
+  void render(genType type = genType::C);
   void print_data();
   Tensor(const Tensor &other) = delete;
 

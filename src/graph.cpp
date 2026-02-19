@@ -1,4 +1,5 @@
 #include "graph.hpp"
+#include <sstream>
 int unique{};
 
 std::string op_to_str(Op op) {

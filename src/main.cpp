@@ -77,6 +77,12 @@ void run_neuron_example() {
 }
 
 int main() {
-  run_neuron_example();
+  //run_neuron_example();
+  auto a = tensor({4}, {1, 2, 3, 4});
+  auto b = tensor({4}, {5, 6, 7, 8});
+  auto c = (a * b) + a;
+  c->render(genType::LLVM);
+  c->render(genType::C);
+  c->render(genType::ASM);
   return 0;
 }
