@@ -2,6 +2,7 @@
 #define CODEGEN_C_HPP
 
 #include "../linearize.hpp"
+#include "codegen.hpp"
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -12,16 +13,13 @@
 // float* buffers passed as arguments.
 
 
-class CodegenC {
+class CodegenC : public Codegen {
 public:
   std::string generate(const Linearizer &lin,
-                       const std::string &kernel_name = "kernel");
+                       const std::string &kernel_name = "kernel") override;
 
 private:
-  std::ostringstream out;
-  std::unordered_map<int, std::string> var_map; 
   int next_tmp = 0;
-  int indent_level = 0;
 
   std::string alloc_tmp();
   std::string get_var(int iop_id);

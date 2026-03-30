@@ -13,29 +13,19 @@
 // Generates AT&T syntax x86-64 asm from linearized IOps.
 
 
-class CodegenX86 {
+class Codegen {
 public:
-  std::string generate(const Linearizer &lin);
+  virtual ~Codegen() = default;
+  virtual std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") = 0;
 
-private:
-  std::ostringstream asm_out;
-  std::unordered_map<int, std::string> reg_map;
-  int next_xmm = 0;
-  const std::vector<std::string> param_regs = {"%rdi", "%rsi", "%rdx",
-                                               "%rcx", "%r8",  "%r9"};
-  int label_counter = 0;
-  struct LoopInfo {
-    std::string start_label;
-    std::string end_label;
-    std::string counter_reg;
-    int bound;
-  };
-  std::vector<LoopInfo> loop_stack;
+protected:
+  std::ostringstream out;
+  std::unordered_map<int, std::string> val_map;
+  int indent_level = 0;
 
-  std::string alloc_xmm();
-  std::string get_reg(int iop_id);
-  void emit(const std::string &instr);
-  void emit_label(const std::string &label);
+  void emit(const std::string &line) {
+    out << std::string(indent_level * 2, ' ') << line << "\n";
+  }
 };
 
 #endif

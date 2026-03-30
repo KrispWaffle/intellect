@@ -6,10 +6,7 @@
 // LLVM IR format helper
 // https://llvm.org/docs/LangRef.html
 
-void CodegenLLVM::emit(const std::string &line) {
-  std::string pad(indent_level * 2, ' ');
-  out << pad << line << "\n";
-}
+// No local emit needed, using Codegen::emit
 
 std::string CodegenLLVM::alloc_label(const std::string& prefix) {
   return prefix + std::to_string(label_counter++);
@@ -23,7 +20,7 @@ std::string CodegenLLVM::get_val(int id) {
 }
 
 std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kernel_name) {
-  out.str(""); val_map.clear(); loop_stack.clear(); label_counter = 0; indent_level = 0;
+  out.str(""); out.clear(); val_map.clear(); loop_stack.clear(); label_counter = 0; indent_level = 0;
 
 
   // define void @kernel(float* %buf0, float* %buf1, ...)

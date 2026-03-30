@@ -1,4 +1,4 @@
-#include "codegen.hpp"
+#include "asm.hpp"
 #include <cassert>
 #include <cstdio>
 #include <stdexcept>
@@ -11,11 +11,11 @@ static std::string to_hex(uint32_t val) {
 }
 
 void CodegenX86::emit(const std::string &instr) {
-  asm_out << "    " << instr << "\n";
+  out << "    " << instr << "\n";
 }
 
 void CodegenX86::emit_label(const std::string &label) {
-  asm_out << label << ":\n";
+  out << label << ":\n";
 }
 
 std::string CodegenX86::alloc_xmm() {
@@ -26,42 +26,42 @@ std::string CodegenX86::alloc_xmm() {
 }
 
 std::string CodegenX86::get_reg(int iop_id) {
-  auto it = reg_map.find(iop_id);
-  if (it != reg_map.end())
+  auto it = val_map.find(iop_id);
+  if (it != val_map.end())
     return it->second;
   return "%xmm0";
 }
 
-std::string CodegenX86::generate(const Linearizer &lin) {
-  asm_out.str("");
-  asm_out.clear();
-  reg_map.clear();
+std::string CodegenX86::generate(const Linearizer &lin, const std::string &kernel_name) {
+  out.str("");
+  out.clear();
+  val_map.clear();
   next_xmm = 0;
   label_counter = 0;
   loop_stack.clear();
 
-  asm_out << "kernel:\n";
+  out << "kernel:\n";
   emit("pushq %rbp");
   emit("movq %rsp, %rbp");
   emit("pushq %rbx");
   emit("pushq %r12");
   emit("pushq %r13");
-  asm_out << "\n";
+  out << "\n";
 
   for (auto &u : lin.iops) {
-    asm_out << "    # %" << u->id << " = " << static_cast<int>(u->op) << "\n";
+    out << "    # %" << u->id << " = " << static_cast<int>(u->op) << "\n";
 
     switch (u->op) {
 
     case Op::DEFINE_GLOBAL: {
       int buf_idx = std::get<int>(u->arg);
       if (buf_idx < (int)param_regs.size()) {
-        reg_map[u->id] = param_regs[buf_idx];
+        val_map[u->id] = param_regs[buf_idx];
       } else {
         int stack_off = 16 + (buf_idx - 6) * 8;
         std::string tmp = "%r13";
         emit("movq " + std::to_string(stack_off) + "(%rbp), " + tmp);
-        reg_map[u->id] = tmp;
+        val_map[u->id] = tmp;
       }
       break;
     }
@@ -69,7 +69,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
     case Op::CONST: {
       // Check if int or float
       if (std::holds_alternative<int>(u->arg)) {
-        reg_map[u->id] = "$" + std::to_string(std::get<int>(u->arg));
+        val_map[u->id] = "$" + std::to_string(std::get<int>(u->arg));
       } else {
         float val = std::get<float>(u->arg);
         std::string xmm = alloc_xmm();
@@ -84,7 +84,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
           emit("movl $0x" + to_hex(conv.i) + ", %eax");
           emit("movd %eax, " + xmm);
         }
-        reg_map[u->id] = xmm;
+        val_map[u->id] = xmm;
       }
       break;
     }
@@ -110,7 +110,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       emit("jge " + info.end_label);
 
       loop_stack.push_back(info);
-      reg_map[u->id] = info.counter_reg;
+      val_map[u->id] = info.counter_reg;
       break;
     }
 
@@ -131,7 +131,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       std::string idx_reg = get_reg(u->src[1]->id);
       std::string xmm = alloc_xmm();
       emit("movss (" + buf_reg + ", " + idx_reg + ", 4), " + xmm);
-      reg_map[u->id] = xmm;
+      val_map[u->id] = xmm;
       break;
     }
 
@@ -151,7 +151,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       std::string dst = alloc_xmm();
       emit("movss " + lhs + ", " + dst);
       emit("addss " + rhs + ", " + dst);
-      reg_map[u->id] = dst;
+      val_map[u->id] = dst;
       break;
     }
 
@@ -162,7 +162,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       std::string dst = alloc_xmm();
       emit("movss " + lhs + ", " + dst);
       emit("subss " + rhs + ", " + dst);
-      reg_map[u->id] = dst;
+      val_map[u->id] = dst;
       break;
     }
 
@@ -173,7 +173,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       std::string dst = alloc_xmm();
       emit("movss " + lhs + ", " + dst);
       emit("mulss " + rhs + ", " + dst);
-      reg_map[u->id] = dst;
+      val_map[u->id] = dst;
       break;
     }
 
@@ -184,7 +184,7 @@ std::string CodegenX86::generate(const Linearizer &lin) {
       std::string dst = alloc_xmm();
       emit("movss " + lhs + ", " + dst);
       emit("divss " + rhs + ", " + dst);
-      reg_map[u->id] = dst;
+      val_map[u->id] = dst;
       break;
     }
 
@@ -193,12 +193,12 @@ std::string CodegenX86::generate(const Linearizer &lin) {
     }
   }
 
-  asm_out << "\n";
+  out << "\n";
   emit("popq %r13");
   emit("popq %r12");
   emit("popq %rbx");
   emit("popq %rbp");
   emit("ret");
 
-  return asm_out.str();
+  return out.str();
 }
