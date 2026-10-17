@@ -72,6 +72,26 @@ which optimization never changes) and every input buffer. Call the kernel in bin
 don't assume the order you wrote the expression in. An input that is used
 several times appears once.
 
+The [examples](examples) directory has complete programs that use the
+library:
+
+- `basic.cpp` generates a C kernel and prints which tensor goes in each
+  argument.
+- `backends.cpp` emits one expression as C, LLVM IR and both assembly ABIs,
+  each with and without optimization.
+- `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
+  fills the inputs from `k.bindings`) that you can compile and run:
+
+```sh
+build/debug/examples/emit_program build/program.c
+gcc -std=c11 build/program.c -o build/program
+build/program    # -2 -2 10 4 10
+```
+
+Examples build by default when intellect is the top-level project. Turn them
+off with `-DINTELLECT_BUILD_EXAMPLES=OFF`. CTest runs each one, and it also
+compiles and runs the `emit_program` output.
+
 `Tensor::render(type)` still exists as a convenience that prints
 `generate()`'s source. Setting `NOOPT=TRUE` turns optimization off for
 `render` only. `generate()` itself never reads the environment.
@@ -157,6 +177,7 @@ Configure options:
   CMake searches PATH and the usual Windows LLVM install directories.
 - `-DINTELLECT_REQUIRE_LLVM=ON` makes missing clang a configuration error.
   Use it in CI to require LLVM execution coverage.
+- `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the programs in `examples/`.
 
 ```sh
 cmake --preset debug -DINTELLECT_REQUIRE_LLVM=ON
@@ -188,6 +209,8 @@ The suite registers these tests:
   stack pointer through a raw ABI harness for assembly.
 - **cli**: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
+- **example.basic**, **example.backends**, **example.emit_program**: run the
+  examples. The last one compiles and runs the C program it writes.
 - **tools.build**, **tools.runner**: wrapper safety, CMake command forwarding,
   test artifact ownership, compiler routing, and failure/skip handling.
 
