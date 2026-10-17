@@ -5,11 +5,7 @@
 #include "codegen.hpp"
 #include <string>
 
-
-// Generates textual LLVM IR (.ll, opaque pointers, no target triple) which
-// can be compiled by clang/llvm
-
-
+// Generates textual LLVM IR (opaque pointers, no target triple).
 class CodegenLLVM : public Codegen {
 public:
   std::string generate(const Linearizer &lin, const std::string &kernel_name = "kernel") override;

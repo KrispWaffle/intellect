@@ -188,7 +188,6 @@ void Linearizer::linearize(IOpPtr root) {
   buffers.clear();
   cache.clear();
   expr_cache.clear();
-  locals.clear();
   loop_var = nullptr;
   next_id = 0;
 
@@ -202,7 +201,6 @@ void Linearizer::linearize(IOpPtr root) {
   std::unordered_map<IOp *, bool> visited;
   collect_buffers(root, input_buffers, visited);
 
-  // Store the input ordering so runtimes know what to pass
   buffers = input_buffers;
 
   int buf_idx = 0;

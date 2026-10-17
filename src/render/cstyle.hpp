@@ -5,11 +5,8 @@
 #include "codegen.hpp"
 #include <string>
 
-// Generates readable C source code from linearized IOps.
-// The output is a standalone C99 function
-// void name(float *buf0, ..., float *output) with no includes.
-
-
+// Generates a standalone C function void name(float *buf0, ..., float *output)
+// with no includes.
 class CodegenC : public Codegen {
 public:
   std::string generate(const Linearizer &lin,

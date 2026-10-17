@@ -1,9 +1,6 @@
 #include "llvm.hpp"
 #include <cstdio>
 
-// LLVM IR format helper
-// https://llvm.org/docs/LangRef.html
-
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
   // from the bits: a hardware conversion would quiet a signaling NaN.

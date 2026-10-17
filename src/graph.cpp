@@ -517,12 +517,7 @@ std::string ComputationGraph::pretty_print(
 }
 
 std::string ComputationGraph::pretty_print(IOp *root) {
-  /*
-      Cache
-      int: Node ID
-      int: Ref count
-      bool: Printed Flag
-  */
+  // node -> (display id, reference count, already printed)
   std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
   analyze_graph(root, cache);
   return pretty_print(root, cache, 0);

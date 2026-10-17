@@ -1448,7 +1448,7 @@ static void test_source_hygiene() {
 }
 
 // ---------------------------------------------------------------------------
-// Deep graphs. build.py runs each case in its own process (--deep CASE DEPTH):
+// Deep graphs. CTest runs each case in its own process (--deep CASE DEPTH):
 // a recursive walk or teardown overflows the stack and kills the process,
 // which must not take the other suites with it. Results are checked by
 // interpreting the linearized IR; the numeric suite already compiles every
