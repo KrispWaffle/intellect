@@ -58,6 +58,8 @@ static std::string backend_name(genType backend) {
     return "LLVM";
   case genType::ASM:
     return "ASM";
+  case genType::CUDA:
+    return "CUDA";
   }
   return "genType(" + std::to_string(static_cast<int>(backend)) + ")";
 }
@@ -114,6 +116,8 @@ static const float *tensor_storage(const BufferBinding &b,
 }
 
 static void validate_kernel(const GeneratedKernel &k) {
+  if (k.backend == genType::CUDA)
+    reject("CUDA kernels require CudaJitKernel");
   try {
     validate_kernel_name(k.kernel_name);
   } catch (const std::runtime_error &e) {

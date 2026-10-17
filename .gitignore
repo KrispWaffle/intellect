@@ -12,4 +12,6 @@ driver.cpp
 /CMakeUserPresets.json
 /.enma/
 __pycache__/
-/tools
+/tools/*
+!/tools/run_cuda_test.py
+!/tools/test_cuda_runner.py

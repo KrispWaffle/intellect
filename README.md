@@ -2,15 +2,15 @@
 
 intellect is a small tensor compiler in C++20. It supports elementwise operations,
 broadcasting, matrix multiplication, and reductions. Run expressions as native
-code or generate C, LLVM IR, or x86-64 assembly.
+code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
 
 ## Add to your project
 
-You need CMake 3.21+ and a C++20 compiler. To run kernels with the JIT, you also
-need GCC or clang on PATH, even if you build your application with MSVC.
+You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
+you also need GCC or clang on PATH, even if you build your application with MSVC.
 Generating source alone does not need a runtime compiler or LLVM libraries.
 
 Place this repository at `external/intellect` in your project. Add this to
@@ -85,7 +85,7 @@ from the example above:
 
 ```cpp
 GenerateOptions options;
-options.backend = genType::C; // Also genType::LLVM or genType::ASM.
+options.backend = genType::C; // Also genType::LLVM, genType::ASM or genType::CUDA.
 options.kernel_name = "forward_pass";
 
 auto generated = generate(x * w + bias, options);
@@ -129,6 +129,24 @@ ctest --preset debug --parallel 4
 
 Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
 
+## Optional CUDA execution
+
+CUDA source generation works in every build, without a toolkit or GPU:
+
+```sh
+build/debug/intellect --emit cuda --example matmul --name forward_pass
+```
+
+Enable `-DINTELLECT_ENABLE_CUDA=ON` to run with NVRTC and the CUDA Driver API.
+Then `intellect --emit cuda --run --device 0` compiles and executes on the GPU.
+No `nvcc` or native JIT compiler is used. By default, each `CudaJitKernel` retains
+its device buffers between calls, but uploads current host inputs on every run.
+Set `CudaJitOptions::reuse_device_buffers=false` for per-call allocation instead.
+See the [CUDA guide](docs/cuda.md) for the memory tradeoff, build requirements,
+rebinding, strict float32 behavior and benchmark commands.
+The first implementation assigns one thread per output and keeps reduction and
+matmul inner loops sequential; it is not a tiled matmul implementation.
+
 ## Documentation
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
@@ -136,4 +154,5 @@ Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
 - [API reference](docs/api.md): buffer bindings, JIT ownership, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains, CMake options, and test coverage.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
+- [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.

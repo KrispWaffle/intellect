@@ -477,3 +477,79 @@ KernelInfo validate_kernel(const Linearizer &lin,
   validate_kernel_name(kernel_name);
   return Verifier(lin).run();
 }
+
+KernelInfo validate_stages(const Linearizer &lin,
+                           const std::string &kernel_name) {
+  KernelInfo info = validate_kernel(lin, kernel_name);
+  if (lin.buffer_specs.empty())
+    fail("CUDA stages require buffer_specs");
+  std::unordered_map<const IOp *, size_t> positions;
+  std::vector<bool> program_scope(lin.iops.size(), false);
+  std::vector<std::pair<size_t, size_t>> intervals;
+  size_t depth = 0, begin = 0;
+  for (size_t i = 0; i < lin.iops.size(); i++) {
+    const auto &u = lin.iops[i];
+    positions.emplace(u.get(), i);
+    program_scope[i] = depth == 0;
+    if (u->op == Op::LOOP) {
+      if (depth++ == 0)
+        begin = i;
+    } else if (u->op == Op::ENDLOOP && --depth == 0) {
+      intervals.push_back({begin, i + 1});
+    }
+  }
+  if (intervals.size() != lin.stage_specs.size())
+    fail("stage_specs does not cover every outer LOOP");
+  std::vector<bool> produced(info.num_globals, false);
+  for (size_t k = 0; k < intervals.size(); k++) {
+    const auto &stage = lin.stage_specs[k];
+    auto [first, end] = intervals[k];
+    const auto &outer = lin.iops[first];
+    if (stage.instruction_begin != first || stage.instruction_end != end ||
+        stage.outer_loop != outer)
+      fail("stage_specs has incorrect LOOP boundaries or identity");
+    size_t count = static_cast<size_t>(std::get<int>(outer->src[0]->arg));
+    if (count == 0 || stage.output_numel != count)
+      fail("stage_specs has incorrect or empty output count");
+    std::unordered_set<const IOp *> seen;
+    std::vector<IOpPtr> dependencies;
+    std::unordered_set<size_t> reads;
+    size_t destination = info.num_globals;
+    for (size_t i = first; i < end; i++) {
+      const auto &u = lin.iops[i];
+      for (const auto &s : u->src) {
+        size_t p = positions.at(s.get());
+        if (p >= first && p < end)
+          continue;
+        if (p >= first || !program_scope[p] ||
+            (s->op != Op::DEFINE_GLOBAL && s->op != Op::CONST))
+          fail("stage operand is not a preceding program-scope global or constant");
+        if (seen.insert(s.get()).second)
+          dependencies.push_back(s);
+      }
+      if (u->op == Op::LOAD)
+        reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
+      if (u->op == Op::STORE)
+        destination = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+    }
+    std::sort(dependencies.begin(), dependencies.end(),
+              [&](const IOpPtr &a, const IOpPtr &b) {
+                return positions.at(a.get()) < positions.at(b.get());
+              });
+    if (stage.external_dependencies != dependencies)
+      fail("stage_specs external dependencies are not exact and ordered");
+    std::vector<size_t> read_buffers(reads.begin(), reads.end());
+    std::sort(read_buffers.begin(), read_buffers.end());
+    if (stage.read_buffers != read_buffers)
+      fail("stage_specs read buffers are not exact and ordered");
+    if (stage.destination_buffer != destination || destination >= info.num_globals ||
+        info.roles[destination] == BufferRole::Input ||
+        info.capacity[destination] != count || produced[destination])
+      fail("stage_specs has incorrect destination or capacity");
+    for (size_t b : read_buffers)
+      if (info.roles[b] == BufferRole::Scratch && !produced[b])
+        fail("stage_specs reads scratch without a preceding producer");
+    produced[destination] = true;
+  }
+  return info;
+}

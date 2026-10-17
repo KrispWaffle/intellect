@@ -1,11 +1,18 @@
 find_package(Threads REQUIRED)
-foreach(example basic backends emit_program emit_matmul jit matmul_bench)
+foreach(example basic backends emit_program emit_matmul jit matmul_bench cuda cuda_bench)
     add_executable(example_${example} ${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES
         OUTPUT_NAME ${example} CXX_EXTENSIONS OFF)
 endforeach()
 target_link_libraries(example_matmul_bench PRIVATE Threads::Threads)
+intellect_configure_cuda_target(example_cuda)
+intellect_configure_cuda_target(example_cuda_bench)
+if(MSVC)
+    target_compile_options(example_cuda_bench PRIVATE /fp:strict)
+else()
+    target_compile_options(example_cuda_bench PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
 
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
@@ -71,6 +78,10 @@ if(BUILD_TESTING)
     set_tests_properties(example.matmul_bench_aot PROPERTIES
         PASS_REGULAR_EXPRESSION "GFLOP/s" TIMEOUT 90 LABELS "examples")
 
-    add_dependencies(check example_basic example_backends example_emit_program example_jit
+    intellect_add_cuda_test(example.cuda example_cuda)
+    set_tests_properties(example.cuda PROPERTIES TIMEOUT 90 LABELS "examples;cuda"
+        RESOURCE_LOCK intellect_gpu)
+
+    add_dependencies(check example_cuda example_cuda_bench example_basic example_backends example_emit_program example_jit
         example_matmul_bench example_matmul_bench_aot)
 endif()

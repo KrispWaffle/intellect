@@ -25,7 +25,7 @@ else()
     message(STATUS "LLVM execution test will be skipped (clang not found)")
 endif()
 
-add_executable(intellect_tests src/tests/tests.cpp)
+add_executable(intellect_tests src/tests/tests.cpp src/tests/numeric_cases.cpp)
 target_link_libraries(intellect_tests PRIVATE intellect::intellect)
 set_target_properties(intellect_tests PROPERTIES CXX_EXTENSIONS OFF)
 
@@ -85,7 +85,7 @@ endif()
 add_test(NAME jit COMMAND intellect_jit_tests ${jit_args})
 set_tests_properties(jit PROPERTIES TIMEOUT 600 LABELS "jit")
 
-foreach(suite build runner)
+foreach(suite build runner cuda_runner)
     add_test(NAME "tools.${suite}" COMMAND Python3::Interpreter
         "${PROJECT_SOURCE_DIR}/tools/test_${suite}.py"
         "${PROJECT_BINARY_DIR}/tool-tests/$<CONFIG>/${suite}")
@@ -99,3 +99,34 @@ add_custom_target(check
     USES_TERMINAL
     COMMENT "Running the test suite"
 )
+
+add_executable(intellect_cuda_source_tests src/tests/tests_cuda_source.cpp)
+target_link_libraries(intellect_cuda_source_tests PRIVATE intellect::intellect)
+add_test(NAME cuda.source COMMAND intellect_cuda_source_tests)
+set_tests_properties(cuda.source PROPERTIES TIMEOUT 120 LABELS "cuda;source")
+add_dependencies(check intellect_cuda_source_tests)
+foreach(target intellect_tests intellect_jit_tests intellect_cuda_source_tests)
+    intellect_configure_cuda_target(${target})
+endforeach()
+
+if(INTELLECT_ENABLE_CUDA)
+    add_executable(intellect_cuda_smoke src/tests/cuda_smoke.cpp)
+    target_compile_features(intellect_cuda_smoke PRIVATE cxx_std_20)
+    target_link_libraries(intellect_cuda_smoke PRIVATE CUDA::nvrtc CUDA::cuda_driver)
+    add_executable(intellect_cuda_tests src/tests/tests_cuda.cpp src/tests/numeric_cases.cpp)
+    target_link_libraries(intellect_cuda_tests PRIVATE intellect::intellect)
+    add_executable(intellect_cuda_compile_tests src/tests/tests_cuda_compile.cpp src/tests/numeric_cases.cpp)
+    target_link_libraries(intellect_cuda_compile_tests PRIVATE intellect::intellect)
+    foreach(target intellect_cuda_smoke intellect_cuda_tests intellect_cuda_compile_tests)
+        intellect_configure_cuda_target(${target})
+    endforeach()
+    intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke)
+    intellect_add_cuda_test(cuda.compile intellect_cuda_compile_tests COMPILE_ONLY ARGS --compile-only)
+    intellect_add_cuda_test(cuda.hardware intellect_cuda_tests)
+    set_tests_properties(cuda.smoke PROPERTIES
+        FIXTURES_SETUP cuda_driver TIMEOUT 120 LABELS "cuda;hardware" SKIP_RETURN_CODE 77)
+    set_tests_properties(cuda.hardware PROPERTIES
+        FIXTURES_REQUIRED cuda_driver TIMEOUT 600 LABELS "cuda;hardware" SKIP_RETURN_CODE 77)
+    set_tests_properties(cuda.compile PROPERTIES TIMEOUT 300 LABELS "cuda;compile")
+    add_dependencies(check intellect_cuda_smoke intellect_cuda_tests intellect_cuda_compile_tests)
+endif()

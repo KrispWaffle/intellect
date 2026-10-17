@@ -123,4 +123,25 @@ grant the wrapper permission to delete a directory. CMake's standard
 `cmake --build build/debug --config Debug --target clean` removes build outputs
 while keeping the configuration. In-source builds are rejected.
 
+## Optional CUDA
+
+`INTELLECT_ENABLE_CUDA` defaults to `OFF`. CUDA source emission and `cuda.source`
+tests still work without any CUDA headers, libraries, compiler or GPU.
+With `ON`, CMake uses `find_package(CUDAToolkit REQUIRED)` and links NVRTC and
+the CUDA Driver API. It does not enable the CUDA language or invoke nvcc.
+Set `CUDAToolkit_ROOT` if CMake cannot find an installed toolkit.
+
+```sh
+cmake -S . -B build/cuda -DINTELLECT_ENABLE_CUDA=ON
+cmake --build build/cuda --config Release --parallel
+ctest --test-dir build/cuda -C Release -R cuda --output-on-failure
+```
+
+`INTELLECT_REQUIRE_CUDA_TESTS=ON` requires CUDA to be enabled and makes missing
+hardware prerequisites fail rather than skip. Use this in CUDA CI. `cuda.compile`
+needs NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the driver;
+`cuda.hardware` tests the public runtime and numerical behavior. Hardware skips
+apply only to unavailable prerequisites, not compilation or numerical failures.
+See [CUDA deployment](cuda.md) for runtime DLLs and the local research SDK.
+
 [Back to the README](../README.md)

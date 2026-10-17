@@ -5,9 +5,9 @@ Add `--run` to compile and execute it. With Visual Studio Debug builds, use
 `build/debug/Debug/intellect.exe` instead.
 
 ```text
-intellect [--example neuron|mul-add|matmul|reduction|broadcast] [--emit c|llvm|asm] [--name SYMBOL]
+intellect [--example neuron|mul-add|matmul|reduction|broadcast] [--emit c|llvm|asm|cuda] [--name SYMBOL]
           [--output FILE] [--no-opt] [--abi native|sysv|windows] [--bindings]
-          [--run [--compiler FILE] [--work-root DIR]]
+          [--run [--compiler FILE] [--work-root DIR] [--device INDEX]]
 ```
 
 The source goes to stdout, or to `--output FILE`. `--bindings` lists the
@@ -40,5 +40,22 @@ The same driver links against the native-ABI assembly
 (`--emit asm --output build/neuron.s`, then
 `gcc tools/neuron_driver.c build/neuron.s`) or, with clang, against
 `--emit llvm` output.
+
+## CUDA
+
+```sh
+intellect --emit cuda --example matmul --name forward --output build/forward.cu
+intellect --emit cuda --example matmul --run --device 0
+# 22 28 49 64
+```
+
+Source-only CUDA works even with `INTELLECT_ENABLE_CUDA=OFF`. Entries are named
+`forward_stage_0`, `forward_stage_1`, and so on. Each receives the full binding
+list; launch plans are available through the C++ API. `--run` uses
+`CudaJitKernel`, NVRTC and the CUDA driver, not a shell compiler.
+`--device` accepts a nonnegative device index and requires `--emit cuda --run`.
+`--compiler` and `--work-root` are native-only and are rejected for CUDA.
+An unavailable or disabled runtime is an execution error, not a source emission
+error. See [CUDA setup](cuda.md).
 
 [Back to the README](../README.md)

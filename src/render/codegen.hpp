@@ -36,6 +36,9 @@ void validate_kernel_name(const std::string &name);
 KernelInfo validate_kernel(const Linearizer &lin,
                            const std::string &kernel_name);
 
+KernelInfo validate_stages(const Linearizer &lin,
+                           const std::string &kernel_name);
+
 inline uint32_t float_bits(float f) { return std::bit_cast<uint32_t>(f); }
 
 // Parameter name of DEFINE_GLOBAL index i.

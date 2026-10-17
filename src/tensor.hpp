@@ -54,7 +54,8 @@ struct ReduceSpec {
 enum class genType{
   LLVM,
   C,
-  ASM
+  ASM,
+  CUDA
 };
 struct Tensor;
 

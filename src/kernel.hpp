@@ -4,6 +4,7 @@
 #include "graph.hpp"
 #include "linearize.hpp"
 #include "render/asm.hpp"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,6 +26,15 @@ struct BufferBinding {
   std::shared_ptr<const Tensor> input; // null for scratch and output
 };
 
+struct KernelLaunch {
+  std::string entry_name;
+  std::uint32_t grid_x;
+  std::uint32_t block_x = 256;
+  size_t output_numel;
+  size_t destination_buffer;
+  std::vector<size_t> read_buffers;
+};
+
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Signature: void kernel_name(float *buf0, ..., float *output).
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
@@ -36,6 +46,7 @@ struct GeneratedKernel {
   genType backend;
   X86ABI x86_abi;
   std::vector<BufferBinding> bindings;
+  std::vector<KernelLaunch> launches;
 };
 
 // Validates the graph, then optimizes (if requested), linearizes and renders

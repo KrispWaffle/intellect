@@ -1,0 +1,204 @@
+# CUDA execution
+
+## Build and deployment
+
+CUDA is optional. `INTELLECT_ENABLE_CUDA=OFF` is the default and has no CUDA
+SDK dependency. `generate(expression, {genType::CUDA})` still returns CUDA source
+and launch metadata in that build. Generation never compiles or executes code.
+
+To execute, configure with `-DINTELLECT_ENABLE_CUDA=ON` and install a CUDA toolkit
+with NVRTC and development libraries, plus an NVIDIA driver compatible with it.
+CMake finds `CUDA::nvrtc` and `CUDA::cuda_driver` through FindCUDAToolkit; use
+`-DCUDAToolkit_ROOT=/path/to/cuda` for a nonstandard installation. The host needs
+only a C++20 compiler, not nvcc. NVRTC compiles source in process and the driver
+loads PTX for the selected device.
+
+On Windows, deploy the matching NVRTC and NVRTC builtins DLLs next to the
+executable, or make them discoverable in that process's DLL search path. The
+NVIDIA driver provides `nvcuda.dll`; do not substitute a toolkit stub. On Linux,
+make the toolkit NVRTC shared libraries and installed driver library discoverable
+by the dynamic loader. CMake's test deployment does not replace application
+packaging. A toolkit without a GPU can run the NVRTC-only compilation test.
+
+The research setup for this change uses an ignored, project-local SDK assembled
+from pinned official NVIDIA runtime 12.8.90 and NVRTC 12.8.93 wheels. It is not a
+standard full toolkit installation. Those wheels omitted import libraries and
+version metadata; the local setup generated import libraries from the DLL exports
+and a version sentinel. Its provenance and hashes live in
+`.enma/cuda-prereqs/README.md`. Do not copy that private build path into portable
+CMake configuration or treat the wheel layout as an installed CUDA toolkit.
+
+## Compile once, run repeatedly
+
+```cpp
+#include "intellect.hpp"
+
+auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+auto bias = tensor({2}, {10, 20});
+auto rows = sum(matmul(a, b) + bias, std::vector<int>{-1});
+CudaJitOptions options;
+options.device = 0;
+// options.reuse_device_buffers defaults to true.
+auto kernel = CudaJitKernel::compile(rows, {genType::CUDA}, options);
+auto result = kernel.run(); // 80, 143
+```
+
+`examples/cuda.cpp` checks this composition, repeated execution, borrowed-span
+rebinding, host mutation, reset, Tensor rebinding and `run_into`. Build target
+`example_cuda` and run `examples/cuda` in the build directory, adding the
+configuration directory and `.exe` for Visual Studio.
+
+`availability(device)` reports unavailable prerequisites with a reason. A bad
+device index or program is an error, not a reason to skip a test. The CLI reports
+execution errors as exit code 1. The example and benchmark return 77 only when
+availability reports missing prerequisites.
+
+`bind_input(argument_index, span)` borrows the host memory. Keep it alive until
+reset/rebind or the last execution. The Tensor overload retains its owner. Every
+run uploads current host inputs, even if pointers are unchanged. `reset_inputs()`
+restores the original bindings. Shapes and sizes must match; shape changes require
+recompilation. `run_into` accepts an exactly sized output span that cannot overlap
+an input. One object must not run or rebind concurrently. Kernels are move-only
+and own their context, stream, compiled module and allocations.
+
+`reuse_device_buffers` defaults to true. The first nonempty run allocates device
+storage for every input, scratch and output binding. Each instance retains its
+own allocations until destruction, including while idle or after `reset_inputs()`.
+The requested buffer bytes are the sum of `bindings[i].byte_size`, in addition to
+context and module overhead. Keeping several kernels alive retains each kernel's
+storage separately.
+
+Set `options.reuse_device_buffers = false` before compiling to allocate and free
+device buffers on each run instead. That explicit baseline releases buffer memory
+between calls at the cost of repeated allocation. Both modes still upload current
+host inputs and download output on every nonempty run. Scratch data stays on
+device between stages within a run. Neither mode caches host input values.
+
+## Stages and numerical behavior
+
+`GeneratedKernel::kernel_name` is the stem. CUDA entries are named
+`stem_stage_0`, `stem_stage_1`, and so on. `launches` gives their ordered grid,
+block, output count, destination and read buffers. All entries receive every
+binding in the original order: inputs, scratch, then output. Source-only callers
+must allocate those buffers and honor the launch order. Empty stages do not
+launch. Generation validates the exact stage dependencies against IR. The runtime
+checks declared launch metadata bounds, roles, producer order and device limits;
+it does not parse CUDA source to prove that the declarations match its accesses.
+A caller-supplied `GeneratedKernel` is trusted code and metadata, like native JIT
+input, not a sandbox.
+
+For a validated zero-output program with no launches, `compile` checks bindings
+and device availability but skips NVRTC, context creation and device resources.
+`run_into` still validates the output span and active inputs, then returns without
+allocation, transfer or launch. Its timing fields remain zero. This does not let
+nonempty outputs omit a launch plan.
+
+One GPU thread computes one output. Reduction and matmul inner loops remain
+sequential in row-major order. This implementation has no shared-memory tiling,
+parallel reduction or tensor-core path. It supports the same contiguous,
+shape-specialized float32 contract as CPU code, not dynamic shapes or new dtypes.
+
+CUDA arithmetic uses explicit round-to-nearest operations and preserves float
+constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without
+reassociation or relaxed math. Sum starts at positive zero. Mean divides by
+the float32 reduction count. Empty sum is positive zero, empty mean is NaN, and
+empty min/max is an error. Min/max propagate NaNs and select the right operand
+on signed-zero ties. Tests compare non-NaN results bit-for-bit and accept any NaN
+against NaN. Buffer reuse does not change arithmetic or ordering.
+
+## Timings and finite benchmark
+
+Build `example_cuda_bench`, then run `examples/cuda_bench` in the build directory.
+It exits after four cases: elementwise counts 256 and 1048576, 1024 by 1024 row
+sum, and 128 by 128 matmul. Each mode runs three warmups and fifteen samples.
+Baseline explicitly sets `reuse_device_buffers=false`; reuse sets true, which is
+also the API default. Both compile the same `GeneratedKernel`. Independent host
+loops compute expected results before measurement, and every result is checked
+bit-for-bit outside the timed call. No native JIT is needed.
+
+CSV output reports milliseconds. NVRTC and module load are single compile costs;
+allocation, upload, execution and download are medians of per-run
+`CudaJitKernel::timings()` values after warmup. Execution uses GPU events around
+stage launches only. Other components use monotonic host timers. Wall time is
+the median whole `run_into` duration, including validation, synchronization and
+cleanup, so it need not equal the sum of component medians. Allocation excludes
+cleanup and reused allocations are paid before measured samples. Upload and
+download include synchronous pageable-host copies. Do not compare event time
+alone to CPU end-to-end time.
+
+Run GPU benchmarks serially, without concurrent GPU tests or workloads. Record
+GPU, driver, toolkit, build configuration and sample counts with results. The
+benchmark is a baseline comparison, not a claim of peak throughput. Further
+optimization must follow the measured bottleneck without weakening strict math.
+
+## Measured baseline
+
+On 2026-10-17 at 22:28:19 UTC, the development RTX 3060 Ti (8 GiB, compute 8.6),
+driver 617.42, NVRTC 12.8.93 and MSVC 19.51 Release completed all bitwise checks.
+The run used three warmups and fifteen measured calls per case/mode after the
+caller-context stack fix, empty-plan fix and default-reuse change. The build and
+measurement held the same `intellect-build` mutex as build/test lanes to exclude
+their GPU work. The verified Release executable was newer than
+`examples/cuda_bench.cpp`, `src/cuda_jit.cpp` and `src/cuda_jit.hpp`.
+
+The local build command was:
+
+```sh
+cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4
+```
+
+The measurement wrapper invoked the following executable with a process-local
+cache path. It also checked source timestamps and saved source/binary hashes in
+`.enma/cuda-examples/benchmark-final.json`. The CSV is
+`.enma/cuda-examples/benchmark-isolated.csv`.
+
+```powershell
+$env:CUDA_CACHE_PATH = Join-Path $PWD '.enma/cuda-examples/driver-cache'
+New-Item -ItemType Directory -Force $env:CUDA_CACHE_PATH | Out-Null
+& '.\build\cuda-msvc\examples\Release\cuda_bench.exe' --require
+```
+
+`--require` makes unavailable CUDA prerequisites a failure rather than a skip.
+This run reused the existing driver-cache directory. Medians are in milliseconds:
+
+| Case | Mode | Allocation | Upload | GPU execution | Download | Whole call |
+|---|---|---:|---:|---:|---:|---:|
+| elementwise-256 | baseline | 0.034900 | 0.157900 | 0.009216 | 0.017800 | 0.313400 |
+| elementwise-256 | reuse | 0.000000 | 0.017300 | 0.008192 | 0.008800 | 0.047000 |
+| elementwise-1048576 | baseline | 0.122800 | 1.338100 | 0.034816 | 0.499200 | 2.442400 |
+| elementwise-1048576 | reuse | 0.000100 | 1.150400 | 0.034816 | 0.553700 | 1.869000 |
+| row-sum-1024x1024 | baseline | 0.058400 | 0.539100 | 0.163488 | 0.011300 | 0.955100 |
+| row-sum-1024x1024 | reuse | 0.000000 | 0.412200 | 0.162816 | 0.011500 | 0.601800 |
+| matmul-128x128x128 | baseline | 0.051700 | 0.192100 | 0.022208 | 0.025800 | 0.412000 |
+| matmul-128x128x128 | reuse | 0.000000 | 0.033500 | 0.015104 | 0.017600 | 0.074100 |
+
+Baseline/reuse whole-call ratios were 6.67, 1.31, 1.59 and 5.56 respectively.
+These are single-machine observations, not hardware-independent speedup factors.
+Baseline always ran before reuse, so run order does not isolate every clock/cache
+effect. This run replaces earlier measurements that predated the final runtime;
+exploratory runs with a different mutex also had unverified isolation.
+
+Single compile costs for this isolated run were:
+
+| Case | NVRTC baseline/reuse | Module load baseline/reuse |
+|---|---:|---:|
+| elementwise-256 | 23.341200 / 16.423000 | 0.424800 / 0.348300 |
+| elementwise-1048576 | 16.667700 / 17.150400 | 0.442600 / 0.425900 |
+| row-sum-1024x1024 | 26.961900 / 28.778500 | 0.400200 / 0.511500 |
+| matmul-128x128x128 | 29.275400 / 29.125000 | 0.443100 / 0.390500 |
+
+Compile costs occur before allocation reuse can matter. Module loads used the
+existing driver cache, and baseline ran first for every case. Neither compile-cost
+pair isolates an allocation-reuse benefit.
+
+For the large pointwise case, transfer time dominates GPU arithmetic. For small
+pointwise and matmul calls, host launch/copy/allocation overhead dominates the
+GPU-event time. Row reduction has a larger sequential GPU component but still
+spends more time in transfers and host overhead. Reuse is now the default for
+repeated calls, with the retained-memory tradeoff described above. The explicit
+false baseline remains available. Transfer and launch overhead are candidates
+for further measurement; these results do not justify changing reduction order
+or enabling FMA/relaxed math.
+
+[Back to the README](../README.md)

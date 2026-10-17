@@ -16,6 +16,16 @@ endforeach()
 
 project(intellect LANGUAGES CXX)
 
+option(INTELLECT_ENABLE_CUDA "Enable the NVRTC and CUDA Driver runtime" OFF)
+option(INTELLECT_REQUIRE_CUDA_TESTS "Fail CUDA hardware tests when prerequisites are unavailable" OFF)
+if(INTELLECT_REQUIRE_CUDA_TESTS AND NOT INTELLECT_ENABLE_CUDA)
+    message(FATAL_ERROR "INTELLECT_REQUIRE_CUDA_TESTS requires INTELLECT_ENABLE_CUDA")
+endif()
+if(INTELLECT_ENABLE_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+endif()
+include(cmake/CUDA.cmake)
+
 # Otherwise MinGW executables load whichever libstdc++-6.dll comes first on
 # PATH, and the copy shipped with Git for Windows is incompatible.
 if(MINGW)
@@ -36,11 +46,17 @@ add_library(intellect_core STATIC
     src/render/llvm.cpp
     src/render/validation.cpp
     src/jit.cpp
+    src/cuda_jit.cpp
+    src/render/cuda.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(intellect_core PUBLIC cxx_std_20)
 target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS})
+target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>)
+if(INTELLECT_ENABLE_CUDA)
+    target_link_libraries(intellect_core PUBLIC CUDA::nvrtc CUDA::cuda_driver)
+endif()
 set_target_properties(intellect_core PROPERTIES CXX_EXTENSIONS OFF)
 
 # Default compilers for JitKernel when JitOptions::compiler is empty. They are
@@ -64,6 +80,7 @@ endforeach()
 
 add_executable(intellect src/main.cpp)
 target_link_libraries(intellect PRIVATE intellect::intellect)
+intellect_configure_cuda_target(intellect)
 set_target_properties(intellect PROPERTIES CXX_EXTENSIONS OFF)
 
 include(CTest)

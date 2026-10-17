@@ -1,0 +1,824 @@
+#include "numeric_cases.hpp"
+#include <algorithm>
+#include <bit>
+#include <cfloat>
+#include <cstdio>
+#include <limits>
+static float bits_to_float(uint32_t bits) { return std::bit_cast<float>(bits); }
+// Every input and the output share shape; ref maps one element of each input
+// to the output element.
+struct ElementwiseCase {
+  std::string name;
+  std::vector<int> shape;
+  std::vector<std::vector<float>> inputs;
+  std::function<TensorPtr(const Tensors &)> build;
+  std::function<float(const float *)> ref;
+};
+
+static NumericCase elementwise_case(ElementwiseCase c) {
+  NumericCase out{c.name, {}, c.build, nullptr};
+  for (auto &values : c.inputs)
+    out.inputs.push_back({c.shape, values});
+  out.ref = [shape = c.shape, ref = c.ref](const Hosts &in) {
+    HostTensor r{shape, std::vector<float>(host_count(shape))};
+    std::vector<float> x(in.size());
+    for (size_t i = 0; i < r.values.size(); i++) {
+      for (size_t j = 0; j < in.size(); j++)
+        x[j] = in[j].values[i];
+      r.values[i] = ref(x.data());
+    }
+    return r;
+  };
+  return out;
+}
+
+static std::vector<float> ramp(size_t n, float start, float step) {
+  std::vector<float> v(n);
+  for (size_t i = 0; i < n; i++)
+    v[i] = start + step * static_cast<float>(i % 17) +
+           0.125f * static_cast<float>(i % 5);
+  return v;
+}
+
+static void broadcast_cases(std::vector<NumericCase> &cases);
+static void reduction_cases(std::vector<NumericCase> &cases);
+static void matmul_cases(std::vector<NumericCase> &cases);
+static void composed_cases(std::vector<NumericCase> &cases);
+static void random_cases(std::vector<NumericCase> &cases);
+
+std::vector<NumericCase> numeric_cases() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::vector<NumericCase> cases;
+  auto add = [&](ElementwiseCase c) {
+    cases.push_back(elementwise_case(std::move(c)));
+  };
+
+  add({"neuron", {3},
+       {{1.5f, 2.0f, 3.5f}, {0.5f, 0.1f, -0.5f}, {0.1f, 0.1f, 0.1f}},
+       [](const Tensors &t) { return t[0] * t[1] + t[2]; },
+       [](const float *x) { return x[0] * x[1] + x[2]; }});
+
+  std::vector<float> a6 = {1.5f, -2.25f, 3.0f, 0.1f, -7.0f, 1e-3f};
+  std::vector<float> b6 = {0.5f, 4.0f, -3.0f, 0.2f, 2.5f, 3e3f};
+  add({"add_2x3", {2, 3}, {a6, b6},
+       [](const Tensors &t) { return t[0] + t[1]; },
+       [](const float *x) { return x[0] + x[1]; }});
+  add({"sub_2x3", {2, 3}, {a6, b6},
+       [](const Tensors &t) { return t[0] - t[1]; },
+       [](const float *x) { return x[0] - x[1]; }});
+  add({"mul_2x3", {2, 3}, {a6, b6},
+       [](const Tensors &t) { return t[0] * t[1]; },
+       [](const float *x) { return x[0] * x[1]; }});
+  add({"div_2x3", {2, 3}, {a6, b6},
+       [](const Tensors &t) { return t[0] / t[1]; },
+       [](const float *x) { return x[0] / x[1]; }});
+  add({"mixed_2x3x4", {2, 3, 4},
+       {ramp(24, -3.0f, 0.5f), ramp(24, 1.0f, 0.25f), ramp(24, 2.0f, -0.75f),
+        ramp(24, 0.5f, 0.375f)},
+       [](const Tensors &t) { return (t[0] - t[1]) * t[2] / t[3] + t[0]; },
+       [](const float *x) { return (x[0] - x[1]) * x[2] / x[3] + x[0]; }});
+  add({"rank4_2x1x3x2", {2, 1, 3, 2},
+       {ramp(12, -1.0f, 0.3f), ramp(12, 2.0f, -0.2f), ramp(12, 0.0f, 1.1f)},
+       [](const Tensors &t) { return t[0] * t[1] - t[2]; },
+       [](const float *x) { return x[0] * x[1] - x[2]; }});
+  add({"large_1000", {1000},
+       {ramp(1000, -4.0f, 0.5f), ramp(1000, 0.25f, 0.125f),
+        ramp(1000, 3.0f, -0.0625f)},
+       [](const Tensors &t) { return t[0] * t[1] + t[2]; },
+       [](const float *x) { return x[0] * x[1] + x[2]; }});
+
+  std::vector<float> s5 = {1.0f, -2.0f, 0.3f, 8.0f, -0.0f};
+  add({"scalar_lhs_add", {5}, {s5},
+       [](const Tensors &t) { return tensor(2.5f) + t[0]; },
+       [](const float *x) { return 2.5f + x[0]; }});
+  add({"scalar_rhs_add", {5}, {s5},
+       [](const Tensors &t) { return t[0] + tensor(2.5f); },
+       [](const float *x) { return x[0] + 2.5f; }});
+  add({"scalar_lhs_sub", {5}, {s5},
+       [](const Tensors &t) { return tensor(10.0f) - t[0]; },
+       [](const float *x) { return 10.0f - x[0]; }});
+  add({"scalar_rhs_sub", {5}, {s5},
+       [](const Tensors &t) { return t[0] - tensor(0.75f); },
+       [](const float *x) { return x[0] - 0.75f; }});
+  add({"scalar_lhs_mul", {5}, {s5},
+       [](const Tensors &t) { return tensor(3.0f) * t[0]; },
+       [](const float *x) { return 3.0f * x[0]; }});
+  add({"scalar_rhs_div", {5}, {s5},
+       [](const Tensors &t) { return t[0] / tensor(4.0f); },
+       [](const float *x) { return x[0] / 4.0f; }});
+  add({"scalar_lhs_div", {5}, {s5},
+       [](const Tensors &t) { return tensor(3.0f) / t[0]; },
+       [](const float *x) { return 3.0f / x[0]; }});
+  add({"reciprocal", {3}, {{2.0f, 4.0f, 8.0f}},
+       [](const Tensors &t) { return tensor(1.0f) / t[0]; },
+       [](const float *x) { return 1.0f / x[0]; }});
+  add({"scalar_both_sides", {5}, {s5},
+       [](const Tensors &t) {
+         return tensor(3.0f) * t[0] * tensor(0.5f) - tensor(1.0f);
+       },
+       [](const float *x) { return 3.0f * x[0] * 0.5f - 1.0f; }});
+  add({"const_expr_broadcast", {5}, {s5},
+       [](const Tensors &t) { return (tensor(2.0f) * tensor(0.1f)) + t[0]; },
+       [](const float *x) {
+         volatile float two = 2.0f;
+         return (two * 0.1f) + x[0];
+       }});
+
+  add({"scalar_add", {}, {},
+       [](const Tensors &) { return tensor(2.0f) + tensor(3.0f); },
+       [](const float *) { return 5.0f; }});
+  add({"scalar_expr", {}, {},
+       [](const Tensors &) {
+         return (tensor(1.5f) * tensor(-2.0f)) / tensor(3.0f) - tensor(0.25f);
+       },
+       [](const float *) {
+         volatile float a = 1.5f;
+         return (a * -2.0f) / 3.0f - 0.25f;
+       }});
+  add({"scalar_inexact", {}, {},
+       [](const Tensors &) { return tensor(0.1f) + tensor(0.2f); },
+       [](const float *) {
+         volatile float a = 0.1f;
+         return a + 0.2f;
+       }});
+  add({"one_element", {1}, {{4.0f}, {-2.5f}},
+       [](const Tensors &t) { return t[0] * t[1]; },
+       [](const float *x) { return x[0] * x[1]; }});
+  add({"rank0_arrays", {}, {{5.0f}, {-0.5f}},
+       [](const Tensors &t) { return t[0] / t[1]; },
+       [](const float *x) { return x[0] / x[1]; }});
+
+  add({"empty_1d", {0}, {{}, {}},
+       [](const Tensors &t) { return t[0] + t[1]; },
+       [](const float *x) { return x[0] + x[1]; }});
+  add({"empty_3d", {2, 0, 3}, {{}},
+       [](const Tensors &t) { return t[0] * tensor(2.0f); },
+       [](const float *x) { return x[0] * 2.0f; }});
+
+  // Constants: emitted alone (scalar output) and inside the loop.
+  const std::vector<uint32_t> constant_bits = {
+      0x3f800001, 0x3dd9cb81, 0x5d68bcf0, 0x4b800000, 0x4b189680, 0x3dcccccd,
+      0x00000001, 0x007fffff, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000,
+      0x80000000, 0x00000000, 0xbf800000, 0x4f000000, 0xcf000000, 0x5f800000};
+  for (uint32_t bits : constant_bits) {
+    char name[32];
+    std::snprintf(name, sizeof name, "const_%08x", static_cast<unsigned>(bits));
+    float c = bits_to_float(bits);
+    add({name, {}, {},
+         [c](const Tensors &) { return tensor(c); },
+         [c](const float *) { return c; }});
+  }
+  for (uint32_t bits : {0x3f800001u, 0x3dd9cb81u, 0x7f800000u, 0x7fc00000u,
+                        0x80000000u, 0x00000001u}) {
+    char name[32];
+    std::snprintf(name, sizeof name, "loop_const_%08x",
+                  static_cast<unsigned>(bits));
+    float c = bits_to_float(bits);
+    add({name, {4}, {{1.0f, -1.0f, 0.0f, -0.0f}},
+         [c](const Tensors &t) { return t[0] * tensor(c); },
+         [c](const float *x) { return x[0] * c; }});
+  }
+
+  // Division by zero, folded and at run time.
+  add({"one_div_zero", {}, {},
+       [](const Tensors &) { return tensor(1.0f) / tensor(0.0f); },
+       [inf](const float *) { return inf; }});
+  add({"neg_one_div_zero", {}, {},
+       [](const Tensors &) { return tensor(-1.0f) / tensor(0.0f); },
+       [inf](const float *) { return -inf; }});
+  add({"one_div_neg_zero", {}, {},
+       [](const Tensors &) { return tensor(1.0f) / tensor(-0.0f); },
+       [inf](const float *) { return -inf; }});
+  add({"zero_div_zero", {}, {},
+       [](const Tensors &) { return tensor(0.0f) / tensor(0.0f); },
+       [nan](const float *) { return nan; }});
+  add({"array_div_zero", {6}, {{1.0f, -1.0f, 0.0f, -0.0f, inf, nan}},
+       [](const Tensors &t) { return t[0] / tensor(0.0f); },
+       [](const float *x) {
+         volatile float zero = 0.0f;
+         return x[0] / zero;
+       }});
+  add({"div_special", {6},
+       {{1.0f, -1.0f, 0.0f, inf, 1.0f, 3.0f},
+        {0.0f, -0.0f, 0.0f, inf, inf, 7.0f}},
+       [](const Tensors &t) { return t[0] / t[1]; },
+       [](const float *x) { return x[0] / x[1]; }});
+
+  // Identities that are wrong under IEEE for NaN, infinities or -0 must not
+  // be applied; the safe ones must not change any value.
+  std::vector<float> sp = {inf,   -inf, nan,     -0.0f,
+                           0.0f, 1.5f, FLT_MAX, bits_to_float(0x80000001)};
+  using Binary = std::function<TensorPtr(const TensorPtr &)>;
+  using Ref = std::function<float(float)>;
+  auto special = [&](const char *name, Binary build, Ref ref) {
+    add({name, {8}, {sp},
+         [build](const Tensors &t) { return build(t[0]); },
+         [ref](const float *x) { return ref(x[0]); }});
+  };
+  // volatile keeps the host compiler from applying the same identities.
+  static volatile float zero = 0.0f, negzero = -0.0f, one = 1.0f, two = 2.0f,
+                        negone = -1.0f;
+  special("ident_mul_zero", [](auto &a) { return a * tensor(0.0f); },
+          [](float x) { return x * zero; });
+  special("ident_zero_mul", [](auto &a) { return tensor(0.0f) * a; },
+          [](float x) { return zero * x; });
+  special("ident_mul_neg_zero", [](auto &a) { return a * tensor(-0.0f); },
+          [](float x) { return x * negzero; });
+  special("ident_self_sub", [](auto &a) { return a - a; },
+          [](float x) {
+            volatile float y = x;
+            return x - y;
+          });
+  special("ident_add_zero", [](auto &a) { return a + tensor(0.0f); },
+          [](float x) { return x + zero; });
+  special("ident_zero_add", [](auto &a) { return tensor(0.0f) + a; },
+          [](float x) { return zero + x; });
+  special("ident_add_neg_zero", [](auto &a) { return a + tensor(-0.0f); },
+          [](float x) { return x + negzero; });
+  special("ident_sub_zero", [](auto &a) { return a - tensor(0.0f); },
+          [](float x) { return x - zero; });
+  special("ident_sub_neg_zero", [](auto &a) { return a - tensor(-0.0f); },
+          [](float x) { return x - negzero; });
+  special("ident_zero_sub", [](auto &a) { return tensor(0.0f) - a; },
+          [](float x) { return zero - x; });
+  special("ident_mul_one", [](auto &a) { return a * tensor(1.0f); },
+          [](float x) { return x * one; });
+  special("ident_one_mul", [](auto &a) { return tensor(1.0f) * a; },
+          [](float x) { return one * x; });
+  special("ident_div_one", [](auto &a) { return a / tensor(1.0f); },
+          [](float x) { return x / one; });
+  special("ident_one_div", [](auto &a) { return tensor(1.0f) / a; },
+          [](float x) { return one / x; });
+  special("ident_mul_two", [](auto &a) { return a * tensor(2.0f); },
+          [](float x) { return x * two; });
+  special("ident_two_mul", [](auto &a) { return tensor(2.0f) * a; },
+          [](float x) { return two * x; });
+  special("ident_mul_neg_one", [](auto &a) { return a * tensor(-1.0f); },
+          [](float x) { return x * negone; });
+  special("ident_self_div", [](auto &a) { return a / a; },
+          [](float x) {
+            volatile float y = x;
+            return x / y;
+          });
+  special("ident_self_add", [](auto &a) { return a + a; },
+          [](float x) {
+            volatile float y = x;
+            return x + y;
+          });
+  add({"shape_kept_after_folding", {2}, {{1.0f, 2.0f}},
+       [](const Tensors &t) { return t[0] * tensor(0.0f) + tensor(0.0f); },
+       [](const float *x) { return x[0] * zero + zero; }});
+
+  // Shared and duplicated subexpressions.
+  std::vector<float> p4 = {1.0f, -2.0f, 0.5f, 3.0f};
+  std::vector<float> q4 = {2.0f, 0.25f, -1.5f, 4.0f};
+  add({"shared_square", {4}, {p4, q4},
+       [](const Tensors &t) {
+         auto s = t[0] + t[1];
+         return s * s;
+       },
+       [](const float *x) {
+         float s = x[0] + x[1];
+         return s * s;
+       }});
+  add({"duplicate_square", {4}, {p4, q4},
+       [](const Tensors &t) { return (t[0] + t[1]) * (t[0] + t[1]); },
+       [](const float *x) { return (x[0] + x[1]) * (x[0] + x[1]); }});
+  add({"shared_deep", {4}, {p4, q4},
+       [](const Tensors &t) {
+         auto s = t[0] * t[1];
+         auto u = s + s;
+         return u * s - s;
+       },
+       [](const float *x) {
+         float s = x[0] * x[1];
+         float u = s + s;
+         return u * s - s;
+       }});
+
+  // Argument counts around both ABIs' register limits.
+  for (int n : {4, 5, 6, 7, 9, 12}) {
+    std::vector<std::vector<float>> inputs;
+    for (int k = 0; k < n; k++)
+      inputs.push_back(ramp(3, 1.0f + static_cast<float>(k), 0.5f));
+    auto chain_op = [](int k) { return k % 4; };
+    add({"inputs_" + std::to_string(n), {3}, inputs,
+         [n, chain_op](const Tensors &t) {
+           auto acc = t[0];
+           for (int k = 1; k < n; k++) {
+             switch (chain_op(k)) {
+             case 0: acc = acc + t[k]; break;
+             case 1: acc = acc * t[k]; break;
+             case 2: acc = acc - t[k]; break;
+             default: acc = acc / t[k]; break;
+             }
+           }
+           return acc;
+         },
+         [n, chain_op](const float *x) {
+           float acc = x[0];
+           for (int k = 1; k < n; k++) {
+             switch (chain_op(k)) {
+             case 0: acc = acc + x[k]; break;
+             case 1: acc = acc * x[k]; break;
+             case 2: acc = acc - x[k]; break;
+             default: acc = acc / x[k]; break;
+             }
+           }
+           return acc;
+         }});
+  }
+
+  // Register pressure: more simultaneously live values than xmm registers.
+  add({"pressure_chain", {2}, {{1.0f, 1.0f}, {2.0f, 2.0f}},
+       [](const Tensors &t) {
+         auto common = t[0] + t[1];
+         auto expr = common;
+         for (int i = 0; i < 20; i++)
+           expr = expr + t[0];
+         return expr + common;
+       },
+       [](const float *x) {
+         float common = x[0] + x[1];
+         float expr = common;
+         for (int i = 0; i < 20; i++)
+           expr = expr + x[0];
+         return expr + common;
+       }});
+  add({"pressure_live20", {3}, {{1.0f, -0.5f, 2.0f}, {0.25f, 3.0f, -1.0f}},
+       [](const Tensors &t) {
+         Tensors v{t[0] + t[1]};
+         for (int i = 1; i < 20; i++)
+           v.push_back(v.back() * tensor(0.5f + static_cast<float>(i)) + t[0]);
+         TensorPtr sum = v[19];
+         for (int i = 18; i >= 0; i--)
+           sum = v[i] + sum;
+         return sum;
+       },
+       [](const float *x) {
+         float v[20];
+         v[0] = x[0] + x[1];
+         for (int i = 1; i < 20; i++)
+           v[i] = v[i - 1] * (0.5f + static_cast<float>(i)) + x[0];
+         float sum = v[19];
+         for (int i = 18; i >= 0; i--)
+           sum = v[i] + sum;
+         return sum;
+       }});
+  add({"pressure_constants", {2}, {{1.5f, -2.0f}},
+       [](const Tensors &t) {
+         TensorPtr sum = tensor(24.0f);
+         for (int i = 23; i >= 0; i--)
+           sum = tensor(static_cast<float>(i) + 0.25f) + sum;
+         return sum * t[0];
+       },
+       [](const float *x) {
+         volatile float start = 24.0f;
+         float sum = start;
+         for (int i = 23; i >= 0; i--)
+           sum = (static_cast<float>(i) + 0.25f) + sum;
+         return sum * x[0];
+       }});
+
+  for (int n : {255, 256, 257})
+    add({"launch_count_" + std::to_string(n), {n}, {ramp(n, -2.0f, 0.125f)},
+         [](const Tensors &t) { return t[0] * tensor(0.5f) + tensor(1.0f); },
+         [](const float *x) { return x[0] * 0.5f + 1.0f; }});
+  add({"no_fma_cancellation", {1},
+       {{bits_to_float(0x3f800001)}, {bits_to_float(0x3f7ffffe)}, {-1.0f}},
+       [](const Tensors &t) { return t[0] * t[1] + t[2]; },
+       [](const float *x) { volatile float p = x[0] * x[1]; return p + x[2]; }});
+  broadcast_cases(cases);
+  reduction_cases(cases);
+  matmul_cases(cases);
+  composed_cases(cases);
+  random_cases(cases);
+  return cases;
+}
+
+static HostTensor ramp_tensor(std::vector<int> shape, float start, float step) {
+  size_t n = host_count(shape);
+  return {std::move(shape), ramp(n, start, step)};
+}
+
+static TensorPtr apply_binary(char op, const TensorPtr &a, const TensorPtr &b) {
+  switch (op) {
+  case '+': return a + b;
+  case '-': return a - b;
+  case '*': return a * b;
+  default: return a / b;
+  }
+}
+
+static std::string kind_name(ReduceKind kind) {
+  switch (kind) {
+  case ReduceKind::Sum: return "sum";
+  case ReduceKind::Mean: return "mean";
+  case ReduceKind::Min: return "min";
+  case ReduceKind::Max: return "max";
+  }
+  return "?";
+}
+
+static const ReduceKind all_kinds[] = {ReduceKind::Sum, ReduceKind::Mean,
+                                       ReduceKind::Min, ReduceKind::Max};
+
+static void broadcast_cases(std::vector<NumericCase> &cases) {
+  auto binary = [&](const std::string &name, char op, std::vector<int> a,
+                    std::vector<int> b) {
+    cases.push_back({"bcast_" + name,
+                     {ramp_tensor(a, -1.5f, 0.75f), ramp_tensor(b, 2.0f, -0.375f)},
+                     [op](const Tensors &t) { return apply_binary(op, t[0], t[1]); },
+                     [op](const Hosts &h) { return host_binary(op, h[0], h[1]); }});
+  };
+  binary("rank0_lhs", '+', {}, {3});
+  binary("rank0_rhs", '*', {2, 3}, {});
+  binary("row", '+', {2, 3}, {3});
+  binary("col_row", '*', {2, 1}, {1, 3});
+  binary("singleton_lhs", '/', {1}, {4});
+  binary("singleton_rhs", '-', {4}, {1});
+  binary("multi_axes", '-', {2, 1, 4}, {3, 1});
+  binary("rank4", '+', {2, 1, 3, 1}, {1, 4, 1, 2});
+  binary("lower_rank_middle", '/', {3, 1}, {2, 3, 4});
+  binary("zero_rows", '+', {0, 3}, {1, 3});
+  binary("zero_with_one", '*', {2, 0}, {2, 1});
+  binary("zero_with_rank0", '-', {0}, {});
+
+  cases.push_back({"bcast_with_constant",
+                   {ramp_tensor({2, 1}, 1.0f, 0.5f), ramp_tensor({3}, -1.0f, 0.25f)},
+                   [](const Tensors &t) { return (t[0] + tensor(1.0f)) * t[1]; },
+                   [](const Hosts &h) {
+                     return host_binary('*', host_binary('+', h[0], host_scalar(1.0f)),
+                                        h[1]);
+                   }});
+  cases.push_back({"bcast_chain",
+                   {ramp_tensor({2, 1, 3}, 0.5f, 0.5f), ramp_tensor({4, 1}, -2.0f, 1.0f),
+                    ramp_tensor({3}, 3.0f, -0.5f)},
+                   [](const Tensors &t) { return t[0] * t[1] - t[2] / t[1]; },
+                   [](const Hosts &h) {
+                     return host_binary('-', host_binary('*', h[0], h[1]),
+                                        host_binary('/', h[2], h[1]));
+                   }});
+  // One input read with two different index maps in the same stage.
+  cases.push_back({"bcast_self_transposed", {ramp_tensor({3, 1}, 1.0f, 1.0f),
+                                                {{1, 3}, {1.0f, 1.0f, 1.0f}}},
+                   [](const Tensors &t) {
+                     auto row = t[0] * t[1];
+                     return t[0] - row;
+                   },
+                   [](const Hosts &h) {
+                     return host_binary('-', h[0], host_binary('*', h[0], h[1]));
+                   }});
+}
+
+static void reduction_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(7);
+  using Axes = std::optional<std::vector<int>>;
+  for (ReduceKind kind : all_kinds) {
+    std::string k = kind_name(kind);
+    bool extremum = kind == ReduceKind::Min || kind == ReduceKind::Max;
+    auto add = [&](const std::string &name, std::vector<int> shape, Axes axes,
+                   bool keepdims, std::vector<int> normalized) {
+      cases.push_back({"reduce_" + k + "_" + name, {host_random(rng, shape)},
+                       [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+                       [=](const Hosts &h) {
+                         return host_reduce(h[0], kind, normalized, keepdims);
+                       }});
+    };
+    add("all", {2, 3, 4}, std::nullopt, false, {0, 1, 2});
+    add("all_keepdims", {2, 3, 4}, std::nullopt, true, {0, 1, 2});
+    add("last_negative", {2, 3, 4}, std::vector<int>{-1}, false, {2});
+    add("first", {2, 3, 4}, std::vector<int>{0}, false, {0});
+    add("outer_unsorted_keepdims", {2, 3, 4}, std::vector<int>{2, 0}, true, {0, 2});
+    add("negative_pair", {2, 3, 4}, std::vector<int>{-3, -2}, false, {0, 1});
+    add("middle_rank4", {2, 3, 2, 2}, std::vector<int>{1, 2}, false, {1, 2});
+    add("empty_axes_identity", {2, 3}, std::vector<int>{}, false, {});
+    add("empty_axes_keepdims", {2, 3}, std::vector<int>{}, true, {});
+    add("rank0", {}, std::nullopt, false, {});
+    add("rank0_keepdims", {}, std::nullopt, true, {});
+    cases.push_back({"reduce_" + k + "_negative_zero_identity", {{{}, {-0.0f}}},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::nullopt); },
+                     [](const Hosts &h) { return h[0]; }});
+    add("one_element", {1}, std::nullopt, false, {0});
+    add("long_rows", {3, 50}, std::vector<int>{1}, false, {1});
+    add("empty_output", {0, 3}, std::vector<int>{1}, false, {1});
+    if (!extremum) {
+      // R == 0: Sum gives +0 and Mean gives NaN, without reading the input.
+      add("empty_domain", {0, 3}, std::vector<int>{0}, false, {0});
+      add("empty_domain_all", {2, 0}, std::nullopt, true, {0, 1});
+    }
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    HostTensor specials{{7, 3},
+                        {nan, 1.0f, 2.0f, 1.0f, nan, 2.0f, 1.0f, 2.0f, nan,
+                         0.0f, -0.0f, -0.0f, -0.0f, 0.0f, 0.0f, inf, -inf, 3.0f,
+                         -0.0f, -0.0f, -0.0f}};
+    // Rows: NaN first, middle, last; +0 -0 -0; -0 +0 +0; inf -inf 3; -0 -0 -0.
+    HostTensor zeros_and_infs{{2, 3}, {0.0f, -0.0f, -0.0f, inf, -inf, 3.0f}};
+    cases.push_back({"reduce_" + k + "_specials", {specials},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{1}); },
+                     [kind](const Hosts &h) { return host_reduce(h[0], kind, {1}, false); }});
+    cases.push_back({"reduce_" + k + "_signed_zero_columns", {zeros_and_infs},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{0}); },
+                     [kind](const Hosts &h) { return host_reduce(h[0], kind, {0}, false); }});
+  }
+
+  // The convenience spellings build the same reductions.
+  auto x = host_random(rng, {2, 3});
+  cases.push_back({"reduce_sugar_free", {x},
+                   [](const Tensors &t) {
+                     return sum(t[0]) + mean(t[0], {1}) * (min)(t[0], {-1}) -
+                            (max)(t[0], {1}, false) + (max)(t[0]) / (min)(t[0]);
+                   },
+                   [](const Hosts &h) {
+                     auto r = [&](ReduceKind k, std::vector<int> axes) {
+                       return host_reduce(h[0], k, axes, false);
+                     };
+                     using K = ReduceKind;
+                     return host_binary(
+                         '+',
+                         host_binary('-',
+                                     host_binary('+', r(K::Sum, {0, 1}),
+                                                 host_binary('*', r(K::Mean, {1}),
+                                                             r(K::Min, {1}))),
+                                     r(K::Max, {1})),
+                         host_binary('/', r(K::Max, {0, 1}), r(K::Min, {0, 1})));
+                   }});
+  cases.push_back({"reduce_sugar_member", {x},
+                   [](const Tensors &t) {
+                     return t[0]->sum({0}, true) + t[0]->mean() - (t[0]->min)({1}, true) *
+                                                                      (t[0]->max)() +
+                            t[0]->reduce(ReduceKind::Mean, std::nullopt, true);
+                   },
+                   [](const Hosts &h) {
+                     using K = ReduceKind;
+                     auto r = [&](K k, std::vector<int> axes, bool keep) {
+                       return host_reduce(h[0], k, axes, keep);
+                     };
+                     auto left = host_binary('+', r(K::Sum, {0}, true), r(K::Mean, {0, 1}, false));
+                     auto right = host_binary('*', r(K::Min, {1}, true), r(K::Max, {0, 1}, false));
+                     return host_binary('+', host_binary('-', left, right),
+                                        r(K::Mean, {0, 1}, true));
+                   }});
+}
+
+static void matmul_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(11);
+  auto mm = [&](const std::string &name, std::vector<int> a, std::vector<int> b) {
+    cases.push_back({"matmul_" + name, {host_random(rng, a), host_random(rng, b)},
+                     [](const Tensors &t) { return matmul(t[0], t[1]); },
+                     [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  };
+  mm("vec_vec", {3}, {3});
+  mm("vec_mat", {3}, {3, 2});
+  mm("mat_vec", {2, 3}, {3});
+  mm("mat_mat", {2, 3}, {3, 4});
+  mm("outer_k1", {3, 1}, {1, 4});
+  mm("one_by_one", {1, 1}, {1, 1});
+  mm("batch_lhs", {2, 2, 3}, {3, 2});
+  mm("batch_rhs", {2, 3}, {2, 3, 2});
+  mm("batch_both", {2, 2, 3}, {2, 3, 2});
+  mm("batch_broadcast", {2, 1, 2, 3}, {3, 3, 2});
+  mm("batch_broadcast_ones", {1, 2, 2, 3}, {3, 1, 3, 2});
+  mm("vec_batch", {3}, {2, 3, 4});
+  mm("batch_vec", {2, 4, 3}, {3});
+  mm("long_k", {2, 40}, {40, 3});
+  // K == 0 gives +0 without reading either input (the driver passes NULL).
+  mm("k0", {2, 0}, {0, 3});
+  mm("k0_vec_vec", {0}, {0});
+  mm("k0_batch", {2, 1, 0}, {0, 2});
+  mm("m0", {0, 3}, {3, 2});
+  mm("n0", {2, 3}, {3, 0});
+  mm("batch0", {0, 2, 3}, {3, 2});
+
+  cases.push_back({"matmul_member", {host_random(rng, {2, 3}), host_random(rng, {3, 2})},
+                   [](const Tensors &t) { return t[0]->matmul(t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  // Products that round: a fused multiply-add would change the last bits.
+  HostTensor a{{1, 3}, {1.0f / 3.0f, 1.0f / 7.0f, 1.0f / 11.0f}};
+  HostTensor b{{3, 1}, {3.0f, 7.0f, -11.0f}};
+  cases.push_back({"matmul_no_fma", {a, b},
+                   [](const Tensors &t) { return matmul(t[0], t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  HostTensor sa{{2, 2}, {-0.0f, -0.0f, inf, 1.0f}};
+  HostTensor sb{{2, 2}, {0.0f, nan, 0.0f, 1.0f}};
+  cases.push_back({"matmul_specials", {sa, sb},
+                   [](const Tensors &t) { return matmul(t[0], t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+}
+
+static void composed_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(13);
+  auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  using K = ReduceKind;
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({"composed_" + name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+
+  add("linear_bias_sum", {r({3, 4}), r({4, 2}), r({2})},
+      [](const Tensors &t) { return sum(matmul(t[0], t[1]) + t[2], {-1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_binary('+', host_matmul(h[0], h[1]), h[2]), K::Sum, {1}, false);
+      });
+  add("center_rows", {r({2, 5})},
+      [](const Tensors &t) { return t[0] - mean(t[0], {-1}, true); },
+      [](const Hosts &h) {
+        return host_binary('-', h[0], host_reduce(h[0], K::Mean, {1}, true));
+      });
+  add("shared_matmul", {r({3, 4}), r({4, 2})},
+      [](const Tensors &t) {
+        auto h = matmul(t[0], t[1]);
+        return sum(h, {1}) + (max)(h, {1});
+      },
+      [](const Hosts &h) {
+        auto m = host_matmul(h[0], h[1]);
+        return host_binary('+', host_reduce(m, K::Sum, {1}, false),
+                           host_reduce(m, K::Max, {1}, false));
+      });
+  add("shared_elementwise", {r({2, 3}), r({2, 3})},
+      [](const Tensors &t) {
+        auto s = t[0] * t[1] + t[0];
+        return s - sum(s, {0}) * (min)(s);
+      },
+      [](const Hosts &h) {
+        auto s = host_binary('+', host_binary('*', h[0], h[1]), h[0]);
+        return host_binary('-', s,
+                           host_binary('*', host_reduce(s, K::Sum, {0}, false),
+                                       host_reduce_all(s, K::Min)));
+      });
+  add("nested_reduce", {r({2, 3, 4})},
+      [](const Tensors &t) { return sum((max)(t[0], {2}), {0}); },
+      [](const Hosts &h) {
+        return host_reduce(host_reduce(h[0], K::Max, {2}, false), K::Sum, {0}, false);
+      });
+  add("matmul_chain", {r({2, 3}), r({3, 4}), r({4, 2})},
+      [](const Tensors &t) { return matmul(matmul(t[0], t[1]), t[2]); },
+      [](const Hosts &h) { return host_matmul(host_matmul(h[0], h[1]), h[2]); });
+  add("reduce_feeds_matmul", {r({3, 4}), r({4, 2})},
+      [](const Tensors &t) { return matmul(mean(t[0], {0}), t[1]); },
+      [](const Hosts &h) { return host_matmul(host_reduce(h[0], K::Mean, {0}, false), h[1]); });
+  add("expression_operands", {r({2, 3}), r({2, 3}), r({3, 2})},
+      [](const Tensors &t) { return matmul(t[0] + t[1], t[2] * tensor(0.5f)); },
+      [](const Hosts &h) {
+        return host_matmul(host_binary('+', h[0], h[1]),
+                           host_binary('*', h[2], host_scalar(0.5f)));
+      });
+  add("same_input_both_sides", {r({3, 3})},
+      [](const Tensors &t) { return matmul(t[0], t[0]) - t[0]; },
+      [](const Hosts &h) { return host_binary('-', host_matmul(h[0], h[0]), h[0]); });
+  add("intern_axes", {r({2, 2})},
+      [](const Tensors &t) { return sum(t[0], {0}) - sum(t[0], {1}); },
+      [](const Hosts &h) {
+        return host_binary('-', host_reduce(h[0], K::Sum, {0}, false),
+                           host_reduce(h[0], K::Sum, {1}, false));
+      });
+  add("intern_kinds", {r({2, 3})},
+      [](const Tensors &t) {
+        return sum(t[0], {1}) + (max)(t[0], {1}) - (min)(t[0], {1}) * mean(t[0], {1});
+      },
+      [](const Hosts &h) {
+        auto red = [&](K k) { return host_reduce(h[0], k, {1}, false); };
+        return host_binary('-', host_binary('+', red(K::Sum), red(K::Max)),
+                           host_binary('*', red(K::Min), red(K::Mean)));
+      });
+  add("intern_keepdims", {r({2, 3})},
+      [](const Tensors &t) { return sum(t[0], {1}, true) + sum(t[0], {1}); },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(h[0], K::Sum, {1}, true),
+                           host_reduce(h[0], K::Sum, {1}, false));
+      });
+  add("normalize_rows", {r({3, 4})},
+      [](const Tensors &t) { return (t[0] - (max)(t[0], {1}, true)) / sum(t[0], {1}, true); },
+      [](const Hosts &h) {
+        return host_binary('/', host_binary('-', h[0], host_reduce(h[0], K::Max, {1}, true)),
+                           host_reduce(h[0], K::Sum, {1}, true));
+      });
+  add("reduce_of_broadcast", {r({2, 1}), r({3})},
+      [](const Tensors &t) { return sum(t[0] * t[1], {0}); },
+      [](const Hosts &h) { return host_reduce(host_binary('*', h[0], h[1]), K::Sum, {0}, false); });
+  add("scalar_results", {r({4}), r({2, 2})},
+      [](const Tensors &t) { return mean(t[0]) * tensor(2.0f) + sum(t[1]) - (min)(t[0]); },
+      [](const Hosts &h) {
+        return host_binary('-',
+                           host_binary('+', host_binary('*', host_reduce_all(h[0], K::Mean),
+                                                        host_scalar(2.0f)),
+                                       host_reduce_all(h[1], K::Sum)),
+                           host_reduce_all(h[0], K::Min));
+      });
+  add("batched_attention_like", {r({2, 3, 4}), r({2, 4, 3}), r({3})},
+      [](const Tensors &t) {
+        auto scores = matmul(t[0], t[1]) - t[2];
+        return matmul(scores / sum(scores, {-1}, true), t[0]);
+      },
+      [](const Hosts &h) {
+        auto scores = host_binary('-', host_matmul(h[0], h[1]), h[2]);
+        return host_matmul(host_binary('/', scores, host_reduce(scores, K::Sum, {2}, true)),
+                           h[0]);
+      });
+  add("empty_stage_feeds_output", {r({0, 3}), r({3})},
+      [](const Tensors &t) { return sum(t[0], {0}) + t[1]; },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(h[0], K::Sum, {0}, false), h[1]);
+      });
+}
+
+// Deterministic random graphs over small shapes, checked against the host
+// reference like every other case.
+static void random_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(20261017);
+  auto dims = [&](int rank, int lo, int hi) {
+    std::vector<int> s(static_cast<size_t>(rank));
+    for (int &d : s)
+      d = lo + rng.below(hi - lo + 1);
+    return s;
+  };
+  // A shape that broadcasts to target: leading dims dropped, others set to 1.
+  auto broadcastable = [&](const std::vector<int> &target) {
+    size_t drop = static_cast<size_t>(rng.below(static_cast<int>(target.size()) + 1));
+    std::vector<int> s(target.begin() + static_cast<long>(drop), target.end());
+    for (int &d : s)
+      if (rng.below(3) == 0)
+        d = 1;
+    return s;
+  };
+  const char ops[] = {'+', '-', '*', '/'};
+  for (int i = 0; i < 32; i++) {
+    std::string name = "random_" + std::to_string(i);
+    switch (i % 4) {
+    case 0: {
+      auto out = dims(rng.below(4), 1, 3);
+      auto a = broadcastable(out), b = broadcastable(out);
+      char op = ops[rng.below(4)];
+      cases.push_back({name + "_broadcast", {host_random(rng, a), host_random(rng, b)},
+                       [op](const Tensors &t) { return apply_binary(op, t[0], t[1]); },
+                       [op](const Hosts &h) { return host_binary(op, h[0], h[1]); }});
+      break;
+    }
+    case 1: {
+      int rank = 1 + rng.below(3);
+      auto shape = dims(rank, 1, 4);
+      std::vector<int> axes, normalized;
+      for (int axis = 0; axis < rank; axis++)
+        if (rng.below(2)) {
+          normalized.push_back(axis);
+          axes.push_back(rng.below(2) ? axis - rank : axis);
+        }
+      if (rng.below(2))
+        std::reverse(axes.begin(), axes.end());
+      bool keepdims = rng.below(2) == 0;
+      ReduceKind kind = all_kinds[rng.below(4)];
+      cases.push_back({name + "_reduce_" + kind_name(kind), {host_random(rng, shape)},
+                       [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+                       [=](const Hosts &h) {
+                         return host_reduce(h[0], kind, normalized, keepdims);
+                       }});
+      break;
+    }
+    case 2: {
+      auto batch = dims(rng.below(3), 1, 3);
+      int m = 1 + rng.below(3), k = rng.below(4), n = 1 + rng.below(3);
+      std::vector<int> a = broadcastable(batch), b = broadcastable(batch);
+      if (rng.below(4) == 0) {
+        a = {k};
+      } else {
+        a.push_back(m);
+        a.push_back(k);
+      }
+      if (rng.below(4) == 0) {
+        b = {k};
+      } else {
+        b.push_back(k);
+        b.push_back(n);
+      }
+      cases.push_back({name + "_matmul", {host_random(rng, a), host_random(rng, b)},
+                       [](const Tensors &t) { return matmul(t[0], t[1]); },
+                       [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+      break;
+    }
+    default: {
+      int m = 1 + rng.below(3), k = 1 + rng.below(3), n = 1 + rng.below(3);
+      ReduceKind kind = all_kinds[rng.below(4)];
+      int axis = rng.below(2) ? -1 : 0;
+      int normalized = axis < 0 ? 1 : 0;
+      char op = ops[rng.below(3)];
+      cases.push_back({name + "_composed_" + kind_name(kind),
+                       {host_random(rng, {m, k}), host_random(rng, {k, n}),
+                        host_random(rng, {n})},
+                       [=](const Tensors &t) {
+                         return reduce(apply_binary(op, matmul(t[0], t[1]), t[2]), kind,
+                                       std::vector<int>{axis});
+                       },
+                       [=](const Hosts &h) {
+                         return host_reduce(host_binary(op, host_matmul(h[0], h[1]), h[2]),
+                                            kind, {normalized}, false);
+                       }});
+      break;
+    }
+    }
+  }
+}

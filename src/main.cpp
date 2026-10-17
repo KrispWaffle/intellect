@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include <charconv>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -6,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-// Source emission is the default; native compilation requires --run.
+// Source emission is the default; compilation requires --run.
 
 struct Example {
   std::shared_ptr<Tensor> output;
@@ -54,9 +55,10 @@ static const char *usage =
     "                   mul-add:          out = a * b + a\n"
     "                   matmul, reduction (row sums), broadcast\n"
     "  --run            compile once and print output values instead of source\n"
-    "  --compiler FILE  GCC-compatible driver executable for --run\n"
-    "  --work-root DIR  JIT artifact parent directory for --run\n"
-    "  --emit KIND      c (default), llvm or asm\n"
+    "  --compiler FILE  GCC-compatible driver for native --run\n"
+    "  --work-root DIR  JIT artifact parent directory for native --run\n"
+    "  --device INDEX   CUDA device for --emit cuda --run (default: 0)\n"
+    "  --emit KIND      c (default), llvm, asm or cuda\n"
     "  --name SYMBOL    kernel function name (default: kernel)\n"
     "  --output FILE    write the source to FILE instead of stdout\n"
     "  --no-opt         skip graph optimization\n"
@@ -106,7 +108,9 @@ int main(int argc, char **argv) {
   std::string output_path;
   bool show_bindings = false;
   bool run = false;
-  std::string compiler, work_root;
+  bool has_device = false, has_compiler = false, has_work_root = false;
+  std::string compiler, work_root, device;
+  CudaJitOptions cuda_options;
   JitOptions jit_options;
   GenerateOptions options;
 
@@ -139,11 +143,17 @@ int main(int argc, char **argv) {
     } else if (arg == "--run") {
       run = true;
     } else if (arg == "--compiler") {
+      has_compiler = true;
       if (!value(compiler))
         return usage_error("--compiler needs a value");
     } else if (arg == "--work-root") {
+      has_work_root = true;
       if (!value(work_root))
         return usage_error("--work-root needs a value");
+    } else if (arg == "--device") {
+      has_device = true;
+      if (!value(device))
+        return usage_error("--device needs a value");
     } else if (arg == "--no-opt") {
       options.optimize = false;
     } else if (arg == "--bindings") {
@@ -181,9 +191,23 @@ int main(int argc, char **argv) {
     options.backend = genType::LLVM;
   else if (emit == "asm")
     options.backend = genType::ASM;
+  else if (emit == "cuda")
+    options.backend = genType::CUDA;
   else
     return usage_error("unknown --emit kind '" + emit +
-                       "' (expected c, llvm or asm)");
+                       "' (expected c, llvm, asm or cuda)");
+
+  if (options.backend == genType::CUDA && (has_compiler || has_work_root))
+    return usage_error("--compiler and --work-root apply only to native execution");
+  if (has_device) {
+    if (!run || options.backend != genType::CUDA)
+      return usage_error("--device requires --emit cuda --run");
+    auto parsed = std::from_chars(device.data(), device.data() + device.size(),
+                                  cuda_options.device);
+    if (parsed.ec != std::errc{} || parsed.ptr != device.data() + device.size() ||
+        cuda_options.device < 0)
+      return usage_error("--device must be a nonnegative integer");
+  }
 
   if (!abi.empty()) {
     if (options.backend != genType::ASM)
@@ -212,8 +236,9 @@ int main(int argc, char **argv) {
 
   if (run) {
     try {
-      auto executable = JitKernel::compile(std::move(kernel), jit_options);
-      auto values = executable.run();
+      auto values = options.backend == genType::CUDA
+          ? CudaJitKernel::compile(std::move(kernel), cuda_options).run()
+          : JitKernel::compile(std::move(kernel), jit_options).run();
       for (size_t i = 0; i < values.size(); ++i)
         std::cout << (i ? " " : "") << values[i];
       std::cout << "\n";

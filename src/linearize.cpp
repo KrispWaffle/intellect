@@ -1,4 +1,5 @@
 #include "linearize.hpp"
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -543,6 +544,7 @@ void Linearizer::emit_stage(const IOpPtr &node, const IOpPtr &global) {
   coords.clear();
   dest_shape = node->shape;
   loop_var = open_loop(0, numel);
+  size_t begin = iops.size() - 1;
 
   IOpPtr value = node->op == Op::MATMUL   ? emit_matmul(node)
                  : needs_stage(*node)     ? emit_reduce(node)
@@ -550,6 +552,24 @@ void Linearizer::emit_stage(const IOpPtr &node, const IOpPtr &global) {
   auto store = emit(Op::STORE, Dtype::FLOAT);
   store->src = {global, loop_var, value};
   close_loop(loop_var);
+  StageDescriptor stage{loop_var, static_cast<size_t>(std::get<int>(global->arg)),
+                        static_cast<size_t>(numel), begin, iops.size(), {}, {}};
+  std::unordered_set<IOp *> dependencies;
+  std::unordered_set<size_t> reads;
+  // Every instruction is a root; external operands are program-scope leaves.
+  for (size_t i = begin; i < iops.size(); i++) {
+    for (const auto &s : iops[i]->src) {
+      if (s->id < loop_var->id && dependencies.insert(s.get()).second)
+        stage.external_dependencies.push_back(s);
+    }
+    if (iops[i]->op == Op::LOAD)
+      reads.insert(static_cast<size_t>(std::get<int>(iops[i]->src[0]->arg)));
+  }
+  std::sort(stage.external_dependencies.begin(), stage.external_dependencies.end(),
+            [](const IOpPtr &a, const IOpPtr &b) { return a->id < b->id; });
+  stage.read_buffers.assign(reads.begin(), reads.end());
+  std::sort(stage.read_buffers.begin(), stage.read_buffers.end());
+  stage_specs.push_back(std::move(stage));
   loop_var = nullptr;
 }
 
@@ -557,6 +577,7 @@ void Linearizer::linearize(IOpPtr root) {
   iops.clear();
   buffers.clear();
   buffer_specs.clear();
+  stage_specs.clear();
   cache.clear();
   stage_global.clear();
   expr_cache.clear();

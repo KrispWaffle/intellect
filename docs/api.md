@@ -10,7 +10,7 @@ auto w = tensor({3}, {0.5f, 0.1f, -0.5f});
 auto b = tensor({3}, {0.1f, 0.1f, 0.1f});
 
 GenerateOptions options;            // defaults: C, "kernel", optimize = true
-options.backend = genType::C;       // or genType::LLVM, genType::ASM
+options.backend = genType::C;       // or genType::LLVM, genType::ASM, genType::CUDA
 options.kernel_name = "forward_pass";
 options.optimize = true;
 options.x86_abi = X86ABI::SystemV;  // ASM only; default native_x86_abi
@@ -20,11 +20,14 @@ GeneratedKernel k = generate(x * w + b, options);
 // k.bindings      one entry per kernel parameter, in call order
 ```
 
-The kernel signature is always
+For CPU backends, the callable entry has this C signature:
 
 ```c
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
+
+CUDA emits `__global__` stage entries with the same pointer argument order.
+`k.launches` lists their names and launch dimensions.
 
 `k.bindings[i]` describes parameter `i`: `argument_index`, `role`, `dtype`,
 `shape`, `numel` and `byte_size`. Inputs used by the generated code come first, then any
@@ -121,6 +124,22 @@ compiles and runs the `emit_program` output.
 `Tensor::render(type)` prints the source returned by `generate()`. Setting `NOOPT=TRUE` turns optimization off for
 `render` only. `generate()` itself never reads the environment.
 
+## CUDA execution
+
+`CudaJitKernel` is a move-only counterpart to `JitKernel`, exposed through
+`intellect.hpp` without CUDA headers in its public API. Native `JitKernel`
+rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
+`GenerateOptions{genType::CUDA}`, or an existing CUDA `GeneratedKernel`.
+`CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
+(default true). The first nonempty run allocates input, scratch and output device
+buffers; the instance retains them until destruction. This saves repeated
+allocation but holds device memory while the kernel is idle. Set the option to
+false before compiling for per-call allocation and release instead. Both modes
+upload current host inputs and download output on every nonempty run; retained
+device buffers do not cache host values. See the [CUDA guide](cuda.md) for input
+lifetime, empty programs, timings, launch metadata and deployment requirements.
+CUDA compilation needs an enabled runtime; source generation does not.
+
 ## Backends and ABIs
 
 | backend | output | how to build it |
@@ -128,6 +147,7 @@ compiles and runs the `emit_program` output.
 | `genType::C` | C11 function | any C11 compiler (`gcc -std=c11 -c k.c`) |
 | `genType::LLVM` | textual LLVM IR with opaque `ptr` parameters and no target triple | clang/LLVM 15 or newer (`clang -c k.ll`), using the compiler's default target |
 | `genType::ASM` | AT&T-syntax GNU assembly for x86-64 | `gcc -c k.s` / `as` on an x86-64 target |
+| `genType::CUDA` | CUDA source with ordered stage entries | NVRTC through `CudaJitKernel`, or a caller-managed CUDA compilation and launch path |
 
 The assembly backend's calling convention comes from `x86_abi`. The default,
 `native_x86_abi`, is Windows when built with `_WIN32` and SystemV otherwise.

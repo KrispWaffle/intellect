@@ -58,4 +58,20 @@ the same compiler, configure a separate CMake build using GCC for C and G++
 for C++, and pass that GCC executable to the JIT's `--compiler` option.
 Neither benchmark includes compilation time in its throughput measurement.
 
+## CUDA allocation baseline and default buffer reuse
+
+`example_cuda_bench` builds a separate finite NVRTC/driver benchmark. It compares
+explicit `reuse_device_buffers=false` with the default true mode using the same
+strict CUDA source. It runs four workloads with three warmups and fifteen samples
+per mode, and checks every result bit-for-bit against an independent host loop
+outside the timed call. Both modes upload current host inputs on every run.
+Default reuse retains each instance's device allocations until destruction, so
+idle kernels still consume device memory.
+
+The benchmark prints NVRTC, module load, allocation, upload, GPU-event execution,
+download and whole-call timings. See the [CUDA benchmark protocol](cuda.md#timings-and-finite-benchmark)
+and [measured comparison](cuda.md#measured-baseline). The CUDA matmul and reduction
+inner loops remain sequential, with no tiled matmul or parallel reduction.
+The CPU matmul benchmarks above are unchanged.
+
 [Back to the README](../README.md)

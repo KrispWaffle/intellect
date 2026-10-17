@@ -9,6 +9,7 @@
 #include "render/llvm.hpp"
 #include "kernel.hpp"
 #include "jit.hpp"
+#include "cuda_jit.hpp"
 
 
 #endif // INTELLECT_HPP

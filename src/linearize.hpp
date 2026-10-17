@@ -21,6 +21,16 @@ struct BufferDescriptor {
   IOpPtr source;
 };
 
+struct StageDescriptor {
+  IOpPtr outer_loop;
+  size_t destination_buffer;
+  size_t output_numel;
+  size_t instruction_begin;
+  size_t instruction_end;
+  std::vector<IOpPtr> external_dependencies;
+  std::vector<size_t> read_buffers;
+};
+
 class Linearizer {
 public:
   std::vector<IOpPtr> iops;
@@ -28,6 +38,7 @@ public:
   // Every global: inputs, then one scratch per intermediate stage in
   // execution order, then the output.
   std::vector<BufferDescriptor> buffer_specs;
+  std::vector<StageDescriptor> stage_specs;
 
   // Fuses elementwise chains; materializes reductions, matmuls, and shared
   // stage inputs in scratch buffers. Empty stages emit no code.

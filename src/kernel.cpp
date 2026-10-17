@@ -1,6 +1,8 @@
 #include "kernel.hpp"
 #include "linearize.hpp"
 #include "render/cstyle.hpp"
+#include "render/cuda.hpp"
+#include <limits>
 #include "render/llvm.hpp"
 #include <stdexcept>
 
@@ -17,7 +19,7 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   // Same rule the renderers enforce; checked first so bad names fail fast.
   validate_kernel_name(options.kernel_name);
   if (options.backend != genType::C && options.backend != genType::LLVM &&
-      options.backend != genType::ASM)
+      options.backend != genType::ASM && options.backend != genType::CUDA)
     throw std::invalid_argument(
         "unsupported backend genType(" +
         std::to_string(static_cast<int>(options.backend)) + ")");
@@ -59,6 +61,22 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
                            shape_to_str(shape) + " output");
 
   switch (options.backend) {
+  case genType::CUDA: {
+    validate_stages(lin, options.kernel_name);
+    for (size_t i = 0; i < lin.stage_specs.size(); i++) {
+      const auto &stage = lin.stage_specs[i];
+      std::uint64_t grid = (static_cast<std::uint64_t>(stage.output_numel) + 255) / 256;
+      if (grid > std::numeric_limits<std::uint32_t>::max())
+        throw std::overflow_error("CUDA stage grid exceeds uint32 range");
+      kernel.launches.push_back({cuda_stage_name(options.kernel_name, i),
+                                 static_cast<std::uint32_t>(grid), 256,
+                                 stage.output_numel, stage.destination_buffer,
+                                 stage.read_buffers});
+    }
+    CodegenCUDA codegen;
+    kernel.source = codegen.generate(lin, options.kernel_name);
+    break;
+  }
   case genType::C: {
     CodegenC codegen;
     kernel.source = codegen.generate(lin, options.kernel_name);
