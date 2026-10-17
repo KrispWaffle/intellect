@@ -16,6 +16,12 @@ endforeach()
 
 project(intellect LANGUAGES CXX)
 
+# Otherwise MinGW executables load whichever libstdc++-6.dll comes first on
+# PATH, and the copy shipped with Git for Windows is incompatible.
+if(MINGW)
+    add_link_options(-static)
+endif()
+
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build configuration" FORCE)
 endif()

@@ -133,6 +133,8 @@ multi-configuration generators put executables in an additional `Debug/` or
 `Release/` directory. Test artifacts are also separated by configuration.
 Ninja and Make generators produce `compile_commands.json` for editor tooling.
 Local paths and settings can go in the ignored `CMakeUserPresets.json`.
+MinGW builds link the GCC runtime statically, so they don't depend on which
+`libstdc++-6.dll` comes first on PATH.
 
 Direct CMake commands work too, including external build directories:
 
