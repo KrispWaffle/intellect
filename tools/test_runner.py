@@ -210,7 +210,7 @@ class Routing(unittest.TestCase):
                 self.assertEqual(len(ran), 1)
                 # The fake CLI fails unrelated expectations; only asm routing matters.
                 self.assertNotIn("via asm", detail)
-                self.assertIn("0 skipped", detail)
+                self.assertNotIn("SKIP neuron example via asm", detail)
 
     def test_cli_skips_asm_build_on_incompatible_targets(self):
         for triple in ["x86_64-apple-darwin23.0.0", "aarch64-linux-gnu",
@@ -219,7 +219,7 @@ class Routing(unittest.TestCase):
                 fake, (_, _, detail) = self.run_cli_tests(triple)
                 self.assertEqual(fake.cli_asm_abis(), [])
                 self.assertEqual(fake.compiled_asm(), [])
-                self.assertIn("1 skipped", detail)
+                self.assertIn("SKIP matmul JIT asm", detail)
                 self.assertIn("SKIP neuron example via asm", detail)
 
 

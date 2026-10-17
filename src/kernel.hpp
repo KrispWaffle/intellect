@@ -2,6 +2,7 @@
 #define KERNEL_HPP
 
 #include "graph.hpp"
+#include "linearize.hpp"
 #include "render/asm.hpp"
 #include <memory>
 #include <string>
@@ -14,8 +15,6 @@ struct GenerateOptions {
   X86ABI x86_abi = native_x86_abi; // used by genType::ASM only
 };
 
-enum class BufferRole { Input, Output };
-
 struct BufferBinding {
   size_t argument_index;
   BufferRole role;
@@ -23,12 +22,14 @@ struct BufferBinding {
   std::vector<int> shape;
   size_t numel;
   size_t byte_size;
-  std::shared_ptr<const Tensor> input; // null for output
+  std::shared_ptr<const Tensor> input; // null for scratch and output
 };
 
-// bindings lists the kernel's parameters in order: the inputs that survived
-// optimization, then the output. The kernel signature is
-// void kernel_name(float *buf0, ..., float *output).
+// Parameters follow binding order: surviving inputs, scratch, then output.
+// Signature: void kernel_name(float *buf0, ..., float *output).
+// Callers allocate byte_size bytes per scratch/output buffer; initialization
+// is unnecessary. These buffers must not overlap each other or any input.
+// Inputs are read-only and may alias each other.
 struct GeneratedKernel {
   std::string source;
   std::string kernel_name;

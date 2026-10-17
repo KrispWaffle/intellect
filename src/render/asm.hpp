@@ -15,8 +15,9 @@ inline constexpr X86ABI native_x86_abi = X86ABI::SystemV;
 #endif
 
 // Generates AT&T syntax x86-64 GNU assembly exporting kernel_name. Every
-// value lives in its own stack slot; only rax, rcx, rdx and xmm0 are used as
-// scratch, so no callee-saved register other than rbp is touched.
+// value, loop counter and accumulator lives in its own stack slot (8 bytes for
+// ints, 4 for floats); only rax, rcx, rdx and xmm0 are used as scratch, so no
+// callee-saved register other than rbp is touched.
 // Windows output carries COFF/SEH directives; SystemV output uses only
 // format-neutral directives (no ELF .type/.size/.note.GNU-stack).
 class CodegenX86 : public Codegen {
@@ -28,11 +29,11 @@ private:
   X86ABI abi;
   std::unordered_map<int, long long> slots; // IOp id -> rbp offset
   std::vector<long long> buffer_slots;      // global index -> rbp offset
-  long long counter_slot = 0;
 
   void emit(const std::string &instr);
   void emit_label(const std::string &label);
-  std::string element(const IOp &buffer);
+  std::string int_operand(const IOp &u);
+  std::string element(const IOp &buffer, const IOp &index);
 };
 
 #endif

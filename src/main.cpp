@@ -6,8 +6,7 @@
 #include <utility>
 #include <vector>
 
-// Emit-only CLI: generates kernel source for a built-in example. It never
-// compiles or runs anything; see README.md for building a driver around it.
+// Source emission is the default; native compilation requires --run.
 
 struct Example {
   std::shared_ptr<Tensor> output;
@@ -27,15 +26,36 @@ static Example mul_add_example() {
   return {(a * b) + a, {{"a", a}, {"b", b}}};
 }
 
+static Example matmul_example() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+  return {matmul(a, b), {{"a", a}, {"b", b}}};
+}
+
+static Example reduction_example() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  return {sum(a, std::vector<int>{1}), {{"a", a}}};
+}
+
+static Example broadcast_example() {
+  auto a = tensor({2, 1}, {10, 20});
+  auto b = tensor({3}, {1, 2, 3});
+  return {a + b, {{"a", a}, {"b", b}}};
+}
+
 static const char *usage =
     "Usage: intellect [options]\n"
     "\n"
-    "Generate a float32 elementwise kernel for a built-in example and print\n"
-    "its source. Nothing is compiled or executed.\n"
+    "Generate a float32 kernel for a built-in example and print\n"
+    "its source. Only --run compiles and executes it.\n"
     "\n"
     "Options:\n"
     "  --example NAME   neuron (default): out = x * w + b\n"
     "                   mul-add:          out = a * b + a\n"
+    "                   matmul, reduction (row sums), broadcast\n"
+    "  --run            compile once and print output values instead of source\n"
+    "  --compiler FILE  GCC-compatible driver executable for --run\n"
+    "  --work-root DIR  JIT artifact parent directory for --run\n"
     "  --emit KIND      c (default), llvm or asm\n"
     "  --name SYMBOL    kernel function name (default: kernel)\n"
     "  --output FILE    write the source to FILE instead of stdout\n"
@@ -63,7 +83,7 @@ static std::string shape_text(const std::vector<int> &shape) {
 
 static void print_bindings(const GeneratedKernel &kernel, const Example &example) {
   for (const auto &binding : kernel.bindings) {
-    std::string label = "out";
+    std::string label = binding.role == BufferRole::Scratch ? "scratch" : "out";
     if (binding.role == BufferRole::Input) {
       label = "?";
       for (const auto &[name, input] : example.inputs) {
@@ -72,7 +92,8 @@ static void print_bindings(const GeneratedKernel &kernel, const Example &example
       }
     }
     std::cerr << "arg" << binding.argument_index << " "
-              << (binding.role == BufferRole::Input ? "input" : "output") << " "
+              << (binding.role == BufferRole::Input ? "input" :
+                  binding.role == BufferRole::Scratch ? "scratch" : "output") << " "
               << label << " float32 shape=" << shape_text(binding.shape)
               << " bytes=" << binding.byte_size << "\n";
   }
@@ -84,6 +105,9 @@ int main(int argc, char **argv) {
   std::string abi;
   std::string output_path;
   bool show_bindings = false;
+  bool run = false;
+  std::string compiler, work_root;
+  JitOptions jit_options;
   GenerateOptions options;
 
   for (int i = 1; i < argc; i++) {
@@ -112,6 +136,14 @@ int main(int argc, char **argv) {
     } else if (arg == "--abi") {
       if (!value(abi))
         return usage_error("--abi needs a value");
+    } else if (arg == "--run") {
+      run = true;
+    } else if (arg == "--compiler") {
+      if (!value(compiler))
+        return usage_error("--compiler needs a value");
+    } else if (arg == "--work-root") {
+      if (!value(work_root))
+        return usage_error("--work-root needs a value");
     } else if (arg == "--no-opt") {
       options.optimize = false;
     } else if (arg == "--bindings") {
@@ -121,14 +153,27 @@ int main(int argc, char **argv) {
     }
   }
 
+  if (!run && (!compiler.empty() || !work_root.empty()))
+    return usage_error("--compiler and --work-root require --run");
+  if (run && !output_path.empty())
+    return usage_error("--output cannot be combined with --run");
+  jit_options.compiler = compiler;
+  jit_options.work_root = work_root;
+
   Example example;
   if (example_name == "neuron")
     example = neuron_example();
   else if (example_name == "mul-add")
     example = mul_add_example();
+  else if (example_name == "matmul")
+    example = matmul_example();
+  else if (example_name == "reduction")
+    example = reduction_example();
+  else if (example_name == "broadcast")
+    example = broadcast_example();
   else
     return usage_error("unknown example '" + example_name +
-                       "' (expected neuron or mul-add)");
+                       "' (expected neuron, mul-add, matmul, reduction or broadcast)");
 
   if (emit == "c")
     options.backend = genType::C;
@@ -164,6 +209,20 @@ int main(int argc, char **argv) {
 
   if (show_bindings)
     print_bindings(kernel, example);
+
+  if (run) {
+    try {
+      auto executable = JitKernel::compile(std::move(kernel), jit_options);
+      auto values = executable.run();
+      for (size_t i = 0; i < values.size(); ++i)
+        std::cout << (i ? " " : "") << values[i];
+      std::cout << "\n";
+      return std::cout ? 0 : 1;
+    } catch (const std::exception &e) {
+      std::cerr << "intellect: error: " << e.what() << "\n";
+      return 1;
+    }
+  }
 
   if (output_path.empty()) {
     std::cout << kernel.source;

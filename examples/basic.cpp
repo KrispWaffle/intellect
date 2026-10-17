@@ -15,7 +15,7 @@ int main() {
 
   std::cout << kernel.source << "\n";
   for (const BufferBinding &binding : kernel.bindings) {
-    std::string name = "out";
+    std::string name = binding.role == BufferRole::Scratch ? "scratch" : "out";
     if (binding.input == x)
       name = "x";
     else if (binding.input == w)
@@ -23,7 +23,8 @@ int main() {
     else if (binding.input == b)
       name = "b";
     std::cout << "arg" << binding.argument_index << ": " << name << " ("
-              << (binding.role == BufferRole::Input ? "input" : "output")
+              << (binding.role == BufferRole::Input ? "input" :
+                  binding.role == BufferRole::Scratch ? "scratch" : "output")
               << ", " << binding.numel << " floats, " << binding.byte_size
               << " bytes)\n";
   }

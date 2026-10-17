@@ -12,3 +12,4 @@ driver.cpp
 /CMakeUserPresets.json
 /.enma/
 __pycache__/
+/tools

@@ -32,6 +32,9 @@ struct IOp {
   std::vector<IOpPtr> src{};
   std::vector<int> shape{};
   std::shared_ptr<const Tensor> tensor{}; // ARRAY: the input it reads
+  // REDUCE: axes normalized and nonempty (lower() turns an empty-axes REDUCE
+  // into its source).
+  ReduceSpec reduction{};
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
   ~IOp();
@@ -69,11 +72,11 @@ public:
                 std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache);
 
 private:
-  IOpPtr lower_node(const std::shared_ptr<Tensor> &t, const std::string &where,
-                    std::unordered_map<const IOp *, bool> &constant);
+  IOpPtr lower_node(const std::shared_ptr<Tensor> &t, const std::string &where);
 };
 void hash_test(IOpPtr n);
 std::string op_to_str(Op op);
+std::string reduce_kind_to_str(ReduceKind kind);
 std::string dtype_to_str(Dtype dt);
 std::string shape_to_str(const std::vector<int> &shape);
 bool is_constant_expr(const IOpPtr &node);

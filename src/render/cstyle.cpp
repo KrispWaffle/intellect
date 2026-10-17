@@ -1,4 +1,5 @@
 #include "cstyle.hpp"
+#include <climits>
 #include <cstdio>
 
 std::string CodegenC::float_literal(float val) {
@@ -45,6 +46,13 @@ void CodegenC::emit_float_const(const std::string &name, float val) {
   emit("float " + name + " = " + name + "_bits.f;");
 }
 
+std::string CodegenC::int_literal(int val) {
+  // -2147483648 would be a negated long literal, not an int.
+  if (val == INT_MIN)
+    return "(-2147483647 - 1)";
+  return std::to_string(val);
+}
+
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
@@ -61,35 +69,38 @@ std::string CodegenC::generate(const Linearizer &lin,
   for (size_t i = 0; i < info.num_globals; i++) {
     if (i > 0)
       out << ", ";
-    out << "float *" << param_name(i, info.num_globals);
+    out << "float *" << param_name(info, i);
   }
   out << ") {\n";
   indent_level = 1;
   for (size_t i = 0; i < info.num_globals; i++) {
     if (!used[i])
-      emit("(void)" + param_name(i, info.num_globals) + ";");
+      emit("(void)" + param_name(info, i) + ";");
   }
 
+  auto val = [&](const IOpPtr &u) { return val_map.at(u->id); };
   for (auto &u : lin.iops) {
+    std::string id = std::to_string(u->id);
     switch (u->op) {
     case Op::DEFINE_GLOBAL:
-      val_map[u->id] = param_name(std::get<int>(u->arg), info.num_globals);
+      val_map[u->id] = param_name(info, std::get<int>(u->arg));
       break;
 
     case Op::CONST:
-      // INT constants are only loop bounds and are inlined there.
       if (u->dtype == Dtype::FLOAT) {
         std::string name = alloc_tmp();
         emit_float_const(name, std::get<float>(u->arg));
         val_map[u->id] = name;
+      } else {
+        val_map[u->id] = int_literal(std::get<int>(u->arg));
       }
       break;
 
     case Op::LOOP: {
-      std::string idx = "i" + std::to_string(u->id);
+      std::string idx = "i" + id;
       val_map[u->id] = idx;
-      emit("for (int " + idx + " = 0; " + idx + " < " +
-           std::to_string(info.loop_bound) + "; " + idx + "++) {");
+      emit("for (int " + idx + " = " + std::to_string(std::get<int>(u->arg)) +
+           "; " + idx + " < " + val(u->src[0]) + "; " + idx + "++) {");
       indent_level++;
       break;
     }
@@ -99,18 +110,63 @@ std::string CodegenC::generate(const Linearizer &lin,
       emit("}");
       break;
 
+    case Op::IADD:
+    case Op::IMUL:
+    case Op::IDIV:
+    case Op::IREM: {
+      const char *sym = u->op == Op::IADD   ? " + "
+                        : u->op == Op::IMUL ? " * "
+                        : u->op == Op::IDIV ? " / "
+                                            : " % ";
+      std::string name = "idx" + id;
+      emit("int " + name + " = " + val(u->src[0]) + sym + val(u->src[1]) +
+           ";");
+      val_map[u->id] = name;
+      break;
+    }
+
     case Op::LOAD: {
       std::string name = alloc_tmp();
-      emit("float " + name + " = " + val_map.at(u->src[0]->id) + "[" +
-           val_map.at(u->src[1]->id) + "];");
+      emit("float " + name + " = " + val(u->src[0]) + "[" + val(u->src[1]) +
+           "];");
       val_map[u->id] = name;
       break;
     }
 
     case Op::STORE:
-      emit(val_map.at(u->src[0]->id) + "[" + val_map.at(u->src[1]->id) +
-           "] = " + val_map.at(u->src[2]->id) + ";");
+      emit(val(u->src[0]) + "[" + val(u->src[1]) + "] = " + val(u->src[2]) +
+           ";");
       break;
+
+    case Op::DEFINE_ACC: {
+      std::string name = "acc" + id;
+      emit("float " + name + " = " + val(u->src[0]) + ";");
+      val_map[u->id] = name;
+      break;
+    }
+
+    case Op::READ_ACC: {
+      std::string name = alloc_tmp();
+      emit("float " + name + " = " + val(u->src[0]) + ";");
+      val_map[u->id] = name;
+      break;
+    }
+
+    case Op::WRITE_ACC:
+      emit(val(u->src[0]) + " = " + val(u->src[1]) + ";");
+      break;
+
+    case Op::MINIMUM:
+    case Op::MAXIMUM: {
+      // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
+      std::string a = val(u->src[0]), b = val(u->src[1]);
+      std::string name = alloc_tmp();
+      emit("float " + name + " = (" + a +
+           (u->op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
+           " != " + a + ") ? " + a + " : " + b + ";");
+      val_map[u->id] = name;
+      break;
+    }
 
     default: {
       const char *sym = u->op == Op::ADD   ? " + "
@@ -118,8 +174,15 @@ std::string CodegenC::generate(const Linearizer &lin,
                         : u->op == Op::MUL ? " * "
                                            : " / ";
       std::string name = alloc_tmp();
-      emit("float " + name + " = " + val_map.at(u->src[0]->id) + sym +
-           val_map.at(u->src[1]->id) + ";");
+      std::string expr = val(u->src[0]) + sym + val(u->src[1]);
+      // Volatile forces float32 rounding even if a later accumulator update
+      // lets the compiler see through several IR snapshots and contract FMA.
+      if (u->op == Op::MUL) {
+        emit("volatile float " + name + "_r = " + expr + ";");
+        emit("float " + name + " = " + name + "_r;");
+      } else {
+        emit("float " + name + " = " + expr + ";");
+      }
       val_map[u->id] = name;
       break;
     }

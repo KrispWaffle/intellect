@@ -35,11 +35,32 @@ add_library(intellect_core STATIC
     src/render/cstyle.cpp
     src/render/llvm.cpp
     src/render/validation.cpp
+    src/jit.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_features(intellect_core PUBLIC cxx_std_20)
+target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS})
 set_target_properties(intellect_core PROPERTIES CXX_EXTENSIONS OFF)
+
+# Default compilers for JitKernel when JitOptions::compiler is empty. They are
+# baked into the library, independent of BUILD_TESTING. Set one to OFF to
+# leave it unconfigured, so the JIT searches PATH at run time instead.
+find_program(INTELLECT_JIT_CC NAMES gcc clang cc
+    DOC "Default GCC-compatible compiler for JIT C and assembly kernels")
+find_program(INTELLECT_JIT_CLANG NAMES clang
+    HINTS "$ENV{LOCALAPPDATA}/Programs/LLVM/bin" "$ENV{ProgramFiles}/LLVM/bin"
+    DOC "Default clang for JIT LLVM IR kernels")
+foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
+    if(${variable})
+        file(TO_CMAKE_PATH "${${variable}}" jit_compiler)
+        set_property(SOURCE src/jit.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS "${variable}=\"${jit_compiler}\"")
+        message(STATUS "JIT default ${variable}: ${jit_compiler}")
+    else()
+        message(STATUS "JIT default ${variable}: not configured (searched on PATH at run time)")
+    endif()
+endforeach()
 
 add_executable(intellect src/main.cpp)
 target_link_libraries(intellect PRIVATE intellect::intellect)

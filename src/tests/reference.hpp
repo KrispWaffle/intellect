@@ -1,0 +1,241 @@
+#ifndef INTELLECT_TESTS_REFERENCE_HPP
+#define INTELLECT_TESTS_REFERENCE_HPP
+
+// Independent numeric reference: computes shapes and indices without library helpers.
+
+#include "tensor.hpp"
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct HostTensor {
+  std::vector<int> shape;
+  std::vector<float> values;
+};
+
+inline size_t host_count(const std::vector<int> &shape) {
+  size_t n = 1;
+  for (int d : shape)
+    n *= static_cast<size_t>(d);
+  return n;
+}
+
+// Advances coord through shape in row-major order; false after the last one.
+inline bool host_next(std::vector<int> &coord, const std::vector<int> &shape) {
+  for (size_t i = coord.size(); i-- > 0;) {
+    if (++coord[i] < shape[i])
+      return true;
+    coord[i] = 0;
+  }
+  return false;
+}
+
+// Visits every coordinate of shape, none when it has a zero dimension.
+template <class F>
+inline void host_each(const std::vector<int> &shape, F &&visit) {
+  if (host_count(shape) == 0)
+    return;
+  std::vector<int> coord(shape.size(), 0);
+  do
+    visit(coord);
+  while (host_next(coord, shape));
+}
+
+inline size_t host_offset(const std::vector<int> &coord,
+                          const std::vector<int> &shape) {
+  size_t offset = 0;
+  for (size_t i = 0; i < shape.size(); i++)
+    offset = offset * static_cast<size_t>(shape[i]) +
+             static_cast<size_t>(coord[i]);
+  return offset;
+}
+
+// Element of t at the trailing dimensions of a (possibly longer) coordinate,
+// reading index 0 along t's size-1 dimensions.
+inline float host_at_broadcast(const HostTensor &t,
+                               const std::vector<int> &coord) {
+  size_t skip = coord.size() - t.shape.size();
+  std::vector<int> own(t.shape.size());
+  for (size_t i = 0; i < own.size(); i++)
+    own[i] = t.shape[i] == 1 ? 0 : coord[skip + i];
+  return t.values[host_offset(own, t.shape)];
+}
+
+inline std::vector<int> host_broadcast_shape(const std::vector<int> &a,
+                                             const std::vector<int> &b) {
+  size_t rank = a.size() > b.size() ? a.size() : b.size();
+  std::vector<int> out(rank);
+  for (size_t i = 0; i < rank; i++) {
+    int da = i < rank - a.size() ? 1 : a[i - (rank - a.size())];
+    int db = i < rank - b.size() ? 1 : b[i - (rank - b.size())];
+    if (da != db && da != 1 && db != 1)
+      throw std::invalid_argument("host reference: shapes do not broadcast");
+    out[i] = da == 1 ? db : da;
+  }
+  return out;
+}
+
+inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b) {
+  HostTensor out{host_broadcast_shape(a.shape, b.shape), {}};
+  out.values.resize(host_count(out.shape));
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    float x = host_at_broadcast(a, coord), y = host_at_broadcast(b, coord);
+    float r = 0;
+    switch (op) {
+    case '+': r = x + y; break;
+    case '-': r = x - y; break;
+    case '*': r = x * y; break;
+    case '/': r = x / y; break;
+    default: throw std::invalid_argument("host reference: unknown op");
+    }
+    out.values[host_offset(coord, out.shape)] = r;
+  });
+  return out;
+}
+
+inline HostTensor host_scalar(float value) { return {{}, {value}}; }
+
+// NaN in either operand gives NaN; on a tie the right-hand value wins, so
+// min(+0, -0) is -0 and min(-0, +0) is +0.
+inline float host_min(float acc, float value) {
+  if (std::isnan(acc) || std::isnan(value))
+    return std::numeric_limits<float>::quiet_NaN();
+  return acc < value ? acc : value;
+}
+
+inline float host_max(float acc, float value) {
+  if (std::isnan(acc) || std::isnan(value))
+    return std::numeric_limits<float>::quiet_NaN();
+  return acc > value ? acc : value;
+}
+
+// axes must be sorted, unique and nonnegative. The reduced coordinates are
+// visited in row-major order; Sum starts from +0, Mean divides the final sum
+// by float(R), and Min/Max start from the first element.
+inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
+                              const std::vector<int> &axes, bool keepdims) {
+  if (axes.empty())
+    return a;
+  std::vector<bool> reduced(a.shape.size(), false);
+  for (int axis : axes)
+    reduced.at(static_cast<size_t>(axis)) = true;
+  std::vector<int> kept_shape, reduced_shape, out_shape;
+  for (size_t i = 0; i < a.shape.size(); i++) {
+    if (reduced[i]) {
+      reduced_shape.push_back(a.shape[i]);
+      if (keepdims)
+        out_shape.push_back(1);
+    } else {
+      kept_shape.push_back(a.shape[i]);
+      out_shape.push_back(a.shape[i]);
+    }
+  }
+  size_t r = host_count(reduced_shape);
+  HostTensor out{out_shape, std::vector<float>(host_count(out_shape))};
+  if (r == 0 && !out.values.empty() &&
+      (kind == ReduceKind::Min || kind == ReduceKind::Max))
+    throw std::invalid_argument("host reference: min/max of nothing");
+  size_t next = 0;
+  host_each(kept_shape, [&](const std::vector<int> &kept) {
+    float acc = 0.0f;
+    bool first = true;
+    std::vector<int> full(a.shape.size());
+    auto combine = [&](const std::vector<int> &red) {
+      for (size_t i = 0, k = 0, j = 0; i < a.shape.size(); i++)
+        full[i] = reduced[i] ? red[j++] : kept[k++];
+      float v = a.values[host_offset(full, a.shape)];
+      if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
+        acc = first ? v : kind == ReduceKind::Min ? host_min(acc, v)
+                                                  : host_max(acc, v);
+      } else {
+        acc = acc + v;
+      }
+      first = false;
+    };
+    host_each(reduced_shape, combine);
+    if (kind == ReduceKind::Mean) {
+      volatile float count = static_cast<float>(r);
+      acc = acc / count;
+    }
+    out.values[next++] = acc;
+  });
+  return out;
+}
+
+inline HostTensor host_reduce_all(const HostTensor &a, ReduceKind kind,
+                                  bool keepdims = false) {
+  std::vector<int> axes;
+  for (size_t i = 0; i < a.shape.size(); i++)
+    axes.push_back(static_cast<int>(i));
+  return host_reduce(a, kind, axes, keepdims);
+}
+
+// NumPy matmul: K products summed from +0 in increasing k, each product
+// rounded to float before the add.
+inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
+  if (a.shape.empty() || b.shape.empty())
+    throw std::invalid_argument("host reference: matmul of a scalar");
+  bool a_vec = a.shape.size() == 1, b_vec = b.shape.size() == 1;
+  std::vector<int> as = a_vec ? std::vector<int>{1, a.shape[0]} : a.shape;
+  std::vector<int> bs = b_vec ? std::vector<int>{b.shape[0], 1} : b.shape;
+  int m = as[as.size() - 2], k = as.back(), k2 = bs[bs.size() - 2],
+      n = bs.back();
+  if (k != k2)
+    throw std::invalid_argument("host reference: matmul K mismatch");
+  std::vector<int> a_batch(as.begin(), as.end() - 2),
+      b_batch(bs.begin(), bs.end() - 2);
+  std::vector<int> batch = host_broadcast_shape(a_batch, b_batch);
+  std::vector<int> out_shape = batch;
+  if (!a_vec)
+    out_shape.push_back(m);
+  if (!b_vec)
+    out_shape.push_back(n);
+  HostTensor out{out_shape, std::vector<float>(host_count(out_shape))};
+  HostTensor av{as, a.values}, bv{bs, b.values};
+  size_t next = 0;
+  host_each(batch, [&](const std::vector<int> &bc) {
+    for (int i = 0; i < m; i++)
+      for (int j = 0; j < n; j++) {
+        float acc = 0.0f;
+        for (int p = 0; p < k; p++) {
+          std::vector<int> ca = bc, cb = bc;
+          ca.push_back(i);
+          ca.push_back(p);
+          cb.push_back(p);
+          cb.push_back(j);
+          volatile float product =
+              host_at_broadcast(av, ca) * host_at_broadcast(bv, cb);
+          acc = acc + product;
+        }
+        out.values[next++] = acc;
+      }
+  });
+  return out;
+}
+
+// Deterministic generator for the randomized cases (64-bit LCG).
+struct HostRandom {
+  uint64_t state;
+  explicit HostRandom(uint64_t seed) : state(seed) {}
+  uint32_t next() {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<uint32_t>(state >> 33);
+  }
+  int below(int n) { return static_cast<int>(next() % static_cast<uint32_t>(n)); }
+  // Values that make sums order-sensitive: k / 7 is inexact in binary.
+  float value() { return static_cast<float>(below(2001) - 1000) / 7.0f; }
+};
+
+inline HostTensor host_random(HostRandom &rng, std::vector<int> shape) {
+  HostTensor t{std::move(shape), {}};
+  t.values.resize(host_count(t.shape));
+  for (float &v : t.values)
+    v = rng.value();
+  return t;
+}
+
+#endif

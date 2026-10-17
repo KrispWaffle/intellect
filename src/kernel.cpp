@@ -40,16 +40,23 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   kernel.kernel_name = options.kernel_name;
   kernel.backend = options.backend;
   kernel.x86_abi = options.x86_abi;
-  for (auto &buf : lin.buffers) {
-    if (!buf->tensor)
-      throw std::logic_error("input ARRAY id " + std::to_string(buf->id) +
-                             " lost its Tensor");
-    kernel.bindings.push_back(make_binding(
-        kernel.bindings.size(), BufferRole::Input, buf->tensor->shape,
-        buf->tensor));
+  for (auto &spec : lin.buffer_specs) {
+    std::shared_ptr<const Tensor> input;
+    if (spec.role == BufferRole::Input) {
+      input = spec.source->tensor;
+      if (!input || input->shape != spec.shape)
+        throw std::logic_error("input ARRAY id " +
+                               std::to_string(spec.source->id) +
+                               " lost its Tensor");
+    }
+    kernel.bindings.push_back(
+        make_binding(kernel.bindings.size(), spec.role, spec.shape, input));
   }
-  kernel.bindings.push_back(make_binding(kernel.bindings.size(),
-                                         BufferRole::Output, shape, nullptr));
+  if (kernel.bindings.empty() ||
+      kernel.bindings.back().role != BufferRole::Output ||
+      kernel.bindings.back().shape != shape)
+    throw std::logic_error("linearized kernel lost the " +
+                           shape_to_str(shape) + " output");
 
   switch (options.backend) {
   case genType::C: {

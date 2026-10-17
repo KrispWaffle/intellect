@@ -34,11 +34,42 @@ void CodegenX86::emit_label(const std::string &label) {
   out << label << ":\n";
 }
 
-// Loads the buffer pointer and loop index; returns the element operand.
-std::string CodegenX86::element(const IOp &buffer) {
+// Immediate for an INT CONST, otherwise the value's 8-byte slot.
+std::string CodegenX86::int_operand(const IOp &u) {
+  if (u.op == Op::CONST)
+    return "$" + std::to_string(std::get<int>(u.arg));
+  return slot(slots.at(u.id));
+}
+
+// Loads the buffer pointer and index; returns the element operand.
+std::string CodegenX86::element(const IOp &buffer, const IOp &index) {
   emit("movq " + slot(buffer_slots[std::get<int>(buffer.arg)]) + ", %rax");
-  emit("movq " + slot(counter_slot) + ", %rcx");
+  emit("movq " + int_operand(index) + ", %rcx");
   return "(%rax,%rcx,4)";
+}
+
+static bool is_int_slot(const IOp &u) {
+  return u.op == Op::LOOP || u.op == Op::IADD || u.op == Op::IMUL ||
+         u.op == Op::IDIV || u.op == Op::IREM;
+}
+
+static bool is_float_slot(const IOp &u) {
+  switch (u.op) {
+  case Op::CONST:
+    return u.dtype == Dtype::FLOAT;
+  case Op::LOAD:
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::DEFINE_ACC:
+  case Op::READ_ACC:
+    return true;
+  default:
+    return false;
+  }
 }
 
 std::string CodegenX86::generate(const Linearizer &lin, const std::string &kernel_name) {
@@ -49,7 +80,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   reset();
   slots.clear();
   buffer_slots.clear();
-  counter_slot = 0;
 
   const bool win = abi == X86ABI::Windows;
   static const std::vector<std::string> sysv_regs = {"%rdi", "%rsi", "%rdx",
@@ -77,22 +107,21 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       buffer_slots.push_back(16 + 8 * (arg - 6));
     }
   }
-  if (info.loop) {
-    frame += 8;
-    counter_slot = -frame;
-  }
-  for (auto &u : lin.iops) {
-    if (u->op == Op::LOAD || u->op == Op::ADD || u->op == Op::SUB ||
-        u->op == Op::MUL || u->op == Op::DIV ||
-        (u->op == Op::CONST && u->dtype == Dtype::FLOAT)) {
-      frame += 4;
-      if (frame > max_frame)
-        throw std::runtime_error(
-            "codegen: kernel needs more than " + std::to_string(max_frame) +
-            " bytes of x86 stack slots");
-      slots[u->id] = -frame;
-    }
-  }
+  // 8-byte integer slots first so they stay aligned, then 4-byte floats.
+  auto add_slot = [&](const IOp &u, long long size) {
+    frame += size;
+    if (frame > max_frame)
+      throw std::runtime_error("codegen: kernel needs more than " +
+                               std::to_string(max_frame) +
+                               " bytes of x86 stack slots");
+    slots[u.id] = -frame;
+  };
+  for (auto &u : lin.iops)
+    if (is_int_slot(*u))
+      add_slot(*u, 8);
+  for (auto &u : lin.iops)
+    if (is_float_slot(*u))
+      add_slot(*u, 4);
   frame = (frame + 15) & ~15LL;
 
   emit(".text");
@@ -109,9 +138,19 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   emit("movq %rsp, %rbp");
   if (win)
     emit(".seh_setframe %rbp, 0");
-  // Touch each new stack page in order so guard-page stack growth works.
-  for (long long p = page_size; p < frame; p += page_size)
-    emit("testq %rax, -" + std::to_string(p) + "(%rsp)");
+  // Home arguments before using rcx to probe. A loop keeps Windows' unwind
+  // prologue offsets within their 8-bit encoding even for very large frames.
+  for (size_t i = 0; i < info.num_globals && i < arg_regs.size(); i++)
+    emit("movq " + arg_regs[i] + ", " + slot(buffer_slots[i]));
+  if (frame > page_size) {
+    emit("movq %rsp, %rax");
+    emit("movq $" + std::to_string((frame - 1) / page_size) + ", %rcx");
+    emit_label(".L" + kernel_name + "_probe");
+    emit("subq $4096, %rax");
+    emit("testq %rax, (%rax)");
+    emit("decq %rcx");
+    emit("jne .L" + kernel_name + "_probe");
+  }
   if (frame > 0) {
     emit("subq $" + std::to_string(frame) + ", %rsp");
     if (win)
@@ -119,11 +158,17 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   }
   if (win)
     emit(".seh_endprologue");
-  for (size_t i = 0; i < info.num_globals && i < arg_regs.size(); i++)
-    emit("movq " + arg_regs[i] + ", " + slot(buffer_slots[i]));
 
-  std::string start = ".L" + kernel_name + "_loop";
-  std::string end = ".L" + kernel_name + "_done";
+  // Labels carry the kernel name and the IOp id, so they are unique within
+  // and across kernels assembled together.
+  auto label = [&](const char *what, int id) {
+    return ".L" + kernel_name + "_" + what + std::to_string(id);
+  };
+  auto copy = [&](const std::string &from, const std::string &to) {
+    emit("movl " + from + ", %edx");
+    emit("movl %edx, " + to);
+  };
+  std::vector<int> loops; // ids of the open LOOPs
 
   for (auto &u : lin.iops) {
     switch (u->op) {
@@ -136,31 +181,80 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
              slot(slots.at(u->id)));
       break;
 
-    case Op::LOOP:
-      emit("movq $0, " + slot(counter_slot));
-      emit_label(start);
-      emit("cmpq $" + std::to_string(info.loop_bound) + ", " +
-           slot(counter_slot));
-      emit("jge " + end);
+    case Op::LOOP: {
+      std::string counter = slot(slots.at(u->id));
+      emit("movq $" + std::to_string(std::get<int>(u->arg)) + ", " + counter);
+      emit_label(label("loop", u->id));
+      emit("cmpq " + int_operand(*u->src[0]) + ", " + counter);
+      emit("jge " + label("done", u->id));
+      loops.push_back(u->id);
+      break;
+    }
+
+    case Op::ENDLOOP: {
+      int loop = loops.back();
+      loops.pop_back();
+      emit("addq $1, " + slot(slots.at(loop)));
+      emit("jmp " + label("loop", loop));
+      emit_label(label("done", loop));
+      break;
+    }
+
+    case Op::IADD:
+    case Op::IMUL:
+      emit("movq " + int_operand(*u->src[0]) + ", %rax");
+      emit((u->op == Op::IADD ? "addq " : "imulq ") + int_operand(*u->src[1]) +
+           ", %rax");
+      emit("movq %rax, " + slot(slots.at(u->id)));
       break;
 
-    case Op::ENDLOOP:
-      emit("addq $1, " + slot(counter_slot));
-      emit("jmp " + start);
-      emit_label(end);
+    case Op::IDIV:
+    case Op::IREM:
+      // Operands are nonnegative, so the unsigned divide matches C.
+      emit("movq " + int_operand(*u->src[0]) + ", %rax");
+      emit("movq " + int_operand(*u->src[1]) + ", %rcx");
+      emit("xorl %edx, %edx");
+      emit("divq %rcx");
+      emit(std::string("movq ") + (u->op == Op::IDIV ? "%rax" : "%rdx") + ", " +
+           slot(slots.at(u->id)));
       break;
 
     case Op::LOAD: {
-      std::string elem = element(*u->src[0]);
+      std::string elem = element(*u->src[0], *u->src[1]);
       emit("movl " + elem + ", %edx");
       emit("movl %edx, " + slot(slots.at(u->id)));
       break;
     }
 
     case Op::STORE: {
-      std::string elem = element(*u->src[0]);
+      std::string elem = element(*u->src[0], *u->src[1]);
       emit("movl " + slot(slots.at(u->src[2]->id)) + ", %edx");
       emit("movl %edx, " + elem);
+      break;
+    }
+
+    case Op::DEFINE_ACC:
+    case Op::WRITE_ACC:
+      copy(slot(slots.at(u->src.back()->id)),
+           slot(slots.at(u->op == Op::DEFINE_ACC ? u->id : u->src[0]->id)));
+      break;
+
+    case Op::READ_ACC:
+      copy(slot(slots.at(u->src[0]->id)), slot(slots.at(u->id)));
+      break;
+
+    case Op::MINIMUM:
+    case Op::MAXIMUM: {
+      // minss/maxss return the source operand for a NaN or a tie, which is
+      // the rhs rule; only a NaN lhs needs the branch.
+      std::string keep = label("nan", u->id);
+      emit("movss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
+      emit("ucomiss %xmm0, %xmm0");
+      emit("jp " + keep);
+      emit((u->op == Op::MINIMUM ? "minss " : "maxss ") +
+           slot(slots.at(u->src[1]->id)) + ", %xmm0");
+      emit_label(keep);
+      emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }
 

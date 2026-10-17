@@ -1,4 +1,6 @@
 #include "codegen.hpp"
+#include <algorithm>
+#include <climits>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -52,6 +54,24 @@ static bool is_float_value(const IOp &u) {
   case Op::SUB:
   case Op::MUL:
   case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::READ_ACC:
+    return true;
+  default:
+    return false;
+  }
+}
+
+static bool is_int_value(const IOp &u) {
+  switch (u.op) {
+  case Op::CONST:
+    return u.dtype == Dtype::INT;
+  case Op::LOOP:
+  case Op::IADD:
+  case Op::IMUL:
+  case Op::IDIV:
+  case Op::IREM:
     return true;
   default:
     return false;
@@ -70,17 +90,284 @@ static void expect_arity(const IOp &u, size_t n) {
          std::to_string(u.src.size()));
 }
 
-KernelInfo validate_kernel(const Linearizer &lin,
-                           const std::string &kernel_name) {
-  validate_kernel_name(kernel_name);
-  KernelInfo info;
-  std::unordered_set<const IOp *> defined;
-  std::unordered_set<const IOp *> loop_scope; // defined inside the loop
-  const IOp *open_loop = nullptr;
-  bool globals_done = false;
-  size_t stores = 0;
-  bool needs_store = false;
+static void expect_float(const IOp &u, const IOp &s) {
+  if (!is_float_value(s))
+    fail(where(u) + " operand must be a float value, got " + where(s));
+}
 
+namespace {
+// Every value an INT op can take while its loops run; lo > hi means the code
+// is unreachable (inside a zero-trip loop).
+struct Range {
+  long long lo, hi;
+  bool empty() const { return lo > hi; }
+};
+
+const char *role_name(BufferRole role) {
+  switch (role) {
+  case BufferRole::Input:
+    return "input";
+  case BufferRole::Scratch:
+    return "scratch";
+  default:
+    return "output";
+  }
+}
+
+class Verifier {
+public:
+  Verifier(const Linearizer &lin) : lin(lin) {}
+  KernelInfo run();
+
+private:
+  const Linearizer &lin;
+  KernelInfo info;
+  bool legacy = false;
+  bool globals_done = false;
+  // Innermost LOOP whose body may use each op; a LOOP's index is visible only
+  // in its own body, so a LOOP maps to itself.
+  std::unordered_map<const IOp *, const IOp *> scope;
+  std::unordered_map<const IOp *, Range> ranges;
+  std::vector<const IOp *> loops;
+  std::unordered_set<const IOp *> open;
+  size_t stage_stores = 0;
+  int stage_dest = -1;
+  size_t stages = 0;
+  std::vector<bool> written, complete;
+
+  void finish_globals();
+  void check_operands(const IOp &u);
+  void check_int_op(const IOp &u);
+  void check_loop(const IOp &u);
+  void check_endloop(const IOp &u);
+  void check_access(const IOp &u);
+  int buffer_of(const IOp &u);
+  std::string describe(int buffer) const {
+    return "buffer " + std::to_string(buffer) + " (" +
+           role_name(info.roles[buffer]) + ")";
+  }
+};
+} // namespace
+
+void Verifier::finish_globals() {
+  if (globals_done)
+    return;
+  globals_done = true;
+  size_t n = info.num_globals;
+  if (n == 0)
+    fail("kernel has no DEFINE_GLOBAL for its output buffer");
+  legacy = lin.buffer_specs.empty();
+  info.roles.assign(n, BufferRole::Input);
+  info.roles.back() = BufferRole::Output;
+  info.capacity.assign(n, 0); // legacy capacities come from the loop
+  written.assign(n, false);
+  complete.assign(n, false);
+  if (legacy)
+    return;
+  if (lin.buffer_specs.size() != n)
+    fail("buffer_specs describes " + std::to_string(lin.buffer_specs.size()) +
+         " buffers but the kernel defines " + std::to_string(n));
+  for (size_t i = 0; i < n; i++) {
+    const BufferDescriptor &d = lin.buffer_specs[i];
+    BufferRole prev = i ? info.roles[i - 1] : BufferRole::Input;
+    bool last = i + 1 == n;
+    switch (d.role) {
+    case BufferRole::Input:
+    case BufferRole::Scratch:
+      if (last)
+        fail("buffer_specs must end with the output buffer, buffer " +
+             std::to_string(i) + " is " + role_name(d.role));
+      if (d.role == BufferRole::Input && prev != BufferRole::Input)
+        fail("buffer_specs lists input buffer " + std::to_string(i) +
+             " after a scratch buffer; order is inputs, scratch, output");
+      break;
+    case BufferRole::Output:
+      if (!last)
+        fail("buffer_specs has output buffer " + std::to_string(i) +
+             " before the last position");
+      break;
+    default:
+      fail("buffer_specs entry " + std::to_string(i) + " has unknown role " +
+           std::to_string(static_cast<int>(d.role)));
+    }
+    info.roles[i] = d.role;
+    try {
+      info.capacity[i] = static_cast<size_t>(checked_numel(d.shape));
+    } catch (const std::exception &e) {
+      fail("buffer_specs entry " + std::to_string(i) + " has bad shape " +
+           shape_to_str(d.shape) + ": " + e.what());
+    }
+  }
+}
+
+void Verifier::check_operands(const IOp &u) {
+  for (size_t k = 0; k < u.src.size(); k++) {
+    const IOp *s = u.src[k].get();
+    if (!s)
+      fail(where(u) + " operand " + std::to_string(k) + " is null");
+    auto it = scope.find(s);
+    if (it == scope.end())
+      fail(where(u) + " uses %" + std::to_string(s->id) +
+           " before it is defined in this program");
+    if (it->second && !open.count(it->second))
+      fail(where(u) + " uses %" + std::to_string(s->id) +
+           " outside the loop that defines it");
+  }
+}
+
+void Verifier::check_int_op(const IOp &u) {
+  expect_dtype(u, Dtype::INT);
+  expect_arity(u, 2);
+  for (auto &s : u.src)
+    if (!is_int_value(*s))
+      fail(where(u) + " operand must be an int value, got " + where(*s));
+  Range a = ranges.at(u.src[0].get()), b = ranges.at(u.src[1].get());
+  if (a.empty() || b.empty()) {
+    ranges[&u] = {1, 0};
+    return;
+  }
+  if (a.lo < 0 || b.lo < 0)
+    fail(where(u) + " operand can be negative; index arithmetic is on "
+         "nonnegative values");
+  Range r{};
+  switch (u.op) {
+  case Op::IADD:
+    r = {a.lo + b.lo, a.hi + b.hi};
+    break;
+  case Op::IMUL:
+    r = {a.lo * b.lo, a.hi * b.hi};
+    break;
+  default:
+    if (b.lo < 1)
+      fail(where(u) + " divisor %" + std::to_string(u.src[1]->id) +
+           " can be zero");
+    if (u.op == Op::IDIV)
+      r = {a.lo / b.hi, a.hi / b.lo};
+    else if (a.hi < b.lo)
+      r = a;
+    else
+      r = {0, std::min(a.hi, b.hi - 1)};
+    break;
+  }
+  if (r.hi > INT_MAX)
+    fail(where(u) + " can reach " + std::to_string(r.hi) +
+         ", beyond the int index range");
+  ranges[&u] = r;
+}
+
+void Verifier::check_loop(const IOp &u) {
+  expect_dtype(u, Dtype::INT);
+  expect_arity(u, 1);
+  const IOp &bound = *u.src[0];
+  if (bound.op != Op::CONST || bound.dtype != Dtype::INT)
+    fail(where(u) + " bound must be an int CONST");
+  if (!std::holds_alternative<int>(u.arg))
+    fail(where(u) + " has no int start value");
+  int start = std::get<int>(u.arg), end = std::get<int>(bound.arg);
+  if (end < 0)
+    fail(where(u) + " has negative bound " + std::to_string(end));
+  if (start < 0 || start > end)
+    fail(where(u) + " start " + std::to_string(start) +
+         " must lie in [0, " + std::to_string(end) + "]");
+  if (legacy && (stages > 0 || !loops.empty()))
+    fail(where(u) + ": IR without buffer_specs supports only a single "
+         "non-nested loop");
+  if (loops.empty()) {
+    if (legacy) {
+      if (start != 0)
+        fail(where(u) + " must start at 0");
+      info.capacity.assign(info.num_globals, static_cast<size_t>(end));
+    }
+    stages++;
+    stage_stores = 0;
+    stage_dest = -1;
+  }
+  bool dead = false;
+  for (const IOp *l : loops)
+    dead = dead || ranges.at(l).empty();
+  ranges[&u] = dead ? Range{1, 0} : Range{start, static_cast<long long>(end) - 1};
+  scope[&u] = &u;
+  loops.push_back(&u);
+  open.insert(&u);
+}
+
+void Verifier::check_endloop(const IOp &u) {
+  expect_dtype(u, Dtype::FLOAT);
+  if (loops.empty())
+    fail(where(u) + " has no matching LOOP");
+  if (!(legacy && u.src.empty())) {
+    expect_arity(u, 1);
+    if (u.src[0].get() != loops.back())
+      fail(where(u) + " names %" + std::to_string(u.src[0]->id) +
+           " but the innermost open loop is %" +
+           std::to_string(loops.back()->id));
+  }
+  if (loops.size() == 1) {
+    if (stage_stores == 0)
+      fail(where(*loops.back()) + " stage has no STORE");
+    complete[stage_dest] = true;
+  }
+  open.erase(loops.back());
+  loops.pop_back();
+}
+
+int Verifier::buffer_of(const IOp &u) {
+  const IOp &buf = *u.src[0];
+  if (buf.op != Op::DEFINE_GLOBAL)
+    fail(where(u) + " buffer operand must be a DEFINE_GLOBAL");
+  return std::get<int>(buf.arg);
+}
+
+void Verifier::check_access(const IOp &u) {
+  bool load = u.op == Op::LOAD;
+  expect_dtype(u, Dtype::FLOAT);
+  expect_arity(u, load ? 2 : 3);
+  int b = buffer_of(u);
+  BufferRole role = info.roles[b];
+  const IOp &index = *u.src[1];
+  if (!is_int_value(index))
+    fail(where(u) + " index must be an int value, got " + where(index));
+  if (legacy && (loops.empty() || &index != loops.back()))
+    fail(where(u) + " index must be the enclosing LOOP; loopless or "
+         "constant indices are not supported without buffer_specs");
+  if (load) {
+    if (role == BufferRole::Output)
+      fail(where(u) + " reads the output buffer");
+    if (role == BufferRole::Scratch && info.capacity[b] > 0 && !complete[b])
+      fail(where(u) + " reads " + describe(b) +
+           " before the stage that writes it has finished");
+  } else {
+    if (role == BufferRole::Input)
+      fail(where(u) + " must write a scratch or output buffer, not " +
+           describe(b));
+    expect_float(u, *u.src[2]);
+    if (loops.size() != 1 || &index != loops[0])
+      fail(where(u) + " must sit directly in its stage LOOP and use that "
+           "LOOP as its index");
+    if (++stage_stores > 1)
+      fail(where(*loops[0]) + " stage has more than one STORE");
+    if (written[b])
+      fail(where(u) + " writes " + describe(b) +
+           ", which an earlier stage already wrote");
+    int start = std::get<int>(index.arg);
+    int end = std::get<int>(index.src[0]->arg);
+    if (start != 0 || static_cast<size_t>(end) != info.capacity[b])
+      fail(where(u) + " stage covers [" + std::to_string(start) + ", " +
+           std::to_string(end) + ") but " + describe(b) + " holds " +
+           std::to_string(info.capacity[b]) + " elements");
+    written[b] = true;
+    stage_dest = b;
+  }
+  Range r = ranges.at(&index);
+  if (!r.empty() &&
+      (r.lo < 0 || r.hi >= static_cast<long long>(info.capacity[b])))
+    fail(where(u) + " index %" + std::to_string(index.id) + " spans [" +
+         std::to_string(r.lo) + ", " + std::to_string(r.hi) + "] but " +
+         describe(b) + " holds " + std::to_string(info.capacity[b]) +
+         " elements");
+}
+
+KernelInfo Verifier::run() {
   for (size_t i = 0; i < lin.iops.size(); i++) {
     const IOp *u = lin.iops[i].get();
     if (!u)
@@ -90,19 +377,12 @@ KernelInfo validate_kernel(const Linearizer &lin,
     if (i > 0 && u->id <= lin.iops[i - 1]->id)
       fail(where(*u) + " follows %" + std::to_string(lin.iops[i - 1]->id) +
            "; ids must be unique and increasing");
-    for (size_t k = 0; k < u->src.size(); k++) {
-      const IOp *s = u->src[k].get();
-      if (!s)
-        fail(where(*u) + " operand " + std::to_string(k) + " is null");
-      if (!defined.count(s))
-        fail(where(*u) + " uses %" + std::to_string(s->id) +
-             " before it is defined in this program");
-      if (!open_loop && loop_scope.count(s))
-        fail(where(*u) + " uses %" + std::to_string(s->id) +
-             " outside the loop that defines it");
-    }
+    check_operands(*u);
     if (u->op != Op::DEFINE_GLOBAL)
-      globals_done = true;
+      finish_globals();
+    if (loops.empty() && u->op != Op::DEFINE_GLOBAL && u->op != Op::CONST &&
+        u->op != Op::LOOP && u->op != Op::ENDLOOP)
+      fail(where(*u) + " must be inside a LOOP");
 
     switch (u->op) {
     case Op::DEFINE_GLOBAL:
@@ -124,88 +404,76 @@ KernelInfo validate_kernel(const Linearizer &lin,
       } else if (u->dtype == Dtype::INT) {
         if (!std::holds_alternative<int>(u->arg))
           fail(where(*u) + " has dtype int but no int value");
+        long long v = std::get<int>(u->arg);
+        ranges[u] = {v, v};
       } else {
         fail(where(*u) + " has unsupported dtype " + dtype_to_str(u->dtype));
       }
       break;
-    case Op::LOOP: {
-      expect_dtype(*u, Dtype::INT);
-      expect_arity(*u, 1);
-      if (info.loop)
-        fail(where(*u) + ": only a single non-nested loop is supported");
-      const IOp &bound = *u->src[0];
-      if (bound.op != Op::CONST || bound.dtype != Dtype::INT)
-        fail(where(*u) + " bound must be an int CONST");
-      if (std::get<int>(bound.arg) < 0)
-        fail(where(*u) + " has negative bound " +
-             std::to_string(std::get<int>(bound.arg)));
-      info.loop = open_loop = u;
-      info.loop_bound = std::get<int>(bound.arg);
-      needs_store = true;
+    case Op::LOOP:
+      check_loop(*u);
       break;
-    }
     case Op::ENDLOOP:
-      expect_arity(*u, 0);
-      if (!open_loop)
-        fail(where(*u) + " has no matching LOOP");
-      open_loop = nullptr;
+      check_endloop(*u);
+      break;
+    case Op::IADD:
+    case Op::IMUL:
+    case Op::IDIV:
+    case Op::IREM:
+      check_int_op(*u);
       break;
     case Op::LOAD:
-    case Op::STORE: {
-      bool load = u->op == Op::LOAD;
-      expect_dtype(*u, Dtype::FLOAT);
-      expect_arity(*u, load ? 2 : 3);
-      const IOp &buf = *u->src[0];
-      if (buf.op != Op::DEFINE_GLOBAL)
-        fail(where(*u) + " buffer operand must be a DEFINE_GLOBAL");
-      bool is_output =
-          std::get<int>(buf.arg) == static_cast<int>(info.num_globals) - 1;
-      if (load && is_output)
-        fail(where(*u) + " reads the output buffer");
-      if (!load && !is_output)
-        fail(where(*u) + " must write the output buffer (the last global)");
-      // Elementwise: every access uses the enclosing loop's flat index.
-      if (!open_loop || u->src[1].get() != open_loop)
-        fail(where(*u) +
-             " index must be the enclosing LOOP; loopless or constant "
-             "indices are not supported");
-      if (!load) {
-        if (!is_float_value(*u->src[2]))
-          fail(where(*u) + " value must be a float value, got " +
-               where(*u->src[2]));
-        stores++;
-      }
-      needs_store = true;
+    case Op::STORE:
+      check_access(*u);
       break;
-    }
+    case Op::DEFINE_ACC:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 1);
+      expect_float(*u, *u->src[0]);
+      break;
+    case Op::READ_ACC:
+    case Op::WRITE_ACC:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, u->op == Op::READ_ACC ? 1 : 2);
+      if (u->src[0]->op != Op::DEFINE_ACC)
+        fail(where(*u) + " accumulator operand must be a DEFINE_ACC, got " +
+             where(*u->src[0]));
+      if (u->op == Op::WRITE_ACC)
+        expect_float(*u, *u->src[1]);
+      break;
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:
     case Op::DIV:
+    case Op::MINIMUM:
+    case Op::MAXIMUM:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 2);
-      for (auto &s : u->src) {
-        if (!is_float_value(*s))
-          fail(where(*u) + " operand must be a float value, got " + where(*s));
-      }
-      needs_store = true;
+      for (auto &s : u->src)
+        expect_float(*u, *s);
       break;
     default:
       fail("unsupported op " + where(*u) +
-           "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, LOAD, "
-           "STORE, ADD, SUB, MUL and DIV");
+           "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
+           "IMUL, IDIV, IREM, LOAD, STORE, DEFINE_ACC, READ_ACC, WRITE_ACC, "
+           "ADD, SUB, MUL, DIV, MINIMUM and MAXIMUM");
     }
-    defined.insert(u);
-    if (open_loop)
-      loop_scope.insert(u);
+    if (u->op != Op::LOOP)
+      scope[u] = loops.empty() ? nullptr : loops.back();
   }
 
-  if (info.num_globals == 0)
-    fail("kernel has no DEFINE_GLOBAL for its output buffer");
-  if (open_loop)
-    fail(where(*open_loop) + " is never closed by ENDLOOP");
-  if (needs_store && stores != 1)
-    fail("kernel must contain exactly one STORE, has " +
-         std::to_string(stores));
+  finish_globals();
+  if (!loops.empty())
+    fail(where(*loops.back()) + " is never closed by ENDLOOP");
+  for (size_t b = 0; b < info.num_globals; b++)
+    if (info.roles[b] != BufferRole::Input && info.capacity[b] > 0 &&
+        !written[b])
+      fail(describe(static_cast<int>(b)) + " is never written");
   return info;
+}
+
+KernelInfo validate_kernel(const Linearizer &lin,
+                           const std::string &kernel_name) {
+  validate_kernel_name(kernel_name);
+  return Verifier(lin).run();
 }

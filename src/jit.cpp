@@ -1,0 +1,924 @@
+#include "jit.hpp"
+#include "render/codegen.hpp"
+#include <algorithm>
+#include <atomic>
+#include <bit>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <optional>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <variant>
+
+#ifdef _WIN32
+#include <cwchar>
+#include <cwctype>
+// tensor.hpp declares min/max functions.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#undef CONST // would rewrite Op::CONST
+#else
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#endif
+
+namespace fs = std::filesystem;
+
+using Entry = void (*)(float **);
+
+[[noreturn]] static void fail(const std::string &msg) {
+  throw std::runtime_error("jit: " + msg);
+}
+
+[[noreturn]] static void reject(const std::string &msg) {
+  throw std::invalid_argument("jit: " + msg);
+}
+
+static std::string backend_name(genType backend) {
+  switch (backend) {
+  case genType::C:
+    return "C";
+  case genType::LLVM:
+    return "LLVM";
+  case genType::ASM:
+    return "ASM";
+  }
+  return "genType(" + std::to_string(static_cast<int>(backend)) + ")";
+}
+
+static std::string role_name(BufferRole role) {
+  switch (role) {
+  case BufferRole::Input:
+    return "input";
+  case BufferRole::Scratch:
+    return "scratch";
+  case BufferRole::Output:
+    return "output";
+  }
+  return "BufferRole(" + std::to_string(static_cast<int>(role)) + ")";
+}
+
+static std::string binding_name(const BufferBinding &b) {
+  return role_name(b.role) + " binding " + std::to_string(b.argument_index);
+}
+
+static std::string random_hex() {
+  static std::atomic<unsigned long long> counter{0};
+  std::random_device rd;
+  unsigned long long value =
+      (static_cast<unsigned long long>(rd()) << 32) ^ rd() ^
+      (counter.fetch_add(1) * 0x9e3779b97f4a7c15ull) ^
+      static_cast<unsigned long long>(
+          std::chrono::steady_clock::now().time_since_epoch().count());
+  std::ostringstream out;
+  out << std::hex << value;
+  return out.str();
+}
+
+static const float *tensor_storage(const BufferBinding &b,
+                                   const std::shared_ptr<const Tensor> &t,
+                                   const std::string &what) {
+  std::string name = what + " for " + binding_name(b);
+  if (!t)
+    reject(name + " is null");
+  if (!std::holds_alternative<float *>(t->data))
+    reject(name + " holds a scalar, not array storage");
+  if (t->shape != b.shape)
+    reject(name + " has shape " + shape_to_str(t->shape) + ", expected " +
+           shape_to_str(b.shape));
+  if (t->numel < 0 || static_cast<size_t>(t->numel) != b.numel)
+    reject(name + " reports numel " + std::to_string(t->numel) +
+           ", expected " + std::to_string(b.numel));
+  if (t->strides != contiguous_strides(b.shape))
+    reject(name + " is not contiguous row-major storage");
+  const float *data = std::get<float *>(t->data);
+  if (!data && b.numel)
+    reject(name + " has no storage");
+  return data;
+}
+
+static void validate_kernel(const GeneratedKernel &k) {
+  try {
+    validate_kernel_name(k.kernel_name);
+  } catch (const std::runtime_error &e) {
+    reject(e.what());
+  }
+  if (k.backend != genType::C && k.backend != genType::LLVM &&
+      k.backend != genType::ASM)
+    reject("unsupported backend " + backend_name(k.backend));
+  if (k.backend == genType::ASM) {
+    if (k.x86_abi != X86ABI::SystemV && k.x86_abi != X86ABI::Windows)
+      reject("unsupported x86 ABI X86ABI(" +
+             std::to_string(static_cast<int>(k.x86_abi)) + ")");
+#if !(defined(__x86_64__) || defined(_M_X64)) || defined(__APPLE__)
+    reject("ASM kernels can only run on x86-64 Windows or ELF hosts");
+#endif
+    if (k.x86_abi != native_x86_abi)
+      reject(std::string("ASM kernel targets the ") +
+             (k.x86_abi == X86ABI::Windows ? "Windows" : "SystemV") +
+             " ABI, which is not this host's native x86-64 ABI");
+  }
+  if (k.source.empty())
+    reject("kernel source is empty");
+  if (k.bindings.empty())
+    reject("kernel has no bindings");
+  int stage = 0; // 0 inputs, 1 scratch, 2 output
+  for (size_t i = 0; i < k.bindings.size(); i++) {
+    const BufferBinding &b = k.bindings[i];
+    if (b.argument_index != i)
+      reject("binding " + std::to_string(i) + " has argument_index " +
+             std::to_string(b.argument_index));
+    std::string name = binding_name(b);
+    int order;
+    switch (b.role) {
+    case BufferRole::Input:
+      order = 0;
+      break;
+    case BufferRole::Scratch:
+      order = 1;
+      break;
+    case BufferRole::Output:
+      order = 2;
+      break;
+    default:
+      reject("binding " + std::to_string(i) + " has unknown " +
+             role_name(b.role));
+    }
+    if (order < stage || (stage == 2 && order == 2))
+      reject(name + " is out of order: bindings must be inputs, then "
+                    "scratch, then exactly one output");
+    stage = order;
+    if ((order == 2) != (i + 1 == k.bindings.size()))
+      reject("the output must be the last binding, " + name + " is not");
+    if (b.dtype != Dtype::FLOAT)
+      reject(name + " has dtype " + dtype_to_str(b.dtype) + ", expected FLOAT");
+    size_t numel;
+    try {
+      numel = static_cast<size_t>(checked_numel(b.shape));
+    } catch (const std::exception &e) {
+      reject(name + " has invalid shape " + shape_to_str(b.shape) + ": " +
+             e.what());
+    }
+    if (b.numel != numel)
+      reject(name + " has numel " + std::to_string(b.numel) + ", shape " +
+             shape_to_str(b.shape) + " has " + std::to_string(numel));
+    if (numel > static_cast<size_t>(-1) / sizeof(float))
+      reject(name + " byte size overflows size_t");
+    if (b.byte_size != numel * sizeof(float))
+      reject(name + " has byte_size " + std::to_string(b.byte_size) +
+             ", expected " + std::to_string(numel * sizeof(float)));
+    if (order == 0)
+      tensor_storage(b, b.input, "retained input");
+    else if (b.input)
+      reject(name + " must not carry an input Tensor");
+  }
+}
+
+static bool overlaps(const void *a, size_t a_bytes, const void *b,
+                     size_t b_bytes) {
+  if (!a_bytes || !b_bytes)
+    return false;
+  auto x = reinterpret_cast<std::uintptr_t>(a);
+  auto y = reinterpret_cast<std::uintptr_t>(b);
+  return x <= y ? y - x < a_bytes : x - y < b_bytes;
+}
+
+static bool is_executable(const fs::path &p) {
+  std::error_code ec;
+  if (!fs::is_regular_file(p, ec))
+    return false;
+#ifdef _WIN32
+  std::wstring ext = p.extension().wstring();
+  for (auto &c : ext)
+    c = static_cast<wchar_t>(std::towlower(c));
+  // .bat/.cmd would run through cmd.exe, which reparses the command line.
+  return ext == L".exe";
+#else
+  return access(p.c_str(), X_OK) == 0;
+#endif
+}
+
+static std::optional<fs::path> find_on_path(const fs::path &name) {
+#ifdef _WIN32
+  DWORD size = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+  if (!size)
+    return std::nullopt;
+  std::wstring value(size, L'\0');
+  value.resize(GetEnvironmentVariableW(L"PATH", value.data(), size));
+  const wchar_t sep = L';';
+#else
+  const char *raw = std::getenv("PATH");
+  if (!raw)
+    return std::nullopt;
+  std::string value = raw;
+  const char sep = ':';
+#endif
+  size_t start = 0;
+  while (start <= value.size()) {
+    size_t end = value.find(sep, start);
+    if (end == value.npos)
+      end = value.size();
+    auto dir = value.substr(start, end - start);
+    start = end + 1;
+#ifdef _WIN32
+    if (dir.size() >= 2 && dir.front() == L'"' && dir.back() == L'"')
+      dir = dir.substr(1, dir.size() - 2);
+#endif
+    // An empty entry would mean the current directory.
+    if (dir.empty() || !fs::path(dir).is_absolute())
+      continue;
+    fs::path candidate = fs::path(dir) / name;
+    if (is_executable(candidate))
+      return candidate;
+#ifdef _WIN32
+    if (!name.has_extension()) {
+      candidate += L".exe";
+      if (is_executable(candidate))
+        return candidate;
+    }
+#endif
+  }
+  return std::nullopt;
+}
+
+static fs::path resolve_compiler(const JitOptions &options, genType backend) {
+  if (!options.compiler.empty()) {
+    const fs::path &c = options.compiler;
+    if (!c.has_parent_path()) {
+      if (auto found = find_on_path(c))
+        return found->make_preferred();
+      fail("compiler '" + c.string() + "' was not found on PATH");
+    }
+    fs::path p = fs::absolute(c).make_preferred();
+    if (!is_executable(p))
+      fail("compiler '" + p.string() + "' is not an executable file");
+    return p;
+  }
+  std::vector<fs::path> configured;
+  std::vector<std::string> names;
+  if (backend == genType::LLVM) {
+#ifdef INTELLECT_JIT_CLANG
+    configured.emplace_back(INTELLECT_JIT_CLANG);
+#endif
+    names = {"clang"};
+  } else {
+#ifdef INTELLECT_JIT_CC
+    configured.emplace_back(INTELLECT_JIT_CC);
+#endif
+    names = {"cc", "gcc", "clang"};
+  }
+  for (auto &p : configured) {
+    if (p.is_absolute() && is_executable(p))
+      return fs::path(p).make_preferred();
+  }
+  for (auto &n : names) {
+    if (auto found = find_on_path(n))
+      return found->make_preferred();
+  }
+  std::string tried;
+  for (auto &p : configured)
+    tried += "'" + p.string() + "', ";
+  for (auto &n : names)
+    tried += "'" + n + "' on PATH, ";
+  tried.resize(tried.size() - 2);
+  fail("no compiler for the " + backend_name(backend) + " backend (tried " +
+       tried + "); set JitOptions::compiler");
+}
+
+class WorkDir {
+public:
+  WorkDir() = default;
+  WorkDir(const WorkDir &) = delete;
+  WorkDir &operator=(const WorkDir &) = delete;
+  ~WorkDir() { remove(); }
+
+  // Claims a new directory below root; only a directory this call created
+  // is ever removed.
+  void create(const fs::path &root, bool keep_) {
+    keep = keep_;
+    fs::create_directories(root);
+    if (!fs::is_directory(root))
+      fail("work root '" + root.string() + "' is not a directory");
+    for (int attempt = 0; attempt < 64; attempt++) {
+      fs::path candidate = root / ("jit-" + random_hex());
+      std::error_code ec;
+      if (fs::create_directory(candidate, ec)) {
+        path = candidate;
+        return;
+      }
+      if (ec && !fs::exists(candidate))
+        throw fs::filesystem_error("jit: cannot create work directory",
+                                   candidate, ec);
+    }
+    fail("could not create a unique work directory below '" + root.string() +
+         "'");
+  }
+
+  void remove() noexcept {
+    if (path.empty() || keep)
+      return;
+    // Antivirus and indexers can hold a just-written file for a moment.
+    for (int attempt = 0; attempt < 20; attempt++) {
+      std::error_code ec;
+      fs::remove_all(path, ec);
+      if (!ec && !fs::exists(path, ec))
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    path.clear();
+  }
+
+  fs::path path;
+  bool keep = false;
+};
+
+class NativeModule {
+public:
+  NativeModule() = default;
+  NativeModule(const NativeModule &) = delete;
+  NativeModule &operator=(const NativeModule &) = delete;
+  ~NativeModule() { unload(); }
+
+  void load(const fs::path &file) {
+#ifdef _WIN32
+    // Dependencies resolve from the module's directory and System32 only,
+    // never the current directory or PATH.
+    handle = LoadLibraryExW(file.wstring().c_str(), nullptr,
+                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                                LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!handle)
+      throw std::system_error(static_cast<int>(GetLastError()),
+                              std::system_category(),
+                              "jit: cannot load '" + file.string() + "'");
+#else
+    handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+      const char *err = dlerror();
+      fail("cannot load '" + file.string() + "': " + (err ? err : "unknown"));
+    }
+#endif
+  }
+
+  Entry symbol(const std::string &name) const {
+#ifdef _WIN32
+    FARPROC proc = GetProcAddress(handle, name.c_str());
+    if (!proc)
+      throw std::system_error(static_cast<int>(GetLastError()),
+                              std::system_category(),
+                              "jit: module does not export " + name);
+    return std::bit_cast<Entry>(proc);
+#else
+    dlerror();
+    void *sym = dlsym(handle, name.c_str());
+    if (!sym)
+      fail("module does not export " + name);
+    return std::bit_cast<Entry>(sym);
+#endif
+  }
+
+  void unload() noexcept {
+    if (!handle)
+      return;
+#ifdef _WIN32
+    FreeLibrary(handle);
+#else
+    dlclose(handle);
+#endif
+    handle = nullptr;
+  }
+
+private:
+#ifdef _WIN32
+  HMODULE handle = nullptr;
+#else
+  void *handle = nullptr;
+#endif
+};
+
+struct ProcessResult {
+  bool timed_out = false;
+  std::string status;
+  bool success = false;
+};
+
+static std::string read_log(const fs::path &log) {
+  constexpr size_t limit = 32 * 1024;
+  std::ifstream in(log, std::ios::binary);
+  std::string text(limit + 1, '\0');
+  in.read(text.data(), static_cast<std::streamsize>(text.size()));
+  text.resize(static_cast<size_t>(in.gcount()));
+  if (text.size() > limit) {
+    text.resize(limit);
+    text += "\n[diagnostics truncated]";
+  }
+  return text;
+}
+
+#ifdef _WIN32
+class Handle {
+public:
+  explicit Handle(HANDLE h = nullptr) : h(h) {}
+  Handle(const Handle &) = delete;
+  Handle &operator=(const Handle &) = delete;
+  ~Handle() {
+    if (h && h != INVALID_HANDLE_VALUE)
+      CloseHandle(h);
+  }
+  HANDLE get() const { return h; }
+  bool valid() const { return h && h != INVALID_HANDLE_VALUE; }
+
+private:
+  HANDLE h;
+};
+
+[[noreturn]] static void fail_windows(const std::string &what) {
+  throw std::system_error(static_cast<int>(GetLastError()),
+                          std::system_category(), "jit: " + what);
+}
+
+// Quoting understood by CommandLineToArgvW and the MSVC/MinGW runtimes.
+static std::wstring quote_argument(const std::wstring &arg) {
+  if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == arg.npos)
+    return arg;
+  std::wstring out = L"\"";
+  for (size_t i = 0;; i++) {
+    size_t backslashes = 0;
+    while (i < arg.size() && arg[i] == L'\\') {
+      i++;
+      backslashes++;
+    }
+    if (i == arg.size()) {
+      out.append(backslashes * 2, L'\\');
+      break;
+    }
+    if (arg[i] == L'"')
+      out.append(backslashes * 2 + 1, L'\\');
+    else
+      out.append(backslashes, L'\\');
+    out.push_back(arg[i]);
+  }
+  out.push_back(L'"');
+  return out;
+}
+
+// The current environment with the compiler's directory first on PATH, so a
+// configured MinGW gcc finds the DLLs of its own subprograms.
+static std::vector<wchar_t> child_environment(const fs::path &compiler) {
+  std::wstring dir = compiler.parent_path().wstring();
+  LPWCH block = GetEnvironmentStringsW();
+  if (!block)
+    fail_windows("cannot read the environment");
+  std::vector<wchar_t> env;
+  bool found = false;
+  for (LPWCH p = block; *p; p += wcslen(p) + 1) {
+    std::wstring entry = p;
+    if (!found && entry.size() >= 5 && _wcsnicmp(entry.c_str(), L"PATH=", 5) == 0) {
+      found = true;
+      std::wstring rest = entry.substr(5);
+      entry = entry.substr(0, 5) + dir + (rest.empty() ? L"" : L";" + rest);
+    }
+    env.insert(env.end(), entry.begin(), entry.end());
+    env.push_back(L'\0');
+  }
+  FreeEnvironmentStringsW(block);
+  if (!found) {
+    std::wstring entry = L"PATH=" + dir;
+    env.insert(env.end(), entry.begin(), entry.end());
+    env.push_back(L'\0');
+  }
+  env.push_back(L'\0');
+  return env;
+}
+
+static ProcessResult run_process(const fs::path &program,
+                                 const std::vector<fs::path> &args,
+                                 const fs::path &cwd, const fs::path &log,
+                                 std::chrono::milliseconds timeout) {
+  std::wstring exe = program.wstring();
+  if (exe.find(L'"') != exe.npos)
+    fail("compiler path contains a quote");
+  std::wstring command = L"\"" + exe + L"\"";
+  for (auto &a : args)
+    command += L" " + quote_argument(a.wstring());
+
+  SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  Handle out(CreateFileW(log.wstring().c_str(), GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (!out.valid())
+    fail_windows("cannot create '" + log.string() + "'");
+  Handle in(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                        nullptr));
+  if (!in.valid())
+    fail_windows("cannot open NUL");
+
+  // Only these two handles reach the compiler, whatever else is inheritable.
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+  std::vector<unsigned char> storage(size);
+  auto attributes =
+      reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+  if (!InitializeProcThreadAttributeList(attributes, 1, 0, &size))
+    fail_windows("cannot initialize process attributes");
+  struct AttributeGuard {
+    LPPROC_THREAD_ATTRIBUTE_LIST list;
+    ~AttributeGuard() { DeleteProcThreadAttributeList(list); }
+  } attribute_guard{attributes};
+  HANDLE inherited[2] = {in.get(), out.get()};
+  if (!UpdateProcThreadAttribute(attributes, 0,
+                                 PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                 sizeof(inherited), nullptr, nullptr))
+    fail_windows("cannot restrict inherited handles");
+
+  // Closing the job kills every process the compiler started.
+  Handle job(CreateJobObjectW(nullptr, nullptr));
+  if (!job.valid())
+    fail_windows("cannot create a job object");
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+  limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
+                               &limits, sizeof(limits)))
+    fail_windows("cannot configure the job object");
+
+  STARTUPINFOEXW startup{};
+  startup.StartupInfo.cb = sizeof(startup);
+  startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput = in.get();
+  startup.StartupInfo.hStdOutput = out.get();
+  startup.StartupInfo.hStdError = out.get();
+  startup.lpAttributeList = attributes;
+  std::vector<wchar_t> env = child_environment(program);
+  std::wstring dir = cwd.wstring();
+  PROCESS_INFORMATION info{};
+  if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, TRUE,
+                      CREATE_SUSPENDED | CREATE_NO_WINDOW |
+                          CREATE_UNICODE_ENVIRONMENT |
+                          EXTENDED_STARTUPINFO_PRESENT,
+                      env.data(), dir.c_str(), &startup.StartupInfo, &info))
+    fail_windows("cannot start '" + program.string() + "'");
+  Handle process(info.hProcess);
+  Handle thread(info.hThread);
+  if (!AssignProcessToJobObject(job.get(), process.get())) {
+    DWORD err = GetLastError();
+    TerminateProcess(process.get(), 1);
+    WaitForSingleObject(process.get(), INFINITE);
+    throw std::system_error(static_cast<int>(err), std::system_category(),
+                            "jit: cannot assign the compiler to a job object");
+  }
+  if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) {
+    DWORD err = GetLastError();
+    TerminateJobObject(job.get(), 1);
+    WaitForSingleObject(process.get(), INFINITE);
+    throw std::system_error(static_cast<int>(err), std::system_category(),
+                            "jit: cannot resume the compiler");
+  }
+
+  long long ms = timeout.count();
+  ProcessResult result;
+  auto started = std::chrono::steady_clock::now();
+  DWORD waited;
+  do {
+    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                       std::chrono::steady_clock::now() - started).count();
+    auto remaining = std::max<long long>(0, ms - elapsed);
+    DWORD chunk = static_cast<DWORD>(
+        std::min<long long>(remaining, INFINITE - 1));
+    waited = WaitForSingleObject(process.get(), chunk);
+    if (remaining <= chunk)
+      break;
+  } while (waited == WAIT_TIMEOUT);
+  if (waited == WAIT_FAILED) {
+    DWORD err = GetLastError();
+    TerminateJobObject(job.get(), 1);
+    throw std::system_error(static_cast<int>(err), std::system_category(),
+                            "jit: cannot wait for the compiler");
+  }
+  if (waited == WAIT_TIMEOUT) {
+    result.timed_out = true;
+    result.status = "timed out after " + std::to_string(ms) + " ms";
+  } else {
+    DWORD code = 1;
+    GetExitCodeProcess(process.get(), &code);
+    result.success = code == 0;
+    result.status = "exited with code " + std::to_string(code);
+  }
+  // Also ends anything the compiler left behind, before its files are read
+  // or deleted.
+  TerminateJobObject(job.get(), 1);
+  WaitForSingleObject(process.get(), 10000);
+  for (int i = 0; i < 200; i++) {
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+    if (!QueryInformationJobObject(job.get(),
+                                   JobObjectBasicAccountingInformation,
+                                   &accounting, sizeof(accounting), nullptr) ||
+        accounting.ActiveProcesses == 0)
+      break;
+    Sleep(10);
+  }
+  return result;
+}
+#else
+static ProcessResult run_process(const fs::path &program,
+                                 const std::vector<fs::path> &args,
+                                 const fs::path &, const fs::path &log,
+                                 std::chrono::milliseconds timeout) {
+  int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  // Keep the log clear of the standard descriptors even if the host closed
+  // one of them before calling us.
+  if (fd >= 0 && fd < 3) {
+    int high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    int err = errno;
+    close(fd);
+    fd = high;
+    errno = err;
+  }
+  if (fd < 0)
+    throw std::system_error(errno, std::generic_category(),
+                            "jit: cannot create '" + log.string() + "'");
+  std::vector<std::string> strings{program.string()};
+  for (auto &a : args)
+    strings.push_back(a.string());
+  std::vector<char *> argv;
+  for (auto &s : strings)
+    argv.push_back(s.data());
+  argv.push_back(nullptr);
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&actions, fd, 1);
+  posix_spawn_file_actions_adddup2(&actions, fd, 2);
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+  // Its own process group, so a timeout can kill the whole compiler tree.
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+  posix_spawnattr_setpgroup(&attr, 0);
+  pid_t pid = 0;
+  int rc = posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(),
+                       environ);
+  posix_spawnattr_destroy(&attr);
+  posix_spawn_file_actions_destroy(&actions);
+  close(fd);
+  if (rc != 0)
+    throw std::system_error(rc, std::generic_category(),
+                            "jit: cannot start '" + program.string() + "'");
+
+  auto started = std::chrono::steady_clock::now();
+  ProcessResult result;
+  int status = 0;
+  for (;;) {
+    pid_t done = waitpid(pid, &status, WNOHANG);
+    if (done == pid)
+      break;
+    if (done < 0 && errno != EINTR) {
+      kill(-pid, SIGKILL);
+      fail("lost track of the compiler process");
+    }
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started) >= timeout) {
+      kill(-pid, SIGKILL);
+      while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+      }
+      result.timed_out = true;
+      result.status =
+          "timed out after " + std::to_string(timeout.count()) + " ms";
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  // Ends anything the compiler left behind in its group.
+  kill(-pid, SIGKILL);
+  if (!result.timed_out) {
+    if (WIFEXITED(status)) {
+      result.success = WEXITSTATUS(status) == 0;
+      result.status = "exited with code " + std::to_string(WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+      result.status = "killed by signal " + std::to_string(WTERMSIG(status));
+    } else {
+      result.status = "ended abnormally";
+    }
+  }
+  return result;
+}
+#endif
+
+static std::string entry_source(const GeneratedKernel &k,
+                                const std::string &entry) {
+  size_t n = k.bindings.size();
+  std::ostringstream out;
+  out << "void " << k.kernel_name << "(";
+  for (size_t i = 0; i < n; i++)
+    out << (i ? ", " : "") << "float *";
+  out << ");\n\n"
+         "#if defined(_WIN32)\n"
+         "__declspec(dllexport)\n"
+         "#elif defined(__GNUC__)\n"
+         "__attribute__((visibility(\"default\")))\n"
+         "#endif\n"
+      << "void " << entry << "(float **args) {\n  " << k.kernel_name << "(";
+  for (size_t i = 0; i < n; i++)
+    out << (i ? ", " : "") << "args[" << i << "]";
+  out << ");\n}\n";
+  return out.str();
+}
+
+static void write_file(const fs::path &file, const std::string &text) {
+  std::ofstream out(file, std::ios::binary);
+  out.write(text.data(), static_cast<std::streamsize>(text.size()));
+  out.close();
+  if (!out)
+    fail("cannot write '" + file.string() + "'");
+}
+
+static const char *module_extension() {
+#if defined(_WIN32)
+  return ".dll";
+#elif defined(__APPLE__)
+  return ".dylib";
+#else
+  return ".so";
+#endif
+}
+
+struct JitKernel::Impl {
+  WorkDir dir;          // declared first: removed after the module unloads
+  NativeModule module;
+  GeneratedKernel kernel;
+  Entry entry = nullptr;
+  using Replacement =
+      std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
+  std::vector<std::optional<Replacement>> replacements;
+
+  const float *input_data(size_t i) const {
+    const BufferBinding &b = kernel.bindings[i];
+    const auto &r = replacements[i];
+    if (!r)
+      return tensor_storage(b, b.input, "retained input");
+    if (auto *values = std::get_if<std::span<const float>>(&*r))
+      return values->data();
+    return tensor_storage(b, std::get<std::shared_ptr<const Tensor>>(*r),
+                          "replacement input");
+  }
+};
+
+JitKernel::JitKernel(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {}
+JitKernel::~JitKernel() noexcept = default;
+JitKernel::JitKernel(JitKernel &&) noexcept = default;
+JitKernel &JitKernel::operator=(JitKernel &&) noexcept = default;
+
+const JitKernel::Impl &JitKernel::checked() const {
+  if (!impl)
+    throw std::logic_error("jit: JitKernel was moved from");
+  return *impl;
+}
+
+JitKernel JitKernel::compile(const std::shared_ptr<Tensor> &output,
+                             const GenerateOptions &generate_options,
+                             const JitOptions &options) {
+  return compile(generate(output, generate_options), options);
+}
+
+JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) {
+  validate_kernel(kernel);
+  if (options.compile_timeout.count() <= 0)
+    reject("compile_timeout must be positive");
+  fs::path compiler = resolve_compiler(options, kernel.backend);
+  fs::path root = options.work_root.empty()
+                      ? fs::current_path() / ".intellect-jit"
+                      : fs::absolute(options.work_root);
+  root.make_preferred();
+
+  auto impl = std::make_unique<Impl>();
+  impl->dir.create(root, options.keep_artifacts);
+  const fs::path &dir = impl->dir.path;
+  std::string entry = "intellect_jit_entry_" + random_hex();
+  if (entry == kernel.kernel_name)
+    entry += "_";
+  const char *extension = kernel.backend == genType::C      ? ".c"
+                          : kernel.backend == genType::LLVM ? ".ll"
+                                                            : ".s";
+  fs::path source = dir / (std::string("kernel") + extension);
+  fs::path wrapper = dir / "entry.c";
+  fs::path module = dir / (std::string("module") + module_extension());
+  fs::path log = dir / "compiler.log";
+  write_file(source, kernel.source);
+  write_file(wrapper, entry_source(kernel, entry));
+
+  std::vector<fs::path> args = {"-std=c11", "-O2", "-fno-fast-math",
+                                "-ffp-contract=off"};
+#ifndef _WIN32
+  args.emplace_back("-fPIC");
+  if (kernel.backend == genType::ASM)
+    args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
+#endif
+  args.insert(args.end(), {"-shared", source, wrapper, "-o", module});
+  ProcessResult result =
+      run_process(compiler, args, dir, log, options.compile_timeout);
+  if (!result.success || !fs::is_regular_file(module)) {
+    std::string diagnostics = read_log(log);
+    fail("compiling the " + backend_name(kernel.backend) + " kernel '" +
+         kernel.kernel_name + "' with '" + compiler.string() + "' " +
+         (result.success ? "produced no module" : result.status) +
+         (diagnostics.empty() ? "" : ":\n" + diagnostics));
+  }
+  impl->module.load(module);
+  impl->entry = impl->module.symbol(entry);
+  impl->replacements.resize(kernel.bindings.size());
+  impl->kernel = std::move(kernel);
+  return JitKernel(std::move(impl));
+}
+
+const GeneratedKernel &JitKernel::generated() const { return checked().kernel; }
+
+static const BufferBinding &input_binding(const GeneratedKernel &k,
+                                          size_t argument_index) {
+  if (argument_index >= k.bindings.size())
+    reject("argument index " + std::to_string(argument_index) +
+           " is out of range for " + std::to_string(k.bindings.size()) +
+           " bindings");
+  const BufferBinding &b = k.bindings[argument_index];
+  if (b.role != BufferRole::Input)
+    reject("argument " + std::to_string(argument_index) + " is the " +
+           binding_name(b) + ", only inputs can be bound");
+  return b;
+}
+
+void JitKernel::bind_input(size_t argument_index,
+                           std::span<const float> values) {
+  checked();
+  const BufferBinding &b = input_binding(impl->kernel, argument_index);
+  if (values.size() != b.numel)
+    reject("replacement for " + binding_name(b) + " has " +
+           std::to_string(values.size()) + " elements, expected " +
+           std::to_string(b.numel));
+  if (!values.data() && b.numel)
+    reject("replacement for " + binding_name(b) + " has no storage");
+  impl->replacements[argument_index] = values;
+}
+
+void JitKernel::bind_input(size_t argument_index,
+                           std::shared_ptr<const Tensor> input) {
+  checked();
+  const BufferBinding &b = input_binding(impl->kernel, argument_index);
+  tensor_storage(b, input, "replacement input");
+  impl->replacements[argument_index] = std::move(input);
+}
+
+void JitKernel::reset_inputs() {
+  checked();
+  for (auto &r : impl->replacements)
+    r.reset();
+}
+
+void JitKernel::run_into(std::span<float> output) const {
+  const Impl &k = checked();
+  const auto &bindings = k.kernel.bindings;
+  const BufferBinding &out = bindings.back();
+  if (output.size() != out.numel)
+    reject("output span has " + std::to_string(output.size()) +
+           " elements, expected " + std::to_string(out.numel));
+  if (!output.data() && out.numel)
+    reject("output span has no storage");
+
+  std::vector<float *> args(bindings.size(), nullptr);
+  std::vector<std::vector<float>> scratch;
+  scratch.reserve(bindings.size());
+  for (size_t i = 0; i + 1 < bindings.size(); i++) {
+    const BufferBinding &b = bindings[i];
+    if (b.role == BufferRole::Input) {
+      const float *data = k.input_data(i);
+      if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+        reject("output span overlaps " + binding_name(b));
+      // Generated kernels never store to inputs.
+      args[i] = b.numel ? const_cast<float *>(data) : nullptr;
+    } else {
+      scratch.emplace_back(b.numel);
+      args[i] = b.numel ? scratch.back().data() : nullptr;
+    }
+  }
+  args.back() = out.numel ? output.data() : nullptr;
+  k.entry(args.data());
+}
+
+std::vector<float> JitKernel::run() const {
+  std::vector<float> output(checked().kernel.bindings.back().numel);
+  run_into(output);
+  return output;
+}

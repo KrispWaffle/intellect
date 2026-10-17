@@ -10,6 +10,7 @@
 #include "render/cstyle.hpp"
 #include "render/llvm.hpp"
 #include "tensor.hpp"
+#include "reference.hpp"
 
 #include <bit>
 #include <cfloat>
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -111,15 +113,44 @@ static GenerateOptions options_for(genType backend, const std::string &name,
 
 // ---------------------------------------------------------------------------
 // Numeric cases: each is compiled per backend group, optimized and not, and
-// checked bit-exactly (any NaN matches NaN) against a host reference.
+// checked bit-exactly (any NaN matches NaN) against a host reference from
+// reference.hpp. The unit group also interprets every case's IR.
+
+using Hosts = std::vector<HostTensor>;
 
 struct NumericCase {
+  std::string name;
+  Hosts inputs; // one array input each, passed to build in this order
+  std::function<TensorPtr(const Tensors &)> build;
+  std::function<HostTensor(const Hosts &)> ref;
+};
+
+// Every input and the output share shape; ref maps one element of each input
+// to the output element.
+struct ElementwiseCase {
   std::string name;
   std::vector<int> shape;
   std::vector<std::vector<float>> inputs;
   std::function<TensorPtr(const Tensors &)> build;
   std::function<float(const float *)> ref;
 };
+
+static NumericCase elementwise_case(ElementwiseCase c) {
+  NumericCase out{c.name, {}, c.build, nullptr};
+  for (auto &values : c.inputs)
+    out.inputs.push_back({c.shape, values});
+  out.ref = [shape = c.shape, ref = c.ref](const Hosts &in) {
+    HostTensor r{shape, std::vector<float>(host_count(shape))};
+    std::vector<float> x(in.size());
+    for (size_t i = 0; i < r.values.size(); i++) {
+      for (size_t j = 0; j < in.size(); j++)
+        x[j] = in[j].values[i];
+      r.values[i] = ref(x.data());
+    }
+    return r;
+  };
+  return out;
+}
 
 static std::vector<float> ramp(size_t n, float start, float step) {
   std::vector<float> v(n);
@@ -129,11 +160,19 @@ static std::vector<float> ramp(size_t n, float start, float step) {
   return v;
 }
 
+static void broadcast_cases(std::vector<NumericCase> &cases);
+static void reduction_cases(std::vector<NumericCase> &cases);
+static void matmul_cases(std::vector<NumericCase> &cases);
+static void composed_cases(std::vector<NumericCase> &cases);
+static void random_cases(std::vector<NumericCase> &cases);
+
 static std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   std::vector<NumericCase> cases;
-  auto add = [&](NumericCase c) { cases.push_back(std::move(c)); };
+  auto add = [&](ElementwiseCase c) {
+    cases.push_back(elementwise_case(std::move(c)));
+  };
 
   add({"neuron", {3},
        {{1.5f, 2.0f, 3.5f}, {0.5f, 0.1f, -0.5f}, {0.1f, 0.1f, 0.1f}},
@@ -461,7 +500,439 @@ static std::vector<NumericCase> numeric_cases() {
            sum = (static_cast<float>(i) + 0.25f) + sum;
          return sum * x[0];
        }});
+
+  broadcast_cases(cases);
+  reduction_cases(cases);
+  matmul_cases(cases);
+  composed_cases(cases);
+  random_cases(cases);
   return cases;
+}
+
+static HostTensor ramp_tensor(std::vector<int> shape, float start, float step) {
+  size_t n = host_count(shape);
+  return {std::move(shape), ramp(n, start, step)};
+}
+
+static TensorPtr apply_binary(char op, const TensorPtr &a, const TensorPtr &b) {
+  switch (op) {
+  case '+': return a + b;
+  case '-': return a - b;
+  case '*': return a * b;
+  default: return a / b;
+  }
+}
+
+static std::string kind_name(ReduceKind kind) {
+  switch (kind) {
+  case ReduceKind::Sum: return "sum";
+  case ReduceKind::Mean: return "mean";
+  case ReduceKind::Min: return "min";
+  case ReduceKind::Max: return "max";
+  }
+  return "?";
+}
+
+static const ReduceKind all_kinds[] = {ReduceKind::Sum, ReduceKind::Mean,
+                                       ReduceKind::Min, ReduceKind::Max};
+
+static void broadcast_cases(std::vector<NumericCase> &cases) {
+  auto binary = [&](const std::string &name, char op, std::vector<int> a,
+                    std::vector<int> b) {
+    cases.push_back({"bcast_" + name,
+                     {ramp_tensor(a, -1.5f, 0.75f), ramp_tensor(b, 2.0f, -0.375f)},
+                     [op](const Tensors &t) { return apply_binary(op, t[0], t[1]); },
+                     [op](const Hosts &h) { return host_binary(op, h[0], h[1]); }});
+  };
+  binary("rank0_lhs", '+', {}, {3});
+  binary("rank0_rhs", '*', {2, 3}, {});
+  binary("row", '+', {2, 3}, {3});
+  binary("col_row", '*', {2, 1}, {1, 3});
+  binary("singleton_lhs", '/', {1}, {4});
+  binary("singleton_rhs", '-', {4}, {1});
+  binary("multi_axes", '-', {2, 1, 4}, {3, 1});
+  binary("rank4", '+', {2, 1, 3, 1}, {1, 4, 1, 2});
+  binary("lower_rank_middle", '/', {3, 1}, {2, 3, 4});
+  binary("zero_rows", '+', {0, 3}, {1, 3});
+  binary("zero_with_one", '*', {2, 0}, {2, 1});
+  binary("zero_with_rank0", '-', {0}, {});
+
+  cases.push_back({"bcast_with_constant",
+                   {ramp_tensor({2, 1}, 1.0f, 0.5f), ramp_tensor({3}, -1.0f, 0.25f)},
+                   [](const Tensors &t) { return (t[0] + tensor(1.0f)) * t[1]; },
+                   [](const Hosts &h) {
+                     return host_binary('*', host_binary('+', h[0], host_scalar(1.0f)),
+                                        h[1]);
+                   }});
+  cases.push_back({"bcast_chain",
+                   {ramp_tensor({2, 1, 3}, 0.5f, 0.5f), ramp_tensor({4, 1}, -2.0f, 1.0f),
+                    ramp_tensor({3}, 3.0f, -0.5f)},
+                   [](const Tensors &t) { return t[0] * t[1] - t[2] / t[1]; },
+                   [](const Hosts &h) {
+                     return host_binary('-', host_binary('*', h[0], h[1]),
+                                        host_binary('/', h[2], h[1]));
+                   }});
+  // One input read with two different index maps in the same stage.
+  cases.push_back({"bcast_self_transposed", {ramp_tensor({3, 1}, 1.0f, 1.0f),
+                                                {{1, 3}, {1.0f, 1.0f, 1.0f}}},
+                   [](const Tensors &t) {
+                     auto row = t[0] * t[1];
+                     return t[0] - row;
+                   },
+                   [](const Hosts &h) {
+                     return host_binary('-', h[0], host_binary('*', h[0], h[1]));
+                   }});
+}
+
+static void reduction_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(7);
+  using Axes = std::optional<std::vector<int>>;
+  for (ReduceKind kind : all_kinds) {
+    std::string k = kind_name(kind);
+    bool extremum = kind == ReduceKind::Min || kind == ReduceKind::Max;
+    auto add = [&](const std::string &name, std::vector<int> shape, Axes axes,
+                   bool keepdims, std::vector<int> normalized) {
+      cases.push_back({"reduce_" + k + "_" + name, {host_random(rng, shape)},
+                       [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+                       [=](const Hosts &h) {
+                         return host_reduce(h[0], kind, normalized, keepdims);
+                       }});
+    };
+    add("all", {2, 3, 4}, std::nullopt, false, {0, 1, 2});
+    add("all_keepdims", {2, 3, 4}, std::nullopt, true, {0, 1, 2});
+    add("last_negative", {2, 3, 4}, std::vector<int>{-1}, false, {2});
+    add("first", {2, 3, 4}, std::vector<int>{0}, false, {0});
+    add("outer_unsorted_keepdims", {2, 3, 4}, std::vector<int>{2, 0}, true, {0, 2});
+    add("negative_pair", {2, 3, 4}, std::vector<int>{-3, -2}, false, {0, 1});
+    add("middle_rank4", {2, 3, 2, 2}, std::vector<int>{1, 2}, false, {1, 2});
+    add("empty_axes_identity", {2, 3}, std::vector<int>{}, false, {});
+    add("empty_axes_keepdims", {2, 3}, std::vector<int>{}, true, {});
+    add("rank0", {}, std::nullopt, false, {});
+    add("rank0_keepdims", {}, std::nullopt, true, {});
+    cases.push_back({"reduce_" + k + "_negative_zero_identity", {{{}, {-0.0f}}},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::nullopt); },
+                     [](const Hosts &h) { return h[0]; }});
+    add("one_element", {1}, std::nullopt, false, {0});
+    add("long_rows", {3, 50}, std::vector<int>{1}, false, {1});
+    add("empty_output", {0, 3}, std::vector<int>{1}, false, {1});
+    if (!extremum) {
+      // R == 0: Sum gives +0 and Mean gives NaN, without reading the input.
+      add("empty_domain", {0, 3}, std::vector<int>{0}, false, {0});
+      add("empty_domain_all", {2, 0}, std::nullopt, true, {0, 1});
+    }
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+    HostTensor specials{{7, 3},
+                        {nan, 1.0f, 2.0f, 1.0f, nan, 2.0f, 1.0f, 2.0f, nan,
+                         0.0f, -0.0f, -0.0f, -0.0f, 0.0f, 0.0f, inf, -inf, 3.0f,
+                         -0.0f, -0.0f, -0.0f}};
+    // Rows: NaN first, middle, last; +0 -0 -0; -0 +0 +0; inf -inf 3; -0 -0 -0.
+    HostTensor zeros_and_infs{{2, 3}, {0.0f, -0.0f, -0.0f, inf, -inf, 3.0f}};
+    cases.push_back({"reduce_" + k + "_specials", {specials},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{1}); },
+                     [kind](const Hosts &h) { return host_reduce(h[0], kind, {1}, false); }});
+    cases.push_back({"reduce_" + k + "_signed_zero_columns", {zeros_and_infs},
+                     [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{0}); },
+                     [kind](const Hosts &h) { return host_reduce(h[0], kind, {0}, false); }});
+  }
+
+  // The convenience spellings build the same reductions.
+  auto x = host_random(rng, {2, 3});
+  cases.push_back({"reduce_sugar_free", {x},
+                   [](const Tensors &t) {
+                     return sum(t[0]) + mean(t[0], {1}) * (min)(t[0], {-1}) -
+                            (max)(t[0], {1}, false) + (max)(t[0]) / (min)(t[0]);
+                   },
+                   [](const Hosts &h) {
+                     auto r = [&](ReduceKind k, std::vector<int> axes) {
+                       return host_reduce(h[0], k, axes, false);
+                     };
+                     using K = ReduceKind;
+                     return host_binary(
+                         '+',
+                         host_binary('-',
+                                     host_binary('+', r(K::Sum, {0, 1}),
+                                                 host_binary('*', r(K::Mean, {1}),
+                                                             r(K::Min, {1}))),
+                                     r(K::Max, {1})),
+                         host_binary('/', r(K::Max, {0, 1}), r(K::Min, {0, 1})));
+                   }});
+  cases.push_back({"reduce_sugar_member", {x},
+                   [](const Tensors &t) {
+                     return t[0]->sum({0}, true) + t[0]->mean() - (t[0]->min)({1}, true) *
+                                                                      (t[0]->max)() +
+                            t[0]->reduce(ReduceKind::Mean, std::nullopt, true);
+                   },
+                   [](const Hosts &h) {
+                     using K = ReduceKind;
+                     auto r = [&](K k, std::vector<int> axes, bool keep) {
+                       return host_reduce(h[0], k, axes, keep);
+                     };
+                     auto left = host_binary('+', r(K::Sum, {0}, true), r(K::Mean, {0, 1}, false));
+                     auto right = host_binary('*', r(K::Min, {1}, true), r(K::Max, {0, 1}, false));
+                     return host_binary('+', host_binary('-', left, right),
+                                        r(K::Mean, {0, 1}, true));
+                   }});
+}
+
+static void matmul_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(11);
+  auto mm = [&](const std::string &name, std::vector<int> a, std::vector<int> b) {
+    cases.push_back({"matmul_" + name, {host_random(rng, a), host_random(rng, b)},
+                     [](const Tensors &t) { return matmul(t[0], t[1]); },
+                     [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  };
+  mm("vec_vec", {3}, {3});
+  mm("vec_mat", {3}, {3, 2});
+  mm("mat_vec", {2, 3}, {3});
+  mm("mat_mat", {2, 3}, {3, 4});
+  mm("outer_k1", {3, 1}, {1, 4});
+  mm("one_by_one", {1, 1}, {1, 1});
+  mm("batch_lhs", {2, 2, 3}, {3, 2});
+  mm("batch_rhs", {2, 3}, {2, 3, 2});
+  mm("batch_both", {2, 2, 3}, {2, 3, 2});
+  mm("batch_broadcast", {2, 1, 2, 3}, {3, 3, 2});
+  mm("batch_broadcast_ones", {1, 2, 2, 3}, {3, 1, 3, 2});
+  mm("vec_batch", {3}, {2, 3, 4});
+  mm("batch_vec", {2, 4, 3}, {3});
+  mm("long_k", {2, 40}, {40, 3});
+  // K == 0 gives +0 without reading either input (the driver passes NULL).
+  mm("k0", {2, 0}, {0, 3});
+  mm("k0_vec_vec", {0}, {0});
+  mm("k0_batch", {2, 1, 0}, {0, 2});
+  mm("m0", {0, 3}, {3, 2});
+  mm("n0", {2, 3}, {3, 0});
+  mm("batch0", {0, 2, 3}, {3, 2});
+
+  cases.push_back({"matmul_member", {host_random(rng, {2, 3}), host_random(rng, {3, 2})},
+                   [](const Tensors &t) { return t[0]->matmul(t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  // Products that round: a fused multiply-add would change the last bits.
+  HostTensor a{{1, 3}, {1.0f / 3.0f, 1.0f / 7.0f, 1.0f / 11.0f}};
+  HostTensor b{{3, 1}, {3.0f, 7.0f, -11.0f}};
+  cases.push_back({"matmul_no_fma", {a, b},
+                   [](const Tensors &t) { return matmul(t[0], t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  HostTensor sa{{2, 2}, {-0.0f, -0.0f, inf, 1.0f}};
+  HostTensor sb{{2, 2}, {0.0f, nan, 0.0f, 1.0f}};
+  cases.push_back({"matmul_specials", {sa, sb},
+                   [](const Tensors &t) { return matmul(t[0], t[1]); },
+                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+}
+
+static void composed_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(13);
+  auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  using K = ReduceKind;
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({"composed_" + name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+
+  add("linear_bias_sum", {r({3, 4}), r({4, 2}), r({2})},
+      [](const Tensors &t) { return sum(matmul(t[0], t[1]) + t[2], {-1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_binary('+', host_matmul(h[0], h[1]), h[2]), K::Sum, {1}, false);
+      });
+  add("center_rows", {r({2, 5})},
+      [](const Tensors &t) { return t[0] - mean(t[0], {-1}, true); },
+      [](const Hosts &h) {
+        return host_binary('-', h[0], host_reduce(h[0], K::Mean, {1}, true));
+      });
+  add("shared_matmul", {r({3, 4}), r({4, 2})},
+      [](const Tensors &t) {
+        auto h = matmul(t[0], t[1]);
+        return sum(h, {1}) + (max)(h, {1});
+      },
+      [](const Hosts &h) {
+        auto m = host_matmul(h[0], h[1]);
+        return host_binary('+', host_reduce(m, K::Sum, {1}, false),
+                           host_reduce(m, K::Max, {1}, false));
+      });
+  add("shared_elementwise", {r({2, 3}), r({2, 3})},
+      [](const Tensors &t) {
+        auto s = t[0] * t[1] + t[0];
+        return s - sum(s, {0}) * (min)(s);
+      },
+      [](const Hosts &h) {
+        auto s = host_binary('+', host_binary('*', h[0], h[1]), h[0]);
+        return host_binary('-', s,
+                           host_binary('*', host_reduce(s, K::Sum, {0}, false),
+                                       host_reduce_all(s, K::Min)));
+      });
+  add("nested_reduce", {r({2, 3, 4})},
+      [](const Tensors &t) { return sum((max)(t[0], {2}), {0}); },
+      [](const Hosts &h) {
+        return host_reduce(host_reduce(h[0], K::Max, {2}, false), K::Sum, {0}, false);
+      });
+  add("matmul_chain", {r({2, 3}), r({3, 4}), r({4, 2})},
+      [](const Tensors &t) { return matmul(matmul(t[0], t[1]), t[2]); },
+      [](const Hosts &h) { return host_matmul(host_matmul(h[0], h[1]), h[2]); });
+  add("reduce_feeds_matmul", {r({3, 4}), r({4, 2})},
+      [](const Tensors &t) { return matmul(mean(t[0], {0}), t[1]); },
+      [](const Hosts &h) { return host_matmul(host_reduce(h[0], K::Mean, {0}, false), h[1]); });
+  add("expression_operands", {r({2, 3}), r({2, 3}), r({3, 2})},
+      [](const Tensors &t) { return matmul(t[0] + t[1], t[2] * tensor(0.5f)); },
+      [](const Hosts &h) {
+        return host_matmul(host_binary('+', h[0], h[1]),
+                           host_binary('*', h[2], host_scalar(0.5f)));
+      });
+  add("same_input_both_sides", {r({3, 3})},
+      [](const Tensors &t) { return matmul(t[0], t[0]) - t[0]; },
+      [](const Hosts &h) { return host_binary('-', host_matmul(h[0], h[0]), h[0]); });
+  add("intern_axes", {r({2, 2})},
+      [](const Tensors &t) { return sum(t[0], {0}) - sum(t[0], {1}); },
+      [](const Hosts &h) {
+        return host_binary('-', host_reduce(h[0], K::Sum, {0}, false),
+                           host_reduce(h[0], K::Sum, {1}, false));
+      });
+  add("intern_kinds", {r({2, 3})},
+      [](const Tensors &t) {
+        return sum(t[0], {1}) + (max)(t[0], {1}) - (min)(t[0], {1}) * mean(t[0], {1});
+      },
+      [](const Hosts &h) {
+        auto red = [&](K k) { return host_reduce(h[0], k, {1}, false); };
+        return host_binary('-', host_binary('+', red(K::Sum), red(K::Max)),
+                           host_binary('*', red(K::Min), red(K::Mean)));
+      });
+  add("intern_keepdims", {r({2, 3})},
+      [](const Tensors &t) { return sum(t[0], {1}, true) + sum(t[0], {1}); },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(h[0], K::Sum, {1}, true),
+                           host_reduce(h[0], K::Sum, {1}, false));
+      });
+  add("normalize_rows", {r({3, 4})},
+      [](const Tensors &t) { return (t[0] - (max)(t[0], {1}, true)) / sum(t[0], {1}, true); },
+      [](const Hosts &h) {
+        return host_binary('/', host_binary('-', h[0], host_reduce(h[0], K::Max, {1}, true)),
+                           host_reduce(h[0], K::Sum, {1}, true));
+      });
+  add("reduce_of_broadcast", {r({2, 1}), r({3})},
+      [](const Tensors &t) { return sum(t[0] * t[1], {0}); },
+      [](const Hosts &h) { return host_reduce(host_binary('*', h[0], h[1]), K::Sum, {0}, false); });
+  add("scalar_results", {r({4}), r({2, 2})},
+      [](const Tensors &t) { return mean(t[0]) * tensor(2.0f) + sum(t[1]) - (min)(t[0]); },
+      [](const Hosts &h) {
+        return host_binary('-',
+                           host_binary('+', host_binary('*', host_reduce_all(h[0], K::Mean),
+                                                        host_scalar(2.0f)),
+                                       host_reduce_all(h[1], K::Sum)),
+                           host_reduce_all(h[0], K::Min));
+      });
+  add("batched_attention_like", {r({2, 3, 4}), r({2, 4, 3}), r({3})},
+      [](const Tensors &t) {
+        auto scores = matmul(t[0], t[1]) - t[2];
+        return matmul(scores / sum(scores, {-1}, true), t[0]);
+      },
+      [](const Hosts &h) {
+        auto scores = host_binary('-', host_matmul(h[0], h[1]), h[2]);
+        return host_matmul(host_binary('/', scores, host_reduce(scores, K::Sum, {2}, true)),
+                           h[0]);
+      });
+  add("empty_stage_feeds_output", {r({0, 3}), r({3})},
+      [](const Tensors &t) { return sum(t[0], {0}) + t[1]; },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(h[0], K::Sum, {0}, false), h[1]);
+      });
+}
+
+// Deterministic random graphs over small shapes, checked against the host
+// reference like every other case.
+static void random_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(20261017);
+  auto dims = [&](int rank, int lo, int hi) {
+    std::vector<int> s(static_cast<size_t>(rank));
+    for (int &d : s)
+      d = lo + rng.below(hi - lo + 1);
+    return s;
+  };
+  // A shape that broadcasts to target: leading dims dropped, others set to 1.
+  auto broadcastable = [&](const std::vector<int> &target) {
+    size_t drop = static_cast<size_t>(rng.below(static_cast<int>(target.size()) + 1));
+    std::vector<int> s(target.begin() + static_cast<long>(drop), target.end());
+    for (int &d : s)
+      if (rng.below(3) == 0)
+        d = 1;
+    return s;
+  };
+  const char ops[] = {'+', '-', '*', '/'};
+  for (int i = 0; i < 32; i++) {
+    std::string name = "random_" + std::to_string(i);
+    switch (i % 4) {
+    case 0: {
+      auto out = dims(rng.below(4), 1, 3);
+      auto a = broadcastable(out), b = broadcastable(out);
+      char op = ops[rng.below(4)];
+      cases.push_back({name + "_broadcast", {host_random(rng, a), host_random(rng, b)},
+                       [op](const Tensors &t) { return apply_binary(op, t[0], t[1]); },
+                       [op](const Hosts &h) { return host_binary(op, h[0], h[1]); }});
+      break;
+    }
+    case 1: {
+      int rank = 1 + rng.below(3);
+      auto shape = dims(rank, 1, 4);
+      std::vector<int> axes, normalized;
+      for (int axis = 0; axis < rank; axis++)
+        if (rng.below(2)) {
+          normalized.push_back(axis);
+          axes.push_back(rng.below(2) ? axis - rank : axis);
+        }
+      if (rng.below(2))
+        std::reverse(axes.begin(), axes.end());
+      bool keepdims = rng.below(2) == 0;
+      ReduceKind kind = all_kinds[rng.below(4)];
+      cases.push_back({name + "_reduce_" + kind_name(kind), {host_random(rng, shape)},
+                       [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+                       [=](const Hosts &h) {
+                         return host_reduce(h[0], kind, normalized, keepdims);
+                       }});
+      break;
+    }
+    case 2: {
+      auto batch = dims(rng.below(3), 1, 3);
+      int m = 1 + rng.below(3), k = rng.below(4), n = 1 + rng.below(3);
+      std::vector<int> a = broadcastable(batch), b = broadcastable(batch);
+      if (rng.below(4) == 0) {
+        a = {k};
+      } else {
+        a.push_back(m);
+        a.push_back(k);
+      }
+      if (rng.below(4) == 0) {
+        b = {k};
+      } else {
+        b.push_back(k);
+        b.push_back(n);
+      }
+      cases.push_back({name + "_matmul", {host_random(rng, a), host_random(rng, b)},
+                       [](const Tensors &t) { return matmul(t[0], t[1]); },
+                       [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
+      break;
+    }
+    default: {
+      int m = 1 + rng.below(3), k = 1 + rng.below(3), n = 1 + rng.below(3);
+      ReduceKind kind = all_kinds[rng.below(4)];
+      int axis = rng.below(2) ? -1 : 0;
+      int normalized = axis < 0 ? 1 : 0;
+      char op = ops[rng.below(3)];
+      cases.push_back({name + "_composed_" + kind_name(kind),
+                       {host_random(rng, {m, k}), host_random(rng, {k, n}),
+                        host_random(rng, {n})},
+                       [=](const Tensors &t) {
+                         return reduce(apply_binary(op, matmul(t[0], t[1]), t[2]), kind,
+                                       std::vector<int>{axis});
+                       },
+                       [=](const Hosts &h) {
+                         return host_reduce(host_binary(op, host_matmul(h[0], h[1]), h[2]),
+                                            kind, {normalized}, false);
+                       }});
+      break;
+    }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -588,41 +1059,34 @@ static int same_bits(uint32_t got, uint32_t want) {
   return want_nan ? got_nan : got == want;
 }
 
-static void prepare(float **args, const uint32_t **bits, int nin,
-                    unsigned long n, float *guarded) {
-  unsigned long i;
-  uint32_t g = GUARD;
-  for (i = 0; i < n + 2; i++)
-    memcpy(&guarded[i], &g, 4);
-  for (i = 0; i < (unsigned long)nin; i++)
-    if (n)
-      memcpy(args[i], bits[i], n * 4);
+static void prepare(float **storage, const uint32_t **bits, const unsigned long *sizes, int nargs) {
+  int j; unsigned long i; uint32_t g = GUARD;
+  for (j = 0; j < nargs; j++) {
+    for (i = 0; i < sizes[j] + 2; i++) memcpy(storage[j] + i, &g, 4);
+    if (bits[j] && sizes[j]) memcpy(storage[j] + 1, bits[j], sizes[j] * 4);
+  }
 }
 
-static int verify(const char *name, float **args, const uint32_t **bits,
-                  int nin, unsigned long n, const float *guarded,
-                  const uint32_t *expect) {
-  int bad = 0;
-  unsigned long i;
-  uint32_t u;
-  memcpy(&u, &guarded[0], 4);
-  if (u != GUARD) { printf("FAIL %s: wrote before the output buffer\n", name); bad++; }
-  memcpy(&u, &guarded[n + 1], 4);
-  if (u != GUARD) { printf("FAIL %s: wrote past the output buffer\n", name); bad++; }
-  for (i = 0; i < n; i++) {
-    memcpy(&u, &guarded[i + 1], 4);
+static int verify(const char *name, float **storage, const uint32_t **bits,
+                  const unsigned long *sizes, int nargs, const uint32_t *expect) {
+  int bad = 0, j; unsigned long i; uint32_t u;
+  for (j = 0; j < nargs; j++) {
+    memcpy(&u, storage[j], 4);
+    if (u != GUARD) { printf("FAIL %s: before buffer %d\n", name, j); bad++; }
+    memcpy(&u, storage[j] + sizes[j] + 1, 4);
+    if (u != GUARD) { printf("FAIL %s: past buffer %d\n", name, j); bad++; }
+    if (bits[j] && sizes[j] && memcmp(storage[j]+1, bits[j], sizes[j]*4)) {
+      printf("FAIL %s: input %d modified\n", name, j); bad++;
+    }
+  }
+  j = nargs - 1;
+  for (i = 0; i < sizes[j]; i++) {
+    memcpy(&u, storage[j] + i + 1, 4);
     if (!same_bits(u, expect[i])) {
-      if (bad < 4)
-        printf("FAIL %s: out[%lu] = 0x%08x, expected 0x%08x\n", name, i,
-               (unsigned)u, (unsigned)expect[i]);
+      if (bad < 4) printf("FAIL %s: out[%lu] = 0x%08x expected 0x%08x\n", name, i, (unsigned)u, (unsigned)expect[i]);
       bad++;
     }
   }
-  for (i = 0; i < (unsigned long)nin; i++)
-    if (n && memcmp(args[i], bits[i], n * 4) != 0) {
-      printf("FAIL %s: input %lu was modified\n", name, i);
-      bad++;
-    }
   return bad;
 }
 
@@ -677,31 +1141,28 @@ static bool write_text(const std::filesystem::path &path, const std::string &tex
 static bool check_bindings(const NumericCase &c, const Tensors &inputs,
                            const GeneratedKernel &k, const std::string &tag) {
   int before = failures;
-  size_t numel = count_of(c.shape);
-  check(k.bindings.size() == inputs.size() + 1,
-        tag + ": expected " + std::to_string(inputs.size() + 1) +
-            " bindings, got " + std::to_string(k.bindings.size()));
+  auto expected = c.ref(c.inputs);
+  check(k.bindings.size() >= inputs.size() + 1, tag + ": missing bindings");
   std::vector<int> seen(inputs.size(), 0);
   for (size_t i = 0; i < k.bindings.size(); i++) {
     const auto &b = k.bindings[i];
     bool last = i + 1 == k.bindings.size();
     check(b.argument_index == i, tag + ": argument indices are not contiguous");
-    check(b.role == (last ? BufferRole::Output : BufferRole::Input),
-          tag + ": output binding must be last, inputs before it");
-    check(b.dtype == Dtype::FLOAT, tag + ": binding dtype is not FLOAT");
-    check(b.shape == c.shape, tag + ": binding " + std::to_string(i) +
-                                  " shape " + shape_to_str(b.shape) +
-                                  ", expected " + shape_to_str(c.shape));
-    check(b.numel == numel && b.byte_size == numel * sizeof(float),
-          tag + ": binding " + std::to_string(i) + " size metadata");
-    if (last) {
-      check(b.input == nullptr, tag + ": output binding holds an input");
+    check(last ? b.role == BufferRole::Output : b.role != BufferRole::Output,
+          tag + ": output must be last");
+    check(b.dtype == Dtype::FLOAT, tag + ": dtype");
+    size_t numel = host_count(b.shape);
+    check(b.numel == numel && b.byte_size == numel * sizeof(float), tag + ": size metadata");
+    if (b.role != BufferRole::Input) {
+      check(!b.input, tag + ": scratch/output has input owner");
+      if (last) check(b.shape == expected.shape, tag + ": output shape");
       continue;
     }
     bool found = false;
     for (size_t j = 0; j < inputs.size(); j++) {
       if (b.input.get() == inputs[j].get()) {
         seen[j]++;
+        check(b.shape == c.inputs[j].shape, tag + ": input shape");
         found = true;
       }
     }
@@ -720,8 +1181,8 @@ static void emit_case(Group &g, const NumericCase &c, bool optimize,
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
   std::string tag = g.dir + "/" + name;
   Tensors inputs;
-  for (const auto &values : c.inputs)
-    inputs.push_back(array(c.shape, values));
+  for (const auto &input : c.inputs)
+    inputs.push_back(array(input.shape, input.values));
   GeneratedKernel k;
   try {
     k = generate(c.build(inputs), options_for(g.backend, name, optimize, g.abi));
@@ -733,23 +1194,16 @@ static void emit_case(Group &g, const NumericCase &c, bool optimize,
         tag + ": kernel name/backend metadata");
   if (g.backend == genType::ASM)
     check(k.x86_abi == g.abi, tag + ": x86_abi metadata");
+  check(k.bindings.size() <= 16, tag + ": fixture supports at most 16 arguments");
   if (!check_bindings(c, inputs, k, tag) || k.bindings.size() > 16)
     return;
   if (!write_text(root / g.dir / (name + g.ext), k.source))
     return;
   g.kernels++;
 
-  size_t numel = count_of(c.shape);
-  std::vector<float> expect(numel);
-  std::vector<float> x(inputs.size());
-  for (size_t i = 0; i < numel; i++) {
-    for (size_t j = 0; j < inputs.size(); j++)
-      x[j] = c.inputs[j][i];
-    expect[i] = c.ref(x.data());
-  }
-
-  size_t nin = inputs.size();
-  size_t nargs = nin + 1;
+  auto expected = c.ref(c.inputs);
+  auto &expect = expected.values;
+  size_t nargs = k.bindings.size();
   std::string attr = is_asm(g) ? abi_attribute(g.abi) : "";
   g.decls << attr << "void " << name << "(";
   for (size_t i = 0; i < nargs; i++)
@@ -757,46 +1211,48 @@ static void emit_case(Group &g, const NumericCase &c, bool optimize,
   g.decls << ");\n";
 
   auto &b = g.body;
-  size_t cap = numel ? numel : 1;
   b << "  {\n";
   b << "    static const uint32_t e[] = " << hex_list(expect) << ";\n";
-  std::vector<std::string> arg_exprs, bit_names;
-  for (size_t i = 0; i < nin; i++) {
-    size_t j = 0;
-    while (k.bindings[i].input.get() != inputs[j].get())
-      j++;
-    b << "    static const uint32_t i" << i << "[] = " << hex_list(c.inputs[j])
-      << ";\n";
-    b << "    static float b" << i << "[" << cap << "];\n";
-    arg_exprs.push_back(numel ? "b" + std::to_string(i) : "NULL");
-    bit_names.push_back("i" + std::to_string(i));
+  std::vector<std::string> bit_names;
+  for (size_t i = 0; i < nargs; i++) {
+    const auto &binding = k.bindings[i];
+    std::string bit = "0";
+    if (binding.role == BufferRole::Input) {
+      size_t j = 0;
+      while (binding.input.get() != inputs[j].get()) j++;
+      bit = "i" + std::to_string(i);
+      b << "    static const uint32_t " << bit << "[] = " << hex_list(c.inputs[j].values) << ";\n";
+    }
+    bit_names.push_back(bit);
+    b << "    static float b" << i << "[" << binding.numel + 2 << "];\n";
   }
-  b << "    static float o[" << numel + 2 << "];\n";
-  // Empty kernels get NULL buffers: any load or store faults.
-  arg_exprs.push_back(numel ? "o + 1" : "NULL");
-  b << "    float *args[] = {";
+  b << "    float *storage[] = {";
+  for (size_t i = 0; i < nargs; i++) b << (i ? ", " : "") << "b" << i;
+  b << "};\n    float *args[] = {";
   for (size_t i = 0; i < nargs; i++)
-    b << (i ? ", " : "") << arg_exprs[i];
+    b << (i ? ", " : "") << (k.bindings[i].numel ? "b" + std::to_string(i) + "+1" : "NULL");
+  b << "};\n    const uint32_t *bits[] = {";
+  for (size_t i = 0; i < nargs; i++) b << (i ? ", " : "") << bit_names[i];
+  b << "};\n    const unsigned long sizes[] = {";
+  for (size_t i = 0; i < nargs; i++) b << (i ? ", " : "") << k.bindings[i].numel << "ul";
   b << "};\n";
-  b << "    const uint32_t *bits[] = {";
-  for (size_t i = 0; i < nin; i++)
-    b << (i ? ", " : "") << bit_names[i];
-  if (nin == 0)
-    b << "0";
-  b << "};\n";
-  std::string verify_call = "verify(\"" + name + "\", args, bits, " +
-                            std::to_string(nin) + ", " + std::to_string(numel) +
-                            "ul, o, e)";
-  b << "    prepare(args, bits, " << nin << ", " << numel << "ul, o);\n";
+  std::string verify_call = "verify(\"" + name + "\", storage, bits, sizes, " + std::to_string(nargs) + ", e)";
+  b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
   b << "    " << name << "(";
   for (size_t i = 0; i < nargs; i++)
     b << (i ? ", " : "") << "args[" << i << "]";
   b << ");\n";
   b << "    record(\"" << name << "\", " << verify_call << ");\n";
+  b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
+  b << "    " << name << "(";
+  for (size_t i = 0; i < nargs; i++)
+    b << (i ? ", " : "") << "args[" << i << "]";
+  b << ");\n";
+  b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
   if (is_asm(g)) {
     g.harness_arities.insert(nargs);
     auto regs = callee_saved(g.abi);
-    b << "    prepare(args, bits, " << nin << ", " << numel << "ul, o);\n";
+    b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
     b << "    ih_k = (void *)" << name << ";\n";
     for (size_t i = 0; i < nargs; i++)
       b << "    ih_a[" << i << "] = args[" << i << "];\n";
@@ -1027,12 +1483,6 @@ static void test_invalid_shapes() {
   using Make = std::function<TensorPtr()>;
   std::vector<std::pair<std::string, Make>> bad = {
       {"[3]+[2]", [] { return tensor({3}, {1, 2, 3}) + tensor({2}, {1, 2}); }},
-      {"[2,3]+[3] (no runtime broadcast)",
-       [] { return array({2, 3}, std::vector<float>(6, 1)) + tensor({3}, {1, 2, 3}); }},
-      {"[1]+[3] (no runtime scalar buffer)",
-       [] { return tensor({1}, {10}) + tensor({3}, {1, 2, 3}); }},
-      {"[3]+[1]", [] { return tensor({3}, {1, 2, 3}) + tensor({1}, {10}); }},
-      {"[]array+[3]", [] { return tensor({}, {5}) + tensor({3}, {1, 2, 3}); }},
       {"[2,3]+[3,2]",
        [] {
          return array({2, 3}, std::vector<float>(6, 1)) +
@@ -1051,6 +1501,37 @@ static void test_invalid_shapes() {
   };
   for (auto &[name, make] : bad)
     expect_throw([&] { generate(make()); }, "shapes: rejects " + name);
+}
+
+static void test_feature_validation() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  for (auto axes : {std::vector<int>{2}, std::vector<int>{-3},
+                    std::vector<int>{0, 0}, std::vector<int>{1, -1}})
+    expect_throw([&] { generate(sum(a, axes)); }, "reduce invalid axes");
+  expect_throw([&] { generate(reduce(a, static_cast<ReduceKind>(99))); },
+               "reduce invalid kind");
+  for (ReduceKind kind : {ReduceKind::Min, ReduceKind::Max})
+    expect_throw([&] { generate(reduce(tensor({0, 3}, {}), kind, std::vector<int>{0})); },
+                 "reduce empty min/max domain");
+  expect_throw([&] { generate(matmul(tensor(2.0f), a)); }, "matmul scalar lhs");
+  expect_throw([&] { generate(matmul(a, tensor(2.0f))); }, "matmul scalar rhs");
+  expect_throw([&] { generate(matmul(a, a)); }, "matmul K mismatch");
+  expect_throw([&] {
+    generate(matmul(array({2, 2, 3}, std::vector<float>(12)),
+                    array({3, 3, 2}, std::vector<float>(18))));
+  }, "matmul incompatible batch");
+  expect_throw([&] { generate(tensor({0}, {}) + tensor({2}, {1, 2})); },
+               "broadcast zero versus non-one");
+  for (bool optimize : {false, true}) {
+    auto r = sum(a, {1});
+    r->reduction.axes = {2};
+    expect_throw([&] { generate(r, options_for(genType::C, "mutated", optimize)); },
+                 "reduce mutated axes validated");
+    auto m = matmul(a, tensor({3, 2}, {1, 2, 3, 4, 5, 6}));
+    m->shape = {6};
+    expect_throw([&] { generate(m, options_for(genType::C, "mutated", optimize)); },
+                 "matmul mutated output shape validated");
+  }
 }
 
 static void test_unsupported_tensor_graphs() {
@@ -1333,7 +1814,7 @@ static void test_rewired_constness() {
     auto bcast = [&](const TensorPtr &s) { return left ? s + x : x + s; };
 
     auto s = tensor({}, {1.0f}) + tensor(2.0f);
-    expect_throw([&] { bcast(s); }, tag + "scalar ARRAY does not broadcast");
+    check(bcast(s)->shape == x->shape, tag + "scalar ARRAY broadcasts");
     s->src[0] = tensor(1.0f);
     TensorPtr out;
     try {
@@ -1357,9 +1838,9 @@ static void test_rewired_constness() {
     auto built = bcast(c);
     check(generate(built).bindings.size() == 2, tag + "constant broadcasts");
     c->src[0] = tensor({}, {1.0f});
-    expect_throw([&] { bcast(c); }, tag + "rewired to ARRAY does not broadcast");
-    expect_throw([&] { generate(built); },
-                 tag + "lowering rejects broadcast rewired to ARRAY");
+    check(generate(built).bindings.size() == 3, tag + "rewired ARRAY retained");
+    c->src[0] = tensor({3}, {1, 2, 3});
+    expect_throw([&] { generate(built); }, tag + "incompatible mutated shape rejected");
   }
 }
 
@@ -1454,45 +1935,104 @@ static void test_source_hygiene() {
 // interpreting the linearized IR; the numeric suite already compiles every
 // backend, so the 10k-operation sources are not compiled here.
 
-// Executes the single-loop program for every element, as a kernel would.
+// Executes lexical loops, index arithmetic, mutable accumulators and staged
+// buffers. Bounds checks and poison initialization make missing scratch writes
+// visible even when the final result happens to be zero.
 static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
   std::unordered_map<const IOp *, size_t> slot;
-  size_t body = lin.iops.size();
+  std::vector<size_t> end(lin.iops.size()), stack;
   for (size_t i = 0; i < lin.iops.size(); i++) {
     slot[lin.iops[i].get()] = i;
-    if (lin.iops[i]->op == Op::LOOP)
-      body = i + 1;
-  }
-  std::vector<float> value(lin.iops.size()), out(numel);
-  for (size_t e = 0; e < numel; e++) {
-    for (size_t i = body; i < lin.iops.size(); i++) {
-      const IOp &u = *lin.iops[i];
-      auto in = [&](size_t k) { return value[slot.at(u.src[k].get())]; };
-      switch (u.op) {
-      case Op::CONST:
-        value[i] = std::get<float>(u.arg);
-        break;
-      case Op::LOAD: {
-        auto &t = lin.buffers.at(std::get<int>(u.src[0]->arg))->tensor;
-        value[i] = std::get<float *>(t->data)[e];
-        break;
-      }
-      case Op::ADD: value[i] = in(0) + in(1); break;
-      case Op::SUB: value[i] = in(0) - in(1); break;
-      case Op::MUL: value[i] = in(0) * in(1); break;
-      case Op::DIV: value[i] = in(0) / in(1); break;
-      case Op::STORE: out[e] = in(2); break;
-      case Op::ENDLOOP: break;
-      default:
-        throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
-      }
+    if (lin.iops[i]->op == Op::LOOP) stack.push_back(i);
+    if (lin.iops[i]->op == Op::ENDLOOP) {
+      if (stack.empty()) throw std::runtime_error("interpret: unmatched end");
+      end[stack.back()] = i; stack.pop_back();
     }
   }
-  return out;
+  std::vector<std::vector<float>> buffers;
+  std::vector<std::vector<bool>> written;
+  for (auto &spec : lin.buffer_specs) {
+    size_t n = host_count(spec.shape);
+    buffers.emplace_back(n, std::numeric_limits<float>::quiet_NaN());
+    written.emplace_back(n, spec.role == BufferRole::Input);
+    if (spec.role == BufferRole::Input && n) {
+      auto t = spec.source->tensor;
+      auto data = std::get<float *>(t->data);
+      std::copy(data, data+n, buffers.back().begin());
+    }
+  }
+  if (buffers.empty()) throw std::runtime_error("interpret: descriptors required");
+  std::vector<float> f(lin.iops.size());
+  std::vector<int64_t> v(lin.iops.size());
+  for (size_t pc = 0; pc < lin.iops.size(); pc++) {
+    const IOp &u = *lin.iops[pc];
+    auto id = [&](size_t k) { return slot.at(u.src.at(k).get()); };
+    auto in = [&](size_t k) { return f[id(k)]; };
+    auto iv = [&](size_t k) { return v[id(k)]; };
+    switch (u.op) {
+    case Op::DEFINE_GLOBAL: v[pc] = std::get<int>(u.arg); break;
+    case Op::CONST:
+      if (u.dtype == Dtype::INT) v[pc] = std::get<int>(u.arg);
+      else f[pc] = std::get<float>(u.arg);
+      break;
+    case Op::LOOP:
+      v[pc] = std::get<int>(u.arg);
+      if (v[pc] >= iv(0)) pc = end[pc];
+      break;
+    case Op::ENDLOOP: {
+      size_t loop = id(0);
+      if (++v[loop] < v[slot.at(lin.iops[loop]->src[0].get())]) pc = loop;
+      break;
+    }
+    case Op::IADD: v[pc] = iv(0)+iv(1); break;
+    case Op::IMUL: v[pc] = iv(0)*iv(1); break;
+    case Op::IDIV: v[pc] = iv(0)/iv(1); break;
+    case Op::IREM: v[pc] = iv(0)%iv(1); break;
+    case Op::DEFINE_ACC: f[pc] = in(0); break;
+    case Op::READ_ACC: f[pc] = in(0); break;
+    case Op::WRITE_ACC: f[id(0)] = in(1); break;
+    case Op::LOAD: {
+      size_t b = static_cast<size_t>(iv(0)), x = static_cast<size_t>(iv(1));
+      if (!written.at(b).at(x)) throw std::runtime_error("interpret: uninitialized scratch read");
+      f[pc] = buffers.at(b).at(x); break;
+    }
+    case Op::STORE: {
+      size_t b = static_cast<size_t>(iv(0)), x = static_cast<size_t>(iv(1));
+      if (lin.buffer_specs.at(b).role == BufferRole::Input) throw std::runtime_error("interpret: input store");
+      buffers.at(b).at(x) = in(2); written.at(b).at(x) = true; break;
+    }
+    case Op::ADD: f[pc] = in(0)+in(1); break;
+    case Op::SUB: f[pc] = in(0)-in(1); break;
+    case Op::MUL: f[pc] = in(0)*in(1); break;
+    case Op::DIV: f[pc] = in(0)/in(1); break;
+    case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
+    case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
+    default: throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
+    }
+  }
+  if (buffers.back().size() != numel) throw std::runtime_error("interpret: output size");
+  for (bool w : written.back()) if (!w) throw std::runtime_error("interpret: output not written");
+  return buffers.back();
 }
 
 static bool same_float(float got, float want) {
   return std::isnan(want) ? std::isnan(got) : bits_of(got) == bits_of(want);
+}
+
+static void test_numeric_ir() {
+  for (const auto &c : numeric_cases()) {
+    auto expected = c.ref(c.inputs);
+    Tensors inputs;
+    for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
+    for (bool opt : {false, true}) {
+      std::string tag = "IR/" + c.name + (opt ? "/opt" : "/noopt");
+      auto out = c.build(inputs);
+      check(out->shape == expected.shape, tag + ": shape");
+      auto got = interpret(linearize_tensor(out, opt), expected.values.size());
+      for (size_t i = 0; i < got.size(); i++)
+        check(same_float(got[i], expected.values[i]), tag + ": value " + std::to_string(i));
+    }
+  }
 }
 
 static size_t arithmetic_ops(const Linearizer &lin) {
@@ -1777,6 +2317,8 @@ int main(int argc, char **argv) {
       {"kernel_names", test_kernel_names},
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
+      {"numeric_ir", test_numeric_ir},
+      {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},
       {"ir_validation", test_ir_validation},
       {"lowering_lifetime", test_lowering_lifetime},

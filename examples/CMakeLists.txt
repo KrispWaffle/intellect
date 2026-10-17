@@ -1,9 +1,38 @@
-foreach(example basic backends emit_program)
+find_package(Threads REQUIRED)
+foreach(example basic backends emit_program emit_matmul jit matmul_bench)
     add_executable(example_${example} ${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES
         OUTPUT_NAME ${example} CXX_EXTENSIONS OFF)
 endforeach()
+target_link_libraries(example_matmul_bench PRIVATE Threads::Threads)
+
+# Generate C using intellect at build time, then link it directly into the driver.
+enable_language(C)
+set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
+if(NOT INTELLECT_MATMUL_BENCH_SIZE MATCHES "^[1-9][0-9]*$" OR
+   INTELLECT_MATMUL_BENCH_SIZE GREATER 46340)
+    message(FATAL_ERROR "INTELLECT_MATMUL_BENCH_SIZE must be between 1 and 46340")
+endif()
+set(matmul_source "${CMAKE_CURRENT_BINARY_DIR}/matmul-${INTELLECT_MATMUL_BENCH_SIZE}-$<CONFIG>.c")
+add_custom_command(OUTPUT "${matmul_source}"
+    COMMAND example_emit_matmul "${INTELLECT_MATMUL_BENCH_SIZE}" "${matmul_source}"
+    DEPENDS example_emit_matmul
+    VERBATIM)
+add_executable(example_matmul_bench_aot matmul_bench.cpp "${matmul_source}")
+set_target_properties(example_matmul_bench_aot PROPERTIES
+    OUTPUT_NAME matmul_bench_aot CXX_EXTENSIONS OFF
+    C_STANDARD 11 C_STANDARD_REQUIRED ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_features(example_matmul_bench_aot PRIVATE cxx_std_20)
+target_compile_definitions(example_matmul_bench_aot PRIVATE
+    MATMUL_BENCH_AOT_SIZE=${INTELLECT_MATMUL_BENCH_SIZE})
+target_link_libraries(example_matmul_bench_aot PRIVATE Threads::Threads)
+if(MSVC)
+    set_source_files_properties("${matmul_source}" PROPERTIES COMPILE_OPTIONS "/O2;/fp:strict")
+else()
+    set_source_files_properties("${matmul_source}" PROPERTIES
+        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off")
+endif()
 
 if(BUILD_TESTING)
     add_test(NAME example.basic COMMAND example_basic)
@@ -25,5 +54,23 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "^-2 -2 10 4 10\n$"
         TIMEOUT 60 LABELS "examples")
 
-    add_dependencies(check example_basic example_backends example_emit_program)
+    add_test(NAME example.jit COMMAND example_jit
+        "${CMAKE_CURRENT_BINARY_DIR}/jit-test/$<CONFIG>" "${INTELLECT_TEST_CC}")
+    set_tests_properties(example.jit PROPERTIES
+        PASS_REGULAR_EXPRESSION "55 118" TIMEOUT 90 LABELS "examples;jit")
+
+    add_test(NAME example.matmul_bench COMMAND example_matmul_bench
+        --size 16 --reports 1 --threads 2
+        --work-root "${CMAKE_CURRENT_BINARY_DIR}/matmul-bench-test/$<CONFIG>"
+        --compiler "${INTELLECT_TEST_CC}")
+    set_tests_properties(example.matmul_bench PROPERTIES
+        PASS_REGULAR_EXPRESSION "GFLOP/s" TIMEOUT 90 LABELS "examples;jit")
+
+    add_test(NAME example.matmul_bench_aot COMMAND example_matmul_bench_aot
+        --reports 1 --threads 2)
+    set_tests_properties(example.matmul_bench_aot PROPERTIES
+        PASS_REGULAR_EXPRESSION "GFLOP/s" TIMEOUT 90 LABELS "examples")
+
+    add_dependencies(check example_basic example_backends example_emit_program example_jit
+        example_matmul_bench example_matmul_bench_aot)
 endif()

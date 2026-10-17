@@ -210,7 +210,7 @@ def exit_status(code):
     return f"exit code {code}"
 
 
-def cli_tests(report, cli, scratch, cc, target):
+def cli_tests(report, cli, scratch, cc, target, clang=None):
     """Exercise the generation CLI: options, errors, files, and its examples."""
     scratch.mkdir(parents=True, exist_ok=True)
     passed = []
@@ -248,7 +248,7 @@ def cli_tests(report, cli, scratch, cc, target):
     expect("missing --output value", ["--output"], 2, stderr_has="needs a value")
     expect("bad --abi", ["--emit", "asm", "--abi", "arm"], 2, stderr_has="unknown --abi")
     expect("--abi without asm", ["--abi", "sysv"], 2, stderr_has="only applies")
-    expect("bad --example", ["--example", "matmul"], 2, stderr_has="unknown example")
+    expect("bad --example", ["--example", "not-an-example"], 2, stderr_has="unknown example")
     expect("invalid --name", ["--name", "1bad"], 1, stderr_has="error:", stdout_empty=True)
     for kind in ["c", "llvm", "asm"]:
         expect(f"--emit {kind} --name main", ["--emit", kind, "--name", "main"], 1,
@@ -304,6 +304,32 @@ def cli_tests(report, cli, scratch, cc, target):
                 failed.append(f"neuron example via {kind}: unexpected output {out!r}")
         except Failure as e:
             failed.append(f"neuron example via {kind}: {e}")
+
+    for option in ["--compiler", "--work-root"]:
+        expect(f"{option} requires --run", [option, "unused"], 2,
+               stderr_has="require --run")
+        expect(f"missing {option}", [option], 2, stderr_has="needs a value")
+    expect("--run rejects --output", ["--run", "--output", str(scratch / "bad.c")],
+           2, stderr_has="cannot be combined")
+    native_abi, _ = native_asm_abi(target)
+    for example, expected in [("matmul", "22 28 49 64"),
+                              ("reduction", "6 15"),
+                              ("broadcast", "11 12 13 21 22 23")]:
+        for backend in ["c", "llvm", "asm"]:
+            expect(f"{example} source {backend}", ["--example", example, "--emit", backend],
+                   0, stdout_has="kernel")
+            compiler = clang if backend == "llvm" else cc
+            if not compiler or (backend == "asm" and not native_abi):
+                skipped.append(f"{example} JIT {backend}: native compiler unavailable")
+                continue
+            argv = ["--example", example, "--emit", backend, "--run", "--compiler", compiler,
+                    "--work-root", str(scratch / "jit-work")]
+            if backend == "asm":
+                argv += ["--abi", native_abi]
+            expect(f"{example} native JIT {backend}", argv, 0, stdout_has=expected)
+    expect("JIT compiler failure", ["--run", "--compiler", str(scratch / "missing-compiler"),
+                                   "--work-root", str(scratch / "jit-work")],
+           1, stderr_has="error:", stdout_empty=True)
 
     skip_text = "".join(f"\n  SKIP {s}" for s in skipped)
     if failed:
@@ -425,7 +451,7 @@ def execute(args, report=None):
                     if args.group == "cli":
                         if not args.cli:
                             raise Failure("cli requires --cli PATH")
-                        cli_tests(report, Path(args.cli).resolve(), artifacts / "cli", args.cc, target)
+                        cli_tests(report, Path(args.cli).resolve(), artifacts / "cli", args.cc, target, args.clang)
                     else:
                         reason = asm_routes(target)[args.group.removeprefix("asm-")]
                         if reason:

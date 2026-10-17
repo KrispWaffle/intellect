@@ -8,6 +8,7 @@
 #include "render/cstyle.hpp"
 #include "render/llvm.hpp"
 #include "kernel.hpp"
+#include "jit.hpp"
 
 
 #endif // INTELLECT_HPP

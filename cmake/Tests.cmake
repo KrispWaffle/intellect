@@ -63,9 +63,27 @@ endforeach()
 
 add_test(NAME cli COMMAND Python3::Interpreter "${test_runner}" cli
     --cli "$<TARGET_FILE:intellect>" --artifacts "${test_artifacts}"
-    --cc "${INTELLECT_TEST_CC}")
+    --cc "${INTELLECT_TEST_CC}" ${llvm_args})
 # The setup owns the artifact directory. Start CLI work only after it finishes.
 set_tests_properties(cli PROPERTIES FIXTURES_REQUIRED kernels TIMEOUT 120 LABELS "cli")
+
+# Native JIT execution. The sleeper stands in for a compiler that never exits.
+add_executable(intellect_jit_tests src/tests/tests_jit.cpp)
+target_link_libraries(intellect_jit_tests PRIVATE intellect::intellect)
+add_executable(intellect_jit_sleeper src/tests/sleeper.cpp)
+set_target_properties(intellect_jit_tests intellect_jit_sleeper PROPERTIES
+    CXX_EXTENSIONS OFF)
+set(jit_args --work-root "${PROJECT_BINARY_DIR}/jit-work/$<CONFIG>"
+    --cc "${INTELLECT_TEST_CC}" --sleeper "$<TARGET_FILE:intellect_jit_sleeper>"
+    ${llvm_args})
+if(INTELLECT_JIT_CC)
+    list(APPEND jit_args --default-cc)
+endif()
+if(INTELLECT_JIT_CLANG)
+    list(APPEND jit_args --default-clang)
+endif()
+add_test(NAME jit COMMAND intellect_jit_tests ${jit_args})
+set_tests_properties(jit PROPERTIES TIMEOUT 600 LABELS "jit")
 
 foreach(suite build runner)
     add_test(NAME "tools.${suite}" COMMAND Python3::Interpreter
@@ -76,7 +94,7 @@ endforeach()
 
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
-    DEPENDS intellect intellect_tests
+    DEPENDS intellect intellect_tests intellect_jit_tests intellect_jit_sleeper
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     USES_TERMINAL
     COMMENT "Running the test suite"

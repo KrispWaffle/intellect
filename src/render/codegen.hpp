@@ -9,13 +9,24 @@
 #include <unordered_map>
 #include <vector>
 
-// What validate_kernel learned about an accepted program. Accepted programs
-// are DEFINE_GLOBALs (inputs, then the output), optionally followed by one
-// non-nested INT loop whose body loads, computes and stores one element.
+// What validate_kernel learned about an accepted program.
+//
+// Accepted programs start with DEFINE_GLOBALs (inputs, then scratch, then the
+// output last) followed by stages. A stage is one top-level LOOP over
+// [0, numel) of its destination whose body may hold nested LOOPs and
+// accumulators, and exactly one STORE indexed by the stage LOOP itself. A
+// scratch buffer is read only by stages after the one that writes it. With
+// Linearizer::buffer_specs empty (legacy IR) the program must be a single
+// elementwise loop whose accesses all use the loop index; every buffer is then
+// assumed to hold the loop bound.
+//
+// Kernel ABI: one float pointer per global in binding order. Each must address
+// capacity[i] floats; scratch and output must not overlap any other buffer,
+// while inputs are only read and may alias each other.
 struct KernelInfo {
-  size_t num_globals = 0; // the last global is the output buffer
-  const IOp *loop = nullptr; // null for an empty (globals only) kernel
-  int loop_bound = 0;
+  size_t num_globals = 0;       // the last global is the output buffer
+  std::vector<BufferRole> roles; // per global
+  std::vector<size_t> capacity; // elements per global
 };
 
 // Throws std::runtime_error unless name is a plain C identifier usable as a
@@ -27,9 +38,16 @@ KernelInfo validate_kernel(const Linearizer &lin,
 
 inline uint32_t float_bits(float f) { return std::bit_cast<uint32_t>(f); }
 
-// Parameter name of DEFINE_GLOBAL index i in a kernel with n globals.
-inline std::string param_name(size_t i, size_t n) {
-  return i + 1 == n ? "output" : "buf" + std::to_string(i);
+// Parameter name of DEFINE_GLOBAL index i.
+inline std::string param_name(const KernelInfo &info, size_t i) {
+  switch (info.roles[i]) {
+  case BufferRole::Output:
+    return "output";
+  case BufferRole::Scratch:
+    return "scratch" + std::to_string(i);
+  default:
+    return "buf" + std::to_string(i);
+  }
 }
 
 class Codegen {

@@ -33,6 +33,41 @@ std::string op_to_str(Op op) {
     return "ENDLOOP";
   case Op::DEFINE_ACC:
     return "DEFINE_ACC";
+  case Op::REDUCE:
+    return "REDUCE";
+  case Op::MATMUL:
+    return "MATMUL";
+  case Op::IADD:
+    return "IADD";
+  case Op::IMUL:
+    return "IMUL";
+  case Op::IDIV:
+    return "IDIV";
+  case Op::IREM:
+    return "IREM";
+  case Op::READ_ACC:
+    return "READ_ACC";
+  case Op::WRITE_ACC:
+    return "WRITE_ACC";
+  case Op::MINIMUM:
+    return "MINIMUM";
+  case Op::MAXIMUM:
+    return "MAXIMUM";
+  default:
+    return "UNK";
+  }
+}
+
+std::string reduce_kind_to_str(ReduceKind kind) {
+  switch (kind) {
+  case ReduceKind::Sum:
+    return "Sum";
+  case ReduceKind::Mean:
+    return "Mean";
+  case ReduceKind::Min:
+    return "Min";
+  case ReduceKind::Max:
+    return "Max";
   default:
     return "UNK";
   }
@@ -104,6 +139,10 @@ std::string hash_node(const IOpPtr &node) {
       oss << "s" << std::get<std::string>(node->arg) << "_";
     }
   }
+  if (node->op == Op::REDUCE)
+    oss << reduce_kind_to_str(node->reduction.kind)
+        << shape_to_str(node->reduction.axes)
+        << (node->reduction.keepdims ? "k" : "") << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
   }
@@ -164,8 +203,9 @@ bool is_constant_expr(const IOpPtr &root,
 }
 
 // Structural identity for CSE. Floats are keyed by bit pattern so +0 and -0
-// stay distinct, and each ARRAY by the Tensor it reads, so two inputs never
-// merge even when their contents are equal. Sources must already be interned.
+// stay distinct, each ARRAY by the Tensor it reads, so two inputs never merge
+// even when their contents are equal, and each REDUCE by its full spec.
+// Sources must already be interned.
 std::string intern_key(const IOpPtr &node) {
   std::ostringstream oss;
   oss << static_cast<int>(node->op) << ':' << static_cast<int>(node->dtype)
@@ -182,6 +222,10 @@ std::string intern_key(const IOpPtr &node) {
     oss << '@'
         << (node->tensor ? static_cast<const void *>(node->tensor.get())
                          : static_cast<const void *>(node.get()));
+  if (node->op == Op::REDUCE)
+    oss << 'r' << static_cast<int>(node->reduction.kind)
+        << shape_to_str(node->reduction.axes)
+        << (node->reduction.keepdims ? 'k' : 'd');
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
   return oss.str();
@@ -191,8 +235,21 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
   return table.emplace(intern_key(node), node).first->second;
 }
 
-static bool is_binary_op(Op op) {
-  return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV;
+// Sources a Tensor op is lowered from; 0 for leaves and unsupported ops,
+// which lower_node checks itself.
+static size_t source_count(Op op) {
+  switch (op) {
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MATMUL:
+    return 2;
+  case Op::REDUCE:
+    return 1;
+  default:
+    return 0;
+  }
 }
 
 // from tensor to IOp. Uses an explicit stack (sources lowered left to right
@@ -201,8 +258,7 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
   if (!root)
     throw std::invalid_argument("cannot lower a null Tensor");
   std::unordered_set<const Tensor *> visiting;
-  std::unordered_map<const IOp *, bool> constant;
-  // second marks a binary Tensor whose sources have been lowered.
+  // second marks a Tensor whose sources have been lowered.
   std::vector<std::pair<std::shared_ptr<Tensor>, bool>> stack{{root, false}};
   while (!stack.empty()) {
     auto [t, resolved] = std::move(stack.back());
@@ -213,28 +269,40 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
         op_to_str(t->op) + " tensor id " + std::to_string(t->id);
     if (!resolved && !visiting.insert(t.get()).second)
       throw std::invalid_argument("Tensor graph has a cycle through " + where);
-    if (!resolved && is_binary_op(t->op)) {
-      if (t->src.size() != 2)
-        throw std::invalid_argument(where + " needs 2 sources, has " +
+    if (size_t n = source_count(t->op); !resolved && n > 0) {
+      if (t->src.size() != n)
+        throw std::invalid_argument(where + " needs " + std::to_string(n) +
+                                    " sources, has " +
                                     std::to_string(t->src.size()));
-      if (!t->src[0] || !t->src[1])
-        throw std::invalid_argument(where + " has a null source");
       stack.push_back({t, true});
-      stack.push_back({t->src[1], false});
-      stack.push_back({t->src[0], false});
+      for (auto it = t->src.rbegin(); it != t->src.rend(); ++it) {
+        if (!*it)
+          throw std::invalid_argument(where + " has a null source");
+        stack.push_back({*it, false});
+      }
       continue;
     }
-    lowered[t.get()] = lower_node(t, where, constant);
+    lowered[t.get()] = lower_node(t, where);
     computation.push_back(t);
     visiting.erase(t.get());
   }
   return lowered.at(root.get());
 }
 
-// Builds and interns the IOp for t; binary sources must already be lowered.
-IOpPtr ComputationGraph::lower_node(
-    const std::shared_ptr<Tensor> &t, const std::string &where,
-    std::unordered_map<const IOp *, bool> &constant) {
+static void check_recorded_shape(const std::shared_ptr<Tensor> &t,
+                                 const std::vector<int> &shape,
+                                 const std::string &where) {
+  if (shape != t->shape)
+    throw std::invalid_argument(where + " records shape " +
+                                shape_to_str(t->shape) +
+                                " but its operands produce " +
+                                shape_to_str(shape));
+}
+
+// Builds and interns the IOp for t; its sources must already be lowered.
+// Every public field is re-checked here because Tensors are mutable.
+IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
+                                    const std::string &where) {
   auto node = std::make_shared<IOp>();
   node->op = t->op;
   node->dtype = Dtype::FLOAT;
@@ -267,24 +335,40 @@ IOpPtr ComputationGraph::lower_node(
   case Op::DIV: {
     auto lhs = lowered.at(t->src[0].get());
     auto rhs = lowered.at(t->src[1].get());
-    bool differ = lhs->shape != rhs->shape;
-    node->shape = elementwise_shape(
-        lhs->shape,
-        differ && lhs->shape.empty() && is_constant_expr(lhs, constant),
-        rhs->shape,
-        differ && rhs->shape.empty() && is_constant_expr(rhs, constant));
-    if (node->shape != t->shape)
-      throw std::invalid_argument(where + " records shape " +
-                                  shape_to_str(t->shape) +
-                                  " but its operands produce " +
-                                  shape_to_str(node->shape));
+    node->shape = broadcast_shape(lhs->shape, rhs->shape);
+    check_recorded_shape(t, node->shape, where);
     node->src = {lhs, rhs};
+    break;
+  }
+  case Op::MATMUL: {
+    auto lhs = lowered.at(t->src[0].get());
+    auto rhs = lowered.at(t->src[1].get());
+    node->shape = matmul_shape(lhs->shape, rhs->shape);
+    check_recorded_shape(t, node->shape, where);
+    node->src = {lhs, rhs};
+    break;
+  }
+  case Op::REDUCE: {
+    auto operand = lowered.at(t->src[0].get());
+    try {
+      node->reduction = checked_reduce_spec(operand->shape, t->reduction);
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument(where + ": " + e.what());
+    }
+    node->shape = reduction_shape(operand->shape, node->reduction.axes,
+                                  node->reduction.keepdims);
+    check_recorded_shape(t, node->shape, where);
+    // Reducing no axes is the identity, so later stages only ever see
+    // REDUCE nodes that combine something.
+    if (node->reduction.axes.empty())
+      return operand;
+    node->src = {operand};
     break;
   }
   default:
     throw std::invalid_argument("unsupported op in " + where +
-                                "; elementwise generation supports ARRAY, "
-                                "CONST, ADD, SUB, MUL and DIV");
+                                "; generation supports ARRAY, CONST, ADD, "
+                                "SUB, MUL, DIV, MATMUL and REDUCE");
   }
   return intern(node, interned);
 }
@@ -333,6 +417,13 @@ IOpPtr apply_optimizations(IOpPtr root,
         }
       }
     }
+    // A shape change anywhere would silently corrupt a REDUCE or MATMUL user.
+    if (result->shape != node->shape)
+      throw std::logic_error("optimizer changed the shape of " +
+                             op_to_str(node->op) + " id " +
+                             std::to_string(node->id) + " from " +
+                             shape_to_str(node->shape) + " to " +
+                             shape_to_str(result->shape));
 
     visiting.erase(node.get());
     cache[node.get()] = result;
@@ -497,6 +588,10 @@ std::string ComputationGraph::pretty_print(
 
   out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype) + ", " +
          shape_to_str(x->shape);
+  if (x->op == Op::REDUCE)
+    out += ", " + reduce_kind_to_str(x->reduction.kind) + " axes=" +
+           shape_to_str(x->reduction.axes) +
+           (x->reduction.keepdims ? " keepdims" : "");
   if (std::holds_alternative<float>(x->arg))
     out += ", arg=" + std::to_string(std::get<float>(x->arg));
   else if (std::holds_alternative<std::string>(x->arg))
