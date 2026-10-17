@@ -1,0 +1,83 @@
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+
+# Generated assembly drivers use GNU inline assembly and ABI attributes.
+# This compiler is independent of the C++ compiler, which can also be MSVC.
+find_program(INTELLECT_TEST_CC NAMES gcc clang
+    DOC "GCC-compatible C compiler for generated C and assembly tests")
+if(NOT INTELLECT_TEST_CC)
+    message(FATAL_ERROR
+        "Tests need gcc or clang. Set INTELLECT_TEST_CC to its full path, "
+        "or configure with -DBUILD_TESTING=OFF.")
+endif()
+
+option(INTELLECT_REQUIRE_LLVM "Fail configuration if LLVM tests cannot find clang" OFF)
+find_program(INTELLECT_CLANG NAMES clang
+    HINTS "$ENV{LOCALAPPDATA}/Programs/LLVM/bin" "$ENV{ProgramFiles}/LLVM/bin"
+    DOC "Clang 15+ executable for compiling generated LLVM IR")
+if(INTELLECT_REQUIRE_LLVM AND NOT INTELLECT_CLANG)
+    message(FATAL_ERROR
+        "LLVM tests are required. Install clang or set INTELLECT_CLANG to its full path.")
+endif()
+message(STATUS "Generated C/assembly test compiler: ${INTELLECT_TEST_CC}")
+if(INTELLECT_CLANG)
+    message(STATUS "LLVM test compiler: ${INTELLECT_CLANG}")
+else()
+    message(STATUS "LLVM execution test will be skipped (clang not found)")
+endif()
+
+add_executable(intellect_tests src/tests/tests.cpp)
+target_link_libraries(intellect_tests PRIVATE intellect::intellect)
+set_target_properties(intellect_tests PROPERTIES CXX_EXTENSIONS OFF)
+
+set(test_runner "${PROJECT_SOURCE_DIR}/tools/run_tests.py")
+# Debug and Release must never overwrite each other's generated test files.
+set(test_artifacts "${PROJECT_BINARY_DIR}/test-artifacts/$<CONFIG>")
+add_test(NAME unit COMMAND Python3::Interpreter "${test_runner}" unit
+    --tests "$<TARGET_FILE:intellect_tests>" --artifacts "${test_artifacts}")
+set_tests_properties(unit PROPERTIES
+    FIXTURES_SETUP kernels TIMEOUT 300 LABELS "unit")
+
+function(intellect_deep_test name depth)
+    add_test(NAME "deep.${name}" COMMAND intellect_tests --deep "${name}" "${depth}")
+    set_tests_properties("deep.${name}" PROPERTIES TIMEOUT 300 LABELS "deep")
+endfunction()
+intellect_deep_test(array_chain 20000)
+intellect_deep_test(scalar_chain 20000)
+intellect_deep_test(shared_dag 20000)
+intellect_deep_test(tensor_teardown 200000)
+intellect_deep_test(iop_teardown 200000)
+
+set(llvm_args)
+if(INTELLECT_CLANG)
+    list(APPEND llvm_args --clang "${INTELLECT_CLANG}")
+endif()
+if(INTELLECT_REQUIRE_LLVM)
+    list(APPEND llvm_args --require-llvm)
+endif()
+foreach(group c asm-windows asm-sysv llvm)
+    add_test(NAME "${group}" COMMAND Python3::Interpreter "${test_runner}" "${group}"
+        --artifacts "${test_artifacts}" --cc "${INTELLECT_TEST_CC}" ${llvm_args})
+    set_tests_properties("${group}" PROPERTIES
+        FIXTURES_REQUIRED kernels SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "backend;${group}")
+endforeach()
+
+add_test(NAME cli COMMAND Python3::Interpreter "${test_runner}" cli
+    --cli "$<TARGET_FILE:intellect>" --artifacts "${test_artifacts}"
+    --cc "${INTELLECT_TEST_CC}")
+# The setup owns the artifact directory. Start CLI work only after it finishes.
+set_tests_properties(cli PROPERTIES FIXTURES_REQUIRED kernels TIMEOUT 120 LABELS "cli")
+
+foreach(suite build runner)
+    add_test(NAME "tools.${suite}" COMMAND Python3::Interpreter
+        "${PROJECT_SOURCE_DIR}/tools/test_${suite}.py"
+        "${PROJECT_BINARY_DIR}/tool-tests/$<CONFIG>/${suite}")
+    set_tests_properties("tools.${suite}" PROPERTIES TIMEOUT 60 LABELS "tools")
+endforeach()
+
+add_custom_target(check
+    COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
+    DEPENDS intellect intellect_tests
+    WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
+    USES_TERMINAL
+    COMMENT "Running the test suite"
+)

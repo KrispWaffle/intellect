@@ -19,7 +19,9 @@ public:
   std::vector<IOpPtr> buffers; // the order of input buffers (buf0, buf1...)
 
   // Linearize a computation: inputs are the leaf ARRAY nodes, root is the
-  // expression The result is a flat list of IOps that form a kernel
+  // expression The result is a flat list of IOps that form a kernel.
+  // Throws on graphs outside the float32 elementwise subset. Nonempty outputs
+  // get exactly one INT loop over numel; empty outputs only DEFINE_GLOBALs.
   void linearize(IOpPtr root);
 
   std::string pretty_print() const;
@@ -38,8 +40,13 @@ private:
   int alloc_id() { return next_id++; }
 
   // Find all leaf buffers in the expression tree
-  void collect_buffers(IOpPtr node, std::vector<IOpPtr> &buffers,
+  void collect_buffers(IOpPtr root, std::vector<IOpPtr> &buffers,
                        std::unordered_map<IOp *, bool> &visited);
+  // state: false while on the DFS stack (cycle), true once checked
+  void validate(const IOpPtr &root, const std::vector<int> &out_shape,
+                std::unordered_map<IOp *, bool> &state);
+  void validate_node(const IOpPtr &node, const std::string &where,
+                     const std::vector<int> &out_shape);
 };
 
 #endif

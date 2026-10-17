@@ -47,7 +47,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   int id;
   std::vector<std::shared_ptr<Tensor>> src;
   Op op;
-  int numel;
+  int numel = 1;
   float const_value = 0;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
@@ -56,13 +56,28 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor> &other);
   std::shared_ptr<Tensor> div(const std::shared_ptr<Tensor> &other);
   std::shared_ptr<Tensor> sub(const std::shared_ptr<Tensor> &other);
+  // Unsupported: generated kernels write only the caller-supplied output.
   std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor> &other);
+  // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
   void print_data();
   Tensor(const Tensor &other) = delete;
 
+  // Releases sole-owned sources iteratively so deep chains cannot overflow
+  // the stack through nested shared_ptr destructors.
   ~Tensor();
 };
+
+// Element count of a row-major shape; throws on negative dimensions or when
+// the count does not fit the int loop index used by generated kernels.
+int checked_numel(const std::vector<int> &shape);
+std::vector<int> contiguous_strides(const std::vector<int> &shape);
+// Elementwise result shape: operands must have equal shapes unless one is a
+// compile-time scalar constant expression, which broadcasts.
+std::vector<int> elementwise_shape(const std::vector<int> &lhs,
+                                   bool lhs_constant,
+                                   const std::vector<int> &rhs,
+                                   bool rhs_constant);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);

@@ -7,3 +7,8 @@ todo.md
 *.ll
 *.s
 driver.cpp
+/build/
+/cmake-build-*/
+/CMakeUserPresets.json
+/.enma/
+__pycache__/
