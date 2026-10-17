@@ -1,15 +1,16 @@
-CXX = g++
-CXXFLAGS = -std=c++20 -g 
-SRC = src/graph.cpp \
-      src/main.cpp \
-      src/tensor.cpp \
-	  src/graph.hpp \
-      src/tensor.hpp
+# Compatibility shortcuts; tools/build.py delegates to CMake and CTest.
+PYTHON ?= $(shell command -v python3 2>/dev/null || echo python)
+BUILD = $(PYTHON) tools/build.py
 
-all: main
+.PHONY: all build test clean
 
-main: $(SRC)
-	$(CXX) $(CXXFLAGS) $(SRC) -o main
+all: build
+
+build:
+	$(BUILD) build
+
+test:
+	$(BUILD) test
 
 clean:
-	rm -f main *.o
+	$(BUILD) clean

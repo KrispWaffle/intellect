@@ -1,3 +1,14 @@
 main
 todo.md
 /.vscode
+*.exe
+*.out
+*.o
+*.ll
+*.s
+driver.cpp
+/build/
+/cmake-build-*/
+/CMakeUserPresets.json
+/.enma/
+__pycache__/

@@ -1,58 +1,86 @@
 #ifndef GRAPH_HPP
 #define GRAPH_HPP
 
-#include <vector>
+#include "tensor.hpp"
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <functional>
+#include <iostream>
+#include <iterator>
 #include <memory>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
-#include <functional>
-#include <chrono>
-#include <thread>
-#include <iostream>
-#include <cassert>
-#include <algorithm>
-#include <iterator>
-#include "tensor.hpp"
+#include <vector>
+
 enum class Op;
 
-
-enum class Dtype {
-    FLOAT
-};
+enum class Dtype { FLOAT, INT };
 
 struct Tensor;
 struct IOp;
 using IOpPtr = std::shared_ptr<IOp>;
 using Args = std::variant<float, std::string, int>;
 struct IOp {
-    Op op;
-    Dtype dtype;
-    Args arg{
-        "NONE"
-    };         
-    int id{};   
-    std::vector<IOpPtr> src{};    
-    std::vector<int> shape{};
+  Op op;
+  Dtype dtype;
+  Args arg{"NONE"};
+  int id{};
+  std::vector<IOpPtr> src{};
+  std::vector<int> shape{};
+  std::shared_ptr<const Tensor> tensor{}; // ARRAY: the input it reads
+  // Releases sole-owned sources iteratively so deep chains cannot overflow
+  // the stack through nested shared_ptr destructors.
+  ~IOp();
 };
 using OptRule = std::function<IOpPtr(IOpPtr)>;
 struct OptimizationRule {
   std::string name;
-  std::function<bool(IOpPtr)> match;       
-  OptRule rewrite;    
+  std::function<bool(IOpPtr)> match;
+  OptRule rewrite;
 };
+// Lowering caches belong to one graph instance; use a fresh graph (or clear())
+// after mutating any Tensor that was already lowered.
 class ComputationGraph {
 public:
-    std::vector<std::shared_ptr<Tensor>> computation;
-    std::unordered_map<int, IOpPtr> lowered;
-    size_t size() const;
-    void clear();
-    int print(const std::shared_ptr<Tensor> &t, int depth=0);  
-    IOpPtr lower(const std::shared_ptr<Tensor> &t);
-    std::string pretty_print(IOp *root);
-    std::string pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d);
-    void optimize(IOpPtr &root);
-    void analyze_graph(IOp* node, std::unordered_map<IOp*, std::tuple<int, int, bool>>& cache);
+  // Every Tensor in lowered, retained so a key's address cannot be reused by
+  // a new Tensor while its entry is cached.
+  std::vector<std::shared_ptr<Tensor>> computation;
+  std::unordered_map<const Tensor *, IOpPtr> lowered;
+  std::unordered_map<std::string, IOpPtr> interned;
+  size_t size() const;
+  void clear();
+  // print, pretty_print and analyze_graph are recursive debugging aids for
+  // shallow graphs (a few thousand levels at most); generate() never calls
+  // them. lower and optimize handle any depth.
+  int print(const std::shared_ptr<Tensor> &t, int depth = 0);
+  IOpPtr lower(const std::shared_ptr<Tensor> &t);
+  std::string pretty_print(IOp *root);
+  std::string
+  pretty_print(IOp *x,
+               std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache,
+               int d);
+  void optimize(IOpPtr &root);
+  void
+  analyze_graph(IOp *node,
+                std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache);
+
+private:
+  IOpPtr lower_node(const std::shared_ptr<Tensor> &t, const std::string &where,
+                    std::unordered_map<const IOp *, bool> &constant);
 };
 void hash_test(IOpPtr n);
+std::string op_to_str(Op op);
+std::string dtype_to_str(Dtype dt);
+std::string shape_to_str(const std::vector<int> &shape);
+bool is_constant_expr(const IOpPtr &node);
+// Same answer, memoized across calls that share memo so repeated checks over
+// one DAG stay linear.
+bool is_constant_expr(const IOpPtr &node,
+                      std::unordered_map<const IOp *, bool> &memo);
+std::string intern_key(const IOpPtr &node);
+IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table);
 #endif

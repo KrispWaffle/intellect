@@ -1,468 +1,524 @@
 #include "graph.hpp"
+#include <bit>
+#include <cstdint>
+#include <sstream>
+#include <stdexcept>
 int unique{};
-size_t ComputationGraph::size() const
-{
-    return computation.size();
+
+std::string op_to_str(Op op) {
+  switch (op) {
+  case Op::ADD:
+    return "ADD";
+  case Op::SUB:
+    return "SUB";
+  case Op::MUL:
+    return "MUL";
+  case Op::DIV:
+    return "DIV";
+  case Op::CONST:
+    return "CONST";
+  case Op::STORE:
+    return "STORE";
+  case Op::BUFFER:
+    return "BUFFER";
+  case Op::ARRAY:
+    return "ARRAY";
+  case Op::DEFINE_GLOBAL:
+    return "DEFINE_GLOBAL";
+  case Op::LOAD:
+    return "LOAD";
+  case Op::LOOP:
+    return "LOOP";
+  case Op::ENDLOOP:
+    return "ENDLOOP";
+  case Op::DEFINE_ACC:
+    return "DEFINE_ACC";
+  default:
+    return "UNK";
+  }
 }
 
-void ComputationGraph::clear()
-{
-    computation.clear();
-}
-bool is_ConstValue(IOpPtr x){
-    return x->op == Op::CONST;
-}
-int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth)
-{
-
-    std::cout << "\r";
-    std::string indent(depth * 2, ' ');
-    std::cout << indent << "Tensor op=" << static_cast<int>(t->op) << " id=" << t->id << "\n";
-    for (auto &s : t->src)
-    {
-        print(s, depth + 1);
+IOp::~IOp() {
+  std::vector<IOpPtr> pending = std::move(src);
+  while (!pending.empty()) {
+    IOpPtr n = std::move(pending.back());
+    pending.pop_back();
+    // Last owner: take its sources so its destructor has nothing to recurse
+    // into. Shared nodes are left to their remaining owners.
+    if (n.use_count() == 1) {
+      for (auto &s : n->src)
+        pending.push_back(std::move(s));
+      n->src.clear();
     }
-    return 0;
+  }
 }
-std::string op_to_str(Op op)
-{
-    switch (op)
-    {
-    case Op::ADD:
-        return "ADD";
-    case Op::SUB:
-        return "SUB";
-    case Op::MUL:
-        return "MUL";
-    case Op::DIV:
-        return "DIV";
-    case Op::CONST:
-        return "CONST";
-    case Op::STORE:
-        return "STORE";
-    case Op::BUFFER:
-        return "BUFFER";
-    case Op::ARRAY:
-        return "ARRAY";
-    default:
-        return "UNK";
+
+size_t ComputationGraph::size() const { return computation.size(); }
+
+void ComputationGraph::clear() {
+  computation.clear();
+  lowered.clear();
+  interned.clear();
+}
+int ComputationGraph::print(const std::shared_ptr<Tensor> &t, int depth) {
+
+  std::cout << "\r";
+  std::string indent(depth * 2, ' ');
+  std::cout << indent << "Tensor op=" << static_cast<int>(t->op)
+            << " id=" << t->id << "\n";
+  for (auto &s : t->src) {
+    print(s, depth + 1);
+  }
+  return 0;
+}
+std::string dtype_to_str(Dtype dt) {
+  switch (dt) {
+  case Dtype::FLOAT:
+    return "float";
+  case Dtype::INT:
+    return "int";
+  default:
+    return "unk";
+  }
+}
+std::string shape_to_str(const std::vector<int> &shape) {
+  std::string ret{"["};
+  for (size_t i = 0; i < shape.size(); i++) {
+    if (i > 0)
+      ret += ",";
+    ret += std::to_string(shape[i]);
+  }
+  return ret + "]";
+}
+std::string hash_node(const IOpPtr &node) {
+  std::ostringstream oss;
+  oss << std::to_string(node->id) << "_";
+  oss << op_to_str(node->op) << "_";
+  oss << dtype_to_str(node->dtype) << "_";
+  if (node->op == Op::CONST) {
+    if (std::holds_alternative<float>(node->arg)) {
+      oss << "f" << std::get<float>(node->arg) << "_";
+    } else if (std::holds_alternative<int>(node->arg)) {
+      oss << "i" << std::get<int>(node->arg) << "_";
+    } else if (std::holds_alternative<std::string>(node->arg)) {
+      oss << "s" << std::get<std::string>(node->arg) << "_";
     }
+  }
+  for (auto &s : node->src) {
+    oss << "[" << hash_node(s) << "]";
+  }
+
+  return oss.str();
 }
 
-std::string dtype_to_str(Dtype dt)
-{
-    switch (dt)
-    {
-    case Dtype::FLOAT:
-        return "float";
+void hash_test(IOpPtr n) {
+  std::string res = hash_node(n);
+  std::cout << res << std::endl;
+}
 
-    default:
-        return "unk";
+bool is_constant_expr(const IOpPtr &root) {
+  std::unordered_set<const IOp *> visited;
+  std::vector<const IOp *> stack{root.get()};
+  while (!stack.empty()) {
+    const IOp *n = stack.back();
+    stack.pop_back();
+    if (!n || !visited.insert(n).second)
+      continue;
+    if (n->op == Op::ARRAY)
+      return false;
+    for (auto &s : n->src)
+      stack.push_back(s.get());
+  }
+  return true;
+}
+
+bool is_constant_expr(const IOpPtr &root,
+                      std::unordered_map<const IOp *, bool> &memo) {
+  if (!root)
+    return true;
+  // Post-order; second marks a node whose sources are already resolved.
+  std::vector<std::pair<const IOp *, bool>> stack{{root.get(), false}};
+  while (!stack.empty()) {
+    auto [n, resolved] = stack.back();
+    stack.pop_back();
+    if (resolved) {
+      bool constant = true;
+      for (auto &s : n->src)
+        constant = constant && (!s || memo.at(s.get()));
+      memo[n] = constant;
+      continue;
     }
-}
-std::string shape_to_str(std::vector<int> shape){
-    if (shape.empty()) return "[]"; 
-    if (shape.size() < 2) return "[" + std::to_string(shape[0]) + "]"; 
-    
-  
-    std::string ret{"["};
-    ret+= std::to_string(shape[0]) + "," + std::to_string(shape[1]) + "]";
-    return ret;
-}
-std::string hash_node(const IOpPtr &node)
-{
-    std::ostringstream oss;
-    oss << std::to_string(node->id) << "_";
-    oss << op_to_str(node->op) << "_";
-    oss << dtype_to_str(node->dtype) << "_";
-    if (node->op == Op::CONST)
-    {
-        if (std::holds_alternative<float>(node->arg))
-        {
-            oss << "f" << std::get<float>(node->arg) << "_";
-        }
-        else if (std::holds_alternative<int>(node->arg))
-        {
-            oss << "i" << std::get<int>(node->arg) << "_";
-        }
-        else if (std::holds_alternative<std::string>(node->arg))
-        {
-            oss << "s" << std::get<std::string>(node->arg) << "_";
-        }
+    if (!n || memo.count(n))
+      continue;
+    if (n->op == Op::ARRAY) {
+      memo[n] = false;
+      continue;
     }
-    for (auto &s : node->src)
-    {
-        oss << "[" << hash_node(s) << "]";
+    // Provisional entry, so a cycle terminates instead of looping.
+    memo[n] = true;
+    stack.push_back({n, true});
+    for (auto &s : n->src)
+      stack.push_back({s.get(), false});
+  }
+  return memo.at(root.get());
+}
+
+// Structural identity for CSE. Floats are keyed by bit pattern so +0 and -0
+// stay distinct, and each ARRAY by the Tensor it reads, so two inputs never
+// merge even when their contents are equal. Sources must already be interned.
+std::string intern_key(const IOpPtr &node) {
+  std::ostringstream oss;
+  oss << static_cast<int>(node->op) << ':' << static_cast<int>(node->dtype)
+      << ':' << shape_to_str(node->shape) << ':';
+  if (std::holds_alternative<float>(node->arg))
+    oss << 'f' << std::bit_cast<uint32_t>(std::get<float>(node->arg));
+  else if (std::holds_alternative<int>(node->arg))
+    oss << 'i' << std::get<int>(node->arg);
+  else {
+    const auto &s = std::get<std::string>(node->arg);
+    oss << 's' << s.size() << ':' << s;
+  }
+  if (node->op == Op::ARRAY)
+    oss << '@'
+        << (node->tensor ? static_cast<const void *>(node->tensor.get())
+                         : static_cast<const void *>(node.get()));
+  for (auto &s : node->src)
+    oss << '(' << static_cast<const void *>(s.get()) << ')';
+  return oss.str();
+}
+
+IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
+  return table.emplace(intern_key(node), node).first->second;
+}
+
+static bool is_binary_op(Op op) {
+  return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV;
+}
+
+// from tensor to IOp. Uses an explicit stack (sources lowered left to right
+// before their user) so expression depth is not bounded by the call stack.
+IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
+  if (!root)
+    throw std::invalid_argument("cannot lower a null Tensor");
+  std::unordered_set<const Tensor *> visiting;
+  std::unordered_map<const IOp *, bool> constant;
+  // second marks a binary Tensor whose sources have been lowered.
+  std::vector<std::pair<std::shared_ptr<Tensor>, bool>> stack{{root, false}};
+  while (!stack.empty()) {
+    auto [t, resolved] = std::move(stack.back());
+    stack.pop_back();
+    if (!resolved && lowered.count(t.get()))
+      continue;
+    std::string where =
+        op_to_str(t->op) + " tensor id " + std::to_string(t->id);
+    if (!resolved && !visiting.insert(t.get()).second)
+      throw std::invalid_argument("Tensor graph has a cycle through " + where);
+    if (!resolved && is_binary_op(t->op)) {
+      if (t->src.size() != 2)
+        throw std::invalid_argument(where + " needs 2 sources, has " +
+                                    std::to_string(t->src.size()));
+      if (!t->src[0] || !t->src[1])
+        throw std::invalid_argument(where + " has a null source");
+      stack.push_back({t, true});
+      stack.push_back({t->src[1], false});
+      stack.push_back({t->src[0], false});
+      continue;
     }
- 
-    return oss.str();
+    lowered[t.get()] = lower_node(t, where, constant);
+    computation.push_back(t);
+    visiting.erase(t.get());
+  }
+  return lowered.at(root.get());
 }
 
-void hash_test(IOpPtr n)
-{
-    std::string res = hash_node(n);
-    std::cout << res << std::endl;
-}
-// from tensor to IOp
-IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &t)
-{
-    auto it = lowered.find(t->id);
-    if (it != lowered.end())
-        return it->second;
-
-    auto node = std::make_shared<IOp>();
-
-    node->op = t->op;
-    node->dtype = Dtype::FLOAT;
-    assert(t->id >= 0);
-    node->id = t->id;
+// Builds and interns the IOp for t; binary sources must already be lowered.
+IOpPtr ComputationGraph::lower_node(
+    const std::shared_ptr<Tensor> &t, const std::string &where,
+    std::unordered_map<const IOp *, bool> &constant) {
+  auto node = std::make_shared<IOp>();
+  node->op = t->op;
+  node->dtype = Dtype::FLOAT;
+  node->id = t->id;
+  switch (t->op) {
+  case Op::CONST:
+    if (!t->src.empty() || !t->shape.empty())
+      throw std::invalid_argument(where + " must be a scalar with no sources");
+    if (!std::holds_alternative<float>(t->data))
+      throw std::invalid_argument(where + " must hold a float value");
+    node->arg = std::get<float>(t->data);
+    break;
+  case Op::ARRAY: {
+    if (!t->src.empty())
+      throw std::invalid_argument(where + " must have no sources");
+    if (!std::holds_alternative<float *>(t->data) ||
+        !std::get<float *>(t->data))
+      throw std::invalid_argument(where + " has no data buffer");
+    if (checked_numel(t->shape) != t->numel ||
+        t->strides != contiguous_strides(t->shape))
+      throw std::invalid_argument(where + " is not a contiguous row-major " +
+                                  shape_to_str(t->shape) + " array");
     node->shape = t->shape;
-    switch (t->op)
-    {
-    case Op::CONST:
-
-        node->arg = std::get<float>(t->data);
-        break;
-    case Op::ARRAY:
-    {
-
-        if (std::holds_alternative<float *>(t->data))
-        {
-            auto buffer = std::make_shared<IOp>();
-            buffer->op = Op::BUFFER;
-            buffer->arg = static_cast<int>(t->numel);
-            buffer->shape = {static_cast<int>(t->numel)};
-            node->src.push_back(buffer);
-            
-        }
-       
-        break;
-    }
-    }
-
-    for (auto &child : t->src)
-    {
-        node->src.push_back(lower(child));
-    }
-    lowered[t->id] = node;
-    static std::unordered_map<std::string, IOpPtr> seen;
-
-    std::string key = hash_node(node);
-    auto it_seen = seen.find(key);
-    if (it_seen != seen.end()){
-        lowered[t->id] = it_seen->second;
-        return it_seen->second;
-    }
-        
-
-    seen[key] = node;
-    return node;
-}
-IOpPtr apply_optimizations(IOpPtr root, const std::vector<OptimizationRule> &rules)
-{
-    std::unordered_map<IOp *, IOpPtr> cache;
-
-    std::function<IOpPtr(IOpPtr)> rewrite = [&](IOpPtr node) -> IOpPtr
-    {
-        if (!node)
-            return nullptr;
-
-        if (auto it = cache.find(node.get()); it != cache.end())
-            return it->second;
-
-        std::vector<IOpPtr> new_src;
-        for (auto &s : node->src)
-        {
-            new_src.push_back(rewrite(s));
-        }
-
-        auto new_node = std::make_shared<IOp>(*node);
-        new_node->src = std::move(new_src);
-
-        for (const auto &rule : rules)
-        {
-            if (rule.match(new_node))
-            {
-                auto result = rule.rewrite(new_node);
-                cache[node.get()] = result;
-                return result;
-            }
-        }
-
-        cache[node.get()] = new_node;
-        return new_node;
-    };
-
-    return rewrite(root);
+    node->tensor = t;
+    break;
+  }
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV: {
+    auto lhs = lowered.at(t->src[0].get());
+    auto rhs = lowered.at(t->src[1].get());
+    bool differ = lhs->shape != rhs->shape;
+    node->shape = elementwise_shape(
+        lhs->shape,
+        differ && lhs->shape.empty() && is_constant_expr(lhs, constant),
+        rhs->shape,
+        differ && rhs->shape.empty() && is_constant_expr(rhs, constant));
+    if (node->shape != t->shape)
+      throw std::invalid_argument(where + " records shape " +
+                                  shape_to_str(t->shape) +
+                                  " but its operands produce " +
+                                  shape_to_str(node->shape));
+    node->src = {lhs, rhs};
+    break;
+  }
+  default:
+    throw std::invalid_argument("unsupported op in " + where +
+                                "; elementwise generation supports ARRAY, "
+                                "CONST, ADD, SUB, MUL and DIV");
+  }
+  return intern(node, interned);
 }
 
+// Rules rebuild nodes instead of mutating them, and run on each node until no
+// precondition holds, so a match always means a real rewrite.
+IOpPtr apply_optimizations(IOpPtr root,
+                           const std::vector<OptimizationRule> &rules) {
+  std::unordered_map<IOp *, IOpPtr> cache;
+  std::unordered_set<IOp *> visiting;
+  std::unordered_map<std::string, IOpPtr> table;
+
+  // Explicit post-order stack, sources left to right; second marks a node
+  // whose sources are already rewritten.
+  std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
+  while (!stack.empty()) {
+    auto [node, resolved] = std::move(stack.back());
+    stack.pop_back();
+    if (!resolved) {
+      if (!node)
+        throw std::invalid_argument("cannot optimize a null IOp");
+      if (cache.count(node.get()))
+        continue;
+      if (!visiting.insert(node.get()).second)
+        throw std::invalid_argument("IOp graph has a cycle through " +
+                                    op_to_str(node->op) + " id " +
+                                    std::to_string(node->id));
+      stack.push_back({node, true});
+      for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+        stack.push_back({*it, false});
+      continue;
+    }
+
+    auto new_node = std::make_shared<IOp>(*node);
+    for (auto &s : new_node->src)
+      s = cache.at(s.get());
+
+    IOpPtr result = intern(new_node, table);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &rule : rules) {
+        if (rule.match(result)) {
+          result = intern(rule.rewrite(result), table);
+          changed = true;
+          break;
+        }
+      }
+    }
+
+    visiting.erase(node.get());
+    cache[node.get()] = result;
+  }
+  return cache.at(root.get());
+}
+
+static bool is_binary(const IOpPtr &n, Op op) {
+  return n->op == op && n->src.size() == 2 && n->src[0] && n->src[1];
+}
+static bool is_float_const(const IOpPtr &x) {
+  return x->op == Op::CONST && std::holds_alternative<float>(x->arg);
+}
+// Bitwise, so -0.0f never matches 0.0f.
+static bool is_float_const(const IOpPtr &x, float value) {
+  return is_float_const(x) && std::bit_cast<uint32_t>(std::get<float>(x->arg)) ==
+                                  std::bit_cast<uint32_t>(value);
+}
+// Replacing n by an operand is only valid if the output shape survives.
+static bool same_shape(const IOpPtr &n, const IOpPtr &x) {
+  return n->shape == x->shape;
+}
+
+// Every rule below is exact under IEEE-754 binary32 (round to nearest), for
+// NaN, infinities and signed zero. x*0, x-x and x+(+0) are not, so they are
+// deliberately absent.
 OptimizationRule const_fold = {
     "const_fold",
-    [](IOpPtr n)
-    {
-        return n->src.size() == 2 &&
-               n->src[0]->op == Op::CONST &&
-               n->src[1]->op == Op::CONST &&
-               std::holds_alternative<float>(n->src[0]->arg) &&
-               std::holds_alternative<float>(n->src[1]->arg);
+    [](IOpPtr n) {
+      return (is_binary(n, Op::ADD) || is_binary(n, Op::SUB) ||
+              is_binary(n, Op::MUL) || is_binary(n, Op::DIV)) &&
+             is_float_const(n->src[0]) && is_float_const(n->src[1]);
     },
-    [](IOpPtr n)
-    {
-        float a = std::get<float>(n->src[0]->arg);
-        float b = std::get<float>(n->src[1]->arg);
-        float res;
-        switch (n->op)
-        {
-        case Op::ADD:
-            res = a + b;
-            break;
-        case Op::MUL:
-            res = a * b;
-            break;
-        case Op::SUB:
-            res = a - b;
-            break;
-        case Op::DIV:
-            res = (b != 0) ? a / b : 0;
-            break;
-        default:
-            return n;
-        }
-        n->src.clear();
-        n->dtype = Dtype::FLOAT;
-        n->arg = res;
-        n->op = Op::CONST;
-        return n;
+    [](IOpPtr n) {
+      float a = std::get<float>(n->src[0]->arg);
+      float b = std::get<float>(n->src[1]->arg);
+      float res;
+      switch (n->op) {
+      case Op::ADD:
+        res = a + b;
+        break;
+      case Op::MUL:
+        res = a * b;
+        break;
+      case Op::SUB:
+        res = a - b;
+        break;
+      default:
+        res = a / b;
+        break;
+      }
+      auto folded = std::make_shared<IOp>();
+      folded->op = Op::CONST;
+      folded->dtype = Dtype::FLOAT;
+      folded->arg = res;
+      folded->id = n->id;
+      folded->shape = n->shape;
+      return folded;
     }};
 
-OptimizationRule mul_zero = {
-    "mul_zero",
-    [](IOpPtr n)
-    {
-        return n->op == Op::MUL && n->src.size()>=2;
-    },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        auto is_zero_const = [](IOpPtr x) {
-            return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
-        };
-
-        if (is_zero_const(a) || is_zero_const(b)) {
-            n->src.clear();
-            n->op = Op::CONST;
-            n->dtype = Dtype::FLOAT;
-            n->arg = 0.0f;
-            return n;
-        }
-        
-        return n;
-    }};
-OptimizationRule add_zero ={
-    "add_zero",
-    [](IOpPtr n)
-    {
-        return n->op == Op::ADD && n->src.size()>=2;
-    },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        auto is_zero_const = [](IOpPtr x) {
-            return x->op == Op::CONST && std::get<float>(x->arg) == 0.0f;
-        };
-
-        if (is_zero_const(a) ) {
-            n->src.clear();
-            n = b; 
-        }else if(is_zero_const(b)){
-            n->src.clear();
-            n=a;
-        }
-        
-        return n;
-}};
-OptimizationRule mul_one ={
+OptimizationRule mul_one = {
     "mul_one",
-    [](IOpPtr n)
-    {
-        return n->op == Op::MUL && n->src.size()>=2;
+    [](IOpPtr n) {
+      return is_binary(n, Op::MUL) &&
+             ((is_float_const(n->src[1], 1.0f) && same_shape(n, n->src[0])) ||
+              (is_float_const(n->src[0], 1.0f) && same_shape(n, n->src[1])));
     },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        auto is_one_const = [](IOpPtr x) {
-            return x->op == Op::CONST && std::get<float>(x->arg) == 1.0f;
-        };
+    [](IOpPtr n) {
+      bool rhs_one = is_float_const(n->src[1], 1.0f) && same_shape(n, n->src[0]);
+      return rhs_one ? n->src[0] : n->src[1];
+    }};
 
-        if (is_one_const(a) ) {
-            n->src.clear();
-            n = b; 
-         
-        }else if(is_one_const(b)){
-            n->src.clear();
-            n=a;
-        }
-        
-        return n;
-}};
-OptimizationRule times_two ={
-    "times_two",
-    [](IOpPtr n)
-    {
-        return n->op == Op::MUL && n->src.size()==2;
-    },
-    [](IOpPtr n)
-    {
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        if (is_ConstValue(a) && std::get<float>(a->arg) == 2.0f ) {
-            n->src[0] = b;
-            n->op = Op::ADD;
-             
-         
-        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 2.0f){
-            n->src[1] = a;
-            n->op = Op::ADD;
-
-        }
-
-        
-
-        return n;
-}};
-OptimizationRule div_one ={
+OptimizationRule div_one = {
     "div_one",
-    [](IOpPtr n)
-    {
-        return n->op == Op::DIV && n->src.size()==2;
+    [](IOpPtr n) {
+      return is_binary(n, Op::DIV) && is_float_const(n->src[1], 1.0f) &&
+             same_shape(n, n->src[0]);
     },
-    [](IOpPtr n)
-    {
-        const IOpPtr a  = n->src[0];
-        const IOpPtr b = n->src[1];
-        if (is_ConstValue(a) && std::get<float>(a->arg) == 1.0f ) {
-            n->src.clear();
-            n=b;
-             
-         
-        }else if(is_ConstValue(b) && std::get<float>(b->arg) == 1.0f){
-            n->src.clear();
-            n=a;
-        }
+    [](IOpPtr n) { return n->src[0]; }};
 
-        
-
-        return n;
-}};
-OptimizationRule self_sub ={
-    "self_sub",
-    [](IOpPtr n)
-    {
-        return n->op == Op::SUB && n->src.size()==2;
+// x + (-0) == x for every x; x + (+0) turns -0 into +0.
+OptimizationRule add_zero = {
+    "add_zero",
+    [](IOpPtr n) {
+      return is_binary(n, Op::ADD) &&
+             ((is_float_const(n->src[1], -0.0f) && same_shape(n, n->src[0])) ||
+              (is_float_const(n->src[0], -0.0f) && same_shape(n, n->src[1])));
     },
-    [](IOpPtr n)
-    {
-      
-        const IOpPtr a  = n->src[0];
-        
-        const IOpPtr b = n->src[1];
-        if(a->id==b->id){
-            n->src.clear();
-            n->op = Op::CONST;
-            n->dtype = Dtype::FLOAT;
-            n->arg = 0.0f;
-            return n;
-        }
+    [](IOpPtr n) {
+      bool rhs_zero =
+          is_float_const(n->src[1], -0.0f) && same_shape(n, n->src[0]);
+      return rhs_zero ? n->src[0] : n->src[1];
+    }};
 
-        
-        
-        return n;
-}};
-std::vector<OptimizationRule> constant_propagation = {
-    const_fold,
+// x - (+0) == x + (-0) == x.
+OptimizationRule sub_zero = {
+    "sub_zero",
+    [](IOpPtr n) {
+      return is_binary(n, Op::SUB) && is_float_const(n->src[1], 0.0f) &&
+             same_shape(n, n->src[0]);
+    },
+    [](IOpPtr n) { return n->src[0]; }};
 
+// 2*x and x+x round the same exact value, including overflow and -0.
+OptimizationRule times_two = {
+    "times_two",
+    [](IOpPtr n) {
+      return is_binary(n, Op::MUL) && (is_float_const(n->src[0], 2.0f) ||
+                                       is_float_const(n->src[1], 2.0f));
+    },
+    [](IOpPtr n) {
+      IOpPtr x = is_float_const(n->src[1], 2.0f) ? n->src[0] : n->src[1];
+      auto sum = std::make_shared<IOp>(*n);
+      sum->op = Op::ADD;
+      sum->src = {x, x};
+      return sum;
+    }};
+
+std::vector<OptimizationRule> optimization_rules = {
+    const_fold, mul_one, div_one, add_zero, sub_zero, times_two,
 };
-std::vector<OptimizationRule> algebra = {
-    mul_zero,
-    add_zero,
-    mul_one,
-    self_sub,
-    times_two,
-    div_one,
-};
-void ComputationGraph::optimize(IOpPtr &root)
-{
-    root = apply_optimizations(root, constant_propagation);
-    root = apply_optimizations(root, algebra);
+void ComputationGraph::optimize(IOpPtr &root) {
+  if (!root)
+    throw std::invalid_argument("cannot optimize a null IOp");
+  auto shape = root->shape;
+  root = apply_optimizations(root, optimization_rules);
+  if (root->shape != shape)
+    throw std::logic_error("optimizer changed output shape from " +
+                           shape_to_str(shape) + " to " +
+                           shape_to_str(root->shape));
 }
-void ComputationGraph::analyze_graph(IOp *node, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache)
-{
-    if (cache.find(node) != cache.end())
-        return;
+void ComputationGraph::analyze_graph(
+    IOp *node, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache) {
+  if (cache.find(node) != cache.end())
+    return;
 
-    int id = (int)cache.size();
-    cache[node] = {id, 0, false};
+  int id = (int)cache.size();
+  cache[node] = {id, 0, false};
 
-    for (auto &child : node->src)
-    {
-        analyze_graph(child.get(), cache);
-        std::get<1>(cache[child.get()])++;
-    }
+  for (auto &child : node->src) {
+    analyze_graph(child.get(), cache);
+    std::get<1>(cache[child.get()])++;
+  }
 }
 
-std::string ComputationGraph::pretty_print(IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache, int d)
-{
-    auto &entry = cache[x];
-    int id = std::get<0>(entry);
-    int refcount = std::get<1>(entry);
-    bool &printed = std::get<2>(entry);
+std::string ComputationGraph::pretty_print(
+    IOp *x, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache,
+    int d) {
+  auto &entry = cache[x];
+  int id = std::get<0>(entry);
+  int refcount = std::get<1>(entry);
+  bool &printed = std::get<2>(entry);
 
-    if (printed)
-        return std::string(d, ' ') + "x" + std::to_string(id);
+  if (printed)
+    return std::string(d, ' ') + "x" + std::to_string(id);
 
-    printed = true;
+  printed = true;
 
-    std::string out(d, ' ');
-    if (refcount > 1)
-        out += "x" + std::to_string(id) + ":=";
+  std::string out(d, ' ');
+  if (refcount > 1)
+    out += "x" + std::to_string(id) + ":=";
 
-    out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype) + ", " + shape_to_str(x->shape);
-    if (std::holds_alternative<float>(x->arg))
-        out += ", arg=" + std::to_string(std::get<float>(x->arg));
-    else if (std::holds_alternative<std::string>(x->arg))
-        out += ", arg=" + std::get<std::string>(x->arg);
-    else if (std::holds_alternative<int>(x->arg))
-        out += ", arg=" + std::to_string(std::get<int>(x->arg));
-    if (!x->src.empty())
-    {
-        out += ", src=(";
-        for (size_t i = 0; i < x->src.size(); i++)
-        {
-            if (i > 0)
-                out += ",";
-            out += "\n" + pretty_print(x->src[i].get(), cache, d + 2);
-        }
-        out += ")";
+  out += "IOp(" + op_to_str(x->op) + ", " + dtype_to_str(x->dtype) + ", " +
+         shape_to_str(x->shape);
+  if (std::holds_alternative<float>(x->arg))
+    out += ", arg=" + std::to_string(std::get<float>(x->arg));
+  else if (std::holds_alternative<std::string>(x->arg))
+    out += ", arg=" + std::get<std::string>(x->arg);
+  else if (std::holds_alternative<int>(x->arg))
+    out += ", arg=" + std::to_string(std::get<int>(x->arg));
+  if (!x->src.empty()) {
+    out += ", src=(";
+    for (size_t i = 0; i < x->src.size(); i++) {
+      if (i > 0)
+        out += ",";
+      out += "\n" + pretty_print(x->src[i].get(), cache, d + 2);
     }
     out += ")";
-    return out;
+  }
+  out += ")";
+  return out;
 }
 
-std::string ComputationGraph::pretty_print(IOp *root)
-{
-    /*
-        Cache
-        int: Node ID
-        int: Ref count
-        bool: Printed Flag
-    */
-    std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
-    analyze_graph(root, cache);
-    return pretty_print(root, cache, 0);
+std::string ComputationGraph::pretty_print(IOp *root) {
+  // node -> (display id, reference count, already printed)
+  std::unordered_map<IOp *, std::tuple<int, int, bool>> cache;
+  analyze_graph(root, cache);
+  return pretty_print(root, cache, 0);
 }
