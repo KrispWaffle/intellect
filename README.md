@@ -144,8 +144,10 @@ its device buffers between calls, but uploads current host inputs on every run.
 Set `CudaJitOptions::reuse_device_buffers=false` for per-call allocation instead.
 See the [CUDA guide](docs/cuda.md) for the memory tradeoff, build requirements,
 rebinding, strict float32 behavior and benchmark commands.
-The first implementation assigns one thread per output and keeps reduction and
-matmul inner loops sequential; it is not a tiled matmul implementation.
+The default `ScheduleMode::Baseline` assigns one thread per output and keeps
+reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
+direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
+inputs, with bit-identical results. See the [performance guide](docs/performance.md).
 
 ## Documentation
 
@@ -156,3 +158,5 @@ matmul inner loops sequential; it is not a tiled matmul implementation.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.
+- [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
+  bias fusion and the CUDA benchmark.

@@ -79,7 +79,9 @@ device between stages within a run. Neither mode caches host input values.
 
 `GeneratedKernel::kernel_name` is the stem. CUDA entries are named
 `stem_stage_0`, `stem_stage_1`, and so on. `launches` gives their ordered grid,
-block, output count, destination and read buffers. All entries receive every
+block, output count, destination and read buffers, plus the stage schedule,
+matmul operand buffers and shared-memory bytes for tiled stages. `plan` holds
+the `KernelPlan` they came from. All entries receive every
 binding in the original order: inputs, scratch, then output. Source-only callers
 must allocate those buffers and honor the launch order. Empty stages do not
 launch. Generation validates the exact stage dependencies against IR. The runtime
@@ -94,10 +96,16 @@ and device availability but skips NVRTC, context creation and device resources.
 allocation, transfer or launch. Its timing fields remain zero. This does not let
 nonempty outputs omit a launch plan.
 
-One GPU thread computes one output. Reduction and matmul inner loops remain
-sequential in row-major order. This implementation has no shared-memory tiling,
-parallel reduction or tensor-core path. It supports the same contiguous,
-shape-specialized float32 contract as CPU code, not dynamic shapes or new dtypes.
+Scalar stages compute one output per GPU thread, with reduction and matmul
+inner loops sequential in row-major order. `GenerateOptions::schedule` defaults
+to `ScheduleMode::Baseline`, where every stage is scalar. `ScheduleMode::Default`
+fuses a direct matmul bias add and selects a strict 16x16x16 shared-memory tile
+for large ordinary 2D matmuls; a tile can also be requested explicitly. Each
+tiled output still accumulates in ascending K, so results match the scalar
+schedule bit for bit. See the [performance guide](performance.md) for plans,
+selection rules and measurements. Reductions stay sequential, and there is no
+tensor-core path. CUDA supports the same contiguous, shape-specialized float32
+contract as CPU code, not dynamic shapes or new dtypes.
 
 CUDA arithmetic uses explicit round-to-nearest operations and preserves float
 constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without
@@ -105,17 +113,22 @@ reassociation or relaxed math. Sum starts at positive zero. Mean divides by
 the float32 reduction count. Empty sum is positive zero, empty mean is NaN, and
 empty min/max is an error. Min/max propagate NaNs and select the right operand
 on signed-zero ties. Tests compare non-NaN results bit-for-bit and accept any NaN
-against NaN. Buffer reuse does not change arithmetic or ordering.
+against NaN. Neither buffer reuse nor the schedule changes arithmetic or ordering.
 
 ## Timings and finite benchmark
 
 Build `example_cuda_bench`, then run `examples/cuda_bench` in the build directory.
-It exits after four cases: elementwise counts 256 and 1048576, 1024 by 1024 row
-sum, and 128 by 128 matmul. Each mode runs three warmups and fifteen samples.
-Baseline explicitly sets `reuse_device_buffers=false`; reuse sets true, which is
-also the API default. Both compile the same `GeneratedKernel`. Independent host
-loops compute expected results before measurement, and every result is checked
-bit-for-bit outside the timed call. No native JIT is needed.
+It exits after 33 representative workloads: elementwise, broadcast, reduction,
+composed and matmul cases, including strict 256³ to 1024³, batched and broadcast
+matmuls. Each case, mode and schedule runs three warmups and fifteen samples.
+Two axes are independent. `--mode allocate` explicitly sets
+`reuse_device_buffers=false` and `--mode reuse` uses the API default of true;
+`both`, the default, runs each. `--schedule baseline|default|tile16|all|LIST`
+selects stage plans and defaults to `baseline`. Several schedules are measured
+in rotating paired order. Independent host references compute expected results
+before measurement, and every result is checked bit-for-bit outside the timed
+call. No native JIT is needed. The [performance guide](performance.md#representative-cuda-benchmark)
+describes schedules, artifacts, captures and measured results.
 
 CSV output reports milliseconds. NVRTC and module load are single compile costs;
 allocation, upload, execution and download are medians of per-run
@@ -128,11 +141,19 @@ download include synchronous pageable-host copies. Do not compare event time
 alone to CPU end-to-end time.
 
 Run GPU benchmarks serially, without concurrent GPU tests or workloads. Record
-GPU, driver, toolkit, build configuration and sample counts with results. The
-benchmark is a baseline comparison, not a claim of peak throughput. Further
-optimization must follow the measured bottleneck without weakening strict math.
+GPU, driver, toolkit, build configuration and sample counts with results.
+`examples/capture_cuda_bench.py` records these and refuses stale builds. The
+benchmark compares this library's modes and schedules, not peak throughput.
+Further optimization must follow the measured bottleneck without weakening
+strict math.
 
-## Measured baseline
+## Earlier allocation measurement
+
+This section predates stage schedules. It used the earlier four-case benchmark
+(elementwise counts 256 and 1048576, 1024 by 1024 row sum and 128 by 128
+matmul) with the scalar schedule. Its "baseline" is the explicit per-call
+allocation mode, now `--mode allocate`. The current executable runs the larger
+suite above, so the command below no longer reproduces these four rows.
 
 On 2026-10-17 at 22:28:19 UTC, the development RTX 3060 Ti (8 GiB, compute 8.6),
 driver 617.42, NVRTC 12.8.93 and MSVC 19.51 Release completed all bitwise checks.
