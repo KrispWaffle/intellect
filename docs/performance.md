@@ -1,19 +1,20 @@
 # Performance schedules and benchmarks
 
-This guide covers the first performance milestone: stage plans, the `Default`
-schedule with direct matmul bias fusion, the strict 16x16x16 CUDA matmul tile,
-and the schedule-aware CUDA benchmark. Everything here keeps the strict float32
+This guide covers stage plans, direct matmul bias fusion, strict 16x16x16
+CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
+schedules added in roadmap step 5. Everything here keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
+The new schedules are explicit only. Neither the public `Baseline` default nor
+the automatic `Default` policy has changed.
 
-Roadmap steps 5 to 7 are **not** implemented yet:
+Roadmap steps 6 and 7 are still pending:
 
-- strict reduction schedules and tiled CPU schedules;
-- device-resident buffers and lifetime-aware scratch allocation (today every
-  CUDA run uploads its inputs and downloads its output, even with buffer reuse);
+- device-resident buffers and lifetime-aware scratch allocation. Today every
+  CUDA run uploads its inputs and downloads its output, even with buffer reuse;
 - bounded optional autotuning.
 
-FMA, Tensor Cores, reassociated reductions and tile sizes other than 16x16x16
-are outside this work.
+FMA, Tensor Cores, reassociated reductions and matmul tile sizes other than
+16x16x16 are outside this work.
 
 ## Graph optimization versus schedules
 
@@ -42,6 +43,11 @@ std::cout << pretty_print_plan(k.plan);
 ```
 
 The `intellect` command line has no schedule option and always uses `Baseline`.
+There is no new `GenerateOptions` setting for output blocks or reduction chunks.
+To request them, edit `GeneratedKernel::plan` and regenerate with `generate_c`,
+`generate_llvm` or `generate_cuda`. Source generation still needs no compiler,
+toolkit or device. Leave stages outside a schedule's supported shapes `Scalar`;
+an explicitly illegal schedule is an error, not a request for silent fallback.
 
 ## Inspecting a plan
 
@@ -115,7 +121,9 @@ below the threshold. Edit the plan, then regenerate the source and launches
 together with `generate_cuda` (declared in `render/cuda.hpp`):
 
 ```cpp
+#include "intellect.hpp"
 #include "render/cuda.hpp" // not included by intellect.hpp
+#include <utility>
 
 GeneratedKernel k = generate(output, options);
 for (auto &stage : k.plan.stages)
@@ -140,6 +148,151 @@ added. The arithmetic order is the scalar schedule's, so results match it
 bit for bit. The CUDA hardware tests compare forced-tile and fused plans
 bitwise against the same host references as the scalar schedule.
 
+## Explicit CPU output blocks
+
+`ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
+recurrences in C or LLVM. Set `output_block` to 4 or 8, with all tile fields
+and `reduction_chunk` zero. It accepts an unfused stage with a nonempty output
+and positive K or reduction count:
+
+- ordinary 2D matmul, with neither vector promotion nor batch dimensions;
+- sum, mean, min or max over adjacent normalized axes. Prefix, middle and suffix
+  axis intervals are supported, including `keepdims`.
+
+For a reduction, view the contiguous input as `[outer, extent, inner]` and
+the output as `[outer, inner]`. For 2D matmul, those extents are M, K and N.
+Each output visits K or the reduced elements in the same
+ascending order as the scalar schedule. Only independent outputs interleave.
+Mean divides once after the sum, and min/max retain the same NaN and signed-zero
+selection. This is not a tree reduction or a reassociated dot product. The native
+compiler may vectorize independent outputs without changing those recurrences.
+
+Full blocks use the requested width; remaining outputs use the scalar tail.
+An output smaller than the block is legal and can render exactly the scalar
+source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
+batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
+does not accept CPU blocks. Fused CPU blocks are unsupported. For matmul plus
+bias, start from `Baseline` to block the separate matmul stage rather than the
+`Default` fused ADD stage.
+
+This complete example requests block8 on a known legal C matmul:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+#include <memory>
+#include <utility>
+#include <vector>
+
+int main() {
+    auto a = std::make_shared<Tensor>(std::vector<int>{4, 8}, std::vector<float>(32, 1.0f));
+    auto b = std::make_shared<Tensor>(std::vector<int>{8, 16}, std::vector<float>(128, 2.0f));
+    auto generated = generate(matmul(a, b), {genType::C});
+    auto &stage = generated.plan.stages.at(0);
+    stage.schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8, 0};
+    stage.reason = "explicit 8-output block";
+    generated.source = generate_c(generated.plan, generated.kernel_name);
+    auto kernel = JitKernel::compile(std::move(generated));
+    std::cout << kernel.run().front() << '\n'; // 16
+}
+```
+
+For LLVM, generate with `genType::LLVM` and call `generate_llvm` instead of
+`generate_c`. Both functions return source text and are declared in
+`render/cstyle.hpp` and `render/llvm.hpp`, also included by `intellect.hpp`.
+The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
+alone does not. Set `JitOptions::compiler` for an explicit executable path.
+
+## Explicit CUDA reduction schedules
+
+Both variants use `ScheduleKind::CudaReduction` with zero tile fields and
+`output_block = 32`. They require an unfused REDUCE stage, a nonempty output
+and a positive reduction count. All four reduction kinds are supported.
+
+| `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
+|---|---|---:|---:|---|
+| `0` | Any nonempty reduction, including nonadjacent axes | 32 | 0 | The same generated scalar code as `Scalar`, with a smaller CUDA thread block |
+| `32` | Adjacent reduction axes with trailing dimension product 1 | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
+
+The chunk32 condition includes suffix reductions and axis intervals followed
+only by size-1 dimensions. Prefix or middle reductions with a trailing product
+larger than 1 are not legal for chunk32. Both variants launch
+`ceil(output_numel / 32)` blocks. For chunk32, all 256 physical threads cooperate
+in loading; at most 32 owner threads perform the arithmetic. Each owner consumes
+valid terms in ascending order across chunks. Padding is never accumulated, and
+all threads reach both barriers. There is no parallel reduction tree, shuffle
+sum or cross-thread accumulation.
+
+For a known suffix reduction, generate source and launch metadata together:
+
+```cpp
+#include "intellect.hpp"
+#include "render/cuda.hpp"
+#include <iostream>
+#include <memory>
+#include <utility>
+#include <vector>
+
+int main() {
+    auto x = std::make_shared<Tensor>(std::vector<int>{33, 65}, std::vector<float>(33 * 65, 1.0f));
+    auto generated = generate(sum(x, std::vector<int>{1}), {genType::CUDA});
+    auto &stage = generated.plan.stages.at(0);
+    stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
+    stage.reason = "explicit staged suffix reduction";
+    auto code = generate_cuda(generated.plan, generated.kernel_name);
+    generated.source = std::move(code.source);
+    generated.launches = std::move(code.launches);
+    std::cout << generated.source;
+}
+```
+
+Use `reduction_chunk = 0` for the smaller-block scalar variant. Do not edit
+`launches` by hand. `generate_cuda` rejects illegal layouts and noncanonical
+fields. To execute, pass the regenerated `GeneratedKernel` to
+`CudaJitKernel::compile`; the runtime requires its plan for `CudaReduction` and
+checks launch geometry against it. Empty-domain sums/means retain their scalar
+constant lowering. An empty min/max reduction domain remains an error.
+
+## CPU schedule benchmark
+
+`example_cpu_schedule_bench` builds a finite public-API latency benchmark. It
+needs a native JIT compiler, but no CUDA toolkit or GPU:
+
+```sh
+cmake --build build/ninja-gcc --target example_cpu_schedule_bench --parallel 4
+build/ninja-gcc/examples/cpu_schedule_bench.exe --self-test
+build/ninja-gcc/examples/cpu_schedule_bench.exe --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --output-dir build/cpu-schedule-results
+```
+
+Those compiler paths describe the development Windows machine; substitute your
+own paths elsewhere. Multi-configuration builds add `Release/` before the
+executable name; non-Windows builds omit `.exe`.
+
+- `--backend c|llvm|both` defaults to `both`. Each backend compares `scalar`,
+  `block4` and `block8`; there is no CPU `--schedule` option. Block policies
+  start from `Baseline` and force every legal stage, recording scalar fallback
+  reasons for the others.
+- The representative suite has 15 workloads covering wide, tall, odd, tiny and
+  batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
+  `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.
+- Defaults are 3 warmups, 15 rotating samples and `--batch-ms 10`. Calibration
+  chooses a common batch size from scalar timing, capped at 4096 calls, for all
+  schedules of the case/backend. Each sample reports milliseconds per public
+  `JitKernel::run_into` call, including validation, per-call scratch allocation
+  and the native call. It is not kernel-only time or concurrent throughput.
+- Output checking occurs outside each timed batch. Untimed special-value checks
+  cover tails, ordered recurrences, separate rounding, subnormals, infinities,
+  NaNs and signed zeros. Min/max additionally compare exact bits with scalar.
+  `--verify-corpus` adds applicable shared cases with both optimize settings.
+- `config.json` uses CPU schema version 1 and records policies, plans and
+  compiler arguments. Generated `.c`/`.ll` sources, `summary.csv`, `samples.csv`
+  and `special.csv` are retained, plus `corpus.csv` when requested. Reference,
+  code generation, compilation and first-call costs are separate from steady
+  per-call latency. Use explicit `--cc` and `--clang` paths for provenance.
+
+The continuous matmul throughput examples are separate and unchanged. See
+[matmul benchmarks](benchmarks.md) for their timing scope.
+
 ## Representative CUDA benchmark
 
 `example_cuda_bench` is a finite NVRTC/driver benchmark. Schedules are a
@@ -149,20 +302,30 @@ separate axis from `--mode` (explicit allocation versus default buffer reuse):
 cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4
 build/cuda-msvc/examples/Release/cuda_bench.exe --self-test
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --output-dir build/bench-results
+build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
 ```
 
-- `--schedule baseline|default|tile16|all|a,b,...` defaults to `baseline`, so
-  an unqualified run measures the scalar schedule. Unknown, duplicate or empty
-  names exit 2.
+- `--schedule baseline|default|tile16|scalar32-reduction|staged32-reduction|all|reductions|LIST`
+  defaults to `baseline`, so an unqualified run measures the scalar schedule.
+  `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
+  `all` still means only `baseline,default,tile16`; use `reductions` for
+  `default,scalar32-reduction,staged32-reduction`.
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false`; `reuse` is the API default.
 - `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
   plan and forces 16x16x16 on every legal matmul stage. Illegal stages stay
   scalar and their reason gains `; tile16 not legal: ...`.
-- The representative suite has 33 workloads: the original 24 plus 9 strict
-  matmul workloads (127x129x65, 256³, 512³ with and without bias, 1024³ with
-  and without bias, batched 4x256³, broadcast and broadcast+bias). Matmul
-  references use the same order and rounding as the host reference.
+- `scalar32-reduction` and `staged32-reduction` start from `Default`, leaving
+  matmul choices unchanged. They force every legal reduction stage to chunk0
+  or chunk32 respectively. Unsupported stages stay scalar with a recorded
+  `<policy> not legal: ...` reason; an unexpected renderer rejection fails the
+  benchmark instead of silently relabelling a fallback.
+- The representative suite has 40 workloads: the earlier 33 elementwise,
+  broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
+  long rows, many outputs, prefix/middle layouts, min, mean and max. Matmul
+  references keep the host reference's order and rounding. Explicit tile16
+  still supports batched and broadcast matmul even though `Default` leaves
+  those matmuls scalar.
 - The defaults are 3 warmups and 15 samples per case, mode and schedule.
   `--suite smoke` runs the first 8 workloads and `--case NAME` selects one.
 - Each schedule compiles and takes one checked first call. Warmups and samples
@@ -175,7 +338,7 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --outpu
   of every numeric test case for each schedule, both optimize settings and
   both modes.
 - `--self-test` needs no GPU. It checks the matmul reference bitwise and the
-  schedule selection for baseline, default and tile16.
+  selection, legality and canonical geometry of all five policies.
 
 Without CUDA the benchmark exits 77, or 1 with `--require`. Run it with no
 other GPU or build work active.
@@ -184,15 +347,17 @@ other GPU or build work active.
 
 `examples/capture_cuda_bench.py` wraps a run with build provenance. It owns
 `--output-dir`, which must be inside the project and new or empty. It puts the
-build's CUDA `bin` directory on `PATH` and uses a fresh `CUDA_CACHE_PATH` inside
-the capture directory:
+CUDA build's `bin` directory on `PATH` and uses a fresh `CUDA_CACHE_PATH` inside
+the capture directory. `--target cpu_schedule_bench` captures the CPU benchmark
+instead and requires explicit paths for the selected JIT compilers:
 
 ```sh
-python examples/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule all
+python examples/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule reductions
+python examples/capture_cuda_bench.py --build-dir build/cuda-msvc --target cpu_schedule_bench --output-dir build/captures/cpu1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --verify-corpus
 ```
 
 Before running, it refuses a stale build: the binary and core library must be
-newer than every source, CMake and toolchain input, the binary newer than the
+newer than compiled-source, CMake and toolchain inputs, the binary newer than the
 library, and objects older than what they were linked into. If a
 configuration-only change trips this, rebuild with
 `cmake --build build/cuda-msvc --config Release --target example_cuda_bench --clean-first`.
@@ -202,8 +367,8 @@ device, driver, NVRTC version and flags. Run it with no other build or GPU work
 active, and rebuild before capturing after any source or CMake change.
 
 The benchmark writes `results/` inside the capture directory with
-`config.json`, one generated `.cu` source
-per case and schedule, `summary.csv`, `samples.csv` and optionally
+`config.json`, one generated `.cu` source per case and schedule,
+`summary.csv`, `samples.csv` and optionally
 `corpus.csv`. `config.json` has its own `schema_version`, separate from
 `capture.json`:
 
@@ -215,17 +380,201 @@ per case and schedule, `summary.csv`, `samples.csv` and optionally
   shared bytes). `summary.csv` appends `stage_schedules,tiled_stages,fused_stages`,
   `samples.csv` appends `order`, `corpus.csv` adds `schedule` and
   `tiled_stages`. The `path` column now names the schedule.
+- Version 3 is the current CUDA format. It adds reduction kind, input shape and
+  axes to stage records, `output_block` and `reduction_chunk` to stages and
+  launches, and `reduction_stages` counts to plans, summary and corpus rows.
+  It retains the existing tiling, fusion and pairing records. CPU results use
+  their separate schema version 1; the outer capture manifest also remains
+  version 1.
 
-`validate()` in `examples/test_cuda_bench.py` checks both versions. For version
-2 it recomputes each policy's tiling from the recorded shapes and checks
-launch-stage identity, counts and the rotation order. The `example.cuda_bench`
-test runs a smoke capture with `--schedule all` and validates it;
-`python examples/test_cuda_bench.py --unit-tests` runs the artifact and
+`validate()` in `examples/test_cuda_bench.py` accepts CUDA versions 1, 2 and 3;
+`validate_cpu()` checks CPU results. Schedule-aware records check policy
+legality from recorded shapes, stage/launch identity, counts and rotation order. The
+`example.cuda_bench` test retains its `--schedule all` smoke comparison of the
+three older policies; reduction schedules need `--schedule reductions` or an
+explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
+artifacts. `python examples/test_cuda_bench.py --unit-tests` runs artifact and
 freshness controls without a GPU.
 
-## Measured results and limits
+### Saved captures and bare results
 
-The milestone measurement used one RTX 3060 Ti (compute 8.6, driver 617.42),
+`validate(directory, *, require_manifest=False)` and `validate_cpu` automatically
+enforce an existing parent `capture.json`. The shared
+`verify_capture_artifacts` in `examples/capture_cuda_bench.py` checks every
+results file's SHA256 and byte count, exact file coverage and contained,
+canonical, unique paths. Missing files, duplicate manifest keys, malformed
+records and aliased or escaping paths reject. An invalid existing manifest
+never falls back to bare-results validation. Successful capture assembly also
+requires manifest verification after writing `capture.json`.
+
+For a saved capture, use `require_manifest=True` so a missing manifest is an
+error too. Run this Python example from the repository root after the two
+capture commands above:
+
+```python
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "examples")
+from test_cuda_bench import validate, validate_cpu
+
+validate(Path("build/captures/run1/results"), require_manifest=True)
+validate_cpu(Path("build/captures/cpu1/results"), require_manifest=True)
+```
+
+Only when no parent `capture.json` exists does default validation accept bare
+executable results or a pre-manifest assembly directory with structural,
+timing and source-length checks. That legacy path does not establish content
+integrity and can accept a same-size source edit. Empty directories are not
+hashed, but an existing manifest must cover every results file, including
+nested or unreferenced files. Saved byte hashes are checked against their own
+manifest, not today's source/build files. Copies with different modification
+times still validate when their bytes match. The separate pre/post build
+freshness checks establish what a new capture measured; saved-artifact
+verification does not establish that an old capture measures current code.
+
+## Step 5 measurements
+
+The observations below come from the 2026-10-18 production captures in
+`.enma/perf-step5-benchmark/cpu-1`, `cuda-reductions-1` and
+`cuda-reductions-reversed-1`. Each has 3 warmups and 15 rotating samples.
+The CPU capture covers 15 workloads and both backends; each CUDA capture
+covers 40 workloads and both allocation modes. Timed outputs and untimed
+special/corpus checks passed where requested in those runs.
+
+These are recorded captures from before the final helper-defensiveness and
+saved-capture hash-verification fixes. Fresh confirmation captures used identical
+generated source and preserved the reported performance directions. Final
+CPU-off and CUDA-required code checks passed in the working tree and proposed
+commit tree. Keep the saved source/binary hashes when interpreting the tables.
+They do not establish new automatic crossover thresholds or performance on
+other machines.
+
+### Toolchain and timing provenance
+
+The host was an Intel Core i7-12700 on Windows 11. Both benchmark executables
+used MSVC 19.51.36248 Release from
+`D:/vstudio/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe`; their host references
+used `/fp:strict`. The native JIT compilers were explicit executable paths:
+
+- C used GCC 15.2.0 at `C:/msys64/ucrt64/bin/gcc.exe`.
+- LLVM used Clang 23.1.3 at
+  `C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe`.
+
+Both JIT commands start with `-std=c11 -O2 -fno-fast-math -ffp-contract=off`
+and build a shared module with a C entry wrapper. The capture records compiler
+versions and SHA256 hashes, not just PATH names. CPU affinity and clocks were
+not pinned.
+
+CUDA used the RTX 3060 Ti, compute 8.6, driver 617.42 and NVRTC 12.8.93 from the
+project-local pinned SDK described in [CUDA deployment](cuda.md#build-and-deployment).
+Recorded NVRTC flags were `--gpu-architecture=compute_86 --fmad=false --ftz=false
+--prec-div=true --std=c++11`. The driver cache started in a new project-local
+directory for each capture.
+
+CPU numbers below are public whole-call `JitKernel::run_into` latency, averaged
+over calibrated batches. CUDA GPU numbers are events around ordered stage
+launches only. CUDA whole-call wall includes context/runtime work, transfers,
+allocation and cleanup. Reuse retains allocations, not input values. Do not
+compare CUDA event time directly with CPU public-call latency.
+
+### CPU observations
+
+Times are median milliseconds per public call. Ratios are the median of scalar
+sample i divided by the candidate's sample i; higher is faster. They are not
+ratios of independent medians.
+
+| Workload/backend | Scalar / block4 / block8 public-call ms | Paired scalar/block4 | Paired scalar/block8 |
+|---|---:|---:|---:|
+| 64x256x512 matmul, C | 5.529300 / 3.574700 / 3.506050 | 1.553x | 1.558x |
+| 64x256x512 matmul, LLVM | 4.035833 / 1.057500 / 1.047433 | 3.769x | 3.842x |
+| 63x257x65 matmul, LLVM | 0.391650 / 0.378743 / 0.390753 | 0.967x | 1.049x |
+| 9x21x13 matmul, LLVM | 0.000826 / 0.001299 / 0.001321 | 0.725x | 0.736x |
+| sum [1024,1024], axis 1, C | 0.452453 / 0.188312 / 0.184365 | 2.418x | 2.411x |
+| sum [2048,512], axis 0, LLVM | 2.058043 / 0.569857 / 0.295614 | 4.032x | 7.848x |
+| sum [17,33], axis 1, C | 0.000230 / 0.000241 / 0.000241 | 0.949x | 0.961x |
+
+The wide LLVM matmul gains about 3.8x, but neither width wins universally.
+Tiny LLVM matmul regresses, odd LLVM matmul is neutral/noisy, and tall C matmul
+has no reliable win. Batched matmul and nonadjacent reductions are scalar
+fallback controls, not blocked executions. Differences between their timings
+are not evidence for blocking.
+
+Compiled-object inspection of the exact captured sources found packed
+multiply/add across independent LLVM matmul outputs, packed reduction updates,
+and no FMA or horizontal-add instructions in the 30 inspected objects. The C
+matmul retains volatile product-rounding storage. Packed instructions alone do
+not establish a speedup, as the odd/tiny cases show.
+
+The estimator can even change the direction of a noisy comparison. For the
+odd LLVM block4 row, scalar median divided by block4 median is 1.034x, while
+the median paired ratio is 0.967x. These are different statistics on irregular
+samples, not an arithmetic discrepancy. Keep the raw samples and label the
+estimator; neither supports a robust win for that case.
+
+### CUDA reduction observations
+
+These rows use allocation reuse. Times are forward-order median GPU-event
+milliseconds. The ratio columns are medians of paired Scalar32/staged32 ratios
+from forward and reversed kernel-creation order separately. `Default` is the
+unchanged scalar256 reduction control; Scalar32 and staged32 are the explicit
+benchmark policies, not automatic choices.
+
+| Reduction | Default / Scalar32 / staged32 GPU ms | Paired Scalar32/staged32, forward | Paired Scalar32/staged32, reverse |
+|---|---:|---:|---:|
+| sum [1024,1024], axis 1 | 0.162816 / 0.039936 / 0.040960 | 0.975x | 1.000x |
+| mean [1024,1024], axis 1 | 0.162816 / 0.039936 / 0.039936 | 1.000x | 1.051x |
+| max [1024,1024], axis 1 | 0.165888 / 0.046080 / 0.037888 | 1.216x | 1.297x |
+| sum [64,8192], axis 1 | 0.351232 / 0.262144 / 0.204800 | 1.279x | 1.269x |
+| sum [4096,256], axis 1 | 0.045056 / 0.025600 / 0.016384 | 1.500x | 1.562x |
+| sum [257,513], axis 1 | 0.027648 / 0.014336 / 0.018432 | 0.778x | 0.778x |
+| sum [1023,1025], all axes | 14.910464 / 14.726144 / 22.094849 | 0.669x | 0.666x |
+
+Most of the 1024-square reduction gain comes from the smaller 32-thread block,
+not shared staging: paired `Default`/Scalar32 event ratios are about 3.4-4.1x.
+All 40 Default/Scalar32 source pairs are byte-identical; launch geometry changes.
+Production staging adds little or nothing to square sum/mean, helps max and the
+long-row/many-output sums, and loses on the odd count 513 and single-output
+cases. Non-suffix staged-policy rows are declared scalar256 fallbacks. Do not
+interpret them as shared-staging measurements or infer a general sum/mean-only
+staging rule.
+
+Whole-call gains are smaller and noisier. For the 1024-square sum, forward wall
+medians are 0.8778 / 0.7624 / 0.7453 ms, versus the GPU-event row above. Reversing
+creation order changes wall medians to 0.6083 / 0.4952 / 0.4994 ms. Each public
+kernel owns a separate context. Creation slot, copies, runtime work and clocks
+therefore affect wall comparisons. Keep both order controls rather than
+reporting an event ratio as an end-to-end speedup. Microsecond event
+quantization and large tiny-case outliers also prevent a small-kernel policy
+conclusion.
+
+An earlier design prototype suggested different staging advice, but its
+generated kernel was different. A controlled experiment compiled the exact
+saved prototype and production sources into one context/module, then ran both
+resident and per-call-copy cadences with the same inputs and strict flags.
+The sum/mean versus max reversal persisted under both cadences. It therefore
+cannot be explained by residency alone. Production loop/base/column arithmetic
+and max seeding differ from the prototype. This experiment does not isolate
+the cost of an individual source statement or reproduce separate public-runtime
+contexts; policy advice here follows the production captures.
+
+### Compile and first-call costs
+
+Compilation is not part of any steady-state ratio above. CPU compile wall
+ranged from 108.50 to 180.91 ms, with a median of 141.96 ms across distinct
+workload/backend/schedule rows. CUDA forward compile wall ranged from 51.24 to
+122.65 ms, with a median of 68.37 ms; NVRTC and module-load medians were
+22.61 ms and 0.414 ms. These are single compile observations per row, not
+repeated compile benchmarks or measured per-policy compile improvements.
+Reference, codegen, first-call and warm timings remain separate in the CSVs.
+
+Keep the new schedules explicit. Pinned-clock crossover thresholds, native
+Linux performance and kernel-only CPU latency remain unestablished. Step 6
+device residency and scratch reuse, and step 7 optional tuning, remain pending.
+
+## Earlier tiled matmul measurements
+
+The first milestone measurement used one RTX 3060 Ti (compute 8.6, driver 617.42),
 NVRTC 12.8 and an MSVC 19.51 Release build with `/fp:strict`: 3 warmups and 15
 samples, both modes, all three schedules, run once in forward and once in
 reversed schedule order. All results matched bitwise.

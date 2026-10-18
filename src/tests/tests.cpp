@@ -93,6 +93,13 @@ static bool contains(const std::string &text, const std::string &needle) {
   return text.find(needle) != std::string::npos;
 }
 
+static size_t occurrences(const std::string &text, const std::string &needle) {
+  size_t n = 0;
+  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1))
+    n++;
+  return n;
+}
+
 static std::string lower_case(std::string text) {
   for (auto &c : text)
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -108,6 +115,7 @@ static constexpr ScheduleMode test_schedule = ScheduleMode::Baseline;
 static std::vector<NumericCase> all_numeric_cases() {
   auto cases = numeric_cases();
   for (auto &c : schedule_cases()) cases.push_back(std::move(c.numeric));
+  for (auto &c : strict_schedule_cases()) cases.push_back(std::move(c.numeric));
   return cases;
 }
 
@@ -369,9 +377,11 @@ static bool check_bindings(const NumericCase &c, const Tensors &inputs,
   return failures == before;
 }
 
-static void emit_case(Group &g, const NumericCase &c, bool optimize,
-                      const std::filesystem::path &root) {
+// block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
+static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
+                        const std::filesystem::path &root, int block) {
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
+  if (block) name += "_b" + std::to_string(block);
   std::string tag = g.dir + "/" + name;
   Tensors inputs;
   for (const auto &input : c.inputs)
@@ -379,6 +389,8 @@ static void emit_case(Group &g, const NumericCase &c, bool optimize,
   GeneratedKernel k;
   try {
     k = generate(c.build(inputs), options_for(g.backend, name, optimize, g.abi));
+    if (block && !force_test_schedule(k, cpu_block_schedule(block)))
+      return;
   } catch (const std::exception &e) {
     check(false, tag + ": generate threw: " + e.what());
     return;
@@ -455,6 +467,14 @@ static void emit_case(Group &g, const NumericCase &c, bool optimize,
       << (g.abi == X86ABI::Windows ? 10 : 0) << "));\n";
   }
   b << "  }\n";
+}
+
+static void emit_case(Group &g, const NumericCase &c, bool optimize,
+                      const std::filesystem::path &root) {
+  emit_kernel(g, c, optimize, root, 0);
+  if (g.backend == genType::C || g.backend == genType::LLVM)
+    for (int block : {4, 8})
+      emit_kernel(g, c, optimize, root, block);
 }
 
 static void write_driver(Group &g, const std::filesystem::path &root) {
@@ -1228,6 +1248,87 @@ static void test_numeric_ir() {
   }
 }
 
+// Fast-math flags sit between an LLVM float opcode and its type or comparison condition.
+static bool strict_llvm_arithmetic(const std::string &src) {
+  static const std::set<std::string> conditions = {
+      "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq",
+      "ugt", "uge", "ult", "ule", "une", "uno", "true", "false"};
+  for (std::string op : {" fadd ", " fsub ", " fmul ", " fdiv ", " fcmp "})
+    for (size_t at = src.find(op); at != std::string::npos; at = src.find(op, at + 1)) {
+      std::istringstream rest(src.substr(at + op.size(), 32));
+      std::string word;
+      rest >> word;
+      bool ok = op == " fcmp " ? conditions.count(word) != 0
+                               : word == "float" || word.rfind("<", 0) == 0;
+      if (!ok)
+        return false;
+    }
+  return true;
+}
+
+// Plan-aware C/LLVM rendering: all-scalar plans reproduce the legacy scalar source, forced blocks
+// change it without relaxed arithmetic, and their scalar lowering still matches the reference.
+static void test_cpu_schedules() {
+  size_t blocked = 0;
+  for (const auto &c : all_numeric_cases()) {
+    auto expected = c.ref(c.inputs);
+    Tensors inputs;
+    for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
+    for (bool opt : {false, true}) {
+      for (genType backend : {genType::C, genType::LLVM}) {
+        std::string tag = "blocks/" + c.name + "/" + backend_name(backend) + (opt ? "/opt" : "/noopt");
+        auto k = generate(c.build(inputs), options_for(backend, "blk", opt));
+        Linearizer lin;
+        lin.linearize(k.plan);
+        auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
+                                            : CodegenLLVM().generate(lin, "blk");
+        auto scalar = k;
+        render_test_plan(scalar);
+        check(k.source == legacy && scalar.source == legacy, tag + ": scalar plan keeps legacy source");
+        for (int width : {4, 8}) {
+          auto forced = k;
+          size_t n = force_test_schedule(forced, cpu_block_schedule(width));
+          if (!n) continue;
+          std::string wtag = tag + "/b" + std::to_string(width);
+          // Outputs fewer than one block are all scalar tail, which is the legacy loop.
+          size_t full = 0;
+          for (const auto &stage : forced.plan.stages)
+            full += stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
+                    checked_numel(stage.value->shape) >= width;
+          if (full) {
+            ++blocked;
+            check(forced.source != legacy, wtag + ": full output blocks change the source");
+          } else {
+            check(forced.source == legacy, wtag + ": tail-only blocks keep the legacy source");
+          }
+          if (backend == genType::C)
+            check(occurrences(forced.source, "; q += " + std::to_string(width) + ") {") == full,
+                  wtag + ": one block loop per stage with a full output block");
+          auto src = lower_case(forced.source);
+          for (const char *word : {"fma", "pragma", "llvm.minnum", "llvm.maxnum", "llvm.minimum",
+                                   "llvm.maximum", "vector.reduce", "fast-math", "unsafe"})
+            check(!contains(src, word), wtag + ": source contains '" + word + "'");
+          if (backend == genType::LLVM)
+            check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
+          bool matmul = false;
+          for (const auto &stage : forced.plan.stages)
+            matmul |= stage.schedule.kind == ScheduleKind::CpuOutputBlock && stage.compute->op == Op::MATMUL;
+          if (backend == genType::C && matmul)
+            check(contains(forced.source, "volatile"), wtag + ": C products stay rounded");
+          Linearizer semantic;
+          semantic.linearize(forced.plan);
+          auto got = interpret(semantic, expected.values.size());
+          for (size_t i = 0; i < got.size(); i++)
+            check(same_float(got[i], expected.values[i]), wtag + ": scalar semantics " + std::to_string(i));
+        }
+      }
+      auto native_asm = generate(c.build(inputs), options_for(genType::ASM, "blk", opt));
+      check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");
+    }
+  }
+  check(blocked > 200, "blocks: forced kernels exercised");
+}
+
 static size_t arithmetic_ops(const Linearizer &lin) {
   size_t n = 0;
   for (auto &u : lin.iops)
@@ -1511,6 +1612,7 @@ int main(int argc, char **argv) {
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
       {"numeric_ir", test_numeric_ir},
+      {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},
       {"ir_validation", test_ir_validation},

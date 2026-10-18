@@ -80,7 +80,7 @@ device between stages within a run. Neither mode caches host input values.
 `GeneratedKernel::kernel_name` is the stem. CUDA entries are named
 `stem_stage_0`, `stem_stage_1`, and so on. `launches` gives their ordered grid,
 block, output count, destination and read buffers, plus the stage schedule,
-matmul operand buffers and shared-memory bytes for tiled stages. `plan` holds
+matmul operand buffers and dynamic shared-memory bytes. `plan` holds
 the `KernelPlan` they came from. All entries receive every
 binding in the original order: inputs, scratch, then output. Source-only callers
 must allocate those buffers and honor the launch order. Empty stages do not
@@ -100,12 +100,34 @@ Scalar stages compute one output per GPU thread, with reduction and matmul
 inner loops sequential in row-major order. `GenerateOptions::schedule` defaults
 to `ScheduleMode::Baseline`, where every stage is scalar. `ScheduleMode::Default`
 fuses a direct matmul bias add and selects a strict 16x16x16 shared-memory tile
-for large ordinary 2D matmuls; a tile can also be requested explicitly. Each
-tiled output still accumulates in ascending K, so results match the scalar
-schedule bit for bit. See the [performance guide](performance.md) for plans,
-selection rules and measurements. Reductions stay sequential, and there is no
-tensor-core path. CUDA supports the same contiguous, shape-specialized float32
-contract as CPU code, not dynamic shapes or new dtypes.
+for large ordinary 2D matmuls. Explicit tile16 plans also support batched and
+broadcast matmul with rank >= 2 operands, positive K and a nonempty output;
+only automatic `Default` batch selection remains deferred. Each tiled output
+still accumulates in ascending K, so results match the scalar schedule bit for
+bit. Neither automatic policy changed in step 5.
+
+Explicit `ScheduleKind::CudaReduction` plans add two strict reduction variants.
+Both set `output_block = 32` and zero matmul tile fields:
+
+- `reduction_chunk = 0` accepts any nonempty unfused reduction with a positive
+  reduction count, including nonadjacent axes. It emits the same scalar code
+  with a 32-thread block and no shared memory, instead of `Scalar`'s 256 threads.
+- `reduction_chunk = 32` requires adjacent axes with trailing dimension product
+  1, including suffix reductions and axes followed only by size-1 dimensions.
+  It uses 256 physical threads and 4224 dynamic shared bytes for a padded
+  `float tile[32][33]`. Up to 32 owners consume loaded terms sequentially in
+  ascending order, skipping padding. Both variants use `ceil(output_numel/32)`
+  blocks; neither uses a tree reduction or reassociates updates.
+
+Leave unsupported shapes `Scalar`; an explicitly illegal plan rejects rather
+than falling back. There is no new `GenerateOptions` knob. Mutate the plan and
+call `generate_cuda(plan, name)` from `render/cuda.hpp` to regenerate source and
+launches together. The runtime requires the plan for `CudaReduction` and checks
+its geometry. See the [performance guide](performance.md#explicit-cuda-reduction-schedules)
+for a complete example, legality and measurements. Empty-domain sum/mean keep
+their scalar lowering. There is no tensor-core path. CUDA supports the same
+contiguous, shape-specialized float32 contract as CPU code, not dynamic shapes
+or new dtypes. Device-resident buffers and autotuning are still pending.
 
 CUDA arithmetic uses explicit round-to-nearest operations and preserves float
 constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without
@@ -118,14 +140,18 @@ against NaN. Neither buffer reuse nor the schedule changes arithmetic or orderin
 ## Timings and finite benchmark
 
 Build `example_cuda_bench`, then run `examples/cuda_bench` in the build directory.
-It exits after 33 representative workloads: elementwise, broadcast, reduction,
+It exits after 40 representative workloads: elementwise, broadcast, reduction,
 composed and matmul cases, including strict 256³ to 1024³, batched and broadcast
-matmuls. Each case, mode and schedule runs three warmups and fifteen samples.
+matmuls and 7 added reduction cases. Each case, mode and schedule runs three
+warmups and fifteen samples.
 Two axes are independent. `--mode allocate` explicitly sets
 `reuse_device_buffers=false` and `--mode reuse` uses the API default of true;
-`both`, the default, runs each. `--schedule baseline|default|tile16|all|LIST`
-selects stage plans and defaults to `baseline`. Several schedules are measured
-in rotating paired order. Independent host references compute expected results
+`both`, the default, runs each. `--schedule` defaults to `baseline`; `all` still
+means only `baseline,default,tile16`. Use `--schedule reductions` to compare
+`default,scalar32-reduction,staged32-reduction`, or pass a comma-separated list
+of policy names. These benchmark policies do not change automatic scheduling.
+Several schedules are measured in rotating paired order. Independent host
+references compute expected results
 before measurement, and every result is checked bit-for-bit outside the timed
 call. No native JIT is needed. The [performance guide](performance.md#representative-cuda-benchmark)
 describes schedules, artifacts, captures and measured results.

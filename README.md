@@ -147,7 +147,12 @@ rebinding, strict float32 behavior and benchmark commands.
 The default `ScheduleMode::Baseline` assigns one thread per output and keeps
 reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
-inputs, with bit-identical results. See the [performance guide](docs/performance.md).
+inputs, with bit-identical results. Explicit plans can also request strict
+4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
+reductions. These do not change `Baseline` or automatic `Default` selection.
+See the [performance guide](docs/performance.md) for plan mutation, legality and
+finite CPU/CUDA schedule benchmarks. Device-resident execution and autotuning
+are still pending.
 
 ## Documentation
 
@@ -159,4 +164,4 @@ inputs, with bit-identical results. See the [performance guide](docs/performance
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
-  bias fusion and the CUDA benchmark.
+  bias fusion, explicit CPU/reduction schedules and finite latency benchmarks.

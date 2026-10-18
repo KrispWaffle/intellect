@@ -1,5 +1,6 @@
 #include "llvm.hpp"
 #include <cstdio>
+#include <stdexcept>
 
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
@@ -45,6 +46,22 @@ void CodegenLLVM::emit_label(const std::string &label) {
 // mem2reg can promote.
 std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
+  return render(lin, info, kernel_name, {});
+}
+
+std::string generate_llvm(const KernelPlan &plan, const std::string &kernel_name) {
+  validate_kernel_name(kernel_name);
+  validate_plan(plan, genType::LLVM);
+  Linearizer lin;
+  lin.linearize(plan);
+  KernelInfo info = validate_stages(lin, kernel_name);
+  CodegenLLVM codegen;
+  return codegen.render(lin, info, kernel_name, lowered_stages(plan, lin));
+}
+
+std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
+                                const std::string &kernel_name,
+                                const std::vector<const StagePlan *> &stages) {
   reset();
 
   out << "define void @" << kernel_name << "(";
@@ -59,120 +76,282 @@ std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kern
     if (u->op == Op::DEFINE_ACC)
       emit("%acc" + std::to_string(u->id) + " = alloca float, align 4");
 
-  std::string block = "entry"; // the block being emitted into
-  std::vector<std::string> loops; // ids of the open LOOPs
-
-  for (auto &u : lin.iops) {
-    std::string id = std::to_string(u->id);
-    std::string res = "%v" + id;
-
-    switch (u->op) {
-      case Op::DEFINE_GLOBAL:
-        val_map[u->id] = "%" + param_name(info, std::get<int>(u->arg));
-        break;
-
-      case Op::CONST:
-        break;
-
-      case Op::LOOP: {
-        std::string i = "%i" + id;
-        emit("br label %loop" + id);
-        emit_label("loop" + id);
-        emit(i + " = phi i64 [ " + std::to_string(std::get<int>(u->arg)) +
-             ", %" + block + " ], [ " + i + ".next, %latch" + id + " ]");
-        emit("%c" + id + " = icmp slt i64 " + i + ", " + get_val(*u->src[0]));
-        emit("br i1 %c" + id + ", label %body" + id + ", label %exit" + id);
-        emit_label("body" + id);
-        block = "body" + id;
-        loops.push_back(id);
-        val_map[u->id] = i;
-        break;
-      }
-
-      case Op::ENDLOOP: {
-        std::string loop = loops.back();
-        loops.pop_back();
-        emit("br label %latch" + loop);
-        emit_label("latch" + loop);
-        emit("%i" + loop + ".next = add nuw nsw i64 %i" + loop + ", 1");
-        emit("br label %loop" + loop);
-        emit_label("exit" + loop);
-        block = "exit" + loop;
-        break;
-      }
-
-      case Op::IADD:
-      case Op::IMUL:
-      case Op::IDIV:
-      case Op::IREM: {
-        // The verifier proved every index nonnegative and within int range.
-        const char *inst = u->op == Op::IADD   ? "add nuw nsw"
-                           : u->op == Op::IMUL ? "mul nuw nsw"
-                           : u->op == Op::IDIV ? "udiv"
-                                               : "urem";
-        emit(res + " = " + inst + " i64 " + get_val(*u->src[0]) + ", " +
-             get_val(*u->src[1]));
-        val_map[u->id] = res;
-        break;
-      }
-
-      case Op::LOAD:
-      case Op::STORE: {
-        std::string ptr = "%p" + id;
-        emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u->src[0]->id) +
-             ", i64 " + get_val(*u->src[1]));
-        if (u->op == Op::LOAD) {
-          emit(res + " = load float, ptr " + ptr + ", align 4");
-          val_map[u->id] = res;
-        } else {
-          emit("store float " + get_val(*u->src[2]) + ", ptr " + ptr + ", align 4");
+  block = "entry";
+  loops.clear();
+  size_t next_stage = 0;
+  for (size_t pos = 0; pos < lin.iops.size(); pos++) {
+    const IOp &u = *lin.iops[pos];
+    int start = u.op == Op::LOOP ? std::get<int>(u.arg) : 0;
+    if (next_stage < stages.size() &&
+        pos == lin.stage_specs[next_stage].instruction_begin) {
+      const auto &spec = lin.stage_specs[next_stage];
+      const StagePlan &stage = *stages[next_stage++];
+      if (stage.schedule.kind == ScheduleKind::CpuOutputBlock) {
+        int numel = static_cast<int>(spec.output_numel);
+        int full = numel / stage.schedule.output_block *
+                   stage.schedule.output_block;
+        if (full)
+          emit_blocks(lin, info, stage, spec, full);
+        // The scalar lowering of the same stage finishes the tail.
+        if (full == numel) {
+          pos = spec.instruction_end - 1;
+          continue;
         }
-        break;
-      }
-
-      case Op::DEFINE_ACC:
-        val_map[u->id] = "%acc" + id;
-        emit("store float " + get_val(*u->src[0]) + ", ptr %acc" + id + ", align 4");
-        break;
-
-      case Op::READ_ACC:
-        emit(res + " = load float, ptr " + val_map.at(u->src[0]->id) + ", align 4");
-        val_map[u->id] = res;
-        break;
-
-      case Op::WRITE_ACC:
-        emit("store float " + get_val(*u->src[1]) + ", ptr " +
-             val_map.at(u->src[0]->id) + ", align 4");
-        break;
-
-      case Op::MINIMUM:
-      case Op::MAXIMUM: {
-        // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
-        std::string a = get_val(*u->src[0]), b = get_val(*u->src[1]);
-        emit(res + ".lt = fcmp " + (u->op == Op::MINIMUM ? "olt" : "ogt") +
-             " float " + a + ", " + b);
-        emit(res + ".nan = fcmp uno float " + a + ", " + a);
-        emit(res + ".pick = or i1 " + res + ".lt, " + res + ".nan");
-        emit(res + " = select i1 " + res + ".pick, float " + a + ", float " + b);
-        val_map[u->id] = res;
-        break;
-      }
-
-      default: {
-        const char *inst = u->op == Op::ADD   ? "fadd"
-                           : u->op == Op::SUB ? "fsub"
-                           : u->op == Op::MUL ? "fmul"
-                                              : "fdiv";
-        emit(res + " = " + inst + " float " + get_val(*u->src[0]) + ", " +
-             get_val(*u->src[1]));
-        val_map[u->id] = res;
-        break;
+        start = full;
       }
     }
+    emit_op(info, u, start);
   }
 
   emit("ret void");
   out << "}\n";
 
   return out.str();
+}
+
+void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
+  std::string id = std::to_string(u.id);
+  std::string res = "%v" + id;
+
+  switch (u.op) {
+    case Op::DEFINE_GLOBAL:
+      val_map[u.id] = "%" + param_name(info, std::get<int>(u.arg));
+      break;
+
+    case Op::CONST:
+      break;
+
+    case Op::LOOP: {
+      std::string i = "%i" + id;
+      emit("br label %loop" + id);
+      emit_label("loop" + id);
+      emit(i + " = phi i64 [ " + std::to_string(loop_start) +
+           ", %" + block + " ], [ " + i + ".next, %latch" + id + " ]");
+      emit("%c" + id + " = icmp slt i64 " + i + ", " + get_val(*u.src[0]));
+      emit("br i1 %c" + id + ", label %body" + id + ", label %exit" + id);
+      emit_label("body" + id);
+      block = "body" + id;
+      loops.push_back(id);
+      val_map[u.id] = i;
+      break;
+    }
+
+    case Op::ENDLOOP: {
+      std::string loop = loops.back();
+      loops.pop_back();
+      emit("br label %latch" + loop);
+      emit_label("latch" + loop);
+      emit("%i" + loop + ".next = add nuw nsw i64 %i" + loop + ", 1");
+      emit("br label %loop" + loop);
+      emit_label("exit" + loop);
+      block = "exit" + loop;
+      break;
+    }
+
+    case Op::IADD:
+    case Op::IMUL:
+    case Op::IDIV:
+    case Op::IREM: {
+      // The verifier proved every index nonnegative and within int range.
+      const char *inst = u.op == Op::IADD   ? "add nuw nsw"
+                         : u.op == Op::IMUL ? "mul nuw nsw"
+                         : u.op == Op::IDIV ? "udiv"
+                                            : "urem";
+      emit(res + " = " + inst + " i64 " + get_val(*u.src[0]) + ", " +
+           get_val(*u.src[1]));
+      val_map[u.id] = res;
+      break;
+    }
+
+    case Op::LOAD:
+    case Op::STORE: {
+      std::string ptr = "%p" + id;
+      emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
+           ", i64 " + get_val(*u.src[1]));
+      if (u.op == Op::LOAD) {
+        emit(res + " = load float, ptr " + ptr + ", align 4");
+        val_map[u.id] = res;
+      } else {
+        emit("store float " + get_val(*u.src[2]) + ", ptr " + ptr + ", align 4");
+      }
+      break;
+    }
+
+    case Op::DEFINE_ACC:
+      val_map[u.id] = "%acc" + id;
+      emit("store float " + get_val(*u.src[0]) + ", ptr %acc" + id + ", align 4");
+      break;
+
+    case Op::READ_ACC:
+      emit(res + " = load float, ptr " + val_map.at(u.src[0]->id) + ", align 4");
+      val_map[u.id] = res;
+      break;
+
+    case Op::WRITE_ACC:
+      emit("store float " + get_val(*u.src[1]) + ", ptr " +
+           val_map.at(u.src[0]->id) + ", align 4");
+      break;
+
+    case Op::MINIMUM:
+    case Op::MAXIMUM: {
+      // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
+      std::string a = get_val(*u.src[0]), b = get_val(*u.src[1]);
+      emit(res + ".lt = fcmp " + (u.op == Op::MINIMUM ? "olt" : "ogt") +
+           " float " + a + ", " + b);
+      emit(res + ".nan = fcmp uno float " + a + ", " + a);
+      emit(res + ".pick = or i1 " + res + ".lt, " + res + ".nan");
+      emit(res + " = select i1 " + res + ".pick, float " + a + ", float " + b);
+      val_map[u.id] = res;
+      break;
+    }
+
+    default: {
+      const char *inst = u.op == Op::ADD   ? "fadd"
+                         : u.op == Op::SUB ? "fsub"
+                         : u.op == Op::MUL ? "fmul"
+                                           : "fdiv";
+      emit(res + " = " + inst + " float " + get_val(*u.src[0]) + ", " +
+           get_val(*u.src[1]));
+      val_map[u.id] = res;
+      break;
+    }
+  }
+}
+
+// Each lane owns one output and keeps the scalar schedule's ascending
+// recurrence, seed and unflagged arithmetic; only independent outputs are
+// interleaved. Lane accumulators are phis of the recurrence loop.
+void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
+                              const StagePlan &stage,
+                              const StageDescriptor &spec, int full) {
+  const IOp &compute = *stage.compute;
+  const auto layout = contiguous_layout(compute);
+  const bool matmul = compute.op == Op::MATMUL;
+  const ReduceKind kind = matmul ? ReduceKind::Sum : compute.reduction.kind;
+  const bool seeded = kind == ReduceKind::Min || kind == ReduceKind::Max;
+  const int width = stage.schedule.output_block;
+  const int start = seeded ? 1 : 0;
+  const bool recurrence = start < layout.extent;
+  // Names derive from the stage's unique outer LOOP id.
+  const std::string tag = "o" + std::to_string(spec.outer_loop->id);
+  const std::string p = "%" + tag + ".";
+  auto buffer = [&](const IOpPtr &node) {
+    for (size_t i = 0; i < lin.buffer_specs.size(); i++)
+      if (lin.buffer_specs[i].source == node)
+        return "%" + param_name(info, i);
+    throw std::logic_error("LLVM: compute operand has no buffer");
+  };
+  auto index = [&](const std::string &name, const std::string &inst,
+                   const std::string &a, const std::string &b) {
+    emit(name + " = " + inst + " i64 " + a + ", " + b);
+    return name;
+  };
+  auto add = [&](const std::string &name, const std::string &a,
+                 const std::string &b) {
+    return a == "0" ? b : b == "0" ? a : index(name, "add nuw nsw", a, b);
+  };
+  auto mul = [&](const std::string &name, const std::string &a, int b) {
+    return a == "0" || b == 1 ? a
+                              : index(name, "mul nuw nsw", a, std::to_string(b));
+  };
+  auto load = [&](const std::string &name, const std::string &ptr,
+                  const std::string &at) {
+    emit(name + ".p = getelementptr inbounds float, ptr " + ptr + ", i64 " + at);
+    emit(name + " = load float, ptr " + name + ".p, align 4");
+    return name;
+  };
+  const std::string lhs = buffer(compute.src[0]);
+  const std::string rhs = matmul ? buffer(compute.src[1]) : "";
+  const std::string dest = "%" + param_name(info, stage.destination_buffer);
+  const std::string inner = std::to_string(layout.inner);
+
+  emit("br label %" + tag + ".outer");
+  emit_label(tag + ".outer");
+  emit(p + "q = phi i64 [ 0, %" + block + " ], [ " + p + "q.next, %" + tag +
+       ".done ]");
+  emit(p + "qc = icmp slt i64 " + p + "q, " + std::to_string(full));
+  emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
+  emit_label(tag + ".lanes");
+  std::vector<std::string> outs, a, b, seeds;
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j);
+    std::string o = j ? index(p + "t" + l, "add nuw nsw", p + "q", l) : p + "q";
+    // Output o is (o / inner, o % inner) of the [outer, inner] result.
+    std::string row = layout.outer == 1   ? "0"
+                      : layout.inner == 1 ? o
+                                          : index(p + "row" + l, "udiv", o, inner);
+    std::string col = layout.inner == 1   ? "0"
+                      : layout.outer == 1 ? o
+                                          : index(p + "col" + l, "urem", o, inner);
+    outs.push_back(o);
+    if (matmul) {
+      a.push_back(mul(p + "a" + l, row, layout.extent));
+      b.push_back(col);
+    } else {
+      a.push_back(add(p + "a" + l, mul(p + "ra" + l, row,
+                                       layout.extent * layout.inner),
+                      col));
+    }
+    seeds.push_back(seeded ? load(p + "seed" + l, lhs, a.back())
+                           : float_constant(0.0f));
+  }
+  std::vector<std::string> results = seeds;
+  if (recurrence) {
+    emit("br label %" + tag + ".loop");
+    emit_label(tag + ".loop");
+    emit(p + "r = phi i64 [ " + std::to_string(start) + ", %" + tag +
+         ".lanes ], [ " + p + "r.next, %" + tag + ".body ]");
+    for (int j = 0; j < width; j++) {
+      std::string l = std::to_string(j);
+      results[j] = p + "s" + l;
+      emit(results[j] + " = phi float [ " + seeds[j] + ", %" + tag +
+           ".lanes ], [ " + p + "n" + l + ", %" + tag + ".body ]");
+    }
+    emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
+    emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
+    emit_label(tag + ".body");
+    std::string step = mul(p + "d", p + "r", layout.inner);
+    for (int j = 0; j < width; j++) {
+      std::string l = std::to_string(j), s = results[j], n = p + "n" + l;
+      std::string v;
+      if (matmul) {
+        std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], p + "r"));
+        std::string y = load(p + "y" + l, rhs, add(p + "yi" + l, b[j], step));
+        v = p + "v" + l;
+        emit(v + " = fmul float " + x + ", " + y);
+      } else {
+        v = load(p + "v" + l, lhs, add(p + "vi" + l, a[j], step));
+      }
+      if (seeded) {
+        // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
+        emit(n + ".lt = fcmp " + (kind == ReduceKind::Min ? "olt" : "ogt") +
+             " float " + s + ", " + v);
+        emit(n + ".nan = fcmp uno float " + s + ", " + s);
+        emit(n + ".pick = or i1 " + n + ".lt, " + n + ".nan");
+        emit(n + " = select i1 " + n + ".pick, float " + s + ", float " + v);
+      } else {
+        emit(n + " = fadd float " + s + ", " + v);
+      }
+    }
+    emit(p + "r.next = add nuw nsw i64 " + p + "r, 1");
+    emit("br label %" + tag + ".loop");
+  } else {
+    emit("br label %" + tag + ".done");
+  }
+  emit_label(tag + ".done");
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j), value = results[j];
+    if (kind == ReduceKind::Mean) {
+      value = p + "m" + l;
+      emit(value + " = fdiv float " + results[j] + ", " +
+           float_constant(static_cast<float>(layout.extent)));
+    }
+    emit(p + "w" + l + " = getelementptr inbounds float, ptr " + dest +
+         ", i64 " + outs[j]);
+    emit("store float " + value + ", ptr " + p + "w" + l + ", align 4");
+  }
+  emit(p + "q.next = add nuw nsw i64 " + p + "q, " + std::to_string(width));
+  emit("br label %" + tag + ".outer");
+  emit_label(tag + ".exit");
+  block = tag + ".exit";
 }

@@ -2,9 +2,13 @@
 #define INTELLECT_TESTS_SCHEDULE_HPP
 
 #include "numeric_cases.hpp"
+#include "render/cstyle.hpp"
 #include "render/cuda.hpp"
+#include "render/llvm.hpp"
 #include <bit>
 #include <limits>
+#include <span>
+#include <stdexcept>
 
 struct ScheduleCase {
   NumericCase numeric;
@@ -113,6 +117,26 @@ inline std::vector<ScheduleCase> schedule_cases() {
   special.values[30 + 14] = std::numeric_limits<float>::quiet_NaN();
   bias_case("nonfinite", special, {{15, 33}, std::vector<float>(15 * 33, 1.0f)},
             {{33}, std::vector<float>(33, -0.0f)});
+  // Vector promotion changes matmul coordinates but not the fused epilogue's.
+  for (bool left : {false, true}) {
+    struct Shapes { const char *name; std::vector<int> a, b, bias; };
+    for (const auto &s : {Shapes{"vector_lhs", {31}, {31, 33}, {33}},
+                          Shapes{"vector_rhs", {17, 31}, {31}, {17}},
+                          Shapes{"dot", {31}, {31}, {}},
+                          Shapes{"batched_vector_lhs", {31}, {2, 31, 33}, {33}},
+                          Shapes{"batched_vector_rhs", {2, 17, 31}, {31}, {17}}}) {
+      cases.push_back({{"schedule_" + std::string(s.name) + "_bias_" + (left ? "left" : "right"),
+                       {random(s.a), random(s.b), random(s.bias)},
+                       [left](const Tensors &t) {
+                         auto m = matmul(t[0], t[1]);
+                         return left ? t[2] + m : m + t[2];
+                       },
+                       [left](const Hosts &h) {
+                         auto m = host_matmul(h[0], h[1]);
+                         return left ? host_binary('+', h[2], m) : host_binary('+', m, h[2]);
+                       }}, 0, true});
+    }
+  }
   cases.push_back({{"schedule_signed_zero", {random({17, 15}), random({15, 33})},
                    [](const Tensors &t) { return matmul(t[0], t[1]) * tensor(-0.0f); },
                    [](const Hosts &h) {
@@ -181,6 +205,257 @@ inline GeneratedKernel force_test_tiles(GeneratedKernel generated) {
   generated.source = std::move(code.source);
   generated.launches = std::move(code.launches);
   return generated;
+}
+
+// Expected legal stage counts are for a Baseline plan, so fused epilogues do not hide matmuls.
+struct StrictCase {
+  NumericCase numeric;
+  size_t cpu_blocks;
+  size_t cuda_reductions;
+  size_t cuda_shared;
+};
+
+// 37 values cross a 32-value chunk. Rows: a sum only ascending order cancels to +0; all -0, which
+// a -0 or first-value seed gets wrong; a signed-zero tie won by the last value (-0); NaN first,
+// at both chunk edges and last; the opposite tie (+0); opposing infinities; subnormals. Ten
+// outputs leave rows 8 and 9 in the scalar tail of both 4- and 8-wide CPU blocks.
+inline std::vector<std::vector<float>> strict_special_rows() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const float tiny = std::bit_cast<float>(0x00000001u);
+  std::vector<std::vector<float>> rows(10, std::vector<float>(37));
+  for (int r = 0; r < 37; ++r) {
+    float filler = static_cast<float>(r % 7 - 3) / 7.0f;
+    rows[0][r] = 1.0f;
+    rows[1][r] = -0.0f;
+    rows[2][r] = r % 2 ? -0.0f : 0.0f;
+    rows[3][r] = rows[4][r] = rows[5][r] = rows[6][r] = rows[8][r] = filler;
+    rows[7][r] = r % 2 ? 0.0f : -0.0f;
+    rows[9][r] = r % 5 ? tiny : 2 * tiny;
+  }
+  rows[0][0] = 16777216.0f;
+  rows[0][36] = -16777216.0f;
+  rows[2][36] = -0.0f;
+  rows[3][0] = rows[4][31] = rows[5][32] = rows[6][36] = nan;
+  rows[7][36] = 0.0f;
+  rows[8][5] = inf;
+  rows[8][33] = -inf;
+  return rows;
+}
+
+inline std::vector<StrictCase> strict_schedule_cases() {
+  HostRandom rng(20261019);
+  std::vector<StrictCase> cases;
+  auto random = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref, size_t cpu, size_t cuda, size_t shared) {
+    cases.push_back({{"strict_" + name, std::move(inputs), std::move(build), std::move(ref)},
+                     cpu, cuda, shared});
+  };
+  auto reduction = [&](std::string name, ReduceKind kind, HostTensor x, std::vector<int> axes,
+                       bool keepdims, size_t cpu, size_t cuda, size_t shared) {
+    add(std::move(name), {std::move(x)},
+        [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+        [=](const Hosts &h) { return host_reduce(h[0], kind, axes, keepdims); }, cpu, cuda, shared);
+  };
+  using K = ReduceKind;
+  const std::pair<K, const char *> kinds[] = {{K::Sum, "sum"}, {K::Mean, "mean"}, {K::Min, "min"}, {K::Max, "max"}};
+  const auto rows = strict_special_rows();
+  HostTensor suffix{{10, 37}, std::vector<float>(370)}, prefix{{37, 10}, std::vector<float>(370)};
+  HostTensor middle{{2, 37, 5}, std::vector<float>(370)};
+  for (size_t o = 0; o < 10; ++o)
+    for (size_t r = 0; r < 37; ++r) {
+      suffix.values[o * 37 + r] = prefix.values[r * 10 + o] = rows[o][r];
+      middle.values[((o / 5) * 37 + r) * 5 + o % 5] = rows[o][r];
+    }
+  for (const auto &[kind, name] : kinds) {
+    std::string k = name;
+    reduction(k + "_specials_suffix", kind, suffix, {1}, false, 1, 1, 1);
+    reduction(k + "_specials_prefix", kind, prefix, {0}, false, 1, 1, 0);
+    reduction(k + "_specials_middle_keepdims", kind, middle, {1}, true, 1, 1, 0);
+  }
+
+  reduction("sum_suffix_tail", K::Sum, random({17, 33}), {1}, false, 1, 1, 1);
+  reduction("mean_suffix_keepdims", K::Mean, random({37, 37}), {1}, true, 1, 1, 1);
+  reduction("sum_prefix", K::Sum, random({37, 37}), {0}, false, 1, 1, 0);
+  reduction("max_prefix_pair", K::Max, random({37, 3, 4}), {0, 1}, false, 1, 1, 0);
+  reduction("sum_middle", K::Sum, random({5, 37, 9}), {1}, false, 1, 1, 0);
+  reduction("mean_middle_keepdims", K::Mean, random({5, 37, 9}), {1}, true, 1, 1, 0);
+  reduction("min_middle_pair", K::Min, random({3, 5, 7, 9}), {1, 2}, false, 1, 1, 0);
+  reduction("sum_suffix_pair", K::Sum, random({3, 4, 37}), {1, 2}, false, 1, 1, 1);
+  reduction("max_suffix_pair_keepdims", K::Max, random({3, 4, 37}), {1, 2}, true, 1, 1, 1);
+  reduction("sum_all", K::Sum, random({37, 5}), {0, 1}, false, 1, 1, 1);
+  reduction("mean_all_keepdims", K::Mean, random({7, 9}), {0, 1}, true, 1, 1, 1);
+  reduction("sum_r1", K::Sum, random({9, 1}), {1}, false, 1, 1, 1);
+  reduction("min_r1_middle", K::Min, random({4, 1, 9}), {1}, false, 1, 1, 0);
+  reduction("sum_two_chunks_tail", K::Sum, random({33, 65}), {1}, false, 1, 1, 1);
+  reduction("mean_three_chunks", K::Mean, random({40, 96}), {1}, false, 1, 1, 1);
+  reduction("max_three_ctas", K::Max, random({70, 40}), {1}, false, 1, 1, 1);
+  reduction("sum_three_ctas_prefix", K::Sum, random({40, 70}), {0}, false, 1, 1, 0);
+  reduction("sum_suffix_trailing_one", K::Sum, random({5, 37, 1}), {1}, false, 1, 1, 1);
+  reduction("min_nonadjacent_trailing_one", K::Min, random({5, 3, 37, 1}), {0, 2}, true, 0, 1, 0);
+  reduction("sum_nonadjacent", K::Sum, random({3, 4, 5}), {0, 2}, false, 0, 1, 0);
+  reduction("max_nonadjacent_keepdims", K::Max, random({6, 5, 7, 3}), {1, 3}, true, 0, 1, 0);
+  reduction("sum_empty_output", K::Sum, random({0, 37}), {1}, false, 0, 0, 0);
+  reduction("min_empty_output", K::Min, random({0, 37}), {1}, false, 0, 0, 0);
+  reduction("sum_empty_domain", K::Sum, random({37, 0}), {1}, false, 0, 0, 0);
+  reduction("mean_empty_domain", K::Mean, random({37, 0}), {1}, false, 0, 0, 0);
+  reduction("mean_empty_domain_prefix_keepdims", K::Mean, random({0, 9}), {0}, true, 0, 0, 0);
+
+  auto matmul_case = [&](std::string name, HostTensor a, HostTensor b) {
+    add("matmul_" + name, {std::move(a), std::move(b)},
+        [](const Tensors &t) { return matmul(t[0], t[1]); },
+        [](const Hosts &h) { return host_matmul(h[0], h[1]); }, 1, 0, 0);
+  };
+  matmul_case("n4", random({5, 7}), random({7, 4}));
+  matmul_case("n8", random({3, 9}), random({9, 8}));
+  matmul_case("n1_tall", random({37, 5}), random({5, 1}));
+  matmul_case("m1_wide", random({1, 33}), random({33, 37}));
+  matmul_case("k1", random({4, 1}), random({1, 9}));
+  matmul_case("odd", random({13, 37}), random({37, 11}));
+  HostTensor ordered{{4, 37}, {}};
+  for (size_t row : {0u, 2u, 8u, 1u})
+    ordered.values.insert(ordered.values.end(), rows[row].begin(), rows[row].end());
+  matmul_case("order_specials", ordered, {{37, 9}, std::vector<float>(37 * 9, 1.0f)});
+  matmul_case("subnormal", {{5, 9}, std::vector<float>(45, std::bit_cast<float>(0x00000001u))},
+              {{9, 6}, std::vector<float>(54, 3.0f)});
+
+  add("mixed_matmul_reductions", {random({9, 33}), random({33, 13}), random({9, 37})},
+      [](const Tensors &t) { return sum(matmul(t[0], t[1]), {1}) + mean(t[2], {1}); },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(host_matmul(h[0], h[1]), K::Sum, {1}, false),
+                           host_reduce(h[2], K::Mean, {1}, false));
+      }, 3, 2, 2);
+  add("mixed_nonadjacent", {random({4, 5, 6})},
+      [](const Tensors &t) { return (max)(t[0], {0, 2}, true) * sum(t[0], {1}, true); },
+      [](const Hosts &h) {
+        return host_binary('*', host_reduce(h[0], K::Max, {0, 2}, true),
+                           host_reduce(h[0], K::Sum, {1}, true));
+      }, 1, 2, 0);
+  add("reduce_of_reduce", {random({6, 7, 37})},
+      [](const Tensors &t) { return sum((max)(t[0], {2}), {0}); },
+      [](const Hosts &h) {
+        return host_reduce(host_reduce(h[0], K::Max, {2}, false), K::Sum, {0}, false);
+      }, 2, 2, 1);
+  add("reduce_of_expression", {random({11, 37}), random({11, 37}), random({11, 37})},
+      [](const Tensors &t) { return sum(t[0] * t[1] + t[2], {1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_binary('+', host_binary('*', h[0], h[1]), h[2]), K::Sum, {1}, false);
+      }, 1, 1, 1);
+  add("empty_and_live", {random({0, 5}), random({5, 37})},
+      [](const Tensors &t) { return sum(t[0], {0}) + sum(t[1], {1}); },
+      [](const Hosts &h) {
+        return host_binary('+', host_reduce(h[0], K::Sum, {0}, false),
+                           host_reduce(h[1], K::Sum, {1}, false));
+      }, 1, 1, 1);
+  add("vector_matmul_fallback", {random({37, 9}), random({9, 5})},
+      [](const Tensors &t) { return matmul(mean(t[0], {0}), t[1]); },
+      [](const Hosts &h) { return host_matmul(host_reduce(h[0], K::Mean, {0}, false), h[1]); },
+      1, 1, 0);
+  add("batched_matmul_fallback", {random({2, 9, 33}), random({33, 7})},
+      [](const Tensors &t) { return sum(matmul(t[0], t[1]), {2}); },
+      [](const Hosts &h) { return host_reduce(host_matmul(h[0], h[1]), K::Sum, {2}, false); },
+      1, 1, 1);
+  return cases;
+}
+
+inline constexpr StageSchedule cpu_block_schedule(int width) {
+  return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width, 0};
+}
+inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
+  return {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
+}
+
+// The step-5 contract's legality for canonical new schedules, derived here rather than asked
+// of the planner so the matrix tests compare two independent answers.
+inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s) {
+  const auto &c = stage.compute;
+  if (!c || c != stage.value || checked_numel(c->shape) == 0) return false;
+  const auto &in = c->src[0]->shape;
+  bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
+  const auto &axes = c->reduction.axes;
+  bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
+  if (s.kind == ScheduleKind::CpuOutputBlock) {
+    if (backend != genType::C && backend != genType::LLVM) return false;
+    if (c->op == Op::MATMUL)
+      return in.size() == 2 && c->src[1]->shape.size() == 2 && in.back() > 0;
+    return adjacent;
+  }
+  // The 32-thread CTA reuses scalar indexing, so any reduction layout qualifies; staging needs
+  // each output's values contiguous, i.e. only size-1 dimensions after the reduced axes.
+  if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
+  int inner = 1;
+  for (size_t d = static_cast<size_t>(axes.back()) + 1; d < in.size(); ++d) inner *= in[d];
+  return s.reduction_chunk == 0 || (adjacent && inner == 1);
+}
+
+// Re-renders source and launches from generated.plan through the public plan entry points.
+inline void render_test_plan(GeneratedKernel &generated) {
+  switch (generated.backend) {
+  case genType::CUDA: {
+    auto code = generate_cuda(generated.plan, generated.kernel_name);
+    generated.source = std::move(code.source);
+    generated.launches = std::move(code.launches);
+    break;
+  }
+  case genType::C:
+    generated.source = generate_c(generated.plan, generated.kernel_name);
+    break;
+  case genType::LLVM:
+    generated.source = generate_llvm(generated.plan, generated.kernel_name);
+    break;
+  default:
+    throw std::invalid_argument("no plan-aware renderer for this backend");
+  }
+}
+
+// Explicitly selects s wherever the contract allows it; automatic policy stays untouched.
+inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedule &s) {
+  size_t forced = 0;
+  for (auto &stage : generated.plan.stages)
+    if (strict_schedule_legal(stage, generated.backend, s)) {
+      stage.schedule = s;
+      stage.reason = "test-selected " + schedule_name(s.kind);
+      ++forced;
+    }
+  if (forced) render_test_plan(generated);
+  return forced;
+}
+
+inline Tensors host_inputs(const NumericCase &c) {
+  Tensors inputs;
+  for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+  return inputs;
+}
+
+// Runs a compiled native or CUDA kernel with retained, borrowed, changed and owned inputs.
+template<class Kernel, class Equal, class Check>
+void exercise_inputs(Kernel &kernel, const NumericCase &c, const Tensors &inputs,
+                     Equal equal, Check check) {
+  auto expected = c.ref(c.inputs).values;
+  equal(kernel.run(), expected, c.name);
+  equal(kernel.run(), expected, c.name + " repeat");
+  Hosts rebound = c.inputs;
+  for (size_t j = 0; j < rebound.size(); ++j) {
+    for (size_t i = 0; i < rebound[j].values.size(); ++i)
+      rebound[j].values[i] = static_cast<float>(static_cast<int>((i + j) % 11) - 5) / 7.0f;
+    bool found = false;
+    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j]) {
+      kernel.bind_input(binding.argument_index, std::span<const float>(rebound[j].values));
+      found = true;
+    }
+    check(found, c.name + " rebound input found");
+  }
+  equal(kernel.run(), c.ref(rebound).values, c.name + " borrowed inputs");
+  if (!rebound[0].values.empty()) rebound[0].values[0] += 1.0f;
+  equal(kernel.run(), c.ref(rebound).values, c.name + " fresh uploads");
+  for (size_t j = 0; j < rebound.size(); ++j)
+    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j])
+      kernel.bind_input(binding.argument_index,
+          std::make_shared<Tensor>(rebound[j].shape, rebound[j].values));
+  equal(kernel.run(), c.ref(rebound).values, c.name + " owned inputs");
+  kernel.reset_inputs();
+  equal(kernel.run(), expected, c.name + " reset inputs");
 }
 
 #endif

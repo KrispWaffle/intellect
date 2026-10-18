@@ -29,20 +29,20 @@ void check_backend(genType backend) {
     throw std::invalid_argument("plan has an unsupported backend");
 }
 
-void validate_node(const IOpPtr &node, const std::string &where) {
-  if (node->dtype != Dtype::FLOAT)
+void validate_node(const IOp &node, const std::string &where) {
+  if (node.dtype != Dtype::FLOAT)
     throw std::invalid_argument(where + " must have dtype float");
-  checked_numel(node->shape);
+  checked_numel(node.shape);
   size_t arity = 2;
-  switch (node->op) {
+  switch (node.op) {
   case Op::CONST:
-    if (!node->src.empty() || !node->shape.empty() ||
-        !std::holds_alternative<float>(node->arg))
+    if (!node.src.empty() || !node.shape.empty() ||
+        !std::holds_alternative<float>(node.arg))
       throw std::invalid_argument(where +
                                   " must be a scalar float with no sources");
     return;
   case Op::ARRAY:
-    if (!node->src.empty())
+    if (!node.src.empty())
       throw std::invalid_argument(where + " must have no sources");
     return;
   case Op::REDUCE:
@@ -59,10 +59,36 @@ void validate_node(const IOpPtr &node, const std::string &where) {
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, REDUCE and MATMUL");
   }
-  if (node->src.size() != arity)
+  if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
                                 " sources, has " +
-                                std::to_string(node->src.size()));
+                                std::to_string(node.src.size()));
+  for (const auto &s : node.src)
+    if (!s)
+      throw std::invalid_argument(where + " has a null source");
+}
+
+void validate_result(const IOp &node, const std::string &where) {
+  std::vector<int> expect;
+  try {
+    if (node.op == Op::REDUCE) {
+      const auto &in = node.src[0]->shape;
+      ReduceSpec spec = checked_reduce_spec(in, node.reduction);
+      if (spec.axes != node.reduction.axes)
+        throw std::invalid_argument("axes are not normalized");
+      expect = reduction_shape(in, spec.axes, spec.keepdims);
+    } else if (node.op == Op::MATMUL) {
+      expect = matmul_shape(node.src[0]->shape, node.src[1]->shape);
+    } else {
+      expect = broadcast_shape(node.src[0]->shape, node.src[1]->shape);
+    }
+  } catch (const std::invalid_argument &e) {
+    throw std::invalid_argument(where + ": " + e.what());
+  }
+  if (expect != node.shape)
+    throw std::invalid_argument(where + " has shape " +
+                                shape_to_str(node.shape) +
+                                " that its operands do not produce");
 }
 
 GraphInfo validate_graph(const IOpPtr &root) {
@@ -78,26 +104,7 @@ GraphInfo validate_graph(const IOpPtr &root) {
       throw std::invalid_argument("IOp graph contains a null node");
     std::string where = op_to_str(node->op) + " id " + std::to_string(node->id);
     if (resolved) {
-      std::vector<int> expect;
-      try {
-        if (node->op == Op::REDUCE) {
-          const auto &in = node->src[0]->shape;
-          ReduceSpec spec = checked_reduce_spec(in, node->reduction);
-          if (spec.axes != node->reduction.axes)
-            throw std::invalid_argument("axes are not normalized");
-          expect = reduction_shape(in, spec.axes, spec.keepdims);
-        } else if (node->op == Op::MATMUL) {
-          expect = matmul_shape(node->src[0]->shape, node->src[1]->shape);
-        } else {
-          expect = broadcast_shape(node->src[0]->shape, node->src[1]->shape);
-        }
-      } catch (const std::invalid_argument &e) {
-        throw std::invalid_argument(where + ": " + e.what());
-      }
-      if (expect != node->shape)
-        throw std::invalid_argument(where + " has shape " +
-                                    shape_to_str(node->shape) +
-                                    " that its operands do not produce");
+      validate_result(*node, where);
       state[node.get()] = true;
       info.order.push_back(node);
       continue;
@@ -108,7 +115,7 @@ GraphInfo validate_graph(const IOpPtr &root) {
       continue;
     }
     state[node.get()] = false;
-    validate_node(node, where);
+    validate_node(*node, where);
     if (node->op == Op::ARRAY)
       info.inputs.push_back(node);
     for (const auto &s : node->src)
@@ -271,8 +278,47 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   return {ScheduleKind::CudaMatmul, 16, 16, 16};
 }
 
+// Blocked schedules cover one unfused compute with a nonempty recurrence; empty
+// outputs and domains keep the scalar schedule's constant lowering.
+void validate_blocked(const StagePlan &stage, const std::string &what) {
+  const auto &s = stage.schedule;
+  if (s.tile_m || s.tile_n || s.tile_k)
+    throw std::invalid_argument(what + " schedule must have zero tile dimensions");
+  if (!stage.compute || stage.compute != stage.value)
+    throw std::invalid_argument(what + " schedule needs an unfused matmul or reduction");
+  int count = stage.compute->op == Op::MATMUL
+                  ? stage.compute->src[0]->shape.back()
+                  : reduction_size(stage.compute->src[0]->shape,
+                                   stage.compute->reduction.axes);
+  if (checked_numel(stage.value->shape) == 0 || count == 0)
+    throw std::invalid_argument(what + " schedule needs a nonempty output and domain");
+}
+
 void validate_schedule(const StagePlan &stage, genType backend) {
   const auto &s = stage.schedule;
+  if (s.kind == ScheduleKind::CpuOutputBlock) {
+    if (backend != genType::C && backend != genType::LLVM)
+      throw std::invalid_argument("CPU output blocks need the C or LLVM backend");
+    if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
+      throw std::invalid_argument("unsupported CPU output block");
+    validate_blocked(stage, "CPU output block");
+    contiguous_layout(*stage.compute);
+    return;
+  }
+  if (s.kind == ScheduleKind::CudaReduction) {
+    if (backend != genType::CUDA)
+      throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
+    if (s.output_block != 32 || (s.reduction_chunk != 0 && s.reduction_chunk != 32))
+      throw std::invalid_argument("unsupported CUDA reduction block or chunk");
+    validate_blocked(stage, "CUDA reduction");
+    if (stage.compute->op != Op::REDUCE)
+      throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
+    if (s.reduction_chunk && contiguous_layout(*stage.compute).inner != 1)
+      throw std::invalid_argument("staged CUDA reduction needs contiguous suffix axes");
+    return;
+  }
+  if (s.output_block || s.reduction_chunk)
+    throw std::invalid_argument("schedule must have zero block and chunk fields");
   if (s.kind == ScheduleKind::Scalar) {
     if (s.tile_m || s.tile_n || s.tile_k)
       throw std::invalid_argument("scalar schedule must have zero tile dimensions");
@@ -300,6 +346,38 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
 }
 } // namespace
+
+ContiguousLayout contiguous_layout(const IOp &compute) {
+  if (compute.op != Op::MATMUL && compute.op != Op::REDUCE)
+    throw std::invalid_argument("contiguous layout needs a matmul or reduction");
+  const std::string where = "contiguous layout " + op_to_str(compute.op);
+  validate_node(compute, where);
+  for (const auto &s : compute.src) {
+    if (s->dtype != Dtype::FLOAT)
+      throw std::invalid_argument(where + " source must have dtype float");
+    checked_numel(s->shape);
+  }
+  validate_result(compute, where);
+  if (compute.op == Op::MATMUL) {
+    const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
+    if (a.size() != 2 || b.size() != 2)
+      throw std::invalid_argument("contiguous layout needs an ordinary 2D matmul");
+    return {a[0], a[1], b[1]};
+  }
+  const auto &axes = compute.reduction.axes;
+  if (axes.empty())
+    throw std::invalid_argument("contiguous layout needs nonempty reduction axes");
+  for (size_t q = 1; q < axes.size(); q++)
+    if (axes[q] != axes[q - 1] + 1)
+      throw std::invalid_argument("contiguous layout needs adjacent reduction axes");
+  const auto &shape = compute.src[0]->shape;
+  ContiguousLayout layout{1, 1, 1};
+  for (int d = 0; d < static_cast<int>(shape.size()); d++)
+    (d < axes.front() ? layout.outer
+     : d <= axes.back() ? layout.extent
+                        : layout.inner) *= shape[d];
+  return layout;
+}
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   check_backend(backend);
@@ -429,6 +507,10 @@ std::string schedule_name(ScheduleKind kind) {
     return "scalar";
   case ScheduleKind::CudaMatmul:
     return "cuda_matmul";
+  case ScheduleKind::CpuOutputBlock:
+    return "cpu_output_block";
+  case ScheduleKind::CudaReduction:
+    return "cuda_reduction";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
@@ -446,6 +528,10 @@ std::string pretty_print_plan(const KernelPlan &plan) {
     if (stage.schedule.kind == ScheduleKind::CudaMatmul)
       out << " tile=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n
           << "x" << stage.schedule.tile_k;
+    if (stage.schedule.output_block)
+      out << " block=" << stage.schedule.output_block;
+    if (stage.schedule.reduction_chunk)
+      out << " chunk=" << stage.schedule.reduction_chunk;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

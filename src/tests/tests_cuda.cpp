@@ -252,30 +252,197 @@ static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode
   }
   CudaJitOptions options; options.reuse_device_buffers = reuse;
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
-  auto expected = c.ref(c.inputs).values;
-  equal_bits(kernel.run(), expected, c.name);
-  equal_bits(kernel.run(), expected, c.name + " repeat");
-  Hosts rebound = c.inputs;
-  for (size_t j = 0; j < rebound.size(); ++j) {
-    for (size_t i = 0; i < rebound[j].values.size(); ++i)
-      rebound[j].values[i] = static_cast<float>(static_cast<int>((i + j) % 11) - 5) / 7.0f;
-    bool found = false;
-    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j]) {
-      kernel.bind_input(binding.argument_index, std::span<const float>(rebound[j].values));
-      found = true;
-    }
-    check(found, c.name + " rebound input found");
+  exercise_inputs(kernel, c, inputs, equal_bits, check);
+}
+static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, int chunk) {
+  const auto &c = test.numeric;
+  auto inputs = host_inputs(c);
+  GenerateOptions go{genType::CUDA};
+  go.optimize = optimize; go.schedule = optimize ? ScheduleMode::Default : ScheduleMode::Baseline;
+  go.kernel_name = "strict_" + std::to_string(chunk);
+  auto generated = generate(c.build(inputs), go);
+  size_t forced = force_test_schedule(generated, cuda_reduction_schedule(chunk));
+  check(forced == (chunk ? test.cuda_shared : test.cuda_reductions), c.name + " forced reductions");
+  size_t dispatched = 0;
+  for (const auto &launch : generated.launches)
+    dispatched += launch.schedule.kind == ScheduleKind::CudaReduction &&
+                  launch.block_x == (chunk ? 256u : 32u) && launch.shared_bytes == (chunk ? 4224u : 0u);
+  check(dispatched == forced, c.name + " actual reduction dispatch");
+  CudaJitOptions options; options.reuse_device_buffers = reuse;
+  auto kernel = CudaJitKernel::compile(std::move(generated), options);
+  exercise_inputs(kernel, c, inputs, equal_bits, check);
+  return forced;
+}
+// Corpus special values (NaN rows, signed-zero columns, empty domains) under forced reductions.
+static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reuse) {
+  size_t runs = 0;
+  for (const auto &c : cases) for (int chunk : {0, 32}) {
+    auto inputs = host_inputs(c);
+    GenerateOptions go{genType::CUDA}; go.kernel_name = "corpus";
+    auto generated = generate(c.build(inputs), go);
+    if (!force_test_schedule(generated, cuda_reduction_schedule(chunk))) continue;
+    CudaJitOptions options; options.reuse_device_buffers = reuse;
+    auto kernel = CudaJitKernel::compile(std::move(generated), options);
+    auto expected = c.ref(c.inputs).values;
+    equal_bits(kernel.run(), expected, c.name + " forced reduction");
+    equal_bits(kernel.run(), expected, c.name + " forced reduction repeat");
+    ++runs;
   }
-  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " borrowed inputs");
-  if (!rebound[0].values.empty()) rebound[0].values[0] += 1.0f;
-  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " fresh uploads");
-  for (size_t j = 0; j < rebound.size(); ++j)
-    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j])
-      kernel.bind_input(binding.argument_index,
-          std::make_shared<Tensor>(rebound[j].shape, rebound[j].values));
-  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " owned inputs");
-  kernel.reset_inputs();
-  equal_bits(kernel.run(), expected, c.name + " reset inputs");
+  return runs;
+}
+// One staged suffix sum and one 32-thread nonadjacent max in the same kernel.
+static GeneratedKernel mixed_reductions() {
+  HostRandom rng(77);
+  auto x = host_random(rng, {70, 40}), z = host_random(rng, {3, 70, 5});
+  auto graph = sum(std::make_shared<Tensor>(x.shape, x.values), {1}) +
+               (max)(std::make_shared<Tensor>(z.shape, z.values), {0, 2});
+  auto generated = generate(graph, {genType::CUDA});
+  for (auto &stage : generated.plan.stages)
+    if (stage.compute && stage.compute->op == Op::REDUCE)
+      stage.schedule = cuda_reduction_schedule(stage.compute->reduction.kind == ReduceKind::Sum ? 32 : 0);
+  render_test_plan(generated);
+  return generated;
+}
+static void reduction_metadata() {
+  auto generated = mixed_reductions();
+  check(generated.launches.size() == 3 && generated.launches[0].shared_bytes == 4224 &&
+        generated.launches[1].block_x == 32 && generated.launches[2].schedule.kind == ScheduleKind::Scalar,
+        "mixed reduction fixture");
+  {
+    auto kernel = CudaJitKernel::compile(generated);
+    HostRandom rng(77);
+    auto x = host_random(rng, {70, 40}), z = host_random(rng, {3, 70, 5});
+    equal_bits(kernel.run(), host_binary('+', host_reduce(x, ReduceKind::Sum, {1}, false),
+                                         host_reduce(z, ReduceKind::Max, {0, 2}, false)).values,
+               "mixed reduction fixture values");
+  }
+  using Mutation = std::function<void(GeneratedKernel &)>;
+  auto &staged = generated.launches[0];
+  std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"missing reduction plan", [](auto &g) { g.plan = {}; }},
+    {"plan schedule cleared", [](auto &g) { g.plan.stages[0].schedule = {}; }},
+    {"plan staged nonadjacent", [](auto &g) {
+       g.plan.stages[1].schedule = g.launches[1].schedule = cuda_reduction_schedule(32);
+       g.launches[1].block_x = 256; g.launches[1].shared_bytes = 4224; }},
+    {"launch kind scalar", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::Scalar; }},
+    {"launch kind tile", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CudaMatmul; }},
+    {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuOutputBlock; }},
+    {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
+    {"staged chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
+    {"scalar CTA chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
+    {"output block 64", [](auto &g) { g.launches[0].schedule.output_block = 64; }},
+    {"reduction tile field", [](auto &g) { g.launches[1].schedule.tile_n = 16; }},
+    {"scalar output block", [](auto &g) { g.launches[2].schedule.output_block = 32; }},
+    {"scalar chunk", [](auto &g) { g.launches[2].schedule.reduction_chunk = 32; }},
+    {"staged grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
+    {"staged grid -1", [](auto &g) { --g.launches[0].grid_x; }},
+    {"scalar CTA 256-thread grid", [](auto &g) { g.launches[1].grid_x = 1; }},
+    {"staged block 32", [](auto &g) { g.launches[0].block_x = 32; }},
+    {"staged block 128", [](auto &g) { g.launches[0].block_x = 128; }},
+    {"scalar CTA block 256", [](auto &g) { g.launches[1].block_x = 256; }},
+    {"staged shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
+    {"staged shared 4228", [](auto &g) { g.launches[0].shared_bytes = 4228; }},
+    {"scalar CTA shared", [](auto &g) { g.launches[1].shared_bytes = 4224; }},
+    {"staged lhs", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
+    {"scalar CTA rhs", [](auto &g) { g.launches[1].rhs_buffer = 1; }},
+    {"staged missing read", [](auto &g) { g.launches[0].read_buffers.clear(); }},
+    {"scalar CTA extra read", [](auto &g) { g.launches[1].read_buffers.insert(g.launches[1].read_buffers.begin(), 0); }},
+    {"staged destination", [](auto &g) { g.launches[0].destination_buffer = g.launches[1].destination_buffer; }},
+    {"staged output count", [](auto &g) { ++g.launches[0].output_numel; }},
+    {"plan and launch reads", [](auto &g) { g.plan.stages[0].read_buffers.clear(); g.launches[0].read_buffers.clear(); }},
+  };
+  check(staged.read_buffers.size() == 1 && generated.launches[1].read_buffers.size() == 1 &&
+        staged.read_buffers != generated.launches[1].read_buffers, "reduction fixture read sets");
+  for (const auto &[name, mutate] : mutations) {
+    auto bad = generated;
+    mutate(bad);
+    rejects([&] { CudaJitKernel::compile(bad); }, name);
+  }
+  // Only the new kinds need a plan; metadata-only Scalar and tiled callers stay accepted.
+  {
+    auto a = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
+    auto legacy = force_test_tiles(generate(matmul(a, a) + tensor(0.5f), {genType::CUDA}));
+    check(legacy.launches.size() == 2 && legacy.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
+          legacy.launches[1].schedule.kind == ScheduleKind::Scalar, "legacy metadata fixture");
+    legacy.plan = {};
+    equal_bits(CudaJitKernel::compile(std::move(legacy)).run(), std::vector<float>(17 * 17, 17.5f),
+               "metadata-only Scalar and tiled launches");
+  }
+  // Loaded-function limits are checked at compile, before any launch.
+  auto limited = [&](size_t launch, const std::string &insert, const std::string &after_anchor) {
+    auto bad = generated;
+    const auto &entry = bad.launches[launch].entry_name;
+    auto pos = bad.source.find("__global__ void " + entry + "(");
+    check(pos != std::string::npos, entry + " limit fixture");
+    if (after_anchor.empty()) bad.source.insert(pos + 11, insert);
+    else {
+      auto at = bad.source.find(after_anchor, pos);
+      check(at != std::string::npos, entry + " limit anchor");
+      bad.source.insert(at + after_anchor.size(), insert);
+    }
+    fails_with([&] { CudaJitKernel::compile(bad); }, "loaded-function limits");
+  };
+  limited(0, "__launch_bounds__(128) ", "");
+  limited(1, "__launch_bounds__(16) ", "");
+  limited(0, "  __shared__ float pad[11264];\n  ((volatile float *)pad)[threadIdx.x] = 0.0f;\n",
+          "extern __shared__ float tile[];\n");
+}
+// Value mutants of the staged source must miscompare on the rows designed to expose them.
+static void reduction_negative_controls() {
+  struct Mutant { const char *name, *before, *after; };
+  const Mutant mutants[] = {
+    {"strict_sum_specials_suffix", "for (int p = 0; p < valid; p++)\n        acc = __fadd_rn(",
+                                   "for (int p = valid - 1; p >= 0; p--)\n        acc = __fadd_rn("},
+    {"strict_sum_specials_suffix", "float acc = __uint_as_float(0u);", "float acc = __uint_as_float(0x80000000u);"},
+    {"strict_sum_specials_suffix", "acc = __fadd_rn(acc, tile[t * 33u + p]);",
+                                   "acc = __fadd_rn(acc, test_ftz(tile[t * 33u + p]));"},
+    {"strict_max_specials_suffix", " || acc != acc) ? acc : v;", ") ? acc : v;"},
+    {"strict_min_specials_suffix", "(acc < v || acc != acc)", "(acc <= v || acc != acc)"},
+    {"strict_min_specials_suffix", "        acc = tile[t * 33u];\n", ""},
+    {"strict_max_specials_suffix", "(int)(37ull - base) : 32;", "32 : 32;"},
+    {"strict_mean_suffix_keepdims", "__fdiv_rn(acc, __uint_as_float(0x42140000u))",
+                                    "__fdiv_rn(acc, __uint_as_float(0x42100000u))"},
+  };
+  for (const auto &m : mutants) {
+    bool found = false;
+    for (const auto &c : strict_schedule_cases()) if (c.numeric.name == m.name) {
+      found = true;
+      auto inputs = host_inputs(c.numeric);
+      auto generated = generate(c.numeric.build(inputs), {genType::CUDA});
+      check(force_test_schedule(generated, cuda_reduction_schedule(32)) == 1, c.numeric.name + " staged mutant fixture");
+      auto pos = generated.source.find(m.before);
+      check(pos != std::string::npos, c.numeric.name + " mutant anchor " + m.before);
+      generated.source.replace(pos, std::string(m.before).size(), m.after);
+      generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
+                         "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n" + generated.source;
+      auto wrong = CudaJitKernel::compile(std::move(generated));
+      auto expected = c.numeric.ref(c.numeric.inputs).values;
+      fails_with([&] { equal_bits(wrong.run(), expected, c.numeric.name + " mutant"); },
+                 c.numeric.name + " mutant element");
+    }
+    check(found, std::string(m.name) + " reduction negative case found");
+  }
+}
+static void reduction_contexts(bool reuse) {
+  CudaJitOptions options; options.reuse_device_buffers = reuse;
+  auto generated = mixed_reductions();
+  check(current_context() == nullptr, "reduction context test starts without a current context");
+  {
+    CallerContexts caller;
+    {
+      auto k = CudaJitKernel::compile(generated, options);
+      caller.preserved("reduction compile");
+      auto first = k.run();
+      caller.preserved("reduction run");
+      equal_bits(k.run(), first, "reduction rerun");
+      caller.preserved("reduction rerun");
+      auto bad = generated; bad.launches[0].grid_x++;
+      rejects([&] { CudaJitKernel::compile(bad, options); }, "reduction context metadata failure");
+      caller.preserved("reduction metadata failure");
+    }
+    caller.preserved("reduction destruction");
+  }
+  check(current_context() == nullptr, "reduction context test leaves no current context");
 }
 static void automatic_tile(bool reuse) {
   auto a = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
@@ -379,7 +546,8 @@ int main(int argc,char **argv) {
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     if(context_only) return 0;
-    size_t runs=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
+    size_t runs=0, reductions=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
+    auto stricts=strict_schedule_cases();
     for(bool reuse:{false,true}) {
       if (!schedule_only) api(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
@@ -400,11 +568,20 @@ int main(int argc,char **argv) {
           scheduled_case(c, optimize, mode, reuse);
           ++runs;
         }
+      for (bool optimize : {false, true}) for (const auto &c : stricts) for (int chunk : {0, 32}) {
+        reductions += strict_case(c, optimize, reuse, chunk);
+        ++runs;
+      }
+      if (!schedule_only) runs += corpus_reductions(cases, reuse);
+      reduction_contexts(reuse);
     }
     tiled_metadata();
     tile_negative_controls();
+    reduction_metadata();
+    reduction_negative_controls();
     std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
-             <<schedules.size()<<" schedule cases, "<<runs<<" configurations, 2 automatic tile runs, "
+             <<schedules.size()<<" schedule cases, "<<stricts.size()<<" strict cases, "<<runs
+             <<" configurations, "<<reductions<<" forced reduction stages, 2 automatic tile runs, "
              <<checks<<" checks passed\n";
     return 0;
   } catch(const std::exception &e) {std::cerr<<"CUDA failure after "<<checks<<" checks: "<<e.what()<<'\n'; return 1;}

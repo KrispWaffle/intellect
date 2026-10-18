@@ -15,6 +15,19 @@ else()
     target_compile_options(example_cuda_bench PRIVATE -fno-fast-math -ffp-contract=off)
 endif()
 
+# Native CPU schedule benchmark; its host reference needs the same strict flags.
+add_executable(example_cpu_schedule_bench cpu_schedule_bench.cpp
+    "${PROJECT_SOURCE_DIR}/src/tests/numeric_cases.cpp")
+target_link_libraries(example_cpu_schedule_bench PRIVATE intellect::intellect)
+set_target_properties(example_cpu_schedule_bench PROPERTIES
+    OUTPUT_NAME cpu_schedule_bench CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_cpu_schedule_bench)
+if(MSVC)
+    target_compile_options(example_cpu_schedule_bench PRIVATE /fp:strict)
+else()
+    target_compile_options(example_cpu_schedule_bench PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -89,6 +102,19 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
         --exe "$<TARGET_FILE:example_cuda_bench>" --cli-only)
     set_tests_properties(example.cuda_bench_cli PROPERTIES TIMEOUT 30 LABELS "examples;cuda")
+
+    set(cpu_bench_clang)
+    if(INTELLECT_CLANG)
+        list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
+    endif()
+    add_test(NAME example.cpu_schedule_bench COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+        --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>"
+        --work-dir "${CMAKE_CURRENT_BINARY_DIR}/cpu-schedule-bench-test/$<CONFIG>"
+        --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang})
+    set_tests_properties(example.cpu_schedule_bench PROPERTIES TIMEOUT 600
+        LABELS "examples;jit;schedule")
+    add_dependencies(check example_cpu_schedule_bench)
 
     if(INTELLECT_ENABLE_CUDA)
         set(bench_required)

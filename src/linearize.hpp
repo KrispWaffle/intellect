@@ -39,6 +39,11 @@ public:
   std::string pretty_print() const;
 
 private:
+  friend std::vector<const StagePlan *> lowered_stages(const KernelPlan &,
+                                                       const Linearizer &);
+  KernelPlan lowered_plan;
+  std::vector<IOpPtr> lowered_iops;
+  std::vector<std::tuple<IOpPtr, int, std::string>> lowered_sources;
   int next_id = 0;
   std::unordered_map<IOp *, IOpPtr> cache;        // ARRAY → DEFINE_GLOBAL
   std::unordered_map<IOp *, IOpPtr> stage_global; // stage node → DEFINE_GLOBAL
@@ -75,5 +80,11 @@ private:
   IOpPtr emit_matmul(const IOpPtr &node);
 
 };
+
+// Maps stages only for an unchanged plan and its construction-coupled scalar IR.
+// Source nodes, buffers and scalar instructions must still match the lowering;
+// input tensor values and diagnostic reasons may change. Throws std::logic_error.
+std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
+                                              const Linearizer &lin);
 
 #endif

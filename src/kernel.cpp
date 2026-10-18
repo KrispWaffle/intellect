@@ -35,9 +35,6 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   if (options.optimize)
     cg.optimize(root);
   KernelPlan plan = plan_stages(root, options.backend, options.schedule);
-  Linearizer lin;
-  if (options.backend != genType::CUDA)
-    lin.linearize(plan);
 
   GeneratedKernel kernel;
   kernel.kernel_name = options.kernel_name;
@@ -68,17 +65,15 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
     kernel.launches = std::move(code.launches);
     break;
   }
-  case genType::C: {
-    CodegenC codegen;
-    kernel.source = codegen.generate(lin, options.kernel_name);
+  case genType::C:
+    kernel.source = generate_c(plan, options.kernel_name);
     break;
-  }
-  case genType::LLVM: {
-    CodegenLLVM codegen;
-    kernel.source = codegen.generate(lin, options.kernel_name);
+  case genType::LLVM:
+    kernel.source = generate_llvm(plan, options.kernel_name);
     break;
-  }
   case genType::ASM: {
+    Linearizer lin;
+    lin.linearize(plan);
     CodegenX86 codegen(options.x86_abi);
     kernel.source = codegen.generate(lin, options.kernel_name);
     break;

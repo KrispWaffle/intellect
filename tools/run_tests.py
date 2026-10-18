@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from collections import namedtuple
 from pathlib import Path
 
@@ -84,10 +85,18 @@ def run_group(report, group, compile_cmd, exe, workdir):
     rest = [a for a in compile_cmd if a not in sources]
     display = f"(cd {workdir}) {show(rest[:-2])} driver.c " \
               f"<{len(sources) - 1} kernel files> {show(rest[-2:])}"
-    exe.unlink(missing_ok=True)
     try:
-        r = run(compile_cmd, cwd=workdir, display=display)
-    except Failure as e:
+        exe.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".compile-", dir=workdir) as scratch:
+            response = Path(scratch) / "args.rsp"
+            # GCC and Clang's GNU drivers need backslash escaping, not shell quoting.
+            lines = []
+            for arg in compile_cmd[1:]:
+                escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"')
+                lines.append('"' + escaped + '"\n')
+            response.write_text("".join(lines), encoding="utf-8")
+            r = run([compile_cmd[0], "@" + str(response)], cwd=workdir, display=display)
+    except (Failure, OSError) as e:
         report.add(group, "FAIL", str(e))
         return
     if r.stderr.strip():

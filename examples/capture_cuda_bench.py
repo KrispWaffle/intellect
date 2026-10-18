@@ -7,6 +7,10 @@ Run through the project's intellect-build mutex. Example:
 
 Without --schedule the benchmark measures only the baseline schedule.
 
+The native CPU schedule benchmark uses the same freshness checks:
+  python examples/capture_cuda_bench.py --target cpu_schedule_bench --build-dir build/cuda-msvc \
+    --output-dir .enma/perf-step5-benchmark/cpu-1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang CLANG
+
 Configuration-only edits can leave old archives after an incremental build.
 If freshness rejects them, rebuild/relink with cmake --build BUILD --config Release
 --target example_cuda_bench --clean-first before capturing.
@@ -41,9 +45,76 @@ def digest(path):
             'bytes': stat.st_size, 'mtime_ns': stat.st_mtime_ns}
 
 
+def verify_capture_artifacts(directory, *, require_manifest=False):
+    """Verify every results file against its parent capture.json, returning the file count.
+
+    An existing manifest is always enforced. Without one, return None unless
+    require_manifest=True. That legacy path supports bare executable results and
+    capture assembly, but proves no content integrity. Only saved artifact bytes
+    are checked, not current source/build files or modification times.
+    """
+    directory = Path(directory).absolute()
+    manifest_path = directory.parent / 'capture.json'
+    if not manifest_path.exists() and not manifest_path.is_symlink():
+        assert not require_manifest, 'missing capture manifest: ' + str(manifest_path)
+        return None
+    root = directory.parent.resolve()
+    assert directory.name == 'results' and directory.resolve() == root / 'results', 'invalid capture results directory'
+    assert manifest_path.is_file() and manifest_path.resolve() == root / 'capture.json', 'invalid capture manifest file'
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            assert key not in result, 'duplicate capture manifest key: ' + key
+            result[key] = value
+        return result
+
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+    except (OSError, ValueError, UnicodeError) as error:
+        raise AssertionError('malformed capture manifest: ' + str(manifest_path)) from error
+    assert isinstance(manifest, dict), 'malformed capture manifest: expected an object'
+    assert type(manifest.get('schema_version')) is int and manifest['schema_version'] == 1, \
+        'malformed capture manifest: unsupported schema_version'
+    assert type(manifest.get('returncode')) is int and manifest['returncode'] == 0, \
+        'malformed capture manifest: capture did not succeed'
+    records = manifest.get('artifact_hashes')
+    assert isinstance(records, dict) and records, 'malformed capture manifest: missing artifact_hashes'
+    directory = root / 'results'
+    paths, seen = {}, set()
+    for key, record in records.items():
+        parts = key.split('/')
+        assert len(parts) >= 2 and parts[0] == 'results' and all(p and p not in ('.', '..') for p in parts) \
+            and not any(c in key for c in ('\\', ':', '\x00')), 'invalid capture artifact path: ' + key
+        path = root.joinpath(*parts)
+        resolved = path.resolve()
+        assert resolved.is_relative_to(directory) and resolved == path, 'capture artifact outside results or aliased: ' + key
+        assert resolved not in seen, 'duplicate capture artifact path: ' + key
+        seen.add(resolved)
+        assert isinstance(record, dict) and isinstance(record.get('sha256'), str) \
+            and re.fullmatch('[0-9a-fA-F]{64}', record['sha256']) \
+            and all(type(record.get(k)) is int and record[k] >= 0 for k in ('bytes', 'mtime_ns')), \
+            'malformed capture artifact hash: ' + key
+        assert path.is_file(), 'missing capture artifact file: ' + key
+        paths[key] = path
+    actual = set()
+    for path in directory.rglob('*'):
+        assert path.resolve().is_relative_to(directory) and path.resolve() == path, \
+            'capture artifact outside results or aliased: ' + str(path)
+        if not path.is_dir():
+            assert path.is_file(), 'invalid capture artifact file: ' + str(path)
+            actual.add(path.relative_to(root).as_posix())
+    assert set(records) == actual, 'capture artifact coverage mismatch: ' + ', '.join(sorted(set(records) ^ actual))
+    for key, path in paths.items():
+        content = path.read_bytes()
+        assert hashlib.sha256(content).hexdigest() == records[key]['sha256'].lower(), 'artifact SHA256 mismatch: ' + key
+        assert len(content) == records[key]['bytes'], 'artifact byte count mismatch: ' + key
+    return len(paths)
+
+
 def source_paths():
     return sorted({ROOT / 'CMakeLists.txt', ROOT / 'examples/CMakeLists.txt',
-                   ROOT / 'examples/cuda_bench.cpp', Path(__file__),
+                   ROOT / 'examples/cuda_bench.cpp', ROOT / 'examples/cpu_schedule_bench.cpp', Path(__file__),
                    ROOT / 'examples/test_cuda_bench.py',
                    ROOT / 'src/tests/numeric_cases.cpp', ROOT / 'src/tests/numeric_cases.hpp',
                    ROOT / 'src/tests/reference.hpp',
@@ -92,11 +163,11 @@ def compiler_identity(path, cache):
             'reported_version': match[1], **digest(compiler)}
 
 
-def build_provenance(build, config, exe, paths):
-    inputs = {p for p in paths if p.suffix in ('.cpp', '.hpp', '.h', '.cmake') or p.name == 'CMakeLists.txt'}
+def build_provenance(build, config, exe, paths, target='cuda_bench'):
+    inputs = {p for p in paths if p.is_file() and (p.suffix in ('.cpp', '.hpp', '.h', '.cmake') or p.name == 'CMakeLists.txt')}
     newest = max(inputs, key=lambda p: p.stat().st_mtime_ns)
     if exe.stat().st_mtime_ns <= newest.stat().st_mtime_ns:
-        raise RuntimeError(f'stale build: {exe} is not newer than {newest}; clean rebuild/relink example_cuda_bench and intellect_core')
+        raise RuntimeError(f'stale build: {exe} is not newer than {newest}; clean rebuild/relink example_{target} and intellect_core')
     cache = read_cache(build)
     if Path(cache.get('CMAKE_HOME_DIRECTORY', '')).resolve() != ROOT:
         raise RuntimeError('CMake source directory does not match this project')
@@ -115,19 +186,19 @@ def build_provenance(build, config, exe, paths):
     library_name = 'intellect_core.lib' if compiler['id'] == 'MSVC' else 'libintellect_core.a'
     generator = cache.get('CMAKE_GENERATOR', '')
     if generator.startswith('Visual Studio'):
-        files.update((build / 'examples/example_cuda_bench.vcxproj', build / 'intellect_core.vcxproj'))
+        files.update((build / f'examples/example_{target}.vcxproj', build / 'intellect_core.vcxproj'))
         library = build / config / 'intellect_core.lib'
-        object_dirs = [build / 'intellect_core.dir' / config, build / 'examples/example_cuda_bench.dir' / config]
+        object_dirs = [build / 'intellect_core.dir' / config, build / f'examples/example_{target}.dir' / config]
     elif generator.startswith('Ninja'):
         files.update((build / 'build.ninja', build / 'CMakeFiles/rules.ninja'))
         files.update((build / 'CMakeFiles').glob('*.ninja'))
         if cache.get('CMAKE_CONFIGURATION_TYPES'):
             files.add(build / f'build-{config}.ninja')
         library = build / config / library_name if cache.get('CMAKE_CONFIGURATION_TYPES') else build / library_name
-        object_dirs = [build / 'CMakeFiles/intellect_core.dir', build / 'examples/CMakeFiles/example_cuda_bench.dir']
+        object_dirs = [build / 'CMakeFiles/intellect_core.dir', build / f'examples/CMakeFiles/example_{target}.dir']
     elif 'Makefiles' in generator:
         files.update((build / 'Makefile', build / 'CMakeFiles/Makefile.cmake', build / 'CMakeFiles/Makefile2'))
-        object_dirs = [build / 'CMakeFiles/intellect_core.dir', build / 'examples/CMakeFiles/example_cuda_bench.dir']
+        object_dirs = [build / 'CMakeFiles/intellect_core.dir', build / f'examples/CMakeFiles/example_{target}.dir']
         for directory in object_dirs:
             files.update(directory / name for name in ('build.make', 'flags.make', 'link.txt', 'DependInfo.cmake'))
         library = build / library_name
@@ -155,7 +226,7 @@ def build_provenance(build, config, exe, paths):
     # A reconfigure can leave an unchanged archive behind. Relink both targets before claiming its settings.
     for artifact in (exe, library):
         if artifact.stat().st_mtime_ns <= newest.stat().st_mtime_ns:
-            raise RuntimeError(f'stale build: {artifact} is not newer than {newest}; clean rebuild/relink example_cuda_bench and intellect_core')
+            raise RuntimeError(f'stale build: {artifact} is not newer than {newest}; clean rebuild/relink example_{target} and intellect_core')
     if exe.stat().st_mtime_ns <= library.stat().st_mtime_ns:
         raise RuntimeError('stale benchmark binary: relink against the current intellect_core library')
     objects = set()
@@ -174,6 +245,30 @@ def build_provenance(build, config, exe, paths):
                 'binary_newer_than_all_cpp_hpp_dependencies': True,
                 'artifacts_newer_than_build_inputs': True,
                 'binary_newer_than_library': True}}
+
+
+def jit_metadata(arguments):
+    """Explicit native JIT compilers and the flags JitKernel passes them."""
+    def value(name):
+        return next((b for a, b in zip(arguments, arguments[1:]) if a == name), None)
+    backend = value('--backend') or 'both'
+    wanted = {'c': ['--cc'], 'llvm': ['--clang'], 'both': ['--cc', '--clang']}.get(backend)
+    if wanted is None:
+        raise RuntimeError('unknown --backend for the CPU capture: ' + backend)
+    compilers = {}
+    for name in wanted:
+        path = value(name)
+        if not path:
+            raise RuntimeError(f'CPU capture needs an explicit {name} so compiler provenance is exact')
+        path = Path(shutil.which(path) or path).resolve()
+        result = subprocess.run([str(path), '--version'], text=True, capture_output=True, timeout=30)
+        compilers[name] = {'path': str(path), 'version': (result.stdout or result.stderr).splitlines()[:1],
+                           **digest(path)}
+    runtime = (ROOT / 'src/jit.cpp').read_text()
+    flags = re.search(r'std::vector<fs::path> args = \{(.*?)\};', runtime, re.S)
+    if not flags:
+        raise RuntimeError('JIT compiler flag layout changed; update benchmark capture')
+    return {'backend': backend, 'compilers': compilers, 'flags': re.findall(r'"([^"]+)"', flags[1])}
 
 
 def cuda_metadata(bin_dir, device):
@@ -234,6 +329,7 @@ def main():
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--expect-core', type=Path,
                         help='initial-state.json to prove no core edits before this scalar baseline')
+    parser.add_argument('--target', choices=('cuda_bench', 'cpu_schedule_bench'), default='cuda_bench')
     parser.add_argument('arguments', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     build, output = local(args.build_dir), local(args.output_dir)
@@ -243,15 +339,17 @@ def main():
     if output.exists() and any(output.iterdir()):
         parser.error('output directory must be new or empty')
     cache = read_cache(build)
-    if cache.get('INTELLECT_ENABLE_CUDA') != 'ON':
+    cpu = args.target == 'cpu_schedule_bench'
+    if not cpu and cache.get('INTELLECT_ENABLE_CUDA') != 'ON':
         parser.error('capture needs a CUDA-enabled build')
-    exe = build / 'examples' / ('cuda_bench.exe' if os.name == 'nt' else 'cuda_bench')
+    exe = build / 'examples' / (args.target + ('.exe' if os.name == 'nt' else ''))
     if not exe.is_file():
         exe = exe.parent / args.config / exe.name
     exe = local(exe)
-    paths = source_paths()
+    paths = [p for p in source_paths() if p.is_file()]
     before = {p.relative_to(ROOT).as_posix(): digest(p) for p in paths}
-    provenance = build_provenance(build, args.config, exe, paths)
+    provenance = build_provenance(build, args.config, exe, paths, args.target)
+    jit = jit_metadata(arguments) if cpu else None
     initial = json.loads(local(args.expect_core).read_text()) if args.expect_core else None
     if initial:
         for path, record in initial['core'].items():
@@ -260,18 +358,22 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     results = output / 'results'
     environment = os.environ.copy()
-    bin_dir = Path(cache['CUDAToolkit_BIN_DIR'])
-    environment['PATH'] = str(bin_dir) + os.pathsep + environment.get('PATH', '')
-    environment['CUDA_CACHE_PATH'] = str(output / 'cuda-cache')
+    bin_dir = Path(cache['CUDAToolkit_BIN_DIR']) if not cpu else None
+    if not cpu:
+        environment['PATH'] = str(bin_dir) + os.pathsep + environment.get('PATH', '')
+        environment['CUDA_CACHE_PATH'] = str(output / 'cuda-cache')
     command = [str(exe), *arguments, '--output-dir', str(results)]
-    schedules = next((b for a, b in zip(arguments, arguments[1:]) if a == '--schedule'), 'baseline')
+    if cpu and '--work-root' not in arguments:
+        command[1:1] = ['--work-root', str(output / 'jit-work')]
+    schedules = 'scalar,block4,block8' if cpu else \
+        next((b for a, b in zip(arguments, arguments[1:]) if a == '--schedule'), 'baseline')
     manifest = {
         'schema_version': 1, 'started_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        'kind': 'current implementation, schedules ' + schedules,
+        'target': args.target, 'kind': 'current implementation, schedules ' + schedules,
         'git_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
         'git_status': subprocess.check_output(['git', 'status', '--short'], cwd=ROOT, text=True),
         'command': command, 'build_command': ['cmake', '--build', str(build.relative_to(ROOT)),
-            '--config', args.config, '--target', 'example_cuda_bench', '--parallel', '4'],
+            '--config', args.config, '--target', 'example_' + args.target, '--parallel', '4'],
         'mutex': 'intellect-build (caller must hold)', 'sources': before, 'binary': digest(exe),
         'freshness': provenance['freshness'], 'build_provenance': provenance,
         'unchanged_core_against': str(args.expect_core) if initial else None,
@@ -279,11 +381,12 @@ def main():
         'cuda_environment': {k: environment.get(k) for k in ('CUDA_CACHE_PATH', 'CUDA_CACHE_DISABLE',
             'CUDA_VISIBLE_DEVICES', 'CUDA_MODULE_LOADING', 'CUDA_FORCE_PTX_JIT', 'CUDA_DISABLE_PTX_JIT')},
         'driver_cache_policy': 'fresh project-local directory, shared by modes within this capture',
-        'timing_note': 'Compile wall includes validation, context setup, NVRTC and module load. GPU events include ordered stages, not copies. Whole-call wall includes allocation cleanup and runtime overhead. Component medians are independent and need not sum to wall.',
+        'timing_note': 'Public JitKernel::run_into latency per call, from batched calls; includes input validation and per-call scratch allocation, not kernel-only.' if cpu else 'Compile wall includes validation, context setup, NVRTC and module load. GPU events include ordered stages, not copies. Whole-call wall includes allocation cleanup and runtime overhead. Component medians are independent and need not sum to wall.',
+        'jit': jit,
         'cmake_cache': {k: v for k, v in cache.items() if k.startswith(('CMAKE_CXX_', 'CMAKE_GENERATOR',
             'CUDAToolkit', 'INTELLECT_ENABLE_CUDA', 'INTELLECT_REQUIRE_CUDA'))}}
     for path in [build / 'CMakeCache.txt', build / 'build.ninja',
-                 build / 'examples/example_cuda_bench.vcxproj', build / 'intellect_core.vcxproj',
+                 build / f'examples/example_{args.target}.vcxproj', build / 'intellect_core.vcxproj',
                  *build.glob('CMakeFiles/*/CMakeCXXCompiler.cmake')]:
         if path.is_file():
             target = output / path.name
@@ -292,7 +395,7 @@ def main():
     for filename in ('cl.command.1.tlog', 'link.command.1.tlog'):
         # The generated tlog directory name is not stable across CMake versions.
         found = list((build / 'examples').glob(f'**/{args.config}/**/{filename}'))
-        found = [p for p in found if 'example_cuda_bench.dir' in p.as_posix()]
+        found = [p for p in found if f'example_{args.target}.dir' in p.as_posix()]
         for index, path in enumerate(found):
             shutil.copyfile(path, output / f'{index}-{filename}')
     # Corpus verification compiles every case once per schedule, optimize setting and mode.
@@ -303,27 +406,38 @@ def main():
     manifest['finished_utc'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     if result.returncode == 0:
         config = json.loads((results / 'config.json').read_text())
-        manifest['cuda'] = cuda_metadata(bin_dir, config['device'])
+        if not cpu:
+            manifest['cuda'] = cuda_metadata(bin_dir, config['device'])
         manifest['artifact_hashes'] = {p.relative_to(output).as_posix(): digest(p)
                                        for p in results.rglob('*') if p.is_file()}
         if shutil.which('nvidia-smi'):
             manifest['nvidia_smi'] = subprocess.check_output(['nvidia-smi',
                 '--query-gpu=name,uuid,driver_version,memory.total,compute_cap',
                 '--format=csv,noheader'], text=True).strip()
-    manifest['sources_unchanged_during_run'] = before == {p.relative_to(ROOT).as_posix(): digest(p) for p in source_paths()}
+    after = [p for p in source_paths() if p.is_file()]
+    manifest['sources_unchanged_during_run'] = before == {p.relative_to(ROOT).as_posix(): digest(p) for p in after}
     manifest['binary_unchanged_during_run'] = manifest['binary'] == digest(exe)
+    if jit:
+        manifest['jit_unchanged_during_run'] = all(digest(Path(c['path']))['sha256'] == c['sha256']
+                                                   for c in jit['compilers'].values())
     try:
-        manifest['build_unchanged_during_run'] = provenance == build_provenance(build, args.config, exe, source_paths())
+        manifest['build_unchanged_during_run'] = provenance == build_provenance(build, args.config, exe, after, args.target)
     except (OSError, RuntimeError):
         manifest['build_unchanged_during_run'] = False
     (output / 'capture.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    if not all(manifest[key] for key in ('sources_unchanged_during_run', 'binary_unchanged_during_run', 'build_unchanged_during_run')):
+    if not all(manifest.get(key, True) for key in ('sources_unchanged_during_run', 'binary_unchanged_during_run',
+                                                   'build_unchanged_during_run', 'jit_unchanged_during_run')):
         raise RuntimeError('source, binary or build inputs changed during measurement; discard this capture')
+    if result.returncode == 0:
+        verify_capture_artifacts(results, require_manifest=True)
     print(result.stderr, end='')
     if result.returncode == 0:
         print(f'Saved {len(config["cases"])} workloads, schedules {config.get("schedule", schedules)}, '
               f'to {output.relative_to(ROOT)}')
-        print('Device:', manifest['cuda']['name'], 'NVRTC:', manifest['cuda']['nvrtc_version'])
+        if cpu:
+            print('JIT:', ', '.join(f'{k} {v["path"]}' for k, v in jit['compilers'].items()))
+        else:
+            print('Device:', manifest['cuda']['name'], 'NVRTC:', manifest['cuda']['nvrtc_version'])
     return result.returncode
 
 

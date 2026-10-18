@@ -16,13 +16,15 @@ struct BufferDescriptor {
 };
 
 enum class ScheduleMode { Baseline, Default };
-enum class ScheduleKind { Scalar, CudaMatmul };
+enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction };
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
   int tile_m = 0;
   int tile_n = 0;
   int tile_k = 0;
+  int output_block = 0;
+  int reduction_chunk = 0;
 };
 
 struct StagePlan {
@@ -39,6 +41,17 @@ struct KernelPlan {
   std::vector<BufferDescriptor> buffer_specs;
   std::vector<StagePlan> stages;
 };
+
+// Contiguous view of an ordinary 2D MATMUL (outer M, extent K, inner N) or of
+// a REDUCE over adjacent axes, whose operand is [outer, extent, inner] with
+// output [outer, inner]. Validates the compute and immediate operand metadata;
+// throws for malformed metadata, overflowing shapes or other layouts.
+struct ContiguousLayout {
+  int outer;
+  int extent;
+  int inner;
+};
+ContiguousLayout contiguous_layout(const IOp &compute);
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
                        ScheduleMode mode = ScheduleMode::Baseline);

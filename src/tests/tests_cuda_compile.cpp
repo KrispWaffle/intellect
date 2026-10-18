@@ -56,7 +56,30 @@ int main(int argc, char **argv) {
         compile_source(generated);
         ++count;
       }
-    std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries\n";
+    // 32-thread CTAs keep the scalar source, so only staged reductions need new compilations.
+    size_t staged = 0;
+    std::vector<NumericCase> reductions;
+    for (auto &c : strict_schedule_cases()) reductions.push_back(std::move(c.numeric));
+    if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
+    for (const auto &c : reductions) for (bool optimize : {false, true}) {
+      auto inputs = host_inputs(c);
+      GenerateOptions options{genType::CUDA};
+      options.optimize = optimize;
+      options.kernel_name = "test_" + c.name;
+      auto generated = generate(c.build(inputs), options);
+      size_t forced = force_test_schedule(generated, cuda_reduction_schedule(32));
+      size_t entries = 0;
+      for (const auto &launch : generated.launches)
+        entries += launch.schedule.kind == ScheduleKind::CudaReduction && launch.shared_bytes == 4224;
+      if (entries != forced) throw std::runtime_error(c.name + ": did not compile expected staged path");
+      if (!forced) continue;
+      staged += entries;
+      compile_source(generated);
+      ++count;
+    }
+    if (!staged) throw std::runtime_error("no staged reductions compiled");
+    std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries, "
+              << staged << " staged reduction entries\n";
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

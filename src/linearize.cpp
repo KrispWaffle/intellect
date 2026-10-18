@@ -459,11 +459,16 @@ void Linearizer::linearize(IOpPtr root) {
 }
 
 void Linearizer::linearize(const KernelPlan &plan) {
+  // CPU output blocks are legal for C and LLVM alike, so C stands for both.
   bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
                           [](const StagePlan &stage) {
-                            return stage.schedule.kind == ScheduleKind::CudaMatmul;
+                            return stage.schedule.kind == ScheduleKind::CudaMatmul ||
+                                   stage.schedule.kind == ScheduleKind::CudaReduction;
                           });
   validate_plan(plan, cuda ? genType::CUDA : genType::C);
+  lowered_plan = {};
+  lowered_iops.clear();
+  lowered_sources.clear();
   iops.clear();
   buffers.clear();
   buffer_specs.clear();
@@ -496,6 +501,76 @@ void Linearizer::linearize(const KernelPlan &plan) {
 
   for (const auto &stage : plan.stages)
     emit_stage(stage, stage_global.at(stage.value.get()));
+
+  // IOp fields are public and mutable; pointer identity alone cannot detect staleness.
+  std::vector<IOpPtr> stack{plan.root};
+  std::unordered_set<const IOp *> seen;
+  while (!stack.empty()) {
+    auto node = std::move(stack.back());
+    stack.pop_back();
+    if (!seen.insert(node.get()).second)
+      continue;
+    lowered_sources.push_back({node, node->id, intern_key(node)});
+    for (const auto &s : node->src)
+      stack.push_back(s);
+  }
+  for (const auto &node : iops)
+    lowered_sources.push_back({node, node->id, intern_key(node)});
+  lowered_iops = iops;
+  lowered_plan = plan;
+}
+
+std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
+                                              const Linearizer &lin) {
+  const auto &original = lin.lowered_plan;
+  if (!original.root || plan.root != original.root ||
+      plan.buffer_specs.size() != original.buffer_specs.size() ||
+      lin.buffer_specs.size() != original.buffer_specs.size() ||
+      plan.stages.size() != original.stages.size() || lin.iops != lin.lowered_iops)
+    throw std::logic_error("scalar lowering has a different source plan or IR");
+  size_t inputs = 0;
+  for (size_t i = 0; i < original.buffer_specs.size(); i++) {
+    const auto &expected = original.buffer_specs[i];
+    for (const auto *actual : {&plan.buffer_specs[i], &lin.buffer_specs[i]})
+      if (actual->role != expected.role || actual->shape != expected.shape ||
+          actual->source != expected.source)
+        throw std::logic_error("scalar lowering disagrees with plan buffer contract");
+    if (expected.role == BufferRole::Input) {
+      if (inputs >= lin.buffers.size() || lin.buffers[inputs] != expected.source)
+        throw std::logic_error("scalar lowering has different input sources");
+      inputs++;
+    }
+  }
+  if (inputs != lin.buffers.size())
+    throw std::logic_error("scalar lowering has different input coverage");
+  for (const auto &[node, id, key] : lin.lowered_sources)
+    if (node->id != id || intern_key(node) != key)
+      throw std::logic_error("scalar lowering source or instruction was mutated");
+  std::vector<const StagePlan *> result;
+  for (size_t i = 0; i < plan.stages.size(); i++) {
+    const auto &stage = plan.stages[i];
+    const auto &expected = original.stages[i];
+    const auto &s = stage.schedule, &e = expected.schedule;
+    if (stage.value != expected.value || stage.compute != expected.compute ||
+        stage.destination_buffer != expected.destination_buffer ||
+        stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
+        s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
+        s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk)
+      throw std::logic_error("scalar lowering has a different stage source or schedule");
+    auto count = static_cast<size_t>(checked_numel(stage.value->shape));
+    if (!count)
+      continue;
+    if (result.size() == lin.stage_specs.size())
+      throw std::logic_error("scalar lowering lost a stage");
+    const auto &scalar = lin.stage_specs[result.size()];
+    if (scalar.destination_buffer != stage.destination_buffer ||
+        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers)
+      throw std::logic_error("scalar lowering disagrees with stage plan");
+    result.push_back(&stage);
+  }
+  if (result.size() != lin.stage_specs.size())
+    throw std::logic_error("scalar lowering has an unplanned stage");
+  return result;
 }
 
 std::string Linearizer::pretty_print() const {

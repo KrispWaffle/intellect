@@ -54,6 +54,70 @@ static void scheduled_sources() {
   check(scalar.find("__syncthreads") == std::string::npos, "low-level legacy emitter stays scalar");
   check(scalar.find("__fmul_rn") != std::string::npos, "low-level legacy emitter strict multiply");
 }
+static std::string entry_body(const std::string &source, const std::string &entry) {
+  auto begin = source.find("void " + entry + "(");
+  check(begin != std::string::npos, entry + " entry");
+  auto end = source.find("extern \"C\"", begin);
+  return source.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+}
+static size_t occurrences(const std::string &text, const std::string &needle) {
+  size_t n = 0;
+  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
+  return n;
+}
+// 32-thread CTAs reuse the scalar source; staged entries own a padded tile and keep every
+// thread on the path to each barrier.
+static void reduction_sources() {
+  size_t scalar = 0, staged = 0;
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (bool optimize : {false, true}) for (const auto &c : strict_schedule_cases()) {
+      const auto &name = c.numeric.name;
+      auto inputs = host_inputs(c.numeric);
+      GenerateOptions options{genType::CUDA};
+      options.optimize = optimize; options.schedule = mode; options.kernel_name = "r";
+      auto base = generate(c.numeric.build(inputs), options);
+      for (int chunk : {0, 32}) {
+        auto g = base;
+        size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));
+        check(forced == (chunk ? c.cuda_shared : c.cuda_reductions), name + " forced CUDA reductions");
+        if (!chunk) check(g.source == base.source, name + " 32-thread CTAs change only launch geometry");
+        check(g.launches.size() == base.launches.size(), name + " launch count");
+        size_t seen = 0;
+        for (size_t i = 0; i < g.launches.size(); ++i) {
+          const auto &l = g.launches[i], &old = base.launches[i];
+          check(l.entry_name == old.entry_name && l.output_numel == old.output_numel &&
+                l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
+                name + " launch identity");
+          if (l.schedule.kind != ScheduleKind::CudaReduction) {
+            check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x &&
+                  l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
+            continue;
+          }
+          ++seen;
+          check(!l.schedule.tile_m && !l.schedule.tile_n && !l.schedule.tile_k &&
+                l.schedule.output_block == 32 && l.schedule.reduction_chunk == chunk &&
+                !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
+          check(l.block_x == (chunk ? 256u : 32u) && l.shared_bytes == (chunk ? 4224u : 0u) &&
+                l.grid_x == (l.output_numel + 31) / 32, name + " reduction geometry");
+          auto body = entry_body(g.source, l.entry_name);
+          if (!chunk) {
+            ++scalar;
+            check(body.find("__syncthreads") == std::string::npos, name + " scalar CTA has no barrier");
+            continue;
+          }
+          ++staged;
+          check(body.find("extern __shared__ float tile[]") != std::string::npos &&
+                body.find(" * 33u") != std::string::npos, name + " padded dynamic tile");
+          check(occurrences(body, "__syncthreads();") == 2, name + " load and reuse barriers");
+          check(body.find("return") == std::string::npos, name + " no early exit around barriers");
+          check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
+                body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
+        }
+        check(seen == forced, name + " one launch per forced stage");
+      }
+    }
+  check(scalar > 100 && staged > 50, "reduction sources exercised");
+}
 int main() {
   try {
     auto lin = stages();
@@ -119,6 +183,7 @@ int main() {
     rejects([&]{ CudaJitKernel::compile(tensor(1.0f)); },"disabled Tensor compile");
 #endif
     scheduled_sources();
+    reduction_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -36,7 +36,7 @@ struct Variant {
   std::string policy;
   GeneratedKernel g;
   double codegen_ms = 0;
-  size_t forced = 0, tiled = 0, fused = 0;
+  size_t forced = 0, tiled = 0, fused = 0, reduced = 0;
 };
 struct Sample {
   double wall;
@@ -54,13 +54,16 @@ uint32_t number(std::string_view text, uint32_t minimum, uint32_t maximum) {
     throw std::invalid_argument("invalid numeric argument: " + std::string(text));
   return value;
 }
+const std::vector<std::string> policies{"baseline", "default", "tile16",
+                                        "scalar32-reduction", "staged32-reduction"};
 std::vector<std::string> schedule_list(const std::string &text) {
   if (text == "all") return {"baseline", "default", "tile16"};
+  if (text == "reductions") return {"default", "scalar32-reduction", "staged32-reduction"};
   std::vector<std::string> result;
   for (size_t start = 0, end = 0; end != std::string::npos; start = end + 1) {
     end = text.find(',', start);
     std::string name = text.substr(start, end == std::string::npos ? end : end - start);
-    if (name != "baseline" && name != "default" && name != "tile16")
+    if (std::find(policies.begin(), policies.end(), name) == policies.end())
       throw std::invalid_argument("invalid schedule: " + text);
     if (std::find(result.begin(), result.end(), name) != result.end())
       throw std::invalid_argument("duplicate schedule: " + name);
@@ -163,7 +166,11 @@ HostTensor strict_matmul(const HostTensor &a, const HostTensor &b) {
   return out;
 }
 
-void self_test() {
+// inject names one deliberately wrong expectation, proving that a failing
+// self-test reports its diagnostic and exits nonzero.
+void self_test(std::string_view inject) {
+  if (inject == "checker")
+    check({1.0f}, {std::bit_cast<float>(0x3f800001u)}, "checker injected failure");
   check({-0.0f, 1.25f, std::bit_cast<float>(0x7fc00001u)},
         {-0.0f, 1.25f, std::bit_cast<float>(0xffc00002u)}, "checker");
   const auto rejects = [](std::vector<float> a, std::vector<float> b) {
@@ -334,6 +341,20 @@ std::vector<Workload> workloads(const Options &o) {
          {2, 1, 256, 256}, {3, 256, 256});
   strict("broadcast_matmul_bias", "medium", "batch-broadcast-bias-2x3x64x96x80",
          {2, 1, 64, 96}, {1, 3, 96, 80}, {1, 3, 1, 80});
+  // Step 5 reduction layouts: suffix (staging target), prefix and middle.
+  const auto reduce_case = [&](std::string size, std::string expression, std::string name,
+                               std::vector<int> shape, ReduceKind kind, std::vector<int> axes) {
+    add("reduction", std::move(size), std::move(expression), [&](auto &r) {
+      return reduction(name, r, shape, kind, axes);
+    });
+  };
+  reduce_case("large", "sum(a,axis=1)", "sum-64x8192-axis1", {64, 8192}, ReduceKind::Sum, {1});
+  reduce_case("large", "sum(a,axis=1)", "sum-4096x256-axis1", {4096, 256}, ReduceKind::Sum, {1});
+  reduce_case("large", "sum(a,axis=0)", "sum-2048x512-axis0", {2048, 512}, ReduceKind::Sum, {0});
+  reduce_case("medium", "sum(a,axis=1)", "sum-16x256x128-axis1", {16, 256, 128}, ReduceKind::Sum, {1});
+  reduce_case("large", "min(a,axis=0)", "min-2048x512-axis0", {2048, 512}, ReduceKind::Min, {0});
+  reduce_case("large", "mean(a,axis=1)", "mean-1024x1024-axis1", {1024, 1024}, ReduceKind::Mean, {1});
+  reduce_case("large", "max(a,axis=1)", "max-1024x1024-axis1", {1024, 1024}, ReduceKind::Max, {1});
   return cases;
 }
 
@@ -354,11 +375,18 @@ size_t scratch_bytes(const GeneratedKernel &g) {
 }
 bool launched(const StagePlan &s) { return checked_numel(s.value->shape) > 0; }
 bool fused(const StagePlan &s) { return s.compute && s.compute != s.value; }
+bool same(const StageSchedule &a, const StageSchedule &b) {
+  return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n && a.tile_k == b.tile_k &&
+         a.output_block == b.output_block && a.reduction_chunk == b.reduction_chunk;
+}
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
   for (const auto &s : plan.stages) {
     result += (result.empty() ? "" : ";") + schedule_name(s.schedule.kind);
-    if (s.schedule.kind != ScheduleKind::Scalar)
+    if (s.schedule.kind == ScheduleKind::CudaReduction)
+      result += std::to_string(s.schedule.output_block) + "x" +
+                std::to_string(s.schedule.reduction_chunk);
+    else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
                 "x" + std::to_string(s.schedule.tile_k);
     if (fused(s)) result += "+bias";
@@ -401,23 +429,73 @@ size_t force_tile16(GeneratedKernel &g) {
   g.launches = std::move(code.launches);
   return forced;
 }
-// Launches must carry exactly the schedules the plan reports, so a tile label
-// cannot survive a silent scalar fallback.
-size_t launched_tiles(const GeneratedKernel &g, const std::string &name) {
-  size_t next = 0, tiled = 0;
+// Same rule as the staged renderer: each output reads one contiguous run.
+bool suffix_reduction(const IOp &r) {
+  const auto &shape = r.src[0]->shape;
+  const auto &axes = r.reduction.axes;
+  for (size_t i = 1; i < axes.size(); ++i)
+    if (axes[i] != axes[i - 1] + 1) return false;
+  for (size_t d = axes.back() + 1; d < shape.size(); ++d)
+    if (shape[d] != 1) return false;
+  return true;
+}
+// Default plan with every legal REDUCE stage forced to an explicit CUDA
+// reduction schedule. Declared layouts fall back with a reason; a planner or
+// renderer rejection of any other stage is a contract disagreement, not a skip.
+size_t force_reduction(GeneratedKernel &g, const std::string &policy) {
+  const int chunk = policy == "staged32-reduction" ? 32 : 0;
+  size_t forced = 0;
+  for (auto &stage : g.plan.stages) {
+    const auto &r = stage.compute;
+    if (!r || r->op != Op::REDUCE) continue;
+    const char *illegal = fused(stage) ? "fused stage"
+                          : checked_numel(r->shape) == 0 ? "empty output"
+                          : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
+                          : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
+    if (illegal) {
+      stage.reason += "; " + policy + " not legal: " + illegal;
+      continue;
+    }
+    stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
+    stage.reason = chunk ? "forced strict 32x32 staged suffix reduction"
+                         : "forced strict 32-thread reduction";
+    ++forced;
+  }
+  try {
+    validate_plan(g.plan, genType::CUDA);
+    auto code = generate_cuda(g.plan, g.kernel_name);
+    g.source = std::move(code.source);
+    g.launches = std::move(code.launches);
+  } catch (const std::invalid_argument &e) {
+    throw std::runtime_error(policy + " was rejected for a contract-legal stage: " + e.what());
+  }
+  return forced;
+}
+// Launches must carry exactly the schedules the plan reports, so a tile or
+// reduction label cannot survive a silent scalar fallback.
+void launched_stages(Variant &v, const std::string &name) {
+  const auto &g = v.g;
+  size_t next = 0;
   for (const auto &stage : g.plan.stages) {
     if (!launched(stage)) continue;
     if (next == g.launches.size()) throw std::runtime_error(name + ": missing stage launch");
     const auto &l = g.launches[next++];
-    const auto &want = stage.schedule, &got = l.schedule;
     if (l.destination_buffer != stage.destination_buffer || l.read_buffers != stage.read_buffers ||
-        got.kind != want.kind || got.tile_m != want.tile_m || got.tile_n != want.tile_n ||
-        got.tile_k != want.tile_k)
+        !same(l.schedule, stage.schedule))
       throw std::runtime_error(name + ": launch differs from its stage schedule");
-    tiled += want.kind == ScheduleKind::CudaMatmul;
+    const auto &s = stage.schedule;
+    const uint64_t n = l.output_numel;
+    if (s.kind == ScheduleKind::Scalar &&
+        (l.block_x != 256 || l.grid_x != (n + 255) / 256 || l.shared_bytes))
+      throw std::runtime_error(name + ": scalar launch geometry is not canonical");
+    if (s.kind == ScheduleKind::CudaReduction &&
+        (l.block_x != (s.reduction_chunk ? 256u : 32u) || l.grid_x != (n + 31) / 32 ||
+         l.shared_bytes != (s.reduction_chunk ? 4224u : 0u) || l.lhs_buffer || l.rhs_buffer))
+      throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    v.tiled += s.kind == ScheduleKind::CudaMatmul;
+    v.reduced += s.kind == ScheduleKind::CudaReduction;
   }
   if (next != g.launches.size()) throw std::runtime_error(name + ": launch without a stage");
-  return tiled;
 }
 Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
                 const HostTensor &expected) {
@@ -429,35 +507,59 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   auto start = Clock::now();
   v.g = generate(output, options);
   if (policy == "tile16") v.forced = force_tile16(v.g);
+  else if (policy.ends_with("-reduction")) v.forced = force_reduction(v.g, policy);
   v.codegen_ms = elapsed(start);
   if (output->shape != expected.shape || v.g.bindings.back().shape != expected.shape)
     throw std::runtime_error(c.name + ": reference shape mismatch");
   const std::string name = c.name + "/" + policy;
-  v.tiled = launched_tiles(v.g, name);
+  launched_stages(v, name);
   for (const auto &s : v.g.plan.stages) v.fused += fused(s);
   if (policy == "baseline" && (v.tiled || v.fused))
     throw std::runtime_error(name + ": baseline selected a tile or fusion");
   if (policy == "tile16" && v.tiled != v.forced)
     throw std::runtime_error(name + ": a forced tile was not launched");
+  if (policy.ends_with("-reduction") ? v.reduced != v.forced : v.reduced != 0)
+    throw std::runtime_error(name + ": reduction schedules differ from the policy");
   return v;
 }
-void schedule_self_test() {
+void schedule_self_test(std::string_view inject) {
   HostRandom rng(11);
   auto biased = strict_product("bias", rng, {17, 31}, {31, 33}, {33});
   auto vector = matrix("vector", rng, {31}, {31, 33});
+  auto suffix = reduction("suffix", rng, {33, 70}, ReduceKind::Sum, {1});
+  auto prefix = reduction("prefix", rng, {70, 33}, ReduceKind::Max, {0});
+  auto keep = reduction("keepdims", rng, {5, 6, 7}, ReduceKind::Mean, {1, 2}, true);
+  auto empty = reduction("empty", rng, {0, 3}, ReduceKind::Sum, {1});
+  auto composed = matrix("composed", rng, {7, 13}, {13, 11}, 2);
+  // Stage index is the stage whose reason must match.
   const auto expect = [](const NumericCase &c, const std::string &policy, size_t launches,
-                         size_t tiled, size_t fused, const std::string &reason) {
+                         size_t tiled, size_t fused, const std::string &reason,
+                         size_t reduced = 0, size_t index = 0) {
     auto v = variant(c, policy, true, c.ref(c.inputs));
-    const auto &stage = v.g.plan.stages.front();
+    const auto &stage = v.g.plan.stages.at(index);
     if (v.g.launches.size() != launches || v.tiled != tiled || v.fused != fused ||
-        stage.reason.find(reason) == std::string::npos)
+        v.reduced != reduced || stage.reason.find(reason) == std::string::npos)
       throw std::runtime_error("schedule self-test: " + c.name + "/" + policy + " selected " +
                                stage_schedules(v.g.plan) + " (" + stage.reason + ")");
+    return v;
   };
   expect(biased, "baseline", 2, 0, 0, "baseline scalar");
   expect(biased, "default", 1, 0, 1, "below measured");
-  expect(biased, "tile16", 1, 1, 1, "forced strict 16x16x16");
+  expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
   expect(vector, "tile16", 1, 0, 0, "tile16 not legal: vector operand");
+  expect(suffix, "default", 1, 0, 0, "scalar elementwise or reduction");
+  auto small = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
+  auto staged = expect(suffix, "staged32-reduction", 1, 0, 0, "forced strict 32x32 staged", 1);
+  const auto &l = small.g.launches[0], &s = staged.g.launches[0];
+  if (l.block_x != 32 || l.grid_x != 2 || l.shared_bytes || s.block_x != 256 || s.grid_x != 2 ||
+      s.shared_bytes != 4224 || staged.g.plan.stages[0].schedule.reduction_chunk != 32)
+    throw std::runtime_error("schedule self-test: reduction launch geometry");
+  expect(prefix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
+  expect(prefix, "staged32-reduction", 1, 0, 0, "staged32-reduction not legal: not a contiguous suffix");
+  expect(keep, "staged32-reduction", 1, 0, 0, "forced strict 32x32 staged", 1);
+  expect(empty, "scalar32-reduction", 0, 0, 0, "scalar32-reduction not legal: empty output");
+  // Matmul fusion and partition stay those of the default plan.
+  expect(composed, "staged32-reduction", 2, 0, 1, "forced strict 32x32 staged", 1, 1);
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
 
@@ -498,6 +600,7 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
   out << json_string(v.policy) << ":{\"source_file\":" << json_string(source)
       << ",\"launch_count\":" << g.launches.size() << ",\"logical_scratch_bytes\":" << scratch_bytes(g)
       << ",\"tiled_stages\":" << v.tiled << ",\"fused_stages\":" << v.fused
+      << ",\"reduction_stages\":" << v.reduced
       << ",\"stage_schedules\":" << json_string(stage_schedules(g.plan)) << ",\"bindings\":[";
   for (size_t i = 0; i < g.bindings.size(); ++i) {
     const auto &b = g.bindings[i];
@@ -517,8 +620,13 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
     if (m && m->op == Op::MATMUL)
       out << ",\"lhs_shape\":" << shape_text(m->src[0]->shape)
           << ",\"rhs_shape\":" << shape_text(m->src[1]->shape);
+    if (m && m->op == Op::REDUCE)
+      out << ",\"reduce_kind\":" << int(m->reduction.kind)
+          << ",\"input_shape\":" << shape_text(m->src[0]->shape)
+          << ",\"axes\":" << shape_text(m->reduction.axes);
     out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))
-        << ",\"tile\":" << tile_text(s.schedule) << ",\"reads\":" << index_text(s.read_buffers)
+        << ",\"tile\":" << tile_text(s.schedule) << ",\"output_block\":" << s.schedule.output_block
+        << ",\"reduction_chunk\":" << s.schedule.reduction_chunk << ",\"reads\":" << index_text(s.read_buffers)
         << ",\"launched\":" << (launched(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
@@ -530,7 +638,8 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
         << ",\"output_numel\":" << l.output_numel << ",\"destination\":" << l.destination_buffer
         << ",\"reads\":" << index_text(l.read_buffers)
         << ",\"schedule\":" << json_string(schedule_name(l.schedule.kind))
-        << ",\"tile\":" << tile_text(l.schedule) << ",\"lhs\":" << l.lhs_buffer
+        << ",\"tile\":" << tile_text(l.schedule) << ",\"output_block\":" << l.schedule.output_block
+        << ",\"reduction_chunk\":" << l.schedule.reduction_chunk << ",\"lhs\":" << l.lhs_buffer
         << ",\"rhs\":" << l.rhs_buffer << ",\"shared_bytes\":" << l.shared_bytes << '}';
   }
   out << "]}";
@@ -599,39 +708,62 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     timing_csv(row, first[k]);
     row << ',';
     timing_csv(row, medians(samples[k]));
-    row << ",passed," << csv_string(stage_schedules(v.g.plan)) << ',' << v.tiled << ',' << v.fused << '\n';
+    row << ",passed," << csv_string(stage_schedules(v.g.plan)) << ',' << v.tiled << ',' << v.fused
+        << ',' << v.reduced << '\n';
     summary << row.str();
     if (&summary != &std::cout) std::cout << row.str();
   }
 }
 size_t verify_corpus(const Options &o, std::ostream *report) {
-  size_t configurations = 0, forced = 0;
+  size_t configurations = 0;
+  std::vector<size_t> forced(o.schedules.size());
   for (const auto &c : numeric_cases()) {
     auto expected = c.ref(c.inputs);
     for (bool optimize : {false, true})
-      for (const auto &policy : o.schedules) {
+      for (size_t p = 0; p < o.schedules.size(); ++p) {
+        const auto &policy = o.schedules[p];
         auto v = variant(c, policy, optimize, expected);
-        forced += v.forced;
+        forced[p] += v.forced;
         for (bool reuse : modes(o)) {
           auto kernel = CudaJitKernel::compile(v.g, {o.device, reuse});
           for (int i = 0; i < 2; ++i)
             check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy);
           if (report)
             *report << c.name << ',' << policy << ',' << optimize << ',' << (reuse ? "reuse" : "allocate")
-                    << ',' << expected.values.size() << ",2," << v.tiled << ",passed\n";
+                    << ',' << expected.values.size() << ",2," << v.tiled << ",passed," << v.reduced << '\n';
           ++configurations;
         }
       }
   }
-  if (std::find(o.schedules.begin(), o.schedules.end(), "tile16") != o.schedules.end() && !forced)
-    throw std::runtime_error("corpus never launched a forced tile16 stage");
-  std::cerr << "Corpus: " << configurations << " configurations, two checked runs each, "
-            << forced << " forced tile16 stages\n";
+  std::cerr << "Corpus: " << configurations << " configurations, two checked runs each";
+  for (size_t p = 0; p < o.schedules.size(); ++p) {
+    const auto &policy = o.schedules[p];
+    if ((policy == "tile16" || policy.ends_with("-reduction")) && !forced[p])
+      throw std::runtime_error("corpus never launched a forced " + policy + " stage");
+    if (forced[p]) std::cerr << ", " << forced[p] << " forced " << policy << " stages";
+  }
+  std::cerr << '\n';
   return configurations;
 }
 } // namespace
 
 int main(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--self-test") {
+    const std::string_view inject =
+        argc == 4 && std::string_view(argv[2]) == "--inject-failure" ? argv[3] : "";
+    if (argc != 2 && inject != "checker" && inject != "schedule") {
+      std::cerr << "cuda_bench: --self-test accepts only --inject-failure checker|schedule (see --help)\n";
+      return 2;
+    }
+    try {
+      self_test(inject);
+      schedule_self_test(inject);
+      return 0;
+    } catch (const std::exception &e) {
+      std::cerr << "cuda_bench: self-test failed: " << e.what() << '\n';
+      return 1;
+    }
+  }
   Options o;
   try {
     for (int i = 1; i < argc; ++i) {
@@ -639,13 +771,18 @@ int main(int argc, char **argv) {
       if (option == "--help") {
         std::cout << "usage: cuda_bench [--require] [--device N] [--warmups N] [--samples N]\n"
                      "                  [--seed N] [--mode both|allocate|reuse] [--suite representative|smoke]\n"
-                     "                  [--schedule baseline|default|tile16|all|LIST]\n"
+                     "                  [--schedule baseline|default|tile16|scalar32-reduction|\n"
+                     "                              staged32-reduction|all|reductions|LIST]\n"
                      "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR]\n"
-                     "       cuda_bench --self-test\n"
+                     "       cuda_bench --self-test [--inject-failure checker|schedule]\n"
                      "Finite by default: representative suite, seed 20261017, 3 warmups, 15 samples, both modes,\n"
                      "baseline schedule. LIST is comma-separated; schedules are measured in rotating paired order.\n"
                      "default: measured automatic tiles and matmul bias fusion. tile16: default plan with every\n"
                      "legal matmul stage forced to the strict 16x16x16 tile; illegal stages stay scalar with a reason.\n"
+                     "scalar32-reduction / staged32-reduction: default plan with every legal REDUCE stage forced to\n"
+                     "the strict 32-thread CTA or the 32x32 shared-staged suffix schedule; matmul choices unchanged.\n"
+                     "all = baseline,default,tile16; reductions = default,scalar32-reduction,staged32-reduction.\n"
+                     "--inject-failure makes one self-test expectation wrong to prove failures exit 1.\n"
                      "Graph optimization stays on for timed rows; corpus checks both settings for every schedule.\n"
                      "Bounds: warmups 0..100, samples 1..1000, seed 0..4294967295.\n"
                      "One checked first call precedes warmups; every result is checked outside timing.\n"
@@ -653,11 +790,6 @@ int main(int argc, char **argv) {
                      "Artifacts: config.json, generated .cu sources, summary.csv, samples.csv, optional corpus.csv.\n"
                      "Corpus verification is untimed and separate from performance rows.\n"
                      "Unavailable CUDA exits 77, or 1 with --require.\n";
-        return 0;
-      }
-      if (option == "--self-test" && argc == 2) {
-        self_test();
-        schedule_self_test();
         return 0;
       }
       if (option == "--require") { o.required = true; continue; }
@@ -702,7 +834,7 @@ int main(int argc, char **argv) {
       std::cerr << "CUDA unavailable: " << available.reason << '\n';
       return o.required ? 1 : 77;
     }
-    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages\n";
+    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,reduction_stages\n";
     std::ofstream summary, raw, config, corpus;
     if (!o.directory.empty()) {
       std::filesystem::create_directories(o.directory);
@@ -711,12 +843,18 @@ int main(int argc, char **argv) {
       config = file(o.directory / "config.json");
       summary << header;
       raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
-      config << "{\"schema_version\":2,\"schedule\":" << json_string(joined(o.schedules, ""))
+      config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
                 "\"default\":\"ScheduleMode::Default; measured automatic tile threshold and direct matmul bias fusion\","
                 "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
-                "other stages keep scalar with a recorded reason\"},"
+                "other stages keep scalar with a recorded reason\","
+                "\"scalar32-reduction\":\"Default plan with every legal REDUCE stage forced to strict cuda_reduction "
+                "32x0: scalar ownership in 32-thread CTAs, grid ceil(outputs/32); fused, empty-output and "
+                "empty-reduction stages keep their schedule with a recorded reason\","
+                "\"staged32-reduction\":\"Default plan with every legal contiguous-suffix REDUCE stage forced to "
+                "strict cuda_reduction 32x32: 256 loader threads, 32 owners, 4224 shared bytes; other REDUCE "
+                "stages keep their schedule with a recorded reason\"},"
                 "\"pairing\":\"per case and mode: compile each schedule, one checked first call each, then "
                 "warmups and samples rotate so sample i runs schedule (i+p)%S at position p\","
                 "\"references\":{\"host\":\"shared HostTensor reference\",\"strict_matmul\":"
@@ -732,7 +870,7 @@ int main(int argc, char **argv) {
              << ",\"verify_corpus\":" << (o.corpus ? "true" : "false") << ",\"cases\":[";
       if (o.corpus) {
         corpus = file(o.directory / "corpus.csv");
-        corpus << "case,schedule,optimize,mode,output_elements,checked_runs,tiled_stages,correctness\n";
+        corpus << "case,schedule,optimize,mode,output_elements,checked_runs,tiled_stages,correctness,reduction_stages\n";
       }
     }
     std::cout << header;

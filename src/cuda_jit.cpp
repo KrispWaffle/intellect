@@ -98,7 +98,7 @@ void validate(const GeneratedKernel &k) {
     const auto &b = k.bindings[d];
     if (b.role == BufferRole::Input || produced[d] ||
         (!first && d <= previous) || !l.output_numel ||
-        l.output_numel != b.numel || l.block_x != 256)
+        l.output_numel != b.numel)
       reject("invalid stage count, order, capacity or grid");
     first = false;
     previous = d;
@@ -118,7 +118,9 @@ void validate(const GeneratedKernel &k) {
       const auto &expected = stage.schedule;
       if (stage.destination_buffer != d || stage.read_buffers != l.read_buffers ||
           stage.schedule.kind != s.kind || expected.tile_m != s.tile_m ||
-          expected.tile_n != s.tile_n || expected.tile_k != s.tile_k)
+          expected.tile_n != s.tile_n || expected.tile_k != s.tile_k ||
+          expected.output_block != s.output_block ||
+          expected.reduction_chunk != s.reduction_chunk)
         reject("plan and launch destination, reads or schedule disagree");
       if (s.kind == ScheduleKind::CudaMatmul &&
           (l.lhs_buffer >= k.plan.buffer_specs.size() ||
@@ -127,14 +129,16 @@ void validate(const GeneratedKernel &k) {
            k.plan.buffer_specs[l.rhs_buffer].source != stage.compute->src[1]))
         reject("plan and launch matmul operand identities disagree");
     }
+    if (s.kind != ScheduleKind::CudaReduction && (s.output_block || s.reduction_chunk))
+      reject("unexpected reduction schedule fields");
     if (s.kind == ScheduleKind::Scalar) {
       if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
-          l.shared_bytes ||
+          l.shared_bytes || l.block_x != 256 ||
           (static_cast<uint64_t>(l.output_numel) + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
     } else if (s.kind == ScheduleKind::CudaMatmul) {
       if (s.tile_m != 16 || s.tile_n != 16 || s.tile_k != 16 ||
-          l.shared_bytes != 2048 || l.lhs_buffer >= k.bindings.size() ||
+          l.shared_bytes != 2048 || l.block_x != 256 || l.lhs_buffer >= k.bindings.size() ||
           l.rhs_buffer >= k.bindings.size() ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
@@ -150,6 +154,16 @@ void validate(const GeneratedKernel &k) {
       uint64_t grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
       if (grid > std::numeric_limits<uint32_t>::max() || grid != l.grid_x)
         reject("invalid tiled matmul grid");
+    } else if (s.kind == ScheduleKind::CudaReduction) {
+      // Layout is only derivable from the plan's REDUCE operand.
+      if (!has_plan)
+        reject("CUDA reduction schedule requires its stage plan");
+      bool staged = s.reduction_chunk == 32;
+      if (s.tile_m || s.tile_n || s.tile_k || s.output_block != 32 ||
+          (s.reduction_chunk && !staged) || l.lhs_buffer || l.rhs_buffer ||
+          l.block_x != (staged ? 256u : 32u) || l.shared_bytes != (staged ? 4224u : 0u) ||
+          (static_cast<uint64_t>(l.output_numel) + 31) / 32 != l.grid_x)
+        reject("invalid CUDA reduction schedule or grid");
     } else {
       reject("unknown stage schedule");
     }
@@ -159,6 +173,19 @@ void validate(const GeneratedKernel &k) {
     if (k.bindings[i].role != BufferRole::Input && k.bindings[i].numel &&
         !produced[i])
       reject("nonempty buffer has no producer");
+  if (has_plan) {
+    // Source may be caller-supplied, but launch geometry must be the plan's.
+    auto expected = generate_cuda(k.plan, k.kernel_name).launches;
+    if (expected.size() != k.launches.size())
+      reject("plan and launch counts disagree");
+    for (size_t i = 0; i < expected.size(); ++i) {
+      const auto &e = expected[i], &l = k.launches[i];
+      if (e.grid_x != l.grid_x || e.block_x != l.block_x ||
+          e.output_numel != l.output_numel || e.lhs_buffer != l.lhs_buffer ||
+          e.rhs_buffer != l.rhs_buffer || e.shared_bytes != l.shared_bytes)
+        reject("plan and launch geometry disagree");
+    }
+  }
 }
 bool overlaps(const void *a, size_t an, const void *b, size_t bn) {
   if (!an || !bn) return false;

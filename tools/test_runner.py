@@ -7,6 +7,7 @@ checked without having each platform's toolchain installed.
 """
 
 import io
+import shlex
 import shutil
 import sys
 import tempfile
@@ -269,6 +270,120 @@ class ArtifactSafety(unittest.TestCase):
         (path / runner.READY).write_text("old result\n")
         runner.reset_artifacts(path, self.root)
         self.assertEqual([entry.name for entry in path.iterdir()], [runner.MARKER])
+
+
+class GroupCompilation(unittest.TestCase):
+    def setUp(self):
+        self.scratch = Path(tempfile.mkdtemp(dir=SCRATCH)).resolve()
+
+    def tearDown(self):
+        shutil.rmtree(self.scratch)
+
+    def response_args(self, args, workdir):
+        self.assertEqual(len(args), 2, "compiler invocation must stay bounded")
+        self.assertTrue(args[1].startswith("@"))
+        response = Path(args[1][1:])
+        self.assertTrue(response.is_file())
+        self.assertIn(workdir, response.parents)
+        return response, shlex.split(response.read_text(encoding="utf-8"))
+
+    def test_long_group_keeps_every_argument_in_response_file(self):
+        compiler = str(self.scratch / "fake compiler café")
+        for group, ext in runner.GENERATED.items():
+            with self.subTest(group=group):
+                workdir = self.scratch / group
+                workdir.mkdir()
+                exe = workdir / ("run" + runner.EXE)
+                sources = [f"kernel_{i:04d}_with_a_long_unique_name{ext}" for i in range(2732)]
+                sources += [f"space name{ext}", f"single'quote{ext}", f'double"quote{ext}',
+                            f"résumé_東京{ext}", "C:\\path with space\\backslash" + ext,
+                            f"zz_end_of_list{ext}"]
+                flags = ["-std=c11", "-O2", "-ffp-contract=off", '-DQUOTED="a\\\\b\\\"c"',
+                         "-IC:\\include path\\", "-DUNICODE=café_東京", ""]
+                command = [compiler, *flags, "driver.c", *sources, "-o", exe.name]
+                self.assertGreater(len(runner.subprocess.list2cmdline(command)), 32767)
+                responses = []
+
+                def process(args, cwd=None, **kwargs):
+                    args = [str(a) for a in args]
+                    if args[0] == compiler:
+                        response, expanded = self.response_args(args, workdir)
+                        responses.append(response)
+                        self.assertEqual(expanded, command[1:])
+                        self.assertLess(len(runner.subprocess.list2cmdline(args)), 1024)
+                        return ok()
+                    self.assertEqual(args, [str(exe)])
+                    return ok("5464 passed, 0 failed\n")
+
+                report = runner.Report()
+                with mock.patch.object(runner.subprocess, "run", side_effect=process), \
+                        redirect_stdout(io.StringIO()):
+                    runner.run_group(report, group, command, exe, workdir)
+                self.assertEqual(report.rows, [(group, "PASS", "5464 kernel checks passed")])
+                self.assertEqual(len(responses), 1)
+                self.assertFalse(responses[0].exists())
+                self.assertEqual(list(workdir.iterdir()), [])
+
+    def test_overlapping_groups_do_not_clobber_response_files(self):
+        for shared_directory in (False, True):
+            with self.subTest(shared_directory=shared_directory):
+                first = self.scratch / ("shared" if shared_directory else "c")
+                second = first if shared_directory else self.scratch / "llvm"
+                first.mkdir(exist_ok=True)
+                second.mkdir(exist_ok=True)
+                outer = ["gcc", "-O2", "driver.c", "first.c", "-o", "first" + runner.EXE]
+                inner = ["clang", "-O2", "driver.c", "last.ll", "-o", "second" + runner.EXE]
+                report = runner.Report()
+                responses = []
+
+                def process(args, cwd=None, **kwargs):
+                    args = [str(a) for a in args]
+                    if args[0] in ("gcc", "clang"):
+                        response, expanded = self.response_args(args, cwd)
+                        responses.append(response)
+                        self.assertEqual(expanded, (outer if args[0] == "gcc" else inner)[1:])
+                        if args[0] == "gcc":
+                            content = response.read_bytes()
+                            runner.run_group(report, "llvm", inner, second / inner[-1], second)
+                            self.assertEqual(response.read_bytes(), content)
+                            self.assertFalse(responses[1].exists())
+                        return ok()
+                    return ok("2 passed, 0 failed\n")
+
+                with mock.patch.object(runner.subprocess, "run", side_effect=process), \
+                        redirect_stdout(io.StringIO()):
+                    runner.run_group(report, "c", outer, first / outer[-1], first)
+                self.assertEqual([row[1] for row in report.rows], ["PASS", "PASS"])
+                self.assertEqual(len(set(responses)), 2)
+                self.assertTrue(all(not path.exists() for path in responses))
+                self.assertEqual(list(first.iterdir()), [])
+                self.assertEqual(list(second.iterdir()), [])
+
+    def test_response_write_failure_does_not_start_compiler(self):
+        report = runner.Report()
+        command = ["gcc", "driver.c", "kernel.c", "-o", "run" + runner.EXE]
+        with mock.patch.object(Path, "write_text", side_effect=OSError("response write failed")), \
+                mock.patch.object(runner.subprocess, "run") as process, \
+                redirect_stdout(io.StringIO()):
+            runner.run_group(report, "c", command, self.scratch / command[-1], self.scratch)
+        process.assert_not_called()
+        self.assertEqual(report.rows[0][1], "FAIL")
+        self.assertIn("response write failed", report.rows[0][2])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_compile_failure_cleans_response_and_stale_executable(self):
+        report = runner.Report()
+        command = ["gcc", "driver.c", "kernel.c", "-o", "run" + runner.EXE]
+        exe = self.scratch / command[-1]
+        exe.write_text("stale executable\n")
+        failure = types.SimpleNamespace(returncode=1, stdout="", stderr="compile failed")
+        with mock.patch.object(runner.subprocess, "run", return_value=failure) as process, \
+                redirect_stdout(io.StringIO()):
+            runner.run_group(report, "c", command, exe, self.scratch)
+        self.assertEqual(process.call_count, 1)
+        self.assertEqual(report.rows[0][1], "FAIL")
+        self.assertIn("compile failed", report.rows[0][2])
+        self.assertEqual(list(self.scratch.iterdir()), [])
 
 
 class GroupResults(unittest.TestCase):

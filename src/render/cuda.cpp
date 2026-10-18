@@ -231,6 +231,71 @@ std::string tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   out << "    " << name(stage.destination_buffer) << "[index] = acc;\n  }\n}\n";
   return out.str();
 }
+
+// Stages 32 outputs x 32 consecutive terms; each owner keeps its scalar order.
+std::string reduction_stage(const KernelPlan &plan, const KernelInfo &info,
+                            const StagePlan &stage, const KernelLaunch &launch) {
+  const auto &reduce = stage.compute;
+  ReduceKind kind = reduce->reduction.kind;
+  bool select = kind == ReduceKind::Min || kind == ReduceKind::Max;
+  auto layout = contiguous_layout(*reduce);
+  if (layout.inner != 1 || layout.extent <= 0 ||
+      static_cast<size_t>(layout.outer) != launch.output_numel)
+    throw std::invalid_argument("CUDA: staged reduction needs contiguous suffix axes");
+  uint64_t count = layout.extent, outputs = layout.outer;
+  std::string r = std::to_string(count) + "ull", o = std::to_string(outputs) + "ull";
+  auto x = param_name(info, buffer_index(plan, reduce->src[0]));
+  std::ostringstream out;
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  for (size_t i = 0; i < info.num_globals; i++)
+    out << (i ? ", " : "") << "float *" << param_name(info, i);
+  out << ") {\n"
+      << "  extern __shared__ float tile[];\n"
+      << "  const unsigned t = threadIdx.x;\n"
+      << "  const unsigned long long first = (unsigned long long)blockIdx.x * 32ull;\n"
+      << "  const bool owner = t < 32u && first + t < " << o << ";\n"
+      << "  float acc = __uint_as_float(0u);\n"
+      << "  for (unsigned long long base = 0; base < " << r << "; base += 32ull) {\n"
+      << "    for (unsigned j = t; j < 1024u; j += 256u) {\n"
+      << "      const unsigned long long row = first + j / 32u, col = base + j % 32u;\n"
+      << "      tile[j / 32u * 33u + j % 32u] = (row < " << o << " && col < " << r
+      << ") ? " << x << "[row * " << r << " + col] : __uint_as_float(0u);\n"
+      << "    }\n"
+      << "    __syncthreads();\n"
+      << "    const int valid = (" << r << " - base < 32ull) ? (int)(" << r
+      << " - base) : 32;\n"
+      << "    if (owner) {\n";
+  if (select) {
+    // Seeded with the first element, so NaN and ties follow the scalar order.
+    const char *less = kind == ReduceKind::Min ? " < " : " > ";
+    out << "      int p = 0;\n"
+        << "      if (base == 0ull) {\n"
+        << "        acc = tile[t * 33u];\n"
+        << "        p = 1;\n"
+        << "      }\n"
+        << "      for (; p < valid; p++) {\n"
+        << "        float v = tile[t * 33u + p];\n"
+        << "        acc = (acc" << less << "v || acc != acc) ? acc : v;\n"
+        << "      }\n";
+  } else {
+    out << "      for (int p = 0; p < valid; p++)\n"
+        << "        acc = __fadd_rn(acc, tile[t * 33u + p]);\n";
+  }
+  out << "    }\n"
+      << "    __syncthreads();\n"
+      << "  }\n";
+  std::string value = "acc";
+  if (kind == ReduceKind::Mean) {
+    char bits[48];
+    std::snprintf(bits, sizeof(bits), "__fdiv_rn(acc, __uint_as_float(0x%08xu))",
+                  float_bits(static_cast<float>(count)));
+    value = bits;
+  }
+  out << "  if (owner)\n"
+      << "    " << param_name(info, stage.destination_buffer) << "[first + t] = "
+      << value << ";\n}\n";
+  return out.str();
+}
 } // namespace
 
 std::string CodegenCUDA::generate(const Linearizer &lin,
@@ -249,19 +314,18 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
   lin.linearize(plan);
   auto info = validate_stages(lin, kernel_name);
   CudaCode code;
-  size_t emitted = 0;
-  for (const auto &stage : plan.stages) {
-    auto count = static_cast<size_t>(checked_numel(stage.value->shape));
-    if (!count)
-      continue;
-    const auto &scalar = lin.stage_specs.at(emitted);
-    if (scalar.destination_buffer != stage.destination_buffer ||
-        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers)
-      throw std::logic_error("CUDA: scalar lowering disagrees with stage plan");
+  auto stages = lowered_stages(plan, lin);
+  for (size_t emitted = 0; emitted < stages.size(); emitted++) {
+    const auto &stage = *stages[emitted];
+    const auto &scalar = lin.stage_specs[emitted];
+    size_t count = scalar.output_numel;
     uint64_t grid = (static_cast<uint64_t>(count) + 255) / 256;
     KernelLaunch launch{cuda_stage_name(kernel_name, emitted), 0, 256, count,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
+    const auto &s = stage.schedule;
+    if (s.kind != ScheduleKind::CudaReduction && (s.output_block || s.reduction_chunk))
+      throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
       const auto &a = stage.compute->src[0]->shape, &b = stage.compute->src[1]->shape;
       if (a.size() < 2 || b.size() < 2)
@@ -276,17 +340,25 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
       launch.lhs_buffer = buffer_index(plan, stage.compute->src[0]);
       launch.rhs_buffer = buffer_index(plan, stage.compute->src[1]);
       launch.shared_bytes = 2048;
+    } else if (s.kind == ScheduleKind::CudaReduction) {
+      const auto &reduce = stage.compute;
+      if (!reduce || reduce->op != Op::REDUCE || stage.value != reduce ||
+          s.tile_m || s.tile_n || s.tile_k || s.output_block != 32 ||
+          (s.reduction_chunk != 0 && s.reduction_chunk != 32))
+        throw std::invalid_argument("CUDA: unsupported reduction schedule");
+      grid = (static_cast<uint64_t>(count) + 31) / 32;
+      launch.block_x = s.reduction_chunk ? 256 : 32;
+      launch.shared_bytes = s.reduction_chunk ? 4224 : 0; // float tile[32][33]
+    } else if (s.kind != ScheduleKind::Scalar) {
+      throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
     if (grid > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("CUDA stage grid exceeds uint32 range");
     launch.grid_x = static_cast<uint32_t>(grid);
-    code.source += stage.schedule.kind == ScheduleKind::CudaMatmul
-                       ? tiled_stage(plan, info, stage, launch)
-                       : scalar_stage(lin, info, scalar, launch.entry_name);
+    code.source += s.kind == ScheduleKind::CudaMatmul ? tiled_stage(plan, info, stage, launch)
+                   : launch.shared_bytes ? reduction_stage(plan, info, stage, launch)
+                                         : scalar_stage(lin, info, scalar, launch.entry_name);
     code.launches.push_back(std::move(launch));
-    emitted++;
   }
-  if (emitted != lin.stage_specs.size())
-    throw std::logic_error("CUDA: scalar lowering lost a stage");
   return code;
 }

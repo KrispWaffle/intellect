@@ -92,10 +92,15 @@ foreach(suite build runner cuda_runner)
     set_tests_properties("tools.${suite}" PROPERTIES TIMEOUT 60 LABELS "tools")
 endforeach()
 
-add_executable(intellect_schedule_tests src/tests/tests_schedule.cpp)
+add_executable(intellect_schedule_tests src/tests/tests_schedule.cpp src/tests/numeric_cases.cpp)
 target_link_libraries(intellect_schedule_tests PRIVATE intellect::intellect)
 add_test(NAME schedule.plan COMMAND intellect_schedule_tests)
-set_tests_properties(schedule.plan PROPERTIES TIMEOUT 120 LABELS "schedule;unit")
+set_tests_properties(schedule.plan PROPERTIES TIMEOUT 300 LABELS "schedule;unit")
+# Forced CPU blocks through the native JIT: input rebinding and source mutants.
+add_test(NAME schedule.native COMMAND intellect_schedule_tests --native
+    --work-root "${PROJECT_BINARY_DIR}/schedule-native/$<CONFIG>"
+    --cc "${INTELLECT_TEST_CC}" ${llvm_args})
+set_tests_properties(schedule.native PROPERTIES TIMEOUT 600 LABELS "schedule;jit")
 
 add_executable(intellect_schedule_numeric_tests src/tests/tests.cpp src/tests/numeric_cases.cpp)
 target_link_libraries(intellect_schedule_numeric_tests PRIVATE intellect::intellect)

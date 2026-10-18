@@ -1,6 +1,7 @@
 #include "cstyle.hpp"
 #include <climits>
 #include <cstdio>
+#include <stdexcept>
 
 std::string CodegenC::float_literal(float val) {
   uint32_t bits = float_bits(val);
@@ -56,6 +57,22 @@ std::string CodegenC::int_literal(int val) {
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
+  return render(lin, info, kernel_name, {});
+}
+
+std::string generate_c(const KernelPlan &plan, const std::string &kernel_name) {
+  validate_kernel_name(kernel_name);
+  validate_plan(plan, genType::C);
+  Linearizer lin;
+  lin.linearize(plan);
+  KernelInfo info = validate_stages(lin, kernel_name);
+  CodegenC codegen;
+  return codegen.render(lin, info, kernel_name, lowered_stages(plan, lin));
+}
+
+std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
+                             const std::string &kernel_name,
+                             const std::vector<const StagePlan *> &stages) {
   reset();
   next_tmp = 0;
 
@@ -78,119 +95,233 @@ std::string CodegenC::generate(const Linearizer &lin,
       emit("(void)" + param_name(info, i) + ";");
   }
 
-  auto val = [&](const IOpPtr &u) { return val_map.at(u->id); };
-  for (auto &u : lin.iops) {
-    std::string id = std::to_string(u->id);
-    switch (u->op) {
-    case Op::DEFINE_GLOBAL:
-      val_map[u->id] = param_name(info, std::get<int>(u->arg));
-      break;
-
-    case Op::CONST:
-      if (u->dtype == Dtype::FLOAT) {
-        std::string name = alloc_tmp();
-        emit_float_const(name, std::get<float>(u->arg));
-        val_map[u->id] = name;
-      } else {
-        val_map[u->id] = int_literal(std::get<int>(u->arg));
+  size_t next_stage = 0;
+  for (size_t pos = 0; pos < lin.iops.size(); pos++) {
+    const IOp &u = *lin.iops[pos];
+    int start = u.op == Op::LOOP ? std::get<int>(u.arg) : 0;
+    if (next_stage < stages.size() &&
+        pos == lin.stage_specs[next_stage].instruction_begin) {
+      const auto &spec = lin.stage_specs[next_stage];
+      const StagePlan &stage = *stages[next_stage++];
+      if (stage.schedule.kind == ScheduleKind::CpuOutputBlock) {
+        int numel = static_cast<int>(spec.output_numel);
+        int full = numel / stage.schedule.output_block *
+                   stage.schedule.output_block;
+        if (full)
+          emit_blocks(lin, info, stage, full);
+        // The scalar lowering of the same stage finishes the tail.
+        if (full == numel) {
+          pos = spec.instruction_end - 1;
+          continue;
+        }
+        start = full;
       }
-      break;
-
-    case Op::LOOP: {
-      std::string idx = "i" + id;
-      val_map[u->id] = idx;
-      emit("for (int " + idx + " = " + std::to_string(std::get<int>(u->arg)) +
-           "; " + idx + " < " + val(u->src[0]) + "; " + idx + "++) {");
-      indent_level++;
-      break;
     }
-
-    case Op::ENDLOOP:
-      indent_level--;
-      emit("}");
-      break;
-
-    case Op::IADD:
-    case Op::IMUL:
-    case Op::IDIV:
-    case Op::IREM: {
-      const char *sym = u->op == Op::IADD   ? " + "
-                        : u->op == Op::IMUL ? " * "
-                        : u->op == Op::IDIV ? " / "
-                                            : " % ";
-      std::string name = "idx" + id;
-      emit("int " + name + " = " + val(u->src[0]) + sym + val(u->src[1]) +
-           ";");
-      val_map[u->id] = name;
-      break;
-    }
-
-    case Op::LOAD: {
-      std::string name = alloc_tmp();
-      emit("float " + name + " = " + val(u->src[0]) + "[" + val(u->src[1]) +
-           "];");
-      val_map[u->id] = name;
-      break;
-    }
-
-    case Op::STORE:
-      emit(val(u->src[0]) + "[" + val(u->src[1]) + "] = " + val(u->src[2]) +
-           ";");
-      break;
-
-    case Op::DEFINE_ACC: {
-      std::string name = "acc" + id;
-      emit("float " + name + " = " + val(u->src[0]) + ";");
-      val_map[u->id] = name;
-      break;
-    }
-
-    case Op::READ_ACC: {
-      std::string name = alloc_tmp();
-      emit("float " + name + " = " + val(u->src[0]) + ";");
-      val_map[u->id] = name;
-      break;
-    }
-
-    case Op::WRITE_ACC:
-      emit(val(u->src[0]) + " = " + val(u->src[1]) + ";");
-      break;
-
-    case Op::MINIMUM:
-    case Op::MAXIMUM: {
-      // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
-      std::string a = val(u->src[0]), b = val(u->src[1]);
-      std::string name = alloc_tmp();
-      emit("float " + name + " = (" + a +
-           (u->op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
-           " != " + a + ") ? " + a + " : " + b + ";");
-      val_map[u->id] = name;
-      break;
-    }
-
-    default: {
-      const char *sym = u->op == Op::ADD   ? " + "
-                        : u->op == Op::SUB ? " - "
-                        : u->op == Op::MUL ? " * "
-                                           : " / ";
-      std::string name = alloc_tmp();
-      std::string expr = val(u->src[0]) + sym + val(u->src[1]);
-      // Volatile forces float32 rounding even if a later accumulator update
-      // lets the compiler see through several IR snapshots and contract FMA.
-      if (u->op == Op::MUL) {
-        emit("volatile float " + name + "_r = " + expr + ";");
-        emit("float " + name + " = " + name + "_r;");
-      } else {
-        emit("float " + name + " = " + expr + ";");
-      }
-      val_map[u->id] = name;
-      break;
-    }
-    }
+    emit_op(info, u, start);
   }
 
   indent_level = 0;
   emit("}");
 
   return out.str();
+}
+
+// Each lane owns one output and keeps the scalar schedule's ascending
+// recurrence, seed and rounding; only independent outputs are interleaved.
+void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
+                           const StagePlan &stage, int full) {
+  const IOp &compute = *stage.compute;
+  const auto layout = contiguous_layout(compute);
+  const bool matmul = compute.op == Op::MATMUL;
+  const ReduceKind kind = matmul ? ReduceKind::Sum : compute.reduction.kind;
+  const bool seeded = kind == ReduceKind::Min || kind == ReduceKind::Max;
+  auto buffer = [&](const IOpPtr &node) {
+    for (size_t i = 0; i < lin.buffer_specs.size(); i++)
+      if (lin.buffer_specs[i].source == node)
+        return param_name(info, i);
+    throw std::logic_error("C: compute operand has no buffer");
+  };
+  auto add = [](const std::string &a, const std::string &b) {
+    return a == "0" ? b : b == "0" ? a : a + " + " + b;
+  };
+  auto mul = [](const std::string &a, int b) {
+    return a == "0" || b == 1 ? a : a + " * " + int_literal(b);
+  };
+  const std::string lhs = buffer(compute.src[0]);
+  const std::string rhs = matmul ? buffer(compute.src[1]) : "";
+  const std::string dest = param_name(info, stage.destination_buffer);
+  const std::string inner = int_literal(layout.inner);
+  const int width = stage.schedule.output_block;
+
+  emit("for (int q = 0; q < " + int_literal(full) + "; q += " +
+       std::to_string(width) + ") {");
+  indent_level++;
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j), o = "o" + l;
+    emit("int " + o + " = q" + (j ? " + " + l : "") + ";");
+    // Output o is (o / inner, o % inner) of the [outer, inner] result.
+    std::string row = layout.outer == 1   ? "0"
+                      : layout.inner == 1 ? o
+                                          : o + " / " + inner;
+    std::string col = layout.inner == 1   ? "0"
+                      : layout.outer == 1 ? o
+                                          : o + " % " + inner;
+    if (matmul) {
+      emit("int a" + l + " = " + mul(row, layout.extent) + ";");
+      emit("int b" + l + " = " + col + ";");
+    } else {
+      emit("int a" + l + " = " +
+           add(mul(row, layout.extent * layout.inner), col) + ";");
+    }
+    emit("float s" + l + " = " +
+         (seeded ? lhs + "[a" + l + "]" : float_literal(0.0f)) + ";");
+  }
+  if (int start = seeded ? 1 : 0; start < layout.extent) {
+    emit("for (int r = " + std::to_string(start) + "; r < " +
+         int_literal(layout.extent) + "; r++) {");
+    indent_level++;
+    std::string step = mul("r", layout.inner);
+    if (step != "r") {
+      emit("int d = " + step + ";");
+      step = "d";
+    }
+    for (int j = 0; j < width; j++) {
+      std::string l = std::to_string(j), s = "s" + l, v = "v" + l;
+      if (matmul) {
+        emit("volatile float " + v + "_r = " + lhs + "[a" + l + " + r] * " +
+             rhs + "[b" + l + " + " + step + "];");
+        emit("float " + v + " = " + v + "_r;");
+      } else {
+        emit("float " + v + " = " + lhs + "[a" + l + " + " + step + "];");
+      }
+      if (seeded)
+        emit(s + " = (" + s + (kind == ReduceKind::Min ? " < " : " > ") + v +
+             " || " + s + " != " + s + ") ? " + s + " : " + v + ";");
+      else
+        emit(s + " = " + s + " + " + v + ";");
+    }
+    indent_level--;
+    emit("}");
+  }
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j);
+    emit(dest + "[o" + l + "] = s" + l +
+         (kind == ReduceKind::Mean
+              ? " / " + float_literal(static_cast<float>(layout.extent))
+              : "") +
+         ";");
+  }
+  indent_level--;
+  emit("}");
+}
+
+void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
+  auto val = [&](const IOpPtr &v) { return val_map.at(v->id); };
+  std::string id = std::to_string(u.id);
+  switch (u.op) {
+  case Op::DEFINE_GLOBAL:
+    val_map[u.id] = param_name(info, std::get<int>(u.arg));
+    break;
+
+  case Op::CONST:
+    if (u.dtype == Dtype::FLOAT) {
+      std::string name = alloc_tmp();
+      emit_float_const(name, std::get<float>(u.arg));
+      val_map[u.id] = name;
+    } else {
+      val_map[u.id] = int_literal(std::get<int>(u.arg));
+    }
+    break;
+
+  case Op::LOOP: {
+    std::string idx = "i" + id;
+    val_map[u.id] = idx;
+    emit("for (int " + idx + " = " + std::to_string(loop_start) +
+         "; " + idx + " < " + val(u.src[0]) + "; " + idx + "++) {");
+    indent_level++;
+    break;
+  }
+
+  case Op::ENDLOOP:
+    indent_level--;
+    emit("}");
+    break;
+
+  case Op::IADD:
+  case Op::IMUL:
+  case Op::IDIV:
+  case Op::IREM: {
+    const char *sym = u.op == Op::IADD   ? " + "
+                      : u.op == Op::IMUL ? " * "
+                      : u.op == Op::IDIV ? " / "
+                                         : " % ";
+    std::string name = "idx" + id;
+    emit("int " + name + " = " + val(u.src[0]) + sym + val(u.src[1]) +
+         ";");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::LOAD: {
+    std::string name = alloc_tmp();
+    emit("float " + name + " = " + val(u.src[0]) + "[" + val(u.src[1]) +
+         "];");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::STORE:
+    emit(val(u.src[0]) + "[" + val(u.src[1]) + "] = " + val(u.src[2]) +
+         ";");
+    break;
+
+  case Op::DEFINE_ACC: {
+    std::string name = "acc" + id;
+    emit("float " + name + " = " + val(u.src[0]) + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::READ_ACC: {
+    std::string name = alloc_tmp();
+    emit("float " + name + " = " + val(u.src[0]) + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::WRITE_ACC:
+    emit(val(u.src[0]) + " = " + val(u.src[1]) + ";");
+    break;
+
+  case Op::MINIMUM:
+  case Op::MAXIMUM: {
+    // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
+    std::string a = val(u.src[0]), b = val(u.src[1]);
+    std::string name = alloc_tmp();
+    emit("float " + name + " = (" + a +
+         (u.op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
+         " != " + a + ") ? " + a + " : " + b + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
+  default: {
+    const char *sym = u.op == Op::ADD   ? " + "
+                      : u.op == Op::SUB ? " - "
+                      : u.op == Op::MUL ? " * "
+                                        : " / ";
+    std::string name = alloc_tmp();
+    std::string expr = val(u.src[0]) + sym + val(u.src[1]);
+    // Volatile forces float32 rounding even if a later accumulator update
+    // lets the compiler see through several IR snapshots and contract FMA.
+    if (u.op == Op::MUL) {
+      emit("volatile float " + name + "_r = " + expr + ";");
+      emit("float " + name + " = " + name + "_r;");
+    } else {
+      emit("float " + name + " = " + expr + ";");
+    }
+    val_map[u.id] = name;
+    break;
+  }
+  }
 }
