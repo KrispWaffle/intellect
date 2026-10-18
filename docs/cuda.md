@@ -185,14 +185,165 @@ scratch bindings keep their argument positions but need no allocation.
 `kernel.scratch_info()` reports `logical_bytes`, `physical_bytes`, `allocations`
 and `verified_access`. `allocations` is the planned physical scratch slot count,
 not an allocation-call counter or the amount currently retained. All fields
-exclude inputs, output and dynamic shared memory. When sharing is not requested,
-verification is false and scratch slots stay distinct. A valid plan with modified
+exclude inputs, output and dynamic shared memory. When neither sharing nor tuning
+is requested, verification is false and scratch slots stay distinct. Tuning can
+verify access without enabling sharing; `reuse_scratch=false` still keeps distinct
+slots. A valid plan with modified
 source, or accepted metadata-only source without a plan, also keeps distinct
 slots and reports false. The submitted source still compiles unchanged. This is
 an optimization fallback, not a sandbox. Invalid metadata remains an error.
 Planless Scalar and CudaMatmul programs retain their supported compatibility path;
 `CudaReduction` still requires a complete plan. A verified empty program may report
 true with zero bytes and slots.
+
+## Optional autotuning
+
+Tuning is disabled by default. Set `CudaJitOptions::tune.enabled = true` to compare
+strict scalar and tile16 schedules for eligible matmul stages. The requested plan
+is the fallback. Tuning does not change fusion, stage partitioning, fixed reduction
+schedules, shape specialization or numerical policy. It is not a `GenerateOptions`
+setting and does not change `Baseline` or `Default` policy.
+
+`CudaTuneOptions::budget` defaults to 250 milliseconds and accepts 0 through 5000.
+The example below uses 5000 to give a first comparison more time to finish. This
+does not change the API default. The budget covers active optional first-run work,
+not idle time between compile and run, mandatory input admission/upload, or the
+final requested execution. It is cooperative, not a hard timeout. A synchronous
+compile, allocation or GPU operation can finish after the budget; the runtime
+then stops additional optional work, cleans up and uses the requested fallback.
+Zero budget permits a valid cache hit but no new comparison on a miss.
+
+The no-throw swap to the selected executable is the commit point. Trial buffers
+and the losing candidate module are released, and the final budget and context
+health checks run, before that swap. Expiry before it keeps the requested
+fallback. After a successful swap, retiring the obsolete fallback module is
+mandatory cleanup outside the optional budget. A successful `elapsed_ms` stops at
+the commit point; the whole first call also includes that retirement and the final
+requested execution. A decision is cached only after retirement and health checks
+succeed.
+
+`kernel.tuning()` returns `CudaTuneInfo`:
+
+| State | Meaning |
+|---|---|
+| `Disabled` | Tuning was not enabled. No cache lookup or trials. |
+| `Pending` | A cache miss compiled the requested fallback. The first admitted execution may compare candidates. Rejected ordinary arguments leave this state unchanged. |
+| `Skipped` | The request is not eligible or exceeds an optional admission bound. Ordinary execution remains available. |
+| `Measured` | Both candidates passed validation and completed measurement within the budget. Either scalar or tile16 may win. |
+| `CacheHit` | A compatible cached decision selected the ordinary compiled module, without new trials. |
+| `Fallback` | The attempt could not finish safely, for example because of budget exhaustion, a busy device, a recoverable candidate failure or a validation mismatch. The requested schedule remains selected. |
+
+A completed attempt is terminal for that object. Repeated calls do not retry it.
+The finite [cuda_tuning example](../examples/cuda_tuning.cpp) prints the actual
+state and reason before and after execution, selected plan, extra compile count,
+validation count, sample medians/counts, optional time to commit and budget-overrun
+flag. It separately reports ordinary compile/NVRTC/module-load and whole-call timings.
+It checks a 65x129 by 129x81 matmul plus broadcast bias against an independent
+ascending-K float32 reference, including NaNs. It changes borrowed host input
+values between repeated calls, then compiles a fresh equivalent graph with other
+values and another kernel name. If the first comparison completes and its decision
+is retained, that fresh compile can demonstrate `CacheHit`. The example reports
+fallback honestly; it does not require a GPU performance winner or a cache hit.
+
+Build and run it on the development Windows layout:
+
+```sh
+cmake --build build/cuda-msvc --config Release --target example_cuda_tuning --parallel 4
+build/cuda-msvc/examples/Release/cuda_tuning.exe --require
+```
+
+Other multi-configuration builds also add `Release/`. Single-configuration builds
+omit it; non-Windows builds omit `.exe`. The executable accepts only optional
+`--require`, exits after four checked calls, and returns 77 for unavailable CUDA,
+or 1 with `--require`. Invalid arguments return 2. Its CTest registration uses the
+same required-or-skip policy and `intellect_gpu` lock as the other CUDA examples.
+This is a diagnostic example, not a benchmark or a hard-latency guarantee.
+
+This standalone program enables tuning and checks one irregular matmul plus bias.
+Compile its host reference with `/fp:strict` on MSVC or
+`-fno-fast-math -ffp-contract=off` on GCC/Clang:
+
+```cpp
+#include "intellect.hpp"
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+int main() {
+    auto available = CudaJitKernel::availability();
+    if (!available.available) {
+        std::cout << available.reason << '\n';
+        return 77;
+    }
+    constexpr int m = 33, k = 65, n = 49;
+    std::vector<float> av(m * k), bv(k * n), bias(n);
+    for (size_t i = 0; i < av.size(); ++i) av[i] = (int(i % 17) - 8) / 16.0f;
+    for (size_t i = 0; i < bv.size(); ++i) bv[i] = (int(i % 13) - 6) / 8.0f;
+    for (int i = 0; i < n; ++i) bias[i] = (i % 7 - 3) / 4.0f;
+    auto a = std::make_shared<Tensor>(std::vector<int>{m, k}, av);
+    auto b = std::make_shared<Tensor>(std::vector<int>{k, n}, bv);
+    auto offset = std::make_shared<Tensor>(std::vector<int>{n}, bias);
+    GenerateOptions generation{genType::CUDA};
+    generation.schedule = ScheduleMode::Default;
+    CudaJitOptions options;
+    options.tune.enabled = true;
+    options.tune.budget = std::chrono::milliseconds{5000};
+    auto kernel = CudaJitKernel::compile(matmul(a, b) + offset, generation, options);
+    auto result = kernel.run();
+    for (int row = 0; row < m; ++row)
+        for (int col = 0; col < n; ++col) {
+            float acc = 0.0f;
+            for (int inner = 0; inner < k; ++inner) {
+                float product = av[row * k + inner] * bv[inner * n + col];
+                acc = acc + product;
+            }
+            float expected = acc + bias[col];
+            float actual = result.at(row * n + col);
+            if (!(std::isnan(actual) && std::isnan(expected)) &&
+                std::bit_cast<uint32_t>(actual) != std::bit_cast<uint32_t>(expected))
+                throw std::runtime_error("strict reference mismatch");
+        }
+    const auto &selected = kernel.generated(); // Fetch after the first run.
+    const auto &scratch = kernel.scratch_info();
+    const auto &info = kernel.tuning();
+    std::cout << pretty_print_plan(selected.plan)
+              << "scratch bytes=" << scratch.physical_bytes
+              << " extra compiles=" << info.extra_compiles
+              << " validation runs=" << info.validation_runs
+              << " optional ms to commit=" << info.elapsed_ms << '\n';
+}
+```
+
+An opt-in first execution can replace the selected executable. References from
+`generated()` and `scratch_info()`, including interior strings, plans and launches,
+can become invalid. Fetch reporting references after that first call. The selected
+public metadata does not authorize later graph mutation to change the executable.
+Disabled tuning retains the existing metadata behavior.
+
+Trial validation uses private guarded input copies, reference/candidate outputs
+and scratch, never the caller's output as trial workspace. The scalar reference
+uses distinct scratch. Sharing, when requested, is validated separately if it
+changes allocation mapping. Output comparisons require identical non-NaN bits;
+any NaN matches any NaN. Input preservation includes exact NaN payload bits.
+Only validated configurations are timed. The final requested call still uploads
+current host inputs, or uses the explicitly supplied resident buffers. Tuning does
+not cache input values or reset host replacements.
+
+Recoverable optional failures may select fallback only after successful cleanup
+and a healthy context check. If that cleanup itself fails, the call reports the
+error; later tuning on the same context uses fallback until the retained
+resources are released. Fatal execution/context errors propagate and poison
+all owners sharing that context. They never become successful fallback calls.
+Private trials do not invalidate a ready resident output; normal readiness rules
+apply when the final execution is submitted. See the
+[performance guide](performance.md#bounded-opt-in-tuning) for cache identity,
+measurement order and fixed resource bounds. No new performance measurements are
+reported in this section.
 
 ## Stages and numerical behavior
 
@@ -246,7 +397,7 @@ its geometry. See the [performance guide](performance.md#explicit-cuda-reduction
 for a complete example, legality and measurements. Empty-domain sum/mean keep
 their scalar lowering. There is no tensor-core path. CUDA supports the same
 contiguous, shape-specialized float32 contract as CPU code, not dynamic shapes
-or new dtypes. Bounded optional autotuning is still pending.
+or new dtypes. Optional tuning compares only these existing strict matmul schedules.
 
 CUDA arithmetic uses explicit round-to-nearest operations and preserves float
 constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without

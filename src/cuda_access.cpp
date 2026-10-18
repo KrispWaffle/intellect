@@ -6,6 +6,8 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
+#include <string_view>
 
 namespace cuda_detail {
 namespace {
@@ -187,7 +189,7 @@ KernelPlan snapshot_plan(const KernelPlan &plan) {
     copy->id = node->id;
     copy->shape = node->shape;
     copy->reduction = node->reduction;
-    copy->tensor = node->tensor;
+    copy->tensor = node->op == Op::ARRAY ? node->tensor : nullptr;
     copies.emplace(node.get(), copy);
     pending.push_back(node.get());
     return copy;
@@ -212,6 +214,87 @@ KernelPlan snapshot_plan(const KernelPlan &plan) {
   return snapshot;
 }
 
+constexpr size_t candidate_source_limit = 2 * 1024 * 1024;
+constexpr size_t candidate_launch_limit = 64;
+constexpr size_t workspace_limit = 64 * 1024 * 1024;
+
+bool tile_eligible(const StagePlan &stage) {
+  const auto &m = stage.compute;
+  if (!m || m->op != Op::MATMUL || m->src[0]->shape.size() < 2 ||
+      m->src[1]->shape.size() < 2 || m->src[0]->shape.back() == 0 ||
+      checked_numel(stage.value->shape) == 0)
+    return false;
+  const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
+  uint64_t batches = static_cast<uint64_t>(checked_numel(m->shape)) /
+                     static_cast<uint64_t>(a[a.size() - 2]) / b.back();
+  uint64_t grid = batches * ((uint64_t(a[a.size() - 2]) + 15) / 16) *
+                  ((uint64_t(b.back()) + 15) / 16);
+  return grid && grid <= std::numeric_limits<uint32_t>::max();
+}
+
+bool tuning_admitted(const GeneratedKernel &k) {
+  if (k.launches.empty() || k.launches.size() > candidate_launch_limit ||
+      k.source.size() > candidate_source_limit ||
+      k.kernel_name.size() > candidate_source_limit || k.bindings.size() > 256 ||
+      k.plan.stages.size() > 256)
+    return false;
+  if (std::none_of(k.plan.stages.begin(), k.plan.stages.end(), tile_eligible))
+    return false;
+  size_t diagnostics = 0;
+  for (const auto &stage : k.plan.stages) {
+    if (stage.reason.size() > 65536 - diagnostics) return false;
+    diagnostics += stage.reason.size();
+  }
+  // Distinct workspaces dominate either shared candidate's scratch requirement.
+  size_t bytes = 0;
+  for (const auto &b : k.bindings) {
+    size_t copies = b.role == BufferRole::Input ? 2 : 4;
+    if (b.byte_size > (workspace_limit - bytes) / copies) return false;
+    bytes += b.byte_size * copies;
+    if (copies * 256 > workspace_limit - bytes) return false;
+    bytes += copies * 256;
+  }
+  // Bound optional cloning before retaining any nodes, including oversized Args.
+  std::unordered_set<const IOp *> seen;
+  std::vector<const IOp *> pending{k.plan.root.get()};
+  size_t words = 0, args = 0;
+  while (!pending.empty()) {
+    const auto *node = pending.back(); pending.pop_back();
+    if (!seen.insert(node).second) continue;
+    if (seen.size() > 4096) return false;
+    size_t n = node->shape.size() + node->src.size() + node->reduction.axes.size();
+    if (n > 16384 - words) return false;
+    words += n;
+    if (const auto *text = std::get_if<std::string>(&node->arg)) {
+      if (text->size() > 65536 - args) return false;
+      args += text->size();
+    }
+    for (const auto &child : node->src) pending.push_back(child.get());
+  }
+  // Actual compiler identity is checked later; this only admits graph storage.
+  CudaTuneIdentity identity{{cuda_key_serializer_version, cuda_key_numerical_version,
+      cuda_key_planner_version, cuda_key_passes_version, cuda_key_codegen_version,
+      cuda_key_candidates_version, cuda_key_allocator_version, "admission"},
+      12,0,1,1,1,0,1,1,1,1,{}, {},false};
+  return make_cuda_semantic_key(k.plan, k.bindings, identity).has_value();
+}
+
+bool same_source(const std::string &a, const std::vector<KernelLaunch> &al,
+                 const std::string &b, const std::vector<KernelLaunch> &bl) {
+  if (al.size() != bl.size()) return false;
+  size_t ap = 0, bp = 0;
+  for (size_t i = 0; i < al.size(); ++i) {
+    auto an = a.find(al[i].entry_name, ap), bn = b.find(bl[i].entry_name, bp);
+    if (an == std::string::npos || bn == std::string::npos ||
+        std::string_view(a).substr(ap, an - ap) !=
+        std::string_view(b).substr(bp, bn - bp)) return false;
+    ap = an + al[i].entry_name.size(); bp = bn + bl[i].entry_name.size();
+    auto ac = al[i], bc = bl[i]; ac.entry_name.clear(); bc.entry_name.clear();
+    if (!same_launch(ac, bc)) return false;
+  }
+  return std::string_view(a).substr(ap) == std::string_view(b).substr(bp);
+}
+
 size_t add_bytes(size_t total, size_t bytes) {
   if (bytes > std::numeric_limits<size_t>::max() - total)
     reject("scratch byte total overflows size_t");
@@ -234,10 +317,40 @@ struct CudaAccessPlan::Impl {
             return result;
           }()) {}
   };
+  struct FrozenCudaSemantics {
+    const KernelPlan plan;
+    const std::vector<BufferBinding> bindings;
+    const std::string source;
+    const std::vector<KernelLaunch> launches;
+    const X86ABI x86_abi;
+    FrozenCudaSemantics(KernelPlan plan, const GeneratedKernel &k)
+        : plan(std::move(plan)), bindings(k.bindings), source(k.source),
+          launches(k.launches), x86_abi(k.x86_abi) {}
+  };
+  std::unique_ptr<const FrozenCudaSemantics> frozen;
   std::unique_ptr<const VerifiedCudaAccess> verified;
   ScratchAllocationPlan allocation;
   size_t logical_bytes = 0;
   size_t physical_bytes = 0;
+
+  void allocate(std::vector<BufferBinding> bindings,
+                const std::vector<KernelLaunch> *launches, bool reuse_scratch) {
+    for (auto &b : bindings) b.input.reset();
+    if (launches)
+      verified = std::make_unique<const VerifiedCudaAccess>(std::move(bindings), *launches);
+    auto owned = verified ? std::span<const BufferBinding>(verified->bindings)
+                          : std::span<const BufferBinding>(bindings);
+    ScratchAccesses accesses;
+    if (reuse_scratch && verified)
+      accesses = std::span<const ScratchAccess>(verified->accesses);
+    allocation = plan_scratch(owned, accesses);
+    validate_scratch_plan(owned, accesses, allocation);
+    for (const auto &b : owned)
+      if (b.role == BufferRole::Scratch)
+        logical_bytes = add_bytes(logical_bytes, b.byte_size);
+    for (auto bytes : allocation.slot_bytes)
+      physical_bytes = add_bytes(physical_bytes, bytes);
+  }
 };
 
 CudaAccessPlan::CudaAccessPlan(std::unique_ptr<const Impl> p) : impl(std::move(p)) {}
@@ -249,32 +362,68 @@ const ScratchAllocationPlan &CudaAccessPlan::allocation() const noexcept {
   return impl->allocation;
 }
 
+bool CudaAccessPlan::tuning_eligible() const noexcept { return bool(impl->frozen); }
+std::optional<CudaSemanticKey>
+CudaAccessPlan::tuning_key(const CudaTuneIdentity &identity) const {
+  if (!impl->frozen) return std::nullopt;
+  return make_cuda_semantic_key(impl->frozen->plan, impl->frozen->bindings, identity);
+}
+
+CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
+    const std::string &name, bool reuse_scratch) const {
+  if (!impl->frozen) reject("no admitted tuning semantics");
+  if (choice != CudaTuneCandidate::Scalar && choice != CudaTuneCandidate::Tile16)
+    reject("unknown tuning candidate");
+  const auto &f = *impl->frozen;
+  auto plan = snapshot_plan(f.plan);
+  bool schedules_match = true;
+  for (auto &stage : plan.stages) if (tile_eligible(stage)) {
+    auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
+                    StageSchedule{ScheduleKind::CudaMatmul,16,16,16,0,0};
+    if (!same_schedule(stage.schedule, schedule)) {
+      schedules_match = false;
+      stage.reason = choice == CudaTuneCandidate::Scalar ? "tuning candidate scalar"
+                                                         : "tuning candidate tile16";
+      if (stage.compute != stage.value) stage.reason += "; fused matmul bias";
+    }
+    stage.schedule = schedule;
+  }
+  validate_plan(plan, genType::CUDA);
+  auto code = generate_cuda(plan, name, candidate_source_limit);
+  if (code.launches.size() > candidate_launch_limit)
+    throw CudaSourceLimit();
+  bool matches = schedules_match && same_source(f.source, f.launches, code.source, code.launches);
+  auto p = std::make_unique<Impl>();
+  p->allocate(f.bindings, &code.launches, reuse_scratch);
+  GeneratedKernel generated{std::move(code.source), name, genType::CUDA, f.x86_abi,
+                            f.bindings, std::move(code.launches), std::move(plan)};
+  auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
+  return {std::move(generated), std::move(access), matches};
+}
+
 std::shared_ptr<const CudaAccessPlan>
 prepare_cuda_access(const GeneratedKernel &k, bool reuse_scratch) {
+  return prepare_cuda_access(k, CudaAccessRequest{reuse_scratch, false});
+}
+
+std::shared_ptr<const CudaAccessPlan>
+prepare_cuda_access(const GeneratedKernel &k, CudaAccessRequest request) {
   bool has_plan = validate_metadata(k);
   auto p = std::make_unique<CudaAccessPlan::Impl>();
-  auto bindings = k.bindings;
-  for (auto &b : bindings) b.input.reset();
+  bool verified = false;
+  KernelPlan snapshot;
+  bool admitted = has_plan && request.tuning && tuning_admitted(k);
   if (has_plan) {
-    // An unchanged launch contract is mandatory even for caller-edited source.
-    auto expected = reuse_scratch ? generate_cuda(snapshot_plan(k.plan), k.kernel_name)
-                                 : generate_cuda(k.plan, k.kernel_name);
+    if (admitted) snapshot = snapshot_plan(k.plan);
+    // Launch agreement remains mandatory for edited or oversized ordinary source.
+    auto expected = generate_cuda(admitted ? snapshot : k.plan, k.kernel_name);
     validate_launches(k, expected);
-    if (reuse_scratch && k.source == expected.source)
-      p->verified = std::make_unique<const CudaAccessPlan::Impl::VerifiedCudaAccess>(
-          std::move(bindings), expected.launches);
+    verified = (request.reuse_scratch || request.tuning) && k.source == expected.source;
   }
-  auto owned = p->verified ? std::span<const BufferBinding>(p->verified->bindings)
-                           : std::span<const BufferBinding>(bindings);
-  ScratchAccesses accesses;
-  if (p->verified) accesses = std::span<const ScratchAccess>(p->verified->accesses);
-  p->allocation = plan_scratch(owned, accesses);
-  validate_scratch_plan(owned, accesses, p->allocation);
-  for (const auto &b : owned)
-    if (b.role == BufferRole::Scratch)
-      p->logical_bytes = add_bytes(p->logical_bytes, b.byte_size);
-  for (auto bytes : p->allocation.slot_bytes)
-    p->physical_bytes = add_bytes(p->physical_bytes, bytes);
+  if (admitted && verified)
+    p->frozen = std::make_unique<const CudaAccessPlan::Impl::FrozenCudaSemantics>(
+        std::move(snapshot), k);
+  p->allocate(k.bindings, verified ? &k.launches : nullptr, request.reuse_scratch);
   return std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
 }
 } // namespace cuda_detail

@@ -2,15 +2,17 @@
 
 This guide covers stage plans, direct matmul bias fusion, strict 16x16x16
 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
-schedules added in roadmap step 5, plus device residency and verified scratch
-sharing from step 6. Everything here keeps the strict float32
+schedules added in roadmap step 5, device residency and verified scratch
+sharing from step 6, and bounded opt-in tuning from step 7. Everything here keeps
+the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-The new schedules are explicit only. Neither the public `Baseline` default nor
+The CPU-block and reduction schedules remain explicit only. Neither the public `Baseline` default nor
 the automatic `Default` policy has changed.
 
-Roadmap step 7, bounded optional autotuning, is still pending. Host CUDA calls
-still upload current inputs and download their output on every run. Step 6 adds
-an explicit synchronous resident API without changing that host behavior.
+Tuning stays disabled by default and is separate from source generation and
+schedule policy. Host CUDA calls still upload current inputs and download their
+output on every run. The explicit synchronous resident API does not change that
+host behavior.
 
 FMA, Tensor Cores, reassociated reductions and matmul tile sizes other than
 16x16x16 are outside this work.
@@ -253,6 +255,151 @@ fields. To execute, pass the regenerated `GeneratedKernel` to
 checks launch geometry against it. Empty-domain sums/means retain their scalar
 constant lowering. An empty min/max reduction domain remains an error.
 
+## Bounded opt-in tuning
+
+`CudaJitOptions::tune.enabled` explicitly enables runtime comparison of two
+existing strict matmul schedules. Source-only `generate` never tunes, needs no
+GPU, and has no tuning option. `GenerateOptions`, the public `Baseline` default
+and the conservative `Default` automatic threshold are unchanged. Tuning does
+not rerun graph optimization, change fusion or partition stages. Fixed reduction
+schedules remain exactly as requested.
+
+The two candidates set every eligible matmul stage to scalar or strict tile16.
+Eligibility follows explicit tile legality, not the automatic crossover threshold.
+It includes small, batched and broadcast rank-at-least-two matmuls with positive
+K and nonempty output. Vector, zero-K and empty matmuls remain as requested.
+An originally mixed requested plan remains an unmeasured fallback. This is not a
+search over tile sizes, fusion strategies or reassociated numerical modes.
+
+The [CUDA guide](cuda.md#optional-autotuning) has a complete executable snippet,
+state descriptions and the finite `example_cuda_tuning` command. That example
+uses a 5000 ms budget to make a bounded first attempt easier to observe. The API
+still defaults to disabled tuning with a 250 ms budget. The valid range is
+0 through 5000 ms even when tuning is disabled.
+
+### Timing and selection
+
+A miss compiles the requested fallback and returns `Pending`. The first execution
+that passes ordinary argument validation may compare candidates. Invalid arguments
+do not consume the attempt. The active optional timer starts after mandatory
+input admission and upload. It includes additional generation, compile/load,
+allocation, snapshot copies, validation, warmups, samples and discardable cleanup.
+It excludes idle time before that call and the final requested execution. The
+runtime checks between blocking operations, but cannot hard-interrupt an NVRTC or
+GPU call. A step can exceed the budget before returning. The runtime then stops
+further optional work, drains and cleans up, and uses fallback. This is a
+cooperative work budget, not a wall-time deadline.
+
+The no-throw executable swap is the commit point. Trial allocations and the
+losing candidate module are drained and released, then the final budget and
+context health checks run, all before the swap. Expiry before the swap keeps the
+requested fallback. Retiring the obsolete fallback after a successful swap is
+mandatory cleanup outside the optional budget and cannot roll back. On success,
+`CudaTuneInfo::elapsed_ms` stops at the commit point. The whole first call also
+includes that retirement and the final requested execution. Cache insertion waits
+until retirement and health checks succeed. Fatal errors still propagate.
+
+Both candidates must pass private bitwise/NaN output validation, guard checks and
+exact input-preservation checks before timing. The private scalar reference uses
+distinct scratch. If `reuse_scratch=true` changes either measured allocation
+mapping, that mapping also needs separate validation against the distinct
+reference. Trials never write the caller's output. They never replace the final
+execution with a trial result.
+
+One untimed warmup runs scalar then tile16. Three timed rounds alternate tile/scalar,
+scalar/tile, tile/scalar. GPU events cover all selected stages as one resident
+execution, excluding allocation, copies and comparisons. Medians select tile16
+only if it improves on scalar by at least 1%. Ties and smaller improvements select
+scalar, with explicit handling for zero medians. Neither candidate is required to
+win on a particular GPU. NaNs, signed zeros, subnormals and ascending-K separate
+multiply/add retain the strict numerical contract.
+
+`CudaTuneInfo` reports the actual state, successful sample medians/counts, extra
+candidate compiles, validation runs, active elapsed time, over-budget flag and
+reason. Failed/incomplete attempts discard partial measurements and do not cache
+a winner. Terminal `Fallback` does not retry on later calls of the same object.
+Busy devices, admission limits and recoverable optional compiler/allocation errors
+are not proof that a requested kernel is invalid. Fatal driver/context poison is
+still an error; it propagates instead of silently selecting fallback.
+
+Ordinary `CudaTimings::nvrtc_ms` and `module_load_ms` describe the initial ordinary
+compile/load. Optional candidate work is separate in `CudaTuneInfo`. Per-run
+allocation/upload/execution/download timings describe only the final requested
+execution. A whole first-call wall timer can include tuning and thus differ
+substantially from those ordinary timings. Do not add component medians and call
+the result a measured wall time.
+
+### Decision cache identity and lifetime
+
+The cache is process-local and contains decisions, not graphs, input owners,
+values, source, PTX, modules, contexts or device buffers. It retains at most 64
+decisions within 1 MiB of accounted storage, with LRU eviction. In-flight key
+reservations also count toward the storage bound and are limited to 64. A full
+canonical key is at most 64 KiB. Hashes only choose a bucket; complete byte
+comparison decides identity, including under hash collisions.
+
+Identity includes ordered graph operations and edges, shapes/dtypes, exact
+constant bits, normalized reductions, distinct input identities and multiplicity,
+logical buffers, stage partition/fusion, fixed schedules and complete original
+fallback schedules. It also includes serializer/numerical/planner/pass/codegen/
+candidate/allocator versions, a folding-sensitive host build fingerprint, actual
+NVRTC and driver versions, compute target and device limits/UUID, and the exact
+NVRTC options. `reuse_scratch` is part of the key because it changes the measured
+allocation configuration. Verification with tuning enabled does not itself enable
+scratch sharing when that flag is false.
+
+Input values, Tensor/IOp pointers, source text, kernel/entry names and host/device
+addresses are not keys. Budget, `reuse_device_buffers`, replacement ownership and
+context handles are not keys either. A fresh equivalent graph with other values,
+a different kernel name and a new context on the same compatible device can use
+a retained decision. Changing constants embedded in the graph is different from
+changing ARRAY values and does change identity.
+
+Cache lookup occurs at compile time. A hit regenerates and checks the selected
+plan and launches, then performs the ordinary selected-module NVRTC compile/load.
+It avoids extra candidate compiles, validation, warmups and samples. Its
+`measurements` vector is empty because that object did not measure candidates.
+A cache hit is not a compiled-module cache or a free compile.
+
+A miss acquires no lease until the first admitted execution. At most one tuning
+session per device UUID may hold a nonblocking lease, even across different
+context owners. A busy device, duplicate in-flight key or newly published decision
+causes that already-Pending object to use fallback without waiting or retrying.
+A future compile can hit the new decision. Failed, incomplete, mismatching or
+over-budget comparisons never publish. Retention is bounded, so even a measured
+result does not promise a later hit.
+
+### Fixed optional-work bounds
+
+| Resource | Maximum |
+|---|---:|
+| Measured candidates | 2 |
+| Extra candidate NVRTC compiles | 2 |
+| Live modules, including fallback | 3 |
+| Warmups plus timed runs | 1 + 3 per candidate, 8 total |
+| Validation executions | 4 |
+| Total trial executions, excluding final requested call | 12 |
+| Launches per candidate | 64 |
+| Candidate source, bounded while emitting | 2 MiB |
+| Canonical semantic key | 64 KiB |
+| Tune-only device workspace, including guards/private inputs/outputs/scratch | 64 MiB |
+| Tune-only host staging | 64 MiB |
+| Cache decisions / accounted storage | 64 / 1 MiB |
+| Cooperative active-work budget | 0 through 5000 ms, default 250 ms |
+
+Ordinary compilation and execution can still handle a valid kernel that exceeds
+optional admission bounds. A valid manual source modification or missing plan
+remains on the supported ordinary path; it does not authorize candidate tuning.
+Malformed metadata remains an error. No trial workspace is retained after an
+attempt. Successful selection replaces executable metadata and scratch planning
+together. Fetch `generated()` and `scratch_info()` references, including their
+interiors, after the first opt-in call because selection can invalidate earlier
+references.
+
+This section specifies behavior and limits, not new measured speedups. The
+historical benchmark tables below remain unchanged. Use the finite example for
+diagnostics, not as a representative benchmark capture.
+
 ## CPU schedule benchmark
 
 `example_cpu_schedule_bench` builds a finite public-API latency benchmark. It
@@ -447,7 +594,8 @@ Do not add component medians and call the sum a measured wall time.
 See [device-resident execution](cuda.md#device-resident-execution) for the complete
 API example, owner identity, readiness, moves and synchronous boundaries, and
 [scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention) for source
-verification and manual-source fallback. No tuning option is implemented here.
+verification and manual-source fallback. This resident benchmark does not enable
+tuning; the separate [finite tuning example](cuda.md#optional-autotuning) does.
 
 ### Measured resident and scratch comparisons
 

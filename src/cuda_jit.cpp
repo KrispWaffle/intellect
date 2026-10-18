@@ -1,9 +1,18 @@
 #include "cuda_jit.hpp"
 #include "cuda_access.hpp"
 #include "cuda_runtime_internal.hpp"
+#include "cuda_tune_cache.hpp"
+#include "cuda_tune_test.hpp"
+#include "render/cuda.hpp"
+#include "cuda_tune_build.hpp"
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <variant>
@@ -12,24 +21,109 @@
 #include <nvrtc.h>
 #endif
 
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+namespace cuda_detail::test {
+struct ScopedTuneProbe::Impl {
+  struct Advance { TuneCheckpoint point; size_t remaining; double ms; };
+  TuneCounters counts;
+  std::vector<Advance> advances;
+  size_t compile_failure = 0, sample = 0;
+  bool mismatch = false;
+  double clock_ms = 0;
+  std::optional<std::array<double, 6>> durations;
+};
+namespace { thread_local ScopedTuneProbe *tune_probe = nullptr; }
+ScopedTuneProbe::ScopedTuneProbe() {
+  if (tune_probe) throw std::logic_error("cuda tune probe: nested scope");
+  impl = std::make_unique<Impl>(); tune_probe = this;
+}
+ScopedTuneProbe::~ScopedTuneProbe() noexcept { tune_probe = nullptr; }
+TuneCounters ScopedTuneProbe::counters() const noexcept { return impl->counts; }
+void ScopedTuneProbe::advance_clock(TuneCheckpoint point, std::chrono::milliseconds ms,
+                                    size_t occurrence) {
+  if (point >= TuneCheckpoint::Count || ms.count() < 0 || !occurrence)
+    throw std::invalid_argument("cuda tune probe: invalid clock checkpoint");
+  impl->advances.push_back({point, occurrence, static_cast<double>(ms.count())});
+}
+void ScopedTuneProbe::fail_candidate_compile(size_t occurrence) {
+  if (!occurrence) throw std::invalid_argument("cuda tune probe: zero occurrence");
+  impl->compile_failure = occurrence;
+}
+void ScopedTuneProbe::force_mismatch() { impl->mismatch = true; }
+void ScopedTuneProbe::sample_durations(const std::array<double, 6> &v) {
+  impl->durations = v; impl->sample = 0;
+}
+struct TuneProbeAccess {
+  static void count(uint64_t TuneCounters::*field) noexcept {
+    if (tune_probe) ++(tune_probe->impl->counts.*field);
+  }
+  static void module(int delta) noexcept {
+    if (!tune_probe) return;
+    auto &c = tune_probe->impl->counts;
+    if (delta > 0) ++c.live_modules;
+    else if (c.live_modules) --c.live_modules;
+    c.peak_modules = std::max(c.peak_modules, c.live_modules);
+  }
+  static void storage(size_t bytes, bool add) noexcept {
+    if (!tune_probe) return;
+    auto &c = tune_probe->impl->counts;
+    if (add) c.live_trial_bytes += bytes;
+    else c.live_trial_bytes -= bytes;
+    c.peak_trial_bytes = std::max(c.peak_trial_bytes, c.live_trial_bytes);
+  }
+  static void host(size_t bytes) noexcept {
+    if (tune_probe) tune_probe->impl->counts.host_staging_bytes = bytes;
+  }
+  static double clock() noexcept { return tune_probe ? tune_probe->impl->clock_ms : 0; }
+  static void checkpoint(TuneCheckpoint point) noexcept {
+    if (!tune_probe) return;
+    auto &p = *tune_probe->impl;
+    ++p.counts.checkpoints[static_cast<size_t>(point)];
+    for (auto &a : p.advances)
+      if (a.point == point && a.remaining && !--a.remaining) p.clock_ms += a.ms;
+  }
+  static bool compile_failure() noexcept {
+    if (!tune_probe || !tune_probe->impl->compile_failure) return false;
+    if (--tune_probe->impl->compile_failure) return false;
+    ++tune_probe->impl->counts.injected_compile_failures; return true;
+  }
+  static bool mismatch() noexcept {
+    if (!tune_probe || !tune_probe->impl->mismatch) return false;
+    tune_probe->impl->mismatch = false;
+    ++tune_probe->impl->counts.forced_mismatches; return true;
+  }
+  static double sample(double real, bool tile) noexcept {
+    if (!tune_probe) return real;
+    auto &p = *tune_probe->impl;
+    size_t i = p.sample++;
+    if (i < 6) p.counts.sample_tile16[i] = tile;
+    return p.durations && i < 6 ? (*p.durations)[i] : real;
+  }
+};
+void record_module_unload() noexcept { TuneProbeAccess::module(-1); }
+}
+#define TUNE_COUNT(field) cuda_detail::test::TuneProbeAccess::count(&cuda_detail::test::TuneCounters::field)
+#define TUNE_MODULE(delta) cuda_detail::test::TuneProbeAccess::module(delta)
+#define TUNE_STORAGE(bytes, add) cuda_detail::test::TuneProbeAccess::storage(bytes, add)
+#define TUNE_HOST(bytes) cuda_detail::test::TuneProbeAccess::host(bytes)
+#define TUNE_POINT(budget, point) (budget).checkpoint(cuda_detail::test::TuneCheckpoint::point)
+#else
+#define TUNE_COUNT(field) ((void)0)
+#define TUNE_MODULE(delta) ((void)0)
+#define TUNE_STORAGE(bytes, add) ((void)0)
+#define TUNE_HOST(bytes) ((void)0)
+#define TUNE_POINT(budget, point) (budget).checkpoint()
+#endif
+
 namespace {
-[[noreturn]] void reject(const std::string &s) {
-  throw std::invalid_argument("cuda jit: " + s);
-}
-[[noreturn]] void fail(const std::string &s) {
-  throw std::runtime_error("cuda jit: " + s);
-}
-const float *storage(const BufferBinding &b,
-                     const std::shared_ptr<const Tensor> &t) {
-  if (!t || !std::holds_alternative<float *>(t->data))
-    reject("input must have array storage");
-  if (t->shape != b.shape || t->numel < 0 ||
-      static_cast<size_t>(t->numel) != b.numel ||
-      t->strides != contiguous_strides(b.shape))
-    reject("input shape, numel or contiguous strides changed");
+[[noreturn]] void reject(const std::string &s) { throw std::invalid_argument("cuda jit: " + s); }
+[[noreturn]] void fail(const std::string &s) { throw std::runtime_error("cuda jit: " + s); }
+const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
+  if (!t || !std::holds_alternative<float *>(t->data)) reject("input must have array storage");
+  if (t->shape != b.shape || t->numel < 0 || static_cast<size_t>(t->numel) != b.numel ||
+      t->strides != contiguous_strides(b.shape)) reject("input shape, numel or contiguous strides changed");
   auto p = std::get<float *>(t->data);
-  if (!p && b.numel)
-    reject("input has no storage");
+  if (!p && b.numel) reject("input has no storage");
   return p;
 }
 const BufferBinding &input_binding(const std::vector<BufferBinding> &bindings, size_t i) {
@@ -47,29 +141,67 @@ using Clock = std::chrono::steady_clock;
 using cuda_detail::check;
 using cuda_detail::ContextOperation;
 using cuda_detail::ContextState;
+using cuda_detail::CudaTuneCandidate;
+using cuda_detail::ScratchAllocationPlan;
+using cuda_detail::plan_scratch;
+using cuda_detail::validate_scratch_plan;
+constexpr const char *unresolved_cleanup = "unreleased CUDA resources on context";
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 void rtc(nvrtcResult r, const char *api) {
-  if (r != NVRTC_SUCCESS)
-    fail(std::string(api) + ": " + nvrtcGetErrorString(r));
+  if (r != NVRTC_SUCCESS) fail(std::string(api) + ": " + nvrtcGetErrorString(r));
 }
 struct Program {
   nvrtcProgram value = nullptr;
   ~Program() { if (value) nvrtcDestroyProgram(&value); }
 };
+struct BudgetExpired {};
+struct Budget {
+  Clock::time_point start = Clock::now();
+  double limit, offset = 0;
+  CudaTuneInfo &info;
+  Budget(double ms, CudaTuneInfo &i) : limit(ms), info(i) {
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    offset = cuda_detail::test::TuneProbeAccess::clock();
+#endif
+  }
+  double duration() const noexcept {
+    double ms = elapsed(start);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    ms += cuda_detail::test::TuneProbeAccess::clock() - offset;
+#endif
+    return ms;
+  }
+  bool expired() noexcept {
+    info.elapsed_ms = duration();
+    if (info.elapsed_ms >= limit) info.budget_exceeded = true;
+    return info.budget_exceeded;
+  }
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  void checkpoint(cuda_detail::test::TuneCheckpoint point) {
+    cuda_detail::test::TuneProbeAccess::checkpoint(point);
+#else
+  void checkpoint() {
+#endif
+    if (expired()) throw BudgetExpired{};
+  }
+};
 struct Allocations {
   std::vector<cuda_detail::DeviceAllocation> slots;
   bool prepared = false;
-  void clear(ContextOperation &operation) noexcept {
-    for (auto &slot : slots) slot.clear(operation);
-    slots.clear();
-    prepared = false;
+  CUresult clear(ContextOperation &operation) noexcept {
+    CUresult first = CUDA_SUCCESS;
+    for (auto &slot : slots) {
+      auto result = slot.clear(operation);
+      if (first == CUDA_SUCCESS) first = result;
+    }
+    slots.clear(); prepared = false;
+    return first;
   }
   void abandon() noexcept {
     for (auto &slot : slots) slot.abandon();
-    slots.clear();
-    prepared = false;
+    slots.clear(); prepared = false;
   }
   void allocate(ContextOperation &operation, const std::shared_ptr<ContextState> &state,
                 std::span<const size_t> sizes) {
@@ -77,14 +209,10 @@ struct Allocations {
     slots.reserve(sizes.size());
     try {
       for (auto size : sizes) {
-        slots.emplace_back(state);
-        slots.back().allocate(operation, size);
+        slots.emplace_back(state); slots.back().allocate(operation, size);
       }
       prepared = true;
-    } catch (...) {
-      clear(operation);
-      throw;
-    }
+    } catch (...) { clear(operation); throw; }
   }
 };
 struct RunCleanup {
@@ -92,46 +220,109 @@ struct RunCleanup {
   CUstream stream;
   Allocations &host, &scratch;
   bool finished = false;
+  CUresult released = CUDA_SUCCESS;
   ~RunCleanup() noexcept {
-    if (finished) return;
+    if (!finished) drain();
+  }
+  CUresult drain() noexcept {
     auto result = cuda_detail::stream_sync(stream);
     cuda_detail::cleanup_result(result, operation.state());
     if (result == CUDA_SUCCESS) {
-      host.clear(operation);
-      scratch.clear(operation);
-    } else {
-      host.abandon();
-      scratch.abandon();
-    }
+      released = host.clear(operation);
+      auto r = scratch.clear(operation);
+      if (released == CUDA_SUCCESS) released = r;
+    } else { host.abandon(); scratch.abandon(); }
+    finished = true; return result;
   }
   void finish() {
-    auto result = cuda_detail::stream_sync(stream);
-    cuda_detail::cleanup_result(result, operation.state());
-    if (result == CUDA_SUCCESS) {
-      host.clear(operation);
-      scratch.clear(operation);
-    } else {
-      host.abandon();
-      scratch.abandon();
-    }
-    finished = true;
-    check(result, "cuStreamSynchronize execution", &operation.state());
+    check(drain(), "cuStreamSynchronize execution", &operation.state());
+    check(released, "cuMemFree execution", &operation.state());
     operation.state().healthy();
   }
 };
+void copy_htod(ContextOperation &op, CUdeviceptr dst, const void *src, size_t bytes) {
+  if (!bytes) return;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
+#endif
+  auto r = cuMemcpyHtoD(dst, src, bytes);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, bytes);
+#endif
+  check(r, "cuMemcpyHtoD", &op.state());
+}
+void copy_dtoh(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes) {
+  if (!bytes) return;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
+#endif
+  auto r = cuMemcpyDtoH(dst, src, bytes);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
+#endif
+  check(r, "cuMemcpyDtoH", &op.state());
+}
+void copy_dtod(ContextOperation &op, CUdeviceptr dst, CUdeviceptr src, size_t bytes) {
+  if (!bytes) return;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoD);
+#endif
+  auto r = cuMemcpyDtoD(dst, src, bytes);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoD, bytes);
+#endif
+  check(r, "cuMemcpyDtoD", &op.state());
+}
+struct Executable {
+  GeneratedKernel kernel;
+  std::vector<KernelLaunch> launches;
+  std::shared_ptr<const cuda_detail::CudaAccessPlan> access;
+  CudaScratchInfo scratch;
+  CUmodule module = nullptr;
+  std::vector<CUfunction> functions;
+  Allocations retained_scratch;
+  Executable(GeneratedKernel k, std::shared_ptr<const cuda_detail::CudaAccessPlan> a)
+      : kernel(std::move(k)), launches(kernel.launches), access(std::move(a)),
+        scratch{access->logical_bytes(), access->physical_bytes(),
+                access->allocation().slot_bytes.size(), access->verified_access()} {}
+  CUresult clear(ContextOperation &op) noexcept {
+    auto released = retained_scratch.clear(op);
+    if (module) {
+      auto result = cuda_detail::unload_module(module, op.state());
+      if (result != CUDA_SUCCESS) return result;
+      module = nullptr; TUNE_MODULE(-1);
+    }
+    return released;
+  }
+  void retire(ContextOperation &op) noexcept {
+    if (clear(op) != CUDA_SUCCESS && module) {
+      cuda_detail::retain_module(op.state(), module); module = nullptr;
+    }
+  }
+};
+std::vector<CUdeviceptr> scratch_pointers(size_t count, const Executable &e, const Allocations &a) {
+  std::vector<CUdeviceptr> result(count);
+  const auto &mapping = e.access->allocation().binding_slots;
+  for (size_t i = 0; i < count; ++i)
+    if (mapping[i]) result[i] = a.slots[*mapping[i]].pointer();
+  return result;
+}
+std::vector<void *> arguments(std::vector<CUdeviceptr> &pointers) {
+  std::vector<void *> result(pointers.size());
+  for (size_t i = 0; i < result.size(); ++i) result[i] = &pointers[i];
+  return result;
+}
 #endif
 }
 
 struct CudaJitKernel::Impl {
-  GeneratedKernel kernel;
   CudaJitOptions options;
   std::shared_ptr<CudaContext::Impl> owner;
-  std::shared_ptr<const cuda_detail::CudaAccessPlan> access;
   std::vector<BufferBinding> bindings;
-  CudaScratchInfo scratch;
+  std::shared_ptr<const cuda_detail::CudaAccessPlan> requested_access;
   mutable CudaTimings times;
-  using Replacement = std::variant<std::span<const float>,
-                                   std::shared_ptr<const Tensor>>;
+  mutable CudaTuneInfo tune;
+  using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   const float *input_data(size_t i) const {
     const auto &r = replacements[i];
@@ -143,68 +334,155 @@ struct CudaJitKernel::Impl {
     times.allocation_ms = times.upload_ms = times.execution_ms = times.download_ms = 0;
   }
 #if INTELLECT_ENABLE_CUDA
-  CUmodule module = nullptr;
+  mutable std::unique_ptr<Executable> executable;
+  mutable std::array<std::unique_ptr<Executable>, 2> deferred_cleanup;
   CUstream stream = nullptr;
   CUevent start = nullptr, stop = nullptr;
-  std::vector<CUfunction> functions;
+  cuda_detail::CudaTuneIdentity identity{};
+  std::vector<std::string> compiler_options;
+  std::optional<cuda_detail::CudaSemanticKey> key;
   std::vector<size_t> host_sizes;
-  mutable Allocations retained_host, retained_scratch;
-  std::vector<CUdeviceptr> pointers(const Allocations &scratch_allocations) const {
-    std::vector<CUdeviceptr> result(bindings.size());
-    const auto &mapping = access->allocation().binding_slots;
-    for (size_t i = 0; i < result.size(); ++i)
-      if (mapping[i]) result[i] = scratch_allocations.slots[*mapping[i]].pointer();
-    return result;
-  }
-  void execute(ContextOperation &operation, std::vector<void *> &args) const {
-    check(cuEventRecord(start, stream), "cuEventRecord", &operation.state());
-    for (size_t i = 0; i < functions.size(); ++i) {
-      const auto &launch = kernel.launches[i];
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-      if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
-        check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuLaunchKernel injected", &operation.state());
-      cuda_detail::test::record_call(cuda_detail::test::DriverCall::Launch);
-#endif
-      check(cuLaunchKernel(functions[i], launch.grid_x, 1, 1, launch.block_x, 1, 1,
-                           launch.shared_bytes, stream, args.data(), nullptr),
-            "cuLaunchKernel", &operation.state());
-    }
-    check(cuEventRecord(stop, stream), "cuEventRecord", &operation.state());
-    cuda_detail::execution_sync(operation, stop);
-    float ms;
-    check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime", &operation.state());
-    times.execution_ms = ms;
-  }
+  mutable Allocations retained_host;
+  void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
+  double execute(ContextOperation &, const Executable &, std::vector<void *> &, Budget * = nullptr) const;
+  void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
   ~Impl() noexcept {
-    if (!owner || (!module && !stream && !start && !stop &&
-                   retained_host.slots.empty() && retained_scratch.slots.empty())) return;
+    if (!owner || (!stream && !start && !stop && retained_host.slots.empty() &&
+        (!executable || (!executable->module && executable->retained_scratch.slots.empty())) &&
+        !deferred_cleanup[0] && !deferred_cleanup[1])) return;
     try {
       ContextOperation operation(owner->state, true);
       auto drained = stream ? cuda_detail::stream_sync(stream) : CUDA_SUCCESS;
       cuda_detail::cleanup_result(drained, operation.state());
-      if (drained == CUDA_SUCCESS) {
-        retained_host.clear(operation);
-        retained_scratch.clear(operation);
-      } else {
+      if (drained == CUDA_SUCCESS) retained_host.clear(operation);
+      else {
         retained_host.abandon();
-        retained_scratch.abandon();
+        if (executable) executable->retained_scratch.abandon();
+      }
+      if (executable) executable->retire(operation);
+      for (auto &e : deferred_cleanup) if (e) {
+        e->retire(operation); --operation.state().deferred_modules;
       }
       if (start) cuda_detail::cleanup_result(cuEventDestroy(start), operation.state());
       if (stop) cuda_detail::cleanup_result(cuEventDestroy(stop), operation.state());
       if (stream) cuda_detail::cleanup_result(cuStreamDestroy(stream), operation.state());
-      if (module) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-        cuda_detail::test::record_call(cuda_detail::test::DriverCall::ModuleUnload);
-#endif
-        cuda_detail::cleanup_result(cuModuleUnload(module), operation.state());
-      }
     } catch (...) {
       retained_host.abandon();
-      retained_scratch.abandon();
+      if (executable) executable->retained_scratch.abandon();
     }
   }
+#else
+  GeneratedKernel kernel;
+  CudaScratchInfo scratch;
 #endif
 };
+
+#if INTELLECT_ENABLE_CUDA
+void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e,
+                                           Budget *budget, CudaTimings *initial) const {
+  auto point = [&](bool) {
+    if (budget && budget->expired()) throw BudgetExpired{};
+  };
+  if (budget) TUNE_POINT(*budget, BeforeCompile);
+  for (const auto &l : e.launches)
+    if (l.grid_x > static_cast<unsigned>(identity.max_grid_x) ||
+        l.block_x > static_cast<unsigned>(identity.max_block_x) ||
+        l.block_x > static_cast<unsigned>(identity.max_threads_per_block) ||
+        l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
+      reject("launch exceeds device limits");
+  point(false);
+  if (budget) {
+    if (tune.extra_compiles >= 2) fail("candidate compile limit");
+    ++tune.extra_compiles; TUNE_COUNT(candidate_compiles);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    if (cuda_detail::test::TuneProbeAccess::compile_failure()) fail("candidate compile injected");
+#endif
+  }
+  Program program;
+  auto t = Clock::now();
+  rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
+      "nvrtcCreateProgram");
+  point(true);
+  std::vector<const char *> opts;
+  for (const auto &s : compiler_options) opts.push_back(s.c_str());
+  point(false);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+#endif
+  auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
+  point(true);
+  size_t log_size = 0;
+  point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
+  std::string log(log_size, '\0');
+  point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
+  if (result != NVRTC_SUCCESS)
+    fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
+  size_t size = 0;
+  point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
+  std::vector<char> ptx(size);
+  point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
+  if (initial) initial->nvrtc_ms = elapsed(t);
+  t = Clock::now();
+  char error_log[8192]{};
+  CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
+  void *jit_values[] = {error_log, reinterpret_cast<void *>(sizeof(error_log))};
+  point(false);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::ModuleLoad);
+#endif
+  auto loaded = cuModuleLoadDataEx(&e.module, ptx.data(), 2, jit_opts, jit_values);
+  if (e.module) TUNE_MODULE(1);
+  if (loaded != CUDA_SUCCESS) {
+    try { check(loaded, "cuModuleLoadDataEx", &op.state()); }
+    catch (const std::exception &ex) { fail(std::string(ex.what()) + "\n" + error_log); }
+  }
+  point(true);
+  for (const auto &l : e.launches) {
+    CUfunction fn;
+    point(false);
+    check(cuModuleGetFunction(&fn, e.module, l.entry_name.c_str()), "cuModuleGetFunction", &op.state());
+    point(true);
+    int threads, shared, dynamic;
+    point(false);
+    check(cuFuncGetAttribute(&threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "cuFuncGetAttribute", &op.state());
+    point(true); point(false);
+    check(cuFuncGetAttribute(&shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", &op.state());
+    point(true); point(false);
+    check(cuFuncGetAttribute(&dynamic, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", &op.state());
+    point(true);
+    if (threads < 0 || shared < 0 || dynamic < 0 ||
+        l.block_x > static_cast<unsigned>(threads) || l.shared_bytes > static_cast<unsigned>(dynamic) ||
+        static_cast<uint64_t>(shared) + l.shared_bytes > static_cast<unsigned>(identity.max_shared_bytes_per_block))
+      reject("launch exceeds loaded-function limits");
+    e.functions.push_back(fn);
+  }
+  if (initial) initial->module_load_ms = elapsed(t);
+  point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+  if (budget) TUNE_POINT(*budget, AfterCompile);
+}
+double CudaJitKernel::Impl::execute(ContextOperation &op, const Executable &e,
+                                   std::vector<void *> &args, Budget *budget) const {
+  auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
+  point(); check(cuEventRecord(start, stream), "cuEventRecord", &op.state()); point();
+  for (size_t i = 0; i < e.functions.size(); ++i) {
+    const auto &l = e.launches[i];
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
+      check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuLaunchKernel injected", &op.state());
+    cuda_detail::test::record_call(cuda_detail::test::DriverCall::Launch);
+#endif
+    point();
+    check(cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
+                         l.shared_bytes, stream, args.data(), nullptr), "cuLaunchKernel", &op.state());
+    point();
+  }
+  point(); check(cuEventRecord(stop, stream), "cuEventRecord", &op.state()); point();
+  point(); cuda_detail::execution_sync(op, stop); point();
+  float ms;
+  point(); check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime", &op.state()); point();
+  return ms;
+}
+#endif
 
 CudaJitKernel::CudaJitKernel(std::unique_ptr<Impl> p) : impl(std::move(p)) {}
 CudaJitKernel::~CudaJitKernel() noexcept = default;
@@ -235,214 +513,553 @@ CudaAvailability CudaJitKernel::availability(int device) {
 #endif
 }
 CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
-                                    const GenerateOptions &g,
-                                    const CudaJitOptions &o) {
+                                    const GenerateOptions &g, const CudaJitOptions &o) {
   return compile(generate(output, g), o);
 }
-CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel,
-                                    const CudaJitOptions &options) {
+CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
+  if (options.tune.budget.count() < 0 || options.tune.budget.count() > 5000)
+    reject("tuning budget must be between 0 and 5000 milliseconds");
 #if INTELLECT_ENABLE_CUDA
   if (options.context && !options.context->impl)
     throw std::logic_error("cuda jit: explicit context was moved from");
-  auto access = cuda_detail::prepare_cuda_access(kernel, options.reuse_scratch);
-  for (const auto &binding : kernel.bindings)
-    if (binding.role == BufferRole::Input) storage(binding, binding.input);
+  auto access = cuda_detail::prepare_cuda_access(kernel,
+      cuda_detail::CudaAccessRequest{options.reuse_scratch, options.tune.enabled});
+  for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
   auto context = options.context ? *options.context : CudaContext::create(options.device);
   auto p = std::make_unique<Impl>();
-  p->owner = context.impl;
-  p->kernel = std::move(kernel);
-  p->bindings = p->kernel.bindings;
-  p->options = options;
-  p->access = std::move(access);
-  p->scratch = {p->access->logical_bytes(), p->access->physical_bytes(),
-                p->access->allocation().slot_bytes.size(), p->access->verified_access()};
+  p->owner = context.impl; p->options = options;
+  p->bindings = kernel.bindings; p->requested_access = access;
+  p->executable = std::make_unique<Executable>(std::move(kernel), access);
   p->replacements.resize(p->bindings.size());
-  if (p->kernel.launches.empty()) {
-    std::lock_guard lock(p->owner->state->mutex);
-    p->owner->state->healthy();
+  if (options.tune.enabled) {
+    p->tune.state = access->tuning_eligible() ? CudaTuneState::Pending : CudaTuneState::Skipped;
+    if (p->tune.state == CudaTuneState::Skipped) p->tune.reason = "ineligible or unverified source";
+  }
+  if (p->executable->launches.empty()) {
+    std::lock_guard lock(p->owner->state->mutex); p->owner->state->healthy();
     return CudaJitKernel(std::move(p));
   }
   p->host_sizes.resize(p->bindings.size());
   for (size_t i = 0; i < p->bindings.size(); ++i)
-    if (p->bindings[i].role != BufferRole::Scratch)
-      p->host_sizes[i] = p->bindings[i].byte_size;
-  ContextOperation operation(p->owner->state);
-  auto state = p->owner->state.get();
-  auto device = state->device;
-  int major, minor, grid, block, threads, shared;
-  check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device), "cuDeviceGetAttribute", state);
-  check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device), "cuDeviceGetAttribute", state);
-  check(cuDeviceGetAttribute(&grid, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, device), "cuDeviceGetAttribute", state);
-  check(cuDeviceGetAttribute(&block, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X, device), "cuDeviceGetAttribute", state);
-  check(cuDeviceGetAttribute(&threads, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, device), "cuDeviceGetAttribute", state);
-  check(cuDeviceGetAttribute(&shared, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK, device), "cuDeviceGetAttribute", state);
-  for (const auto &l : p->kernel.launches)
-    if (l.grid_x > static_cast<unsigned>(grid) ||
-        l.block_x > static_cast<unsigned>(block) ||
-        l.block_x > static_cast<unsigned>(threads) ||
-        l.shared_bytes > static_cast<unsigned>(shared))
-      reject("launch exceeds device limits");
+    if (p->bindings[i].role != BufferRole::Scratch) p->host_sizes[i] = p->bindings[i].byte_size;
+  ContextOperation op(p->owner->state);
+  auto &id = p->identity;
+  auto attr = [&](int &value, CUdevice_attribute a) {
+    check(cuDeviceGetAttribute(&value, a, op.state().device), "cuDeviceGetAttribute", &op.state());
+  };
+  attr(id.compute_major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR);
+  attr(id.compute_minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR);
+  attr(id.max_grid_x, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X);
+  attr(id.max_block_x, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X);
+  attr(id.max_threads_per_block, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK);
+  attr(id.max_shared_bytes_per_block, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK);
   int n = 0;
   rtc(nvrtcGetNumSupportedArchs(&n), "nvrtcGetNumSupportedArchs");
   std::vector<int> archs(n);
   rtc(nvrtcGetSupportedArchs(archs.data()), "nvrtcGetSupportedArchs");
-  int target = 0;
-  for (int a : archs) if (a <= major * 10 + minor) target = std::max(target, a);
-  if (!target) fail("NVRTC has no compatible compute target");
-  Program program;
-  auto t = Clock::now();
-  rtc(nvrtcCreateProgram(&program.value, p->kernel.source.c_str(), "kernel.cu",
-                         0, nullptr, nullptr), "nvrtcCreateProgram");
-  std::string arch = "--gpu-architecture=compute_" + std::to_string(target);
-  const char *opts[] = {arch.c_str(), "--fmad=false", "--ftz=false",
-                        "--prec-div=true", "--std=c++11"};
-  auto result = nvrtcCompileProgram(program.value, 5, opts);
-  size_t log_size = 0;
-  rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize");
-  std::string log(log_size, '\0');
-  rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog");
-  if (result != NVRTC_SUCCESS)
-    fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
-  size_t size = 0;
-  rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize");
-  std::vector<char> ptx(size);
-  rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX");
-  p->times.nvrtc_ms = elapsed(t);
-  t = Clock::now();
-  char error_log[8192]{};
-  CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
-  void *jit_values[] = {error_log, reinterpret_cast<void *>(sizeof(error_log))};
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-  cuda_detail::test::record_call(cuda_detail::test::DriverCall::ModuleLoad);
-#endif
-  auto loaded = cuModuleLoadDataEx(&p->module, ptx.data(), 2, jit_opts, jit_values);
-  if (loaded != CUDA_SUCCESS) {
-    try { check(loaded, "cuModuleLoadDataEx", state); }
-    catch (const std::exception &e) { fail(std::string(e.what()) + "\n" + error_log); }
+  for (int a : archs) if (a <= id.compute_major * 10 + id.compute_minor)
+    id.compute_target = std::max(id.compute_target, a);
+  if (!id.compute_target) fail("NVRTC has no compatible compute target");
+  p->compiler_options = {"--gpu-architecture=compute_" + std::to_string(id.compute_target),
+      "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+  if (p->tune.state == CudaTuneState::Pending) {
+    rtc(nvrtcVersion(&id.nvrtc_major, &id.nvrtc_minor), "nvrtcVersion");
+    check(cuDriverGetVersion(&id.driver_version), "cuDriverGetVersion", &op.state());
+    CUuuid uuid;
+    check(cuDeviceGetUuid(&uuid, op.state().device), "cuDeviceGetUuid", &op.state());
+    std::memcpy(id.device_uuid.data(), uuid.bytes, id.device_uuid.size());
+    id.nvrtc_options = p->compiler_options; id.reuse_scratch = options.reuse_scratch;
+    id.versions = {cuda_detail::cuda_key_serializer_version, cuda_detail::cuda_key_numerical_version,
+        cuda_detail::cuda_key_planner_version, cuda_detail::cuda_key_passes_version,
+        cuda_detail::cuda_key_codegen_version, cuda_detail::cuda_key_candidates_version,
+        cuda_detail::cuda_key_allocator_version, cuda_tune_host_build};
+    p->key = access->tuning_key(id);
+    if (!p->key) { p->tune.state = CudaTuneState::Skipped; p->tune.reason = "semantic key admission limit"; }
   }
-  for (const auto &l : p->kernel.launches) {
-    CUfunction fn;
-    check(cuModuleGetFunction(&fn, p->module, l.entry_name.c_str()), "cuModuleGetFunction", state);
-    int max_threads, static_shared, dynamic_shared;
-    check(cuFuncGetAttribute(&max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "cuFuncGetAttribute", state);
-    check(cuFuncGetAttribute(&static_shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", state);
-    check(cuFuncGetAttribute(&dynamic_shared, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute", state);
-    if (max_threads < 0 || static_shared < 0 || dynamic_shared < 0 ||
-        l.block_x > static_cast<unsigned>(max_threads) ||
-        l.shared_bytes > static_cast<unsigned>(dynamic_shared) ||
-        static_cast<uint64_t>(static_shared) + l.shared_bytes > static_cast<unsigned>(shared))
-      reject("launch exceeds loaded-function limits");
-    p->functions.push_back(fn);
+  bool compiled = false;
+  if (p->key && op.state().unresolved()) {
+    // A cached selection loads another optional module; wait until older releases succeed.
+    p->tune.state = CudaTuneState::Fallback; p->tune.reason = unresolved_cleanup;
+  } else if (p->key) {
+    TUNE_COUNT(cache_lookups);
+    if (auto decision = cuda_detail::cuda_tune_cache().find(*p->key)) {
+      std::unique_ptr<Executable> selected;
+      auto cached_start = Clock::now();
+      bool compile_started = false;
+      try {
+        auto code = access->candidate(decision->candidate, p->executable->kernel.kernel_name,
+                                      options.reuse_scratch);
+        selected = std::make_unique<Executable>(std::move(code.generated), std::move(code.access));
+        compile_started = true;
+        p->compile_executable(op, *selected, nullptr, &p->times);
+        p->executable.swap(selected);
+        p->tune.state = CudaTuneState::CacheHit; p->tune.reason = "validated cached decision";
+        TUNE_COUNT(cache_hits); TUNE_COUNT(publications); compiled = true;
+      } catch (const std::exception &e) {
+        auto unloaded = selected ? selected->clear(op) : CUDA_SUCCESS;
+        if (unloaded != CUDA_SUCCESS) {
+          p->deferred_cleanup[0].swap(selected); ++op.state().deferred_modules;
+        }
+        check(unloaded, "cuModuleUnload cached selection", &op.state());
+        auto drained = cuda_detail::stream_sync(nullptr);
+        check(drained, "cuStreamSynchronize cached selection", &op.state());
+        op.state().healthy();
+        cuda_detail::cuda_tune_cache().erase(*p->key);
+        p->tune.state = compile_started ? CudaTuneState::Fallback : CudaTuneState::Pending;
+        p->tune.reason = e.what();
+        if (compile_started) {
+          p->tune.extra_compiles = 1; p->tune.elapsed_ms = elapsed(cached_start);
+          TUNE_COUNT(candidate_compiles);
+        }
+      }
+    }
   }
-  p->times.module_load_ms = elapsed(t);
-  check(cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate", state);
-  check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", state);
-  check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", state);
-  operation.finish();
-  return CudaJitKernel(std::move(p));
+  if (!compiled) p->compile_executable(op, *p->executable, nullptr, &p->times);
+  check(cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate", &op.state());
+  check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+  check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+  op.finish(); return CudaJitKernel(std::move(p));
 #else
-  (void)kernel; (void)options;
-  fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
+  (void)kernel; fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
-const GeneratedKernel &CudaJitKernel::generated() const { return checked().kernel; }
+const GeneratedKernel &CudaJitKernel::generated() const {
+#if INTELLECT_ENABLE_CUDA
+  return checked().executable->kernel;
+#else
+  return checked().kernel;
+#endif
+}
 const CudaTimings &CudaJitKernel::timings() const { return checked().times; }
+const CudaTuneInfo &CudaJitKernel::tuning() const { return checked().tune; }
 CudaContext CudaJitKernel::context() const { return CudaContext(checked().owner); }
-const CudaScratchInfo &CudaJitKernel::scratch_info() const { return checked().scratch; }
+const CudaScratchInfo &CudaJitKernel::scratch_info() const {
+#if INTELLECT_ENABLE_CUDA
+  return checked().executable->scratch;
+#else
+  return checked().scratch;
+#endif
+}
 void CudaJitKernel::bind_input(size_t i, std::span<const float> values) {
   const auto &b = input_binding(checked().bindings, i);
-  if (values.size() != b.numel || (!values.data() && b.numel))
-    reject("replacement input size or storage is invalid");
+  if (values.size() != b.numel || (!values.data() && b.numel)) reject("replacement input size or storage is invalid");
   impl->replacements[i] = values;
 }
 void CudaJitKernel::bind_input(size_t i, std::shared_ptr<const Tensor> input) {
-  storage(input_binding(checked().bindings, i), input);
-  impl->replacements[i] = std::move(input);
+  storage(input_binding(checked().bindings, i), input); impl->replacements[i] = std::move(input);
 }
 void CudaJitKernel::reset_inputs() {
-  checked();
-  for (auto &r : impl->replacements) r.reset();
+  checked(); for (auto &r : impl->replacements) r.reset();
 }
+
+#if INTELLECT_ENABLE_CUDA
+namespace {
+constexpr size_t tune_storage_limit = 64 * 1024 * 1024;
+constexpr size_t guard_bytes = 64;
+constexpr uint8_t guard_value = 0xa5;
+struct TuneAdmission : std::runtime_error { using std::runtime_error::runtime_error; };
+void add_storage(size_t &total, size_t n) {
+  if (n > tune_storage_limit - total) throw TuneAdmission("workspace admission limit");
+  total += n;
+}
+size_t guarded_size(size_t n) {
+  if (!n) return 0;
+  if (n > tune_storage_limit - 2 * guard_bytes) throw TuneAdmission("workspace admission limit");
+  return n + 2 * guard_bytes;
+}
+bool same_mapping(const ScratchAllocationPlan &a, const ScratchAllocationPlan &b) {
+  return a.binding_slots == b.binding_slots && a.slot_bytes == b.slot_bytes;
+}
+bool output_equal(const uint8_t *a, const uint8_t *b, size_t bytes) {
+  for (size_t i = 0; i < bytes; i += sizeof(uint32_t)) {
+    uint32_t x, y;
+    std::memcpy(&x, a + i, 4); std::memcpy(&y, b + i, 4);
+    auto nan = [](uint32_t n) { return (n & 0x7fffffffU) > 0x7f800000U; };
+    if (x != y && !(nan(x) && nan(y))) return false;
+  }
+  return true;
+}
+struct TrialWorkspace {
+  Allocations allocations;
+  std::vector<size_t> sizes;
+  std::vector<std::optional<size_t>> inputs;
+  std::vector<std::vector<uint8_t>> expected_inputs;
+  size_t reference = 0, candidate = 0, device_bytes = 0, allocated_bytes = 0, host_bytes = 0;
+  std::array<std::vector<size_t>, 3> scratch;
+  std::vector<uint8_t> staging, expected_output;
+  size_t add(size_t bytes) {
+    auto index = sizes.size(); sizes.push_back(bytes);
+    add_storage(device_bytes, guarded_size(bytes)); return index;
+  }
+  CUdeviceptr pointer(size_t i) const {
+    return sizes[i] ? allocations.slots[i].pointer() + guard_bytes : 0;
+  }
+  CUresult clear(ContextOperation &op, bool drained) noexcept {
+    auto released = CUDA_SUCCESS;
+    if (drained) released = allocations.clear(op); else allocations.abandon();
+    TUNE_STORAGE(allocated_bytes, false);
+    device_bytes = allocated_bytes = 0;
+    std::vector<cuda_detail::DeviceAllocation>().swap(allocations.slots);
+    std::vector<size_t>().swap(sizes);
+    std::vector<std::optional<size_t>>().swap(inputs);
+    std::vector<std::vector<uint8_t>>().swap(expected_inputs);
+    for (auto &s : scratch) std::vector<size_t>().swap(s);
+    std::vector<uint8_t>().swap(staging);
+    std::vector<uint8_t>().swap(expected_output);
+    TUNE_HOST(0);
+    return released;
+  }
+};
+}
+void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
+                                   const std::vector<CUdeviceptr> &admitted) const {
+  if (tune.state != CudaTuneState::Pending) return;
+  tune.state = CudaTuneState::Fallback;
+  tune.reason = "tuning attempt incomplete";
+  if (!options.tune.budget.count()) {
+    tune.reason = "zero tuning budget"; return;
+  }
+  // Unreleased handles stay bounded to the attempt that failed; no further trial may add more.
+  if (op.state().unresolved()) {
+    tune.reason = unresolved_cleanup; return;
+  }
+  Budget budget(static_cast<double>(options.tune.budget.count()), tune);
+  std::optional<cuda_detail::CudaTuneLease> lease;
+  std::array<std::unique_ptr<Executable>, 2> candidates;
+  struct CandidateCleanup {
+    ContextOperation &op;
+    CUstream stream;
+    std::array<std::unique_ptr<Executable>, 2> &candidates, &deferred;
+    ~CandidateCleanup() noexcept {
+      for (const auto &c : candidates) if (c && c->module) {
+        cuda_detail::cleanup_result(cuda_detail::stream_sync(stream), op.state());
+        cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state());
+        break;
+      }
+      for (auto &c : candidates) if (c) {
+        c->clear(op);
+        if (c->module) for (auto &slot : deferred) if (!slot) {
+          slot.swap(c); ++op.state().deferred_modules; break;
+        }
+        if (c && c->module) { cuda_detail::retain_module(op.state(), c->module); c->module = nullptr; }
+      }
+    }
+  } candidate_cleanup{op, stream, candidates, deferred_cleanup};
+  std::array<Executable *, 2> chosen{};
+  std::array<bool, 2> reuse_requested{};
+  TrialWorkspace workspace;
+  bool completed = false;
+  std::exception_ptr generation_error;
+  std::string measured_reason;
+  size_t winner = 0;
+  double scalar_ms = 0, tile_ms = 0;
+  try {
+    TUNE_POINT(budget, Begin);
+    lease = cuda_detail::cuda_tune_cache().try_begin(*key, identity.device_uuid);
+    if (!lease) throw TuneAdmission("device busy or decision already published");
+    TUNE_COUNT(reservations);
+    auto distinct = plan_scratch(bindings, std::nullopt);
+    validate_scratch_plan(bindings, std::nullopt, distinct);
+    // Preflight a conservative simultaneous set before emitting candidates.
+    size_t pre_device = 0, pre_host = 0, max_staging = 0;
+    for (const auto &b : bindings) {
+      if (b.role == BufferRole::Input) {
+        add_storage(pre_device, guarded_size(b.byte_size)); add_storage(pre_host, b.byte_size);
+        max_staging = std::max(max_staging, guarded_size(b.byte_size));
+      }
+    }
+    for (size_t n : distinct.slot_bytes) {
+      for (size_t i = 0; i < 3; ++i) add_storage(pre_device, guarded_size(n));
+      max_staging = std::max(max_staging, guarded_size(n));
+    }
+    auto output_bytes = bindings.back().byte_size;
+    add_storage(pre_device, guarded_size(output_bytes)); add_storage(pre_device, guarded_size(output_bytes));
+    add_storage(pre_host, output_bytes);
+    max_staging = std::max(max_staging, guarded_size(output_bytes));
+    add_storage(pre_host, max_staging);
+    if (executable->launches.size() > 64) throw TuneAdmission("launch admission limit");
+    for (size_t i = 0; i < 2; ++i) {
+      TUNE_POINT(budget, BeforeGeneration); TUNE_COUNT(generations);
+      cuda_detail::CudaCandidateCode code;
+      try {
+        code = requested_access->candidate(i ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
+                                           executable->kernel.kernel_name, options.reuse_scratch);
+      } catch (const cuda_detail::CudaSourceLimit &) { throw; }
+        catch (const std::logic_error &) { generation_error = std::current_exception(); throw; }
+      TUNE_POINT(budget, AfterGeneration);
+      if (code.generated.launches.size() > 64) throw TuneAdmission("launch admission limit");
+      reuse_requested[i] = code.matches_requested;
+      candidates[i] = std::make_unique<Executable>(std::move(code.generated), std::move(code.access));
+      if (reuse_requested[i]) {
+        candidates[i]->functions = executable->functions;
+        chosen[i] = executable.get();
+      } else {
+        chosen[i] = candidates[i].get();
+        compile_executable(op, *chosen[i], &budget, nullptr);
+      }
+    }
+    workspace.inputs.resize(bindings.size());
+    workspace.expected_inputs.resize(bindings.size());
+    size_t max_bytes = 0;
+    for (size_t i = 0; i < bindings.size(); ++i) if (bindings[i].role == BufferRole::Input) {
+      workspace.inputs[i] = workspace.add(bindings[i].byte_size);
+      add_storage(workspace.host_bytes, bindings[i].byte_size);
+    }
+    workspace.reference = workspace.add(output_bytes);
+    workspace.candidate = workspace.add(output_bytes);
+    std::array<const ScratchAllocationPlan *, 3> mappings{
+        &distinct, &chosen[0]->access->allocation(), &chosen[1]->access->allocation()};
+    for (size_t m = 0; m < 3; ++m)
+      for (size_t n : mappings[m]->slot_bytes) workspace.scratch[m].push_back(workspace.add(n));
+    for (size_t n : workspace.sizes) max_bytes = std::max(max_bytes, guarded_size(n));
+    add_storage(workspace.host_bytes, output_bytes); add_storage(workspace.host_bytes, max_bytes);
+    TUNE_POINT(budget, BeforeAllocate);
+    workspace.staging.resize(max_bytes); workspace.expected_output.resize(output_bytes);
+    for (size_t i = 0; i < bindings.size(); ++i) if (workspace.inputs[i])
+      workspace.expected_inputs[i].resize(bindings[i].byte_size);
+    TUNE_POINT(budget, AfterAllocate);
+    std::vector<size_t> allocation_sizes;
+    for (size_t n : workspace.sizes) allocation_sizes.push_back(guarded_size(n));
+    // Allocate one slot at a time so each blocking allocation has a budget check.
+    workspace.allocations.slots.reserve(allocation_sizes.size());
+    TUNE_HOST(workspace.host_bytes);
+    for (size_t n : allocation_sizes) {
+      TUNE_POINT(budget, BeforeAllocate);
+      workspace.allocations.slots.emplace_back(owner->state);
+      workspace.allocations.slots.back().allocate(op, n);
+      workspace.allocated_bytes += n; TUNE_STORAGE(n, true);
+      TUNE_POINT(budget, AfterAllocate);
+    }
+    auto dtoh = [&](void *dst, CUdeviceptr src, size_t n) {
+      TUNE_POINT(budget, BeforeSnapshot); copy_dtoh(op, dst, src, n); TUNE_POINT(budget, AfterSnapshot);
+    };
+    auto htod = [&](CUdeviceptr dst, const void *src, size_t n) {
+      TUNE_POINT(budget, BeforeSnapshot); copy_htod(op, dst, src, n);
+      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize trial upload", &op.state());
+      TUNE_POINT(budget, AfterSnapshot);
+    };
+    auto dtod = [&](CUdeviceptr dst, CUdeviceptr src, size_t n) {
+      TUNE_POINT(budget, BeforeSnapshot); copy_dtod(op, dst, src, n);
+      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize trial snapshot", &op.state());
+      TUNE_POINT(budget, AfterSnapshot);
+    };
+    for (size_t i = 0; i < bindings.size(); ++i) if (workspace.inputs[i]) {
+      dtod(workspace.pointer(*workspace.inputs[i]), admitted[i], bindings[i].byte_size);
+      dtoh(workspace.expected_inputs[i].data(), workspace.pointer(*workspace.inputs[i]), bindings[i].byte_size);
+    }
+    auto reset = [&] {
+      std::fill(workspace.staging.begin(), workspace.staging.end(), guard_value);
+      for (size_t i = 0; i < workspace.sizes.size(); ++i)
+        htod(workspace.allocations.slots[i].pointer(), workspace.staging.data(), guarded_size(workspace.sizes[i]));
+      for (size_t i = 0; i < bindings.size(); ++i) if (workspace.inputs[i])
+        dtod(workspace.pointer(*workspace.inputs[i]), admitted[i], bindings[i].byte_size);
+    };
+    auto trial_pointers = [&](size_t m, bool reference) {
+      std::vector<CUdeviceptr> ptrs(bindings.size());
+      for (size_t i = 0; i < bindings.size(); ++i) {
+        if (workspace.inputs[i]) ptrs[i] = workspace.pointer(*workspace.inputs[i]);
+        if (mappings[m]->binding_slots[i])
+          ptrs[i] = workspace.pointer(workspace.scratch[m][*mappings[m]->binding_slots[i]]);
+      }
+      ptrs.back() = workspace.pointer(reference ? workspace.reference : workspace.candidate);
+      return ptrs;
+    };
+    auto guards_and_inputs = [&] {
+      for (size_t i = 0; i < workspace.sizes.size(); ++i) {
+        size_t bytes = workspace.sizes[i];
+        if (!bytes) continue;
+        dtoh(workspace.staging.data(), workspace.allocations.slots[i].pointer(), guarded_size(bytes));
+        for (size_t g = 0; g < guard_bytes; ++g)
+          if (workspace.staging[g] != guard_value ||
+              workspace.staging[guard_bytes + bytes + g] != guard_value)
+            throw TuneAdmission("trial guard mismatch");
+      }
+      for (size_t i = 0; i < bindings.size(); ++i) if (workspace.inputs[i]) {
+        size_t bytes = bindings[i].byte_size;
+        dtoh(workspace.staging.data(), workspace.pointer(*workspace.inputs[i]), bytes);
+        if (bytes && std::memcmp(workspace.staging.data(), workspace.expected_inputs[i].data(), bytes))
+          throw TuneAdmission("trial input preservation mismatch");
+      }
+    };
+    auto validation = [&](size_t which, size_t mapping, bool reference) {
+      reset();
+      auto ptrs = trial_pointers(mapping, reference); auto args = arguments(ptrs);
+      TUNE_POINT(budget, BeforeValidation);
+      ++tune.validation_runs; TUNE_COUNT(validation_runs); TUNE_COUNT(trial_executions);
+      execute(op, *chosen[which], args, &budget);
+      TUNE_POINT(budget, AfterValidation);
+      guards_and_inputs();
+      dtoh(workspace.staging.data(), ptrs.back(), output_bytes);
+      if (reference) {
+        if (output_bytes) std::memcpy(workspace.expected_output.data(), workspace.staging.data(), output_bytes);
+      } else if (!output_equal(workspace.expected_output.data(), workspace.staging.data(), output_bytes))
+        throw TuneAdmission("trial output mismatch");
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+      if (!reference && cuda_detail::test::TuneProbeAccess::mismatch())
+        throw TuneAdmission("trial output mismatch injected");
+#endif
+    };
+    validation(0, 0, true); validation(1, 0, false);
+    for (size_t i = 0; i < 2; ++i)
+      if (!same_mapping(distinct, *mappings[i+1])) validation(i, i+1, false);
+    reset();
+    for (size_t i = 0; i < 2; ++i) {
+      auto ptrs = trial_pointers(i+1, false); auto args = arguments(ptrs);
+      TUNE_POINT(budget, BeforeWarmup); TUNE_COUNT(warmups); TUNE_COUNT(trial_executions);
+      execute(op, *chosen[i], args, &budget); TUNE_POINT(budget, AfterWarmup);
+    }
+    std::array<std::array<double, 3>, 2> samples{};
+    for (size_t round = 0; round < 3; ++round) for (size_t order = 0; order < 2; ++order) {
+      size_t i = round == 1 ? order : 1 - order;
+      auto ptrs = trial_pointers(i+1, false); auto args = arguments(ptrs);
+      TUNE_POINT(budget, BeforeSample); TUNE_COUNT(samples); TUNE_COUNT(trial_executions);
+      double ms = execute(op, *chosen[i], args, &budget);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+      ms = cuda_detail::test::TuneProbeAccess::sample(ms, i == 1);
+#endif
+      TUNE_POINT(budget, AfterSample);
+      if (!std::isfinite(ms) || ms < 0) throw TuneAdmission("invalid trial duration");
+      samples[i][round] = ms;
+    }
+    guards_and_inputs();
+    for (auto &values : samples) std::sort(values.begin(), values.end());
+    scalar_ms = samples[0][1]; tile_ms = samples[1][1];
+    winner = scalar_ms > 0 && tile_ms <= scalar_ms * 0.99 ? 1 : 0;
+    tune.measurements = {{false, scalar_ms, 3}, {true, tile_ms, 3}};
+    measured_reason = "validated median comparison";
+    completed = true;
+  } catch (const BudgetExpired &) { tune.reason = "tuning budget exceeded"; }
+    catch (const std::exception &e) { tune.reason = e.what(); }
+    catch (...) { tune.reason = "optional tuning failure"; }
+  // Cleanup is unconditional and cannot be cancelled by the cooperative budget.
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeCleanup);
+#endif
+  budget.expired();
+  auto drained = cuda_detail::stream_sync(stream);
+  cuda_detail::cleanup_result(drained, op.state());
+  auto dma = cuda_detail::stream_sync(nullptr);
+  cuda_detail::cleanup_result(dma, op.state());
+  auto released = workspace.clear(op, drained == CUDA_SUCCESS && dma == CUDA_SUCCESS);
+  if (released != CUDA_SUCCESS) tune.reason = "trial workspace release failed";
+  if (drained != CUDA_SUCCESS || dma != CUDA_SUCCESS || released != CUDA_SUCCESS ||
+      op.state().poisoned || budget.expired()) completed = false;
+  // Keep the requested module alive through cleanup and the last budget check.
+  CUresult unload_result = CUDA_SUCCESS;
+  for (size_t i = 0; i < candidates.size(); ++i)
+    if (candidates[i] && (!completed || i != winner)) {
+      auto r = candidates[i]->clear(op);
+      if (unload_result == CUDA_SUCCESS) unload_result = r;
+      if (r == CUDA_SUCCESS) candidates[i].reset();
+    }
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::AfterCleanup);
+#endif
+  if (budget.expired() || unload_result != CUDA_SUCCESS) completed = false;
+  if (!completed) tune.measurements.clear();
+  check(drained, "cuStreamSynchronize tuning cleanup", &op.state());
+  check(dma, "cuStreamSynchronize tuning DMA cleanup", &op.state());
+  check(released, "cuMemFree tuning workspace", &op.state());
+  check(unload_result, "cuModuleUnload tuning candidate", &op.state());
+  op.state().healthy();
+  if (completed) {
+    cuda_detail::CudaTuneDecision decision{
+        winner ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
+        winner ? StageSchedule{ScheduleKind::CudaMatmul,16,16,16,0,0} : StageSchedule{},
+        cuda_detail::cuda_key_numerical_version, scalar_ms, tile_ms};
+    tune.elapsed_ms = budget.duration();
+    if (reuse_requested[winner]) {
+      candidates[winner]->module = executable->module;
+      executable->module = nullptr;
+    }
+    executable.swap(candidates[winner]);
+    tune.state = CudaTuneState::Measured; tune.reason.swap(measured_reason);
+    TUNE_COUNT(publications);
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::BeforeRetirement);
+#endif
+    // The old requested module is obsolete only after the no-throw commit.
+    for (auto &candidate : candidates) if (candidate) {
+      check(candidate->clear(op), "cuModuleUnload requested fallback", &op.state());
+      candidate.reset();
+    }
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    cuda_detail::test::TuneProbeAccess::checkpoint(cuda_detail::test::TuneCheckpoint::AfterRetirement);
+#endif
+    op.state().healthy();
+    cuda_detail::cuda_tune_cache().publish(*lease, decision);
+  } else {
+    for (auto &candidate : candidates) if (candidate) {
+      check(candidate->clear(op), "cuModuleUnload unused candidate", &op.state());
+      candidate.reset();
+    }
+    op.state().healthy();
+    tune.measurements.clear();
+    if (tune.budget_exceeded) tune.reason = "tuning budget exceeded";
+  }
+  if (!completed) tune.elapsed_ms = budget.duration();
+  if (generation_error) std::rethrow_exception(generation_error);
+}
+#endif
+
 void CudaJitKernel::run_into(std::span<float> output) const {
   const auto &p = checked();
   const auto &out = p.bindings.back();
-  if (output.size() != out.numel || (!output.data() && out.numel))
-    reject("output size or storage is invalid");
+  if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
   std::vector<const float *> inputs(p.bindings.size());
-  for (size_t i = 0; i < inputs.size(); ++i)
-    if (p.bindings[i].role == BufferRole::Input) {
-      inputs[i] = p.input_data(i);
-      if (overlaps(inputs[i], p.bindings[i].byte_size,
-                   output.data(), out.byte_size)) reject("output overlaps input");
-    }
+  for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
+    inputs[i] = p.input_data(i);
+    if (overlaps(inputs[i], p.bindings[i].byte_size, output.data(), out.byte_size)) reject("output overlaps input");
+  }
 #if INTELLECT_ENABLE_CUDA
   p.reset_times();
-  if (p.kernel.launches.empty()) {
-    std::lock_guard lock(p.owner->state->mutex);
-    p.owner->state->healthy();
-    return;
+  if (p.executable->launches.empty()) {
+    std::lock_guard lock(p.owner->state->mutex); p.owner->state->healthy(); return;
   }
-  ContextOperation operation(p.owner->state);
+  ContextOperation op(p.owner->state);
+  for (auto &e : p.deferred_cleanup) if (e) {
+    check(e->clear(op), "cuModuleUnload deferred cleanup", &op.state());
+    e.reset(); --op.state().deferred_modules;
+  }
   {
     Allocations temporary_host, temporary_scratch;
-    RunCleanup cleanup{operation, p.stream, temporary_host, temporary_scratch};
+    RunCleanup cleanup{op, p.stream, temporary_host, temporary_scratch};
     auto &host = p.options.reuse_device_buffers ? p.retained_host : temporary_host;
-    auto &scratch = p.options.reuse_device_buffers ? p.retained_scratch : temporary_scratch;
     auto t = Clock::now();
-    scratch.allocate(operation, p.owner->state, p.access->allocation().slot_bytes);
-    host.allocate(operation, p.owner->state, p.host_sizes);
-    auto pointers = p.pointers(scratch);
-    for (size_t i = 0; i < pointers.size(); ++i)
-      if (p.bindings[i].role != BufferRole::Scratch) pointers[i] = host.slots[i].pointer();
-    std::vector<void *> args(pointers.size());
-    for (size_t i = 0; i < args.size(); ++i) args[i] = &pointers[i];
+    host.allocate(op, p.owner->state, p.host_sizes);
+    std::vector<CUdeviceptr> admitted(p.bindings.size());
+    for (size_t i = 0; i < admitted.size(); ++i)
+      if (p.bindings[i].role != BufferRole::Scratch) admitted[i] = host.slots[i].pointer();
     p.times.allocation_ms = elapsed(t);
     t = Clock::now();
     try {
-      for (size_t i = 0; i < inputs.size(); ++i)
-        if (p.bindings[i].role == BufferRole::Input && p.bindings[i].byte_size) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-          cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
-#endif
-          auto result = cuMemcpyHtoD(pointers[i], inputs[i], p.bindings[i].byte_size);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-          if (result == CUDA_SUCCESS)
-            cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, p.bindings[i].byte_size);
-#endif
-          check(result, "cuMemcpyHtoD", &operation.state());
-        }
-      // Pageable HtoD may return after staging, before default-stream DMA ends.
-      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &operation.state());
-    } catch (...) {
-      cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), operation.state());
-      throw;
-    }
+      for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input)
+        copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
+      // Pageable HtoD can return before default-stream DMA completes.
+      check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
+    } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
     p.times.upload_ms = elapsed(t);
-    p.execute(operation, args);
-    t = Clock::now();
-    if (out.byte_size) {
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-      cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
-#endif
-      auto result = cuMemcpyDtoH(output.data(), pointers.back(), out.byte_size);
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-      if (result == CUDA_SUCCESS)
-        cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, out.byte_size);
-#endif
-      check(result, "cuMemcpyDtoH", &operation.state());
-    }
+    p.maybe_tune(op, admitted);
+    auto &selected = *p.executable;
+    auto &scratch = p.options.reuse_device_buffers ? selected.retained_scratch : temporary_scratch;
+    t = Clock::now(); scratch.allocate(op, p.owner->state, selected.access->allocation().slot_bytes);
+    auto ptrs = scratch_pointers(p.bindings.size(), selected, scratch);
+    for (size_t i = 0; i < ptrs.size(); ++i)
+      if (p.bindings[i].role != BufferRole::Scratch) ptrs[i] = admitted[i];
+    auto args = arguments(ptrs);
+    p.times.allocation_ms += elapsed(t);
+    p.times.execution_ms = p.execute(op, selected, args);
+    t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);
     cleanup.finish();
   }
-  operation.finish();
+  op.finish();
 #else
   fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
-void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs,
-                              CudaDeviceBuffer &output) const {
-  const auto &p = checked();
-  const auto &out = output.checked();
+void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDeviceBuffer &output) const {
+  const auto &p = checked(); const auto &out = output.checked();
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());
   for (const auto &input : inputs) {
     input_binding(p.bindings, input.argument_index);
@@ -452,67 +1069,59 @@ void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs,
   }
   auto validate = [&] {
     auto output_descriptor = out.descriptor();
-    cuda_detail::validate_device_buffer(p.bindings.back(), output_descriptor,
-                                        p.owner->state.get(), false);
+    cuda_detail::validate_device_buffer(p.bindings.back(), output_descriptor, p.owner->state.get(), false);
     for (size_t i = 0; i < buffers.size(); ++i) {
       if (p.bindings[i].role != BufferRole::Input) continue;
       if (!buffers[i]) reject("missing device input binding");
-      auto input_descriptor = buffers[i]->descriptor();
-      cuda_detail::validate_device_buffer(p.bindings[i], input_descriptor,
-                                          p.owner->state.get(), true);
-      if (input_descriptor.allocation_owner == output_descriptor.allocation_owner ||
-          cuda_detail::device_ranges_overlap(input_descriptor.address, input_descriptor.byte_size,
-                                              output_descriptor.address, output_descriptor.byte_size))
+      auto d = buffers[i]->descriptor();
+      cuda_detail::validate_device_buffer(p.bindings[i], d, p.owner->state.get(), true);
+      if (d.allocation_owner == output_descriptor.allocation_owner ||
+          cuda_detail::device_ranges_overlap(d.address, d.byte_size, output_descriptor.address, output_descriptor.byte_size))
         reject("device output overlaps input");
     }
   };
   validate();
 #if INTELLECT_ENABLE_CUDA
   p.reset_times();
-  if (p.kernel.launches.empty()) {
-    std::lock_guard lock(p.owner->state->mutex);
-    p.owner->state->healthy();
-    validate();
-    return;
+  if (p.executable->launches.empty()) {
+    std::lock_guard lock(p.owner->state->mutex); p.owner->state->healthy(); validate(); return;
   }
-  ContextOperation operation(p.owner->state);
-  validate();
+  ContextOperation op(p.owner->state); validate();
+  for (auto &e : p.deferred_cleanup) if (e) {
+    check(e->clear(op), "cuModuleUnload deferred cleanup", &op.state());
+    e.reset(); --op.state().deferred_modules;
+  }
   {
     Allocations temporary_host, temporary_scratch;
-    RunCleanup cleanup{operation, p.stream, temporary_host, temporary_scratch};
-    auto &scratch = p.options.reuse_device_buffers ? p.retained_scratch : temporary_scratch;
-    auto t = Clock::now();
-    scratch.allocate(operation, p.owner->state, p.access->allocation().slot_bytes);
-    auto pointers = p.pointers(scratch);
-    for (size_t i = 0; i < pointers.size(); ++i)
-      if (buffers[i]) pointers[i] = buffers[i]->allocation.pointer();
-    pointers.back() = out.allocation.pointer();
-    for (const auto &slot : scratch.slots) {
-      auto address = static_cast<uint64_t>(slot.pointer());
-      auto index = static_cast<size_t>(&slot - scratch.slots.data());
-      auto bytes = p.access->allocation().slot_bytes[index];
-      if (cuda_detail::device_ranges_overlap(address, bytes, pointers.back(), out.bytes))
-        reject("scratch overlaps device output");
+    RunCleanup cleanup{op, p.stream, temporary_host, temporary_scratch};
+    std::vector<CUdeviceptr> admitted(p.bindings.size());
+    for (size_t i = 0; i < admitted.size(); ++i) if (buffers[i]) admitted[i] = buffers[i]->allocation.pointer();
+    admitted.back() = out.allocation.pointer();
+    p.maybe_tune(op, admitted);
+    auto &selected = *p.executable;
+    auto &scratch = p.options.reuse_device_buffers ? selected.retained_scratch : temporary_scratch;
+    auto t = Clock::now(); scratch.allocate(op, p.owner->state, selected.access->allocation().slot_bytes);
+    auto ptrs = scratch_pointers(p.bindings.size(), selected, scratch);
+    for (size_t i = 0; i < ptrs.size(); ++i) if (buffers[i]) ptrs[i] = admitted[i];
+    ptrs.back() = admitted.back();
+    for (size_t i = 0; i < scratch.slots.size(); ++i) {
+      auto address = static_cast<uint64_t>(scratch.slots[i].pointer());
+      auto bytes = selected.access->allocation().slot_bytes[i];
+      if (cuda_detail::device_ranges_overlap(address, bytes, ptrs.back(), out.bytes)) reject("scratch overlaps device output");
       for (const auto *buffer : buffers)
-        if (buffer && cuda_detail::device_ranges_overlap(address, bytes,
-                        buffer->allocation.pointer(), buffer->bytes))
+        if (buffer && cuda_detail::device_ranges_overlap(address, bytes, buffer->allocation.pointer(), buffer->bytes))
           reject("scratch overlaps device input");
     }
-    std::vector<void *> args(pointers.size());
-    for (size_t i = 0; i < args.size(); ++i) args[i] = &pointers[i];
-    p.times.allocation_ms = elapsed(t);
+    auto args = arguments(ptrs); p.times.allocation_ms = elapsed(t);
     if (out.bytes) output.impl->ready = false;
-    p.execute(operation, args);
+    p.times.execution_ms = p.execute(op, selected, args);
     cleanup.finish();
   }
-  operation.finish();
-  output.impl->ready = true;
+  op.finish(); output.impl->ready = true;
 #else
   fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
 std::vector<float> CudaJitKernel::run() const {
-  std::vector<float> result(checked().bindings.back().numel);
-  run_into(result);
-  return result;
+  std::vector<float> result(checked().bindings.back().numel); run_into(result); return result;
 }

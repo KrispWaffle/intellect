@@ -1,6 +1,7 @@
 #include "cuda_device.hpp"
 #include "cuda_jit.hpp"
 #include "cuda_runtime_internal.hpp"
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -35,6 +36,25 @@ bool fatal(CUresult result) noexcept {
     return false;
   }
 }
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+CUresult injected(cuda_detail::test::RetainedRelease release) noexcept {
+  return release == cuda_detail::test::RetainedRelease::Fatal ? CUDA_ERROR_ILLEGAL_ADDRESS
+                                                              : CUDA_ERROR_INVALID_VALUE;
+}
+#endif
+CUresult free_memory(CUdeviceptr pointer, cuda_detail::ContextState &state) noexcept {
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Free);
+  auto release = cuda_detail::test::release_fault(cuda_detail::test::FaultPoint::Free, pointer);
+  auto result = release == cuda_detail::test::RetainedRelease::Succeed ? cuMemFree(pointer)
+                                                                       : injected(release);
+  if (result == CUDA_SUCCESS) cuda_detail::test::record_release();
+#else
+  auto result = cuMemFree(pointer);
+#endif
+  cuda_detail::cleanup_result(result, state);
+  return result;
+}
 #endif
 }
 
@@ -44,6 +64,8 @@ struct ScopedDriverProbe::Impl {
   DriverCounters counts;
   std::optional<FaultPoint> point;
   size_t remaining = 0;
+  RetainedRelease retained = RetainedRelease::Succeed;
+  std::vector<uint64_t> held;
 };
 namespace {
 thread_local ScopedDriverProbe *probe = nullptr;
@@ -58,11 +80,16 @@ DriverCounters ScopedDriverProbe::counters() const noexcept { return impl->count
 void ScopedDriverProbe::fail_on(FaultPoint point, size_t occurrence) {
   if (!occurrence) throw std::invalid_argument("cuda probe: zero occurrence");
   if (point != FaultPoint::Allocation && point != FaultPoint::Launch &&
-      point != FaultPoint::ExecutionSync)
+      point != FaultPoint::ExecutionSync && point != FaultPoint::Free &&
+      point != FaultPoint::Unload)
     throw std::invalid_argument("cuda probe: unknown checkpoint");
   impl->point = point;
   impl->remaining = occurrence;
 }
+void ScopedDriverProbe::retained_releases(RetainedRelease release) noexcept {
+  impl->retained = release;
+}
+size_t ScopedDriverProbe::held_releases() const noexcept { return impl->held.size(); }
 void record_call(DriverCall call) noexcept {
   if (probe) ++probe->impl->counts.calls[static_cast<size_t>(call)];
 }
@@ -70,6 +97,10 @@ void record_transfer(DriverCall call, size_t bytes) noexcept {
   if (!probe) return;
   if (call == DriverCall::HtoD) probe->impl->counts.htod_bytes += bytes;
   if (call == DriverCall::DtoH) probe->impl->counts.dtoh_bytes += bytes;
+  if (call == DriverCall::DtoD) probe->impl->counts.dtod_bytes += bytes;
+}
+void record_release() noexcept {
+  if (probe) ++probe->impl->counts.released;
 }
 bool fault(FaultPoint point) noexcept {
   if (!probe || probe->impl->point != point) return false;
@@ -77,6 +108,19 @@ bool fault(FaultPoint point) noexcept {
   probe->impl->point.reset();
   ++probe->impl->counts.injected_failures;
   return true;
+}
+// A handle whose injected release failed keeps failing while retained releases are held.
+RetainedRelease release_fault(FaultPoint point, uint64_t handle) noexcept {
+  if (!probe) return RetainedRelease::Succeed;
+  auto &p = *probe->impl;
+  if (auto held = std::find(p.held.begin(), p.held.end(), handle); held != p.held.end()) {
+    if (p.retained != RetainedRelease::Succeed) return p.retained;
+    p.held.erase(held);
+    return RetainedRelease::Succeed;
+  }
+  if (!fault(point)) return RetainedRelease::Succeed;
+  try { p.held.push_back(handle); } catch (...) {}
+  return RetainedRelease::Recoverable;
 }
 }
 #endif
@@ -114,6 +158,16 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
     check(cuCtxPushCurrent(owner->context), "cuCtxPushCurrent", owner.get());
   }
   active = true;
+  release_retained();
+  if (cleanup || !owner->poisoned) return;
+  // A fatal retained-release retry poisons after admission; unwind before any work.
+  active = false;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  test::record_call(test::DriverCall::ContextPop);
+#endif
+  CUcontext popped = nullptr;
+  cuCtxPopCurrent(&popped);
+  owner->healthy();
 #else
   if (!cleanup) fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
@@ -146,6 +200,21 @@ void ContextOperation::finish() {
 #endif
 }
 ContextState &ContextOperation::state() const noexcept { return *owner; }
+void ContextOperation::release_retained() noexcept {
+#if INTELLECT_ENABLE_CUDA
+  if (owner->poisoned) return;
+  std::erase_if(owner->unreleased_memory, [&](CUdeviceptr p) {
+    return free_memory(p, *owner) == CUDA_SUCCESS;
+  });
+  std::erase_if(owner->unreleased_modules, [&](CUmodule m) {
+    if (unload_module(m, *owner) != CUDA_SUCCESS) return false;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    test::record_module_unload();
+#endif
+    return true;
+  });
+#endif
+}
 
 DeviceAllocation::DeviceAllocation(std::shared_ptr<ContextState> state)
     : owner(std::move(state)) {}
@@ -174,6 +243,10 @@ void DeviceAllocation::release() noexcept {
     ContextOperation operation(owner, true);
     clear(operation);
   } catch (...) {
+    try {
+      std::lock_guard lock(owner->mutex);
+      owner->unreleased_memory.push_back(value);
+    } catch (...) {}
     value = 0;
   }
 #endif
@@ -191,22 +264,38 @@ void DeviceAllocation::allocate(ContextOperation &operation, size_t bytes) {
 #endif
   check(cuMemAlloc(&value, bytes), "cuMemAlloc", owner.get());
 }
-void DeviceAllocation::clear(ContextOperation &operation) noexcept {
-  if (!value) return;
+CUresult DeviceAllocation::clear(ContextOperation &operation) noexcept {
+  if (!value) return CUDA_SUCCESS;
   if (&operation.state() != owner.get()) {
     owner->poisoned = true;
     value = 0;
-    return;
+    return CUDA_ERROR_INVALID_CONTEXT;
   }
-#ifdef INTELLECT_CUDA_TEST_HOOKS
-  test::record_call(test::DriverCall::Free);
-#endif
-  cleanup_result(cuMemFree(value), *owner);
+  auto result = free_memory(value, *owner);
+  if (result != CUDA_SUCCESS) {
+    // Only host allocation failure can lose it here; cuCtxDestroy still reclaims it.
+    try { owner->unreleased_memory.push_back(value); } catch (...) {}
+  }
   value = 0;
+  return result;
 }
 void DeviceAllocation::abandon() noexcept { value = 0; }
 void cleanup_result(CUresult result, ContextState &state) noexcept {
   if (fatal(result)) state.poisoned = true;
+}
+CUresult unload_module(CUmodule module, ContextState &state) noexcept {
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  test::record_call(test::DriverCall::ModuleUnload);
+  auto release = test::release_fault(test::FaultPoint::Unload, reinterpret_cast<uint64_t>(module));
+  auto result = release == test::RetainedRelease::Succeed ? cuModuleUnload(module) : injected(release);
+#else
+  auto result = cuModuleUnload(module);
+#endif
+  cleanup_result(result, state);
+  return result;
+}
+void retain_module(ContextState &state, CUmodule module) noexcept {
+  try { state.unreleased_modules.push_back(module); } catch (...) {}
 }
 void check(CUresult result, const char *api, ContextState *state) {
   if (result == CUDA_SUCCESS) return;

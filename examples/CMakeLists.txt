@@ -39,6 +39,17 @@ else()
     target_compile_options(example_cuda_residency_bench PRIVATE -fno-fast-math -ffp-contract=off)
 endif()
 
+add_executable(example_cuda_tuning cuda_tuning.cpp)
+target_link_libraries(example_cuda_tuning PRIVATE intellect::intellect)
+set_target_properties(example_cuda_tuning PROPERTIES
+    OUTPUT_NAME cuda_tuning CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_cuda_tuning)
+if(MSVC)
+    target_compile_options(example_cuda_tuning PRIVATE /fp:strict)
+else()
+    target_compile_options(example_cuda_tuning PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -151,6 +162,11 @@ if(BUILD_TESTING)
     set_tests_properties(example.cuda_residency_bench PROPERTIES
         TIMEOUT 180 LABELS "examples;cuda;hardware" RESOURCE_LOCK intellect_gpu)
     add_dependencies(check example_cuda_residency_bench)
+
+    intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning)
+    set_tests_properties(example.cuda_tuning PROPERTIES
+        TIMEOUT 180 LABELS "examples;cuda;hardware" RESOURCE_LOCK intellect_gpu)
+    add_dependencies(check example_cuda_tuning)
 
     intellect_add_cuda_test(example.cuda example_cuda)
     set_tests_properties(example.cuda PROPERTIES TIMEOUT 90 LABELS "examples;cuda"

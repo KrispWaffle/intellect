@@ -3,17 +3,41 @@
 
 #include "kernel.hpp"
 #include "cuda_device.hpp"
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+struct CudaTuneOptions {
+  bool enabled = false;
+  std::chrono::milliseconds budget{250};
+};
+enum class CudaTuneState {
+  Disabled, Pending, Skipped, Measured, CacheHit, Fallback
+};
+struct CudaTuneMeasurement {
+  bool tile16;
+  double execution_ms;
+  size_t samples;
+};
+struct CudaTuneInfo {
+  CudaTuneState state = CudaTuneState::Disabled;
+  std::vector<CudaTuneMeasurement> measurements;
+  size_t extra_compiles = 0;
+  size_t validation_runs = 0;
+  double elapsed_ms = 0;
+  bool budget_exceeded = false;
+  std::string reason;
+};
+
 struct CudaJitOptions {
   int device = 0;
   bool reuse_device_buffers = true;
   std::optional<CudaContext> context;
   bool reuse_scratch = false;
+  CudaTuneOptions tune;
 };
 struct CudaDeviceInput {
   size_t argument_index;
@@ -37,6 +61,10 @@ struct CudaTimings {
 // Borrowed spans must remain valid until reset/rebind or the last run.
 // Tensor bindings are retained. Do not run or rebind one object concurrently.
 // Operations preserve the caller thread's entire CUDA context stack.
+// Opt-in tuning can invalidate generated()/scratch_info() references on first run.
+// Fetch selected metadata, including interior references, after that run.
+// Successful tuning elapsed stops at selection; whole calls also retire the old
+// module and perform the final requested execution.
 class CudaJitKernel {
 public:
   static CudaAvailability availability(int device = 0);
@@ -53,6 +81,7 @@ public:
   const CudaTimings &timings() const;
   CudaContext context() const;
   const CudaScratchInfo &scratch_info() const;
+  const CudaTuneInfo &tuning() const;
   void bind_input(size_t, std::span<const float>);
   void bind_input(size_t, std::shared_ptr<const Tensor>);
   void reset_inputs();

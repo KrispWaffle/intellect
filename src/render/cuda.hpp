@@ -3,6 +3,14 @@
 
 #include "codegen.hpp"
 #include "../kernel.hpp"
+#include <stdexcept>
+
+namespace cuda_detail {
+class CudaSourceLimit final : public std::length_error {
+public:
+  CudaSourceLimit();
+};
+}
 
 inline std::string cuda_stage_name(const std::string &name, size_t index) {
   return name + "_stage_" + std::to_string(index);
@@ -15,6 +23,8 @@ struct CudaCode {
 
 CudaCode generate_cuda(const KernelPlan &plan,
                        const std::string &kernel_name = "kernel");
+CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
+                       size_t max_source_bytes);
 
 class CodegenCUDA : public Codegen {
 public:

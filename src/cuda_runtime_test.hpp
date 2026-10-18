@@ -11,12 +11,15 @@ namespace cuda_detail::test {
 enum class DriverCall {
   ContextCreate, ContextPush, ContextPop, ContextDestroy,
   ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
-  Launch, StreamSync, EventSync, Count
+  Launch, StreamSync, EventSync, Compile, DtoD, Count
 };
-enum class FaultPoint { Allocation, Launch, ExecutionSync };
+enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload };
+enum class RetainedRelease { Succeed, Recoverable, Fatal };
 struct DriverCounters {
   std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};
   uint64_t htod_bytes = 0, dtoh_bytes = 0, injected_failures = 0;
+  uint64_t dtod_bytes = 0;
+  uint64_t released = 0;
 };
 class ScopedDriverProbe {
 public:
@@ -26,6 +29,9 @@ public:
   ScopedDriverProbe &operator=(const ScopedDriverProbe &) = delete;
   DriverCounters counters() const noexcept;
   void fail_on(FaultPoint, size_t occurrence = 1);
+  // Result of retrying a handle whose injected Free/Unload fault left it retained.
+  void retained_releases(RetainedRelease) noexcept;
+  size_t held_releases() const noexcept;
 
 private:
   struct Impl;
@@ -33,6 +39,8 @@ private:
   friend void record_call(DriverCall) noexcept;
   friend void record_transfer(DriverCall, size_t) noexcept;
   friend bool fault(FaultPoint) noexcept;
+  friend void record_release() noexcept;
+  friend RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 };
 }
 #endif

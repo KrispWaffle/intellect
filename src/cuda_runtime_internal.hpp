@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <vector>
 
 #if INTELLECT_ENABLE_CUDA
 #include <cuda.h>
@@ -21,6 +22,15 @@ struct ContextState {
 #if INTELLECT_ENABLE_CUDA
   CUdevice device = 0;
   CUcontext context = nullptr;
+  // Handles whose recoverable release failed. The next operation retries them and
+  // cuCtxDestroy reclaims any left, so a local error never drops or poisons them.
+  std::vector<CUdeviceptr> unreleased_memory;
+  std::vector<CUmodule> unreleased_modules;
+  // Failed unloads a live kernel still owns; optional tuning waits for these as well.
+  size_t deferred_modules = 0;
+  bool unresolved() const noexcept {
+    return deferred_modules || !unreleased_memory.empty() || !unreleased_modules.empty();
+  }
 #endif
   explicit ContextState(int);
   ~ContextState() noexcept;
@@ -40,6 +50,7 @@ private:
   std::shared_ptr<ContextState> owner;
   std::unique_lock<std::mutex> lock;
   bool active = false;
+  void release_retained() noexcept;
 };
 
 class DeviceAllocation {
@@ -53,7 +64,7 @@ public:
 #if INTELLECT_ENABLE_CUDA
   CUdeviceptr pointer() const noexcept;
   void allocate(ContextOperation &, size_t);
-  void clear(ContextOperation &) noexcept;
+  CUresult clear(ContextOperation &) noexcept;
   void abandon() noexcept;
 #endif
 
@@ -83,13 +94,18 @@ bool device_ranges_overlap(uint64_t, size_t, uint64_t, size_t);
 namespace test {
 void record_call(DriverCall) noexcept;
 void record_transfer(DriverCall, size_t) noexcept;
+void record_release() noexcept;
 bool fault(FaultPoint) noexcept;
+RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
+void record_module_unload() noexcept;
 }
 #endif
 
 #if INTELLECT_ENABLE_CUDA
 void check(CUresult, const char *, ContextState * = nullptr);
 void cleanup_result(CUresult, ContextState &) noexcept;
+CUresult unload_module(CUmodule, ContextState &) noexcept;
+void retain_module(ContextState &, CUmodule) noexcept;
 CUresult stream_sync(CUstream);
 void execution_sync(ContextOperation &, CUevent);
 #endif

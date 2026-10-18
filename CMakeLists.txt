@@ -50,6 +50,8 @@ add_library(intellect_core STATIC
     src/cuda_device.cpp
     src/cuda_access.cpp
     src/scratch_plan.cpp
+    src/semantic_key.cpp
+    src/cuda_tune_cache.cpp
     src/cuda_jit.cpp
     src/render/cuda.cpp
 )
@@ -92,6 +94,8 @@ if(BUILD_TESTING)
     target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     include(cmake/Tests.cmake)
 endif()
+
+include(cmake/CudaTuneFingerprint.cmake)
 
 option(INTELLECT_BUILD_EXAMPLES "Build the programs in examples/" ${PROJECT_IS_TOP_LEVEL})
 if(INTELLECT_BUILD_EXAMPLES)
