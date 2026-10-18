@@ -1,5 +1,6 @@
 #include "numeric_cases.hpp"
 #include "cuda_jit.hpp"
+#include "tests_schedule.hpp"
 #include <cuda.h>
 #include <bit>
 #include <cmath>
@@ -108,16 +109,14 @@ static void contexts(bool reuse) {
       auto limited=generated;
       auto pos=limited.source.find("__global__ void");
       check(pos!=std::string::npos,"context launch failure fixture");
-      // Reject the launch synchronously without poisoning the context.
+      // Loaded-function limits are checked at compile, before any launch.
       limited.source.replace(pos,15,"__global__ __launch_bounds__(128) void");
-      auto k=CudaJitKernel::compile(limited,options);
-      caller.preserved("launch-limited compile");
       for(int i=0;i<2;++i) {
-        fails_with([&]{k.run();},"cuLaunchKernel");
-        caller.preserved("launch failure");
+        fails_with([&]{CudaJitKernel::compile(limited,options);},"loaded-function limits");
+        caller.preserved("loaded-function limit failure");
       }
     }
-    caller.preserved("destruction after launch failure");
+    caller.preserved("after loaded-function limit failure");
     {
       auto empty=generate(tensor({0},{})+tensor(2.0f),{genType::CUDA});
       auto k=CudaJitKernel::compile(empty,options);
@@ -230,29 +229,164 @@ static void api(bool reuse) {
    input.reset(); check(!lifetime.expired(),"original retained"); equal_bits(retained.run(),{9},"lifetime");}
   check(lifetime.expired(),"original released");
 }
+static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode mode, bool reuse) {
+  const auto &c = test.numeric;
+  Tensors inputs;
+  for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+  GenerateOptions go{genType::CUDA};
+  go.optimize = optimize; go.schedule = mode; go.kernel_name = "test_" + c.name;
+  auto generated = force_test_tiles(generate(c.build(inputs), go));
+  size_t tiles = 0;
+  for (const auto &launch : generated.launches) tiles += launch.schedule.kind == ScheduleKind::CudaMatmul;
+  check(tiles == test.tiled_stages, c.name + " actual tile dispatch");
+  if (test.fewer_stages && mode == ScheduleMode::Default) {
+    auto baseline_options = go; baseline_options.schedule = ScheduleMode::Baseline;
+    auto baseline = generate(c.build(inputs), baseline_options);
+    check(generated.launches.size() < baseline.launches.size(), c.name + " fused launch count");
+    auto scratch = [](const auto &g) {
+      size_t count = 0;
+      for (const auto &binding : g.bindings) count += binding.role == BufferRole::Scratch;
+      return count;
+    };
+    check(scratch(generated) < scratch(baseline), c.name + " fused scratch count");
+  }
+  CudaJitOptions options; options.reuse_device_buffers = reuse;
+  auto kernel = CudaJitKernel::compile(std::move(generated), options);
+  auto expected = c.ref(c.inputs).values;
+  equal_bits(kernel.run(), expected, c.name);
+  equal_bits(kernel.run(), expected, c.name + " repeat");
+  Hosts rebound = c.inputs;
+  for (size_t j = 0; j < rebound.size(); ++j) {
+    for (size_t i = 0; i < rebound[j].values.size(); ++i)
+      rebound[j].values[i] = static_cast<float>(static_cast<int>((i + j) % 11) - 5) / 7.0f;
+    bool found = false;
+    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j]) {
+      kernel.bind_input(binding.argument_index, std::span<const float>(rebound[j].values));
+      found = true;
+    }
+    check(found, c.name + " rebound input found");
+  }
+  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " borrowed inputs");
+  if (!rebound[0].values.empty()) rebound[0].values[0] += 1.0f;
+  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " fresh uploads");
+  for (size_t j = 0; j < rebound.size(); ++j)
+    for (const auto &binding : kernel.generated().bindings) if (binding.input == inputs[j])
+      kernel.bind_input(binding.argument_index,
+          std::make_shared<Tensor>(rebound[j].shape, rebound[j].values));
+  equal_bits(kernel.run(), c.ref(rebound).values, c.name + " owned inputs");
+  kernel.reset_inputs();
+  equal_bits(kernel.run(), expected, c.name + " reset inputs");
+}
+static void automatic_tile(bool reuse) {
+  auto a = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
+  auto b = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
+  auto bias = std::make_shared<Tensor>(std::vector<int>{512}, std::vector<float>(512, -0.5f));
+  GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+  auto generated = generate(matmul(a, b) + bias, go);
+  check(generated.launches.size() == 1 && generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul,
+        "automatic tiled fused dispatch");
+  auto dot = host_matmul({{1, 512}, std::vector<float>(512, 1.0f)},
+                        {{512, 1}, std::vector<float>(512, 1.0f)});
+  auto expected = host_binary('+', dot, host_scalar(-0.5f)).values[0];
+  CudaJitOptions options; options.reuse_device_buffers = reuse;
+  auto kernel = CudaJitKernel::compile(std::move(generated), options);
+  equal_bits(kernel.run(), std::vector<float>(512 * 512, expected), "automatic tiled fused values");
+}
+static void tile_negative_controls() {
+  struct Mutant {
+    const char *name;
+    const char *before;
+    const char *after;
+  };
+  const Mutant mutants[] = {
+    {"schedule_no_fma", "acc = __fadd_rn(acc, __fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]));",
+                        "acc = __fmaf_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx], acc);"},
+    {"schedule_cancellation", "for (int p = 0; p < valid; p++)",
+                              "for (int p = valid - 1; p >= 0; p--)"},
+    {"schedule_tile_17", "p < valid;", "p < valid - 1;"},
+    {"schedule_subnormal", "__fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx])",
+                           "test_ftz(__fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]))"},
+    {"schedule_bias_1_right", "acc = __fadd_rn(acc, buf", "acc = __fsub_rn(acc, buf"},
+  };
+  for (const auto &mutation : mutants) {
+    bool found = false;
+    for (const auto &c : schedule_cases()) if (c.numeric.name == mutation.name) {
+      found = true;
+      Tensors inputs;
+      for (const auto &h : c.numeric.inputs)
+        inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Default;
+      auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+      auto pos = generated.source.find(mutation.before);
+      check(pos != std::string::npos, c.numeric.name + " mutant anchor");
+      generated.source.replace(pos, std::string(mutation.before).size(), mutation.after);
+      if (c.numeric.name == "schedule_subnormal")
+        generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
+                           "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n" + generated.source;
+      auto wrong = CudaJitKernel::compile(std::move(generated));
+      auto expected = c.numeric.ref(c.numeric.inputs).values;
+      fails_with([&] { equal_bits(wrong.run(), expected, c.numeric.name + " mutant"); },
+                 c.numeric.name + " mutant element");
+    }
+    check(found, std::string(mutation.name) + " negative case found");
+  }
+}
+static void tiled_metadata() {
+  auto a = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
+  auto b = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 2.0f));
+  GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Default;
+  auto generated = force_test_tiles(generate(matmul(a, b) + tensor(0.5f), options));
+  check(generated.launches.size() == 1 && generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul,
+        "tiled metadata fixture");
+  using Mutation = std::function<void(GeneratedKernel &)>;
+  std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"unknown launch schedule", [](auto &g) { g.launches[0].schedule.kind = static_cast<ScheduleKind>(99); }},
+    {"invalid launch tile", [](auto &g) { g.launches[0].schedule.tile_k = 8; }},
+    {"launch plan mismatch", [](auto &g) { g.launches[0].schedule = {}; }},
+    {"shared memory bytes", [](auto &g) { ++g.launches[0].shared_bytes; }},
+    {"missing shared memory", [](auto &g) { g.launches[0].shared_bytes = 0; }},
+    {"tiled grid", [](auto &g) { ++g.launches[0].grid_x; }},
+    {"tiled block", [](auto &g) { g.launches[0].block_x = 128; }},
+    {"forged lhs", [](auto &g) { g.launches[0].lhs_buffer = g.launches[0].rhs_buffer; }},
+    {"forged rhs", [](auto &g) { g.launches[0].rhs_buffer = g.launches[0].destination_buffer; }},
+    {"tiled missing read", [](auto &g) { g.launches[0].read_buffers.pop_back(); }},
+    {"tiled unsorted reads", [](auto &g) { std::reverse(g.launches[0].read_buffers.begin(), g.launches[0].read_buffers.end()); }},
+    {"tiled output capacity", [](auto &g) { ++g.bindings.back().numel; }},
+    {"tiled destination", [](auto &g) { g.launches[0].destination_buffer = 0; }},
+    {"forged plan compute", [](auto &g) { g.plan.stages[0].compute = std::make_shared<IOp>(*g.plan.stages[0].compute); }},
+    {"missing plan compute", [](auto &g) { g.plan.stages[0].compute.reset(); }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    auto bad = generated;
+    mutate(bad);
+    rejects([&] { CudaJitKernel::compile(bad); }, name);
+  }
+}
 int main(int argc,char **argv) {
   static_assert(!std::is_copy_constructible_v<CudaJitKernel>);
   static_assert(std::is_nothrow_move_constructible_v<CudaJitKernel>);
   static_assert(std::is_nothrow_move_assignable_v<CudaJitKernel>);
   try {
-    bool required=false, context_only=false;
+    bool required=false, context_only=false, schedule_only=false;
     for(int i=1;i<argc;++i) {
       if(std::string(argv[i])=="--require") required=true;
       else if(std::string(argv[i])=="--context-only") context_only=true;
+      else if(std::string(argv[i])=="--schedule-only") schedule_only=true;
       else throw std::runtime_error("unknown argument: "+std::string(argv[i]));
     }
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
-    for(bool reuse:{false,true}) contexts(reuse);
-    std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
+    if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
+    if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     if(context_only) return 0;
-    size_t runs=0; auto cases=numeric_cases();
+    size_t runs=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     for(bool reuse:{false,true}) {
-      api(reuse);
-      for(bool optimize:{false,true}) for(const auto &c:cases) {
+      if (!schedule_only) api(reuse);
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        for(bool optimize:{false,true}) if (!schedule_only) for(const auto &c:cases) {
         Tensors inputs;
         for(const auto &h:c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape,h.values));
-        GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.kernel_name="test_"+c.name;
+        GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
         CudaJitOptions options; options.reuse_device_buffers=reuse;
         auto k=CudaJitKernel::compile(c.build(inputs),go,options);
         auto expected=c.ref(c.inputs);
@@ -260,8 +394,18 @@ int main(int argc,char **argv) {
         equal_bits(k.run(),expected.values,c.name+" repeat");
         ++runs;
       }
+      automatic_tile(reuse);
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+        for (bool optimize : {false, true}) for (const auto &c : schedules) {
+          scheduled_case(c, optimize, mode, reuse);
+          ++runs;
+        }
     }
-    std::cout<<"CUDA hardware: "<<cases.size()<<" cases, "<<runs<<" configurations, "<<checks<<" checks passed\n";
+    tiled_metadata();
+    tile_negative_controls();
+    std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
+             <<schedules.size()<<" schedule cases, "<<runs<<" configurations, 2 automatic tile runs, "
+             <<checks<<" checks passed\n";
     return 0;
   } catch(const std::exception &e) {std::cerr<<"CUDA failure after "<<checks<<" checks: "<<e.what()<<'\n'; return 1;}
 }

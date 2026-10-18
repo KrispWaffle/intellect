@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "cuda_jit.hpp"
 #include "render/cuda.hpp"
+#include "tests_schedule.hpp"
 #include <climits>
 #include <iostream>
 #include <stdexcept>
@@ -17,6 +18,41 @@ static Linearizer stages() {
   auto x = tensor({2, 3}, {1,2,3,4,5,6});
   auto graph = sum(x, {1}, true) + mean(x, {1}, true);
   ComputationGraph cg; Linearizer lin; lin.linearize(cg.lower(graph)); return lin;
+}
+static void scheduled_sources() {
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
+      Tensors inputs;
+      for (const auto &h : c.numeric.inputs)
+        inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      GenerateOptions options{genType::CUDA};
+      options.optimize = optimize; options.schedule = mode;
+      auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+      size_t tiles = 0;
+      for (const auto &launch : generated.launches) {
+        if (launch.schedule.kind != ScheduleKind::CudaMatmul) continue;
+        ++tiles;
+        check(launch.schedule.tile_m == 16 && launch.schedule.tile_n == 16 &&
+              launch.schedule.tile_k == 16, c.numeric.name + " tile dimensions");
+        check(launch.block_x == 256 && launch.shared_bytes == 2 * 16 * 16 * sizeof(float),
+              c.numeric.name + " tile resources");
+        check(launch.lhs_buffer < generated.bindings.size() &&
+              launch.rhs_buffer < generated.bindings.size(), c.numeric.name + " operand bindings");
+      }
+      check(tiles == c.tiled_stages, c.numeric.name + " expected tiled path");
+      if (tiles) check(generated.source.find("__syncthreads") != std::string::npos,
+                       c.numeric.name + " shared tile barriers");
+      check(generated.source.find("__fmul_rn") != std::string::npos ||
+            generated.launches.empty() || c.tiled_stages == 0, c.numeric.name + " strict multiplication");
+    }
+  auto a = std::make_shared<Tensor>(std::vector<int>{17, 31}, std::vector<float>(17 * 31, 1.0f));
+  auto b = std::make_shared<Tensor>(std::vector<int>{31, 33}, std::vector<float>(31 * 33, 1.0f));
+  ComputationGraph graph;
+  Linearizer legacy;
+  legacy.linearize(graph.lower(matmul(a, b)));
+  auto scalar = CodegenCUDA().generate(legacy, "legacy");
+  check(scalar.find("__syncthreads") == std::string::npos, "low-level legacy emitter stays scalar");
+  check(scalar.find("__fmul_rn") != std::string::npos, "low-level legacy emitter strict multiply");
 }
 int main() {
   try {
@@ -82,6 +118,7 @@ int main() {
     rejects([&]{ CudaJitKernel::compile(generated); },"disabled compile");
     rejects([&]{ CudaJitKernel::compile(tensor(1.0f)); },"disabled Tensor compile");
 #endif
+    scheduled_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

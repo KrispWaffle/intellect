@@ -1,0 +1,460 @@
+#include "schedule.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace {
+bool is_leaf(const IOp &node) {
+  return node.op == Op::ARRAY || node.op == Op::CONST;
+}
+
+bool needs_stage(const IOp &node) {
+  return node.op == Op::MATMUL ||
+         (node.op == Op::REDUCE && !node.reduction.axes.empty());
+}
+
+struct GraphInfo {
+  std::vector<IOpPtr> order;
+  std::vector<IOpPtr> inputs;
+  std::unordered_map<const IOp *, size_t> consumers;
+};
+
+void check_backend(genType backend) {
+  if (backend != genType::C && backend != genType::LLVM &&
+      backend != genType::ASM && backend != genType::CUDA)
+    throw std::invalid_argument("plan has an unsupported backend");
+}
+
+void validate_node(const IOpPtr &node, const std::string &where) {
+  if (node->dtype != Dtype::FLOAT)
+    throw std::invalid_argument(where + " must have dtype float");
+  checked_numel(node->shape);
+  size_t arity = 2;
+  switch (node->op) {
+  case Op::CONST:
+    if (!node->src.empty() || !node->shape.empty() ||
+        !std::holds_alternative<float>(node->arg))
+      throw std::invalid_argument(where +
+                                  " must be a scalar float with no sources");
+    return;
+  case Op::ARRAY:
+    if (!node->src.empty())
+      throw std::invalid_argument(where + " must have no sources");
+    return;
+  case Op::REDUCE:
+    arity = 1;
+    break;
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MATMUL:
+    break;
+  default:
+    throw std::invalid_argument("unsupported op in " + where +
+                                "; kernels support ARRAY, CONST, ADD, SUB, "
+                                "MUL, DIV, REDUCE and MATMUL");
+  }
+  if (node->src.size() != arity)
+    throw std::invalid_argument(where + " needs " + std::to_string(arity) +
+                                " sources, has " +
+                                std::to_string(node->src.size()));
+}
+
+GraphInfo validate_graph(const IOpPtr &root) {
+  if (!root)
+    throw std::invalid_argument("cannot plan a null IOp");
+  GraphInfo info;
+  std::unordered_map<const IOp *, bool> state;
+  std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
+  while (!stack.empty()) {
+    auto [node, resolved] = std::move(stack.back());
+    stack.pop_back();
+    if (!node)
+      throw std::invalid_argument("IOp graph contains a null node");
+    std::string where = op_to_str(node->op) + " id " + std::to_string(node->id);
+    if (resolved) {
+      std::vector<int> expect;
+      try {
+        if (node->op == Op::REDUCE) {
+          const auto &in = node->src[0]->shape;
+          ReduceSpec spec = checked_reduce_spec(in, node->reduction);
+          if (spec.axes != node->reduction.axes)
+            throw std::invalid_argument("axes are not normalized");
+          expect = reduction_shape(in, spec.axes, spec.keepdims);
+        } else if (node->op == Op::MATMUL) {
+          expect = matmul_shape(node->src[0]->shape, node->src[1]->shape);
+        } else {
+          expect = broadcast_shape(node->src[0]->shape, node->src[1]->shape);
+        }
+      } catch (const std::invalid_argument &e) {
+        throw std::invalid_argument(where + ": " + e.what());
+      }
+      if (expect != node->shape)
+        throw std::invalid_argument(where + " has shape " +
+                                    shape_to_str(node->shape) +
+                                    " that its operands do not produce");
+      state[node.get()] = true;
+      info.order.push_back(node);
+      continue;
+    }
+    if (auto it = state.find(node.get()); it != state.end()) {
+      if (!it->second)
+        throw std::invalid_argument("IOp graph has a cycle through " + where);
+      continue;
+    }
+    state[node.get()] = false;
+    validate_node(node, where);
+    if (node->op == Op::ARRAY)
+      info.inputs.push_back(node);
+    for (const auto &s : node->src)
+      info.consumers[s.get()]++;
+    if (is_leaf(*node)) {
+      state[node.get()] = true;
+      info.order.push_back(node);
+      continue;
+    }
+    stack.push_back({node, true});
+    for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+      stack.push_back({*it, false});
+  }
+  return info;
+}
+
+using Fusions = std::unordered_map<const IOp *, IOpPtr>;
+
+std::vector<IOpPtr> partition(const IOpPtr &root,
+                             const std::vector<IOpPtr> &order,
+                             const Fusions &fusions) {
+  std::unordered_map<const IOp *, const IOp *> fused_owner;
+  for (const auto &[value, compute] : fusions)
+    fused_owner[compute.get()] = value;
+  std::unordered_map<const IOp *, const IOp *> owner{{root.get(), root.get()}};
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    const IOp *node = it->get();
+    if (is_leaf(*node))
+      continue;
+    bool own = needs_stage(*node) || fusions.count(node);
+    if (auto fused = fused_owner.find(node); fused != fused_owner.end())
+      owner[node] = fused->second;
+    else if (own)
+      owner[node] = node;
+    const IOp *stage = owner.at(node);
+    for (const auto &s : node->src) {
+      if (is_leaf(*s))
+        continue;
+      if (auto fused = fusions.find(node);
+          fused != fusions.end() && fused->second == s) {
+        owner[s.get()] = node;
+        continue;
+      }
+      auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
+      if (!fresh && (own || entry->second != stage))
+        entry->second = s.get();
+    }
+  }
+  std::vector<IOpPtr> stages;
+  for (const auto &node : order) {
+    auto it = owner.find(node.get());
+    if (it != owner.end() && it->second == node.get())
+      stages.push_back(node);
+  }
+  return stages;
+}
+
+Fusions select_fusions(const GraphInfo &graph,
+                        const std::vector<IOpPtr> &baseline) {
+  std::unordered_set<const IOp *> boundaries;
+  for (const auto &node : baseline)
+    boundaries.insert(node.get());
+  Fusions result;
+  for (const auto &node : graph.order) {
+    if (node->op != Op::ADD)
+      continue;
+    for (size_t side = 0; side < 2; side++) {
+      const auto &compute = node->src[side];
+      const auto &bias = node->src[1 - side];
+      if (compute->op != Op::MATMUL || compute->shape != node->shape ||
+          graph.consumers.at(compute.get()) != 1)
+        continue;
+      // Avoid an extra bias materialization or any duplicated expensive work.
+      if (!is_leaf(*bias) && !boundaries.count(bias.get()))
+        continue;
+      result.emplace(node.get(), compute);
+      break;
+    }
+  }
+  return result;
+}
+
+using BufferMap = std::unordered_map<const IOp *, size_t>;
+
+BufferMap buffer_map(const KernelPlan &plan) {
+  BufferMap result;
+  for (size_t i = 0; i < plan.buffer_specs.size(); i++)
+    result.emplace(plan.buffer_specs[i].source.get(), i);
+  return result;
+}
+
+std::vector<size_t> stage_reads(const StagePlan &stage,
+                                const BufferMap &bindings) {
+  if (checked_numel(stage.value->shape) == 0)
+    return {};
+  std::unordered_set<const IOp *> seen;
+  std::unordered_set<size_t> reads;
+  std::vector<IOpPtr> stack{stage.value};
+  while (!stack.empty()) {
+    auto node = std::move(stack.back());
+    stack.pop_back();
+    if (!seen.insert(node.get()).second || node->op == Op::CONST)
+      continue;
+    auto bound = bindings.find(node.get());
+    if (node->op == Op::ARRAY ||
+        (node != stage.value && bound != bindings.end())) {
+      if (bound == bindings.end())
+        throw std::invalid_argument("stage reads an unbound value");
+      reads.insert(bound->second);
+      continue;
+    }
+    if ((node->op == Op::MATMUL && node->src[0]->shape.back() == 0) ||
+        (node->op == Op::REDUCE &&
+         reduction_size(node->src[0]->shape, node->reduction.axes) == 0))
+      continue;
+    for (const auto &s : node->src)
+      stack.push_back(s);
+  }
+  std::vector<size_t> result(reads.begin(), reads.end());
+  std::sort(result.begin(), result.end());
+  return result;
+}
+
+StageSchedule select_schedule(const StagePlan &stage, genType backend,
+                               ScheduleMode mode, std::string &reason) {
+  if (mode == ScheduleMode::Baseline) {
+    reason = "baseline scalar schedule";
+    return {};
+  }
+  if (!stage.compute || stage.compute->op != Op::MATMUL) {
+    reason = "scalar elementwise or reduction stage";
+    return {};
+  }
+  if (backend != genType::CUDA) {
+    reason = "scalar backend";
+    return {};
+  }
+  const auto &a = stage.compute->src[0]->shape;
+  const auto &b = stage.compute->src[1]->shape;
+  if (a.size() < 2 || b.size() < 2) {
+    reason = "vector matmul uses scalar promotion";
+    return {};
+  }
+  if (checked_numel(stage.value->shape) == 0 || a.back() == 0) {
+    reason = "empty output or zero K";
+    return {};
+  }
+  if (a.size() != 2 || b.size() != 2) {
+    reason = "batched matmul awaits measured tile crossover";
+    return {};
+  }
+  std::uint64_t products = std::uint64_t(a[a.size() - 2]) *
+                           std::uint64_t(b.back()) * std::uint64_t(a.back());
+  if (a[a.size() - 2] < 16 || b.back() < 16 || a.back() < 128 ||
+      products < (std::uint64_t(1) << 27)) {
+    reason = "matmul below measured conservative tile threshold";
+    return {};
+  }
+  reason = "strict 16x16x16 matmul";
+  return {ScheduleKind::CudaMatmul, 16, 16, 16};
+}
+
+void validate_schedule(const StagePlan &stage, genType backend) {
+  const auto &s = stage.schedule;
+  if (s.kind == ScheduleKind::Scalar) {
+    if (s.tile_m || s.tile_n || s.tile_k)
+      throw std::invalid_argument("scalar schedule must have zero tile dimensions");
+    return;
+  }
+  if (s.kind != ScheduleKind::CudaMatmul)
+    throw std::invalid_argument("unknown stage schedule kind");
+  if (backend != genType::CUDA || !stage.compute ||
+      stage.compute->op != Op::MATMUL)
+    throw std::invalid_argument("CUDA matmul schedule needs a CUDA matmul stage");
+  if (s.tile_m != 16 || s.tile_n != 16 || s.tile_k != 16)
+    throw std::invalid_argument("unsupported CUDA matmul tile");
+  const auto &a = stage.compute->src[0]->shape;
+  const auto &b = stage.compute->src[1]->shape;
+  if (a.size() < 2 || b.size() < 2 || a.back() == 0 ||
+      checked_numel(stage.value->shape) == 0)
+    throw std::invalid_argument("CUDA matmul tile needs nonempty rank >= 2 operands");
+  const auto &out = stage.compute->shape;
+  std::uint64_t batches = 1;
+  for (size_t i = 0; i + 2 < out.size(); i++)
+    batches *= static_cast<std::uint64_t>(out[i]);
+  std::uint64_t grid = batches * ((std::uint64_t(a[a.size() - 2]) + 15) / 16) *
+                       ((std::uint64_t(b.back()) + 15) / 16);
+  if (grid == 0 || grid > std::numeric_limits<std::uint32_t>::max())
+    throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
+}
+} // namespace
+
+KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
+  check_backend(backend);
+  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
+    throw std::invalid_argument("unknown schedule mode");
+  GraphInfo graph = validate_graph(root);
+  auto stages = partition(root, graph.order, {});
+  Fusions fusions;
+  if (mode == ScheduleMode::Default) {
+    fusions = select_fusions(graph, stages);
+    stages = partition(root, graph.order, fusions);
+  }
+  KernelPlan plan;
+  plan.root = root;
+  for (const auto &input : graph.inputs)
+    plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
+  for (const auto &value : stages) {
+    StagePlan stage;
+    stage.value = value;
+    stage.compute = needs_stage(*value) ? value : nullptr;
+    if (auto fused = fusions.find(value.get()); fused != fusions.end())
+      stage.compute = fused->second;
+    stage.destination_buffer = plan.buffer_specs.size();
+    stage.schedule = select_schedule(stage, backend, mode, stage.reason);
+    if (stage.compute && stage.compute != stage.value)
+      stage.reason += "; fused matmul bias";
+    plan.buffer_specs.push_back({value == root ? BufferRole::Output
+                                               : BufferRole::Scratch,
+                                 value->shape, value});
+    plan.stages.push_back(std::move(stage));
+  }
+  auto bindings = buffer_map(plan);
+  for (auto &stage : plan.stages)
+    stage.read_buffers = stage_reads(stage, bindings);
+  validate_plan(plan, backend);
+  return plan;
+}
+
+void validate_plan(const KernelPlan &plan, genType backend) {
+  check_backend(backend);
+  GraphInfo graph = validate_graph(plan.root);
+  std::unordered_set<const IOp *> members;
+  for (const auto &node : graph.order)
+    members.insert(node.get());
+  const auto baseline = partition(plan.root, graph.order, {});
+  std::unordered_set<const IOp *> baseline_boundaries;
+  for (const auto &node : baseline)
+    baseline_boundaries.insert(node.get());
+  Fusions fusions;
+  for (const auto &stage : plan.stages) {
+    if (!stage.value || !members.count(stage.value.get()))
+      throw std::invalid_argument("stage value is not in the root graph");
+    if (!stage.compute) {
+      if (needs_stage(*stage.value))
+        throw std::invalid_argument("stage is missing its compute operation");
+      continue;
+    }
+    if (!members.count(stage.compute.get()) || !needs_stage(*stage.compute))
+      throw std::invalid_argument("stage compute is not a graph matmul or reduction");
+    if (stage.value == stage.compute)
+      continue;
+    const auto &value = stage.value;
+    const auto &compute = stage.compute;
+    if (value->op != Op::ADD || compute->op != Op::MATMUL ||
+        value->shape != compute->shape || graph.consumers.at(compute.get()) != 1)
+      throw std::invalid_argument("invalid matmul bias epilogue");
+    size_t side;
+    if (value->src[0] == compute)
+      side = 0;
+    else if (value->src[1] == compute)
+      side = 1;
+    else
+      throw std::invalid_argument("epilogue does not directly consume its matmul");
+    const auto &bias = value->src[1 - side];
+    if (!is_leaf(*bias) && !baseline_boundaries.count(bias.get()))
+      throw std::invalid_argument("epilogue bias is not a leaf or materialized boundary");
+    if (!fusions.emplace(value.get(), compute).second)
+      throw std::invalid_argument("duplicate fused stage");
+  }
+  auto expected_stages = partition(plan.root, graph.order, fusions);
+  if (plan.stages.size() != expected_stages.size() ||
+      plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
+      plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
+    throw std::invalid_argument("plan has incorrect stage or buffer coverage");
+  for (size_t i = 0; i < graph.inputs.size(); i++) {
+    const auto &buffer = plan.buffer_specs[i];
+    if (buffer.role != BufferRole::Input || buffer.source != graph.inputs[i] ||
+        buffer.shape != graph.inputs[i]->shape)
+      throw std::invalid_argument("plan inputs are not exact and first-use ordered");
+  }
+  for (size_t i = 0; i < plan.stages.size(); i++) {
+    const auto &stage = plan.stages[i];
+    size_t destination = graph.inputs.size() + i;
+    const auto &buffer = plan.buffer_specs[destination];
+    BufferRole role = i + 1 == plan.stages.size() ? BufferRole::Output
+                                                 : BufferRole::Scratch;
+    if (stage.value != expected_stages[i] ||
+        stage.destination_buffer != destination || buffer.role != role ||
+        buffer.source != stage.value || buffer.shape != stage.value->shape)
+      throw std::invalid_argument("plan stage destination, order or buffer is incorrect");
+    validate_schedule(stage, backend);
+  }
+  auto bindings = buffer_map(plan);
+  std::unordered_set<const IOp *> produced;
+  for (const auto &stage : plan.stages) {
+    if (stage.compute) {
+      for (const auto &s : stage.compute->src) {
+        if (!is_leaf(*s) && !produced.count(s.get()))
+          throw std::invalid_argument("compute operand has no preceding materialization");
+      }
+    }
+    const auto expected_reads = stage_reads(stage, bindings);
+    if (stage.read_buffers != expected_reads)
+      throw std::invalid_argument("plan read buffers are not exact and ordered");
+    for (size_t b : expected_reads) {
+      if (b >= stage.destination_buffer ||
+          plan.buffer_specs[b].role == BufferRole::Output)
+        throw std::invalid_argument("stage reads a buffer without a preceding producer");
+    }
+    produced.insert(stage.value.get());
+  }
+}
+
+std::string schedule_name(ScheduleKind kind) {
+  switch (kind) {
+  case ScheduleKind::Scalar:
+    return "scalar";
+  case ScheduleKind::CudaMatmul:
+    return "cuda_matmul";
+  default:
+    throw std::invalid_argument("unknown stage schedule kind");
+  }
+}
+
+std::string pretty_print_plan(const KernelPlan &plan) {
+  std::ostringstream out;
+  for (size_t i = 0; i < plan.stages.size(); i++) {
+    const auto &stage = plan.stages[i];
+    out << "stage " << i << " -> buffer " << stage.destination_buffer << " ";
+    if (stage.value)
+      out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
+          << shape_to_str(stage.value->shape);
+    out << " schedule=" << schedule_name(stage.schedule.kind);
+    if (stage.schedule.kind == ScheduleKind::CudaMatmul)
+      out << " tile=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n
+          << "x" << stage.schedule.tile_k;
+    if (stage.compute && stage.compute != stage.value)
+      out << " compute=%" << stage.compute->id;
+    out << " reads=[";
+    for (size_t j = 0; j < stage.read_buffers.size(); j++) {
+      if (j)
+        out << ",";
+      out << stage.read_buffers[j];
+    }
+    out << "] " << stage.reason << "\n";
+  }
+  return out.str();
+}

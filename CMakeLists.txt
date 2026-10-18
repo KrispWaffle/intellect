@@ -39,6 +39,7 @@ endif()
 add_library(intellect_core STATIC
     src/graph.cpp
     src/tensor.cpp
+    src/schedule.cpp
     src/linearize.cpp
     src/kernel.cpp
     src/render/asm.cpp

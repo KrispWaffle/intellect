@@ -1,5 +1,5 @@
 find_package(Threads REQUIRED)
-foreach(example basic backends emit_program emit_matmul jit matmul_bench cuda cuda_bench)
+foreach(example basic backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench)
     add_executable(example_${example} ${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES
@@ -8,6 +8,7 @@ endforeach()
 target_link_libraries(example_matmul_bench PRIVATE Threads::Threads)
 intellect_configure_cuda_target(example_cuda)
 intellect_configure_cuda_target(example_cuda_bench)
+target_sources(example_cuda_bench PRIVATE "${PROJECT_SOURCE_DIR}/src/tests/numeric_cases.cpp")
 if(MSVC)
     target_compile_options(example_cuda_bench PRIVATE /fp:strict)
 else()
@@ -52,6 +53,12 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "x86-64 assembly \\(Windows\\), optimized"
         TIMEOUT 60 LABELS "examples")
 
+    add_test(NAME example.ir COMMAND example_ir)
+    set_tests_properties(example.ir PROPERTIES
+        PASS_REGULAR_EXPRESSION "Stage plan, optimized, CUDA, Default"
+        TIMEOUT 60 LABELS "examples;schedule")
+    add_dependencies(check example_ir)
+
     add_test(NAME example.emit_program COMMAND "${CMAKE_COMMAND}"
         "-DGENERATOR=$<TARGET_FILE:example_emit_program>"
         "-DCC=${INTELLECT_TEST_CC}"
@@ -77,6 +84,27 @@ if(BUILD_TESTING)
         --reports 1 --threads 2)
     set_tests_properties(example.matmul_bench_aot PROPERTIES
         PASS_REGULAR_EXPRESSION "GFLOP/s" TIMEOUT 90 LABELS "examples")
+
+    add_test(NAME example.cuda_bench_cli COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+        --exe "$<TARGET_FILE:example_cuda_bench>" --cli-only)
+    set_tests_properties(example.cuda_bench_cli PROPERTIES TIMEOUT 30 LABELS "examples;cuda")
+
+    if(INTELLECT_ENABLE_CUDA)
+        set(bench_required)
+        if(INTELLECT_REQUIRE_CUDA_TESTS)
+            list(APPEND bench_required --require)
+        endif()
+        add_test(NAME example.cuda_bench COMMAND Python3::Interpreter
+            "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
+            --bin-dir "${CUDAToolkit_BIN_DIR}"
+            --cache "${PROJECT_BINARY_DIR}/cuda-cache/$<CONFIG>" --hardware ${bench_required}
+            -- "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+            --exe "$<TARGET_FILE:example_cuda_bench>"
+            --work-dir "${CMAKE_CURRENT_BINARY_DIR}/cuda-bench-test/$<CONFIG>" ${bench_required})
+        set_tests_properties(example.cuda_bench PROPERTIES TIMEOUT 120 LABELS "examples;cuda"
+            SKIP_RETURN_CODE 77 RESOURCE_LOCK intellect_gpu)
+    endif()
 
     intellect_add_cuda_test(example.cuda example_cuda)
     set_tests_properties(example.cuda PROPERTIES TIMEOUT 90 LABELS "examples;cuda"

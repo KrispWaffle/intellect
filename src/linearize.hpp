@@ -9,17 +9,7 @@
 #include <unordered_map>
 #include <variant>
 #include <vector>
-#include "graph.hpp"
-
-enum class BufferRole { Input, Scratch, Output };
-
-// One kernel parameter, in DEFINE_GLOBAL order. Input source is the lowered
-// ARRAY it reads; Scratch and Output source is the node the stage computes.
-struct BufferDescriptor {
-  BufferRole role;
-  std::vector<int> shape;
-  IOpPtr source;
-};
+#include "schedule.hpp"
 
 struct StageDescriptor {
   IOpPtr outer_loop;
@@ -44,6 +34,7 @@ public:
   // stage inputs in scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
+  void linearize(const KernelPlan &plan);
 
   std::string pretty_print() const;
 
@@ -59,6 +50,8 @@ private:
   IOpPtr loop_var;
   // CONST INT values visible in each open lexical scope, outermost first.
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;
+  std::vector<std::map<std::tuple<Op, int, int>, IOpPtr>> index_scopes;
+  bool simplify_indices = false;
 
   IOpPtr emit(Op op, Dtype dt, std::variant<float, std::string, int> arg = 0);
   IOpPtr emit_expr(IOpPtr node);
@@ -77,16 +70,10 @@ private:
   IOpPtr define_acc(IOpPtr initial);
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
-  void emit_stage(const IOpPtr &node, const IOpPtr &global);
+  void emit_stage(const StagePlan &stage, const IOpPtr &global);
   IOpPtr emit_reduce(const IOpPtr &node);
   IOpPtr emit_matmul(const IOpPtr &node);
 
-  void collect_buffers(IOpPtr root, std::vector<IOpPtr> &buffers,
-                       std::unordered_map<IOp *, bool> &visited);
-  // state: false while on the DFS stack (cycle), true once checked
-  void validate(const IOpPtr &root, std::unordered_map<IOp *, bool> &state);
-  void validate_node(const IOpPtr &node, const std::string &where);
-  std::vector<IOpPtr> schedule(const IOpPtr &root);
 };
 
 #endif

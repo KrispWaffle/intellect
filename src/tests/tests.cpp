@@ -12,6 +12,7 @@
 #include "tensor.hpp"
 #include "reference.hpp"
 #include "numeric_cases.hpp"
+#include "tests_schedule.hpp"
 
 #include <bit>
 #include <cfloat>
@@ -98,6 +99,18 @@ static std::string lower_case(std::string text) {
   return text;
 }
 
+#if INTELLECT_TEST_SCHEDULE_DEFAULT
+static constexpr ScheduleMode test_schedule = ScheduleMode::Default;
+#else
+static constexpr ScheduleMode test_schedule = ScheduleMode::Baseline;
+#endif
+
+static std::vector<NumericCase> all_numeric_cases() {
+  auto cases = numeric_cases();
+  for (auto &c : schedule_cases()) cases.push_back(std::move(c.numeric));
+  return cases;
+}
+
 static GenerateOptions options_for(genType backend, const std::string &name,
                                    bool optimize = true,
                                    X86ABI abi = native_x86_abi) {
@@ -106,6 +119,7 @@ static GenerateOptions options_for(genType backend, const std::string &name,
   options.kernel_name = name;
   options.optimize = optimize;
   options.x86_abi = abi;
+  options.schedule = test_schedule;
   return options;
 }
 
@@ -487,7 +501,7 @@ static void write_artifacts(const std::filesystem::path &root) {
     std::filesystem::remove_all(root / g.dir);
     std::filesystem::create_directories(root / g.dir);
   }
-  auto cases = numeric_cases();
+  auto cases = all_numeric_cases();
   for (const auto &c : cases)
     for (bool optimize : {true, false})
       for (auto &g : groups)
@@ -580,7 +594,7 @@ static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true) {
   if (optimize)
     cg.optimize(root);
   Linearizer lin;
-  lin.linearize(root);
+  lin.linearize(plan_stages(root, genType::C, test_schedule));
   return lin;
 }
 
@@ -1199,7 +1213,7 @@ static bool same_float(float got, float want) {
 }
 
 static void test_numeric_ir() {
-  for (const auto &c : numeric_cases()) {
+  for (const auto &c : all_numeric_cases()) {
     auto expected = c.ref(c.inputs);
     Tensors inputs;
     for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));

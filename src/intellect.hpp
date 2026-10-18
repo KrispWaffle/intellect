@@ -3,6 +3,7 @@
 
 #include "tensor.hpp"
 #include "graph.hpp"
+#include "schedule.hpp"
 #include "linearize.hpp"
 #include "render/asm.hpp"
 #include "render/cstyle.hpp"

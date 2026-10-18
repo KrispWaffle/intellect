@@ -8,19 +8,9 @@ static bool is_binary_op(Op op) {
   return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV;
 }
 
-static bool is_leaf(const IOp &node) {
-  return node.op == Op::ARRAY || node.op == Op::CONST;
-}
-
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
 static bool is_identity_reduce(const IOp &node) {
   return node.op == Op::REDUCE && node.reduction.axes.empty();
-}
-
-// Ops whose element reads other elements, so they get a stage of their own.
-static bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL ||
-         (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
 IOpPtr Linearizer::emit(Op op, Dtype dt,
@@ -32,168 +22,6 @@ IOpPtr Linearizer::emit(Op op, Dtype dt,
   node->arg = std::move(arg);
   iops.push_back(node);
   return node;
-}
-
-// Pre-order, sources left to right: buffers are numbered by first use.
-void Linearizer::collect_buffers(IOpPtr root, std::vector<IOpPtr> &buffers,
-                                 std::unordered_map<IOp *, bool> &visited) {
-  std::vector<IOpPtr> stack{root};
-  while (!stack.empty()) {
-    IOpPtr node = std::move(stack.back());
-    stack.pop_back();
-    if (!node || visited.count(node.get()))
-      continue;
-    visited[node.get()] = true;
-
-    if (node->op == Op::ARRAY) {
-      buffers.push_back(node);
-      continue;
-    }
-    for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-      stack.push_back(*it);
-  }
-}
-
-void Linearizer::validate(const IOpPtr &root,
-                          std::unordered_map<IOp *, bool> &state) {
-  // Explicit DFS stack; second marks a node whose sources are checked.
-  std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
-  while (!stack.empty()) {
-    auto [node, resolved] = std::move(stack.back());
-    stack.pop_back();
-    if (!node)
-      throw std::invalid_argument("IOp graph contains a null node");
-    std::string where =
-        op_to_str(node->op) + " id " + std::to_string(node->id);
-    if (resolved) {
-      std::vector<int> expect;
-      try {
-        if (node->op == Op::REDUCE) {
-          const auto &in = node->src[0]->shape;
-          ReduceSpec spec = checked_reduce_spec(in, node->reduction);
-          if (spec.axes != node->reduction.axes)
-            throw std::invalid_argument("axes are not normalized");
-          expect = reduction_shape(in, spec.axes, spec.keepdims);
-        } else if (node->op == Op::MATMUL) {
-          expect = matmul_shape(node->src[0]->shape, node->src[1]->shape);
-        } else {
-          expect = broadcast_shape(node->src[0]->shape, node->src[1]->shape);
-        }
-      } catch (const std::invalid_argument &e) {
-        throw std::invalid_argument(where + ": " + e.what());
-      }
-      if (expect != node->shape)
-        throw std::invalid_argument(where + " has shape " +
-                                    shape_to_str(node->shape) +
-                                    " that its operands do not produce");
-      state[node.get()] = true;
-      continue;
-    }
-    if (auto it = state.find(node.get()); it != state.end()) {
-      if (!it->second)
-        throw std::invalid_argument("IOp graph has a cycle through " + where);
-      continue;
-    }
-    state[node.get()] = false;
-    validate_node(node, where);
-    if (is_leaf(*node)) {
-      state[node.get()] = true;
-      continue;
-    }
-    stack.push_back({node, true});
-    for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-      stack.push_back({*it, false});
-  }
-}
-
-// Checks that need nothing from the node's sources.
-void Linearizer::validate_node(const IOpPtr &node, const std::string &where) {
-  if (node->dtype != Dtype::FLOAT)
-    throw std::invalid_argument(where + " must have dtype float");
-  checked_numel(node->shape);
-
-  size_t arity = 2;
-  switch (node->op) {
-  case Op::CONST:
-    if (!node->src.empty() || !node->shape.empty() ||
-        !std::holds_alternative<float>(node->arg))
-      throw std::invalid_argument(where +
-                                  " must be a scalar float with no sources");
-    return;
-  case Op::ARRAY:
-    if (!node->src.empty())
-      throw std::invalid_argument(where + " must have no sources");
-    return;
-  case Op::REDUCE:
-    arity = 1;
-    break;
-  case Op::ADD:
-  case Op::SUB:
-  case Op::MUL:
-  case Op::DIV:
-  case Op::MATMUL:
-    break;
-  default:
-    throw std::invalid_argument("unsupported op in " + where +
-                                "; kernels support ARRAY, CONST, ADD, SUB, "
-                                "MUL, DIV, REDUCE and MATMUL");
-  }
-  if (node->src.size() != arity)
-    throw std::invalid_argument(where + " needs " + std::to_string(arity) +
-                                " sources, has " +
-                                std::to_string(node->src.size()));
-}
-
-// Returns the nodes that get a buffer of their own, producers before users
-// and root last. Elementwise nodes fuse into the one stage that reads them;
-// one read by two stages is materialized so neither recomputes its subgraph.
-std::vector<IOpPtr> Linearizer::schedule(const IOpPtr &root) {
-  std::vector<IOpPtr> order; // post-order: sources before users
-  {
-    std::unordered_set<IOp *> seen;
-    std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
-    while (!stack.empty()) {
-      auto [node, resolved] = std::move(stack.back());
-      stack.pop_back();
-      if (resolved) {
-        order.push_back(std::move(node));
-        continue;
-      }
-      if (!seen.insert(node.get()).second)
-        continue;
-      stack.push_back({node, true});
-      for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-        stack.push_back({*it, false});
-    }
-  }
-
-  // Users come before their sources here, so a node's owner is final by the
-  // time it is reached.
-  std::unordered_map<IOp *, IOp *> owner{{root.get(), root.get()}};
-  for (auto it = order.rbegin(); it != order.rend(); ++it) {
-    IOp *node = it->get();
-    if (is_leaf(*node))
-      continue;
-    bool own = needs_stage(*node);
-    if (own)
-      owner[node] = node;
-    IOp *stage = owner.at(node);
-    for (auto &s : node->src) {
-      if (is_leaf(*s))
-        continue;
-      auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
-      if (!fresh && (own || entry->second != stage))
-        entry->second = s.get();
-    }
-  }
-
-  std::vector<IOpPtr> stages;
-  for (auto &node : order) {
-    auto it = owner.find(node.get());
-    if (it != owner.end() && it->second == node.get())
-      stages.push_back(node);
-  }
-  return stages;
 }
 
 IOpPtr Linearizer::iconst(int value) {
@@ -210,8 +38,43 @@ IOpPtr Linearizer::iconst(int value) {
 // Index arithmetic: operands are nonnegative and every result stays below the
 // element count of the buffer it indexes, so nothing overflows an int.
 IOpPtr Linearizer::ibinary(Op op, IOpPtr lhs, IOpPtr rhs) {
+  if (!simplify_indices) {
+    auto node = emit(op, Dtype::INT);
+    node->src = {std::move(lhs), std::move(rhs)};
+    return node;
+  }
+  bool lc = lhs->op == Op::CONST, rc = rhs->op == Op::CONST;
+  int a = lc ? std::get<int>(lhs->arg) : -1;
+  int b = rc ? std::get<int>(rhs->arg) : -1;
+  if (lc && rc && a >= 0 && b >= 0) {
+    long long value = -1;
+    if (op == Op::IADD)
+      value = static_cast<long long>(a) + b;
+    else if (op == Op::IMUL)
+      value = static_cast<long long>(a) * b;
+    else if (b > 0 && op == Op::IDIV)
+      value = a / b;
+    else if (b > 0 && op == Op::IREM)
+      value = a % b;
+    if (value >= 0 && value <= std::numeric_limits<int>::max())
+      return iconst(static_cast<int>(value));
+  }
+  if ((op == Op::IADD && b == 0) ||
+      ((op == Op::IMUL || op == Op::IDIV) && b == 1))
+    return lhs;
+  if ((op == Op::IADD && a == 0) || (op == Op::IMUL && a == 1))
+    return rhs;
+  if ((op == Op::IMUL && (a == 0 || b == 0)) ||
+      (op == Op::IREM && b == 1))
+    return iconst(0);
+  auto key = std::make_tuple(op, lhs->id, rhs->id);
+  for (auto it = index_scopes.rbegin(); it != index_scopes.rend(); ++it) {
+    if (auto found = it->find(key); found != it->end())
+      return found->second;
+  }
   auto node = emit(op, Dtype::INT);
   node->src = {std::move(lhs), std::move(rhs)};
+  index_scopes.back()[key] = node;
   return node;
 }
 
@@ -228,11 +91,13 @@ IOpPtr Linearizer::open_loop(int start, int end) {
   auto loop = emit(Op::LOOP, Dtype::INT, start);
   loop->src.push_back(bound);
   int_scopes.emplace_back();
+  index_scopes.emplace_back();
   return loop;
 }
 
 void Linearizer::close_loop(const IOpPtr &loop) {
   int_scopes.pop_back();
+  index_scopes.pop_back();
   auto end = emit(Op::ENDLOOP, Dtype::FLOAT);
   end->src.push_back(loop);
 }
@@ -535,10 +400,14 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
 }
 
 // Writes every element of node's result to global; nothing for empty results.
-void Linearizer::emit_stage(const IOpPtr &node, const IOpPtr &global) {
+void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
+  const auto &node = plan.value;
   int numel = checked_numel(node->shape);
   if (numel == 0)
     return;
+  simplify_indices = plan.compute != plan.value && plan.compute;
+  simplify_indices = simplify_indices ||
+                     plan.schedule.kind == ScheduleKind::CudaMatmul;
   expr_cache.clear();
   index_cache.clear();
   coords.clear();
@@ -546,9 +415,21 @@ void Linearizer::emit_stage(const IOpPtr &node, const IOpPtr &global) {
   loop_var = open_loop(0, numel);
   size_t begin = iops.size() - 1;
 
-  IOpPtr value = node->op == Op::MATMUL   ? emit_matmul(node)
-                 : needs_stage(*node)     ? emit_reduce(node)
-                                          : emit_expr(node);
+  IOpPtr value;
+  if (plan.compute) {
+    value = plan.compute->op == Op::MATMUL ? emit_matmul(plan.compute)
+                                          : emit_reduce(plan.compute);
+    if (plan.compute != node) {
+      // Vector promotion changes matmul's coordinates, not the epilogue's.
+      dest_shape = node->shape;
+      coords.clear();
+      index_cache.clear();
+      expr_cache[plan.compute.get()] = value;
+      value = emit_expr(node);
+    }
+  } else {
+    value = emit_expr(node);
+  }
   auto store = emit(Op::STORE, Dtype::FLOAT);
   store->src = {global, loop_var, value};
   close_loop(loop_var);
@@ -574,6 +455,15 @@ void Linearizer::emit_stage(const IOpPtr &node, const IOpPtr &global) {
 }
 
 void Linearizer::linearize(IOpPtr root) {
+  linearize(plan_stages(root, genType::C));
+}
+
+void Linearizer::linearize(const KernelPlan &plan) {
+  bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
+                          [](const StagePlan &stage) {
+                            return stage.schedule.kind == ScheduleKind::CudaMatmul;
+                          });
+  validate_plan(plan, cuda ? genType::CUDA : genType::C);
   iops.clear();
   buffers.clear();
   buffer_specs.clear();
@@ -585,26 +475,15 @@ void Linearizer::linearize(IOpPtr root) {
   coords.clear();
   dest_shape.clear();
   int_scopes.assign(1, {});
+  index_scopes.assign(1, {});
+  simplify_indices = false;
   loop_var = nullptr;
   next_id = 0;
 
-  if (!root)
-    throw std::invalid_argument("cannot linearize a null IOp");
-  std::unordered_map<IOp *, bool> state;
-  validate(root, state);
-
-  std::unordered_map<IOp *, bool> visited;
-  collect_buffers(root, buffers, visited);
-  std::vector<IOpPtr> stages = schedule(root);
-
-  for (auto &buf : buffers)
-    buffer_specs.push_back({BufferRole::Input, buf->shape, buf});
-  for (auto &stage : stages)
-    buffer_specs.push_back({stage == root ? BufferRole::Output
-                                          : BufferRole::Scratch,
-                            stage->shape, stage});
-  if (buffer_specs.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
-    throw std::invalid_argument("kernel needs more buffers than an int indexes");
+  buffer_specs = plan.buffer_specs;
+  for (const auto &spec : buffer_specs)
+    if (spec.role == BufferRole::Input)
+      buffers.push_back(spec.source);
 
   for (size_t i = 0; i < buffer_specs.size(); i++) {
     auto g = emit(Op::DEFINE_GLOBAL, Dtype::FLOAT, static_cast<int>(i));
@@ -615,8 +494,8 @@ void Linearizer::linearize(IOpPtr root) {
       stage_global[spec.source.get()] = g;
   }
 
-  for (auto &stage : stages)
-    emit_stage(stage, stage_global.at(stage.get()));
+  for (const auto &stage : plan.stages)
+    emit_stage(stage, stage_global.at(stage.value.get()));
 }
 
 std::string Linearizer::pretty_print() const {

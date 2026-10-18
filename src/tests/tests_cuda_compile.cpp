@@ -1,4 +1,5 @@
 #include "numeric_cases.hpp"
+#include "tests_schedule.hpp"
 #include <nvrtc.h>
 #include <iostream>
 #include <stdexcept>
@@ -19,18 +20,43 @@ static void compile_source(const GeneratedKernel &g) {
 }
 int main(int argc, char **argv) {
   try {
-    if (argc != 2 || std::string(argv[1]) != "--compile-only")
-      throw std::runtime_error("usage: tests_cuda_compile --compile-only");
+    bool compile_only = false, schedule_only = false;
+    for (int i = 1; i < argc; ++i) {
+      if (std::string(argv[i]) == "--compile-only") compile_only = true;
+      else if (std::string(argv[i]) == "--schedule-only") schedule_only = true;
+      else throw std::runtime_error("unknown argument: " + std::string(argv[i]));
+    }
+    if (!compile_only) throw std::runtime_error("usage: tests_cuda_compile --compile-only [--schedule-only]");
     size_t count = 0;
-    for (const auto &c : numeric_cases()) for (bool optimize : {false, true}) {
+    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
+      if (!schedule_only) for (const auto &c : numeric_cases()) for (bool optimize : {false, true}) {
       Tensors inputs;
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       GenerateOptions options{genType::CUDA};
-      options.optimize = optimize; options.kernel_name = "test_" + c.name;
+      options.optimize = optimize; options.schedule = schedule;
+      options.kernel_name = "test_" + c.name;
       compile_source(generate(c.build(inputs), options));
       ++count;
     }
-    std::cout << "CUDA NVRTC: " << count << " sources compiled\n";
+    size_t tiled = 0;
+    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
+      for (const auto &c : schedule_cases()) for (bool optimize : {false, true}) {
+        Tensors inputs;
+        for (const auto &h : c.numeric.inputs)
+          inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+        GenerateOptions options{genType::CUDA};
+        options.optimize = optimize; options.schedule = schedule;
+        options.kernel_name = "test_" + c.numeric.name;
+        auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+        size_t tiles = 0;
+        for (const auto &launch : generated.launches)
+          tiles += launch.schedule.kind == ScheduleKind::CudaMatmul;
+        if (tiles != c.tiled_stages) throw std::runtime_error(c.numeric.name + ": did not compile expected tile path");
+        tiled += tiles;
+        compile_source(generated);
+        ++count;
+      }
+    std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries\n";
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -68,6 +68,25 @@ void validate(const GeneratedKernel &k) {
     else if (b.input)
       reject("non-input binding retains a Tensor");
   }
+  bool has_plan = k.plan.root || !k.plan.buffer_specs.empty() || !k.plan.stages.empty();
+  std::vector<const StagePlan *> planned;
+  if (has_plan) {
+    validate_plan(k.plan, genType::CUDA);
+    if (k.plan.buffer_specs.size() != k.bindings.size())
+      reject("plan and binding counts disagree");
+    for (size_t i = 0; i < k.bindings.size(); ++i) {
+      const auto &spec = k.plan.buffer_specs[i];
+      const auto &binding = k.bindings[i];
+      if (spec.role != binding.role || spec.shape != binding.shape ||
+          (spec.role == BufferRole::Input && spec.source->tensor != binding.input))
+        reject("plan and binding role, shape or input identity disagree");
+    }
+    for (const auto &stage : k.plan.stages)
+      if (checked_numel(stage.value->shape))
+        planned.push_back(&stage);
+    if (planned.size() != k.launches.size())
+      reject("plan and launch counts disagree");
+  }
   size_t previous = 0;
   bool first = true;
   for (size_t i = 0; i < k.launches.size(); ++i) {
@@ -79,8 +98,7 @@ void validate(const GeneratedKernel &k) {
     const auto &b = k.bindings[d];
     if (b.role == BufferRole::Input || produced[d] ||
         (!first && d <= previous) || !l.output_numel ||
-        l.output_numel != b.numel || l.block_x != 256 ||
-        (static_cast<uint64_t>(l.output_numel) + 255) / 256 != l.grid_x)
+        l.output_numel != b.numel || l.block_x != 256)
       reject("invalid stage count, order, capacity or grid");
     first = false;
     previous = d;
@@ -93,6 +111,47 @@ void validate(const GeneratedKernel &k) {
         reject("invalid stage read or missing scratch producer");
       first_read = false;
       last = r;
+    }
+    const auto &s = l.schedule;
+    if (has_plan) {
+      const auto &stage = *planned[i];
+      const auto &expected = stage.schedule;
+      if (stage.destination_buffer != d || stage.read_buffers != l.read_buffers ||
+          stage.schedule.kind != s.kind || expected.tile_m != s.tile_m ||
+          expected.tile_n != s.tile_n || expected.tile_k != s.tile_k)
+        reject("plan and launch destination, reads or schedule disagree");
+      if (s.kind == ScheduleKind::CudaMatmul &&
+          (l.lhs_buffer >= k.plan.buffer_specs.size() ||
+           l.rhs_buffer >= k.plan.buffer_specs.size() ||
+           k.plan.buffer_specs[l.lhs_buffer].source != stage.compute->src[0] ||
+           k.plan.buffer_specs[l.rhs_buffer].source != stage.compute->src[1]))
+        reject("plan and launch matmul operand identities disagree");
+    }
+    if (s.kind == ScheduleKind::Scalar) {
+      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
+          l.shared_bytes ||
+          (static_cast<uint64_t>(l.output_numel) + 255) / 256 != l.grid_x)
+        reject("invalid scalar schedule or grid");
+    } else if (s.kind == ScheduleKind::CudaMatmul) {
+      if (s.tile_m != 16 || s.tile_n != 16 || s.tile_k != 16 ||
+          l.shared_bytes != 2048 || l.lhs_buffer >= k.bindings.size() ||
+          l.rhs_buffer >= k.bindings.size() ||
+          !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
+          !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
+        reject("invalid tiled matmul schedule, operands or shared memory");
+      const auto &a = k.bindings[l.lhs_buffer].shape;
+      const auto &rhs = k.bindings[l.rhs_buffer].shape;
+      if (a.size() < 2 || rhs.size() < 2 || matmul_shape(a, rhs) != b.shape)
+        reject("invalid tiled matmul operand or destination shape");
+      uint64_t m = a[a.size() - 2], n = rhs.back(), inner = a.back();
+      if (!m || !n || !inner)
+        reject("tiled matmul requires nonempty matrices and K");
+      uint64_t batches = static_cast<uint64_t>(b.numel) / m / n;
+      uint64_t grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
+      if (grid > std::numeric_limits<uint32_t>::max() || grid != l.grid_x)
+        reject("invalid tiled matmul grid");
+    } else {
+      reject("unknown stage schedule");
     }
     produced[d] = true;
   }
@@ -245,16 +304,18 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel,
   CUdevice device;
   check(cuDeviceGet(&device, options.device), "cuDeviceGet");
   Current current(p->context, device);
-  int major, minor, grid, block, threads;
+  int major, minor, grid, block, threads, shared;
   check(cuDeviceGetAttribute(&major, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR, device), "cuDeviceGetAttribute");
   check(cuDeviceGetAttribute(&minor, CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR, device), "cuDeviceGetAttribute");
   check(cuDeviceGetAttribute(&grid, CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X, device), "cuDeviceGetAttribute");
   check(cuDeviceGetAttribute(&block, CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X, device), "cuDeviceGetAttribute");
   check(cuDeviceGetAttribute(&threads, CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, device), "cuDeviceGetAttribute");
+  check(cuDeviceGetAttribute(&shared, CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK, device), "cuDeviceGetAttribute");
   for (const auto &l : p->kernel.launches)
     if (l.grid_x > static_cast<unsigned>(grid) ||
         l.block_x > static_cast<unsigned>(block) ||
-        l.block_x > static_cast<unsigned>(threads))
+        l.block_x > static_cast<unsigned>(threads) ||
+        l.shared_bytes > static_cast<unsigned>(shared))
       reject("launch exceeds device limits");
   int n = 0;
   rtc(nvrtcGetNumSupportedArchs(&n), "nvrtcGetNumSupportedArchs");
@@ -294,6 +355,15 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel,
   for (const auto &l : p->kernel.launches) {
     CUfunction fn;
     check(cuModuleGetFunction(&fn, p->module, l.entry_name.c_str()), "cuModuleGetFunction");
+    int max_threads, static_shared, dynamic_shared;
+    check(cuFuncGetAttribute(&max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, fn), "cuFuncGetAttribute");
+    check(cuFuncGetAttribute(&static_shared, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute");
+    check(cuFuncGetAttribute(&dynamic_shared, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, fn), "cuFuncGetAttribute");
+    if (max_threads < 0 || static_shared < 0 || dynamic_shared < 0 ||
+        l.block_x > static_cast<unsigned>(max_threads) ||
+        l.shared_bytes > static_cast<unsigned>(dynamic_shared) ||
+        static_cast<uint64_t>(static_shared) + l.shared_bytes > static_cast<unsigned>(shared))
+      reject("launch exceeds loaded-function limits");
     p->functions.push_back(fn);
   }
   p->times.module_load_ms = elapsed(t);
@@ -359,7 +429,7 @@ void CudaJitKernel::run_into(std::span<float> output) const {
     for (size_t i = 0; i < p.functions.size(); ++i) {
       const auto &l = p.kernel.launches[i];
       check(cuLaunchKernel(p.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
-                           0, p.stream, args.data(), nullptr), "cuLaunchKernel");
+                           l.shared_bytes, p.stream, args.data(), nullptr), "cuLaunchKernel");
     }
     check(cuEventRecord(p.stop, p.stream), "cuEventRecord");
     check(cuEventSynchronize(p.stop), "cuEventSynchronize");

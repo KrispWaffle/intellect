@@ -14,6 +14,7 @@ struct GenerateOptions {
   std::string kernel_name = "kernel";
   bool optimize = true;
   X86ABI x86_abi = native_x86_abi; // used by genType::ASM only
+  ScheduleMode schedule = ScheduleMode::Baseline;
 };
 
 struct BufferBinding {
@@ -33,6 +34,10 @@ struct KernelLaunch {
   size_t output_numel;
   size_t destination_buffer;
   std::vector<size_t> read_buffers;
+  StageSchedule schedule;
+  size_t lhs_buffer = 0;
+  size_t rhs_buffer = 0;
+  std::uint32_t shared_bytes = 0;
 };
 
 // Parameters follow binding order: surviving inputs, scratch, then output.
@@ -47,6 +52,7 @@ struct GeneratedKernel {
   X86ABI x86_abi;
   std::vector<BufferBinding> bindings;
   std::vector<KernelLaunch> launches;
+  KernelPlan plan;
 };
 
 // Validates the graph, then optimizes (if requested), linearizes and renders

@@ -2,10 +2,19 @@
 #define CODEGEN_CUDA_HPP
 
 #include "codegen.hpp"
+#include "../kernel.hpp"
 
 inline std::string cuda_stage_name(const std::string &name, size_t index) {
   return name + "_stage_" + std::to_string(index);
 }
+
+struct CudaCode {
+  std::string source;
+  std::vector<KernelLaunch> launches;
+};
+
+CudaCode generate_cuda(const KernelPlan &plan,
+                       const std::string &kernel_name = "kernel");
 
 class CodegenCUDA : public Codegen {
 public:

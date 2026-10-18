@@ -92,9 +92,30 @@ foreach(suite build runner cuda_runner)
     set_tests_properties("tools.${suite}" PROPERTIES TIMEOUT 60 LABELS "tools")
 endforeach()
 
+add_executable(intellect_schedule_tests src/tests/tests_schedule.cpp)
+target_link_libraries(intellect_schedule_tests PRIVATE intellect::intellect)
+add_test(NAME schedule.plan COMMAND intellect_schedule_tests)
+set_tests_properties(schedule.plan PROPERTIES TIMEOUT 120 LABELS "schedule;unit")
+
+add_executable(intellect_schedule_numeric_tests src/tests/tests.cpp src/tests/numeric_cases.cpp)
+target_link_libraries(intellect_schedule_numeric_tests PRIVATE intellect::intellect)
+target_compile_definitions(intellect_schedule_numeric_tests PRIVATE INTELLECT_TEST_SCHEDULE_DEFAULT=1)
+set_target_properties(intellect_schedule_tests intellect_schedule_numeric_tests PROPERTIES CXX_EXTENSIONS OFF)
+set(schedule_artifacts "${PROJECT_BINARY_DIR}/schedule-test-artifacts/$<CONFIG>")
+add_test(NAME schedule.unit COMMAND Python3::Interpreter "${test_runner}" unit
+    --tests "$<TARGET_FILE:intellect_schedule_numeric_tests>" --artifacts "${schedule_artifacts}")
+set_tests_properties(schedule.unit PROPERTIES FIXTURES_SETUP schedule_kernels TIMEOUT 300 LABELS "schedule;unit")
+foreach(group c asm-windows asm-sysv llvm)
+    add_test(NAME "schedule.${group}" COMMAND Python3::Interpreter "${test_runner}" "${group}"
+        --artifacts "${schedule_artifacts}" --cc "${INTELLECT_TEST_CC}" ${llvm_args})
+    set_tests_properties("schedule.${group}" PROPERTIES FIXTURES_REQUIRED schedule_kernels
+        SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "schedule;backend;${group}")
+endforeach()
+
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
     DEPENDS intellect intellect_tests intellect_jit_tests intellect_jit_sleeper
+        intellect_schedule_tests intellect_schedule_numeric_tests
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     USES_TERMINAL
     COMMENT "Running the test suite"
@@ -105,7 +126,8 @@ target_link_libraries(intellect_cuda_source_tests PRIVATE intellect::intellect)
 add_test(NAME cuda.source COMMAND intellect_cuda_source_tests)
 set_tests_properties(cuda.source PROPERTIES TIMEOUT 120 LABELS "cuda;source")
 add_dependencies(check intellect_cuda_source_tests)
-foreach(target intellect_tests intellect_jit_tests intellect_cuda_source_tests)
+foreach(target intellect_tests intellect_jit_tests intellect_cuda_source_tests
+        intellect_schedule_tests intellect_schedule_numeric_tests)
     intellect_configure_cuda_target(${target})
 endforeach()
 
@@ -123,6 +145,12 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke)
     intellect_add_cuda_test(cuda.compile intellect_cuda_compile_tests COMPILE_ONLY ARGS --compile-only)
     intellect_add_cuda_test(cuda.hardware intellect_cuda_tests)
+    intellect_add_cuda_test(cuda.schedule.compile intellect_cuda_compile_tests
+        COMPILE_ONLY ARGS --compile-only --schedule-only)
+    intellect_add_cuda_test(cuda.schedule.hardware intellect_cuda_tests ARGS --schedule-only)
+    set_tests_properties(cuda.schedule.compile PROPERTIES TIMEOUT 300 LABELS "cuda;compile;schedule")
+    set_tests_properties(cuda.schedule.hardware PROPERTIES FIXTURES_REQUIRED cuda_driver
+        TIMEOUT 600 LABELS "cuda;hardware;schedule" SKIP_RETURN_CODE 77 RESOURCE_LOCK intellect_gpu)
     set_tests_properties(cuda.smoke PROPERTIES
         FIXTURES_SETUP cuda_driver TIMEOUT 120 LABELS "cuda;hardware" SKIP_RETURN_CODE 77)
     set_tests_properties(cuda.hardware PROPERTIES

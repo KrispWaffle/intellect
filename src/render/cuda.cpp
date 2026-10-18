@@ -1,12 +1,20 @@
 #include "cuda.hpp"
 #include <climits>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
+#include <unordered_map>
 
-std::string CodegenCUDA::generate(const Linearizer &lin,
-                                  const std::string &kernel_name) {
-  KernelInfo info = validate_stages(lin, kernel_name);
-  reset();
+namespace {
+std::string scalar_stage(const Linearizer &lin, const KernelInfo &info,
+                          const StageDescriptor &stage,
+                          const std::string &entry_name) {
+  std::ostringstream out;
+  std::unordered_map<int, std::string> val_map;
+  int indent_level = 1;
+  auto emit = [&](const std::string &line) {
+    out << std::string(indent_level * 2, ' ') << line << "\n";
+  };
 
   auto int_literal = [](int value) {
     return value == INT_MIN ? std::string("(-2147483647 - 1)")
@@ -25,108 +33,260 @@ std::string CodegenCUDA::generate(const Linearizer &lin,
     }
   };
 
-  for (size_t stage_index = 0; stage_index < lin.stage_specs.size(); stage_index++) {
-    const auto &stage = lin.stage_specs[stage_index];
-    val_map.clear();
-    out << "extern \"C\" __global__ void "
-        << cuda_stage_name(kernel_name, stage_index) << "(";
-    for (size_t i = 0; i < info.num_globals; i++) {
-      if (i)
-        out << ", ";
-      out << "float *" << param_name(info, i);
-    }
-    out << ") {\n";
-    indent_level = 1;
-    emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
-    emit("if (tid >= " + std::to_string(stage.output_numel) + "ull) return;");
-    for (auto &u : lin.iops) {
-      if (u->op == Op::DEFINE_GLOBAL)
-        val_map[u->id] = param_name(info, std::get<int>(u->arg));
-    }
-    for (auto &u : stage.external_dependencies) {
-      if (u->op == Op::CONST)
-        constant(u);
-    }
-
-    for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
-      const auto &u = lin.iops[pos];
-      std::string id = std::to_string(u->id);
-      std::string name = "v" + id;
-      switch (u->op) {
-      case Op::CONST:
-        constant(u);
-        break;
-      case Op::LOOP: {
-        std::string index = "i" + id;
-        val_map[u->id] = index;
-        if (u == stage.outer_loop) {
-          emit("int " + index + " = (int)tid;");
-        } else {
-          emit("for (int " + index + " = " + int_literal(std::get<int>(u->arg)) +
-               "; " + index + " < " + val(u->src[0]) + "; " + index + "++) {");
-          indent_level++;
-        }
-        break;
-      }
-      case Op::ENDLOOP:
-        if (pos + 1 != stage.instruction_end) {
-          indent_level--;
-          emit("}");
-        }
-        break;
-      case Op::IADD:
-      case Op::IMUL:
-      case Op::IDIV:
-      case Op::IREM: {
-        const char *symbol = u->op == Op::IADD ? " + "
-                             : u->op == Op::IMUL ? " * "
-                             : u->op == Op::IDIV ? " / " : " % ";
-        emit("int " + name + " = " + val(u->src[0]) + symbol + val(u->src[1]) + ";");
-        val_map[u->id] = name;
-        break;
-      }
-      case Op::LOAD:
-        emit("float " + name + " = " + val(u->src[0]) + "[" + val(u->src[1]) + "];");
-        val_map[u->id] = name;
-        break;
-      case Op::STORE:
-        emit(val(u->src[0]) + "[" + val(u->src[1]) + "] = " + val(u->src[2]) + ";");
-        break;
-      case Op::DEFINE_ACC:
-      case Op::READ_ACC:
-        emit("float " + name + " = " + val(u->src[0]) + ";");
-        val_map[u->id] = name;
-        break;
-      case Op::WRITE_ACC:
-        emit(val(u->src[0]) + " = " + val(u->src[1]) + ";");
-        break;
-      case Op::MINIMUM:
-      case Op::MAXIMUM: {
-        std::string a = val(u->src[0]), b = val(u->src[1]);
-        emit("float " + name + " = (" + a +
-             (u->op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
-             " != " + a + ") ? " + a + " : " + b + ";");
-        val_map[u->id] = name;
-        break;
-      }
-      case Op::ADD:
-      case Op::SUB:
-      case Op::MUL:
-      case Op::DIV: {
-        const char *intrinsic = u->op == Op::ADD ? "__fadd_rn"
-                                : u->op == Op::SUB ? "__fsub_rn"
-                                : u->op == Op::MUL ? "__fmul_rn" : "__fdiv_rn";
-        emit("float " + name + " = " + intrinsic + "(" + val(u->src[0]) + ", " +
-             val(u->src[1]) + ");");
-        val_map[u->id] = name;
-        break;
-      }
-      default:
-        throw std::runtime_error("CUDA: unsupported stage instruction");
-      }
-    }
-    indent_level = 0;
-    emit("}");
+  out << "extern \"C\" __global__ void "
+      << entry_name << "(";
+  for (size_t i = 0; i < info.num_globals; i++) {
+    if (i)
+      out << ", ";
+    out << "float *" << param_name(info, i);
   }
+  out << ") {\n";
+  emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
+  emit("if (tid >= " + std::to_string(stage.output_numel) + "ull) return;");
+  for (auto &u : lin.iops) {
+    if (u->op == Op::DEFINE_GLOBAL)
+      val_map[u->id] = param_name(info, std::get<int>(u->arg));
+  }
+  for (auto &u : stage.external_dependencies) {
+    if (u->op == Op::CONST)
+      constant(u);
+  }
+
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+    const auto &u = lin.iops[pos];
+    std::string id = std::to_string(u->id);
+    std::string name = "v" + id;
+    switch (u->op) {
+    case Op::CONST:
+      constant(u);
+      break;
+    case Op::LOOP: {
+      std::string index = "i" + id;
+      val_map[u->id] = index;
+      if (u == stage.outer_loop) {
+        emit("int " + index + " = (int)tid;");
+      } else {
+        emit("for (int " + index + " = " + int_literal(std::get<int>(u->arg)) +
+             "; " + index + " < " + val(u->src[0]) + "; " + index + "++) {");
+        indent_level++;
+      }
+      break;
+    }
+    case Op::ENDLOOP:
+      if (pos + 1 != stage.instruction_end) {
+        indent_level--;
+        emit("}");
+      }
+      break;
+    case Op::IADD:
+    case Op::IMUL:
+    case Op::IDIV:
+    case Op::IREM: {
+      const char *symbol = u->op == Op::IADD ? " + "
+                           : u->op == Op::IMUL ? " * "
+                           : u->op == Op::IDIV ? " / " : " % ";
+      emit("int " + name + " = " + val(u->src[0]) + symbol + val(u->src[1]) + ";");
+      val_map[u->id] = name;
+      break;
+    }
+    case Op::LOAD:
+      emit("float " + name + " = " + val(u->src[0]) + "[" + val(u->src[1]) + "];");
+      val_map[u->id] = name;
+      break;
+    case Op::STORE:
+      emit(val(u->src[0]) + "[" + val(u->src[1]) + "] = " + val(u->src[2]) + ";");
+      break;
+    case Op::DEFINE_ACC:
+    case Op::READ_ACC:
+      emit("float " + name + " = " + val(u->src[0]) + ";");
+      val_map[u->id] = name;
+      break;
+    case Op::WRITE_ACC:
+      emit(val(u->src[0]) + " = " + val(u->src[1]) + ";");
+      break;
+    case Op::MINIMUM:
+    case Op::MAXIMUM: {
+      std::string a = val(u->src[0]), b = val(u->src[1]);
+      emit("float " + name + " = (" + a +
+           (u->op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
+           " != " + a + ") ? " + a + " : " + b + ";");
+      val_map[u->id] = name;
+      break;
+    }
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV: {
+      const char *intrinsic = u->op == Op::ADD ? "__fadd_rn"
+                              : u->op == Op::SUB ? "__fsub_rn"
+                              : u->op == Op::MUL ? "__fmul_rn" : "__fdiv_rn";
+      emit("float " + name + " = " + intrinsic + "(" + val(u->src[0]) + ", " +
+           val(u->src[1]) + ");");
+      val_map[u->id] = name;
+      break;
+    }
+    default:
+      throw std::runtime_error("CUDA: unsupported stage instruction");
+    }
+  }
+  indent_level = 0;
+  emit("}");
   return out.str();
+}
+
+size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
+  for (size_t i = 0; i < plan.buffer_specs.size(); i++)
+    if (plan.buffer_specs[i].source == node)
+      return i;
+  throw std::invalid_argument("CUDA: matmul operand has no buffer");
+}
+
+std::string batch_base(const std::vector<int> &shape,
+                       const std::vector<int> &output) {
+  auto strides = contiguous_strides(shape);
+  std::vector<int> batch(output.begin(), output.end() - 2);
+  auto batch_strides = contiguous_strides(batch);
+  size_t lead = output.size() - shape.size();
+  std::string result = "0ull";
+  for (size_t d = 0; d + 2 < shape.size(); d++)
+    if (shape[d] != 1)
+      result += " + ((batch / " + std::to_string(batch_strides[d + lead]) +
+                "ull) % " + std::to_string(output[d + lead]) + "ull) * " +
+                std::to_string(strides[d]) + "ull";
+  return result;
+}
+
+std::string broadcast_offset(const std::vector<int> &shape,
+                             const std::vector<int> &output) {
+  auto strides = contiguous_strides(shape);
+  auto out_strides = contiguous_strides(output);
+  size_t lead = output.size() - shape.size();
+  std::string result = "0ull";
+  for (size_t d = 0; d < shape.size(); d++)
+    if (shape[d] != 1)
+      result += " + ((index / " + std::to_string(out_strides[d + lead]) +
+                "ull) % " + std::to_string(output[d + lead]) + "ull) * " +
+                std::to_string(strides[d]) + "ull";
+  return result;
+}
+
+std::string tiled_stage(const KernelPlan &plan, const KernelInfo &info,
+                        const StagePlan &stage, const KernelLaunch &launch) {
+  const auto &compute = stage.compute;
+  const auto &as = compute->src[0]->shape, &bs = compute->src[1]->shape;
+  const auto &shape = stage.value->shape;
+  uint64_t m = as[as.size() - 2], k = as.back(), n = bs.back();
+  uint64_t rows = (m + 15) / 16, cols = (n + 15) / 16;
+  auto name = [&](size_t index) { return param_name(info, index); };
+  std::ostringstream out;
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  for (size_t i = 0; i < info.num_globals; i++)
+    out << (i ? ", " : "") << "float *" << name(i);
+  out << ") {\n"
+      << "  extern __shared__ float tile[];\n"
+      << "  float *a_tile = tile, *b_tile = tile + 256;\n"
+      << "  const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;\n"
+      << "  const unsigned long long block = (unsigned long long)blockIdx.x;\n"
+      << "  const unsigned long long batch = block / " << rows * cols << "ull;\n"
+      << "  const unsigned long long row = (block / " << cols << "ull % " << rows
+      << "ull) * 16ull + ty;\n"
+      << "  const unsigned long long col = (block % " << cols << "ull) * 16ull + tx;\n"
+      << "  const unsigned long long a_base = " << batch_base(as, shape) << ";\n"
+      << "  const unsigned long long b_base = " << batch_base(bs, shape) << ";\n"
+      << "  float acc = __uint_as_float(0u);\n"
+      << "  for (unsigned long long base = 0; base < " << k << "ull; base += 16ull) {\n"
+      << "    a_tile[ty * 16 + tx] = (row < " << m << "ull && base + tx < " << k
+      << "ull) ? " << name(launch.lhs_buffer) << "[a_base + row * " << k
+      << "ull + base + tx] : __uint_as_float(0u);\n"
+      << "    b_tile[ty * 16 + tx] = (col < " << n << "ull && base + ty < " << k
+      << "ull) ? " << name(launch.rhs_buffer) << "[b_base + (base + ty) * " << n
+      << "ull + col] : __uint_as_float(0u);\n"
+      << "    __syncthreads();\n"
+      << "    const int valid = (" << k << "ull - base < 16ull) ? (int)(" << k
+      << "ull - base) : 16;\n"
+      << "    if (row < " << m << "ull && col < " << n << "ull) {\n"
+      << "      for (int p = 0; p < valid; p++)\n"
+      << "        acc = __fadd_rn(acc, __fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]));\n"
+      << "    }\n"
+      << "    __syncthreads();\n"
+      << "  }\n"
+      << "  if (row < " << m << "ull && col < " << n << "ull) {\n"
+      << "    const unsigned long long index = (batch * " << m << "ull + row) * "
+      << n << "ull + col;\n";
+  if (stage.value != compute) {
+    bool left = stage.value->src[0] != compute;
+    const auto &bias = stage.value->src[left ? 0 : 1];
+    std::string value;
+    if (bias->op == Op::CONST) {
+      char bits[32];
+      std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)",
+                    float_bits(std::get<float>(bias->arg)));
+      value = bits;
+    } else {
+      value = name(buffer_index(plan, bias)) + "[" + broadcast_offset(bias->shape, shape) + "]";
+    }
+    out << "    acc = __fadd_rn(" << (left ? value : "acc") << ", "
+        << (left ? "acc" : value) << ");\n";
+  }
+  out << "    " << name(stage.destination_buffer) << "[index] = acc;\n  }\n}\n";
+  return out.str();
+}
+} // namespace
+
+std::string CodegenCUDA::generate(const Linearizer &lin,
+                                  const std::string &kernel_name) {
+  auto info = validate_stages(lin, kernel_name);
+  reset();
+  for (size_t i = 0; i < lin.stage_specs.size(); i++)
+    out << scalar_stage(lin, info, lin.stage_specs[i], cuda_stage_name(kernel_name, i));
+  return out.str();
+}
+
+CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
+  validate_kernel_name(kernel_name);
+  validate_plan(plan, genType::CUDA);
+  Linearizer lin;
+  lin.linearize(plan);
+  auto info = validate_stages(lin, kernel_name);
+  CudaCode code;
+  size_t emitted = 0;
+  for (const auto &stage : plan.stages) {
+    auto count = static_cast<size_t>(checked_numel(stage.value->shape));
+    if (!count)
+      continue;
+    const auto &scalar = lin.stage_specs.at(emitted);
+    if (scalar.destination_buffer != stage.destination_buffer ||
+        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers)
+      throw std::logic_error("CUDA: scalar lowering disagrees with stage plan");
+    uint64_t grid = (static_cast<uint64_t>(count) + 255) / 256;
+    KernelLaunch launch{cuda_stage_name(kernel_name, emitted), 0, 256, count,
+                        stage.destination_buffer, stage.read_buffers};
+    launch.schedule = stage.schedule;
+    if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
+      const auto &a = stage.compute->src[0]->shape, &b = stage.compute->src[1]->shape;
+      if (a.size() < 2 || b.size() < 2)
+        throw std::invalid_argument("CUDA: tiled matmul requires rank >= 2");
+      uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
+      if (!m || !n || !k ||
+          stage.schedule.tile_m != 16 || stage.schedule.tile_n != 16 ||
+          stage.schedule.tile_k != 16)
+        throw std::invalid_argument("CUDA: unsupported tiled matmul shape or tile");
+      uint64_t batches = static_cast<uint64_t>(count) / m / n;
+      grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
+      launch.lhs_buffer = buffer_index(plan, stage.compute->src[0]);
+      launch.rhs_buffer = buffer_index(plan, stage.compute->src[1]);
+      launch.shared_bytes = 2048;
+    }
+    if (grid > std::numeric_limits<uint32_t>::max())
+      throw std::overflow_error("CUDA stage grid exceeds uint32 range");
+    launch.grid_x = static_cast<uint32_t>(grid);
+    code.source += stage.schedule.kind == ScheduleKind::CudaMatmul
+                       ? tiled_stage(plan, info, stage, launch)
+                       : scalar_stage(lin, info, scalar, launch.entry_name);
+    code.launches.push_back(std::move(launch));
+    emitted++;
+  }
+  if (emitted != lin.stage_specs.size())
+    throw std::logic_error("CUDA: scalar lowering lost a stage");
+  return code;
 }

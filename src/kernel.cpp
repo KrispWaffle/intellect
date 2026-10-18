@@ -2,7 +2,6 @@
 #include "linearize.hpp"
 #include "render/cstyle.hpp"
 #include "render/cuda.hpp"
-#include <limits>
 #include "render/llvm.hpp"
 #include <stdexcept>
 
@@ -35,14 +34,16 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   const std::vector<int> shape = root->shape;
   if (options.optimize)
     cg.optimize(root);
+  KernelPlan plan = plan_stages(root, options.backend, options.schedule);
   Linearizer lin;
-  lin.linearize(root);
+  if (options.backend != genType::CUDA)
+    lin.linearize(plan);
 
   GeneratedKernel kernel;
   kernel.kernel_name = options.kernel_name;
   kernel.backend = options.backend;
   kernel.x86_abi = options.x86_abi;
-  for (auto &spec : lin.buffer_specs) {
+  for (const auto &spec : plan.buffer_specs) {
     std::shared_ptr<const Tensor> input;
     if (spec.role == BufferRole::Input) {
       input = spec.source->tensor;
@@ -57,24 +58,14 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   if (kernel.bindings.empty() ||
       kernel.bindings.back().role != BufferRole::Output ||
       kernel.bindings.back().shape != shape)
-    throw std::logic_error("linearized kernel lost the " +
+    throw std::logic_error("kernel plan lost the " +
                            shape_to_str(shape) + " output");
 
   switch (options.backend) {
   case genType::CUDA: {
-    validate_stages(lin, options.kernel_name);
-    for (size_t i = 0; i < lin.stage_specs.size(); i++) {
-      const auto &stage = lin.stage_specs[i];
-      std::uint64_t grid = (static_cast<std::uint64_t>(stage.output_numel) + 255) / 256;
-      if (grid > std::numeric_limits<std::uint32_t>::max())
-        throw std::overflow_error("CUDA stage grid exceeds uint32 range");
-      kernel.launches.push_back({cuda_stage_name(options.kernel_name, i),
-                                 static_cast<std::uint32_t>(grid), 256,
-                                 stage.output_numel, stage.destination_buffer,
-                                 stage.read_buffers});
-    }
-    CodegenCUDA codegen;
-    kernel.source = codegen.generate(lin, options.kernel_name);
+    auto code = generate_cuda(plan, options.kernel_name);
+    kernel.source = std::move(code.source);
+    kernel.launches = std::move(code.launches);
     break;
   }
   case genType::C: {
@@ -93,5 +84,6 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
     break;
   }
   }
+  kernel.plan = std::move(plan);
   return kernel;
 }
