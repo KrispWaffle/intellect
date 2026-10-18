@@ -1,0 +1,40 @@
+#ifndef CUDA_RUNTIME_TEST_HPP
+#define CUDA_RUNTIME_TEST_HPP
+
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+namespace cuda_detail::test {
+enum class DriverCall {
+  ContextCreate, ContextPush, ContextPop, ContextDestroy,
+  ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
+  Launch, StreamSync, EventSync, Count
+};
+enum class FaultPoint { Allocation, Launch, ExecutionSync };
+struct DriverCounters {
+  std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};
+  uint64_t htod_bytes = 0, dtoh_bytes = 0, injected_failures = 0;
+};
+class ScopedDriverProbe {
+public:
+  ScopedDriverProbe();
+  ~ScopedDriverProbe() noexcept;
+  ScopedDriverProbe(const ScopedDriverProbe &) = delete;
+  ScopedDriverProbe &operator=(const ScopedDriverProbe &) = delete;
+  DriverCounters counters() const noexcept;
+  void fail_on(FaultPoint, size_t occurrence = 1);
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  friend void record_call(DriverCall) noexcept;
+  friend void record_transfer(DriverCall, size_t) noexcept;
+  friend bool fault(FaultPoint) noexcept;
+};
+}
+#endif
+
+#endif

@@ -2,7 +2,9 @@
 #define CUDA_JIT_HPP
 
 #include "kernel.hpp"
+#include "cuda_device.hpp"
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,6 +12,18 @@
 struct CudaJitOptions {
   int device = 0;
   bool reuse_device_buffers = true;
+  std::optional<CudaContext> context;
+  bool reuse_scratch = false;
+};
+struct CudaDeviceInput {
+  size_t argument_index;
+  const CudaDeviceBuffer *buffer;
+};
+struct CudaScratchInfo {
+  size_t logical_bytes = 0;
+  size_t physical_bytes = 0;
+  size_t allocations = 0;
+  bool verified_access = false;
 };
 struct CudaAvailability {
   bool available;
@@ -37,9 +51,13 @@ public:
   CudaJitKernel &operator=(const CudaJitKernel &) = delete;
   const GeneratedKernel &generated() const;
   const CudaTimings &timings() const;
+  CudaContext context() const;
+  const CudaScratchInfo &scratch_info() const;
   void bind_input(size_t, std::span<const float>);
   void bind_input(size_t, std::shared_ptr<const Tensor>);
   void reset_inputs();
+  void run_device(std::span<const CudaDeviceInput> inputs,
+                  CudaDeviceBuffer &output) const;
   void run_into(std::span<float>) const;
   std::vector<float> run() const;
 private:

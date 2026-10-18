@@ -45,7 +45,9 @@ auto result = kernel.run(); // 80, 143
 ```
 
 `examples/cuda.cpp` checks this composition, repeated execution, borrowed-span
-rebinding, host mutation, reset, Tensor rebinding and `run_into`. Build target
+rebinding, host mutation, reset, Tensor rebinding and `run_into`. It also chains
+two kernels through caller-owned device buffers with one upload and one final
+download. Build target
 `example_cuda` and run `examples/cuda` in the build directory, adding the
 configuration directory and `.exe` for Visual Studio.
 
@@ -60,20 +62,137 @@ run uploads current host inputs, even if pointers are unchanged. `reset_inputs()
 restores the original bindings. Shapes and sizes must match; shape changes require
 recompilation. `run_into` accepts an exactly sized output span that cannot overlap
 an input. One object must not run or rebind concurrently. Kernels are move-only
-and own their context, stream, compiled module and allocations.
+and own their stream, compiled module and private allocations. A context ownership
+state can be shared explicitly with other kernels and device buffers.
 
-`reuse_device_buffers` defaults to true. The first nonempty run allocates device
-storage for every input, scratch and output binding. Each instance retains its
-own allocations until destruction, including while idle or after `reset_inputs()`.
-The requested buffer bytes are the sum of `bindings[i].byte_size`, in addition to
-context and module overhead. Keeping several kernels alive retains each kernel's
-storage separately.
+`reuse_device_buffers` defaults to true. The first nonempty host run allocates
+device storage for input, scratch and output bindings. Each instance retains its
+private allocations until destruction, including while idle or after
+`reset_inputs()`. With default `reuse_scratch=false`, requested buffer bytes are
+the sum of `bindings[i].byte_size`, in addition to context and module overhead.
+Keeping several kernels alive retains each kernel's private storage separately.
 
 Set `options.reuse_device_buffers = false` before compiling to allocate and free
 device buffers on each run instead. That explicit baseline releases buffer memory
 between calls at the cost of repeated allocation. Both modes still upload current
 host inputs and download output on every nonempty run. Scratch data stays on
 device between stages within a run. Neither mode caches host input values.
+
+## Device-resident execution
+
+`CudaContext::create(device)` returns a copyable ownership handle. Set
+`CudaJitOptions::context` when compiling kernels that exchange device buffers.
+The explicit context selects the device even if `options.device` differs. Without
+it, each compile creates a fresh owner using `options.device`. Two independently
+created contexts on the same device are not interchangeable. `kernel.context()`
+returns a handle to that kernel's owner.
+
+This complete example uploads once, chains two separately compiled kernels twice,
+then downloads the final result:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+int main() {
+    auto context = CudaContext::create();
+    CudaJitOptions options;
+    options.context = context;
+    options.reuse_scratch = true;
+    auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+    auto shape_input = tensor({2, 3}, {0, 0, 0, 0, 0, 0});
+    auto first = CudaJitKernel::compile(x * tensor(2.0f), {genType::CUDA}, options);
+    auto second = CudaJitKernel::compile(sum(shape_input, {1}), {genType::CUDA}, options);
+    const auto argument = [](const CudaJitKernel &kernel, const auto &input) {
+        for (const auto &b : kernel.generated().bindings)
+            if (b.role == BufferRole::Input && b.input == input) return b.argument_index;
+        throw std::runtime_error("missing input");
+    };
+    auto input = context.allocate({2, 3});
+    auto middle = context.allocate({2, 3});
+    auto output = context.allocate({2});
+    input.upload(std::vector<float>{1, 2, 3, 4, 5, 6});
+    CudaDeviceInput first_inputs[] = {{argument(first, x), &input}};
+    CudaDeviceInput second_inputs[] = {{argument(second, shape_input), &middle}};
+    for (int i = 0; i < 2; ++i) {
+        first.run_device(first_inputs, middle);
+        second.run_device(second_inputs, output);
+    }
+    std::vector<float> values(2);
+    output.download(values);
+    if (values != std::vector<float>{12, 30}) throw std::runtime_error("incorrect result");
+    std::cout << values[0] << ' ' << values[1] << '\n';
+}
+```
+
+`CudaDeviceBuffer` is move-only and owns a contiguous, shape-specialized float32
+allocation. `shape()`, `dtype()`, `numel()` and `byte_size()` describe it.
+A nonempty allocation starts uninitialized. A successful `upload` or completed
+`run_device` initializes it; `initialized()` reports that state. Zero-element
+buffers are initialized without allocation or transfer. A rank-zero shape has one
+element. Moves transfer ownership and readiness; other operations on a moved-from
+buffer or context throw `std::logic_error`. Self-move is a no-op. Copies of a
+context, buffers and kernels retain the same context state, so a buffer outlives
+its producing kernel and the original context handle.
+
+Every Input binding needs exactly one `CudaDeviceInput`, including currently
+unread bindings. Use `BufferBinding::argument_index`, not an assumed graph input
+order. Input list order does not matter. Buffers must match shape, dtype, element
+count, capacity and context-owner identity. Nonempty inputs must be initialized.
+Inputs may alias each other; the output cannot alias an input or private scratch.
+There are no views, imported pointers, external streams or device-backed Tensors.
+The second graph above still uses an ordinary host ARRAY for shape specialization.
+
+`upload` and `download` require exactly sized host spans. Upload completes before
+returning; download completes the host destination. `run_device` synchronizes all
+its launches before returning. Synchronous operations sharing one context serialize.
+Do not race operations, moves or destruction on the same object. Sequential moves
+to another host thread are supported, and every operation preserves the caller's
+entire CUDA context stack.
+
+`run_device` never reads host Tensor storage or changes `bind_input` replacements.
+Changing host data after an upload does not change resident inputs until the next
+explicit upload. A later host `run` or `run_into` still uploads the current active
+host values and observes the same replacements as before the resident call.
+Validation failures leave output contents and readiness unchanged. Once submission
+starts, the nonempty output is uninitialized until success. After a submitted
+failure, upload or successfully overwrite it before downloading or consuming it.
+Fatal execution/context errors poison the shared context and propagate; they do
+not trigger a silent retry. Recoverable argument, compilation and allocation
+failures do not invalidate unrelated owners.
+
+## Scratch sharing versus allocation retention
+
+These controls are independent and do not alter schedules or arithmetic:
+
+- `reuse_device_buffers=true` retains private allocations across calls. For host
+  calls that includes inputs and output; for resident calls it retains only
+  private scratch. Caller-owned device buffers have their own lifetime regardless
+  of this option. Set false for the per-call private allocation baseline.
+- `reuse_scratch=false` is the default. Set true to request lifetime sharing
+  between logical scratch bindings in one kernel. Inputs and the output never
+  share a scratch slot, nor do different kernels share private scratch pools.
+
+Sharing requires an exact regeneration check of the submitted CUDA source and
+all launch fields against a validated deep plan snapshot. The runtime keeps
+private immutable access facts, not mutable public graph nodes. Slots can share
+only when an earlier scratch's last read is strictly before the later producer.
+A launch that reads one scratch while producing another cannot alias them. Empty
+scratch bindings keep their argument positions but need no allocation.
+
+`kernel.scratch_info()` reports `logical_bytes`, `physical_bytes`, `allocations`
+and `verified_access`. `allocations` is the planned physical scratch slot count,
+not an allocation-call counter or the amount currently retained. All fields
+exclude inputs, output and dynamic shared memory. When sharing is not requested,
+verification is false and scratch slots stay distinct. A valid plan with modified
+source, or accepted metadata-only source without a plan, also keeps distinct
+slots and reports false. The submitted source still compiles unchanged. This is
+an optimization fallback, not a sandbox. Invalid metadata remains an error.
+Planless Scalar and CudaMatmul programs retain their supported compatibility path;
+`CudaReduction` still requires a complete plan. A verified empty program may report
+true with zero bytes and slots.
 
 ## Stages and numerical behavior
 
@@ -127,7 +246,7 @@ its geometry. See the [performance guide](performance.md#explicit-cuda-reduction
 for a complete example, legality and measurements. Empty-domain sum/mean keep
 their scalar lowering. There is no tensor-core path. CUDA supports the same
 contiguous, shape-specialized float32 contract as CPU code, not dynamic shapes
-or new dtypes. Device-resident buffers and autotuning are still pending.
+or new dtypes. Bounded optional autotuning is still pending.
 
 CUDA arithmetic uses explicit round-to-nearest operations and preserves float
 constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without
@@ -172,6 +291,17 @@ GPU, driver, toolkit, build configuration and sample counts with results.
 benchmark compares this library's modes and schedules, not peak throughput.
 Further optimization must follow the measured bottleneck without weakening
 strict math.
+
+`example_cuda_residency_bench` is a separate finite benchmark for explicit
+residency and scratch sharing. It compares host and device calls with identical
+plans, values and a shared context. Resident public-call time excludes separately
+reported upload setup and correctness transfers. See
+[resident benchmark](performance.md#resident-cuda-benchmark) for commands, artifacts
+and timing scope, plus the
+[measured comparisons](performance.md#measured-resident-and-scratch-comparisons).
+The standalone capture does not use the existing manifest validator. Its zero
+resident transfer timings are not proof of absent copies; separate runtime tests
+count actual driver transfers.
 
 ## Earlier allocation measurement
 

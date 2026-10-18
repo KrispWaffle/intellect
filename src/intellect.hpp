@@ -10,6 +10,7 @@
 #include "render/llvm.hpp"
 #include "kernel.hpp"
 #include "jit.hpp"
+#include "cuda_device.hpp"
 #include "cuda_jit.hpp"
 
 

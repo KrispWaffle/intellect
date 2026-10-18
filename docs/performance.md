@@ -2,16 +2,15 @@
 
 This guide covers stage plans, direct matmul bias fusion, strict 16x16x16
 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
-schedules added in roadmap step 5. Everything here keeps the strict float32
+schedules added in roadmap step 5, plus device residency and verified scratch
+sharing from step 6. Everything here keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 The new schedules are explicit only. Neither the public `Baseline` default nor
 the automatic `Default` policy has changed.
 
-Roadmap steps 6 and 7 are still pending:
-
-- device-resident buffers and lifetime-aware scratch allocation. Today every
-  CUDA run uploads its inputs and downloads its output, even with buffer reuse;
-- bounded optional autotuning.
+Roadmap step 7, bounded optional autotuning, is still pending. Host CUDA calls
+still upload current inputs and download their output on every run. Step 6 adds
+an explicit synchronous resident API without changing that host behavior.
 
 FMA, Tensor Cores, reassociated reductions and matmul tile sizes other than
 16x16x16 are outside this work.
@@ -26,8 +25,9 @@ FMA, Tensor Cores, reassociated reductions and matmul tile sizes other than
   stages execute. It never changes graph semantics.
 
 All four combinations are valid. The CUDA runtime's `reuse_device_buffers`
-setting is a third, separate axis: it changes allocation, never the plan. The
-schedule modes are:
+setting is a third, separate axis: it changes allocation retention, never the
+plan. `reuse_scratch` separately permits verified lifetime sharing. Neither
+setting makes host input values resident. The schedule modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
@@ -342,6 +342,120 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 
 Without CUDA the benchmark exits 77, or 1 with `--require`. Run it with no
 other GPU or build work active.
+
+## Resident CUDA benchmark
+
+`example_cuda_residency_bench` is a separate finite executable. Its default run
+uses 1 warmup and 3 samples. Use 3 warmups and 15 samples for a longer comparison:
+
+```sh
+cmake --build build/cuda-msvc --config Release --target example_cuda example_cuda_residency_bench --parallel 4
+build/cuda-msvc/examples/Release/cuda_residency_bench.exe --self-test --smoke
+python tools/run_cuda_test.py --bin-dir .enma/cuda-prereqs/sdk/bin --cache build/residency-driver-cache --hardware --require -- build/cuda-msvc/examples/Release/cuda_residency_bench.exe --require --warmups 3 --samples 15 --output-dir build/residency-run1 --label RTX3060Ti-driver617.42-NVRTC12.8.93-MSVC-Release
+```
+
+The `.enma` SDK and label describe the development machine, not a portable toolkit
+location or an automatic device query. Substitute your toolkit's runtime binary
+directory and accurate label. On a system with runtime libraries already deployed,
+run the executable directly. Other multi-configuration builds likewise add
+`Release/`; single-configuration builds omit it, and non-Windows builds omit
+`.exe`. Run with no concurrent GPU work. Project build/test/capture lanes hold
+`intellect-build`, and CTest's wrapped smoke test uses `RESOURCE_LOCK intellect_gpu`.
+
+The cases are finite and deterministic:
+
+| Case | Normal input shapes | Policies |
+|---|---|---|
+| `elementwise` | Three arrays of 65537 elements | Baseline scalar `a*b+bias`, with signed zero, subnormal, NaN and separate-rounding probes |
+| `matmul-bias` | 65x129 by 129x81, bias 81 | Separate Baseline stages, fused scalar, explicit strict tile16 plus fused bias |
+| `row-sum` | 257x513 | Baseline scalar and explicit strict staged32 reduction |
+| `nested-sums` | 17x19x23x29 | Baseline, three nested suffix sums followed by multiplication |
+| `device-chain` | 257x513 and broadcast multiplier 513 | Two separately compiled Baseline kernels, elementwise then row sum |
+
+`--smoke` uses smaller shapes but retains all cases, policies and allocation
+combinations. `--case NAME` selects one case. `--seed N`, `--device N`, `--warmups N`
+and `--samples N` set bounded explicit values. `--output-dir` must be new or empty;
+without it the executable creates `build/cuda-residency-<timestamp>`. Unavailable
+prerequisites return 77, or 1 with `--require`. Invalid CLI values return 2.
+`--self-test` checks the exact-bit checker and case plans without NVRTC or a GPU.
+
+Each policy compares all four combinations of `reuse_device_buffers=false/true`
+and `reuse_scratch=false/true`. For each combination, the *same compiled kernels*
+run through both APIs in the *same explicit context* with identical inputs and
+schedules. Host/resident order rotates by sample. Policy and allocation-combination
+order is fixed, so this does not isolate every clock/cache effect. Baseline versus
+fused scalar isolates fusion, fused scalar versus tile16 isolates tiling, and
+scalar versus staged32 isolates the reduction schedule. Residency and scratch
+sharing each have their own explicit false baseline.
+
+The host chain binds its second kernel to the actual host output of the first
+kernel. It therefore pays intermediate download and re-upload on every iteration.
+The resident chain instead passes the caller-owned intermediate device output to
+the second kernel. Inputs upload once per case/policy and remain alive across all
+allocation combinations. The benchmark checks every stage output against
+`src/tests/reference.hpp`, not a generated scalar kernel. Every non-NaN result
+must have identical bits, including signed zero and subnormals; any NaN matches
+any NaN. Input readbacks also check that kernels did not change external inputs.
+
+`nested-sums` has scratch lifetimes with a last-read strictly before a later
+producer. The benchmark reconstructs and records closed producer/read intervals
+from emitted launches and fails if no such pair exists. It requires exact source
+verification and a reduction in both physical scratch bytes and slot count when
+sharing is enabled. It reports `scratch_info` per kernel, including logical and
+physical bytes/slots and `verified_access`. These are planned scratch quantities,
+not retained-memory telemetry or counts of driver calls.
+
+The standalone artifact format is `intellect-cuda-residency-1`. It is deliberately
+separate from the existing CUDA/CPU benchmark manifest schema and validator:
+
+- `config.txt` records argv, seed, device ordinal, label, host compiler/build,
+  strict math flags, pairing and timing scope. Record GPU name/UUID, driver and
+  NVRTC version in the label or alongside the run; the executable does not query
+  these through the public runtime. For a reproducible capture, also save the git
+  revision/status and hashes of sources, core library and executable. Rebuild
+  after source changes and refuse results if sources change during a capture.
+- Generated `.cu` and `.plan.txt` files retain schedules, launch geometry, bindings,
+  shapes and per-input FNV-1a fingerprints. The seed regenerates nonconstant
+  values. Fingerprints identify inputs, not artifact integrity.
+- `summary.csv` reports compile wall/NVRTC/module-load costs separately from the
+  checked first call and steady medians. A paired host/resident row repeats the
+  same one-time pipeline compilation costs; do not add them twice.
+- `samples.csv` retains each timed call and its position. Allocation, upload,
+  GPU execution, download and public-call wall time are separate milliseconds.
+  Chain GPU time is the sum of per-kernel event intervals, not one GPU event
+  spanning the public calls. Wall time includes synchronous public API boundaries.
+- `setup.csv` reports independent host-reference generation, code generation,
+  caller-owned buffer allocation, one-time input upload bytes/time and final input
+  readback/check costs. Buffer allocation can include lazy physical context
+  creation. The context-owner creation wall time is in `config.txt`.
+- Correctness work stays outside resident call timing. Before each call, output
+  poison uploads prevent stale data from passing. After it, every stage output
+  downloads and is checked. `check_prepare_ms`, `check_download_ms` and `compare_ms`
+  report those costs separately. Host outputs are also poisoned and checked, but
+  their ordinary downloads are already in public-call time. These check transfers
+  are benchmark overhead, not transfers performed by `run_device`.
+- `scratch.csv` reports per-kernel allocation plans for each combination;
+  `lifetimes.csv` records the producer/last-read evidence for logical scratch.
+
+The checked first call is not a controlled cold-cache measurement. Alternating
+host/device calls share retained private scratch and the driver cache. Resident
+wall time is useful for repeated public calls on already uploaded data, but it is
+not a transfer-free end-to-end application cost. Include setup uploads, required
+final downloads, compilation and application work when comparing end-to-end use.
+Do not add component medians and call the sum a measured wall time.
+
+See [device-resident execution](cuda.md#device-resident-execution) for the complete
+API example, owner identity, readiness, moves and synchronous boundaries, and
+[scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention) for source
+verification and manual-source fallback. No tuning option is implemented here.
+
+### Measured resident and scratch comparisons
+
+Step 6 source-final confirmation passed the full working-tree and proposed-tree
+gates and a fresh standalone capture with 3 warmups and 15 samples. The earlier
+local capture predates the reviewed runtime fix and remains historical evidence
+only. Final verification is recorded under `.enma/perf-step6-final/`; historical
+scalar and step 5 tables below are unchanged.
 
 ## Captures, artifacts and freshness
 

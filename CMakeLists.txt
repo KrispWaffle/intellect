@@ -47,6 +47,9 @@ add_library(intellect_core STATIC
     src/render/llvm.cpp
     src/render/validation.cpp
     src/jit.cpp
+    src/cuda_device.cpp
+    src/cuda_access.cpp
+    src/scratch_plan.cpp
     src/cuda_jit.cpp
     src/render/cuda.cpp
 )
@@ -86,6 +89,7 @@ set_target_properties(intellect PROPERTIES CXX_EXTENSIONS OFF)
 
 include(CTest)
 if(BUILD_TESTING)
+    target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
     include(cmake/Tests.cmake)
 endif()
 
