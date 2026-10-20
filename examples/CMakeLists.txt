@@ -68,6 +68,11 @@ target_link_libraries(example_mnist PRIVATE intellect::intellect)
 set_target_properties(example_mnist PROPERTIES
     OUTPUT_NAME mnist CXX_EXTENSIONS OFF)
 
+add_executable(example_spiral spiral.cpp)
+target_link_libraries(example_spiral PRIVATE intellect::intellect)
+set_target_properties(example_spiral PROPERTIES
+    OUTPUT_NAME spiral CXX_EXTENSIONS OFF)
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -139,6 +144,12 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "Loss decreased" TIMEOUT 120 LABELS "examples;jit"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_dependencies(check example_mnist)
+
+    add_test(NAME example.spiral COMMAND example_spiral)
+    set_tests_properties(example.spiral PROPERTIES
+        PASS_REGULAR_EXPRESSION "The MLP separated the spiral" TIMEOUT 120 LABELS "examples;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_spiral)
 
     add_test(NAME example.simple COMMAND example_simple)
     set_tests_properties(example.simple PROPERTIES

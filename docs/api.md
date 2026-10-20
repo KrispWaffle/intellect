@@ -284,6 +284,9 @@ library:
   build/jit-work /path/to/gcc`.
 - `linear_regression.cpp` fits a linear model with gradient descent written
   out by hand: each update is a compiled kernel.
+- `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
+  on a synthetic three-armed spiral and prints each model's accuracy and its
+  decision regions as text. It needs no data.
 - `mnist.cpp` trains a two-layer MLP with `nn::Adam`. Run `examples/mnist DIR`
   from the build directory with the four uncompressed MNIST IDX files in `DIR`
   for one epoch and the test accuracy (about 95%). Without `DIR` it trains 10

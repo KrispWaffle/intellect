@@ -208,6 +208,9 @@ instead. The examples also build by default and require a C compiler.
 - [linear_regression.cpp](examples/linear_regression.cpp): train a linear
   regression model with gradient descent. Each update step is a compiled kernel
   that reads the current weights and writes the next ones. Runs on the CPU.
+- [spiral.cpp](examples/spiral.cpp): classify a three-armed spiral. Softmax
+  regression with SGD stalls near 50% while an MLP with Adam reaches 99%; both
+  decision regions are drawn in the terminal. Needs no data.
 - [mnist.cpp](examples/mnist.cpp): train an MLP on MNIST with Adam. Pass a
   directory with the uncompressed IDX files to train one epoch and report test
   accuracy (about 95%, around 20 seconds on a laptop). With no arguments it
