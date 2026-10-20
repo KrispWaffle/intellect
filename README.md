@@ -31,7 +31,48 @@ target_link_libraries(my_app PRIVATE intellect::intellect)
 Linking `intellect::intellect` sets the include path and enables C++20. The options
 above disable tests and examples. `BUILD_TESTING` applies to the whole project.
 
+## Execute on a device
+
+Use `Kernel` for CPU and optional CUDA execution through the same API:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
+    auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
+    auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
+    auto kernel = Kernel::compile(x * w + bias, Device::cpu());
+    for (float value : kernel.run())
+        std::cout << value << ' ';
+    std::cout << '\n'; // 3 5 7
+}
+```
+
+Omitting the second argument also selects CPU with the C backend. Use
+`Device::cuda(0)` to request CUDA explicitly; there is no automatic GPU selection
+or silent fallback. Compilation happens once. Each host `run()` or `run_into()`
+observes the current input values, including on CUDA. Shapes require recompilation.
+
+For explicit LLVM or assembly execution, use `CompileOptions` with
+`options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
+in `options.native`. C, `ScheduleMode::Baseline`, strict float32 behavior, and
+disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
+and needs no runtime compiler, CUDA toolkit, or GPU.
+
+[examples/execution.cpp](examples/execution.cpp) compiles once, rebinds inputs,
+and reuses output storage on either device. Build target `example_execution`,
+then run `examples/execution` from the build directory. Add `--backend llvm`,
+`--backend asm`, or `--cuda --device 0`; LLVM needs clang. Use
+`--compiler FILE --work-root DIR` for native compiler/artifact settings, and
+`--require` with `--cuda` to make missing CUDA prerequisites an error rather than
+an optional skip. See the [execution reference](docs/api.md#execution).
+
 ## Run your first kernel
+
+The following native-only example uses the retained `JitKernel` compatibility API.
+New applications can use `Kernel` above with the same CMake setup and run commands.
 
 Save this as `main.cpp` next to your `CMakeLists.txt`:
 

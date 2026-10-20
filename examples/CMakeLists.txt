@@ -50,6 +50,12 @@ else()
     target_compile_options(example_cuda_tuning PRIVATE -fno-fast-math -ffp-contract=off)
 endif()
 
+add_executable(example_execution execution.cpp)
+target_link_libraries(example_execution PRIVATE intellect::intellect)
+set_target_properties(example_execution PROPERTIES
+    OUTPUT_NAME execution CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_execution)
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -78,6 +84,37 @@ else()
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME example.execution COMMAND example_execution
+        --compiler "${INTELLECT_TEST_CC}"
+        --work-root "${CMAKE_CURRENT_BINARY_DIR}/execution-test/$<CONFIG>/c")
+    set_tests_properties(example.execution PROPERTIES
+        PASS_REGULAR_EXPRESSION "19 21 23" TIMEOUT 90 LABELS "examples;execution;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    if(INTELLECT_CLANG)
+        add_test(NAME example.execution.llvm COMMAND example_execution
+            --backend llvm --compiler "${INTELLECT_CLANG}"
+            --work-root "${CMAKE_CURRENT_BINARY_DIR}/execution-test/$<CONFIG>/llvm")
+        set_tests_properties(example.execution.llvm PROPERTIES
+            PASS_REGULAR_EXPRESSION "19 21 23" TIMEOUT 90 LABELS "examples;execution;jit;llvm"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        add_test(NAME example.execution.asm COMMAND example_execution
+            --backend asm --compiler "${INTELLECT_TEST_CC}"
+            --work-root "${CMAKE_CURRENT_BINARY_DIR}/execution-test/$<CONFIG>/asm")
+        set_tests_properties(example.execution.asm PROPERTIES
+            PASS_REGULAR_EXPRESSION "19 21 23" TIMEOUT 90 LABELS "examples;execution;jit;asm"
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    if(INTELLECT_ENABLE_CUDA)
+        intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0)
+        set_tests_properties(example.execution.cuda PROPERTIES
+            PASS_REGULAR_EXPRESSION "19 21 23" TIMEOUT 180 LABELS "examples;execution;cuda;hardware"
+            FIXTURES_REQUIRED cuda_driver RESOURCE_LOCK intellect_gpu SKIP_RETURN_CODE 77
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    endif()
+    add_dependencies(check example_execution)
+
     add_test(NAME example.basic COMMAND example_basic)
     set_tests_properties(example.basic PROPERTIES
         PASS_REGULAR_EXPRESSION "arg3: out \\(output, 6 floats, 24 bytes\\)"

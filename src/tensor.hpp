@@ -57,6 +57,7 @@ enum class genType{
   ASM,
   CUDA
 };
+using Backend = genType;
 struct Tensor;
 
 extern int ids;

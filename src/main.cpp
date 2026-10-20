@@ -110,8 +110,8 @@ int main(int argc, char **argv) {
   bool run = false;
   bool has_device = false, has_compiler = false, has_work_root = false;
   std::string compiler, work_root, device;
-  CudaJitOptions cuda_options;
-  JitOptions jit_options;
+  int device_ordinal = 0;
+  CompileOptions execution_options;
   GenerateOptions options;
 
   for (int i = 1; i < argc; i++) {
@@ -167,8 +167,8 @@ int main(int argc, char **argv) {
     return usage_error("--compiler and --work-root require --run");
   if (run && !output_path.empty())
     return usage_error("--output cannot be combined with --run");
-  jit_options.compiler = compiler;
-  jit_options.work_root = work_root;
+  execution_options.native.compiler = compiler;
+  execution_options.native.work_root = work_root;
 
   Example example;
   if (example_name == "neuron")
@@ -203,9 +203,9 @@ int main(int argc, char **argv) {
     if (!run || options.backend != genType::CUDA)
       return usage_error("--device requires --emit cuda --run");
     auto parsed = std::from_chars(device.data(), device.data() + device.size(),
-                                  cuda_options.device);
+                                  device_ordinal);
     if (parsed.ec != std::errc{} || parsed.ptr != device.data() + device.size() ||
-        cuda_options.device < 0)
+        device_ordinal < 0)
       return usage_error("--device must be a nonnegative integer");
   }
 
@@ -236,9 +236,9 @@ int main(int argc, char **argv) {
 
   if (run) {
     try {
-      auto values = options.backend == genType::CUDA
-          ? CudaJitKernel::compile(std::move(kernel), cuda_options).run()
-          : JitKernel::compile(std::move(kernel), jit_options).run();
+      execution_options.device = options.backend == genType::CUDA
+          ? Device::cuda(device_ordinal) : Device::cpu();
+      auto values = Kernel::compile(std::move(kernel), execution_options).run();
       for (size_t i = 0; i < values.size(); ++i)
         std::cout << (i ? " " : "") << values[i];
       std::cout << "\n";

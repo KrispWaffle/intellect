@@ -153,6 +153,45 @@ add_test(NAME cuda.tuning.source COMMAND intellect_cuda_tuning_source_tests)
 set_tests_properties(cuda.tuning.source PROPERTIES TIMEOUT 120 LABELS "cuda;source;unit")
 add_dependencies(check intellect_cuda_tuning_source_tests)
 
+# Device-first Kernel wrapper. The configured unit proves execution.hpp stands
+# alone and keeps CUDA SDK headers out of its interface.
+file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/execution_header.cpp" CONTENT [[
+#include "execution.hpp"
+#if defined(CUDA_VERSION) || defined(__cuda_cuda_h__) || defined(__NVRTC_H__)
+#error "execution.hpp must not include CUDA SDK headers"
+#endif
+]])
+add_executable(intellect_execution_tests src/tests/tests_execution.cpp
+    "${PROJECT_BINARY_DIR}/execution_header.cpp")
+target_link_libraries(intellect_execution_tests PRIVATE intellect::intellect)
+set_target_properties(intellect_execution_tests PROPERTIES CXX_EXTENSIONS OFF)
+if(MSVC)
+    target_compile_options(intellect_execution_tests PRIVATE /fp:strict)
+else()
+    target_compile_options(intellect_execution_tests PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
+intellect_configure_cuda_target(intellect_execution_tests)
+# The test moves into its work root, so omitted native options stay in the build tree.
+set(execution_args --work-root "${PROJECT_BINARY_DIR}/execution-work/$<CONFIG>"
+    --cc "${INTELLECT_TEST_CC}" --sleeper "$<TARGET_FILE:intellect_jit_sleeper>" ${llvm_args})
+if(INTELLECT_JIT_CC)
+    list(APPEND execution_args --default-cc)
+endif()
+if(INTELLECT_JIT_CLANG)
+    list(APPEND execution_args --default-clang)
+endif()
+add_test(NAME execution COMMAND intellect_execution_tests ${execution_args})
+set_tests_properties(execution PROPERTIES TIMEOUT 600 LABELS "execution;jit")
+set(execution_cli_args --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}"
+    --scratch "${PROJECT_BINARY_DIR}/execution-cli/$<CONFIG>" --cuda "$<BOOL:${INTELLECT_ENABLE_CUDA}>")
+if(INTELLECT_JIT_CC)
+    list(APPEND execution_cli_args --default-cc)
+endif()
+add_test(NAME execution.cli COMMAND Python3::Interpreter
+    "${PROJECT_SOURCE_DIR}/src/tests/test_execution_cli.py" ${execution_cli_args})
+set_tests_properties(execution.cli PROPERTIES TIMEOUT 120 LABELS "execution;cli")
+add_dependencies(check intellect_execution_tests)
+
 find_package(Threads REQUIRED)
 add_executable(intellect_cuda_tune_key_tests src/tests/tests_cuda_tune_key.cpp)
 target_link_libraries(intellect_cuda_tune_key_tests PRIVATE intellect::intellect Threads::Threads)
@@ -215,4 +254,19 @@ if(INTELLECT_ENABLE_CUDA)
         FIXTURES_REQUIRED cuda_driver TIMEOUT 600 LABELS "cuda;hardware" SKIP_RETURN_CODE 77 RESOURCE_LOCK intellect_gpu)
     set_tests_properties(cuda.compile PROPERTIES TIMEOUT 300 LABELS "cuda;compile")
     add_dependencies(check intellect_cuda_smoke intellect_cuda_tests intellect_cuda_compile_tests intellect_cuda_residency_tests)
+
+    add_executable(intellect_execution_cuda_tests src/tests/tests_execution_cuda.cpp)
+    target_link_libraries(intellect_execution_cuda_tests PRIVATE intellect::intellect)
+    target_compile_definitions(intellect_execution_cuda_tests PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
+    set_target_properties(intellect_execution_cuda_tests PROPERTIES CXX_EXTENSIONS OFF)
+    if(MSVC)
+        target_compile_options(intellect_execution_cuda_tests PRIVATE /fp:strict)
+    else()
+        target_compile_options(intellect_execution_cuda_tests PRIVATE -fno-fast-math -ffp-contract=off)
+    endif()
+    intellect_configure_cuda_target(intellect_execution_cuda_tests)
+    intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests)
+    set_tests_properties(execution.cuda PROPERTIES FIXTURES_REQUIRED cuda_driver
+        TIMEOUT 600 LABELS "execution;cuda;hardware" SKIP_RETURN_CODE 77 RESOURCE_LOCK intellect_gpu)
+    add_dependencies(check intellect_execution_cuda_tests)
 endif()

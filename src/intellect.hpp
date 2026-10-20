@@ -12,6 +12,7 @@
 #include "jit.hpp"
 #include "cuda_device.hpp"
 #include "cuda_jit.hpp"
+#include "execution.hpp"
 
 
 #endif // INTELLECT_HPP
