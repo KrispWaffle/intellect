@@ -5,8 +5,8 @@ you build the expression.
 
 ## Broadcasting
 
-Elementwise `+`, `-`, `*`, and `/` broadcast array inputs and scalar constants by aligning
-dimensions from the right. Dimensions must match or one must be 1. For example, `[2,1]`
+Elementwise `+`, `-`, `*`, `/`, `maximum`, `minimum`, `less` and `equal`
+broadcast array inputs and scalar constants by aligning dimensions from the right. Dimensions must match or one must be 1. For example, `[2,1]`
 plus `[3]` produces `[2,3]`. Rank-zero arrays also broadcast.
 A dimension of 0 can broadcast with 1, producing 0. It cannot broadcast with
 a dimension other than 0 or 1.
@@ -40,6 +40,34 @@ reduction domains produce +0 for sum and quiet NaN for mean; min/max reject
 an empty domain. Empty axes remain identity operations. Min/max start with the
 first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
+
+## Math and comparisons
+
+`exp`, `log`, `sqrt`, `relu` and unary `-` apply elementwise and keep the shape.
+`relu(x)` is `maximum(x, 0)` and `-x` is `x * -1`. `maximum` and `minimum`
+follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
+`less(a, b)` and `equal(a, b)` return `1.0f` where the comparison holds and
+`0.0f` elsewhere, so they can be used as masks. A NaN operand compares false.
+
+`sqrt` is correctly rounded on every backend. `exp` and `log` call the target's
+math library (`expf`/`logf` in C and CUDA, `llvm.exp`/`llvm.log` in LLVM IR),
+so their results can differ by an ulp between backends and from the host. The
+bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
+`exp` or `log` and rejects them with an error naming the C or LLVM backend.
+
+## Shape operations
+
+- `reshape(a, shape)` keeps the row-major element order. One dimension may be
+  `-1` and is inferred. `flatten(a, start_dim)` merges `start_dim` and every
+  later dimension into one, so `flatten(x, 1)` turns `[N,1,28,28]` into `[N,784]`.
+- `permute(a, order)` reorders axes: output axis `d` is input axis `order[d]`.
+  `transpose(a, axis0, axis1)` swaps two axes; the defaults swap the last two.
+- `expand(a, shape)` broadcasts to a larger shape under the broadcasting rules.
+
+A movement that would change nothing returns its operand. `expand` costs
+nothing: fused loops read the operand at the broadcast index. `reshape` and
+`permute` copy their operand into a buffer of the new layout, which takes a
+stage of its own (and a scratch buffer when the operand is an expression).
 
 ## Limits
 

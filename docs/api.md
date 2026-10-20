@@ -211,6 +211,67 @@ writable application-controlled directory. Each compile owns a fresh child
 directory. `keep_artifacts=true` retains it for inspection, including failures.
 Examples and tests put artifacts under the project build directory.
 
+## Gradients and training
+
+`gradients(output, parameters)` (`autograd.hpp`) differentiates an expression
+with one element and returns one expression per parameter, each with that
+parameter's shape. Nothing runs: compile a gradient like any other expression.
+A parameter the output does not depend on gets zeros. `less` and `equal` have
+zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
+they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
+reductions split it evenly between tied elements.
+
+```cpp
+auto w = tensor({2}, {0.5f, 0.5f});
+auto x = tensor({2}, {1.0f, 2.0f});
+auto loss = sum((w * x) * (w * x));
+auto dw = gradients(loss, {w})[0];
+Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
+```
+
+`nn.hpp` builds on it, in `namespace nn`:
+
+- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)` and
+  `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
+  seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
+  product of every dimension but the last, which is the input size for `x @ W`.
+- `log_softmax(x, axis = -1)` and `sparse_categorical_crossentropy(logits, labels)`.
+  The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
+  and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
+- `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
+  Parameters must be distinct ARRAY tensors.
+
+`optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
+step: it computes the loss, every gradient and every update, writes the new
+parameters (and Adam's moments) into the parameters' own storage, and returns
+the loss from before the update. Kernels read inputs on every call, so you feed
+a batch by writing into its tensor's `values()` between steps:
+
+```cpp
+auto l1 = nn::kaiming_uniform({784, 128});
+auto l2 = nn::kaiming_uniform({128, 10});
+auto x = zeros({128, 1, 28, 28});
+auto y = zeros({128});
+auto logits = matmul(relu(matmul(flatten(x, 1), l1)), l2);
+
+nn::Adam optim({l1, l2}, 0.001f);
+auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));
+for (int i = 0; i < steps; i++) {
+    load_batch(i, x->values(), y->values());
+    std::printf("%d %f\n", i, step());
+}
+```
+
+The step is a set of single-output kernels compiled once: one for the loss,
+one per gradient and one per updated buffer (Adam has three per parameter).
+Each gradient kernel recomputes the forward pass it needs. Update kernels write
+into separate buffers that are copied into the parameters after every update
+ran, because a kernel's output may not alias its inputs. Adam's bias
+corrections are inputs, so later steps do not recompile. The optimizer must
+outlive its steps. `CompileOptions` apply to every kernel, so
+`optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
+inputs and parameters on every call and copies the results back.
+
 ## Examples
 
 The [examples](../examples) directory has complete programs that use the
@@ -221,6 +282,12 @@ library:
 - `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
   repeated execution and input rebinding. Run `build/debug/examples/jit
   build/jit-work /path/to/gcc`.
+- `linear_regression.cpp` fits a linear model with gradient descent written
+  out by hand: each update is a compiled kernel.
+- `mnist.cpp` trains a two-layer MLP with `nn::Adam`. Run `examples/mnist DIR`
+  from the build directory with the four uncompressed MNIST IDX files in `DIR`
+  for one epoch and the test accuracy (about 95%). Without `DIR` it trains 10
+  steps on one random batch, which is what CTest runs.
 - `backends.cpp` emits one expression as C, LLVM IR, both assembly ABIs, and CUDA,
   each with and without optimization.
 - `ir.cpp` prints the internal graph and linearized IR before and after

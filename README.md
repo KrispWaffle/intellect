@@ -1,7 +1,8 @@
 # intellect
 
-intellect is a small tensor compiler in C++20. It supports elementwise operations,
-broadcasting, matrix multiplication, and reductions. Run expressions as native
+intellect is a small tensor compiler in C++20. It supports elementwise math,
+broadcasting, matrix multiplication, reductions, reshapes and transposes, with
+reverse-mode gradients and optimizers for training. Run expressions as native
 code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
@@ -129,6 +130,38 @@ then run `examples/execution` from the build directory. Add `--backend llvm`,
 `--require` with `--cuda` to make missing CUDA prerequisites an error rather than
 an optional skip. See the [execution reference](docs/api.md#execution).
 
+## Train a model
+
+`gradients()` differentiates an expression, and `nn.hpp` adds initializers,
+losses and optimizers on top. This trains a two-layer MLP like the one in
+[mnist.cpp](examples/mnist.cpp), on one random batch:
+
+```cpp
+#include "intellect.hpp"
+#include <cstdio>
+
+int main() {
+    auto l1 = nn::kaiming_uniform({784, 128});
+    auto l2 = nn::kaiming_uniform({128, 10});
+    auto x = nn::rand({4, 1, 28, 28});
+    auto y = tensor({4}, {2, 4, 3, 7});
+    auto logits = matmul(relu(matmul(flatten(x, 1), l1)), l2);
+
+    nn::Adam optim({l1, l2}, 0.001f);
+    auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));
+    for (int i = 0; i < 10; i++)
+        std::printf("%d %f\n", i, step()); // the loss falls from about 2.7
+}
+```
+
+`compile()` builds every kernel once. Each `step()` reads the current inputs,
+updates `l1` and `l2` in place and returns the loss from before the update. To
+train on new data, write the next batch into `x->values()` and `y->values()`.
+See [gradients and training](docs/api.md#gradients-and-training) for the rules
+and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
+`log` and the shape operations. The assembly backend cannot run `exp` or `log`,
+so train with C, LLVM or CUDA.
+
 ## Generate source
 
 `generate()` returns source code without invoking a compiler. Using the tensors
@@ -175,6 +208,10 @@ instead. The examples also build by default and require a C compiler.
 - [linear_regression.cpp](examples/linear_regression.cpp): train a linear
   regression model with gradient descent. Each update step is a compiled kernel
   that reads the current weights and writes the next ones. Runs on the CPU.
+- [mnist.cpp](examples/mnist.cpp): train an MLP on MNIST with Adam. Pass a
+  directory with the uncompressed IDX files to train one epoch and report test
+  accuracy (about 95%, around 20 seconds on a laptop). With no arguments it
+  trains on a random batch.
 - [ir.cpp](examples/ir.cpp): print the internal graph and linearized IR before
   and after optimization for matmul, broadcast bias, and row reduction.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
@@ -220,8 +257,9 @@ are still pending.
 ## Documentation
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
-  reduction axes, empty tensors, and float32 rules.
-- [API reference](docs/api.md): buffer bindings, JIT ownership, backends, and ABIs.
+  reduction axes, math and shape operations, empty tensors, and float32 rules.
+- [API reference](docs/api.md): buffer bindings, JIT ownership, gradients and
+  training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains, CMake options, and test coverage.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.

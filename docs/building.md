@@ -85,8 +85,14 @@ appear as `Skipped`, with a reason in verbose output (`ctest --preset debug -V`)
   stack pointer through a raw ABI harness for assembly.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
+- `nn`: the math, comparison and shape operations on C (and LLVM when clang
+  is found) against host values, generated x86 assembly and CUDA source for
+  them, finite-difference checks of every gradient rule, and the nn module
+  (losses, initializers, and SGD and Adam steps against a host reference).
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The last one compiles and runs the C program it writes.
+  `example.linear_regression` and `example.mnist` check that training converges;
+  `example.mnist` uses its random-batch mode, which needs no dataset.
 - `tools.build`, `tools.runner`: wrapper safety, CMake command forwarding,
   test artifact ownership, compiler routing, and failure/skip handling.
 
