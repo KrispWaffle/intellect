@@ -1,0 +1,212 @@
+#include "autograd.hpp"
+#include "graph.hpp"
+#include <numeric>
+#include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace {
+using TensorPtr = std::shared_ptr<Tensor>;
+
+// g brought to exactly shape. g is either a broadcast of something with
+// shape (sum the axes that were added or stretched) or broadcasts to shape.
+TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
+  if (g->shape == shape)
+    return g;
+  auto joint = broadcast_shape(g->shape, shape);
+  if (joint != g->shape)
+    g = expand(g, joint);
+  size_t lead = g->shape.size() - shape.size();
+  if (lead) {
+    std::vector<int> leading(lead);
+    std::iota(leading.begin(), leading.end(), 0);
+    g = sum(g, leading);
+  }
+  std::vector<int> stretched;
+  for (size_t d = 0; d < shape.size(); d++)
+    if (shape[d] == 1 && g->shape[d] != 1)
+      stretched.push_back(static_cast<int>(d));
+  if (!stretched.empty())
+    g = sum(g, stretched, true);
+  if (g->shape != shape)
+    throw std::logic_error("gradients: cannot fit a " + shape_to_str(g->shape) +
+                           " gradient to " + shape_to_str(shape));
+  return g;
+}
+
+// A reduction result viewed with its reduced axes kept as 1, so it
+// broadcasts against the reduction's operand. One element broadcasts as is.
+TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
+  return t->numel == 1 ? t : reshape(t, kept);
+}
+
+// Sources in post-order (every source before its users).
+std::vector<Tensor *> topological_order(const TensorPtr &root) {
+  std::vector<Tensor *> order;
+  std::unordered_set<const Tensor *> done, visiting;
+  std::vector<std::pair<Tensor *, bool>> stack{{root.get(), false}};
+  while (!stack.empty()) {
+    auto [t, resolved] = stack.back();
+    stack.pop_back();
+    if (resolved) {
+      visiting.erase(t);
+      done.insert(t);
+      order.push_back(t);
+      continue;
+    }
+    if (done.count(t))
+      continue;
+    if (!visiting.insert(t).second)
+      throw std::invalid_argument("gradients: Tensor graph has a cycle");
+    stack.push_back({t, true});
+    for (auto it = t->src.rbegin(); it != t->src.rend(); ++it) {
+      if (!*it)
+        throw std::invalid_argument("gradients: " + op_to_str(t->op) +
+                                    " has a null source");
+      if (!done.count(it->get()))
+        stack.push_back({it->get(), false});
+    }
+  }
+  return order;
+}
+} // namespace
+
+std::vector<TensorPtr> gradients(const TensorPtr &output,
+                                 const std::vector<TensorPtr> &parameters) {
+  if (!output)
+    throw std::invalid_argument("gradients: output is null");
+  if (output->numel != 1)
+    throw std::invalid_argument("gradients: output must hold one element, "
+                                "not " + shape_to_str(output->shape));
+  std::unordered_set<const Tensor *> wanted;
+  for (const auto &p : parameters) {
+    if (!p)
+      throw std::invalid_argument("gradients: parameter is null");
+    wanted.insert(p.get());
+  }
+
+  auto order = topological_order(output);
+  // Only nodes that reach a parameter need a gradient.
+  std::unordered_set<const Tensor *> needs;
+  for (Tensor *t : order) {
+    bool need = wanted.count(t) > 0;
+    for (const auto &s : t->src)
+      need = need || needs.count(s.get());
+    if (need)
+      needs.insert(t);
+  }
+
+  std::unordered_map<const Tensor *, TensorPtr> grads;
+  grads[output.get()] = fit(tensor(1.0f), output->shape);
+  auto contribute = [&](const TensorPtr &source, const TensorPtr &g) {
+    if (!needs.count(source.get()))
+      return;
+    auto fitted = fit(g, source->shape);
+    auto &slot = grads[source.get()];
+    slot = slot ? slot + fitted : fitted;
+  };
+
+  for (auto it = order.rbegin(); it != order.rend(); ++it) {
+    Tensor *t = *it;
+    auto found = grads.find(t);
+    if (found == grads.end() || t->src.empty())
+      continue;
+    TensorPtr g = found->second;
+    TensorPtr out = t->shared_from_this();
+    const TensorPtr &a = t->src[0];
+    const TensorPtr &b = t->src.size() > 1 ? t->src[1] : a;
+    switch (t->op) {
+    case Op::ADD:
+      contribute(a, g);
+      contribute(b, g);
+      break;
+    case Op::SUB:
+      contribute(a, g);
+      contribute(b, -g);
+      break;
+    case Op::MUL:
+      contribute(a, g * b);
+      contribute(b, g * a);
+      break;
+    case Op::DIV:
+      contribute(a, g / b);
+      contribute(b, -(g * out) / b);
+      break;
+    case Op::MAXIMUM:
+    case Op::MINIMUM: {
+      // 1 where the lhs was selected; ties and NaN rhs select the rhs.
+      auto lhs = t->op == Op::MAXIMUM ? less(b, a) : less(a, b);
+      contribute(a, g * lhs);
+      contribute(b, g - g * lhs);
+      break;
+    }
+    case Op::CMPLT:
+    case Op::CMPEQ:
+      break;
+    case Op::EXP:
+      contribute(a, g * out);
+      break;
+    case Op::LOG:
+      contribute(a, g / a);
+      break;
+    case Op::SQRT:
+      contribute(a, g / (out + out));
+      break;
+    case Op::MATMUL: {
+      // Promote vectors like the forward pass, then dA = G Bt, dB = At G.
+      auto A = a->shape.size() == 1 ? reshape(a, {1, a->shape[0]}) : a;
+      auto B = b->shape.size() == 1 ? reshape(b, {b->shape[0], 1}) : b;
+      auto G = reshape(g, matmul_shape(A->shape, B->shape));
+      if (needs.count(a.get()))
+        contribute(a, reshape(fit(matmul(G, transpose(B)), A->shape), a->shape));
+      if (needs.count(b.get()))
+        contribute(b, reshape(fit(matmul(transpose(A), G), B->shape), b->shape));
+      break;
+    }
+    case Op::REDUCE: {
+      const auto &axes = t->reduction.axes;
+      auto kept = reduction_shape(a->shape, axes, true);
+      auto gk = keep_axes(g, kept);
+      switch (t->reduction.kind) {
+      case ReduceKind::Sum:
+        contribute(a, gk);
+        break;
+      case ReduceKind::Mean:
+        contribute(a, gk / tensor(static_cast<float>(
+                               reduction_size(a->shape, axes))));
+        break;
+      default: {
+        auto mask = equal(a, keep_axes(out, kept));
+        contribute(a, mask * gk / sum(mask, axes, true));
+        break;
+      }
+      }
+      break;
+    }
+    case Op::RESHAPE:
+      contribute(a, reshape(g, a->shape));
+      break;
+    case Op::PERMUTE: {
+      std::vector<int> inverse(t->permutation.size());
+      for (size_t d = 0; d < inverse.size(); d++)
+        inverse[t->permutation[d]] = static_cast<int>(d);
+      contribute(a, permute(g, inverse));
+      break;
+    }
+    case Op::EXPAND:
+      contribute(a, g);
+      break;
+    default:
+      throw std::invalid_argument("gradients: cannot differentiate " +
+                                  op_to_str(t->op));
+    }
+  }
+
+  std::vector<TensorPtr> result;
+  for (const auto &p : parameters) {
+    auto found = grads.find(p.get());
+    result.push_back(found != grads.end() ? found->second
+                                          : fit(tensor(0.0f), p->shape));
+  }
+  return result;
+}

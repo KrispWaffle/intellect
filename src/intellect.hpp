@@ -13,6 +13,7 @@
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
 #include "execution.hpp"
+#include "autograd.hpp"
 
 
 #endif // INTELLECT_HPP
