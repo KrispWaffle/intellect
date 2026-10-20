@@ -85,6 +85,17 @@ endif()
 add_test(NAME jit COMMAND intellect_jit_tests ${jit_args})
 set_tests_properties(jit PROPERTIES TIMEOUT 600 LABELS "jit")
 
+# New ops, autograd and nn through the native JIT (C, plus LLVM with clang).
+add_executable(intellect_nn_tests src/tests/tests_nn.cpp)
+target_link_libraries(intellect_nn_tests PRIVATE intellect::intellect)
+set_target_properties(intellect_nn_tests PROPERTIES CXX_EXTENSIONS OFF)
+set(nn_args --work-root "${PROJECT_BINARY_DIR}/nn-work/$<CONFIG>" --cc "${INTELLECT_TEST_CC}")
+if(INTELLECT_CLANG)
+    list(APPEND nn_args --clang "${INTELLECT_CLANG}")
+endif()
+add_test(NAME nn COMMAND intellect_nn_tests ${nn_args})
+set_tests_properties(nn PROPERTIES TIMEOUT 300 LABELS "jit;nn")
+
 foreach(suite build runner cuda_runner)
     add_test(NAME "tools.${suite}" COMMAND Python3::Interpreter
         "${PROJECT_SOURCE_DIR}/tools/test_${suite}.py"
@@ -119,7 +130,7 @@ endforeach()
 
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
-    DEPENDS intellect intellect_tests intellect_jit_tests intellect_jit_sleeper
+    DEPENDS intellect intellect_tests intellect_jit_tests intellect_jit_sleeper intellect_nn_tests
         intellect_schedule_tests intellect_schedule_numeric_tests
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     USES_TERMINAL
