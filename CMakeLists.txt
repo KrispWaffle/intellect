@@ -40,6 +40,7 @@ add_library(intellect_core STATIC
     src/graph.cpp
     src/tensor.cpp
     src/autograd.cpp
+    src/nn.cpp
     src/schedule.cpp
     src/linearize.cpp
     src/kernel.cpp

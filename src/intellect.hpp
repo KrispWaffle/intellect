@@ -14,6 +14,7 @@
 #include "backends/cuda/jit.hpp"
 #include "execution.hpp"
 #include "autograd.hpp"
+#include "nn.hpp"
 
 
 #endif // INTELLECT_HPP
