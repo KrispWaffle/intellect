@@ -63,6 +63,11 @@ target_link_libraries(example_linear_regression PRIVATE intellect::intellect)
 set_target_properties(example_linear_regression PROPERTIES
     OUTPUT_NAME linear_regression CXX_EXTENSIONS OFF)
 
+add_executable(example_mnist mnist.cpp)
+target_link_libraries(example_mnist PRIVATE intellect::intellect)
+set_target_properties(example_mnist PROPERTIES
+    OUTPUT_NAME mnist CXX_EXTENSIONS OFF)
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -127,6 +132,13 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "Recovered the true weights" TIMEOUT 90 LABELS "examples;jit"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_dependencies(check example_linear_regression)
+
+    # Random-data mode only: training on MNIST needs the dataset.
+    add_test(NAME example.mnist COMMAND example_mnist)
+    set_tests_properties(example.mnist PROPERTIES
+        PASS_REGULAR_EXPRESSION "Loss decreased" TIMEOUT 120 LABELS "examples;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_mnist)
 
     add_test(NAME example.simple COMMAND example_simple)
     set_tests_properties(example.simple PROPERTIES
