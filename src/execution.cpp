@@ -1,0 +1,220 @@
+#include "execution.hpp"
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+
+[[noreturn]] static void reject(const std::string &msg) {
+  throw std::invalid_argument("execution: " + msg);
+}
+
+static bool known_backend(Backend backend) {
+  switch (backend) {
+  case Backend::LLVM:
+  case Backend::C:
+  case Backend::ASM:
+  case Backend::CUDA:
+    return true;
+  }
+  return false;
+}
+
+static std::string backend_name(Backend backend) {
+  switch (backend) {
+  case Backend::LLVM:
+    return "LLVM";
+  case Backend::C:
+    return "C";
+  case Backend::ASM:
+    return "ASM";
+  case Backend::CUDA:
+    return "CUDA";
+  }
+  return "unknown backend " + std::to_string(static_cast<int>(backend));
+}
+
+static std::string device_name(Device device) {
+  if (device.kind() == Device::Kind::CPU)
+    return "CPU";
+  return "CUDA device " + std::to_string(device.ordinal());
+}
+
+static void check_known(Backend backend, const char *what) {
+  if (!known_backend(backend))
+    reject(std::string(what) + " is an " + backend_name(backend));
+}
+
+static void check_pair(Device device, Backend backend) {
+  bool cuda = device.kind() == Device::Kind::CUDA;
+  if (cuda != (backend == Backend::CUDA))
+    reject("backend " + backend_name(backend) + " cannot run on " +
+           device_name(device));
+}
+
+// Settings for the executor that was not selected must keep their defaults,
+// so a request for CUDA reuse or a native compiler is never silently dropped.
+static void check_options(Device device, const CompileOptions &options) {
+  if (device.kind() == Device::Kind::CPU) {
+    const CudaExecutionOptions defaults;
+    const CudaExecutionOptions &cuda = options.cuda;
+    if (cuda.context)
+      reject("options.cuda.context requires a CUDA device");
+    if (cuda.reuse_device_buffers != defaults.reuse_device_buffers)
+      reject("options.cuda.reuse_device_buffers requires a CUDA device");
+    if (cuda.reuse_scratch != defaults.reuse_scratch)
+      reject("options.cuda.reuse_scratch requires a CUDA device");
+    if (cuda.tune.enabled != defaults.tune.enabled)
+      reject("options.cuda.tune.enabled requires a CUDA device");
+    if (cuda.tune.budget != defaults.tune.budget)
+      reject("options.cuda.tune.budget requires a CUDA device");
+    return;
+  }
+  const JitOptions defaults;
+  const JitOptions &native = options.native;
+  if (native.compiler != defaults.compiler)
+    reject("options.native.compiler requires the CPU device");
+  if (native.work_root != defaults.work_root)
+    reject("options.native.work_root requires the CPU device");
+  if (native.compile_timeout != defaults.compile_timeout)
+    reject("options.native.compile_timeout requires the CPU device");
+  if (native.keep_artifacts != defaults.keep_artifacts)
+    reject("options.native.keep_artifacts requires the CPU device");
+  // A moved-from context keeps CudaContext::device()'s logic_error.
+  if (options.cuda.context) {
+    int context_device = options.cuda.context->device();
+    if (context_device != device.ordinal())
+      reject("options.cuda.context belongs to CUDA device " +
+             std::to_string(context_device) + ", not " + device_name(device));
+  }
+}
+
+Device Device::cuda(int ordinal) {
+  if (ordinal < 0)
+    reject("CUDA device ordinal must be nonnegative, got " +
+           std::to_string(ordinal));
+  return Device(Kind::CUDA, ordinal);
+}
+
+struct Kernel::Impl {
+  Device device;
+  std::variant<JitKernel, CudaJitKernel> executor;
+
+  // Device, backend and options are already validated; the artifact is
+  // handed to the executor untouched.
+  static std::unique_ptr<Impl> create(Device device, GeneratedKernel kernel,
+                                      const CompileOptions &options) {
+    if (device.kind() == Device::Kind::CPU)
+      return std::make_unique<Impl>(
+          device, JitKernel::compile(std::move(kernel), options.native));
+    CudaJitOptions cuda;
+    cuda.device = device.ordinal();
+    cuda.context = options.cuda.context;
+    cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
+    cuda.reuse_scratch = options.cuda.reuse_scratch;
+    cuda.tune = options.cuda.tune;
+    return std::make_unique<Impl>(
+        device, CudaJitKernel::compile(std::move(kernel), cuda));
+  }
+};
+
+Kernel::Kernel(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {}
+Kernel::~Kernel() noexcept = default;
+Kernel::Kernel(Kernel &&) noexcept = default;
+
+Kernel &Kernel::operator=(Kernel &&other) noexcept {
+  if (this != &other)
+    impl = std::move(other.impl);
+  return *this;
+}
+
+const Kernel::Impl &Kernel::checked() const {
+  if (!impl)
+    throw std::logic_error("execution: Kernel was moved from");
+  return *impl;
+}
+
+Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
+                       const CompileOptions &options) {
+  Device device = options.device.value_or(Device::cpu());
+  Backend backend = options.backend.value_or(
+      device.kind() == Device::Kind::CPU ? Backend::C : Backend::CUDA);
+  check_known(backend, "options.backend");
+  check_pair(device, backend);
+  check_options(device, options);
+
+  const GraphCompileOptions graph =
+      options.graph.value_or(GraphCompileOptions{});
+  GenerateOptions generate_options;
+  generate_options.backend = backend;
+  generate_options.kernel_name = graph.kernel_name;
+  generate_options.optimize = graph.optimize;
+  generate_options.x86_abi = graph.x86_abi;
+  generate_options.schedule = graph.schedule;
+  return Kernel(
+      Impl::create(device, generate(output, generate_options), options));
+}
+
+Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options) {
+  check_known(kernel.backend, "GeneratedKernel::backend");
+  if (options.backend) {
+    check_known(*options.backend, "options.backend");
+    if (*options.backend != kernel.backend)
+      reject("options.backend " + backend_name(*options.backend) +
+             " does not match the generated " + backend_name(kernel.backend) +
+             " kernel");
+  }
+  // Metadata dispatch only: no hardware is consulted.
+  Device device = options.device.value_or(
+      kernel.backend == Backend::CUDA ? Device::cuda(0) : Device::cpu());
+  check_pair(device, kernel.backend);
+  if (options.graph)
+    reject("options.graph applies only when compiling an expression");
+  check_options(device, options);
+  return Kernel(Impl::create(device, std::move(kernel), options));
+}
+
+Device Kernel::device() const { return checked().device; }
+
+Backend Kernel::backend() const { return generated().backend; }
+
+const GeneratedKernel &Kernel::generated() const {
+  return std::visit(
+      [](const auto &e) -> const GeneratedKernel & { return e.generated(); },
+      checked().executor);
+}
+
+void Kernel::bind_input(size_t argument_index, std::span<const float> values) {
+  checked();
+  std::visit([&](auto &e) { e.bind_input(argument_index, values); },
+             impl->executor);
+}
+
+void Kernel::bind_input(size_t argument_index,
+                        std::shared_ptr<const Tensor> input) {
+  checked();
+  std::visit(
+      [&](auto &e) { e.bind_input(argument_index, std::move(input)); },
+      impl->executor);
+}
+
+void Kernel::reset_inputs() {
+  checked();
+  std::visit([](auto &e) { e.reset_inputs(); }, impl->executor);
+}
+
+void Kernel::run_into(std::span<float> output) const {
+  std::visit([&](const auto &e) { e.run_into(output); }, checked().executor);
+}
+
+std::vector<float> Kernel::run() const {
+  return std::visit([](const auto &e) { return e.run(); }, checked().executor);
+}
+
+const CudaJitKernel &Kernel::cuda() const {
+  const auto *executor = std::get_if<CudaJitKernel>(&checked().executor);
+  if (!executor)
+    throw std::logic_error("execution: cuda() requires a CUDA kernel, this "
+                           "one runs on the CPU");
+  return *executor;
+}

@@ -47,6 +47,7 @@ add_library(intellect_core STATIC
     src/render/llvm.cpp
     src/render/validation.cpp
     src/jit.cpp
+    src/execution.cpp
     src/cuda_device.cpp
     src/cuda_access.cpp
     src/scratch_plan.cpp

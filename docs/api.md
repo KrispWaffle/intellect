@@ -1,5 +1,119 @@
 # API reference
 
+## Execution
+
+`Kernel` is the common move-only executor. Include `intellect.hpp`, or include
+`execution.hpp` directly. CPU execution uses C by default:
+
+```cpp
+#include "intellect.hpp"
+
+auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
+auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
+auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
+auto expression = x * w + bias;
+auto kernel = Kernel::compile(expression);
+auto first = kernel.run(); // {3, 5, 7}; each call returns a fresh vector.
+std::vector<float> output(3);
+kernel.run_into(output);  // Reuses caller-owned output storage.
+```
+
+The single options parameter is `CompileOptions`, implicitly constructible from
+`Device`. Thus `Kernel::compile(expression, Device::cpu())` and
+`Kernel::compile(expression, Device::cuda(0))` use the same entry point.
+Omitted options, `{}`, and `CompileOptions{}` all select CPU for expressions.
+Constructing a `Device` does not probe hardware or find a compiler.
+
+| Device selection | Accepted `Backend` values | Default backend |
+| --- | --- | --- |
+| Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
+| Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
+
+`Backend` aliases the existing `genType`; it does not describe a device.
+Setting `backend = Backend::CUDA` alone does not select CUDA for an expression.
+Invalid device/backend pairs fail; no automatic GPU selection or silent fallback
+occurs when a compiler or runtime is missing. CUDA execution requires an enabled
+runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
+
+| `CompileOptions` field | Default and applicability |
+| --- | --- |
+| `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
+| `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
+| `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Baseline`. Engage with `emplace()` only for expressions. |
+| `native` | CPU only. The unchanged `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
+| `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
+| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations but uploads current inputs on each call. |
+| `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
+| `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
+
+Nondefault settings for the inactive executor are rejected rather than ignored.
+For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
+native compiler path. Assigning an inactive setting its default value is harmless.
+Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
+remain separate controls; `ScheduleMode::Default` and tuning require opt-in.
+
+```cpp
+CompileOptions options{Device::cpu()};
+options.backend = Backend::LLVM; // Or Backend::ASM with the native x86 ABI.
+auto &graph = options.graph.emplace();
+graph.kernel_name = "forward_pass";
+graph.schedule = ScheduleMode::Default;
+options.native.work_root = "build/execution-work";
+// options.native.compiler = "/path/to/clang"; // One executable, not a shell command.
+auto compiled = Kernel::compile(expression, options);
+```
+
+`CompileOptions` has a converting constructor and is not an aggregate. Set its
+fields after construction rather than using designated initializers.
+
+### Inputs and advanced CUDA execution
+
+`run`, `run_into`, both `bind_input` overloads, and `reset_inputs` preserve the
+legacy executors' semantics. Use an input binding's `argument_index`; original
+binding metadata remains unchanged after rebinding. Span bindings borrow storage,
+and Tensor bindings retain their owners. Host execution reads the current values
+each call, including after borrowed storage changes. Shapes are fixed at compile
+time. `reset_inputs()` restores original inputs. Output spans must have the exact
+size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
+See [examples/execution.cpp](../examples/execution.cpp) for checked rebinding and
+output reuse through the common API.
+
+`kernel.device()`, `backend()`, and `generated()` describe the selected executor.
+`kernel.cuda()` returns a checked `const CudaJitKernel &`; it throws
+`std::logic_error` for a CPU or moved-from kernel. Use that view for `context()`,
+resident `run_device`, timings, scratch inspection, and tuning results. It cannot
+replace the owned executor and does not extend the kernel's lifetime. With tuning
+enabled, fetch `generated()` and `scratch_info()` metadata after the first eligible
+run because selection can invalidate previously obtained references.
+
+### Generated artifacts and migration
+
+`generate()` remains source-only, including CUDA in runtime-disabled builds.
+It does not find a compiler, discover devices, allocate runtime buffers, or execute
+code. Compile an artifact separately when execution is wanted:
+
+```cpp
+GenerateOptions source_options;
+source_options.backend = Backend::LLVM;
+auto generated = generate(expression, source_options);
+auto loaded = Kernel::compile(generated); // Infers CPU/LLVM from the artifact.
+```
+
+For generated artifacts, recorded backend metadata is authoritative. CUDA implies
+ordinal 0 unless an explicit compatible device selects another ordinal. An explicit
+backend must match exactly. Any engaged `options.graph`, even default-valued
+`options.graph.emplace()`, is rejected because generation already happened. The
+wrapper forwards the supplied source, bindings, ABI, and launch metadata without
+regeneration. Opt-in CUDA tuning may still select another verified implementation.
+
+`JitKernel` and `CudaJitKernel` remain available for compatibility and low-level
+code. New code can replace their expression overloads with `Kernel::compile`, put
+graph controls in `options.graph.emplace()`, move `JitOptions` fields to
+`options.native`, and move CUDA execution settings to `options.cuda`. Select the
+CUDA ordinal through `options.device`, not through the CUDA options group. For an
+existing `GeneratedKernel`, leave `graph` unset. The CLI still emits source unless
+`--run` is supplied; its `--emit` and `--device` grammar is unchanged.
+
 ## Source generation
 
 ```cpp
@@ -44,6 +158,9 @@ followed by the output. `generate()` allocates no
 runtime buffers and never invokes a compiler.
 
 ## Native JIT execution
+
+This section documents the retained `JitKernel` compatibility API. Prefer
+[`Kernel`](#execution) for new device-independent execution code.
 
 ```cpp
 auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
@@ -125,6 +242,10 @@ compiles and runs the `emit_program` output.
 `render` only. `generate()` itself never reads the environment.
 
 ## CUDA execution
+
+This section documents the retained `CudaJitKernel` compatibility API. New code
+can use `Kernel::compile(expression, Device::cuda(0))` and the checked const
+`kernel.cuda()` view for advanced operations.
 
 `CudaJitKernel` is a move-only counterpart to `JitKernel`, exposed through
 `intellect.hpp` without CUDA headers in its public API. Native `JitKernel`
