@@ -1,12 +1,4 @@
 // Train a linear regression model with full-batch gradient descent.
-//
-// Each training step is two compiled kernels, one per parameter:
-//   r      = X @ W + b - y
-//   W_next = W - lr * (2/N) * X^T @ r
-//   b_next = b - lr * 2 * mean(r)
-// They are compiled once; every step rebinds the current W and b and writes
-// the next values into a second buffer. examples/mnist.cpp does the same with
-// gradients() and nn::Adam instead of hand-written updates.
 #include "intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -27,11 +19,10 @@ const std::vector<float> true_weights{2.0f, -3.0f, 0.5f, 1.5f};
 constexpr float true_bias = 0.7f;
 
 struct Dataset {
-  std::vector<float> x; // [rows, features]
-  std::vector<float> y; // [rows, 1]
+  std::vector<float> x;
+  std::vector<float> y;
 };
 
-// y = x . true_weights + true_bias + noise, with x uniform in [-1, 1].
 Dataset make_dataset(int rows, std::mt19937 &rng) {
   std::uniform_real_distribution<float> feature(-1.0f, 1.0f);
   std::normal_distribution<float> noise(0.0f, 0.05f);
@@ -52,7 +43,6 @@ std::shared_ptr<Tensor> input(std::vector<int> shape, std::vector<float> values)
   return std::make_shared<Tensor>(std::move(shape), std::move(values));
 }
 
-// Binds values to every argument generated for parameter.
 void bind_parameter(Kernel &kernel, const std::shared_ptr<Tensor> &parameter,
                     std::span<const float> values) {
   bool found = false;
@@ -74,8 +64,6 @@ int main() {
     Dataset train = make_dataset(train_rows, rng);
     Dataset test = make_dataset(test_rows, rng);
 
-    // The tensors' own values are placeholders: every run binds the current
-    // parameters. Shapes are what the kernels are compiled for.
     auto w = input({features, 1}, std::vector<float>(features, 0.0f));
     auto b = input({1}, {0.0f});
 
@@ -97,8 +85,7 @@ int main() {
     Kernel train_loss = Kernel::compile(train_mse, Device::cpu());
     Kernel test_loss = Kernel::compile(test_mse, Device::cpu());
 
-    // Double-buffer the parameters: a kernel's output must not overlap the
-    // inputs it reads, so each step reads one buffer and writes the other.
+    // A kernel's output may not overlap its inputs, so alternate two buffers.
     std::vector<float> weights[2] = {std::vector<float>(features, 0.0f),
                                      std::vector<float>(features)};
     std::vector<float> bias[2] = {{0.0f}, {0.0f}};

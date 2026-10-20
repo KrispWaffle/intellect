@@ -1,6 +1,4 @@
-// Math, comparison and movement ops, reverse-mode gradients and the nn
-// module, run through the native JIT. Pass --cc for C kernels; --clang adds
-// LLVM. x86 assembly and CUDA are checked as generated source only.
+// New ops, autograd and nn. --clang adds LLVM; ASM and CUDA are source only.
 #include "../intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -123,8 +121,7 @@ void errors() {
   expect_throw([&] { gradients(a + a, {a}); }, "gradients of a non-scalar");
 }
 
-// Central differences on every element of every parameter. The loss is
-// compiled once, so this also checks kernels read parameters on every run.
+// Central differences against the analytic gradient.
 void gradcheck(const std::string &name, const std::vector<TensorPtr> &params,
                const TensorPtr &loss) {
   auto grads = gradients(loss, params);
@@ -177,7 +174,6 @@ void autograd() {
         "relu(0) has gradient 0");
 }
 
-// Host log-softmax cross-entropy of one row.
 float host_nll(const std::vector<float> &row, int label) {
   float m = row[0];
   for (float v : row)
@@ -222,7 +218,6 @@ void nn_module() {
   expect_throw([&] { nn::SGD({p + p}); }, "optimizer over an expression");
   expect_throw([&] { nn::SGD({p, p}); }, "optimizer listing a parameter twice");
 
-  // loss = sum((w * x - y)^2), gradient 2 x (w x - y).
   auto x = tensor({2}, {1, 2});
   auto y = tensor({2}, {3, -1});
   {
@@ -232,7 +227,7 @@ void nn_module() {
     auto step = sgd.compile(sum(d * d), base_options);
     float first = step();
     check(close({first}, {6.25f + 4}, 1e-6f), "SGD returns the loss before the update");
-    // w = 0.5 - 0.1 * 2 x (0.5 x - y) = 0.5 - 0.1 * {-5, 8} = {1.0, -0.3}
+    // 0.5 - 0.1 * 2x(0.5x - y)
     check(close({w->values()[0], w->values()[1]}, {1.0f, -0.3f}, 1e-6f), "SGD update");
   }
   {
@@ -256,7 +251,6 @@ void nn_module() {
     check(close({w->values()[0], w->values()[1]}, {float(hw[0]), float(hw[1])}, 1e-5f),
           "Adam matches the host reference:" + show({w->values()[0], w->values()[1]}) +
               " vs " + show({float(hw[0]), float(hw[1])}));
-    // New data written into an input is seen by the next step.
     x->values()[0] = 0;
     x->values()[1] = 0;
     float zero_x = step();

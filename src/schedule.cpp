@@ -12,8 +12,7 @@ bool is_leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
-// RESHAPE and PERMUTE change which source element each output reads, so
-// their operand is materialized and they read it with remapped indices.
+// RESHAPE and PERMUTE read a materialized operand with remapped indices.
 bool needs_stage(const IOp &node) {
   return node.op == Op::MATMUL || node.op == Op::RESHAPE ||
          node.op == Op::PERMUTE ||

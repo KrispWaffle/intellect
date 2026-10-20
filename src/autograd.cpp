@@ -8,8 +8,7 @@
 namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 
-// g brought to exactly shape. g is either a broadcast of something with
-// shape (sum the axes that were added or stretched) or broadcasts to shape.
+// Sums g over the axes that broadcasting added or stretched.
 TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   if (g->shape == shape)
     return g;
@@ -34,13 +33,11 @@ TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
   return g;
 }
 
-// A reduction result viewed with its reduced axes kept as 1, so it
-// broadcasts against the reduction's operand. One element broadcasts as is.
+// The reduction result with its reduced axes kept as 1.
 TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel == 1 ? t : reshape(t, kept);
 }
 
-// Sources in post-order (every source before its users).
 std::vector<Tensor *> topological_order(const TensorPtr &root) {
   std::vector<Tensor *> order;
   std::unordered_set<const Tensor *> done, visiting;
@@ -86,7 +83,6 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
   }
 
   auto order = topological_order(output);
-  // Only nodes that reach a parameter need a gradient.
   std::unordered_set<const Tensor *> needs;
   for (Tensor *t : order) {
     bool need = wanted.count(t) > 0;
@@ -153,7 +149,6 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       contribute(a, g / (out + out));
       break;
     case Op::MATMUL: {
-      // Promote vectors like the forward pass, then dA = G Bt, dB = At G.
       auto A = a->shape.size() == 1 ? reshape(a, {1, a->shape[0]}) : a;
       auto B = b->shape.size() == 1 ? reshape(b, {b->shape[0], 1}) : b;
       auto G = reshape(g, matmul_shape(A->shape, B->shape));

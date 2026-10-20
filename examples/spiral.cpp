@@ -1,11 +1,5 @@
-// Classify a three-armed spiral with gradients() and the nn module.
-//
-// No straight line separates the arms, so softmax regression trained with
-// SGD stalls near 50% accuracy, while a small MLP trained with Adam fits them.
-// Both models are plain lazy expressions. optim.compile differentiates the
-// loss and compiles every kernel once; each step() is one full-batch update.
-// At the end both models classify a grid of points and their decision
-// regions are drawn side by side.
+// Softmax regression (SGD) vs an MLP (Adam) on a three-armed spiral, with
+// both decision regions printed side by side.
 #include "intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -19,14 +13,13 @@ namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 constexpr int classes = 3, per_class = 100, points = classes * per_class;
 constexpr int hidden = 32, steps = 1000;
-constexpr int width = 40, height = 20; // terminal cells are about twice as tall as wide
+constexpr int width = 40, height = 20;
 
 struct Spiral {
-  std::vector<float> x; // [points, 2]
-  std::vector<float> y; // [points], class indices
+  std::vector<float> x;
+  std::vector<float> y;
 };
 
-// Arm c sweeps the angle 4c..4c+4 while the radius grows from 0 to 1.
 Spiral make_spiral(std::mt19937 &rng) {
   std::normal_distribution<float> noise(0.0f, 0.2f);
   Spiral s{std::vector<float>(points * 2), std::vector<float>(points)};
@@ -62,7 +55,6 @@ struct MLP {
   std::vector<TensorPtr> parameters() const { return {l1, b1, l2, b2}; }
 };
 
-// Fraction of rows whose label has the largest logit.
 TensorPtr accuracy(const TensorPtr &logits, const TensorPtr &labels) {
   int rows = logits->shape[0];
   std::vector<float> ids(classes);
@@ -84,7 +76,6 @@ float train(const std::string &name, const Model &model, nn::Optimizer &optim,
   return Kernel::compile(accuracy(model(x), y), Device::cpu()).run().at(0);
 }
 
-// The predicted class of every grid cell, row by row, as a character.
 template <class Model>
 std::vector<std::string> decision_map(const Model &model) {
   std::vector<float> coords;

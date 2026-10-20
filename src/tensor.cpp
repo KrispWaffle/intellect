@@ -324,8 +324,7 @@ std::shared_ptr<Tensor> Tensor::relu() {
   return make_binary_op(Op::MAXIMUM, shared_from_this(), tensor(0.0f));
 }
 
-// Movement builders return the operand itself when nothing would move, so
-// graphs never carry identity nodes.
+// Movements that change nothing return the operand.
 std::shared_ptr<Tensor> Tensor::reshape(std::vector<int> new_shape) {
   int inferred = -1;
   long long known = 1;
@@ -538,7 +537,7 @@ std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b) {
   return make_binary_op(Op::CMPEQ, a, b);
 }
-// x * -1 flips only the sign bit, so it is exact negation.
+// x * -1 is exact negation.
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
   return a * tensor(-1.0f);
 }

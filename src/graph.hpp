@@ -35,7 +35,7 @@ struct IOp {
   // REDUCE: axes normalized and nonempty (lower() turns an empty-axes REDUCE
   // into its source).
   ReduceSpec reduction{};
-  std::vector<int> permutation{}; // PERMUTE: output axis d is source axis [d]
+  std::vector<int> permutation{};
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
   ~IOp();

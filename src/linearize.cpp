@@ -14,8 +14,7 @@ static bool is_unary_op(Op op) {
   return op == Op::EXP || op == Op::LOG || op == Op::SQRT;
 }
 
-// Fused loads already index every operand relative to the stage's
-// destination, so broadcasting needs no code of its own.
+// Fused loads already broadcast.
 static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
@@ -414,11 +413,9 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   return read_acc(acc);
 }
 
-// One output element of a RESHAPE or PERMUTE, inside the outer loop over
-// its result. The source is a leaf or an already materialized stage.
+// One output element of a RESHAPE or PERMUTE.
 IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
   const IOpPtr &x = node->src[0];
-  // Row-major order is unchanged, so the flat index carries over.
   if (node->op == Op::RESHAPE)
     return read(x, loop_var);
   auto strides = contiguous_strides(x->shape);

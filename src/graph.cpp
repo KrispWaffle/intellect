@@ -408,7 +408,6 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {operand};
     break;
   }
-  // Movement nodes that would not move anything lower to their source.
   case Op::RESHAPE: {
     auto operand = lowered.at(t->src[0].get());
     if (checked_numel(t->shape) != checked_numel(operand->shape))

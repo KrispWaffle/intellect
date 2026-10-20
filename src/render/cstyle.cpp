@@ -85,7 +85,7 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     math[1] = math[1] || u->op == Op::LOG;
     math[2] = math[2] || u->op == Op::SQRT;
   }
-  // Declared rather than included so the source still needs no headers.
+  // Declared, not included, so the source needs no headers.
   const char *names[3] = {"expf", "logf", "sqrtf"};
   for (int i = 0; i < 3; i++)
     if (math[i])

@@ -1,14 +1,6 @@
 // Train a two-layer MLP on MNIST with Adam.
-//
-//   examples/mnist DIR   trains one epoch on the IDX files in DIR
-//                        (train-images-idx3-ubyte, train-labels-idx1-ubyte,
-//                        t10k-images-idx3-ubyte, t10k-labels-idx1-ubyte,
-//                        uncompressed) and reports test accuracy.
-//   examples/mnist       runs 10 steps on one random batch, no data needed.
-//
-// The model, loss and optimizer are lazy expressions. optim.compile turns
-// them into kernels once; every step then reads whatever the input tensors
-// hold, so feeding a batch is a copy into x->values() and y->values().
+//   examples/mnist DIR   one epoch on the uncompressed MNIST IDX files in DIR
+//   examples/mnist       10 steps on one random batch
 #include "intellect.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -33,7 +25,6 @@ struct LinearNet {
   }
 };
 
-// The tinygrad loop: one fixed random batch, the loss should fall.
 int random_batch() {
   LinearNet model;
   nn::Adam optim({model.l1, model.l2}, 0.001f);
@@ -64,7 +55,6 @@ std::uint32_t big_endian(std::istream &in) {
          std::uint32_t(b[2]) << 8 | b[3];
 }
 
-// IDX bytes after checking the magic number and dimensions.
 std::vector<unsigned char> read_idx(const std::string &path,
                                     std::uint32_t magic,
                                     std::vector<std::uint32_t> dims) {
@@ -87,8 +77,8 @@ std::vector<unsigned char> read_idx(const std::string &path,
 }
 
 struct Split {
-  std::vector<unsigned char> images; // [n, 784]
-  std::vector<unsigned char> labels; // [n]
+  std::vector<unsigned char> images;
+  std::vector<unsigned char> labels;
   int size() const { return static_cast<int>(labels.size()); }
 };
 
@@ -100,8 +90,6 @@ Split load(const std::string &dir, const std::string &prefix) {
   return s;
 }
 
-// Copies examples order[first..first+rows) into x (pixels scaled to [0, 1])
-// and y.
 void fill(const Split &data, const std::vector<int> &order, int first,
           const TensorPtr &x, const TensorPtr &y) {
   auto pixels = x->values();
@@ -135,7 +123,6 @@ int train(const std::string &dir) {
       std::printf("step %3d/%d  loss %.4f\n", i, steps, loss);
   }
 
-  // A row counts as correct when its label's logit is the largest.
   auto test_x = zeros({eval_batch, 1, 28, 28});
   auto test_y = zeros({eval_batch});
   auto logits = model(test_x);

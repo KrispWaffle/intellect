@@ -43,14 +43,11 @@ enum class Op {
   WRITE_ACC,
   MINIMUM,
   MAXIMUM,
-  // Elementwise math. Comparisons produce 1.0f for true and 0.0f for false.
   EXP,
   LOG,
   SQRT,
   CMPLT,
   CMPEQ,
-  // Movement. RESHAPE keeps row-major element order, PERMUTE reorders axes
-  // (Tensor::permutation) and EXPAND broadcasts to a larger shape.
   RESHAPE,
   PERMUTE,
   EXPAND
@@ -84,7 +81,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   int numel = 1;
   float const_value = 0;
   ReduceSpec reduction; // REDUCE only
-  // PERMUTE only: output axis d is source axis permutation[d].
+  // PERMUTE only
   std::vector<int> permutation;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
@@ -115,19 +112,16 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> exp();
   std::shared_ptr<Tensor> log();
   std::shared_ptr<Tensor> sqrt();
-  // maximum(x, 0): gradients treat x == 0 as inactive.
+  // maximum(x, 0)
   std::shared_ptr<Tensor> relu();
-  // Same elements in row-major order; one dimension may be -1 (inferred).
+  // One dimension may be -1.
   std::shared_ptr<Tensor> reshape(std::vector<int> new_shape);
-  // Merges dimensions start_dim... into one, like torch.flatten.
+  // Like torch.flatten.
   std::shared_ptr<Tensor> flatten(int start_dim = 0);
   std::shared_ptr<Tensor> permute(std::vector<int> order);
-  // Swaps two axes; the defaults transpose a matrix.
   std::shared_ptr<Tensor> transpose(int axis0 = -2, int axis1 = -1);
-  // Broadcasts to new_shape under the elementwise broadcasting rules.
   std::shared_ptr<Tensor> expand(std::vector<int> new_shape);
-  // Writable storage of an ARRAY; kernels read it on every run. Throws for
-  // expressions.
+  // ARRAY storage, read by kernels on every run.
   std::span<float> values();
   // Unsupported: generated kernels write only the caller-supplied output.
   std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor> &other);
@@ -178,7 +172,6 @@ std::vector<int> matmul_shape(const std::vector<int> &lhs,
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
 std::shared_ptr<Tensor> tensor(float value);
-// ARRAY inputs filled from values, or with zeros.
 std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::vector<float> values);
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor> &a,
@@ -212,8 +205,7 @@ std::shared_ptr<Tensor>(max)(const std::shared_ptr<Tensor> &a,
                              const std::vector<int> &axes,
                              bool keepdims = false);
 
-// Elementwise and broadcasting. maximum/minimum follow max/min reductions:
-// a NaN lhs wins, ties pick the rhs. less and equal return 1.0f or 0.0f.
+// A NaN lhs wins and ties pick the rhs. less and equal return 1.0f or 0.0f.
 std::shared_ptr<Tensor> maximum(const std::shared_ptr<Tensor> &a,
                                 const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> minimum(const std::shared_ptr<Tensor> &a,
@@ -223,8 +215,7 @@ std::shared_ptr<Tensor> less(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
-// exp and log call the target's math library, so their results can differ
-// by an ulp between backends; sqrt is correctly rounded everywhere.
+// exp and log can differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
@@ -239,7 +230,6 @@ std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
                                   int axis0 = -2, int axis1 = -1);
 std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
                                std::vector<int> shape);
-// Validates order as a permutation of shape's axes and returns the result.
 std::vector<int> permuted_shape(const std::vector<int> &shape,
                                 const std::vector<int> &order);
 

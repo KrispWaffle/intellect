@@ -15,8 +15,7 @@ std::mt19937_64 &generator() {
   return engine;
 }
 
-// The top 24 bits of a 64-bit draw: a float in [0, 1) that does not depend
-// on the standard library's distributions.
+// Not std::uniform_real_distribution, so seeds give the same values everywhere.
 float unit() {
   return static_cast<float>(generator()() >> 40) * 0x1p-24f;
 }
@@ -84,8 +83,7 @@ float TrainStep::operator()() {
   for (size_t i = 0; i < gradient_kernels.size(); i++)
     gradient_kernels[i].run_into(gradient_buffers[i]->values());
   optimizer->before_update();
-  // Every update reads the state from before the step, so nothing is
-  // written back until all of them ran (outputs may not alias inputs).
+  // Outputs may not alias inputs, and every update reads the old state.
   for (auto &update : updates)
     update.kernel.run_into(update.next);
   for (auto &update : updates)
