@@ -1,5 +1,89 @@
 # Matmul benchmarks
 
+## Record a performance run
+
+`scripts/record_performance.py` records CPU matmul throughput and the full
+representative CUDA suite in a new directory. Build the executables first:
+
+```sh
+cmake --build build/cuda-msvc --config Release --target example_matmul_bench example_matmul_bench_aot example_cuda_bench --parallel 4
+python scripts/record_performance.py --bin-dir build/cuda-msvc/examples/Release --output-dir benchmarks/my-run
+```
+
+The defaults measure 256 and 512 square matmuls with one CPU thread and
+all logical processors, plus the AOT executable's compiled size. Each CPU
+configuration produces three roughly one-second throughput reports. CUDA runs
+33 workloads with buffer reuse, three warmups and fifteen samples, once in
+Baseline/Default order and once in reverse order. All programs run sequentially.
+Use `--threads`, `--sizes`, `--reports` and `--samples` to adjust the capture.
+
+The directory contains CPU sample CSVs, a matmul summary, raw program logs,
+CUDA sample CSVs and generated sources, and a manifest with hardware details,
+commands, source and executable hashes, and Git state. CUDA results pass the
+existing artifact validator before the run is marked complete. An existing
+output directory is never overwritten.
+
+The [2026-10-17 capture](../benchmarks/2026-10-17/matmul-summary.csv) records this
+machine's measured rates. Its [manifest](../benchmarks/2026-10-17/manifest.json)
+identifies the working tree used, including uncommitted changes. CPU rows are
+medians of throughput reports. CUDA rows convert median per-call latency to
+GFLOP/s; GPU-only timings exclude transfers. These statistics and input values
+differ, so comparisons describe these workloads rather than a controlled
+backend speedup. Compilation and warm-up are excluded. Clocks are not pinned.
+CPU captures reject zero-completion intervals: large matmuls can outlast the
+CPU benchmark's one-second reporting window, making its median misleading.
+
+
+### Recorded speeds on 2026-10-17
+
+Intel Core i7-12700 (12 cores, 20 logical processors), RTX 3060 Ti,
+driver 617.42, Windows 11, MSVC Release host build. CPU JIT uses the configured
+GCC compiler; AOT uses MSVC, so this is not a compiler-controlled comparison.
+The throughput table reports **GFLOP/s (billions of floating-point operations
+per second), not milliseconds**. Higher throughput is better.
+CPU medians and ranges use three reporting windows;
+CUDA ranges span two schedule-order runs, each using median latency from 15
+samples. These ranges are observations, not confidence intervals.
+
+| Backend | Square size | Mode | CPU median (GFLOP/s) | End-to-end throughput range (GFLOP/s) | GPU-only throughput range (GFLOP/s) |
+|---|---:|---|---:|---:|---:|
+| JIT CPU | 256 | 1 thread | 3.51 | 3.50-3.53 | - |
+| JIT CPU | 256 | 20 threads | 30.85 | 29.32-31.63 | - |
+| JIT CPU | 512 | 1 thread | 2.65 | 2.38-2.68 | - |
+| JIT CPU | 512 | 20 threads | 19.93 | 16.70-21.56 | - |
+| AOT CPU | 256 | 1 thread | 3.02 | 2.92-3.04 | - |
+| AOT CPU | 256 | 20 threads | 15.83 | 15.52-19.91 | - |
+| CUDA | 256 | baseline | - | 127.0-138.5 | 744.7-744.7 |
+| CUDA | 256 | default | - | 135.9-141.0 | 744.7-762.0 |
+| CUDA | 512 | baseline | - | 274.2-381.5 | 953.3-960.2 |
+| CUDA | 512 | default | - | 284.4-454.4 | 1432.5-1440.4 |
+| CUDA | 1024 | baseline | - | 356.3-372.0 | 565.4-597.1 |
+| CUDA | 1024 | default | - | 524.1-573.8 | 1289.0-1333.2 |
+
+### Time per matrix multiplication
+
+These completion times use CUDA's `Default` schedule. All values are
+**milliseconds (ms)**; lower time is better. Each range spans the two runs'
+median per-call times, with 15 samples per run.
+
+| Matrix size | End-to-end time (ms) | GPU execution time (ms) |
+|---|---:|---:|
+| 256 x 256 | 0.238-0.247 | 0.044-0.045 |
+| 512 x 512 | 0.591-0.944 | 0.186-0.187 |
+| 1024 x 1024 | 3.74-4.10 | 1.61-1.67 |
+
+End-to-end time includes input uploads, GPU execution, result downloads and
+runtime overhead. GPU execution time excludes transfers. Neither includes
+compilation or warm-up. The 20-thread CPU throughput above measures concurrent
+independent matmuls, not the latency of one matmul.
+
+The full capture includes 18 CPU samples and 1,980 checked CUDA samples across
+33 workloads, two schedules and two orders. All CUDA results passed bitwise
+checks and artifact validation. Source files `src/cuda_jit.cpp` and
+`src/schedule.hpp` changed during the capture; executable hashes did not.
+These numbers describe the recorded binaries built before those edits, not
+the latest working tree. See the manifest for hashes and commands.
+
 ## JIT benchmark
 
 `matmul_bench` uses one worker per logical CPU processor by default. Each worker
@@ -57,6 +141,41 @@ AOT code with GCC JIT code, including compiler differences. To compare using
 the same compiler, configure a separate CMake build using GCC for C and G++
 for C++, and pass that GCC executable to the JIT's `--compiler` option.
 Neither benchmark includes compilation time in its throughput measurement.
+
+## Continuous CUDA matmul
+
+`cuda_matmul_bench` repeatedly runs a square float32 matmul on one GPU. It
+compiles once with NVRTC, verifies three warm-up runs, then prints throughput
+about once per second until Ctrl+C. Use `--reports N` for a finite run.
+
+```sh
+cmake -S . -B build/cuda-msvc -DINTELLECT_ENABLE_CUDA=ON
+cmake --build build/cuda-msvc --config Release --target example_cuda_matmul_bench --parallel
+build/cuda-msvc/examples/Release/cuda_matmul_bench.exe --size 256 --reports 5
+# A larger workload for the GPU:
+build/cuda-msvc/examples/Release/cuda_matmul_bench.exe --size 1024
+```
+
+These paths match a Windows Visual Studio build. Single-configuration builds
+omit `Release/`, and non-Windows executables omit `.exe`.
+The defaults are `--size 256`, `--device 0`, and unlimited reports. CUDA handles
+parallel execution within each matmul; there is no CPU `--threads` option.
+
+Both throughput figures count `2*N^3` FLOPs per completed matmul:
+
+- **End-to-end** includes host-to-device uploads, execution, downloads,
+  synchronization and API overhead. Use this for comparisons with the CPU
+  benchmarks at the same matrix size.
+- **GPU execution** uses the sum of the backend's synchronized CUDA-event
+  timings, excluding host transfers and host-side overhead.
+
+Compilation, warm-up, output verification and printing are outside the timed
+intervals. Device buffers are reused, but the API still uploads inputs and
+downloads the output on every call. The generated kernel uses the backend's
+scalar Baseline matmul schedule. It does not call cuBLAS. This measures
+library throughput, not peak GPU capacity.
+Without CUDA support or an available device, the program exits with 77;
+`--require` changes that to an error exit of 1.
 
 ## Finite CPU schedule latency benchmark
 

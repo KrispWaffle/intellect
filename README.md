@@ -154,11 +154,20 @@ With Visual Studio, use `./build/debug/Debug/intellect.exe`.
 With other Windows generators, add `.exe`. Omit `--run` to print generated C
 instead. The examples also build by default and require a C compiler.
 
+- [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33` using
+  the CPU JIT. Requires a GCC-compatible compiler on PATH or configured in CMake.
 - [basic.cpp](examples/basic.cpp): generate C and inspect argument bindings.
+- [basic_jit.cpp](examples/basic_jit.cpp): compile elementwise multiplication
+  once, then run it twice. Prints `10 40 90` on each run; needs a GCC-compatible compiler.
 - [jit.cpp](examples/jit.cpp): combine matmul, broadcast bias, and row reduction;
   reuse the kernel and replace its inputs.
-- [backends.cpp](examples/backends.cpp): emit C, LLVM IR, and assembly.
+- [backends.cpp](examples/backends.cpp): emit C, LLVM IR, assembly, and CUDA.
+- [ir.cpp](examples/ir.cpp): print the internal graph and linearized IR before
+  and after optimization for matmul, broadcast bias, and row reduction.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
+- [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
+  both on CUDA, verify results, and compare average times. See the
+  [build and run commands](docs/performance.md#run-and-time-both-schedules).
 
 To build and run the tests:
 

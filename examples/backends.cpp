@@ -1,13 +1,12 @@
 // Emits one expression with every backend, with and without optimization.
-// The optimizer folds the scalar constants, drops the multiply by one and
-// rewrites a * 2 as a + a, so the optimized kernels do less work.
+// The expression is a vector dot product. Each backend uses the same math.
 #include "intellect.hpp"
 #include <iostream>
 
 int main() {
   auto a = tensor({4}, {1.0f, 2.0f, 3.0f, 4.0f});
   auto b = tensor({4}, {0.5f, 0.25f, 0.125f, 0.0625f});
-  auto expr = (a - b) * (tensor(0.5f) + tensor(0.5f)) + a * tensor(2.0f);
+  auto expr = matmul(a, b);
 
   struct Target {
     const char *label;
@@ -19,6 +18,7 @@ int main() {
       {"LLVM IR", genType::LLVM, native_x86_abi},
       {"x86-64 assembly (System V)", genType::ASM, X86ABI::SystemV},
       {"x86-64 assembly (Windows)", genType::ASM, X86ABI::Windows},
+      {"CUDA", genType::CUDA, native_x86_abi},
   };
 
   for (const Target &target : targets) {

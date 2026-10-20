@@ -1,0 +1,2 @@
+# Preserve recorded artifact bytes and hashes across platforms.
+* -text whitespace=cr-at-eol

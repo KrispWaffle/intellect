@@ -221,8 +221,16 @@ library:
 - `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
   repeated execution and input rebinding. Run `build/debug/examples/jit
   build/jit-work /path/to/gcc`.
-- `backends.cpp` emits one expression as C, LLVM IR and both assembly ABIs,
+- `backends.cpp` emits one expression as C, LLVM IR, both assembly ABIs, and CUDA,
   each with and without optimization.
+- `ir.cpp` prints the internal graph and linearized IR before and after
+  optimization for matmul + broadcast bias + row reduction. Build target
+  `example_ir` and run `examples/ir` in the build directory, or
+  `examples/Release/ir.exe` for a Visual Studio Release build. Its final section
+  prints explicit CPU/CUDA schedules and CUDA launch metadata; it requires no GPU.
+- `schedule.cpp` prints and runs Baseline and Default CUDA plans and compares
+  average end-to-end times. See the [schedule example](performance.md#run-and-time-both-schedules)
+  for build commands, timing details, and CUDA requirements.
 - `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
   fills the inputs from `k.bindings`) that you can compile and run:
 

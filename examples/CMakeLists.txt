@@ -1,5 +1,5 @@
 find_package(Threads REQUIRED)
-foreach(example basic backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench)
+foreach(example simple basic basic_jit backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench cuda_matmul_bench schedule)
     add_executable(example_${example} ${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES
@@ -8,6 +8,8 @@ endforeach()
 target_link_libraries(example_matmul_bench PRIVATE Threads::Threads)
 intellect_configure_cuda_target(example_cuda)
 intellect_configure_cuda_target(example_cuda_bench)
+intellect_configure_cuda_target(example_cuda_matmul_bench)
+intellect_configure_cuda_target(example_schedule)
 target_sources(example_cuda_bench PRIVATE "${PROJECT_SOURCE_DIR}/src/tests/numeric_cases.cpp")
 if(MSVC)
     target_compile_options(example_cuda_bench PRIVATE /fp:strict)
@@ -115,6 +117,18 @@ if(BUILD_TESTING)
     endif()
     add_dependencies(check example_execution)
 
+    add_test(NAME example.simple COMMAND example_simple)
+    set_tests_properties(example.simple PROPERTIES
+        PASS_REGULAR_EXPRESSION "11 22 33" TIMEOUT 90 LABELS "examples;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_simple)
+
+    add_test(NAME example.basic_jit COMMAND example_basic_jit)
+    set_tests_properties(example.basic_jit PROPERTIES
+        PASS_REGULAR_EXPRESSION "10 40 90" TIMEOUT 90 LABELS "examples;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_basic_jit)
+
     add_test(NAME example.basic COMMAND example_basic)
     set_tests_properties(example.basic PROPERTIES
         PASS_REGULAR_EXPRESSION "arg3: out \\(output, 6 floats, 24 bytes\\)"
@@ -209,6 +223,16 @@ if(BUILD_TESTING)
     set_tests_properties(example.cuda PROPERTIES TIMEOUT 90 LABELS "examples;cuda"
         RESOURCE_LOCK intellect_gpu)
 
-    add_dependencies(check example_cuda example_cuda_bench example_basic example_backends example_emit_program example_jit
+    intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench
+        ARGS --size 16 --reports 1)
+    set_tests_properties(example.cuda_matmul_bench PROPERTIES TIMEOUT 90
+        LABELS "examples;cuda" RESOURCE_LOCK intellect_gpu)
+
+    intellect_add_cuda_test(example.schedule example_schedule)
+    set_tests_properties(example.schedule PROPERTIES TIMEOUT 60
+        PASS_REGULAR_EXPRESSION "Both schedules passed"
+        LABELS "examples;cuda;schedule" RESOURCE_LOCK intellect_gpu)
+
+    add_dependencies(check example_cuda example_cuda_bench example_cuda_matmul_bench example_schedule example_basic example_backends example_emit_program example_jit
         example_matmul_bench example_matmul_bench_aot)
 endif()

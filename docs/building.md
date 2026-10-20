@@ -144,4 +144,20 @@ needs NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the drive
 apply only to unavailable prerequisites, not compilation or numerical failures.
 See [CUDA deployment](cuda.md) for runtime DLLs and the local research SDK.
 
+## Count source lines
+
+Run with Python 3.9+ and Git:
+
+```sh
+python scripts/count_loc.py
+python scripts/count_loc.py src
+python scripts/count_loc.py --by-file src examples
+```
+
+The script reports total, blank, and nonblank lines by language or file.
+Nonblank lines include comments. It counts C, C++, headers, Python, CMake,
+and Makefiles in tracked and unignored files. Tests and examples are included
+unless you select specific paths. Paths are relative to the repository root.
+Ignored build outputs, symlinks, and non-source files are skipped.
+
 [Back to the README](../README.md)

@@ -1,0 +1,8 @@
+Ahead-of-time generated C; no runtime compilation.
+Preparing 1 workers for 256x256 float32 matmuls (C backend)...
+Warm-up verified. Reporting combined throughput across 1 threads. Counting 2*N^3 FLOPs per matmul.
+Timing includes execution and worker overhead; excludes compile/warm-up.
+Press Ctrl+C to stop.
+2.915e+09 FLOP/s | 2.915 GFLOP/s | 88 matmuls in 1.013 s
+3.015e+09 FLOP/s | 3.015 GFLOP/s | 92 matmuls in 1.024 s
+3.038e+09 FLOP/s | 3.038 GFLOP/s | 92 matmuls in 1.016 s

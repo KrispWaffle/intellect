@@ -52,7 +52,7 @@ intellect --emit cuda --example matmul --run --device 0
 Source-only CUDA works even with `INTELLECT_ENABLE_CUDA=OFF`. Entries are named
 `forward_stage_0`, `forward_stage_1`, and so on. Each receives the full binding
 list; launch plans are available through the C++ API. `--run` uses
-`CudaJitKernel`, NVRTC and the CUDA driver, not a shell compiler.
+`Kernel` with the CUDA executor, NVRTC and the CUDA driver.
 `--device` accepts a nonnegative device index and requires `--emit cuda --run`.
 `--compiler` and `--work-root` are native-only and are rejected for CUDA.
 An unavailable or disabled runtime is an execution error, not a source emission

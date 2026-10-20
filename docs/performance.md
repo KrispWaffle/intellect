@@ -51,6 +51,30 @@ To request them, edit `GeneratedKernel::plan` and regenerate with `generate_c`,
 toolkit or device. Leave stages outside a schedule's supported shapes `Scalar`;
 an explicitly illegal schedule is an error, not a request for silent fallback.
 
+## Run and time both schedules
+
+[`examples/schedule.cpp`](../examples/schedule.cpp) compares Baseline and Default
+for `matmul(a, b) + bias`. Change `constexpr int n` to choose the square matrix
+size; the example currently uses 4096. It prints both CUDA plans, compiles and
+runs each schedule, and verifies every output against `2*n + 10`.
+
+```powershell
+cmake --build build/cuda-msvc --config Release --target example_schedule
+ctest --test-dir build/cuda-msvc -C Release -R '^example\.schedule$' -V
+```
+
+These commands use an existing CUDA-enabled Visual Studio build. CTest configures
+runtime library discovery. See [CUDA setup](cuda.md) to configure a build first.
+Without CUDA support or a usable device, the example prints the plans and exits
+with 77; `--require` makes missing CUDA an error.
+
+After one warm-up, it reports the average of 20 synchronous host calls for each
+schedule and the Baseline/Default time ratio. Times include input uploads,
+execution, output downloads, and allocations. Compilation, warm-up, verification,
+and printing are excluded. This is a simple end-to-end comparison; use the
+[finite CUDA benchmark](benchmarks.md#cuda-schedules-and-buffer-reuse) for GPU-only
+timings and measurements in rotating schedule order.
+
 ## Inspecting a plan
 
 `GeneratedKernel::plan` is the `KernelPlan` that produced the source. To see
