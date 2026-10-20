@@ -58,6 +58,11 @@ set_target_properties(example_execution PROPERTIES
     OUTPUT_NAME execution CXX_EXTENSIONS OFF)
 intellect_configure_cuda_target(example_execution)
 
+add_executable(example_linear_regression linear_regression.cpp)
+target_link_libraries(example_linear_regression PRIVATE intellect::intellect)
+set_target_properties(example_linear_regression PROPERTIES
+    OUTPUT_NAME linear_regression CXX_EXTENSIONS OFF)
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -116,6 +121,12 @@ if(BUILD_TESTING)
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     endif()
     add_dependencies(check example_execution)
+
+    add_test(NAME example.linear_regression COMMAND example_linear_regression)
+    set_tests_properties(example.linear_regression PROPERTIES
+        PASS_REGULAR_EXPRESSION "Recovered the true weights" TIMEOUT 90 LABELS "examples;jit"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_linear_regression)
 
     add_test(NAME example.simple COMMAND example_simple)
     set_tests_properties(example.simple PROPERTIES

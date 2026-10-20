@@ -172,6 +172,9 @@ instead. The examples also build by default and require a C compiler.
 - [jit.cpp](examples/jit.cpp): combine matmul, broadcast bias, and row reduction;
   reuse the kernel and replace its inputs.
 - [backends.cpp](examples/backends.cpp): emit C, LLVM IR, assembly, and CUDA.
+- [linear_regression.cpp](examples/linear_regression.cpp): train a linear
+  regression model with gradient descent. Each update step is a compiled kernel
+  that reads the current weights and writes the next ones. Runs on the CPU.
 - [ir.cpp](examples/ir.cpp): print the internal graph and linearized IR before
   and after optimization for matmul, broadcast bias, and row reduction.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
