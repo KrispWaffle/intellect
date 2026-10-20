@@ -12,8 +12,11 @@ bool is_leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
+// RESHAPE and PERMUTE change which source element each output reads, so
+// their operand is materialized and they read it with remapped indices.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL ||
+  return node.op == Op::MATMUL || node.op == Op::RESHAPE ||
+         node.op == Op::PERMUTE ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
@@ -46,18 +49,30 @@ void validate_node(const IOp &node, const std::string &where) {
       throw std::invalid_argument(where + " must have no sources");
     return;
   case Op::REDUCE:
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
     arity = 1;
     break;
   case Op::ADD:
   case Op::SUB:
   case Op::MUL:
   case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
   case Op::MATMUL:
     break;
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
-                                "MUL, DIV, REDUCE and MATMUL");
+                                "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, "
+                                "EXP, LOG, SQRT, REDUCE, MATMUL, RESHAPE, "
+                                "PERMUTE and EXPAND");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -79,6 +94,17 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = reduction_shape(in, spec.axes, spec.keepdims);
     } else if (node.op == Op::MATMUL) {
       expect = matmul_shape(node.src[0]->shape, node.src[1]->shape);
+    } else if (node.op == Op::EXP || node.op == Op::LOG ||
+               node.op == Op::SQRT) {
+      expect = node.src[0]->shape;
+    } else if (node.op == Op::RESHAPE) {
+      if (checked_numel(node.shape) != checked_numel(node.src[0]->shape))
+        throw std::invalid_argument("reshape changes the element count");
+      expect = node.shape;
+    } else if (node.op == Op::PERMUTE) {
+      expect = permuted_shape(node.src[0]->shape, node.permutation);
+    } else if (node.op == Op::EXPAND) {
+      expect = broadcast_shape(node.src[0]->shape, node.shape);
     } else {
       expect = broadcast_shape(node.src[0]->shape, node.src[1]->shape);
     }
@@ -436,7 +462,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       continue;
     }
     if (!members.count(stage.compute.get()) || !needs_stage(*stage.compute))
-      throw std::invalid_argument("stage compute is not a graph matmul or reduction");
+      throw std::invalid_argument("stage compute is not a graph matmul, reduction or movement");
     if (stage.value == stage.compute)
       continue;
     const auto &value = stage.value;

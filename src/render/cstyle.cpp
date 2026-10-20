@@ -77,10 +77,19 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   next_tmp = 0;
 
   std::vector<bool> used(info.num_globals, false);
+  bool math[3] = {false, false, false}; // expf, logf, sqrtf
   for (auto &u : lin.iops) {
     if (u->op == Op::LOAD || u->op == Op::STORE)
       used[std::get<int>(u->src[0]->arg)] = true;
+    math[0] = math[0] || u->op == Op::EXP;
+    math[1] = math[1] || u->op == Op::LOG;
+    math[2] = math[2] || u->op == Op::SQRT;
   }
+  // Declared rather than included so the source still needs no headers.
+  const char *names[3] = {"expf", "logf", "sqrtf"};
+  for (int i = 0; i < 3; i++)
+    if (math[i])
+      out << "float " << names[i] << "(float);\n";
 
   out << "void " << kernel_name << "(";
   for (size_t i = 0; i < info.num_globals; i++) {
@@ -301,6 +310,26 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     emit("float " + name + " = (" + a +
          (u.op == Op::MINIMUM ? " < " : " > ") + b + " || " + a +
          " != " + a + ") ? " + a + " : " + b + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::CMPLT:
+  case Op::CMPEQ: {
+    std::string name = alloc_tmp();
+    emit("float " + name + " = (" + val(u.src[0]) +
+         (u.op == Op::CMPLT ? " < " : " == ") + val(u.src[1]) +
+         ") ? 1.0f : 0.0f;");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT: {
+    std::string name = alloc_tmp();
+    const char *fn = u.op == Op::EXP ? "expf" : u.op == Op::LOG ? "logf" : "sqrtf";
+    emit("float " + name + " = " + fn + "(" + val(u.src[0]) + ");");
     val_map[u.id] = name;
     break;
   }

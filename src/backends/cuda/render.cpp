@@ -122,6 +122,22 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     }
+    case Op::CMPLT:
+    case Op::CMPEQ:
+      emit("float ", name, " = (", val(u->src[0]),
+           (u->op == Op::CMPLT ? " < " : " == "), val(u->src[1]),
+           ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u);");
+      val_map[u->id] = name;
+      break;
+    case Op::EXP:
+    case Op::LOG:
+    case Op::SQRT: {
+      const char *fn = u->op == Op::EXP   ? "expf"
+                       : u->op == Op::LOG ? "logf" : "__fsqrt_rn";
+      emit("float ", name, " = ", fn, "(", val(u->src[0]), ");");
+      val_map[u->id] = name;
+      break;
+    }
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:

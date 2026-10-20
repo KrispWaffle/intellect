@@ -189,6 +189,7 @@ KernelPlan snapshot_plan(const KernelPlan &plan) {
     copy->id = node->id;
     copy->shape = node->shape;
     copy->reduction = node->reduction;
+    copy->permutation = node->permutation;
     copy->tensor = node->op == Op::ARRAY ? node->tensor : nullptr;
     copies.emplace(node.get(), copy);
     pending.push_back(node.get());

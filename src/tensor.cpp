@@ -172,8 +172,37 @@ std::vector<int> matmul_shape(const std::vector<int> &lhs,
   return out;
 }
 
+std::vector<int> permuted_shape(const std::vector<int> &shape,
+                                const std::vector<int> &order) {
+  checked_numel(shape);
+  if (order.size() != shape.size())
+    throw std::invalid_argument("permutation " + shape_to_str(order) +
+                                " does not match the rank of shape " +
+                                shape_to_str(shape));
+  std::vector<bool> seen(shape.size());
+  std::vector<int> out;
+  for (int axis : order) {
+    if (axis < 0 || axis >= static_cast<int>(shape.size()) || seen[axis])
+      throw std::invalid_argument("permutation " + shape_to_str(order) +
+                                  " is not a permutation of the axes of " +
+                                  shape_to_str(shape));
+    seen[axis] = true;
+    out.push_back(shape[axis]);
+  }
+  return out;
+}
+
 std::shared_ptr<Tensor> tensor(float value) {
   return std::make_shared<Tensor>(value);
+}
+std::shared_ptr<Tensor> tensor(std::vector<int> shape,
+                               std::vector<float> values) {
+  return std::make_shared<Tensor>(std::move(shape), std::move(values));
+}
+std::shared_ptr<Tensor> zeros(std::vector<int> shape) {
+  int numel = checked_numel(shape);
+  return std::make_shared<Tensor>(std::move(shape),
+                                  std::vector<float>(numel, 0.0f));
 }
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values) {
@@ -208,6 +237,14 @@ make_node(Op opcode, std::vector<std::shared_ptr<Tensor>> src,
   res->op = opcode;
   res->src = std::move(src);
   return res;
+}
+
+static std::shared_ptr<Tensor> make_unary_op(Op opcode,
+                                             std::shared_ptr<Tensor> operand,
+                                             std::vector<int> shape) {
+  if (!operand)
+    throw std::invalid_argument(op_to_str(opcode) + " operand is null");
+  return make_node(opcode, {std::move(operand)}, std::move(shape));
 }
 
 std::shared_ptr<Tensor> make_binary_op(Op opcode, std::shared_ptr<Tensor> lhs,
@@ -272,6 +309,111 @@ std::shared_ptr<Tensor>(Tensor::max)() { return reduce(ReduceKind::Max); }
 std::shared_ptr<Tensor>(Tensor::max)(const std::vector<int> &axes,
                                      bool keepdims) {
   return reduce(ReduceKind::Max, axes, keepdims);
+}
+
+std::shared_ptr<Tensor> Tensor::exp() {
+  return make_unary_op(Op::EXP, shared_from_this(), shape);
+}
+std::shared_ptr<Tensor> Tensor::log() {
+  return make_unary_op(Op::LOG, shared_from_this(), shape);
+}
+std::shared_ptr<Tensor> Tensor::sqrt() {
+  return make_unary_op(Op::SQRT, shared_from_this(), shape);
+}
+std::shared_ptr<Tensor> Tensor::relu() {
+  return make_binary_op(Op::MAXIMUM, shared_from_this(), tensor(0.0f));
+}
+
+// Movement builders return the operand itself when nothing would move, so
+// graphs never carry identity nodes.
+std::shared_ptr<Tensor> Tensor::reshape(std::vector<int> new_shape) {
+  int inferred = -1;
+  long long known = 1;
+  for (size_t i = 0; i < new_shape.size(); i++) {
+    if (new_shape[i] == -1) {
+      if (inferred >= 0)
+        throw std::invalid_argument("reshape to " + shape_to_str(new_shape) +
+                                    " infers more than one dimension");
+      inferred = static_cast<int>(i);
+    } else {
+      if (new_shape[i] < 0)
+        throw std::invalid_argument("reshape to " + shape_to_str(new_shape) +
+                                    " has a negative dimension");
+      known *= new_shape[i];
+    }
+  }
+  if (inferred >= 0) {
+    if (known == 0 || numel % known != 0)
+      throw std::invalid_argument("cannot reshape " + shape_to_str(shape) +
+                                  " to " + shape_to_str(new_shape));
+    new_shape[inferred] = static_cast<int>(numel / known);
+  }
+  if (checked_numel(new_shape) != numel)
+    throw std::invalid_argument("cannot reshape " + shape_to_str(shape) +
+                                " (" + std::to_string(numel) +
+                                " elements) to " + shape_to_str(new_shape));
+  if (new_shape == shape)
+    return shared_from_this();
+  return make_unary_op(Op::RESHAPE, shared_from_this(), std::move(new_shape));
+}
+
+std::shared_ptr<Tensor> Tensor::flatten(int start_dim) {
+  int rank = static_cast<int>(shape.size());
+  int start = start_dim < 0 ? start_dim + rank : start_dim;
+  if (start < 0 || start > std::max(rank - 1, 0))
+    throw std::invalid_argument("flatten start " + std::to_string(start_dim) +
+                                " is out of range for shape " +
+                                shape_to_str(shape));
+  std::vector<int> merged(shape.begin(), shape.begin() + start);
+  int tail = 1;
+  for (int d = start; d < rank; d++)
+    tail *= shape[d];
+  merged.push_back(tail);
+  return reshape(std::move(merged));
+}
+
+std::shared_ptr<Tensor> Tensor::permute(std::vector<int> order) {
+  int rank = static_cast<int>(shape.size());
+  for (int &axis : order)
+    if (axis < 0)
+      axis += rank;
+  auto out = permuted_shape(shape, order);
+  bool identity = true;
+  for (int d = 0; d < rank; d++)
+    identity = identity && order[d] == d;
+  if (identity)
+    return shared_from_this();
+  auto res = make_unary_op(Op::PERMUTE, shared_from_this(), std::move(out));
+  res->permutation = std::move(order);
+  return res;
+}
+
+std::shared_ptr<Tensor> Tensor::transpose(int axis0, int axis1) {
+  int rank = static_cast<int>(shape.size());
+  auto axes = normalize_axes(shape, std::vector<int>{axis0});
+  int a = axes[0];
+  int b = normalize_axes(shape, std::vector<int>{axis1})[0];
+  std::vector<int> order(rank);
+  std::iota(order.begin(), order.end(), 0);
+  std::swap(order[a], order[b]);
+  return permute(std::move(order));
+}
+
+std::shared_ptr<Tensor> Tensor::expand(std::vector<int> new_shape) {
+  if (broadcast_shape(shape, new_shape) != new_shape)
+    throw std::invalid_argument("cannot expand " + shape_to_str(shape) +
+                                " to " + shape_to_str(new_shape));
+  if (new_shape == shape)
+    return shared_from_this();
+  return make_unary_op(Op::EXPAND, shared_from_this(), std::move(new_shape));
+}
+
+std::span<float> Tensor::values() {
+  if (op != Op::ARRAY || !std::holds_alternative<float *>(data) ||
+      !std::get<float *>(data))
+    throw std::logic_error("values() needs an ARRAY Tensor, not " +
+                           op_to_str(op));
+  return {std::get<float *>(data), static_cast<size_t>(numel)};
 }
 
 std::shared_ptr<Tensor> Tensor::store(const std::shared_ptr<Tensor> &) {
@@ -378,4 +520,64 @@ std::shared_ptr<Tensor>(max)(const std::shared_ptr<Tensor> &a) {
 std::shared_ptr<Tensor>(max)(const std::shared_ptr<Tensor> &a,
                              const std::vector<int> &axes, bool keepdims) {
   return reduce(a, ReduceKind::Max, axes, keepdims);
+}
+
+std::shared_ptr<Tensor> maximum(const std::shared_ptr<Tensor> &a,
+                                const std::shared_ptr<Tensor> &b) {
+  return make_binary_op(Op::MAXIMUM, a, b);
+}
+std::shared_ptr<Tensor> minimum(const std::shared_ptr<Tensor> &a,
+                                const std::shared_ptr<Tensor> &b) {
+  return make_binary_op(Op::MINIMUM, a, b);
+}
+std::shared_ptr<Tensor> less(const std::shared_ptr<Tensor> &a,
+                             const std::shared_ptr<Tensor> &b) {
+  return make_binary_op(Op::CMPLT, a, b);
+}
+std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b) {
+  return make_binary_op(Op::CMPEQ, a, b);
+}
+// x * -1 flips only the sign bit, so it is exact negation.
+std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
+  return a * tensor(-1.0f);
+}
+
+static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
+                                              const char *what) {
+  if (!a)
+    throw std::invalid_argument(std::string(what) + " operand is null");
+  return a;
+}
+std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "EXP")->exp();
+}
+std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "LOG")->log();
+}
+std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "SQRT")->sqrt();
+}
+std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "MAXIMUM")->relu();
+}
+std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
+                                std::vector<int> shape) {
+  return operand(a, "RESHAPE")->reshape(std::move(shape));
+}
+std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,
+                                int start_dim) {
+  return operand(a, "RESHAPE")->flatten(start_dim);
+}
+std::shared_ptr<Tensor> permute(const std::shared_ptr<Tensor> &a,
+                                std::vector<int> order) {
+  return operand(a, "PERMUTE")->permute(std::move(order));
+}
+std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
+                                  int axis0, int axis1) {
+  return operand(a, "PERMUTE")->transpose(axis0, axis1);
+}
+std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
+                               std::vector<int> shape) {
+  return operand(a, "EXPAND")->expand(std::move(shape));
 }

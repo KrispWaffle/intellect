@@ -40,6 +40,9 @@ void validate_kernel_name(const std::string &name) {
     fail("kernel name '" + name + "' is reserved for the C implementation");
   if (keywords.count(name))
     fail("kernel name '" + name + "' is a C keyword");
+  // Generated C declares these for EXP, LOG and SQRT.
+  if (name == "expf" || name == "logf" || name == "sqrtf")
+    fail("kernel name '" + name + "' collides with a C math function");
   if (name == "main")
     fail("kernel name 'main' collides with the program entry point, which "
          "must return int");
@@ -56,6 +59,11 @@ static bool is_float_value(const IOp &u) {
   case Op::DIV:
   case Op::MINIMUM:
   case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
   case Op::READ_ACC:
     return true;
   default:
@@ -447,16 +455,26 @@ KernelInfo Verifier::run() {
     case Op::DIV:
     case Op::MINIMUM:
     case Op::MAXIMUM:
+    case Op::CMPLT:
+    case Op::CMPEQ:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 2);
       for (auto &s : u->src)
         expect_float(*u, *s);
       break;
+    case Op::EXP:
+    case Op::LOG:
+    case Op::SQRT:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 1);
+      expect_float(*u, *u->src[0]);
+      break;
     default:
       fail("unsupported op " + where(*u) +
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
            "IMUL, IDIV, IREM, LOAD, STORE, DEFINE_ACC, READ_ACC, WRITE_ACC, "
-           "ADD, SUB, MUL, DIV, MINIMUM and MAXIMUM");
+           "ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, EXP, LOG "
+           "and SQRT");
     }
     if (u->op != Op::LOOP)
       scope[u] = loops.empty() ? nullptr : loops.back();

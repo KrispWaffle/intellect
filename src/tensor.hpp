@@ -8,6 +8,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <variant>
@@ -41,7 +42,18 @@ enum class Op {
   READ_ACC,
   WRITE_ACC,
   MINIMUM,
-  MAXIMUM
+  MAXIMUM,
+  // Elementwise math. Comparisons produce 1.0f for true and 0.0f for false.
+  EXP,
+  LOG,
+  SQRT,
+  CMPLT,
+  CMPEQ,
+  // Movement. RESHAPE keeps row-major element order, PERMUTE reorders axes
+  // (Tensor::permutation) and EXPAND broadcasts to a larger shape.
+  RESHAPE,
+  PERMUTE,
+  EXPAND
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -72,6 +84,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   int numel = 1;
   float const_value = 0;
   ReduceSpec reduction; // REDUCE only
+  // PERMUTE only: output axis d is source axis permutation[d].
+  std::vector<int> permutation;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
 
@@ -98,6 +112,23 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor>(max)();
   std::shared_ptr<Tensor>(max)(const std::vector<int> &axes,
                                bool keepdims = false);
+  std::shared_ptr<Tensor> exp();
+  std::shared_ptr<Tensor> log();
+  std::shared_ptr<Tensor> sqrt();
+  // maximum(x, 0): gradients treat x == 0 as inactive.
+  std::shared_ptr<Tensor> relu();
+  // Same elements in row-major order; one dimension may be -1 (inferred).
+  std::shared_ptr<Tensor> reshape(std::vector<int> new_shape);
+  // Merges dimensions start_dim... into one, like torch.flatten.
+  std::shared_ptr<Tensor> flatten(int start_dim = 0);
+  std::shared_ptr<Tensor> permute(std::vector<int> order);
+  // Swaps two axes; the defaults transpose a matrix.
+  std::shared_ptr<Tensor> transpose(int axis0 = -2, int axis1 = -1);
+  // Broadcasts to new_shape under the elementwise broadcasting rules.
+  std::shared_ptr<Tensor> expand(std::vector<int> new_shape);
+  // Writable storage of an ARRAY; kernels read it on every run. Throws for
+  // expressions.
+  std::span<float> values();
   // Unsupported: generated kernels write only the caller-supplied output.
   std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor> &other);
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
@@ -147,6 +178,9 @@ std::vector<int> matmul_shape(const std::vector<int> &lhs,
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
 std::shared_ptr<Tensor> tensor(float value);
+// ARRAY inputs filled from values, or with zeros.
+std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::vector<float> values);
+std::shared_ptr<Tensor> zeros(std::vector<int> shape);
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> operator*(const std::shared_ptr<Tensor> &a,
@@ -177,5 +211,36 @@ std::shared_ptr<Tensor>(max)(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor>(max)(const std::shared_ptr<Tensor> &a,
                              const std::vector<int> &axes,
                              bool keepdims = false);
+
+// Elementwise and broadcasting. maximum/minimum follow max/min reductions:
+// a NaN lhs wins, ties pick the rhs. less and equal return 1.0f or 0.0f.
+std::shared_ptr<Tensor> maximum(const std::shared_ptr<Tensor> &a,
+                                const std::shared_ptr<Tensor> &b);
+std::shared_ptr<Tensor> minimum(const std::shared_ptr<Tensor> &a,
+                                const std::shared_ptr<Tensor> &b);
+std::shared_ptr<Tensor> less(const std::shared_ptr<Tensor> &a,
+                             const std::shared_ptr<Tensor> &b);
+std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b);
+std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
+// exp and log call the target's math library, so their results can differ
+// by an ulp between backends; sqrt is correctly rounded everywhere.
+std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
+                                std::vector<int> shape);
+std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,
+                                int start_dim = 0);
+std::shared_ptr<Tensor> permute(const std::shared_ptr<Tensor> &a,
+                                std::vector<int> order);
+std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
+                                  int axis0 = -2, int axis1 = -1);
+std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
+                               std::vector<int> shape);
+// Validates order as a permutation of shape's axes and returns the result.
+std::vector<int> permuted_shape(const std::vector<int> &shape,
+                                const std::vector<int> &order);
 
 #endif

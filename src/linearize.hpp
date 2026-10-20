@@ -78,6 +78,7 @@ private:
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
   IOpPtr emit_reduce(const IOpPtr &node);
   IOpPtr emit_matmul(const IOpPtr &node);
+  IOpPtr emit_movement(const IOpPtr &node);
 
 };
 

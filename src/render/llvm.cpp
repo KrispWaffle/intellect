@@ -1,4 +1,5 @@
 #include "llvm.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 
@@ -105,6 +106,12 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
   emit("ret void");
   out << "}\n";
+  const std::pair<Op, const char *> intrinsics[] = {
+      {Op::EXP, "exp"}, {Op::LOG, "log"}, {Op::SQRT, "sqrt"}};
+  for (const auto &[op, name] : intrinsics)
+    if (std::any_of(lin.iops.begin(), lin.iops.end(),
+                    [op](const IOpPtr &u) { return u->op == op; }))
+      out << "declare float @llvm." << name << ".f32(float)\n";
 
   return out.str();
 }
@@ -201,6 +208,25 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       emit(res + ".nan = fcmp uno float " + a + ", " + a);
       emit(res + ".pick = or i1 " + res + ".lt, " + res + ".nan");
       emit(res + " = select i1 " + res + ".pick, float " + a + ", float " + b);
+      val_map[u.id] = res;
+      break;
+    }
+
+    case Op::CMPLT:
+    case Op::CMPEQ:
+      emit(res + ".c = fcmp " + (u.op == Op::CMPLT ? "olt" : "oeq") +
+           " float " + get_val(*u.src[0]) + ", " + get_val(*u.src[1]));
+      emit(res + " = select i1 " + res + ".c, float " + float_constant(1.0f) +
+           ", float " + float_constant(0.0f));
+      val_map[u.id] = res;
+      break;
+
+    case Op::EXP:
+    case Op::LOG:
+    case Op::SQRT: {
+      const char *name = u.op == Op::EXP ? "exp" : u.op == Op::LOG ? "log" : "sqrt";
+      emit(res + " = call float @llvm." + name + ".f32(float " +
+           get_val(*u.src[0]) + ")");
       val_map[u.id] = res;
       break;
     }

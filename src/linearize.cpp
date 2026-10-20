@@ -5,8 +5,18 @@
 #include <unordered_set>
 
 static bool is_binary_op(Op op) {
-  return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV;
+  return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV ||
+         op == Op::MINIMUM || op == Op::MAXIMUM || op == Op::CMPLT ||
+         op == Op::CMPEQ;
 }
+
+static bool is_unary_op(Op op) {
+  return op == Op::EXP || op == Op::LOG || op == Op::SQRT;
+}
+
+// Fused loads already index every operand relative to the stage's
+// destination, so broadcasting needs no code of its own.
+static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
 static bool is_identity_reduce(const IOp &node) {
@@ -216,7 +226,8 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     } else if ((node != root && stage_global.count(node.get())) ||
                node->op == Op::ARRAY) {
       result = read(node, broadcast_index(node->shape));
-    } else if (is_binary_op(node->op) || is_identity_reduce(*node)) {
+    } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
+               is_identity_reduce(*node) || is_expand(*node)) {
       frames.push_back({node.get(), 0});
       return;
     } else {
@@ -236,8 +247,12 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     }
     frames.pop_back();
     IOpPtr result;
-    if (node->op == Op::REDUCE) {
+    if (node->op == Op::REDUCE || is_expand(*node)) {
       result = std::move(values.back());
+      values.pop_back();
+    } else if (is_unary_op(node->op)) {
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {std::move(values.back())};
       values.pop_back();
     } else {
       IOpPtr rhs = std::move(values.back());
@@ -399,6 +414,23 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   return read_acc(acc);
 }
 
+// One output element of a RESHAPE or PERMUTE, inside the outer loop over
+// its result. The source is a leaf or an already materialized stage.
+IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
+  const IOpPtr &x = node->src[0];
+  // Row-major order is unchanged, so the flat index carries over.
+  if (node->op == Op::RESHAPE)
+    return read(x, loop_var);
+  auto strides = contiguous_strides(x->shape);
+  IOpPtr index;
+  for (size_t d = 0; d < node->shape.size(); d++) {
+    int axis = node->permutation[d];
+    if (x->shape[axis] != 1)
+      index = add_term(index, scale(coordinate(d), strides[axis]));
+  }
+  return read(x, index ? index : iconst(0));
+}
+
 // Writes every element of node's result to global; nothing for empty results.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
@@ -417,8 +449,9 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
 
   IOpPtr value;
   if (plan.compute) {
-    value = plan.compute->op == Op::MATMUL ? emit_matmul(plan.compute)
-                                          : emit_reduce(plan.compute);
+    value = plan.compute->op == Op::MATMUL   ? emit_matmul(plan.compute)
+            : plan.compute->op == Op::REDUCE ? emit_reduce(plan.compute)
+                                             : emit_movement(plan.compute);
     if (plan.compute != node) {
       // Vector promotion changes matmul's coordinates, not the epilogue's.
       dest_shape = node->shape;

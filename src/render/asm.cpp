@@ -64,6 +64,9 @@ static bool is_float_slot(const IOp &u) {
   case Op::DIV:
   case Op::MINIMUM:
   case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+  case Op::SQRT:
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
     return true;
@@ -77,6 +80,11 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   if (!known_abi(abi))
     throw std::runtime_error("codegen: unsupported x86 ABI value " +
                              std::to_string(static_cast<int>(abi)));
+  for (auto &u : lin.iops)
+    if (u->op == Op::EXP || u->op == Op::LOG)
+      throw std::runtime_error("codegen: the x86 assembly backend does not "
+                               "support " + op_to_str(u->op) +
+                               "; use the C or LLVM backend");
   reset();
   slots.clear();
   buffer_slots.clear();
@@ -257,6 +265,30 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }
+
+    case Op::SQRT:
+      emit("sqrtss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
+      emit("movss %xmm0, " + slot(slots.at(u->id)));
+      break;
+
+    case Op::CMPLT:
+    case Op::CMPEQ:
+      // Unordered compares set ZF, PF and CF, so NaN is never less or equal.
+      if (u->op == Op::CMPLT) {
+        emit("movss " + slot(slots.at(u->src[1]->id)) + ", %xmm0");
+        emit("ucomiss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
+        emit("seta %al"); // rhs > lhs
+      } else {
+        emit("movss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
+        emit("ucomiss " + slot(slots.at(u->src[1]->id)) + ", %xmm0");
+        emit("sete %al");
+        emit("setnp %cl");
+        emit("andb %cl, %al");
+      }
+      emit("movzbl %al, %eax");
+      emit("cvtsi2ssl %eax, %xmm0");
+      emit("movss %xmm0, " + slot(slots.at(u->id)));
+      break;
 
     default: {
       const char *inst = u->op == Op::ADD   ? "addss "

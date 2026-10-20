@@ -833,6 +833,9 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) 
     args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
 #endif
   args.insert(args.end(), {"-shared", source, wrapper, "-o", module});
+#ifndef _WIN32
+  args.emplace_back("-lm"); // EXP, LOG and SQRT call libm
+#endif
   ProcessResult result =
       run_process(compiler, args, dir, log, options.compile_timeout);
   if (!result.success || !fs::is_regular_file(module)) {

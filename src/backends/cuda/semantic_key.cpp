@@ -61,6 +61,16 @@ uint8_t op_tag(Op op) {
   case Op::DIV: return 6;
   case Op::MATMUL: return 7;
   case Op::REDUCE: return 8;
+  case Op::MINIMUM: return 9;
+  case Op::MAXIMUM: return 10;
+  case Op::CMPLT: return 11;
+  case Op::CMPEQ: return 12;
+  case Op::EXP: return 13;
+  case Op::LOG: return 14;
+  case Op::SQRT: return 15;
+  case Op::RESHAPE: return 16;
+  case Op::PERMUTE: return 17;
+  case Op::EXPAND: return 18;
   default: reject("unsupported operation");
   }
 }
@@ -150,15 +160,20 @@ CanonicalGraph bounded_graph(const IOp *root) {
     op_tag(n->op);
     if (n->dtype != Dtype::FLOAT) reject("non-float graph node");
     size_t arity = n->op == Op::ARRAY || n->op == Op::CONST ? 0 :
-                   n->op == Op::REDUCE ? 1 : 2;
+                   n->op == Op::REDUCE || n->op == Op::EXP ||
+                   n->op == Op::LOG || n->op == Op::SQRT ||
+                   n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
+                   n->op == Op::EXPAND ? 1 : 2;
     if (n->src.size() != arity) reject("invalid operation arity");
     if (n->op == Op::CONST && (!n->shape.empty() ||
         !std::holds_alternative<float>(n->arg))) reject("invalid float constant");
     if (n->op == Op::REDUCE) reduction_tag(n->reduction.kind);
     admit(n->shape.size(), word_limit);
     if (n->op == Op::REDUCE) admit(n->reduction.axes.size(), word_limit);
+    if (n->op == Op::PERMUTE) admit(n->permutation.size(), word_limit);
     auto add = n->shape.size() + arity +
-               (n->op == Op::REDUCE ? n->reduction.axes.size() : 0);
+               (n->op == Op::REDUCE ? n->reduction.axes.size() : 0) +
+               (n->op == Op::PERMUTE ? n->permutation.size() : 0);
     if (add > word_limit - words) throw AdmissionLimit{};
     words += add;
     checked_numel(n->shape);
@@ -244,6 +259,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
       record.shape(node->reduction.axes);
       record.u8(node->reduction.keepdims ? 1 : 0);
     }
+    if (node->op == Op::PERMUTE) record.shape(node->permutation);
     auto found = canonical.find(record.bytes);
     if (found != canonical.end()) {
       graph.state.at(node).canonical = found->second;

@@ -53,6 +53,22 @@ std::string op_to_str(Op op) {
     return "MINIMUM";
   case Op::MAXIMUM:
     return "MAXIMUM";
+  case Op::EXP:
+    return "EXP";
+  case Op::LOG:
+    return "LOG";
+  case Op::SQRT:
+    return "SQRT";
+  case Op::CMPLT:
+    return "CMPLT";
+  case Op::CMPEQ:
+    return "CMPEQ";
+  case Op::RESHAPE:
+    return "RESHAPE";
+  case Op::PERMUTE:
+    return "PERMUTE";
+  case Op::EXPAND:
+    return "EXPAND";
   default:
     return "UNK";
   }
@@ -143,6 +159,8 @@ std::string hash_node(const IOpPtr &node) {
     oss << reduce_kind_to_str(node->reduction.kind)
         << shape_to_str(node->reduction.axes)
         << (node->reduction.keepdims ? "k" : "") << "_";
+  if (node->op == Op::PERMUTE)
+    oss << shape_to_str(node->permutation) << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
   }
@@ -226,6 +244,8 @@ std::string intern_key(const IOpPtr &node) {
     oss << 'r' << static_cast<int>(node->reduction.kind)
         << shape_to_str(node->reduction.axes)
         << (node->reduction.keepdims ? 'k' : 'd');
+  if (node->op == Op::PERMUTE)
+    oss << 'p' << shape_to_str(node->permutation);
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
   return oss.str();
@@ -244,8 +264,18 @@ static size_t source_count(Op op) {
   case Op::MUL:
   case Op::DIV:
   case Op::MATMUL:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
     return 2;
   case Op::REDUCE:
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
     return 1;
   default:
     return 0;
@@ -332,7 +362,11 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::ADD:
   case Op::SUB:
   case Op::MUL:
-  case Op::DIV: {
+  case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ: {
     auto lhs = lowered.at(t->src[0].get());
     auto rhs = lowered.at(t->src[1].get());
     node->shape = broadcast_shape(lhs->shape, rhs->shape);
@@ -365,10 +399,63 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {operand};
     break;
   }
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT: {
+    auto operand = lowered.at(t->src[0].get());
+    node->shape = operand->shape;
+    check_recorded_shape(t, node->shape, where);
+    node->src = {operand};
+    break;
+  }
+  // Movement nodes that would not move anything lower to their source.
+  case Op::RESHAPE: {
+    auto operand = lowered.at(t->src[0].get());
+    if (checked_numel(t->shape) != checked_numel(operand->shape))
+      throw std::invalid_argument(where + " cannot reshape " +
+                                  shape_to_str(operand->shape) + " to " +
+                                  shape_to_str(t->shape));
+    if (t->shape == operand->shape)
+      return operand;
+    node->shape = t->shape;
+    node->src = {operand};
+    break;
+  }
+  case Op::PERMUTE: {
+    auto operand = lowered.at(t->src[0].get());
+    try {
+      node->shape = permuted_shape(operand->shape, t->permutation);
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument(where + ": " + e.what());
+    }
+    check_recorded_shape(t, node->shape, where);
+    bool identity = true;
+    for (size_t d = 0; d < t->permutation.size(); d++)
+      identity = identity && t->permutation[d] == static_cast<int>(d);
+    if (identity)
+      return operand;
+    node->permutation = t->permutation;
+    node->src = {operand};
+    break;
+  }
+  case Op::EXPAND: {
+    auto operand = lowered.at(t->src[0].get());
+    if (broadcast_shape(operand->shape, t->shape) != t->shape)
+      throw std::invalid_argument(where + " cannot expand " +
+                                  shape_to_str(operand->shape) + " to " +
+                                  shape_to_str(t->shape));
+    if (t->shape == operand->shape)
+      return operand;
+    node->shape = t->shape;
+    node->src = {operand};
+    break;
+  }
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
-                                "SUB, MUL, DIV, MATMUL and REDUCE");
+                                "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
+                                "CMPEQ, EXP, LOG, SQRT, MATMUL, REDUCE, "
+                                "RESHAPE, PERMUTE and EXPAND");
   }
   return intern(node, interned);
 }
@@ -592,6 +679,8 @@ std::string ComputationGraph::pretty_print(
     out += ", " + reduce_kind_to_str(x->reduction.kind) + " axes=" +
            shape_to_str(x->reduction.axes) +
            (x->reduction.keepdims ? " keepdims" : "");
+  if (x->op == Op::PERMUTE)
+    out += ", order=" + shape_to_str(x->permutation);
   if (std::holds_alternative<float>(x->arg))
     out += ", arg=" + std::to_string(std::get<float>(x->arg));
   else if (std::holds_alternative<std::string>(x->arg))
