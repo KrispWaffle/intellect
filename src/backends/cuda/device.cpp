@@ -1,6 +1,6 @@
-#include "cuda_device.hpp"
-#include "cuda_jit.hpp"
-#include "cuda_runtime_internal.hpp"
+#include "backends/cuda/device.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include <algorithm>
 #include <limits>
 #include <optional>

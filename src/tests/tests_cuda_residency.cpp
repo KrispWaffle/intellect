@@ -1,5 +1,5 @@
-#include "cuda_jit.hpp"
-#include "cuda_runtime_test.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "numeric_cases.hpp"
 #include "tests_schedule.hpp"
 #include <cuda.h>

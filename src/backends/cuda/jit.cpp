@@ -1,9 +1,9 @@
-#include "cuda_jit.hpp"
-#include "cuda_access.hpp"
-#include "cuda_runtime_internal.hpp"
-#include "cuda_tune_cache.hpp"
-#include "cuda_tune_test.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/runtime_internal.hpp"
+#include "backends/cuda/tune_cache.hpp"
+#include "backends/cuda/tune_test.hpp"
+#include "backends/cuda/render.hpp"
 #include "cuda_tune_build.hpp"
 #include <algorithm>
 #include <array>

@@ -910,7 +910,6 @@ void JitKernel::run_into(std::span<float> output) const {
       const float *data = k.input_data(i);
       if (overlaps(data, b.byte_size, output.data(), out.byte_size))
         reject("output span overlaps " + binding_name(b));
-      // Generated kernels never store to inputs.
       args[i] = b.numel ? const_cast<float *>(data) : nullptr;
     } else {
       scratch.emplace_back(b.numel);

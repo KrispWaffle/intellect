@@ -2,7 +2,7 @@
 #define CUDA_JIT_HPP
 
 #include "kernel.hpp"
-#include "cuda_device.hpp"
+#include "backends/cuda/device.hpp"
 #include <chrono>
 #include <memory>
 #include <optional>

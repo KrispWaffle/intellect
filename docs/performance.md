@@ -144,11 +144,11 @@ Smaller, batched and broadcast matmuls stay scalar with a reason.
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
 below the threshold. Edit the plan, then regenerate the source and launches
-together with `generate_cuda` (declared in `render/cuda.hpp`):
+together with `generate_cuda` (declared in `backends/cuda/render.hpp`):
 
 ```cpp
 #include "intellect.hpp"
-#include "render/cuda.hpp" // not included by intellect.hpp
+#include "backends/cuda/render.hpp" // not included by intellect.hpp
 #include <utility>
 
 GeneratedKernel k = generate(output, options);
@@ -253,7 +253,7 @@ For a known suffix reduction, generate source and launch metadata together:
 
 ```cpp
 #include "intellect.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/render.hpp"
 #include <iostream>
 #include <memory>
 #include <utility>

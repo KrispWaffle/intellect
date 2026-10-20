@@ -3,7 +3,7 @@
 // becomes bias + bias. Matmul and reduction lower to loops and accumulators.
 // The last section selects the explicit CPU block and CUDA reduction schedules.
 #include "intellect.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/render.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <vector>

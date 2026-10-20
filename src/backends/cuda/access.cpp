@@ -1,5 +1,5 @@
-#include "cuda_access.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/render.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdint>

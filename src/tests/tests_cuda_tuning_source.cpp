@@ -1,6 +1,6 @@
-#include "cuda_access.hpp"
-#include "render/cuda.hpp"
-#include "render/cuda_text.hpp"
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/render.hpp"
+#include "backends/cuda/source_text.hpp"
 #include <bit>
 #include <climits>
 #include <iostream>

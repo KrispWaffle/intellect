@@ -2,7 +2,7 @@
 #ifndef EXECUTION_HPP
 #error "intellect.hpp must provide the execution API"
 #endif
-#include "cuda_runtime_test.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "tests_schedule.hpp"
 #include <cuda.h>
 #include <bit>

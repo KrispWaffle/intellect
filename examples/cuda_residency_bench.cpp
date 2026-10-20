@@ -1,5 +1,5 @@
 #include "intellect.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/render.hpp"
 #include "tests/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>

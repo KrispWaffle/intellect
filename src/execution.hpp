@@ -2,7 +2,7 @@
 #define EXECUTION_HPP
 
 #include "jit.hpp"
-#include "cuda_jit.hpp"
+#include "backends/cuda/jit.hpp"
 #include <cstddef>
 #include <memory>
 #include <optional>

@@ -1,8 +1,8 @@
 #ifndef CUDA_ACCESS_HPP
 #define CUDA_ACCESS_HPP
 
-#include "scratch_plan.hpp"
-#include "semantic_key.hpp"
+#include "backends/cuda/scratch_plan.hpp"
+#include "backends/cuda/semantic_key.hpp"
 #include <memory>
 
 namespace cuda_detail {

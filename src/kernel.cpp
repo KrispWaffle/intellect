@@ -1,7 +1,7 @@
 #include "kernel.hpp"
 #include "linearize.hpp"
 #include "render/cstyle.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
 #include <stdexcept>
 

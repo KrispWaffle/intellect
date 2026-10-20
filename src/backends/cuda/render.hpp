@@ -1,8 +1,8 @@
 #ifndef CODEGEN_CUDA_HPP
 #define CODEGEN_CUDA_HPP
 
-#include "codegen.hpp"
-#include "../kernel.hpp"
+#include "render/codegen.hpp"
+#include "kernel.hpp"
 #include <stdexcept>
 
 namespace cuda_detail {

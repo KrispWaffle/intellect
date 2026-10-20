@@ -1,5 +1,5 @@
 #include "numeric_cases.hpp"
-#include "cuda_jit.hpp"
+#include "backends/cuda/jit.hpp"
 #include "tests_schedule.hpp"
 #include <cuda.h>
 #include <bit>

@@ -1,7 +1,7 @@
-#include "cuda_jit.hpp"
-#include "cuda_runtime_test.hpp"
-#include "cuda_tune_test.hpp"
-#include "cuda_tune_cache.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_test.hpp"
+#include "backends/cuda/tune_test.hpp"
+#include "backends/cuda/tune_cache.hpp"
 #include "tests_schedule.hpp"
 #include <cuda.h>
 #include <array>

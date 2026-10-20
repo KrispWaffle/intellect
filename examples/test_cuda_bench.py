@@ -1469,7 +1469,8 @@ def run_cpu(args):
     exe = args.cpu_exe.resolve()
     root = Path(__file__).resolve().parents[1]
     sources = [root / 'examples/cpu_schedule_bench.cpp', root / 'src/tests/numeric_cases.cpp',
-               *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp')]
+               *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp'),
+               *root.glob('src/backends/cuda/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     assert invoke(exe, '--help').returncode == 0
     result = invoke(exe, '--self-test')
@@ -1536,7 +1537,8 @@ def main():
     exe = args.exe.resolve()
     root = Path(__file__).resolve().parents[1]
     sources = [root / 'examples/cuda_bench.cpp', root / 'src/tests/numeric_cases.cpp',
-               *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp')]
+               *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp'),
+               *root.glob('src/backends/cuda/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
         assert invoke(exe, '--help').returncode == 0

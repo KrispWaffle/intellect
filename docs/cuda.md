@@ -391,7 +391,7 @@ Both set `output_block = 32` and zero matmul tile fields:
 
 Leave unsupported shapes `Scalar`; an explicitly illegal plan rejects rather
 than falling back. There is no new `GenerateOptions` knob. Mutate the plan and
-call `generate_cuda(plan, name)` from `render/cuda.hpp` to regenerate source and
+call `generate_cuda(plan, name)` from `backends/cuda/render.hpp` to regenerate source and
 launches together. The runtime requires the plan for `CudaReduction` and checks
 its geometry. See the [performance guide](performance.md#explicit-cuda-reduction-schedules)
 for a complete example, legality and measurements. Empty-domain sum/mean keep

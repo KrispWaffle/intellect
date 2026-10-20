@@ -1,9 +1,9 @@
 #ifndef CUDA_RUNTIME_INTERNAL_HPP
 #define CUDA_RUNTIME_INTERNAL_HPP
 
-#include "cuda_device.hpp"
+#include "backends/cuda/device.hpp"
 #include "kernel.hpp"
-#include "cuda_runtime_test.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include <cstdint>
 #include <memory>
 #include <mutex>

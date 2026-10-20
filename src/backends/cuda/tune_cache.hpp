@@ -1,7 +1,7 @@
 #ifndef CUDA_TUNE_CACHE_HPP
 #define CUDA_TUNE_CACHE_HPP
 
-#include "semantic_key.hpp"
+#include "backends/cuda/semantic_key.hpp"
 #include <memory>
 #include <optional>
 

@@ -1,8 +1,8 @@
-#include "cuda_access.hpp"
-#include "cuda_device.hpp"
-#include "cuda_jit.hpp"
-#include "cuda_runtime_test.hpp"
-#include "cuda_runtime_internal.hpp"
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/device.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_test.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "tests_schedule.hpp"
 #include <climits>
 #include <iostream>

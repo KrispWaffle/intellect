@@ -1,6 +1,6 @@
 #include "intellect.hpp"
-#include "cuda_jit.hpp"
-#include "render/cuda.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/render.hpp"
 #include "tests_schedule.hpp"
 #include <climits>
 #include <iostream>

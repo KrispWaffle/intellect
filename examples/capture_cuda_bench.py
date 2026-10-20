@@ -119,7 +119,8 @@ def source_paths():
                    ROOT / 'src/tests/numeric_cases.cpp', ROOT / 'src/tests/numeric_cases.hpp',
                    ROOT / 'src/tests/reference.hpp',
                    *ROOT.glob('src/*.cpp'), *ROOT.glob('src/*.hpp'),
-                   *ROOT.glob('src/render/*pp'), *ROOT.glob('cmake/**/*.cmake')})
+                   *ROOT.glob('src/render/*pp'), *ROOT.glob('src/backends/cuda/*pp'),
+                   *ROOT.glob('cmake/**/*.cmake')})
 
 
 def read_cache(build):
@@ -306,7 +307,7 @@ def cuda_metadata(bin_dir, device):
             call(driver, 'cuDeviceGetAttribute', ctypes.byref(value), attribute, dev)
             compute.append(value.value)
         target = max(a for a in archs if a <= compute[0] * 10 + compute[1])
-        runtime = (ROOT / 'src/cuda_jit.cpp').read_text()
+        runtime = (ROOT / 'src/backends/cuda/jit.cpp').read_text()
         options = re.search(r'const char \*opts\[\]\s*=\s*\{(.*?)\};', runtime, re.S)
         if not options or 'arch.c_str()' not in options[1]:
             raise RuntimeError('NVRTC option layout changed; update benchmark capture')

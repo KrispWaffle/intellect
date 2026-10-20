@@ -1,4 +1,4 @@
-#include "scratch_plan.hpp"
+#include "backends/cuda/scratch_plan.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>

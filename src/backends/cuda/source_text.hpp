@@ -1,7 +1,7 @@
 #ifndef CUDA_TEXT_HPP
 #define CUDA_TEXT_HPP
 
-#include "cuda.hpp"
+#include "backends/cuda/render.hpp"
 #include <charconv>
 #include <limits>
 #include <string_view>

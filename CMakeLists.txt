@@ -48,13 +48,13 @@ add_library(intellect_core STATIC
     src/render/validation.cpp
     src/jit.cpp
     src/execution.cpp
-    src/cuda_device.cpp
-    src/cuda_access.cpp
-    src/scratch_plan.cpp
-    src/semantic_key.cpp
-    src/cuda_tune_cache.cpp
-    src/cuda_jit.cpp
-    src/render/cuda.cpp
+    src/backends/cuda/device.cpp
+    src/backends/cuda/access.cpp
+    src/backends/cuda/scratch_plan.cpp
+    src/backends/cuda/semantic_key.cpp
+    src/backends/cuda/tune_cache.cpp
+    src/backends/cuda/jit.cpp
+    src/backends/cuda/render.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
