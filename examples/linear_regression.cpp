@@ -5,8 +5,8 @@
 //   W_next = W - lr * (2/N) * X^T @ r
 //   b_next = b - lr * 2 * mean(r)
 // They are compiled once; every step rebinds the current W and b and writes
-// the next values into a second buffer. The library has no transpose, so X^T
-// is passed in as its own input (the data is fixed, so it is built once).
+// the next values into a second buffer. examples/mnist.cpp does the same with
+// gradients() and nn::Adam instead of hand-written updates.
 #include "intellect.hpp"
 #include <cmath>
 #include <cstdio>
@@ -27,23 +27,20 @@ const std::vector<float> true_weights{2.0f, -3.0f, 0.5f, 1.5f};
 constexpr float true_bias = 0.7f;
 
 struct Dataset {
-  std::vector<float> x;  // [rows, features]
-  std::vector<float> xt; // [features, rows]
-  std::vector<float> y;  // [rows, 1]
+  std::vector<float> x; // [rows, features]
+  std::vector<float> y; // [rows, 1]
 };
 
 // y = x . true_weights + true_bias + noise, with x uniform in [-1, 1].
 Dataset make_dataset(int rows, std::mt19937 &rng) {
   std::uniform_real_distribution<float> feature(-1.0f, 1.0f);
   std::normal_distribution<float> noise(0.0f, 0.05f);
-  Dataset data{std::vector<float>(rows * features),
-               std::vector<float>(features * rows), std::vector<float>(rows)};
+  Dataset data{std::vector<float>(rows * features), std::vector<float>(rows)};
   for (int i = 0; i < rows; ++i) {
     float target = true_bias + noise(rng);
     for (int j = 0; j < features; ++j) {
       float value = feature(rng);
       data.x[i * features + j] = value;
-      data.xt[j * rows + i] = value;
       target += value * true_weights[j];
     }
     data.y[i] = target;
@@ -83,11 +80,10 @@ int main() {
     auto b = input({1}, {0.0f});
 
     auto x = input({train_rows, features}, train.x);
-    auto xt = input({features, train_rows}, train.xt);
     auto y = input({train_rows, 1}, train.y);
     auto residual = matmul(x, w) + b - y;
 
-    auto next_w = w - matmul(xt, residual) * tensor(learning_rate * 2.0f / train_rows);
+    auto next_w = w - matmul(transpose(x), residual) * tensor(learning_rate * 2.0f / train_rows);
     auto next_b = b - mean(residual) * tensor(learning_rate * 2.0f);
     auto train_mse = mean(residual * residual);
 
