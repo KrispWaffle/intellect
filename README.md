@@ -71,10 +71,8 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 ## Run your first kernel
 
-The following native-only example uses the retained `JitKernel` compatibility API.
-New applications can use `Kernel` above with the same CMake setup and run commands.
-
-Save this as `main.cpp` next to your `CMakeLists.txt`:
+This example compiles and runs a tensor expression on the CPU. Save it as
+`main.cpp` next to the `CMakeLists.txt` above:
 
 ```cpp
 #include "intellect.hpp"
@@ -85,7 +83,7 @@ int main() {
     auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
     auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
 
-    auto kernel = JitKernel::compile(x * w + bias);
+    auto kernel = Kernel::compile(x * w + bias, Device::cpu());
     for (float value : kernel.run()) {
         std::cout << value << ' ';
     }
@@ -109,14 +107,14 @@ For other Windows builds, use `./build/my_app.exe`.
 and returns a new output vector. To set the compiler path:
 
 ```cpp
-JitOptions jit;
-jit.compiler = "/path/to/gcc"; // A single executable path.
-auto kernel = JitKernel::compile(x * w + bias, {}, jit);
+CompileOptions options{Device::cpu()};
+options.native.compiler = "/path/to/gcc"; // A single executable path.
+auto kernel = Kernel::compile(x * w + bias, options);
 ```
 
 The JIT creates temporary files under `.intellect-jit` in the current directory
-and cleans them up when the kernel is destroyed. Set `jit.work_root` to use
-another writable directory. See the [JIT reference](docs/api.md#native-jit-execution)
+and cleans them up when the kernel is destroyed. Set `options.native.work_root`
+to use another writable directory. See the [execution reference](docs/api.md#execution)
 for input rebinding, output reuse, and compiler options.
 
 ## Generate source
