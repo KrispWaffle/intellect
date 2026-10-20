@@ -31,44 +31,6 @@ target_link_libraries(my_app PRIVATE intellect::intellect)
 Linking `intellect::intellect` sets the include path and enables C++20. The options
 above disable tests and examples. `BUILD_TESTING` applies to the whole project.
 
-## Execute on a device
-
-Use `Kernel` for CPU and optional CUDA execution through the same API:
-
-```cpp
-#include "intellect.hpp"
-#include <iostream>
-
-int main() {
-    auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
-    auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
-    auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
-    auto kernel = Kernel::compile(x * w + bias, Device::cpu());
-    for (float value : kernel.run())
-        std::cout << value << ' ';
-    std::cout << '\n'; // 3 5 7
-}
-```
-
-Omitting the second argument also selects CPU with the C backend. Use
-`Device::cuda(0)` to request CUDA explicitly; there is no automatic GPU selection
-or silent fallback. Compilation happens once. Each host `run()` or `run_into()`
-observes the current input values, including on CUDA. Shapes require recompilation.
-
-For explicit LLVM or assembly execution, use `CompileOptions` with
-`options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
-in `options.native`. C, `ScheduleMode::Baseline`, strict float32 behavior, and
-disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
-and needs no runtime compiler, CUDA toolkit, or GPU.
-
-[examples/execution.cpp](examples/execution.cpp) compiles once, rebinds inputs,
-and reuses output storage on either device. Build target `example_execution`,
-then run `examples/execution` from the build directory. Add `--backend llvm`,
-`--backend asm`, or `--cuda --device 0`; LLVM needs clang. Use
-`--compiler FILE --work-root DIR` for native compiler/artifact settings, and
-`--require` with `--cuda` to make missing CUDA prerequisites an error rather than
-an optional skip. See the [execution reference](docs/api.md#execution).
-
 ## Run your first kernel
 
 This example compiles and runs a tensor expression on the CPU. Save it as
@@ -104,7 +66,8 @@ For Visual Studio builds, run `./build/Release/my_app.exe` instead.
 For other Windows builds, use `./build/my_app.exe`.
 
 `compile()` compiles the expression once. Each `run()` call reuses that code
-and returns a new output vector. To set the compiler path:
+and returns a new output vector, reading the current input values. Changing
+shapes requires recompiling. To set the compiler path:
 
 ```cpp
 CompileOptions options{Device::cpu()};
@@ -117,10 +80,59 @@ and cleans them up when the kernel is destroyed. Set `options.native.work_root`
 to use another writable directory. See the [execution reference](docs/api.md#execution)
 for input rebinding, output reuse, and compiler options.
 
+## Run a matmul on the GPU
+
+The same API runs larger expressions on CUDA. This one multiplies two matrices,
+adds a broadcast bias, and asks for the optimized schedule:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+    auto w = tensor({3, 2}, {1, 0, 0, 1, 1, 1});
+    auto bias = tensor({2}, {0.5f, -0.5f});
+
+    CompileOptions options{Device::cuda(0)};
+    options.graph = GraphCompileOptions{};
+    options.graph->schedule = ScheduleMode::Default;
+
+    auto kernel = Kernel::compile(matmul(x, w) + bias, options);
+    for (float value : kernel.run())
+        std::cout << value << ' ';
+    std::cout << '\n'; // 4.5 4.5 10.5 10.5
+}
+```
+
+This needs a build with `-DINTELLECT_ENABLE_CUDA=ON`; see
+[Optional CUDA execution](#optional-cuda-execution). `Device::cuda(0)` requests
+CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
+`Device::cpu()` instead to run the same expression natively.
+
+`ScheduleMode::Default` folds the bias add into the matmul kernel and, on CUDA,
+tiles large 2D matmuls. Results are bit-identical to the default
+`ScheduleMode::Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
+a 4096x4096 matmul.
+
+For explicit LLVM or assembly execution, use `CompileOptions` with
+`options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
+in `options.native`. C, `ScheduleMode::Baseline`, strict float32 behavior, and
+disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
+and needs no runtime compiler, CUDA toolkit, or GPU.
+
+[examples/execution.cpp](examples/execution.cpp) compiles once, rebinds inputs,
+and reuses output storage on either device. Build target `example_execution`,
+then run `examples/execution` from the build directory. Add `--backend llvm`,
+`--backend asm`, or `--cuda --device 0`; LLVM needs clang. Use
+`--compiler FILE --work-root DIR` for native compiler/artifact settings, and
+`--require` with `--cuda` to make missing CUDA prerequisites an error rather than
+an optional skip. See the [execution reference](docs/api.md#execution).
+
 ## Generate source
 
 `generate()` returns source code without invoking a compiler. Using the tensors
-from the example above:
+from your first kernel:
 
 ```cpp
 GenerateOptions options;
