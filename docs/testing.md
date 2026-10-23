@@ -390,4 +390,83 @@ python tests/tools/run_ci_group.py --preset ci-debug \
 Keep every test assigned once. Avoid broadly excluding `cuda`, which would
 also drop source checks that run without a GPU.
 
+## Local GPU runner
+
+`.github/workflows/cuda.yml` is a separate, manual-only workflow named
+**CUDA CI**. It targets a Windows x64 runner with the custom label
+`intellect-gpu`. CPU and sanitizer jobs continue to use GitHub-hosted Ubuntu.
+The GPU workflow builds once with MSVC in Release, then runs CUDA source and
+NVRTC compilation tests, followed by all tests labeled `hardware`, including
+the execution API, scheduling, residency and tuning tests. It uploads separate
+JUnit reports and logs as `cuda-results-windows`.
+
+The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
+hardware or runtime prerequisites fail instead of skipping. Examples are off.
+CTest's GPU resource lock serializes hardware tests, and workflow concurrency
+allows one GPU run at a time across branches. The job has a 45-minute timeout.
+
+The runner application must be running for GitHub to dispatch work to it. If
+the PC is asleep or the runner is stopped, the workflow stays queued. Start
+the runner when needed, launch **Actions > CUDA CI > Run workflow**, and stop
+the runner with Ctrl+C after the job finishes. This runs repository code with
+the runner account's permissions; dispatch only code you trust.
+
+### Machine prerequisites
+
+Install Git, CMake with support for your Visual Studio version, MSVC x64,
+Python 3.9+, a GCC-compatible C compiler, Clang 15+, an NVIDIA driver, and CUDA
+headers/import libraries plus NVRTC and its builtins library. A complete CUDA
+toolkit works; this project uses NVRTC and the Driver API, so `nvcc` is not
+required. The current machine uses the existing assembled CUDA 12.8.1 SDK,
+copied outside the development checkout, rather than a full toolkit install.
+Its `README-provenance.md` and `assembly.json` record the NVIDIA packages and
+locally generated import libraries.
+
+Set these environment variables before starting the runner:
+
+- `INTELLECT_GPU_CUDA_ROOT`: CUDA SDK root containing `include`, `lib` and `bin`.
+- `INTELLECT_GPU_CC`: path to gcc or clang for generated C/assembly.
+- `INTELLECT_GPU_CLANG`: path to clang for generated LLVM IR.
+- `INTELLECT_GPU_PYTHON`: path to the Python executable.
+- `INTELLECT_GPU_GENERATOR`: installed Visual Studio CMake generator, such as
+  `Visual Studio 18 2026`.
+
+Put `cmake`, `ctest`, `git` and `nvidia-smi` on the runner's PATH. Register the
+runner for this repository with the custom label `intellect-gpu` using
+[GitHub's setup instructions](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners).
+Keep the runner and its `_work` checkout outside your development checkout.
+The workflow uses `persist-credentials: false` for checkout.
+
+### This PC
+
+The repository runner is `intellect-rtx3060ti`, installed in
+`D:\actions-runner\intellect-gpu`, with an RTX 3060 Ti. Its prerequisites are
+set in `runner-env.ps1` there, and its CUDA SDK is in `cuda-sdk`. There is no
+Windows service or automatic startup task. Start it in a PowerShell terminal:
+
+```powershell
+powershell -NoProfile -File D:\actions-runner\intellect-gpu\Start-GpuRunner.ps1
+```
+
+Keep that terminal open while jobs run. Ctrl+C stops the listener. Do not commit
+the runner directory, which contains its GitHub credentials. Check its online
+status under **Settings > Actions > Runners**.
+
+The equivalent local configure command, after loading the runner environment,
+is:
+
+```powershell
+. D:\actions-runner\intellect-gpu\runner-env.ps1
+cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
+  "-DCUDAToolkit_ROOT=$env:INTELLECT_GPU_CUDA_ROOT" `
+  "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON" `
+  "-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC" `
+  "-DINTELLECT_JIT_CC=$env:INTELLECT_GPU_CC" `
+  "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG" `
+  "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG"
+cmake --build --preset ci-cuda --parallel 2
+ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2
+ctest --preset ci-cuda -L '^hardware$' --parallel 2
+```
+
 [Back to the README](../README.md)

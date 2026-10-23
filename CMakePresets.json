@@ -53,6 +53,18 @@
       "displayName": "CI Debug with ASan and UBSan",
       "inherits": ["ci", "sanitize"],
       "binaryDir": "${sourceDir}/build/ci-sanitize"
+    },
+    {
+      "name": "ci-cuda",
+      "displayName": "CUDA CI Release (GPU required)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/ci-cuda",
+      "cacheVariables": {
+        "INTELLECT_BUILD_EXAMPLES": false,
+        "INTELLECT_ENABLE_CUDA": true,
+        "INTELLECT_REQUIRE_CUDA_TESTS": true,
+        "INTELLECT_REQUIRE_LLVM": true
+      }
     }
   ],
   "buildPresets": [
@@ -61,7 +73,8 @@
     { "name": "sanitize", "configurePreset": "sanitize", "configuration": "Debug" },
     { "name": "ci-debug", "configurePreset": "ci-debug", "configuration": "Debug" },
     { "name": "ci-release", "configurePreset": "ci-release", "configuration": "Release" },
-    { "name": "ci-sanitize", "configurePreset": "ci-sanitize", "configuration": "Debug" }
+    { "name": "ci-sanitize", "configurePreset": "ci-sanitize", "configuration": "Debug" },
+    { "name": "ci-cuda", "configurePreset": "ci-cuda", "configuration": "Release" }
   ],
   "testPresets": [
     {
@@ -94,6 +107,7 @@
       "inherits": ["base", "sanitizer-environment"],
       "configurePreset": "ci-sanitize",
       "configuration": "Debug"
-    }
+    },
+    { "name": "ci-cuda", "inherits": "base", "configurePreset": "ci-cuda", "configuration": "Release" }
   ]
 }

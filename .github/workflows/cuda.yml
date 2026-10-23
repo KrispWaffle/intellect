@@ -1,0 +1,97 @@
+# This workflow uses a manually started runner on a local NVIDIA GPU machine.
+# Runner prerequisites and environment: docs/testing.md#local-gpu-runner.
+name: CUDA CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize all branches on this GPU. Let an active run finish.
+concurrency:
+  group: intellect-cuda
+  cancel-in-progress: false
+
+jobs:
+  cuda:
+    name: Windows / MSVC / CUDA
+    runs-on: [self-hosted, Windows, X64, intellect-gpu]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check GPU and toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('INTELLECT_GPU_CUDA_ROOT', 'INTELLECT_GPU_CC', 'INTELLECT_GPU_CLANG', 'INTELLECT_GPU_PYTHON')) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if (!$value -or !(Test-Path -LiteralPath $value)) { throw "Missing runner prerequisite: $name" }
+          }
+          if (!$env:INTELLECT_GPU_GENERATOR) { throw 'Set INTELLECT_GPU_GENERATOR to the installed Visual Studio generator' }
+          nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:INTELLECT_GPU_PYTHON --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:INTELLECT_GPU_CC --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:INTELLECT_GPU_CLANG --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Configure CUDA with required hardware tests
+        run: |
+          cmake --preset ci-cuda -G "$env:INTELLECT_GPU_GENERATOR" -A x64 `
+            "-DCUDAToolkit_ROOT=$env:INTELLECT_GPU_CUDA_ROOT" `
+            "-DPython3_EXECUTABLE=$env:INTELLECT_GPU_PYTHON" `
+            "-DINTELLECT_TEST_CC=$env:INTELLECT_GPU_CC" `
+            "-DINTELLECT_JIT_CC=$env:INTELLECT_GPU_CC" `
+            "-DINTELLECT_CLANG=$env:INTELLECT_GPU_CLANG" `
+            "-DINTELLECT_JIT_CLANG=$env:INTELLECT_GPU_CLANG"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inventory = ctest --preset ci-cuda --show-only=json-v1 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($required in @('cuda.compile', 'cuda.schedule.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.schedule.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda')) {
+            if ($required -notin $inventory.tests.name) { throw "Missing CUDA test: $required" }
+          }
+
+      - name: Build
+        id: build
+        run: cmake --build --preset ci-cuda --parallel 2
+
+      - name: Test CUDA source and NVRTC compilation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ctest --preset ci-cuda --parallel 2 -L '^cuda$' -LE '^hardware$' `
+            --output-junit "$env:GITHUB_WORKSPACE/build/ci-cuda/ctest-compile.xml"
+          $result = $LASTEXITCODE
+          Copy-Item build/ci-cuda/Testing/Temporary/LastTest.log build/ci-cuda/ctest-compile.log
+          exit $result
+
+      - name: Test GPU execution, scheduling, residency and tuning
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          ctest --preset ci-cuda --parallel 2 -L '^hardware$' `
+            --output-junit "$env:GITHUB_WORKSPACE/build/ci-cuda/ctest-hardware.xml"
+          $result = $LASTEXITCODE
+          Copy-Item build/ci-cuda/Testing/Temporary/LastTest.log build/ci-cuda/ctest-hardware.log
+          exit $result
+
+      - name: Upload CUDA results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cuda-results-windows
+          path: |
+            build/ci-cuda/ctest-*.xml
+            build/ci-cuda/ctest-*.log
+            build/ci-cuda/CMakeCache.txt
+            build/ci-cuda/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 14
