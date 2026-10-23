@@ -1,0 +1,317 @@
+# Tests
+
+The test suite lives in `tests/`, one directory per area. Each directory owns
+its test programs, its scripts and a `CMakeLists.txt` that registers them with
+CTest. [Build and test](building.md) covers toolchains and configure options;
+this page covers what the suite contains, how to pick parts of it and how to
+add to it.
+
+```sh
+cmake --preset debug
+cmake --build --preset debug --parallel
+ctest --preset debug --parallel 4            # everything
+ctest --preset debug -L codegen              # one area
+ctest --preset debug -R '^deep\.'            # by name
+```
+
+## Layout
+
+| Directory | Owns | CTest names |
+|---|---|---|
+| `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
+| `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
+| `tests/jit/` | Native JIT compilation, loading, timeouts | `jit` |
+| `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
+| `tests/viz/` | VIZ traces, the exit-time server and the viewer layout | `viz`, `viz.layout` |
+| `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
+| `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
+| `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
+| `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
+| `tests/examples/` | The programs in `examples/`, and the benchmark artifact validator | `example.*` |
+
+`cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
+finds the test compilers, lists the areas and labels, and defines the `check`
+target, which builds every test program and runs CTest. Test-only hooks in the
+library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
+stay next to the code they expose.
+
+Test programs build into `build/<preset>/tests/<area>/`, with an extra
+`Debug/` or `Release/` directory for multi-configuration generators. Generated
+files go to per-configuration directories at the top of the build tree, such
+as `test-artifacts/Debug` and `jit-work/Debug`, never into the sources.
+`tools/build.py`, `tools/run_tests.py` and CMake reject build or artifact
+directories inside `src/`, `tools/`, `tests/` and the other source directories.
+
+## Labels and selection
+
+Every test has a *suite* label naming the area that owns it (`codegen`, `jit`,
+`nn`, `viz`, `schedule`, `execution`, `cuda`, `tools`, `examples`). Tests that
+cross areas carry the other area's label too: `execution.cuda` is labeled
+`execution` and `cuda`, and `nn` is also labeled `jit`. The other labels
+describe what a test needs or does:
+
+| Label | Meaning |
+|---|---|
+| `unit` | In-process checks, including the setups that generate artifacts |
+| `deep` | One deep-graph case per process |
+| `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
+| `cli` | Runs the `intellect` executable |
+| `source` | CUDA source and metadata checks that need no CUDA toolkit |
+| `compile` | NVRTC compilation without a GPU |
+| `hardware` | Needs a CUDA device and holds the `intellect_gpu` lock |
+| `residency`, `tuning` | CUDA residency and tuning subsets |
+
+`-L` and `-LE` take regular expressions and can be combined:
+
+```sh
+ctest --preset debug -LE hardware            # everything that runs without a GPU
+ctest --preset debug -L cuda -LE hardware    # CUDA source and NVRTC checks only
+ctest --preset debug -LE 'deep|examples'     # skip the slowest groups
+ctest --preset debug -L tools                # the Python tool and policy checks
+ctest --preset debug -N -L codegen           # list without running
+```
+
+CTest runs a fixture's setup before a selected test that needs it, even with
+`-R` or `-L`: `unit` before `c`, `asm-*`, `llvm` and `cli`; `schedule.unit`
+before the `schedule.*` backend groups; `cuda.smoke` before the hardware tests.
+Setup regenerates kernels and drivers, so a failed setup stops the backend
+tests from running against stale files. Backend groups can run in parallel.
+Tests with the `hardware` label share a resource lock, so `--parallel` never
+runs two of them at once.
+
+### Exit codes and skips
+
+A test passes with 0 and fails otherwise. Exit code 77 means *skipped* and is
+reserved for missing prerequisites: an assembly target the C compiler cannot
+build, a missing optional clang, or no CUDA driver or device. Compilation and
+numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
+clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
+turns CUDA prerequisite skips into failures. Verbose output
+(`ctest --preset debug -V`) shows skip reasons.
+
+## Adding a test
+
+1. Put the source in the directory of the area that owns the behavior. C++
+   programs are named `*_tests.cpp`; Python and Node scripts `test_*.py` and
+   `test_*.cjs`.
+2. Use `tests/support/check.hpp` for C++ assertions. `check(ok, what)` throws
+   on failure and counts passes in `checks`; `rejects<E>(f, what)` requires `f`
+   to throw `E` or a subclass, and `rejects_exactly<E>(f, what, prefix)`
+   requires exactly `E` with a message prefix. `main()` catches the exception,
+   prints it and returns 1, then prints `checks` on success. The `codegen`,
+   `nn` and `viz` programs keep their own checks that collect all failures
+   before exiting, because their runners parse that summary.
+3. Register it in the area's `CMakeLists.txt`:
+
+```cmake
+intellect_add_test_program(intellect_widget_tests NUMERIC_CASES SOURCES widget_tests.cpp)
+intellect_test_work_dir(work widget-work)
+intellect_add_test(widget TIMEOUT 120 LABELS codegen unit
+    COMMAND intellect_widget_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}")
+```
+
+`intellect_add_test_program` links `intellect::intellect`, includes from
+`tests/`, copies CUDA runtime DLLs when needed and adds the program to `check`.
+Options: `NUMERIC_CASES` compiles in the numeric corpus, `STRICT_FP` disables
+fast math and contraction for bitwise host references, `CUDA_TEST_HOOKS`
+enables the library's test-only CUDA hooks, `STANDALONE` skips the library and
+`LIBRARIES` links more.
+
+`intellect_add_test` requires a `TIMEOUT` in seconds and `LABELS` with a suite
+label; unknown labels are configuration errors. It runs the test from the
+build directory unless `WORKING_DIRECTORY` is given, and passes `PROPERTIES`
+on to `set_tests_properties` (fixtures, `SKIP_RETURN_CODE`,
+`PASS_REGULAR_EXPRESSION`, `ENVIRONMENT`). `GPU` adds the `hardware` label and
+the GPU lock. Pass generated-file directories from `intellect_test_work_dir`,
+which appends the configuration.
+
+CUDA programs use `intellect_add_cuda_test(<name> <target> [COMPILE_ONLY]
+[ARGS ...] ...)` with the same options. It runs the target through
+`tools/run_cuda_test.py`, which puts the toolkit on PATH, checks the driver,
+and handles `--require`. Without `COMPILE_ONLY` the test is a GPU test that
+skips with 77. Register hardware tests inside `if(INTELLECT_ENABLE_CUDA)` and
+give them `PROPERTIES FIXTURES_REQUIRED cuda_driver`.
+
+A new area is a new directory with a `CMakeLists.txt`, an `add_subdirectory`
+line in `tests/CMakeLists.txt` and its name in `INTELLECT_TEST_SUITES`. A new
+label goes in `INTELLECT_TEST_LABELS` and the table above.
+
+### Suite policy
+
+`tools.suite_policy` reads the configured suite back from
+`ctest --show-only=json-v1` and fails if a test:
+
+- has no positive timeout or no suite label;
+- holds the GPU lock without the `hardware` label, or the reverse, or is a GPU
+  test that does not skip with 77;
+- requires a fixture that no test sets up, or is a backend group without its
+  generation fixture and skip code;
+- passes `--artifacts`, `--work-root`, `--scratch`, `--out`, `--work-dir` or
+  `-DWORK_DIR=` a directory without the configuration in its path, or shares
+  one with a test outside its fixture;
+- names a `.py`, `.cjs` or `.cmake` script that does not exist.
+
+`tools.suite_policy_rules` checks each of those rules against a known-bad
+inventory, and `tools.cmake_helpers` configures throwaway projects to check
+that the helpers reject bad registrations and set the documented properties.
+
+## Coverage
+
+- `unit`: in-process assertions on the API, bindings and ownership, rejected
+  shapes/names/IR, lowering lifetime, `render` compatibility and source hygiene.
+  This also generates the numeric test inputs as a CTest setup fixture.
+- `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
+  `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
+  300-second timeouts. Generation cases use 20000-step graphs, emit all three
+  backends and interpret the linearized IR to check every output. Teardown
+  cases destroy 200000-step graphs. A crash fails its individual test.
+- `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
+  with and without optimization. Each group compiles its kernels and C driver
+  together, then compares every output bit-for-bit against a host reference
+  (any NaN matches NaN). It checks output bounds and unchanged inputs, calls
+  empty kernels with NULL buffers, and checks callee-saved registers and the
+  stack pointer through a raw ABI harness for assembly.
+- `cli`: option handling, exit codes, output files, and the neuron example
+  compiled and run from C and assembly.
+- `jit`: native compilation and loading, compiler failures and timeouts (the
+  sleeper stands in for a compiler that never exits), and the configured
+  default compilers.
+- `nn`: the math, comparison and shape operations on C (and LLVM when clang
+  is found) against host values, generated x86 assembly and CUDA source for
+  them, finite-difference checks of every gradient rule, and the nn module
+  (losses, initializers, and SGD and Adam steps against a host reference).
+- `viz`: tracing is off by default and does not change generated source;
+  traces escape names, record failed generations and stop rewrite snapshots at
+  their budget. `tests/viz/test_viz.py` then validates the written JSON and
+  HTML: graph and stage structure, the rewrite sequence (the last snapshot must
+  equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
+  server over HTTP. `viz.layout` runs the viewer's layout code under Node.js
+  when it is installed. `example.viz` writes the viewer page.
+- `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
+  through the native JIT with input rebinding and source mutants.
+  `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
+  under the default schedule.
+- `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
+  device options. `execution.cuda` runs the API on a GPU.
+- `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
+  source, access metadata, tuning candidates and keys, without a toolkit.
+  With `INTELLECT_ENABLE_CUDA=ON`, `cuda.compile` and `cuda.schedule.compile`
+  need NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the
+  driver; `cuda.hardware`, `cuda.schedule.hardware`, `cuda.residency` and
+  `cuda.tuning` test the runtime and numerical behavior on a device.
+- `example.basic`, `example.backends`, `example.emit_program`: run the
+  examples. The last one compiles and runs the C program it writes.
+  `example.linear_regression`, `example.spiral` and `example.mnist` check that
+  training converges; `example.mnist` uses its random-batch mode, which needs
+  no dataset. `example.cpu_schedule_bench` and the CUDA benchmark tests run
+  smoke captures through `tests/examples/test_cuda_bench.py`, which validates
+  their artifacts.
+- `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake
+  command forwarding, test artifact ownership, compiler routing, CUDA
+  prerequisite routing, and failure/skip handling.
+  `tools.record_performance` checks that `scripts/record_performance.py`
+  fingerprints the benchmark sources under `tests/support/` and reports a
+  change to them during a capture. `tools.cli_harness` runs both CLI
+  harnesses against a fake CLI to check that a sanitizer report fails a check
+  that expects an ordinary error. `tools.suite_policy`,
+  `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
+
+Assembly routing inspects a compiled object header. It does not assume the C
+compiler targets the same platform as the C++ compiler:
+
+| C compiler makes | asm-windows | asm-sysv | CLI neuron example via asm |
+|---|---|---|---|
+| COFF, x86-64 (MinGW) | run | run (through `sysv_abi`) | `--abi windows` |
+| ELF, x86-64 (Linux, BSD) | skip: COFF-only directives | run | `--abi sysv` |
+| Mach-O | skip | skip | skipped |
+| any other architecture, or x32 | skip | skip | skipped |
+| unrecognised object | skip | skip | skipped |
+
+## Running pieces by hand
+
+The Python checks take a scratch directory and need no build:
+
+```sh
+python tests/tools/test_build.py build/scratch/build
+python tests/tools/test_runner.py build/scratch/runner
+python tests/tools/test_cuda_runner.py build/scratch/cuda_runner
+python tests/tools/test_record_performance.py build/scratch/record_performance
+python tests/tools/test_suite_policy.py
+python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
+```
+
+`ctest --preset debug -R '^jit$' -V` prints the full command line of a test,
+which can be rerun directly. `intellect_tests --deep CASE DEPTH` runs one deep
+case; `tools/run_tests.py --help` describes the generated-kernel groups.
+
+## Sanitizers
+
+`-DINTELLECT_ENABLE_SANITIZERS=ON` (or the `sanitize` preset) builds the
+library, the CLI and every test or example program that links
+`intellect::intellect` with AddressSanitizer and UndefinedBehaviorSanitizer.
+It needs GCC or Clang on Linux or macOS with the sanitizer runtime installed;
+anything else, including Windows, MSVC and MinGW, is a configuration error
+rather than a silently unsanitized build. UBSan is built with
+`-fno-sanitize-recover=all`, so any report fails the test. The `sanitize` and
+`ci-sanitize` test presets also set `abort_on_error=1` in `ASAN_OPTIONS` and
+`UBSAN_OPTIONS`, so a report ends the process with SIGABRT rather than exit
+code 1, plus initialization-order checks and stack traces; LeakSanitizer stays
+at its platform default, which is on for Linux. Some CLI checks expect exit
+code 1 and `error:` on stderr, which a UBSan `runtime error:` would otherwise
+match, so the CLI harnesses (`tools/run_tests.py cli` and `execution.cli`)
+fail any check whose output holds a sanitizer report, with or without those
+options. The option is off by default and adds nothing to the build or to
+consumers' flags while off.
+
+```sh
+cmake --preset sanitize -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build --preset sanitize --parallel
+ctest --preset sanitize --parallel 4
+```
+
+Not covered: kernels the JIT and the backend tests generate and compile at run
+time are built by `INTELLECT_TEST_CC`, `INTELLECT_CLANG` or the JIT default
+compiler without sanitizer flags, programs registered with `STANDALONE` (such
+as the sleeper) are not instrumented, and nothing on the GPU is checked.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual
+dispatch, on Ubuntu 24.04 without a CUDA toolkit or GPU:
+
+| Job | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
+|---|---|---|---|---|
+| `gcc-13-debug` | `ci-debug` | `g++-13` | `gcc-13` | `clang-18` |
+| `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` | `clang-18` |
+| `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
+
+The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
+groups cannot skip, and turn examples off. Each job runs the whole registered
+suite, including `deep.*`, the CUDA source checks and `viz.layout` (the job
+fails if Node.js is not found). CUDA hardware and NVRTC tests are not
+registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
+Test presets print output on failure and fail when no tests match.
+
+Every job uploads `test-results-<job>` with the JUnit report, CTest's
+`LastTest*.log`, `CMakeCache.txt` and the configure log, even when tests fail.
+Failed jobs also upload `test-work-<job>`: the generated kernels, drivers and
+traces from the per-configuration work directories, without compiled
+programs.
+
+The same commands run locally on Linux, with the compilers spelled out as in
+the workflow:
+
+```sh
+cmake --preset ci-debug -DCMAKE_CXX_COMPILER=g++-13 \
+  -DINTELLECT_TEST_CC=gcc-13 -DINTELLECT_JIT_CC=gcc-13 \
+  -DINTELLECT_CLANG=clang-18 -DINTELLECT_JIT_CLANG=clang-18
+cmake --build --preset ci-debug --parallel
+ctest --preset ci-debug --parallel 4
+```
+
+To add a configuration, add a matrix entry with its `preset`, `cxx`, `cc` and
+extra apt `packages`; a new preset inherits the hidden `ci` preset. To leave a
+group out of every job, pass a label to the test step, for example
+`-LE deep`; avoid `-LE cuda`, which would also drop the CUDA source checks.
+
+[Back to the README](../README.md)

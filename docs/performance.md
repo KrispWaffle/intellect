@@ -564,7 +564,7 @@ kernel. It therefore pays intermediate download and re-upload on every iteration
 The resident chain instead passes the caller-owned intermediate device output to
 the second kernel. Inputs upload once per case/policy and remain alive across all
 allocation combinations. The benchmark checks every stage output against
-`src/tests/reference.hpp`, not a generated scalar kernel. Every non-NaN result
+`tests/support/reference.hpp`, not a generated scalar kernel. Every non-NaN result
 must have identical bits, including signed zero and subnormals; any NaN matches
 any NaN. Input readbacks also check that kernels did not change external inputs.
 
@@ -673,13 +673,13 @@ The benchmark writes `results/` inside the capture directory with
   their separate schema version 1; the outer capture manifest also remains
   version 1.
 
-`validate()` in `examples/test_cuda_bench.py` accepts CUDA versions 1, 2 and 3;
+`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2 and 3;
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
 three older policies; reduction schedules need `--schedule reductions` or an
 explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
-artifacts. `python examples/test_cuda_bench.py --unit-tests` runs artifact and
+artifacts. `python tests/examples/test_cuda_bench.py --unit-tests` runs artifact and
 freshness controls without a GPU.
 
 ### Saved captures and bare results
@@ -701,7 +701,7 @@ capture commands above:
 from pathlib import Path
 import sys
 
-sys.path.insert(0, "examples")
+sys.path.insert(0, "tests/examples")
 from test_cuda_bench import validate, validate_cpu
 
 validate(Path("build/captures/run1/results"), require_manifest=True)

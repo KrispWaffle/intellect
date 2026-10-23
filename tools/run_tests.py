@@ -26,7 +26,7 @@ EXE = ".exe" if os.name == "nt" else ""
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
 MARKER_TEXT = "created by tools/run_tests.py\n"
-PROTECTED = ("src", "tools", ".git", "cmake", "docs")
+PROTECTED = ("src", "tools", "tests", ".git", "cmake", "docs")
 GROUPS = ("unit", "c", "asm-windows", "asm-sysv", "llvm", "cli")
 GENERATED = {"c": ".c", "asm-windows": ".s", "asm-sysv": ".s", "llvm": ".ll"}
 
@@ -219,6 +219,28 @@ def exit_status(code):
     return f"exit code {code}"
 
 
+# A sanitized program that hits a report exits with a failing code (1 unless
+# ASAN_OPTIONS/UBSAN_OPTIONS say abort_on_error=1), which could match a CLI
+# check that expects an ordinary error exit, and UBSan's "runtime error:"
+# contains the "error:" such checks look for. Both CLI harnesses (cli_tests
+# here and tests/execution/test_execution_cli.py) reject any such output.
+SANITIZER_REPORT = re.compile(
+    r"^==\d+==ERROR: \w*Sanitizer"  # ASan and LSan report header
+    r"|^SUMMARY: \w*Sanitizer"      # last line of every report
+    r"|^(?:\S.*?:\d+(?::\d+)?|<unknown>): runtime error: ",  # UBSan, after its location
+    re.MULTILINE)
+
+
+def sanitizer_report(*outputs):
+    """The first line of a sanitizer report in outputs, or None."""
+    for text in outputs:
+        match = SANITIZER_REPORT.search(text or "")
+        if match:
+            line_end = text.find("\n", match.start())
+            return text[match.start():line_end if line_end >= 0 else None].strip()
+    return None
+
+
 def cli_tests(report, cli, scratch, cc, target, clang=None):
     """Exercise the generation CLI: options, errors, files, and its examples."""
     scratch.mkdir(parents=True, exist_ok=True)
@@ -237,6 +259,9 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
             problems.append(f"stderr lacks {stderr_has!r}")
         if stdout_empty and r.stdout:
             problems.append("stdout is not empty")
+        diagnostic = sanitizer_report(r.stderr, r.stdout)
+        if diagnostic:
+            problems.append(f"sanitizer report: {diagnostic}")
         (failed if problems else passed).append(
             f"{name}: {'; '.join(problems)}\n  stderr: {r.stderr.strip()}" if problems else name)
         return r

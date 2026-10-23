@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKER = ".intellect-build"
-PROTECTED = ["src", "tools", "cmake", ".git"]
+PROTECTED = ["src", "tools", "tests", "cmake", ".git"]
 OWN_OUTPUTS = {MARKER, "obj", "test-artifacts", "intellect", "intellect.exe",
                "intellect_tests", "intellect_tests.exe"}
 

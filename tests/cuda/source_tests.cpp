@@ -1,0 +1,182 @@
+#include "intellect.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/render.hpp"
+#include "support/check.hpp"
+#include "support/schedule_cases.hpp"
+#include <climits>
+#include <iostream>
+#include <stdexcept>
+
+static Linearizer stages() {
+  auto x = tensor({2, 3}, {1,2,3,4,5,6});
+  auto graph = sum(x, {1}, true) + mean(x, {1}, true);
+  ComputationGraph cg; Linearizer lin; lin.linearize(cg.lower(graph)); return lin;
+}
+static void scheduled_sources() {
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
+      Tensors inputs;
+      for (const auto &h : c.numeric.inputs)
+        inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      GenerateOptions options{genType::CUDA};
+      options.optimize = optimize; options.schedule = mode;
+      auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+      size_t tiles = 0;
+      for (const auto &launch : generated.launches) {
+        if (launch.schedule.kind != ScheduleKind::CudaMatmul) continue;
+        ++tiles;
+        check(launch.schedule.tile_m == 16 && launch.schedule.tile_n == 16 &&
+              launch.schedule.tile_k == 16, c.numeric.name + " tile dimensions");
+        check(launch.block_x == 256 && launch.shared_bytes == 2 * 16 * 16 * sizeof(float),
+              c.numeric.name + " tile resources");
+        check(launch.lhs_buffer < generated.bindings.size() &&
+              launch.rhs_buffer < generated.bindings.size(), c.numeric.name + " operand bindings");
+      }
+      check(tiles == c.tiled_stages, c.numeric.name + " expected tiled path");
+      if (tiles) check(generated.source.find("__syncthreads") != std::string::npos,
+                       c.numeric.name + " shared tile barriers");
+      check(generated.source.find("__fmul_rn") != std::string::npos ||
+            generated.launches.empty() || c.tiled_stages == 0, c.numeric.name + " strict multiplication");
+    }
+  auto a = std::make_shared<Tensor>(std::vector<int>{17, 31}, std::vector<float>(17 * 31, 1.0f));
+  auto b = std::make_shared<Tensor>(std::vector<int>{31, 33}, std::vector<float>(31 * 33, 1.0f));
+  ComputationGraph graph;
+  Linearizer legacy;
+  legacy.linearize(graph.lower(matmul(a, b)));
+  auto scalar = CodegenCUDA().generate(legacy, "legacy");
+  check(scalar.find("__syncthreads") == std::string::npos, "low-level legacy emitter stays scalar");
+  check(scalar.find("__fmul_rn") != std::string::npos, "low-level legacy emitter strict multiply");
+}
+static std::string entry_body(const std::string &source, const std::string &entry) {
+  auto begin = source.find("void " + entry + "(");
+  check(begin != std::string::npos, entry + " entry");
+  auto end = source.find("extern \"C\"", begin);
+  return source.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+}
+static size_t occurrences(const std::string &text, const std::string &needle) {
+  size_t n = 0;
+  for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
+  return n;
+}
+// 32-thread CTAs reuse the scalar source; staged entries own a padded tile and keep every
+// thread on the path to each barrier.
+static void reduction_sources() {
+  size_t scalar = 0, staged = 0;
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (bool optimize : {false, true}) for (const auto &c : strict_schedule_cases()) {
+      const auto &name = c.numeric.name;
+      auto inputs = host_inputs(c.numeric);
+      GenerateOptions options{genType::CUDA};
+      options.optimize = optimize; options.schedule = mode; options.kernel_name = "r";
+      auto base = generate(c.numeric.build(inputs), options);
+      for (int chunk : {0, 32}) {
+        auto g = base;
+        size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));
+        check(forced == (chunk ? c.cuda_shared : c.cuda_reductions), name + " forced CUDA reductions");
+        if (!chunk) check(g.source == base.source, name + " 32-thread CTAs change only launch geometry");
+        check(g.launches.size() == base.launches.size(), name + " launch count");
+        size_t seen = 0;
+        for (size_t i = 0; i < g.launches.size(); ++i) {
+          const auto &l = g.launches[i], &old = base.launches[i];
+          check(l.entry_name == old.entry_name && l.output_numel == old.output_numel &&
+                l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
+                name + " launch identity");
+          if (l.schedule.kind != ScheduleKind::CudaReduction) {
+            check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x &&
+                  l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
+            continue;
+          }
+          ++seen;
+          check(!l.schedule.tile_m && !l.schedule.tile_n && !l.schedule.tile_k &&
+                l.schedule.output_block == 32 && l.schedule.reduction_chunk == chunk &&
+                !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
+          check(l.block_x == (chunk ? 256u : 32u) && l.shared_bytes == (chunk ? 4224u : 0u) &&
+                l.grid_x == (l.output_numel + 31) / 32, name + " reduction geometry");
+          auto body = entry_body(g.source, l.entry_name);
+          if (!chunk) {
+            ++scalar;
+            check(body.find("__syncthreads") == std::string::npos, name + " scalar CTA has no barrier");
+            continue;
+          }
+          ++staged;
+          check(body.find("extern __shared__ float tile[]") != std::string::npos &&
+                body.find(" * 33u") != std::string::npos, name + " padded dynamic tile");
+          check(occurrences(body, "__syncthreads();") == 2, name + " load and reuse barriers");
+          check(body.find("return") == std::string::npos, name + " no early exit around barriers");
+          check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
+                body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
+        }
+        check(seen == forced, name + " one launch per forced stage");
+      }
+    }
+  check(scalar > 100 && staged > 50, "reduction sources exercised");
+}
+int main() {
+  try {
+    auto lin = stages();
+    validate_stages(lin, "test");
+    check(lin.stage_specs.size() >= 3, "dependent stages");
+    bool reused = false;
+    for (size_t i = 1; i < lin.stage_specs.size(); ++i)
+      for (auto &dep : lin.stage_specs[i].external_dependencies)
+        if (dep->op == Op::CONST)
+          for (auto &earlier : lin.stage_specs[0].external_dependencies)
+            reused |= earlier == dep;
+    check(reused, "shared external cached constants");
+    { auto bad=stages(); bad.stage_specs.back().external_dependencies.pop_back();
+      rejects([&]{ validate_stages(bad,"test"); },"missing dependency"); }
+    { auto bad=stages(); bad.stage_specs.back().instruction_begin++;
+      rejects([&]{ validate_stages(bad,"test"); },"forged interval"); }
+    { auto bad=stages(); bad.stage_specs.back().output_numel++;
+      rejects([&]{ validate_stages(bad,"test"); },"forged bound"); }
+    { auto bad=stages(); bad.stage_specs.back().read_buffers.clear();
+      rejects([&]{ validate_stages(bad,"test"); },"missing read buffer"); }
+    { auto bad=stages(); bad.stage_specs.clear();
+      rejects([&]{ validate_stages(bad,"test"); },"missing stages"); }
+    // Reclassifying an input as scratch leaves its first LOAD without a producer.
+    { auto bad=stages(); bad.buffer_specs[0].role=BufferRole::Scratch;
+      rejects([&]{ validate_stages(bad,"test"); },"scratch before producer"); }
+    { auto bad=stages(); IOpPtr future;
+      for (const auto &u:bad.iops)
+        if (u->op==Op::DEFINE_GLOBAL && bad.buffer_specs[static_cast<size_t>(std::get<int>(u->arg))].role==BufferRole::Scratch)
+          future=u;
+      check(static_cast<bool>(future),"future scratch exists");
+      for (const auto &u:bad.iops) if (u->op==Op::LOAD) { u->src[0]=future; break; }
+      rejects([&]{ validate_stages(bad,"test"); },"forward scratch producer"); }
+    { auto bad=stages(); bad.stage_specs.back().external_dependencies.push_back(bad.iops.front());
+      rejects([&]{ validate_stages(bad,"test"); },"extra dependency"); }
+    { auto bad=stages(); bad.stage_specs[0].outer_loop=std::make_shared<IOp>(*bad.stage_specs[0].outer_loop);
+      rejects([&]{ validate_stages(bad,"test"); },"forged loop identity"); }
+    CodegenCUDA emitter;
+    auto first=emitter.generate(lin,"first");
+    auto empty=tensor({0},{}); ComputationGraph cg; Linearizer zero; zero.linearize(cg.lower(empty));
+    emitter.generate(zero,"empty");
+    check(emitter.generate(lin,"first")==first,"renderer resets state");
+    GenerateOptions options{genType::CUDA};
+    auto generated=generate(tensor(2.0f),options);
+    check(generated.backend==genType::CUDA && generated.launches.size()==1,"CUDA selection");
+    // Shape-only IR avoids allocating INT_MAX host elements.
+    ComputationGraph huge_graph; Linearizer huge; huge.linearize(huge_graph.lower(tensor(1.0f)));
+    huge.buffer_specs.back().shape={INT_MAX};
+    auto &huge_stage=huge.stage_specs[0];
+    huge_stage.output_numel=INT_MAX;
+    huge_stage.outer_loop->src[0]->arg=INT_MAX;
+    validate_stages(huge,"huge");
+    check(huge.stage_specs[0].output_numel==static_cast<size_t>(INT_MAX),"INT_MAX stage count");
+    auto source=emitter.generate(huge,"huge");
+    check(source.find("(unsigned long long)blockIdx.x * blockDim.x")!=std::string::npos,"wide thread arithmetic");
+    auto guard=source.find("if (tid >= 2147483647ull) return;");
+    auto narrow=source.find("= (int)tid;");
+    check(guard!=std::string::npos && narrow!=std::string::npos && guard<narrow,"bounds check before narrowing");
+    check((static_cast<uint64_t>(INT_MAX)+255)/256==8388608,"INT_MAX grid arithmetic");
+#if !INTELLECT_ENABLE_CUDA
+    auto availability=CudaJitKernel::availability();
+    check(!availability.available && !availability.reason.empty(),"disabled availability");
+    rejects([&]{ CudaJitKernel::compile(generated); },"disabled compile");
+    rejects([&]{ CudaJitKernel::compile(tensor(1.0f)); },"disabled Tensor compile");
+#endif
+    scheduled_sources();
+    reduction_sources();
+    std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
+  } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+}

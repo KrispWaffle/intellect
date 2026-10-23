@@ -1,0 +1,138 @@
+include_guard(GLOBAL)
+# Helpers for tests/ and the benchmark examples. Defining them configures nothing.
+
+# tests/support/numeric_cases.cpp is shared with benchmark examples. Each target
+# compiles it itself, so the host references follow that target's float flags.
+function(intellect_use_numeric_cases target)
+    target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/support/numeric_cases.cpp")
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+endfunction()
+
+# Sets <var> to a per-configuration directory under the build tree, so Debug and
+# Release never overwrite each other's generated files.
+function(intellect_test_work_dir var relative)
+    set(${var} "${PROJECT_BINARY_DIR}/${relative}/$<CONFIG>" PARENT_SCOPE)
+endfunction()
+
+# intellect_add_test_program(<target> SOURCES <files>... [NUMERIC_CASES] [STRICT_FP]
+#     [CUDA_TEST_HOOKS] [STANDALONE] [LIBRARIES <libs>...])
+# Builds a test executable that includes from tests/ and is a dependency of
+# `check`. STANDALONE skips linking intellect_core.
+function(intellect_add_test_program target)
+    cmake_parse_arguments(PARSE_ARGV 1 program
+        "NUMERIC_CASES;STRICT_FP;CUDA_TEST_HOOKS;STANDALONE" "" "SOURCES;LIBRARIES")
+    if(program_UNPARSED_ARGUMENTS OR NOT program_SOURCES)
+        message(FATAL_ERROR "intellect_add_test_program(${target}): bad arguments "
+            "'${program_UNPARSED_ARGUMENTS}' or no SOURCES")
+    endif()
+    add_executable(${target} ${program_SOURCES})
+    target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    if(NOT program_STANDALONE)
+        target_link_libraries(${target} PRIVATE intellect::intellect)
+    endif()
+    target_link_libraries(${target} PRIVATE ${program_LIBRARIES})
+    if(program_NUMERIC_CASES)
+        intellect_use_numeric_cases(${target})
+    endif()
+    if(program_CUDA_TEST_HOOKS)
+        target_compile_definitions(${target} PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
+    endif()
+    if(program_STRICT_FP)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /fp:strict)
+        else()
+            target_compile_options(${target} PRIVATE -fno-fast-math -ffp-contract=off)
+        endif()
+    endif()
+    intellect_configure_cuda_target(${target})
+    add_dependencies(check ${target})
+endfunction()
+
+# intellect_add_test(<name> COMMAND <command>... TIMEOUT <seconds> LABELS <labels>...
+#     [GPU] [WORKING_DIRECTORY <dir>] [PROPERTIES <property> <value>...])
+# Every test states its timeout and labels; labels must be listed in
+# INTELLECT_TEST_LABELS and include one of INTELLECT_TEST_SUITES. GPU adds the
+# `hardware` label and the shared GPU lock. Tests run from the build directory
+# unless WORKING_DIRECTORY says otherwise.
+function(intellect_add_test name)
+    cmake_parse_arguments(PARSE_ARGV 1 test "GPU" "TIMEOUT;WORKING_DIRECTORY"
+        "COMMAND;LABELS;PROPERTIES")
+    if(test_UNPARSED_ARGUMENTS OR NOT test_COMMAND)
+        message(FATAL_ERROR "intellect_add_test(${name}): bad arguments "
+            "'${test_UNPARSED_ARGUMENTS}' or no COMMAND")
+    endif()
+    # add_test() would silently drop an empty argument and shift the rest.
+    list(FIND test_COMMAND "" empty)
+    if(NOT empty EQUAL -1)
+        message(FATAL_ERROR "intellect_add_test(${name}): COMMAND argument ${empty} is empty")
+    endif()
+    if(NOT test_TIMEOUT MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR "intellect_add_test(${name}): TIMEOUT must be a positive number of seconds")
+    endif()
+    if(test_GPU)
+        list(APPEND test_LABELS hardware)
+        list(APPEND test_PROPERTIES RESOURCE_LOCK intellect_gpu)
+    endif()
+    list(REMOVE_DUPLICATES test_LABELS)
+    set(suite_found FALSE)
+    foreach(label IN LISTS test_LABELS)
+        if(NOT label IN_LIST INTELLECT_TEST_LABELS)
+            message(FATAL_ERROR "intellect_add_test(${name}): unknown label '${label}'; "
+                "add it to INTELLECT_TEST_LABELS in tests/CMakeLists.txt")
+        endif()
+        if(label IN_LIST INTELLECT_TEST_SUITES)
+            set(suite_found TRUE)
+        endif()
+    endforeach()
+    if(NOT suite_found)
+        message(FATAL_ERROR "intellect_add_test(${name}): LABELS need one of: ${INTELLECT_TEST_SUITES}")
+    endif()
+    if(NOT test_WORKING_DIRECTORY)
+        set(test_WORKING_DIRECTORY "${PROJECT_BINARY_DIR}")
+    endif()
+    add_test(NAME "${name}" COMMAND ${test_COMMAND} WORKING_DIRECTORY "${test_WORKING_DIRECTORY}")
+    set_tests_properties("${name}" PROPERTIES
+        TIMEOUT "${test_TIMEOUT}" LABELS "${test_LABELS}" ${test_PROPERTIES})
+endfunction()
+
+# intellect_add_cuda_test(<name> <target> [COMPILE_ONLY] [ARGS <args>...] <intellect_add_test options>)
+# Runs <target> through tools/run_cuda_test.py, which puts the toolkit's DLLs
+# on PATH and checks prerequisites first. Unless COMPILE_ONLY, the test needs a
+# GPU: it takes the GPU lock, skips with 77 when the driver is missing, and with
+# INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is passed to both).
+function(intellect_add_cuda_test name target)
+    cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY" "TIMEOUT;WORKING_DIRECTORY"
+        "ARGS;LABELS;PROPERTIES")
+    if(cuda_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "intellect_add_cuda_test(${name}): bad arguments '${cuda_UNPARSED_ARGUMENTS}'")
+    endif()
+    set(mode)
+    set(required)
+    set(gpu)
+    if(NOT cuda_COMPILE_ONLY)
+        set(gpu GPU)
+        list(APPEND mode --hardware)
+        list(APPEND cuda_PROPERTIES SKIP_RETURN_CODE 77)
+        if(INTELLECT_REQUIRE_CUDA_TESTS)
+            list(APPEND mode --require)
+            list(APPEND required --require)
+        endif()
+    endif()
+    set(directory)
+    if(cuda_WORKING_DIRECTORY)
+        set(directory WORKING_DIRECTORY "${cuda_WORKING_DIRECTORY}")
+    endif()
+    # Without INTELLECT_ENABLE_CUDA there is no toolkit directory to search.
+    set(bin_dir "${CUDAToolkit_BIN_DIR}")
+    if(NOT bin_dir)
+        set(bin_dir "${PROJECT_BINARY_DIR}")
+    endif()
+    intellect_test_work_dir(cache cuda-cache)
+    intellect_add_test("${name}" ${gpu} TIMEOUT "${cuda_TIMEOUT}" LABELS ${cuda_LABELS} ${directory}
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
+            --bin-dir "${bin_dir}" --cache "${cache}"
+            ${mode} -- "$<TARGET_FILE:${target}>" ${required} ${cuda_ARGS}
+        PROPERTIES ${cuda_PROPERTIES})
+endfunction()

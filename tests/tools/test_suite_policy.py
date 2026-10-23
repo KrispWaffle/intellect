@@ -1,0 +1,99 @@
+"""Check that suite_policy.py accepts a sound inventory and catches each violation.
+
+    python tests/tools/test_suite_policy.py
+"""
+
+import copy
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import suite_policy as policy  # noqa: E402
+
+SUITES = ["codegen", "cuda", "tools"]
+SCRIPT = str(Path(__file__).resolve())
+
+
+def test(name, labels, command=None, **properties):
+    properties = {"TIMEOUT": 60.0, "LABELS": labels, **properties}
+    return {"name": name, "command": command or ["prog"], "properties": properties}
+
+
+def sound():
+    artifacts = "/build/test-artifacts/Debug"
+    return [
+        test("unit", ["codegen", "unit"], ["python", SCRIPT, "unit", "--artifacts", artifacts],
+             FIXTURES_SETUP=["kernels"]),
+        test("c", ["codegen", "backend", "c"], ["python", SCRIPT, "c", "--artifacts", artifacts],
+             FIXTURES_REQUIRED=["kernels"], SKIP_RETURN_CODE=77),
+        test("cuda.smoke", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
+             RESOURCE_LOCK=["intellect_gpu"], SKIP_RETURN_CODE=77, FIXTURES_SETUP=["cuda_driver"]),
+        test("cuda.hardware", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
+             RESOURCE_LOCK=["intellect_gpu"], SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
+        test("jit", ["tools"], ["prog", "--work-root", "/build/jit-work/Debug"]),
+        test("emit", ["tools"], ["cmake", "-DWORK_DIR=/build/emit/Debug/x", "-P", SCRIPT]),
+    ]
+
+
+class SuitePolicy(unittest.TestCase):
+    def problems(self, tests):
+        return policy.check(tests, SUITES, "Debug")
+
+    def broken(self, name, **changes):
+        tests = copy.deepcopy(sound())
+        entry = next(t for t in tests if t["name"] == name)
+        for key, value in changes.items():
+            if key == "command":
+                entry["command"] = value
+            elif value is None:
+                entry["properties"].pop(key, None)
+            else:
+                entry["properties"][key] = value
+        return self.problems(tests)
+
+    def assertCaught(self, problems, text):
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_sound_inventory_passes(self):
+        self.assertEqual(self.problems(sound()), [])
+
+    def test_timeout_and_suite_label_are_required(self):
+        self.assertCaught(self.broken("jit", TIMEOUT=None), "jit: no positive TIMEOUT")
+        self.assertCaught(self.broken("jit", TIMEOUT=0), "jit: no positive TIMEOUT")
+        self.assertCaught(self.broken("jit", LABELS=["unit"]), "jit: no suite label")
+
+    def test_gpu_lock_hardware_label_and_skip_code_go_together(self):
+        self.assertCaught(self.broken("cuda.hardware", LABELS=["cuda"]), "lock and the hardware label")
+        self.assertCaught(self.broken("cuda.hardware", RESOURCE_LOCK=None), "lock and the hardware label")
+        self.assertCaught(self.broken("cuda.hardware", SKIP_RETURN_CODE=None), "must skip with 77")
+
+    def test_required_fixture_needs_a_setup(self):
+        self.assertCaught(self.broken("unit", FIXTURES_SETUP=None), "c: requires fixture 'kernels'")
+        self.assertCaught(self.broken("cuda.smoke", FIXTURES_SETUP=None), "fixture 'cuda_driver'")
+
+    def test_backend_groups_need_fixture_and_skip_code(self):
+        self.assertCaught(self.broken("c", SKIP_RETURN_CODE=None), "c: backend groups")
+        problems = self.broken("c", FIXTURES_REQUIRED=None)
+        self.assertCaught(problems, "c: backend groups")
+
+    def test_work_dirs_are_per_configuration(self):
+        self.assertCaught(self.broken("jit", command=["prog", "--work-root", "/build/jit-work"]),
+                          "not separated by configuration")
+        self.assertCaught(self.broken("emit", command=["cmake", "-DWORK_DIR=/build/emit", "-P", SCRIPT]),
+                          "not separated by configuration")
+
+    def test_shared_work_dir_needs_a_common_fixture(self):
+        # unit and c share the artifacts through the kernels fixture; jit does not.
+        problems = self.broken("jit", command=["prog", "--work-root", "/build/test-artifacts/Debug"])
+        self.assertCaught(problems, "shared by c, jit, unit without a common fixture")
+        # The CUDA cache is shared on purpose and is not a work directory.
+        self.assertEqual(self.problems(sound()), [])
+
+    def test_missing_script_is_reported(self):
+        missing = str(Path(SCRIPT).with_name("moved_away.py"))
+        self.assertCaught(self.broken("jit", command=["python", missing]), "moved_away.py does not exist")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

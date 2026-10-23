@@ -1,0 +1,16 @@
+# Kernel plans, and forced CPU blocks through the native JIT: input rebinding
+# and source mutants.
+intellect_add_test_program(intellect_schedule_tests NUMERIC_CASES SOURCES schedule_tests.cpp)
+intellect_add_test(schedule.plan TIMEOUT 300 LABELS schedule unit COMMAND intellect_schedule_tests)
+intellect_test_work_dir(native schedule-native)
+intellect_add_test(schedule.native TIMEOUT 600 LABELS schedule jit
+    COMMAND intellect_schedule_tests --native --work-root "${native}"
+        --cc "${INTELLECT_TEST_CC}" ${intellect_llvm_args})
+
+# The codegen program again, with every numeric case under the default schedule.
+intellect_add_test_program(intellect_schedule_numeric_tests NUMERIC_CASES
+    SOURCES ../codegen/codegen_tests.cpp)
+target_compile_definitions(intellect_schedule_numeric_tests PRIVATE INTELLECT_TEST_SCHEDULE_DEFAULT=1)
+intellect_test_work_dir(artifacts schedule-test-artifacts)
+intellect_add_kernel_tests(schedule. intellect_schedule_numeric_tests schedule_kernels
+    "${artifacts}" schedule)

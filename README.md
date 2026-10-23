@@ -282,7 +282,8 @@ are still pending.
   reduction axes, math and shape operations, empty tensors, and float32 rules.
 - [API reference](docs/api.md): buffer bindings, JIT ownership, gradients and
   training, backends, and ABIs.
-- [Build and test](docs/building.md): toolchains, CMake options, and test coverage.
+- [Build and test](docs/building.md): toolchains and CMake options.
+- [Tests](docs/testing.md): suite layout, labels, coverage, and adding a test.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.

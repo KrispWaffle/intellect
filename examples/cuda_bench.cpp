@@ -1,6 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
-#include "tests/numeric_cases.hpp"
+#include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>

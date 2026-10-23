@@ -1,6 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
-#include "tests/numeric_cases.hpp"
+#include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -525,7 +525,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < argc; ++i) config << (i ? " " : "") << quoted(argv[i]);
     config << "\nstrict_host_flags=fp:strict or fno-fast-math,ffp-contract=off\n"
               "nvrtc_flags=--fmad=false --ftz=false --prec-div=true\n"
-              "reference=src/tests/reference.hpp\n"
+              "reference=tests/support/reference.hpp\n"
               "pairing=host/resident rotate; retention/sharing false then true\n"
               "compile_scope=one pipeline shared by paired host/resident rows\n"
               "timing=milliseconds; chain execution=sum of per-kernel GPU event intervals\n"

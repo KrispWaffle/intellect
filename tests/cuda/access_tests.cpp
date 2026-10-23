@@ -1,0 +1,286 @@
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/device.hpp"
+#include "backends/cuda/jit.hpp"
+#include "backends/cuda/runtime_test.hpp"
+#include "backends/cuda/runtime_internal.hpp"
+#include "support/check.hpp"
+#include "support/schedule_cases.hpp"
+#include <climits>
+#include <iostream>
+#include <numeric>
+#include <type_traits>
+
+using namespace cuda_detail;
+static BufferBinding binding(size_t i, BufferRole role, int n) {
+  return {i, role, Dtype::FLOAT, {n}, static_cast<size_t>(n),
+          static_cast<size_t>(n) * sizeof(float), {}};
+}
+static ScratchAccesses proof(const std::vector<ScratchAccess> &a) {
+  return std::span<const ScratchAccess>(a);
+}
+static void allocations() {
+  const std::vector<BufferBinding> b = {
+    binding(0, BufferRole::Input, 8), binding(1, BufferRole::Scratch, 4),
+    binding(2, BufferRole::Scratch, 8), binding(3, BufferRole::Scratch, 16),
+    binding(4, BufferRole::Scratch, 0), binding(5, BufferRole::Output, 16)};
+  const std::vector<ScratchAccess> a = {{1,4,{0}}, {2,8,{1}}, {3,16,{2}}, {5,16,{3}}};
+  auto p = plan_scratch(b, proof(a));
+  check(p.slot_bytes == std::vector<size_t>({64,32}), "first-fit slot growth");
+  check(p.binding_slots == std::vector<std::optional<size_t>>({{},0,1,0,{},{}}),
+        "strictly separated lifetimes and same-launch exclusion");
+  validate_scratch_plan(b, proof(a), p);
+  auto again = plan_scratch(b, proof(a));
+  check(again.slot_bytes == p.slot_bytes && again.binding_slots == p.binding_slots,
+        "deterministic slots");
+  auto distinct = plan_scratch(b, std::nullopt);
+  check(distinct.slot_bytes == std::vector<size_t>({16,32,64}) &&
+        distinct.binding_slots == std::vector<std::optional<size_t>>({{},0,1,2,{},{}}),
+        "absent proof requires distinct allocations");
+  validate_scratch_plan(b, std::nullopt, distinct);
+  rejects([&] { validate_scratch_plan(b, std::nullopt, p); }, "sharing without proof");
+  // A legal non-first-fit assignment must pass the independent validator.
+  auto alternate = p;
+  std::swap(alternate.slot_bytes[0], alternate.slot_bytes[1]);
+  for (auto &s : alternate.binding_slots) if (s) *s = 1 - *s;
+  validate_scratch_plan(b, proof(a), alternate);
+  check(true, "validator accepts an independently legal mapping");
+  using Mutation = std::function<void(ScratchAllocationPlan &)>;
+  const std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"missing mapping", [](auto &q) { q.binding_slots.pop_back(); }},
+    {"extra mapping", [](auto &q) { q.binding_slots.push_back({}); }},
+    {"uncovered scratch", [](auto &q) { q.binding_slots[2].reset(); }},
+    {"input assigned", [](auto &q) { q.binding_slots[0] = 0; }},
+    {"output assigned", [](auto &q) { q.binding_slots.back() = 0; }},
+    {"zero scratch assigned", [](auto &q) { q.binding_slots[4] = 0; }},
+    {"slot out of range", [](auto &q) { q.binding_slots[1] = q.slot_bytes.size(); }},
+    {"undersized slot", [](auto &q) { q.slot_bytes[0] = 63; }},
+    {"zero capacity slot", [](auto &q) { q.slot_bytes[0] = 0; }},
+    {"unused slot", [](auto &q) { q.slot_bytes.push_back(4); }},
+    {"overlapping closed intervals", [](auto &q) { q.slot_bytes = {64}; q.binding_slots[2] = 0; }}
+  };
+  for (const auto &[name, mutate] : mutations) {
+    auto q = p; mutate(q);
+    rejects([&] { validate_scratch_plan(b, proof(a), q); }, name);
+  }
+  auto bad_access = [&](std::vector<ScratchAccess> bad, const std::string &name) {
+    rejects([&] { plan_scratch(b, proof(bad)); }, name + " planner");
+    rejects([&] { validate_scratch_plan(b, proof(bad), p); }, name + " validator");
+  };
+  auto bad = a; bad[0].read_buffers = {2}; bad_access(bad, "forward read");
+  bad = a; bad[0].read_buffers = {1}; bad_access(bad, "read own destination");
+  bad = a; bad[0].read_buffers = {0,0}; bad_access(bad, "duplicate read");
+  bad = a; bad[1].read_buffers = {1,0}; bad_access(bad, "unordered reads");
+  bad = a; bad[0].read_buffers = {b.size()}; bad_access(bad, "read outside bindings");
+  bad = a; bad[0].read_buffers = {5}; bad_access(bad, "read output");
+  bad = a; bad[1].destination_buffer = 1; bad_access(bad, "duplicate producer");
+  bad = a; bad[0].destination_buffer = 0; bad_access(bad, "write input");
+  bad = a; ++bad[0].output_numel; bad_access(bad, "incomplete producer capacity");
+  bad = a; bad.erase(bad.begin()+2); bad_access(bad, "missing scratch producer");
+  bad_access({}, "empty proof is not absent proof");
+  for (int mutation = 0; mutation < 7; ++mutation) {
+    auto invalid = b;
+    if (mutation == 0) invalid[1].argument_index++;
+    if (mutation == 1) invalid[1].dtype = Dtype::INT;
+    if (mutation == 2) invalid[1].shape = {-1};
+    if (mutation == 3) invalid[1].shape = {INT_MAX,2};
+    if (mutation == 4) invalid[1].byte_size++;
+    if (mutation == 5) invalid[1].numel++;
+    if (mutation == 6) invalid[1].role = static_cast<BufferRole>(99);
+    rejects([&] { plan_scratch(invalid, proof(a)); }, "binding size/role planner " + std::to_string(mutation));
+    rejects([&] { validate_scratch_plan(invalid, proof(a), p); }, "binding size/role validator " + std::to_string(mutation));
+  }
+  auto overflow = distinct;
+  overflow.slot_bytes[0] = std::numeric_limits<size_t>::max();
+  overflow.slot_bytes[1] = std::numeric_limits<size_t>::max();
+  rejects([&] { validate_scratch_plan(b, std::nullopt, overflow); }, "physical total overflow");
+
+  std::vector<BufferBinding> zero = {binding(0,BufferRole::Input,0), binding(1,BufferRole::Scratch,0),
+                                     binding(2,BufferRole::Output,0)};
+  std::vector<ScratchAccess> empty;
+  auto z = plan_scratch(zero, proof(empty));
+  check(z.slot_bytes.empty() && z.binding_slots.size() == 3 &&
+        std::none_of(z.binding_slots.begin(),z.binding_slots.end(),[](auto s) { return s.has_value(); }),
+        "verified empty mapping retains all null arguments");
+  validate_scratch_plan(zero, proof(empty), z);
+  // Dead but produced buffers still own storage, with lifetime end at production.
+  auto dead = a; dead[1].read_buffers = {0}; dead[2].read_buffers = {0};
+  auto d = plan_scratch(b, proof(dead));
+  check(d.slot_bytes == std::vector<size_t>({64}) && d.binding_slots[1] == 0 &&
+        d.binding_slots[2] == 0 && d.binding_slots[3] == 0, "dead-result lifetime and growth");
+  validate_scratch_plan(b, proof(dead), d);
+  const std::vector<ScratchAccess> reordered = {{2,8,{0}}, {1,4,{0}}, {3,16,{1}}, {5,16,{3}}};
+  auto r = plan_scratch(b,proof(reordered));
+  check(r.slot_bytes == std::vector<size_t>({32,64}) && r.binding_slots[2] == 0 &&
+        r.binding_slots[1] == 0 && r.binding_slots[3] == 1,"allocation follows producer order, not binding order");
+  validate_scratch_plan(b,proof(reordered),r);
+}
+static void descriptors() {
+  int owner = 0, allocation = 0, foreign = 0;
+  auto b = binding(0,BufferRole::Input,3);
+  DeviceBufferDescriptor d{{3},Dtype::FLOAT,3,12,&owner,&allocation,128,true};
+  validate_device_buffer(b,d,&owner,true);
+  using Mutation = std::function<void(DeviceBufferDescriptor &)>;
+  const std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"dtype", [](auto &v) { v.dtype = Dtype::INT; }},
+    {"same-numel shape", [](auto &v) { v.shape = {1,3}; }},
+    {"numel", [](auto &v) { ++v.numel; }},
+    {"capacity", [](auto &v) { ++v.byte_size; }},
+    {"null allocation owner", [](auto &v) { v.allocation_owner = nullptr; }},
+    {"null address", [](auto &v) { v.address = 0; }},
+    {"overflow range", [](auto &v) { v.address = std::numeric_limits<uint64_t>::max()-4; }},
+    {"uninitialized input", [](auto &v) { v.initialized = false; }}
+  };
+  for (const auto &[name,mutate] : mutations) {
+    auto bad = d; mutate(bad);
+    rejects([&] { validate_device_buffer(b,bad,&owner,true); },"value descriptor " + name);
+  }
+  rejects([&] { validate_device_buffer(b,d,&foreign,true); },"value descriptor context identity");
+  rejects([&] { validate_device_buffer(b,d,nullptr,true); },"null expected context");
+  d.initialized = false; validate_device_buffer(b,d,&owner,false);
+  check(true,"output need not be initialized");
+  check(device_ranges_overlap(128,12,132,12) && device_ranges_overlap(132,12,128,12) &&
+        !device_ranges_overlap(128,12,140,12) && !device_ranges_overlap(128,0,128,12),
+        "device range overlap boundaries");
+  rejects([] { device_ranges_overlap(std::numeric_limits<uint64_t>::max()-1,4,8,4); },
+          "device overlap overflow");
+}
+static GeneratedKernel chain() {
+  auto x = std::make_shared<Tensor>(std::vector<int>{4,37},std::vector<float>(148,1.0f));
+  auto v = sum(x,{1},true);
+  for (int i = 0; i < 3; ++i) v = sum(v,{1},true);
+  GenerateOptions o{genType::CUDA}; o.optimize = false;
+  return generate(v,o);
+}
+static void verification() {
+  auto g = chain();
+  check(g.launches.size() == 4, "sharing fixture stages");
+  auto shared = prepare_cuda_access(g,true), distinct = prepare_cuda_access(g,false);
+  check(shared->verified_access() && !distinct->verified_access(), "verification is opt-in");
+  check(shared->logical_bytes() == 48 && shared->physical_bytes() == 32 &&
+        shared->allocation().slot_bytes.size() == 2 && distinct->physical_bytes() == 48,
+        "verified launch lifetimes");
+  auto manual = g; manual.source += "\n// manual source\n";
+  auto fallback = prepare_cuda_access(manual,true);
+  check(!fallback->verified_access() && fallback->physical_bytes() == 48,
+        "raw altered source remains supported without sharing");
+  manual = g; manual.plan = {};
+  fallback = prepare_cuda_access(manual,true);
+  check(!fallback->verified_access() && fallback->physical_bytes() == 48,
+        "planless scalar remains supported without sharing");
+  auto zero = generate(tensor({0},{}),{genType::CUDA});
+  auto z = prepare_cuda_access(zero,true);
+  check(z->verified_access() && z->logical_bytes() == 0 && z->physical_bytes() == 0 &&
+        z->allocation().slot_bytes.empty(), "verified empty program");
+  check(!prepare_cuda_access(zero,false)->verified_access(), "unrequested empty verification");
+  zero.plan = {};
+  check(!prepare_cuda_access(zero,true)->verified_access(), "absent empty proof");
+
+  using Mutation = std::function<void(GeneratedKernel &)>;
+  const std::vector<std::pair<std::string, Mutation>> mutations = {
+    {"entry_name", [](auto &k) { k.launches[0].entry_name += "x"; }},
+    {"grid_x", [](auto &k) { ++k.launches[0].grid_x; }},
+    {"block_x", [](auto &k) { k.launches[0].block_x = 32; }},
+    {"output_numel", [](auto &k) { ++k.launches[0].output_numel; }},
+    {"destination_buffer", [](auto &k) { k.launches[0].destination_buffer = 0; }},
+    {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
+    {"lhs_buffer", [](auto &k) { k.launches[0].lhs_buffer = 1; }},
+    {"rhs_buffer", [](auto &k) { k.launches[0].rhs_buffer = 1; }},
+    {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
+    {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuOutputBlock; }},
+    {"tile_m", [](auto &k) { k.launches[0].schedule.tile_m = 16; }},
+    {"tile_n", [](auto &k) { k.launches[0].schedule.tile_n = 16; }},
+    {"tile_k", [](auto &k) { k.launches[0].schedule.tile_k = 16; }},
+    {"output_block", [](auto &k) { k.launches[0].schedule.output_block = 32; }},
+    {"reduction_chunk", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+    {"missing launch", [](auto &k) { k.launches.pop_back(); }},
+    {"missing plan stage", [](auto &k) { k.plan.stages.pop_back(); }},
+    {"incomplete plan", [](auto &k) { k.plan.root.reset(); }},
+    {"binding argument", [](auto &k) { ++k.bindings[0].argument_index; }},
+    {"binding identity", [](auto &k) { k.bindings[0].input = std::make_shared<Tensor>(std::vector<int>{4,37},std::vector<float>(148)); }},
+    {"non-input owner", [](auto &k) { k.bindings.back().input = k.bindings.front().input; }},
+    {"binding dtype", [](auto &k) { k.bindings[0].dtype = Dtype::INT; }},
+    {"binding bytes", [](auto &k) { ++k.bindings[0].byte_size; }},
+    {"binding count", [](auto &k) { ++k.bindings[0].numel; }}
+  };
+  for (const auto &[name, mutate] : mutations) for (bool reuse : {false,true}) {
+    auto bad = chain(); mutate(bad);
+    rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
+  }
+  for (int chunk : {0,32}) {
+    auto reduction = chain();
+    check(force_test_schedule(reduction,cuda_reduction_schedule(chunk)) == 4, "reduction fixture");
+    check(prepare_cuda_access(reduction,true)->verified_access(), "verified step5 reduction " + std::to_string(chunk));
+    auto bad = reduction; bad.plan = {};
+    rejects([&] { prepare_cuda_access(bad,true); }, "planless CudaReduction stays rejected");
+    bad = reduction; bad.launches[0].block_x = chunk ? 32 : 256;
+    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch geometry matters");
+    bad = reduction; bad.launches[0].schedule.reduction_chunk = chunk ? 0 : 32;
+    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch chunk matters");
+  }
+  auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
+  auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));
+  auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));
+  check(prepare_cuda_access(tile,true)->verified_access(), "verified tiled source");
+  {
+    auto bad = tile; std::swap(bad.launches[0].lhs_buffer,bad.launches[0].rhs_buffer);
+    rejects([&] { prepare_cuda_access(bad,true); },"same-shape tiled operand identities");
+  }
+  for (int mutation = 0; mutation < 6; ++mutation) {
+    auto bad = tile;
+    if (mutation == 0) bad.launches[0].schedule.tile_m = 8;
+    if (mutation == 1) bad.launches[0].schedule.tile_n = 8;
+    if (mutation == 2) bad.launches[0].schedule.tile_k = 8;
+    if (mutation == 3) bad.launches[0].lhs_buffer = bad.launches[0].rhs_buffer;
+    if (mutation == 4) bad.launches[0].rhs_buffer = bad.launches[0].lhs_buffer;
+    if (mutation == 5) ++bad.launches[0].shared_bytes;
+    rejects([&] { prepare_cuda_access(bad,true); },"tiled launch agreement " + std::to_string(mutation));
+  }
+  tile.plan = {};
+  check(!prepare_cuda_access(tile,true)->verified_access(), "planless tiled compatibility");
+
+  auto slots = shared->allocation().binding_slots;
+  auto bytes = shared->allocation().slot_bytes;
+  g.plan.root->shape = {-1}; g.plan.root->src.clear();
+  g.plan.stages.clear(); g.plan.buffer_specs.clear(); g.launches.clear(); g.bindings.clear();
+  check(shared->verified_access() && shared->allocation().binding_slots == slots &&
+        shared->allocation().slot_bytes == bytes && shared->physical_bytes() == 32,
+        "prepared access owns immutable values after public DAG mutation");
+  auto stale = generate(tensor({1},{3}) + tensor(1.0f),{genType::CUDA});
+  std::vector<IOpPtr> pending{stale.plan.root};
+  bool changed = false;
+  while (!pending.empty()) {
+    auto n = pending.back(); pending.pop_back();
+    if (n->op == Op::CONST && n->dtype == Dtype::FLOAT) { n->arg = -0.0f; changed = true; break; }
+    pending.insert(pending.end(),n->src.begin(),n->src.end());
+  }
+  check(changed, "stale constant fixture");
+  check(!prepare_cuda_access(stale,true)->verified_access(), "mutation before preparation cannot reuse stale source proof");
+}
+static void deep_snapshot() {
+  auto v = tensor({1},{1});
+  for (int i = 0; i < 20000; ++i) v = v + v;
+  GenerateOptions options{genType::CUDA}; options.optimize = false;
+  auto g = generate(v,options);
+  auto access = prepare_cuda_access(g,true);
+  check(access->verified_access(), "iterative deep shared DAG snapshot preserves sharing");
+}
+int main() {
+  static_assert(std::is_nothrow_copy_constructible_v<CudaContext>);
+  static_assert(std::is_nothrow_move_constructible_v<CudaContext>);
+  static_assert(!std::is_copy_constructible_v<CudaDeviceBuffer>);
+  static_assert(std::is_nothrow_move_constructible_v<CudaDeviceBuffer>);
+  static_assert(std::is_nothrow_move_assignable_v<CudaDeviceBuffer>);
+  try {
+    allocations(); descriptors(); verification(); deep_snapshot();
+#if !INTELLECT_ENABLE_CUDA
+    rejects([] { CudaContext::create(); }, "disabled context API");
+    cuda_detail::test::ScopedDriverProbe probe;
+    auto counts = probe.counters();
+    check(std::all_of(counts.calls.begin(),counts.calls.end(),[](auto n) { return n == 0; }) &&
+          !counts.htod_bytes && !counts.dtoh_bytes, "CUDA-off tests do no driver work");
+#endif
+    std::cout << "CUDA access: " << checks << " checks passed\n"; return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "CUDA access failure after " << checks << " checks: " << e.what() << '\n'; return 1;
+  }
+}

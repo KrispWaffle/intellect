@@ -28,7 +28,8 @@ def digest(path):
 
 def sources():
     paths = [ROOT / "CMakeLists.txt"]
-    for directory in ("src", "examples", "cmake"):
+    # tests/ holds the host references and numeric corpus the benchmarks compile.
+    for directory in ("src", "examples", "cmake", "tests"):
         paths += [p for p in (ROOT / directory).rglob("*")
                   if p.suffix in (".cpp", ".hpp", ".cmake", ".txt")]
     return {str(p.relative_to(ROOT)): digest(p) for p in sorted(paths)}
@@ -149,7 +150,7 @@ def main():
                                         end_to_end_gflops=statistics.median(rates), gpu_gflops="",
                                         wall_ms="", gpu_ms=""))
                     write_csv(out / "cpu-samples.csv", cpu_rows)
-        spec = importlib.util.spec_from_file_location("cuda_checks", ROOT / "examples/test_cuda_bench.py")
+        spec = importlib.util.spec_from_file_location("cuda_checks", ROOT / "tests/examples/test_cuda_bench.py")
         checks = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checks)
         for order, schedules in (("forward", "baseline,default"), ("reverse", "default,baseline")):

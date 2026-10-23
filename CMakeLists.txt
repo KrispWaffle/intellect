@@ -6,7 +6,7 @@ file(REAL_PATH "${CMAKE_CURRENT_BINARY_DIR}" intellect_binary_dir)
 if(intellect_source_dir STREQUAL intellect_binary_dir)
     message(FATAL_ERROR "Use an out-of-source build: cmake -S . -B build/debug")
 endif()
-foreach(directory src tools cmake examples .git)
+foreach(directory src tools tests cmake examples .git)
     set(protected_dir "${intellect_source_dir}/${directory}")
     cmake_path(IS_PREFIX protected_dir "${intellect_binary_dir}" NORMALIZE is_protected)
     if(is_protected)
@@ -85,6 +85,9 @@ if(INTELLECT_ENABLE_CUDA)
 endif()
 set_target_properties(intellect_core PROPERTIES CXX_EXTENSIONS OFF)
 
+include(cmake/Sanitizers.cmake)
+intellect_enable_sanitizers(intellect_core)
+
 # Default compilers for JitKernel when JitOptions::compiler is empty. They are
 # baked into the library, independent of BUILD_TESTING. Set one to OFF to
 # leave it unconfigured, so the JIT searches PATH at run time instead.
@@ -109,15 +112,16 @@ target_link_libraries(intellect PRIVATE intellect::intellect)
 intellect_configure_cuda_target(intellect)
 set_target_properties(intellect PROPERTIES CXX_EXTENSIONS OFF)
 
+option(INTELLECT_BUILD_EXAMPLES "Build the programs in examples/" ${PROJECT_IS_TOP_LEVEL})
+include(cmake/Testing.cmake)
 include(CTest)
 if(BUILD_TESTING)
     target_compile_definitions(intellect_core PRIVATE INTELLECT_CUDA_TEST_HOOKS=1)
-    include(cmake/Tests.cmake)
+    add_subdirectory(tests)
 endif()
 
 include(cmake/CudaTuneFingerprint.cmake)
 
-option(INTELLECT_BUILD_EXAMPLES "Build the programs in examples/" ${PROJECT_IS_TOP_LEVEL})
 if(INTELLECT_BUILD_EXAMPLES)
     add_subdirectory(examples)
 endif()

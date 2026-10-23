@@ -14,4 +14,3 @@ driver.cpp
 __pycache__/
 /tools/*
 !/tools/run_cuda_test.py
-!/tools/test_cuda_runner.py

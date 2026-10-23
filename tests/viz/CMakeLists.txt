@@ -1,0 +1,14 @@
+# VIZ traces: in-process checks, then test_viz.py validates the files written.
+# VIZ=0 so a VIZ=1 shell cannot turn tracing on behind the test's back.
+intellect_add_test_program(intellect_viz_tests SOURCES viz_tests.cpp)
+intellect_test_work_dir(out viz-test)
+intellect_add_test(viz TIMEOUT 300 LABELS viz jit
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_viz.py"
+        --exe "$<TARGET_FILE:intellect_viz_tests>" --out "${out}" --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES ENVIRONMENT "VIZ=0")
+
+# The viewer page's layout code, when Node.js is available.
+if(INTELLECT_TEST_NODE)
+    intellect_add_test(viz.layout TIMEOUT 60 LABELS viz unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_layout.cjs")
+endif()

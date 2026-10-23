@@ -1,5 +1,5 @@
 #include "intellect.hpp"
-#include "tests/numeric_cases.hpp"
+#include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>

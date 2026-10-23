@@ -18,26 +18,82 @@
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "sanitize",
+      "displayName": "Debug with ASan and UBSan (GCC/Clang on Linux or macOS)",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/sanitize",
+      "cacheVariables": { "INTELLECT_ENABLE_SANITIZERS": true }
+    },
+    {
+      "name": "ci",
+      "hidden": true,
+      "description": "Ninja, LLVM tests required, examples off. Compilers come from the command line.",
+      "generator": "Ninja",
+      "cacheVariables": {
+        "INTELLECT_REQUIRE_LLVM": true,
+        "INTELLECT_BUILD_EXAMPLES": false
+      }
+    },
+    {
+      "name": "ci-debug",
+      "displayName": "CI Debug",
+      "inherits": ["ci", "debug"],
+      "binaryDir": "${sourceDir}/build/ci-debug"
+    },
+    {
+      "name": "ci-release",
+      "displayName": "CI Release",
+      "inherits": ["ci", "release"],
+      "binaryDir": "${sourceDir}/build/ci-release"
+    },
+    {
+      "name": "ci-sanitize",
+      "displayName": "CI Debug with ASan and UBSan",
+      "inherits": ["ci", "sanitize"],
+      "binaryDir": "${sourceDir}/build/ci-sanitize"
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "release", "configuration": "Release" }
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "sanitize", "configurePreset": "sanitize", "configuration": "Debug" },
+    { "name": "ci-debug", "configurePreset": "ci-debug", "configuration": "Debug" },
+    { "name": "ci-release", "configurePreset": "ci-release", "configuration": "Release" },
+    { "name": "ci-sanitize", "configurePreset": "ci-sanitize", "configuration": "Debug" }
   ],
   "testPresets": [
     {
-      "name": "debug",
-      "configurePreset": "debug",
-      "configuration": "Debug",
+      "name": "base",
+      "hidden": true,
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error" }
     },
     {
-      "name": "release",
-      "configurePreset": "release",
-      "configuration": "Release",
-      "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error" }
+      "name": "sanitizer-environment",
+      "hidden": true,
+      "description": "Abort (SIGABRT, not exit 1) with stacks at the first report; UBSan is also non-recoverable at build time.",
+      "environment": {
+        "ASAN_OPTIONS": "abort_on_error=1:strict_init_order=1:check_initialization_order=1",
+        "UBSAN_OPTIONS": "abort_on_error=1:print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    { "name": "debug", "inherits": "base", "configurePreset": "debug", "configuration": "Debug" },
+    { "name": "release", "inherits": "base", "configurePreset": "release", "configuration": "Release" },
+    {
+      "name": "sanitize",
+      "inherits": ["base", "sanitizer-environment"],
+      "configurePreset": "sanitize",
+      "configuration": "Debug"
+    },
+    { "name": "ci-debug", "inherits": "base", "configurePreset": "ci-debug", "configuration": "Debug" },
+    { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release", "configuration": "Release" },
+    {
+      "name": "ci-sanitize",
+      "inherits": ["base", "sanitizer-environment"],
+      "configurePreset": "ci-sanitize",
+      "configuration": "Debug"
     }
   ]
 }

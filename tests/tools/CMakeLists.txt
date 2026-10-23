@@ -1,0 +1,23 @@
+# Python checks of tools/ (the build wrapper, the CTest runners and their CLI
+# harnesses' sanitizer-report rejection), of the
+# benchmark capture's source fingerprint in scripts/record_performance.py, of
+# the registration helpers in cmake/Testing.cmake, and of the registered suite
+# itself: labels, timeouts, fixtures, GPU locks and paths.
+intellect_test_work_dir(scratch tool-tests)
+foreach(suite build runner cuda_runner record_performance cli_harness)
+    intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_${suite}.py"
+            "${scratch}/${suite}")
+endforeach()
+
+intellect_add_test(tools.cmake_helpers TIMEOUT 120 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cmake_helpers.py"
+        --cmake "${CMAKE_COMMAND}" --ctest "${CMAKE_CTEST_COMMAND}" "${scratch}/cmake_helpers")
+
+string(REPLACE ";" "," suites "${INTELLECT_TEST_SUITES}")
+intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/suite_policy.py"
+        --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
+        --suites "${suites}")
+intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")

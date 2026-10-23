@@ -1,0 +1,125 @@
+# Runs the programs in examples/ and checks their output. The examples build
+# without tests; this file only registers them, from the examples' build directory.
+set(example_dir "${PROJECT_BINARY_DIR}/examples")
+add_dependencies(check example_simple example_basic example_basic_jit example_backends example_ir
+    example_emit_program example_jit example_matmul_bench example_matmul_bench_aot example_execution
+    example_linear_regression example_mnist example_spiral example_viz example_cpu_schedule_bench
+    example_cuda example_cuda_bench example_cuda_matmul_bench example_cuda_residency_bench
+    example_cuda_tuning example_schedule)
+
+# Source and IR printers.
+intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_basic
+    PROPERTIES PASS_REGULAR_EXPRESSION "arg3: out \\(output, 6 floats, 24 bytes\\)")
+intellect_add_test(example.backends TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_backends
+    PROPERTIES PASS_REGULAR_EXPRESSION "x86-64 assembly \\(Windows\\), optimized")
+intellect_add_test(example.ir TIMEOUT 60 LABELS examples schedule WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_ir
+    PROPERTIES PASS_REGULAR_EXPRESSION "Stage plan, optimized, CUDA, Default")
+intellect_test_work_dir(emit_dir examples/emit_program-test)
+intellect_add_test(example.emit_program TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
+    COMMAND "${CMAKE_COMMAND}" "-DGENERATOR=$<TARGET_FILE:example_emit_program>"
+        "-DCC=${INTELLECT_TEST_CC}" "-DWORK_DIR=${emit_dir}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/run_emit_program.cmake"
+    PROPERTIES PASS_REGULAR_EXPRESSION "^-2 -2 10 4 10\n$")
+
+# Native JIT and training.
+intellect_test_work_dir(execution_dir examples/execution-test)
+intellect_add_test(example.execution TIMEOUT 90 LABELS examples execution jit
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_execution --compiler "${INTELLECT_TEST_CC}" --work-root "${execution_dir}/c"
+    PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+if(INTELLECT_CLANG)
+    intellect_add_test(example.execution.llvm TIMEOUT 90 LABELS examples execution jit llvm
+        WORKING_DIRECTORY "${example_dir}"
+        COMMAND example_execution --backend llvm --compiler "${INTELLECT_CLANG}"
+            --work-root "${execution_dir}/llvm"
+        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+endif()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    intellect_add_test(example.execution.asm TIMEOUT 90 LABELS examples execution jit asm
+        WORKING_DIRECTORY "${example_dir}"
+        COMMAND example_execution --backend asm --compiler "${INTELLECT_TEST_CC}"
+            --work-root "${execution_dir}/asm"
+        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+endif()
+intellect_add_test(example.simple TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_simple PROPERTIES PASS_REGULAR_EXPRESSION "11 22 33")
+intellect_add_test(example.basic_jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_basic_jit PROPERTIES PASS_REGULAR_EXPRESSION "10 40 90")
+intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_linear_regression PROPERTIES PASS_REGULAR_EXPRESSION "Recovered the true weights")
+# Random-data mode only: training on MNIST needs the dataset.
+intellect_add_test(example.mnist TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_mnist PROPERTIES PASS_REGULAR_EXPRESSION "Loss decreased")
+intellect_add_test(example.spiral TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_spiral PROPERTIES PASS_REGULAR_EXPRESSION "The MLP separated the spiral")
+intellect_add_test(example.viz TIMEOUT 120 LABELS examples jit viz WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_viz example-viz.html PROPERTIES PASS_REGULAR_EXPRESSION "Wrote example-viz.html")
+intellect_test_work_dir(jit_dir examples/jit-test)
+intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_jit "${jit_dir}" "${INTELLECT_TEST_CC}"
+    PROPERTIES PASS_REGULAR_EXPRESSION "55 118")
+
+# CPU benchmarks, at smoke sizes.
+intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
+intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
+        --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
+    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_matmul_bench_aot --reports 1 --threads 2
+    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+set(cpu_bench_clang)
+if(INTELLECT_CLANG)
+    list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
+endif()
+intellect_test_work_dir(cpu_bench_dir examples/cpu-schedule-bench-test)
+intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit schedule
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+        --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_bench_dir}"
+        --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang})
+
+# CUDA benchmark and tuning command lines, without a GPU.
+intellect_add_test(example.cuda_bench_cli TIMEOUT 30 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+        --exe "$<TARGET_FILE:example_cuda_bench>" --cli-only)
+intellect_add_test(example.cuda_residency_bench_cli TIMEOUT 60 LABELS examples cuda source
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_cuda_residency_bench --self-test --smoke)
+
+# CUDA examples on a GPU. These five are also registered without
+# INTELLECT_ENABLE_CUDA; tools/run_cuda_test.py skips them without a CUDA runtime.
+intellect_add_cuda_test(example.cuda example_cuda TIMEOUT 90 LABELS examples cuda
+    WORKING_DIRECTORY "${example_dir}")
+intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
+    TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
+intellect_add_cuda_test(example.schedule example_schedule TIMEOUT 60 LABELS examples cuda schedule
+    WORKING_DIRECTORY "${example_dir}" PROPERTIES PASS_REGULAR_EXPRESSION "Both schedules passed")
+intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
+    ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
+intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning TIMEOUT 180 LABELS examples cuda
+    WORKING_DIRECTORY "${example_dir}")
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0
+        TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23" FIXTURES_REQUIRED cuda_driver)
+
+    # The benchmark smoke runs through test_cuda_bench.py, which validates its artifacts.
+    set(bench_required)
+    if(INTELLECT_REQUIRE_CUDA_TESTS)
+        list(APPEND bench_required --require)
+    endif()
+    intellect_test_work_dir(cache cuda-cache)
+    intellect_test_work_dir(cuda_bench_dir examples/cuda-bench-test)
+    intellect_add_test(example.cuda_bench GPU TIMEOUT 120 LABELS examples cuda
+        WORKING_DIRECTORY "${example_dir}"
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
+            --bin-dir "${CUDAToolkit_BIN_DIR}" --cache "${cache}" --hardware ${bench_required}
+            -- "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+            --exe "$<TARGET_FILE:example_cuda_bench>" --work-dir "${cuda_bench_dir}" ${bench_required}
+        PROPERTIES SKIP_RETURN_CODE 77)
+endif()

@@ -1,0 +1,303 @@
+// New ops, autograd and nn. --clang adds LLVM; ASM and CUDA are source only.
+#include "intellect.hpp"
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using TensorPtr = std::shared_ptr<Tensor>;
+
+namespace {
+int failures = 0;
+CompileOptions base_options;
+
+void check(bool ok, const std::string &what) {
+  if (!ok) {
+    failures++;
+    std::printf("FAIL %s\n", what.c_str());
+  }
+}
+
+template <class F> void expect_throw(F &&f, const std::string &what) {
+  try {
+    f();
+  } catch (const std::exception &) {
+    return;
+  }
+  check(false, what + " did not throw");
+}
+
+bool close(const std::vector<float> &got, const std::vector<float> &want,
+           float tol) {
+  if (got.size() != want.size())
+    return false;
+  for (size_t i = 0; i < got.size(); i++)
+    if (!(std::fabs(got[i] - want[i]) <= tol * std::max(1.0f, std::fabs(want[i]))))
+      return false;
+  return true;
+}
+
+std::string show(const std::vector<float> &values) {
+  std::string out;
+  for (float v : values)
+    out += " " + std::to_string(v);
+  return out;
+}
+
+std::vector<float> run(const TensorPtr &e, Backend backend = Backend::C) {
+  CompileOptions o = base_options;
+  o.backend = backend;
+  return Kernel::compile(e, o).run();
+}
+
+void expect(const std::string &name, Backend backend, const TensorPtr &e,
+            const std::vector<float> &want, float tol = 0) {
+  auto got = run(e, backend);
+  check(close(got, want, tol), name + (backend == Backend::C ? " (C):" : " (LLVM):") +
+                                   show(got));
+}
+
+void ops(Backend be) {
+  auto a = tensor({2, 3}, {1, -2, 3, 0, 5, -6});
+  auto p = tensor({2, 3}, {1, 2, 4, 8, 16, 0.5f});
+  std::vector<float> e, l, s;
+  for (float v : {1.f, 2.f, 4.f, 8.f, 16.f, .5f}) {
+    e.push_back(std::exp(v));
+    l.push_back(std::log(v));
+    s.push_back(std::sqrt(v));
+  }
+  expect("exp", be, exp(p), e, 1e-6f);
+  expect("log", be, log(p), l, 1e-6f);
+  expect("sqrt", be, sqrt(p), s);
+  expect("relu", be, relu(a), {1, 0, 3, 0, 5, 0});
+  expect("maximum broadcast", be, maximum(a, tensor({3}, {0, 0, 4})), {1, 0, 4, 0, 5, 4});
+  expect("minimum", be, minimum(a, tensor(0.0f)), {0, -2, 0, 0, 0, -6});
+  expect("less", be, less(a, tensor(1.0f)), {0, 1, 0, 1, 0, 1});
+  expect("equal", be, equal(a, tensor({3}, {1, 5, 3})), {1, 0, 1, 0, 1, 0});
+  expect("negate", be, -a, {-1, 2, -3, 0, -5, 6});
+  expect("transpose", be, transpose(a), {1, 0, -2, 5, 3, -6});
+  expect("transpose expression", be, transpose(a + a), {2, 0, -4, 10, 6, -12});
+  expect("reshape expression", be, reshape(a * tensor(2.0f), {3, -1}),
+         {2, -4, 6, 0, 10, -12});
+  expect("flatten", be, flatten(tensor({2, 1, 2}, {1, 2, 3, 4}), 1) + tensor({2}, {10, 20}),
+         {11, 22, 13, 24});
+  auto c = tensor({2, 3, 2}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
+  expect("permute rank 3", be, permute(c, {2, 0, 1}), {0, 2, 4, 6, 8, 10, 1, 3, 5, 7, 9, 11});
+  expect("expand root", be, expand(tensor({3}, {1, 2, 3}), {2, 3}), {1, 2, 3, 1, 2, 3});
+  expect("expand constant", be, expand(tensor(7.0f), {2}), {7, 7});
+  expect("expand into matmul", be,
+         matmul(expand(tensor({1, 2}, {1, 1}), {3, 2}), tensor({2, 1}, {2, 3})), {5, 5, 5});
+  expect("softmax rows", be,
+         sum(exp(a - max(a, {1}, true)) / sum(exp(a - max(a, {1}, true)), {1}, true), {1}),
+         {1, 1}, 1e-6f);
+}
+
+void source_only() {
+  GenerateOptions g;
+  g.backend = genType::ASM;
+  auto x = tensor({3}, {1, 4, 9});
+  auto asm_source = generate(sqrt(x) + less(x, tensor(5.0f)) + equal(x, tensor(4.0f)), g).source;
+  check(asm_source.find("sqrtss") != std::string::npos, "asm sqrt uses sqrtss");
+  check(asm_source.find("seta") != std::string::npos, "asm less uses seta");
+  expect_throw([&] { generate(exp(x), g); }, "asm exp");
+  expect_throw([&] { generate(log(x), g); }, "asm log");
+
+  g.backend = genType::CUDA;
+  auto cuda = generate(transpose(exp(tensor({2, 2}, {1, 2, 3, 4}))) + sum(less(x, x)), g);
+  check(cuda.source.find("expf") != std::string::npos, "cuda exp uses expf");
+  check(!cuda.launches.empty(), "cuda launches");
+}
+
+void errors() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  expect_throw([&] { reshape(a, {4, 2}); }, "reshape to another size");
+  expect_throw([&] { reshape(a, {-1, -1}); }, "reshape with two -1");
+  expect_throw([&] { permute(a, {0, 0}); }, "permute repeating an axis");
+  expect_throw([&] { expand(a, {3, 3}); }, "expand to an incompatible shape");
+  expect_throw([&] { (a + a)->values(); }, "values() of an expression");
+  expect_throw([&] { gradients(a + a, {a}); }, "gradients of a non-scalar");
+}
+
+// Central differences against the analytic gradient.
+void gradcheck(const std::string &name, const std::vector<TensorPtr> &params,
+               const TensorPtr &loss) {
+  auto grads = gradients(loss, params);
+  Kernel k = Kernel::compile(loss, base_options);
+  for (size_t p = 0; p < params.size(); p++) {
+    auto analytic = run(grads[p]);
+    auto v = params[p]->values();
+    for (size_t i = 0; i < v.size(); i++) {
+      float keep = v[i], h = 1e-2f;
+      v[i] = keep + h;
+      float up = k.run()[0];
+      v[i] = keep - h;
+      float down = k.run()[0];
+      v[i] = keep;
+      float numeric = (up - down) / (2 * h);
+      check(std::fabs(numeric - analytic[i]) <= 2e-2f * std::max(1.0f, std::fabs(numeric)),
+            "gradient " + name + " parameter " + std::to_string(p) + "[" +
+                std::to_string(i) + "]: analytic " + std::to_string(analytic[i]) +
+                ", numeric " + std::to_string(numeric));
+    }
+  }
+}
+
+void autograd() {
+  auto a = tensor({2, 3}, {0.5f, -1.2f, 0.3f, 0.9f, -0.4f, 1.1f});
+  auto b = tensor({3}, {0.7f, 1.3f, -0.6f});
+  auto w = tensor({3, 2}, {0.2f, -0.5f, 0.8f, 0.1f, -0.3f, 0.6f});
+  auto pos = tensor({2, 3}, {0.5f, 1.2f, 0.3f, 0.9f, 2.4f, 1.1f});
+  gradcheck("add/mul broadcast", {a, b}, sum((a + b) * a * b));
+  gradcheck("sub/div", {a, pos}, sum((a - pos) / pos));
+  gradcheck("matmul", {a, w}, sum(matmul(a, w) * matmul(a, w)));
+  gradcheck("vector matmul", {b, w}, sum(matmul(b, w)));
+  gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
+  gradcheck("relu", {a}, sum(relu(a) * a));
+  gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
+  gradcheck("mean axis", {a}, sum(mean(a * a, {1})));
+  gradcheck("max", {a}, sum(max(a, {1}) * tensor(3.0f)));
+  gradcheck("transpose/reshape", {a, w},
+            sum(matmul(transpose(a), reshape(w, {2, 3})) * tensor({3}, {1, 2, 3})));
+  gradcheck("permute/expand", {b},
+            sum(permute(expand(b, {2, 3}), {1, 0}) * tensor({3, 2}, {1, 2, 3, 4, 5, 6})));
+  auto labels = tensor({2}, {1, 2});
+  gradcheck("cross-entropy", {a}, nn::sparse_categorical_crossentropy(a, labels));
+
+  check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
+        "unused parameter gets a zero gradient");
+  check(gradients(sum(a), {}).empty(), "no parameters, no gradients");
+  auto z = tensor({2}, {0, 1});
+  check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1},
+        "relu(0) has gradient 0");
+}
+
+float host_nll(const std::vector<float> &row, int label) {
+  float m = row[0];
+  for (float v : row)
+    m = std::max(m, v);
+  float s = 0;
+  for (float v : row)
+    s += std::exp(v - m);
+  return -(row[label] - m - std::log(s));
+}
+
+void nn_module() {
+  auto logits = tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2});
+  auto rows = run(sum(exp(nn::log_softmax(logits)), {1}));
+  check(close(rows, {1, 1, 1}, 1e-6f), "log_softmax rows normalize:" + show(rows));
+  auto labels = tensor({3}, {3, 0, 2});
+  float want = (host_nll({1, 2, 3, 4}, 3) + host_nll({-1, 0, 1, 0}, 0) +
+                host_nll({2, 2, 2, 2}, 2)) / 3;
+  auto loss = run(nn::sparse_categorical_crossentropy(logits, labels));
+  check(close(loss, {want}, 1e-6f), "cross-entropy value:" + show(loss));
+  expect_throw([&] { nn::sparse_categorical_crossentropy(logits, tensor({2}, {0, 1})); },
+               "cross-entropy with mismatched labels");
+
+  nn::manual_seed(3);
+  auto r1 = nn::rand({64});
+  nn::manual_seed(3);
+  auto r2 = nn::rand({64});
+  bool same = true, in_range = true;
+  for (size_t i = 0; i < 64; i++) {
+    same = same && r1->values()[i] == r2->values()[i];
+    in_range = in_range && r1->values()[i] >= 0 && r1->values()[i] < 1;
+  }
+  check(same, "manual_seed repeats rand");
+  check(in_range, "rand in [0, 1)");
+  auto k = nn::kaiming_uniform({600, 10}, 0.0f);
+  float bound = std::sqrt(6.0f / 600), biggest = 0;
+  for (float v : k->values())
+    biggest = std::max(biggest, std::fabs(v));
+  check(biggest <= bound && biggest > 0.9f * bound, "kaiming_uniform bound");
+  expect_throw([] { nn::kaiming_uniform({5}); }, "kaiming_uniform of a vector");
+
+  auto p = tensor({2}, {1, 1});
+  expect_throw([&] { nn::SGD({p + p}); }, "optimizer over an expression");
+  expect_throw([&] { nn::SGD({p, p}); }, "optimizer listing a parameter twice");
+
+  auto x = tensor({2}, {1, 2});
+  auto y = tensor({2}, {3, -1});
+  {
+    auto w = tensor({2}, {0.5f, 0.5f});
+    nn::SGD sgd({w}, 0.1f);
+    auto d = w * x - y;
+    auto step = sgd.compile(sum(d * d), base_options);
+    float first = step();
+    check(close({first}, {6.25f + 4}, 1e-6f), "SGD returns the loss before the update");
+    // 0.5 - 0.1 * 2x(0.5x - y)
+    check(close({w->values()[0], w->values()[1]}, {1.0f, -0.3f}, 1e-6f), "SGD update");
+  }
+  {
+    auto w = tensor({2}, {0.5f, 0.5f});
+    float lr = 0.05f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+    nn::Adam adam({w}, lr, b1, b2, eps);
+    auto d = w * x - y;
+    auto step = adam.compile(sum(d * d), base_options);
+    double hw[2] = {0.5, 0.5}, m[2] = {0, 0}, v[2] = {0, 0};
+    for (int t = 1; t <= 5; t++) {
+      step();
+      for (int i = 0; i < 2; i++) {
+        double xi = x->values()[i], g = 2 * xi * (hw[i] * xi - y->values()[i]);
+        m[i] = b1 * m[i] + (1 - b1) * g;
+        v[i] = b2 * v[i] + (1 - b2) * g * g;
+        hw[i] -= lr * (m[i] / (1 - std::pow(b1, t))) /
+                 (std::sqrt(v[i] / (1 - std::pow(b2, t))) + eps);
+      }
+    }
+    check(adam.steps() == 5, "Adam counts steps");
+    check(close({w->values()[0], w->values()[1]}, {float(hw[0]), float(hw[1])}, 1e-5f),
+          "Adam matches the host reference:" + show({w->values()[0], w->values()[1]}) +
+              " vs " + show({float(hw[0]), float(hw[1])}));
+    x->values()[0] = 0;
+    x->values()[1] = 0;
+    float zero_x = step();
+    check(close({zero_x}, {9 + 1}, 1e-6f), "step reads updated inputs");
+  }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  fs::path root = fs::temp_directory_path() / "intellect-nn-tests";
+  std::string cc, clang;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (i + 1 < argc && a == "--work-root")
+      root = argv[++i];
+    else if (i + 1 < argc && a == "--cc")
+      cc = argv[++i];
+    else if (i + 1 < argc && a == "--clang")
+      clang = argv[++i];
+    else {
+      std::fprintf(stderr, "usage: intellect_nn_tests [--work-root DIR] [--cc CC] [--clang CLANG]\n");
+      return 2;
+    }
+  }
+  try {
+    fs::create_directories(root);
+    base_options = CompileOptions{Device::cpu()};
+    base_options.native.work_root = root;
+    if (!cc.empty())
+      base_options.native.compiler = cc;
+    ops(Backend::C);
+    if (!clang.empty()) {
+      CompileOptions keep = base_options;
+      base_options.native.compiler = clang;
+      ops(Backend::LLVM);
+      base_options = keep;
+    } else {
+      std::puts("LLVM checks skipped (no --clang)");
+    }
+    source_only();
+    errors();
+    autograd();
+    nn_module();
+  } catch (const std::exception &e) {
+    std::printf("FAIL unexpected exception: %s\n", e.what());
+    failures++;
+  }
+  std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
+  return failures != 0;
+}

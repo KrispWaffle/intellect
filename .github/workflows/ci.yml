@@ -1,0 +1,120 @@
+# CPU build and full test suite on Linux, plus an ASan/UBSan build of the host
+# code. No CUDA toolkit or GPU: CUDA source tests run, hardware tests are not
+# registered. See docs/testing.md#continuous-integration.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-13-debug
+            preset: ci-debug
+            cxx: /usr/bin/g++-13
+            cc: /usr/bin/gcc-13
+            packages: gcc-13 g++-13
+          - name: clang-18-release
+            preset: ci-release
+            cxx: /usr/bin/clang++-18
+            cc: /usr/bin/clang-18
+            packages: ""
+          - name: clang-18-asan-ubsan
+            preset: ci-sanitize
+            cxx: /usr/bin/clang++-18
+            cc: /usr/bin/clang-18
+            packages: libclang-rt-18-dev
+    env:
+      BUILD_DIR: build/${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build python3 nodejs clang-18 ${{ matrix.packages }}
+          cmake --version
+          ninja --version
+          python3 --version
+          node --version
+          "${{ matrix.cxx }}" --version
+          /usr/bin/clang-18 --version
+
+      # Both the C++ compiler and the compilers for generated code are explicit,
+      # so nothing depends on what the runner image puts first on PATH.
+      - name: Configure
+        run: |
+          cmake --preset "${{ matrix.preset }}" \
+            -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
+            -DINTELLECT_TEST_CC="${{ matrix.cc }}" \
+            -DINTELLECT_JIT_CC="${{ matrix.cc }}" \
+            -DINTELLECT_CLANG=/usr/bin/clang-18 \
+            -DINTELLECT_JIT_CLANG=/usr/bin/clang-18 \
+            -DINTELLECT_TEST_NODE="$(command -v node)"
+          # The viewer layout test is registered only when Node.js is found.
+          ctest --preset "${{ matrix.preset }}" -N -R '^viz[.]layout$' | grep -q 'Total Tests: 1'
+
+      - name: Build
+        run: cmake --build --preset "${{ matrix.preset }}" --parallel "$(nproc)"
+
+      - name: Test
+        timeout-minutes: 40
+        run: |
+          ctest --preset "${{ matrix.preset }}" --parallel "$(nproc)" \
+            --output-junit "$GITHUB_WORKSPACE/$BUILD_DIR/ctest-junit.xml"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.name }}
+          path: |
+            ${{ env.BUILD_DIR }}/ctest-junit.xml
+            ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest*.log
+            ${{ env.BUILD_DIR }}/CMakeCache.txt
+            ${{ env.BUILD_DIR }}/CMakeFiles/CMakeConfigureLog.yaml
+          if-no-files-found: warn
+          retention-days: 14
+
+      # Generated kernels, drivers and traces, without the programs built from them.
+      - name: Upload test work files
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-work-${{ matrix.name }}
+          path: |
+            ${{ env.BUILD_DIR }}/test-artifacts
+            ${{ env.BUILD_DIR }}/schedule-test-artifacts
+            ${{ env.BUILD_DIR }}/schedule-native
+            ${{ env.BUILD_DIR }}/execution-work
+            ${{ env.BUILD_DIR }}/execution-cli
+            ${{ env.BUILD_DIR }}/jit-work
+            ${{ env.BUILD_DIR }}/nn-work
+            ${{ env.BUILD_DIR }}/viz-test
+            ${{ env.BUILD_DIR }}/tool-tests
+            !**/run
+            !**/*.o
+            !**/*.so
+            !**/*.a
+            !**/*.exe
+          if-no-files-found: ignore
+          retention-days: 7

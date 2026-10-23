@@ -1,0 +1,33 @@
+# Device-first Kernel wrapper. The configured unit proves execution.hpp stands
+# alone and keeps CUDA SDK headers out of its interface.
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp" CONTENT [[
+#include "execution.hpp"
+#if defined(CUDA_VERSION) || defined(__cuda_cuda_h__) || defined(__NVRTC_H__)
+#error "execution.hpp must not include CUDA SDK headers"
+#endif
+]])
+intellect_add_test_program(intellect_execution_tests STRICT_FP
+    SOURCES execution_tests.cpp "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp")
+# The test moves into its work root, so omitted native options stay in the build tree.
+intellect_test_work_dir(work execution-work)
+intellect_add_test(execution TIMEOUT 600 LABELS execution jit
+    COMMAND intellect_execution_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}"
+        --sleeper "$<TARGET_FILE:intellect_jit_sleeper>"
+        ${intellect_llvm_args} ${intellect_default_compiler_args})
+
+set(cli_args)
+if(INTELLECT_JIT_CC)
+    list(APPEND cli_args --default-cc)
+endif()
+intellect_test_work_dir(scratch execution-cli)
+intellect_add_test(execution.cli TIMEOUT 120 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_execution_cli.py"
+        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${scratch}"
+        --cuda "$<BOOL:${INTELLECT_ENABLE_CUDA}>" ${cli_args})
+
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_test_program(intellect_execution_cuda_tests STRICT_FP CUDA_TEST_HOOKS
+        SOURCES execution_cuda_tests.cpp)
+    intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests
+        TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+endif()
