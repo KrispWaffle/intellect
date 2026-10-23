@@ -1,6 +1,7 @@
 #include "nn.hpp"
 #include "autograd.hpp"
 #include "graph.hpp"
+#include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
 #include <random>
@@ -79,6 +80,7 @@ TrainStep::TrainStep(Optimizer *optimizer, Kernel loss) noexcept
     : optimizer(optimizer), loss(std::move(loss)) {}
 
 float TrainStep::operator()() {
+  viz::Scope scope("train step");
   float value = loss.run().at(0);
   for (size_t i = 0; i < gradient_kernels.size(); i++)
     gradient_kernels[i].run_into(gradient_buffers[i]->values());
@@ -105,18 +107,26 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
 
 TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options) {
-  TrainStep step(this, Kernel::compile(loss, options));
+  viz::Scope compiling("optimizer compile");
+  auto compile = [&](const TensorPtr &output, const std::string &label) {
+    viz::Scope scope(label);
+    return Kernel::compile(output, options);
+  };
+  TrainStep step(this, compile(loss, "loss"));
   auto grads = gradients(loss, params);
   for (size_t i = 0; i < params.size(); i++) {
-    step.gradient_kernels.push_back(Kernel::compile(grads[i], options));
+    std::string param = "param " + std::to_string(i);
+    step.gradient_kernels.push_back(compile(grads[i], param + " grad"));
     step.gradient_buffers.push_back(zeros(params[i]->shape));
+    int update = 0;
     for (auto &[target, value] :
          assignments(params[i], step.gradient_buffers.back())) {
       if (!target || target->op != Op::ARRAY || !value ||
           value->shape != target->shape)
         throw std::logic_error("Optimizer: assignment does not match its target");
-      step.updates.push_back({target, Kernel::compile(value, options),
-                              std::vector<float>(target->numel)});
+      step.updates.push_back(
+          {target, compile(value, param + " update " + std::to_string(update++)),
+           std::vector<float>(target->numel)});
     }
   }
   return step;

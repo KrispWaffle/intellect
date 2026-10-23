@@ -1,0 +1,1091 @@
+#include "viz/trace.hpp"
+#include "viz/server.hpp"
+#include "graph.hpp"
+#include "linearize.hpp"
+#include "schedule.hpp"
+#include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
+#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace viz {
+
+namespace {
+
+constexpr size_t max_kernels = 2000;
+constexpr size_t max_events = 250000;
+// Node entries all rewrite snapshots of one kernel may write; later rewrites
+// are listed without a graph.
+constexpr size_t snapshot_budget = 400000;
+constexpr std::string_view placeholder = "__INTELLECT_VIZ_TRACE__";
+
+// One box in a graph view. Graph steps list node indices, so a node shared by
+// several snapshots is written once.
+struct Node {
+  std::string op, arg, detail;
+  std::string tint; // op whose color to use, for STAGE nodes
+  std::vector<int> shape;
+  int id = -1;
+  std::vector<int> src;
+};
+
+struct Step {
+  std::string kind, name;
+  int root = -1;
+  std::vector<int> nodes;
+  std::string extra; // further JSON members, each starting with ','
+};
+
+struct Event {
+  std::string category, lane, label;
+  double ts = 0, dur = 0;
+  std::uint64_t kernel = 0;
+  bool failed = false;
+  std::vector<std::pair<std::string, double>> details;
+};
+
+std::string float_text(float value) {
+  char buf[32];
+  auto end = std::to_chars(buf, buf + sizeof buf, value).ptr;
+  return std::string(buf, end);
+}
+
+void put_string(std::string &out, std::string_view s) {
+  out += '"';
+  for (unsigned char c : s) {
+    switch (c) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    case '<': // keeps "</script>" out of the page
+      out += "\\u003c";
+      break;
+    default:
+      if (c < 0x20) {
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "\\u%04x", c);
+        out += buf;
+      } else {
+        out += static_cast<char>(c);
+      }
+    }
+  }
+  out += '"';
+}
+
+void put_number(std::string &out, double value) {
+  if (!std::isfinite(value)) {
+    out += '0';
+    return;
+  }
+  char buf[64];
+  auto end = std::to_chars(buf, buf + sizeof buf, value,
+                           std::chars_format::fixed, 3).ptr;
+  std::string_view text(buf, end - buf);
+  if (text.find('.') != std::string_view::npos) {
+    while (text.back() == '0')
+      text.remove_suffix(1);
+    if (text.back() == '.')
+      text.remove_suffix(1);
+  }
+  out += text;
+}
+
+template <class Ints> void put_ints(std::string &out, const Ints &values) {
+  out += '[';
+  bool first = true;
+  for (auto v : values) {
+    if (!first)
+      out += ',';
+    first = false;
+    out += std::to_string(v);
+  }
+  out += ']';
+}
+
+void put_key(std::string &out, std::string_view key) {
+  out += ',';
+  put_string(out, key);
+  out += ':';
+}
+
+std::string reduce_text(const ReduceSpec &r) {
+  return reduce_kind_to_str(r.kind) + " axes=" + shape_to_str(r.axes) +
+         (r.keepdims ? " keepdims" : "");
+}
+
+std::string preview(const Tensor *t) {
+  if (!t || t->op != Op::ARRAY || !std::holds_alternative<float *>(t->data))
+    return "";
+  const float *values = std::get<float *>(t->data);
+  if (!values)
+    return "";
+  int shown = std::min(t->numel, 8);
+  std::string out = "values [";
+  for (int i = 0; i < shown; i++)
+    out += (i ? ", " : "") + float_text(values[i]);
+  if (t->numel > shown)
+    out += ", ... " + std::to_string(t->numel) + " total";
+  return out + "]";
+}
+
+std::string backend_text(genType backend) {
+  switch (backend) {
+  case genType::C:
+    return "C";
+  case genType::LLVM:
+    return "LLVM";
+  case genType::ASM:
+    return "ASM";
+  case genType::CUDA:
+    return "CUDA";
+  }
+  return "unknown";
+}
+
+std::string role_text(BufferRole role) {
+  switch (role) {
+  case BufferRole::Input:
+    return "input";
+  case BufferRole::Scratch:
+    return "scratch";
+  case BufferRole::Output:
+    return "output";
+  }
+  return "unknown";
+}
+
+std::string iop_arg(const IOp &n) {
+  if (n.op == Op::REDUCE)
+    return reduce_text(n.reduction);
+  if (n.op == Op::PERMUTE)
+    return "order=" + shape_to_str(n.permutation);
+  if (std::holds_alternative<float>(n.arg))
+    return float_text(std::get<float>(n.arg));
+  if (std::holds_alternative<int>(n.arg)) {
+    int v = std::get<int>(n.arg);
+    if (v != 0 || n.op == Op::CONST || n.op == Op::DEFINE_GLOBAL ||
+        n.op == Op::LOOP)
+      return std::to_string(v);
+    return "";
+  }
+  const auto &s = std::get<std::string>(n.arg);
+  return s == "NONE" ? "" : s;
+}
+
+// A few levels of the expression under n, one node per line.
+void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
+  out.append(indent * 2, ' ');
+  out += op_to_str(n.op);
+  if (auto arg = iop_arg(n); !arg.empty())
+    out += ' ' + arg;
+  out += ' ' + shape_to_str(n.shape) + " %" + std::to_string(n.id) + '\n';
+  for (const auto &s : n.src) {
+    if (!s)
+      continue;
+    if (depth > 0) {
+      describe(out, *s, depth - 1, indent + 1);
+    } else {
+      out.append((indent + 1) * 2, ' ');
+      out += op_to_str(s->op) + " %" + std::to_string(s->id) + " ...\n";
+    }
+  }
+}
+
+} // namespace
+
+struct KernelRecord {
+  std::uint64_t id = 0;
+  std::string name, scope, backend, schedule, status = "ok", error, root_op;
+  bool optimize = true;
+  std::vector<int> shape;
+  double start_us = 0, dur_us = 0;
+  int rewrites = 0, stages = 0;
+  std::vector<Node> nodes;
+  std::unordered_map<std::string, int> index; // content key -> node
+  std::vector<Step> steps;
+  size_t snapshot_nodes = 0;
+
+  int intern(Node node, const std::string &key) {
+    auto [it, added] = index.emplace(key, static_cast<int>(nodes.size()));
+    if (added)
+      nodes.push_back(std::move(node));
+    return it->second;
+  }
+
+  // Interns the DAG below root in post-order and appends the nodes not yet in
+  // order. children(h) lists the handles of h's sources; make(h, srcs) builds
+  // h's Node and content key. Returns root's node index.
+  template <class H, class Children, class Make>
+  int serialize(H root, Children children, Make make,
+                std::unordered_map<H, int> &memo, std::vector<int> &order) {
+    std::unordered_set<int> listed(order.begin(), order.end());
+    std::unordered_set<H> expanding;
+    std::vector<std::pair<H, bool>> stack{{root, false}};
+    while (!stack.empty()) {
+      auto [h, expanded] = stack.back();
+      stack.pop_back();
+      if (memo.count(h))
+        continue;
+      std::vector<H> sources = children(h);
+      if (!expanded) {
+        if (!expanding.insert(h).second)
+          throw std::logic_error("viz: graph has a cycle");
+        stack.push_back({h, true});
+        for (auto it = sources.rbegin(); it != sources.rend(); ++it)
+          if (!memo.count(*it))
+            stack.push_back({*it, false});
+        continue;
+      }
+      std::vector<int> ids;
+      for (const auto &s : sources)
+        ids.push_back(memo.at(s));
+      auto [node, key] = make(h, std::move(ids));
+      int at = intern(std::move(node), key);
+      memo[h] = at;
+      if (listed.insert(at).second)
+        order.push_back(at);
+    }
+    return memo.at(root);
+  }
+
+  // Interns an IOp graph whose node handles are pointers tagged in bit 0;
+  // resolve maps a tagged handle to its IOp and source handles.
+  template <class Resolve>
+  int serialize_iops(std::uintptr_t root, Resolve resolve,
+                     std::unordered_map<std::uintptr_t, int> &memo,
+                     std::vector<int> &order) {
+    auto children = [&](std::uintptr_t h) { return resolve(h).second; };
+    auto make = [&](std::uintptr_t h, std::vector<int> srcs) {
+      const IOp &n = *resolve(h).first;
+      Node node;
+      node.op = op_to_str(n.op);
+      node.arg = iop_arg(n);
+      node.shape = n.shape;
+      node.id = n.id;
+      node.src = std::move(srcs);
+      std::string key = "I" + node.op + "|" + node.arg + "|" +
+                        shape_to_str(node.shape) + "|";
+      if (n.op == Op::ARRAY) {
+        node.detail = preview(n.tensor.get());
+        key += std::to_string(reinterpret_cast<std::uintptr_t>(
+            n.tensor ? static_cast<const void *>(n.tensor.get())
+                     : static_cast<const void *>(&n)));
+      }
+      for (int s : node.src)
+        key += "," + std::to_string(s);
+      return std::pair{std::move(node), std::move(key)};
+    };
+    return serialize<std::uintptr_t>(root, children, make, memo, order);
+  }
+
+  // Plain IOp graph; memo maps each IOp to its node.
+  int serialize_graph(const IOpPtr &root,
+                      std::unordered_map<std::uintptr_t, int> &memo,
+                      std::vector<int> &order) {
+    auto resolve = [](std::uintptr_t h) {
+      const IOp *n = reinterpret_cast<const IOp *>(h);
+      std::vector<std::uintptr_t> srcs;
+      for (const auto &s : n->src)
+        srcs.push_back(reinterpret_cast<std::uintptr_t>(s.get()));
+      return std::pair{n, std::move(srcs)};
+    };
+    return serialize_iops(reinterpret_cast<std::uintptr_t>(root.get()),
+                          resolve, memo, order);
+  }
+
+  void add_tensor_graph(const std::shared_ptr<Tensor> &output) {
+    Step step{"graph", "tensor graph"};
+    std::unordered_map<const Tensor *, int> memo;
+    auto children = [](const Tensor *t) {
+      std::vector<const Tensor *> srcs;
+      for (const auto &s : t->src)
+        srcs.push_back(s.get());
+      return srcs;
+    };
+    auto make = [](const Tensor *t, std::vector<int> srcs) {
+      Node node;
+      node.op = op_to_str(t->op);
+      if (t->op == Op::CONST && std::holds_alternative<float>(t->data))
+        node.arg = float_text(std::get<float>(t->data));
+      else if (t->op == Op::REDUCE)
+        node.arg = reduce_text(t->reduction);
+      else if (t->op == Op::PERMUTE)
+        node.arg = "order=" + shape_to_str(t->permutation);
+      node.detail = preview(t);
+      node.shape = t->shape;
+      node.id = t->id;
+      node.src = std::move(srcs);
+      // Distinct Tensors stay distinct, as the user built them.
+      std::string key =
+          "T" + std::to_string(reinterpret_cast<std::uintptr_t>(t));
+      return std::pair{std::move(node), std::move(key)};
+    };
+    step.root = serialize<const Tensor *>(output.get(), children, make, memo,
+                                          step.nodes);
+    steps.push_back(std::move(step));
+  }
+
+  void add_iop_graph(const std::string &name, const IOpPtr &root) {
+    Step step{"graph", name};
+    std::unordered_map<std::uintptr_t, int> memo;
+    step.root = serialize_graph(root, memo, step.nodes);
+    steps.push_back(std::move(step));
+  }
+
+  void add_plan(const KernelPlan &plan) {
+    stages = static_cast<int>(plan.stages.size());
+    Step step{"schedule", "schedule"};
+    std::unordered_map<std::uintptr_t, int> memo;
+    step.root = serialize_graph(plan.root, memo, step.nodes);
+    auto node_of = [&](const IOpPtr &n) {
+      auto it = memo.find(reinterpret_cast<std::uintptr_t>(n.get()));
+      return it == memo.end() ? -1 : it->second;
+    };
+
+    std::unordered_set<const IOp *> boundaries;
+    for (const auto &s : plan.stages)
+      boundaries.insert(s.value.get());
+    std::string &out = step.extra;
+    put_key(out, "stages");
+    out += '[';
+    for (size_t i = 0; i < plan.stages.size(); i++) {
+      const auto &s = plan.stages[i];
+      // Nodes this stage computes: everything under its value up to inputs
+      // and other stages' buffers.
+      std::vector<int> members;
+      std::unordered_set<const IOp *> seen;
+      std::vector<const IOp *> pending{s.value.get()};
+      while (!pending.empty()) {
+        const IOp *n = pending.back();
+        pending.pop_back();
+        if (!n || !seen.insert(n).second)
+          continue;
+        auto it = memo.find(reinterpret_cast<std::uintptr_t>(n));
+        if (it != memo.end())
+          members.push_back(it->second);
+        for (const auto &src : n->src)
+          if (src && src->op != Op::ARRAY && !boundaries.count(src.get()))
+            pending.push_back(src.get());
+      }
+      out += i ? ",{" : "{";
+      out += "\"index\":" + std::to_string(i);
+      put_key(out, "buffer");
+      out += std::to_string(s.destination_buffer);
+      put_key(out, "value");
+      out += std::to_string(s.value ? node_of(s.value) : -1);
+      put_key(out, "compute");
+      out += std::to_string(s.compute ? node_of(s.compute) : -1);
+      put_key(out, "schedule");
+      put_string(out, schedule_name(s.schedule.kind));
+      if (s.schedule.tile_m || s.schedule.tile_n || s.schedule.tile_k) {
+        put_key(out, "tile");
+        put_ints(out, std::vector<int>{s.schedule.tile_m, s.schedule.tile_n,
+                                       s.schedule.tile_k});
+      }
+      if (s.schedule.output_block) {
+        put_key(out, "block");
+        out += std::to_string(s.schedule.output_block);
+      }
+      if (s.schedule.reduction_chunk) {
+        put_key(out, "chunk");
+        out += std::to_string(s.schedule.reduction_chunk);
+      }
+      put_key(out, "reads");
+      put_ints(out, s.read_buffers);
+      put_key(out, "reason");
+      put_string(out, s.reason);
+      put_key(out, "nodes");
+      put_ints(out, members);
+      out += '}';
+    }
+    out += ']';
+    put_key(out, "buffers");
+    out += '[';
+    for (size_t i = 0; i < plan.buffer_specs.size(); i++) {
+      const auto &b = plan.buffer_specs[i];
+      out += i ? ",{" : "{";
+      out += "\"index\":" + std::to_string(i);
+      put_key(out, "role");
+      put_string(out, role_text(b.role));
+      put_key(out, "shape");
+      put_ints(out, b.shape);
+      put_key(out, "bytes");
+      out += std::to_string(static_cast<std::uint64_t>(checked_numel(b.shape)) *
+                            sizeof(float));
+      put_key(out, "source");
+      out += std::to_string(b.source ? node_of(b.source) : -1);
+      out += '}';
+    }
+    out += ']';
+    steps.push_back(std::move(step));
+    add_stage_graph(plan);
+  }
+
+  // Stages and input buffers as one DAG: an edge per buffer a stage reads.
+  void add_stage_graph(const KernelPlan &plan) {
+    if (plan.stages.empty())
+      return;
+    Step step{"graph", "stage graph"};
+    std::unordered_map<size_t, int> writer; // buffer -> node
+    for (size_t b = 0; b < plan.buffer_specs.size(); b++) {
+      const auto &spec = plan.buffer_specs[b];
+      if (spec.role != BufferRole::Input)
+        continue;
+      Node node;
+      node.op = "BUFFER";
+      node.arg = "buf" + std::to_string(b);
+      node.shape = spec.shape;
+      node.id = spec.source ? spec.source->id : -1;
+      node.detail = spec.source ? preview(spec.source->tensor.get()) : "";
+      int at = intern(std::move(node), "P|buffer|" + std::to_string(b));
+      writer[b] = at;
+      step.nodes.push_back(at);
+    }
+    for (size_t i = 0; i < plan.stages.size(); i++) {
+      const auto &s = plan.stages[i];
+      Node node;
+      node.op = "STAGE";
+      node.arg = "S" + std::to_string(i) + " " + schedule_name(s.schedule.kind);
+      if (s.schedule.kind == ScheduleKind::CudaMatmul)
+        node.arg += " " + std::to_string(s.schedule.tile_m) + "x" +
+                    std::to_string(s.schedule.tile_n) + "x" +
+                    std::to_string(s.schedule.tile_k);
+      const IOpPtr &op = s.compute ? s.compute : s.value;
+      if (op)
+        node.tint = op_to_str(op->op);
+      if (s.value) {
+        node.shape = s.value->shape;
+        node.detail = op_to_str(s.value->op) + " %" +
+                      std::to_string(s.value->id) + " -> buf" +
+                      std::to_string(s.destination_buffer) + "; " + s.reason;
+      }
+      node.id = static_cast<int>(i);
+      for (size_t b : s.read_buffers)
+        if (auto it = writer.find(b); it != writer.end())
+          node.src.push_back(it->second);
+      int at = intern(std::move(node), "P|stage|" + std::to_string(i));
+      writer[s.destination_buffer] = at;
+      step.nodes.push_back(at);
+      step.root = at;
+    }
+    steps.push_back(std::move(step));
+  }
+
+  void add_linear(const KernelPlan &plan) {
+    Linearizer lin;
+    lin.linearize(plan);
+    Step step{"linear", "linearized IR"};
+    std::vector<int> stage_of(lin.iops.size(), -1);
+    for (size_t s = 0; s < lin.stage_specs.size(); s++) {
+      const auto &spec = lin.stage_specs[s];
+      for (size_t i = spec.instruction_begin;
+           i < spec.instruction_end && i < stage_of.size(); i++)
+        stage_of[i] = static_cast<int>(s);
+    }
+    std::string &out = step.extra;
+    put_key(out, "lines");
+    out += '[';
+    int depth = 0;
+    for (size_t i = 0; i < lin.iops.size(); i++) {
+      const IOp &u = *lin.iops[i];
+      if (u.op == Op::ENDLOOP)
+        depth = std::max(0, depth - 1);
+      out += i ? ",{" : "{";
+      out += "\"id\":" + std::to_string(u.id);
+      put_key(out, "op");
+      put_string(out, op_to_str(u.op));
+      put_key(out, "dtype");
+      put_string(out, dtype_to_str(u.dtype));
+      if (auto arg = iop_arg(u); !arg.empty()) {
+        put_key(out, "arg");
+        put_string(out, arg);
+      }
+      std::vector<int> srcs;
+      for (const auto &s : u.src)
+        if (s)
+          srcs.push_back(s->id);
+      put_key(out, "src");
+      put_ints(out, srcs);
+      put_key(out, "depth");
+      out += std::to_string(depth);
+      put_key(out, "stage");
+      out += std::to_string(stage_of[i]);
+      out += '}';
+      if (u.op == Op::LOOP)
+        depth++;
+    }
+    out += ']';
+    bool scalar = std::all_of(plan.stages.begin(), plan.stages.end(),
+                              [](const StagePlan &s) {
+                                return s.schedule.kind == ScheduleKind::Scalar;
+                              });
+    if (!scalar) {
+      put_key(out, "note");
+      put_string(out, "Stages with a tiled or blocked schedule are rendered "
+                      "from the stage plan; this is their scalar program.");
+    }
+    steps.push_back(std::move(step));
+  }
+
+  void add_source(const GeneratedKernel &kernel) {
+    Step step{"code", backend_text(kernel.backend) + " source"};
+    std::string &out = step.extra;
+    put_key(out, "lang");
+    put_string(out, kernel.backend == genType::C      ? "c"
+                    : kernel.backend == genType::LLVM ? "llvm"
+                    : kernel.backend == genType::ASM  ? "asm"
+                                                      : "cuda");
+    put_key(out, "source");
+    put_string(out, kernel.source);
+    put_key(out, "bindings");
+    out += '[';
+    for (size_t i = 0; i < kernel.bindings.size(); i++) {
+      const auto &b = kernel.bindings[i];
+      out += i ? ",{" : "{";
+      out += "\"index\":" + std::to_string(b.argument_index);
+      put_key(out, "role");
+      put_string(out, role_text(b.role));
+      put_key(out, "shape");
+      put_ints(out, b.shape);
+      put_key(out, "bytes");
+      out += std::to_string(b.byte_size);
+      if (b.input) {
+        put_key(out, "input");
+        out += std::to_string(b.input->id);
+      }
+      out += '}';
+    }
+    out += ']';
+    put_key(out, "launches");
+    out += '[';
+    for (size_t i = 0; i < kernel.launches.size(); i++) {
+      const auto &l = kernel.launches[i];
+      out += i ? ",{" : "{";
+      out += "\"entry\":";
+      put_string(out, l.entry_name);
+      put_key(out, "grid");
+      out += std::to_string(l.grid_x);
+      put_key(out, "block");
+      out += std::to_string(l.block_x);
+      put_key(out, "shared");
+      out += std::to_string(l.shared_bytes);
+      put_key(out, "buffer");
+      out += std::to_string(l.destination_buffer);
+      put_key(out, "reads");
+      put_ints(out, l.read_buffers);
+      put_key(out, "schedule");
+      put_string(out, schedule_name(l.schedule.kind));
+      out += '}';
+    }
+    out += ']';
+    steps.push_back(std::move(step));
+  }
+
+  void write(std::string &out) const {
+    out += "{\"id\":" + std::to_string(id);
+    put_key(out, "name");
+    put_string(out, name);
+    put_key(out, "scope");
+    put_string(out, scope);
+    put_key(out, "backend");
+    put_string(out, backend);
+    put_key(out, "schedule");
+    put_string(out, schedule);
+    put_key(out, "optimize");
+    out += optimize ? "true" : "false";
+    put_key(out, "status");
+    put_string(out, status);
+    if (!error.empty()) {
+      put_key(out, "error");
+      put_string(out, error);
+    }
+    put_key(out, "root_op");
+    put_string(out, root_op);
+    put_key(out, "shape");
+    put_ints(out, shape);
+    put_key(out, "start");
+    put_number(out, start_us);
+    put_key(out, "dur");
+    put_number(out, dur_us);
+    put_key(out, "rewrites");
+    out += std::to_string(rewrites);
+    put_key(out, "stages");
+    out += std::to_string(stages);
+    put_key(out, "nodes");
+    out += '[';
+    for (size_t i = 0; i < nodes.size(); i++) {
+      const Node &n = nodes[i];
+      out += i ? ",{\"op\":" : "{\"op\":";
+      put_string(out, n.op);
+      if (!n.arg.empty()) {
+        put_key(out, "arg");
+        put_string(out, n.arg);
+      }
+      if (!n.detail.empty()) {
+        put_key(out, "detail");
+        put_string(out, n.detail);
+      }
+      if (!n.tint.empty()) {
+        put_key(out, "tint");
+        put_string(out, n.tint);
+      }
+      put_key(out, "shape");
+      put_ints(out, n.shape);
+      if (n.id >= 0) {
+        put_key(out, "id");
+        out += std::to_string(n.id);
+      }
+      put_key(out, "src");
+      put_ints(out, n.src);
+      out += '}';
+    }
+    out += ']';
+    put_key(out, "steps");
+    out += '[';
+    for (size_t i = 0; i < steps.size(); i++) {
+      const Step &s = steps[i];
+      out += i ? ",{\"kind\":" : "{\"kind\":";
+      put_string(out, s.kind);
+      put_key(out, "name");
+      put_string(out, s.name);
+      if (s.root >= 0) {
+        put_key(out, "root");
+        out += std::to_string(s.root);
+        put_key(out, "nodes");
+        put_ints(out, s.nodes);
+      }
+      out += s.extra;
+      out += '}';
+    }
+    out += "]}";
+  }
+};
+
+namespace {
+
+struct State {
+  std::atomic<bool> on{false};
+  std::atomic<std::uint64_t> next_kernel{1};
+  const std::chrono::steady_clock::time_point epoch =
+      std::chrono::steady_clock::now();
+  std::mutex mutex;
+  std::vector<std::unique_ptr<KernelRecord>> kernels;
+  std::vector<Event> events;
+  size_t dropped_kernels = 0, dropped_events = 0;
+  // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
+  bool at_exit = false;
+  std::filesystem::path exit_path;
+  int port = 8000;
+  bool browser = true;
+
+  State() {
+    const char *flag = std::getenv("VIZ");
+    if (!flag || !*flag || std::strcmp(flag, "0") == 0)
+      return;
+    on = true;
+    at_exit = true;
+    if (const char *path = std::getenv("VIZ_PATH"); path && *path)
+      exit_path = path;
+    if (const char *text = std::getenv("VIZ_PORT"); text && *text) {
+      char *end = nullptr;
+      long value = std::strtol(text, &end, 10);
+      if (*end || value < 0 || value > 65535)
+        std::cerr << "viz: ignoring VIZ_PORT=" << text << "; using 8000\n";
+      else
+        port = static_cast<int>(value);
+    }
+    if (const char *text = std::getenv("VIZ_BROWSER"))
+      browser = std::strcmp(text, "0") != 0;
+  }
+  ~State();
+
+  void add(Event event) {
+    std::lock_guard lock(mutex);
+    if (events.size() >= max_events) {
+      dropped_events++;
+      return;
+    }
+    events.push_back(std::move(event));
+  }
+};
+
+State &state() {
+  static State instance;
+  return instance;
+}
+
+double now_us() {
+  return std::chrono::duration<double, std::micro>(
+             std::chrono::steady_clock::now() - state().epoch)
+      .count();
+}
+
+thread_local std::vector<std::string> scopes;
+
+std::string scope_path() {
+  std::string path;
+  for (const auto &s : scopes)
+    path += (path.empty() ? "" : "/") + s;
+  return path;
+}
+
+std::string trace_json(State &s) {
+  std::lock_guard lock(s.mutex);
+  std::string out = "{\"version\":1";
+  put_key(out, "now");
+  put_number(out, std::chrono::duration<double, std::micro>(
+                      std::chrono::steady_clock::now() - s.epoch)
+                      .count());
+  put_key(out, "dropped_kernels");
+  out += std::to_string(s.dropped_kernels);
+  put_key(out, "dropped_events");
+  out += std::to_string(s.dropped_events);
+  put_key(out, "kernels");
+  out += '[';
+  for (size_t i = 0; i < s.kernels.size(); i++) {
+    if (i)
+      out += ',';
+    s.kernels[i]->write(out);
+  }
+  out += ']';
+  put_key(out, "events");
+  out += '[';
+  for (size_t i = 0; i < s.events.size(); i++) {
+    const Event &e = s.events[i];
+    out += i ? ",{\"cat\":" : "{\"cat\":";
+    put_string(out, e.category);
+    put_key(out, "lane");
+    put_string(out, e.lane);
+    if (!e.label.empty()) {
+      put_key(out, "label");
+      put_string(out, e.label);
+    }
+    put_key(out, "ts");
+    put_number(out, e.ts);
+    put_key(out, "dur");
+    put_number(out, e.dur);
+    if (e.kernel) {
+      put_key(out, "kernel");
+      out += std::to_string(e.kernel);
+    }
+    if (e.failed)
+      out += ",\"failed\":true";
+    if (!e.details.empty()) {
+      put_key(out, "details");
+      out += '{';
+      for (size_t j = 0; j < e.details.size(); j++) {
+        if (j)
+          out += ',';
+        put_string(out, e.details[j].first);
+        out += ':';
+        put_number(out, e.details[j].second);
+      }
+      out += '}';
+    }
+    out += '}';
+  }
+  out += "]}";
+  return out;
+}
+
+// The viewer with json in its trace slot.
+std::string page_of(const std::string &json) {
+  std::string_view viewer(reinterpret_cast<const char *>(intellect_viz_viewer),
+                          sizeof intellect_viz_viewer);
+  size_t at = viewer.find(placeholder);
+  if (at == std::string_view::npos)
+    throw std::logic_error("viz: the embedded viewer has no trace slot");
+  std::string page(viewer.substr(0, at));
+  page += json;
+  page += viewer.substr(at + placeholder.size());
+  return page;
+}
+
+void write_trace(State &s, const std::filesystem::path &path) {
+  std::string json = trace_json(s);
+  std::ofstream file(path, std::ios::binary);
+  if (!file)
+    throw std::runtime_error("viz: cannot open '" + path.string() +
+                             "' for writing");
+  file << (path.extension() == ".json" ? json : page_of(json));
+  file.close();
+  if (!file)
+    throw std::runtime_error("viz: failed to write '" + path.string() + "'");
+}
+
+void serve_trace(State &s, int port, bool browser) {
+  std::string json = trace_json(s);
+  std::string what;
+  {
+    std::lock_guard lock(s.mutex);
+    what = std::to_string(s.kernels.size()) + " kernels and " +
+           std::to_string(s.events.size()) + " events";
+  }
+  serve_http(page_of(json), json, port, browser, what);
+}
+
+State::~State() {
+  if (!at_exit)
+    return;
+  try {
+    if (!exit_path.empty()) {
+      write_trace(*this, exit_path);
+      std::cerr << "viz: wrote " << kernels.size() << " kernels and "
+                << events.size() << " events to "
+                << std::filesystem::absolute(exit_path).string() << "\n";
+    } else if (kernels.empty() && events.empty()) {
+      std::cerr << "viz: nothing was recorded\n";
+    } else {
+      serve_trace(*this, port, browser); // until the process is stopped
+    }
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << "\n";
+  }
+}
+
+void commit(std::unique_ptr<KernelRecord> record) {
+  State &s = state();
+  Event event;
+  event.category = "codegen";
+  event.lane = "host";
+  event.ts = record->start_us;
+  event.dur = record->dur_us;
+  event.kernel = record->id;
+  event.failed = record->status != "ok";
+  {
+    std::lock_guard lock(s.mutex);
+    if (s.kernels.size() < max_kernels)
+      s.kernels.push_back(std::move(record));
+    else
+      s.dropped_kernels++;
+  }
+  s.add(std::move(event));
+}
+
+} // namespace
+
+bool enabled() { return state().on.load(std::memory_order_relaxed); }
+
+void enable(bool on) { state().on = on; }
+
+void save(const std::filesystem::path &path) { write_trace(state(), path); }
+
+void serve(int port, bool open_browser) {
+  serve_trace(state(), port, open_browser);
+}
+
+void clear() {
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  s.kernels.clear();
+  s.events.clear();
+  s.dropped_kernels = s.dropped_events = 0;
+}
+
+Scope::Scope(std::string name) : active(enabled()) {
+  if (!active)
+    return;
+  scopes.push_back(std::move(name));
+  start_us = now_us();
+}
+
+Scope::~Scope() {
+  if (!active)
+    return;
+  try {
+    Event event;
+    event.category = "scope";
+    event.lane = "host";
+    event.label = scope_path();
+    event.ts = start_us;
+    event.dur = now_us() - start_us;
+    scopes.pop_back();
+    state().add(std::move(event));
+  } catch (...) {
+  }
+}
+
+struct KernelTrace::Rewrites {
+  // Latest replacement of each rewritten node of the lowered graph.
+  std::unordered_map<const IOp *, const IOp *> current;
+};
+
+// Tracing must never change what generate() returns, so a recording error is
+// noted on the kernel instead of propagating.
+template <class F> static void guarded(std::unique_ptr<KernelRecord> &r, F f) {
+  if (!r)
+    return;
+  try {
+    f(*r);
+  } catch (const std::exception &e) {
+    r->error = std::string("viz: ") + e.what();
+  }
+}
+
+KernelTrace::KernelTrace(const GenerateOptions &options) {
+  if (!enabled())
+    return;
+  record = std::make_unique<KernelRecord>();
+  record->id = state().next_kernel++;
+  record->start_us = now_us();
+  record->name = options.kernel_name;
+  record->scope = scope_path();
+  record->backend = backend_text(options.backend);
+  record->schedule =
+      options.schedule == ScheduleMode::Default ? "Default" : "Baseline";
+  record->optimize = options.optimize;
+}
+
+KernelTrace::~KernelTrace() {
+  if (!record)
+    return;
+  try {
+    record->status = "failed";
+    record->dur_us = now_us() - record->start_us;
+    commit(std::move(record));
+  } catch (...) {
+  }
+}
+
+void KernelTrace::lowered(const std::shared_ptr<Tensor> &output,
+                          const IOpPtr &root) {
+  guarded(record, [&](KernelRecord &r) {
+    lowered_root = root;
+    r.root_op = op_to_str(root->op);
+    r.shape = root->shape;
+    r.add_tensor_graph(output);
+    r.add_iop_graph("lowered", root);
+  });
+}
+
+RewriteObserver KernelTrace::rewrites() {
+  if (!record || !lowered_root)
+    return {};
+  rewriting = std::make_unique<Rewrites>();
+  return [this](const RewriteEvent &e) {
+    guarded(record, [&](KernelRecord &r) {
+      rewriting->current[&e.original] = e.after.get();
+      r.rewrites++;
+      Step step{"rewrite", e.rule.name};
+      std::string before, after;
+      describe(before, *e.before, 2);
+      describe(after, *e.after, 2);
+      put_key(step.extra, "before");
+      put_string(step.extra, before);
+      put_key(step.extra, "after");
+      put_string(step.extra, after);
+      if (r.snapshot_nodes < snapshot_budget) {
+        // The lowered graph with every rewrite so far applied. Bit 0 marks a
+        // node of the lowered graph, whose sources may have been replaced.
+        const auto &current = rewriting->current;
+        auto handle = [&](const IOp *n, bool original) {
+          if (original) {
+            if (auto it = current.find(n); it != current.end())
+              return reinterpret_cast<std::uintptr_t>(it->second);
+            return reinterpret_cast<std::uintptr_t>(n) | 1;
+          }
+          return reinterpret_cast<std::uintptr_t>(n);
+        };
+        auto resolve = [&](std::uintptr_t h) {
+          bool original = h & 1;
+          const IOp *n = reinterpret_cast<const IOp *>(h & ~std::uintptr_t(1));
+          std::vector<std::uintptr_t> srcs;
+          for (const auto &s : n->src)
+            srcs.push_back(handle(s.get(), original));
+          return std::pair{n, std::move(srcs)};
+        };
+        std::unordered_map<std::uintptr_t, int> memo;
+        step.root = r.serialize_iops(handle(lowered_root.get(), true), resolve,
+                                     memo, step.nodes);
+        r.snapshot_nodes += step.nodes.size();
+        if (auto it = memo.find(handle(&e.original, true)); it != memo.end()) {
+          put_key(step.extra, "focus");
+          step.extra += std::to_string(it->second);
+        }
+      }
+      r.steps.push_back(std::move(step));
+    });
+  };
+}
+
+void KernelTrace::planned(const KernelPlan &plan) {
+  rewriting.reset();
+  lowered_root.reset();
+  guarded(record, [&](KernelRecord &r) { r.add_plan(plan); });
+  guarded(record, [&](KernelRecord &r) { r.add_linear(plan); });
+}
+
+void KernelTrace::finish(GeneratedKernel &kernel) {
+  guarded(record, [&](KernelRecord &r) { r.add_source(kernel); });
+  if (!record)
+    return;
+  kernel.viz_id = record->id;
+  record->dur_us = now_us() - record->start_us;
+  try {
+    commit(std::move(record));
+  } catch (...) {
+  }
+  record.reset();
+}
+
+Span::Span(std::string_view category, std::uint64_t kernel,
+           std::string_view lane)
+    : on(enabled()) {
+  if (!on)
+    return;
+  exceptions = std::uncaught_exceptions();
+  this->kernel = kernel;
+  this->category = category;
+  this->lane = lane;
+  start_us = now_us();
+}
+
+Span::~Span() {
+  if (!on)
+    return;
+  try {
+    Event event;
+    event.category = std::move(category);
+    event.lane = std::move(lane);
+    event.ts = start_us;
+    event.dur = now_us() - start_us;
+    event.kernel = kernel;
+    event.failed = std::uncaught_exceptions() > exceptions;
+    event.details = std::move(details);
+    state().add(std::move(event));
+  } catch (...) {
+  }
+}
+
+void Span::detail(std::string name, double ms) {
+  if (on)
+    details.emplace_back(std::move(name), ms);
+}
+
+} // namespace viz

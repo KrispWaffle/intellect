@@ -182,6 +182,23 @@ allocate scratch and output buffers using those bindings. See the
 [buffer allocation rules](docs/api.md#source-generation) and
 [complete C program example](examples/emit_program.cpp).
 
+## Visualize compilation
+
+Run any program with `VIZ=1` to see how its kernels were built, like tinygrad's
+viewer. At exit it serves a page on `http://127.0.0.1:8000/` and opens your
+browser. The page steps through each kernel's tensor graph, lowered IR, every
+optimization rewrite, stage plan, linearized program and generated source, with
+a profiler timeline of compiles and runs:
+
+```sh
+VIZ=1 ./build/debug/examples/spiral
+# viz: serving 26 kernels and 24080 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
+```
+
+Press Ctrl+C to stop it. Set `VIZ_PATH=out.html` to write the page to a file
+instead. `viz::enable()`, `viz::Scope`, `viz::serve()` and `viz::save()` do the
+same from code. See [visualizing compilation](docs/viz.md).
+
 ## Try the included examples
 
 Run these commands from this repository's root:
@@ -217,6 +234,8 @@ instead. The examples also build by default and require a C compiler.
   trains on a random batch.
 - [ir.cpp](examples/ir.cpp): print the internal graph and linearized IR before
   and after optimization for matmul, broadcast bias, and row reduction.
+- [viz.cpp](examples/viz.cpp): record rewrites, a tiled CUDA schedule, assembly
+  and a few training steps, then serve the viewer (or write it with `viz out.html`).
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the
@@ -265,6 +284,7 @@ are still pending.
   training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains, CMake options, and test coverage.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
+- [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,

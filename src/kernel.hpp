@@ -53,6 +53,7 @@ struct GeneratedKernel {
   std::vector<BufferBinding> bindings;
   std::vector<KernelLaunch> launches;
   KernelPlan plan;
+  std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };
 
 // Validates the graph, then optimizes (if requested), linearizes and renders

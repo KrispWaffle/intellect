@@ -89,6 +89,12 @@ appear as `Skipped`, with a reason in verbose output (`ctest --preset debug -V`)
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
   (losses, initializers, and SGD and Adam steps against a host reference).
+- `viz`: tracing is off by default and does not change generated source;
+  traces escape names, record failed generations and stop rewrite snapshots at
+  their budget. `src/tests/test_viz.py` then validates the written JSON and
+  HTML: graph and stage structure, the rewrite sequence (the last snapshot must
+  equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
+  server over HTTP. `example.viz` writes the viewer page.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The last one compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that

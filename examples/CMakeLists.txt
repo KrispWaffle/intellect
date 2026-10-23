@@ -73,6 +73,12 @@ target_link_libraries(example_spiral PRIVATE intellect::intellect)
 set_target_properties(example_spiral PROPERTIES
     OUTPUT_NAME spiral CXX_EXTENSIONS OFF)
 
+add_executable(example_viz viz.cpp)
+target_link_libraries(example_viz PRIVATE intellect::intellect)
+set_target_properties(example_viz PROPERTIES
+    OUTPUT_NAME viz CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_viz)
+
 # Generate C using intellect at build time, then link it directly into the driver.
 enable_language(C)
 set(INTELLECT_MATMUL_BENCH_SIZE 256 CACHE STRING "Square matrix size for the AOT benchmark")
@@ -150,6 +156,12 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "The MLP separated the spiral" TIMEOUT 120 LABELS "examples;jit"
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     add_dependencies(check example_spiral)
+
+    add_test(NAME example.viz COMMAND example_viz example-viz.html)
+    set_tests_properties(example.viz PROPERTIES
+        PASS_REGULAR_EXPRESSION "Wrote example-viz.html" TIMEOUT 120 LABELS "examples;jit;viz"
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    add_dependencies(check example_viz)
 
     add_test(NAME example.simple COMMAND example_simple)
     set_tests_properties(example.simple PROPERTIES

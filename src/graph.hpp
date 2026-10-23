@@ -46,6 +46,15 @@ struct OptimizationRule {
   std::function<bool(IOpPtr)> match;
   OptRule rewrite;
 };
+// One rule application during optimize(). original is the node of the input
+// graph being rewritten; before and after belong to the graph being built.
+struct RewriteEvent {
+  const OptimizationRule &rule;
+  const IOp &original;
+  const IOpPtr &before;
+  const IOpPtr &after;
+};
+using RewriteObserver = std::function<void(const RewriteEvent &)>;
 // Lowering caches belong to one graph instance; use a fresh graph (or clear())
 // after mutating any Tensor that was already lowered.
 class ComputationGraph {
@@ -67,7 +76,8 @@ public:
   pretty_print(IOp *x,
                std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache,
                int d);
-  void optimize(IOpPtr &root);
+  // observer, when set, sees every rule application in order.
+  void optimize(IOpPtr &root, const RewriteObserver &observer = {});
   void
   analyze_graph(IOp *node,
                 std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache);

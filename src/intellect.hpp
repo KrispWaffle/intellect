@@ -15,6 +15,7 @@
 #include "execution.hpp"
 #include "autograd.hpp"
 #include "nn.hpp"
+#include "viz/viz.hpp"
 
 
 #endif // INTELLECT_HPP

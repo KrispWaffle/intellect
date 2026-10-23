@@ -1,0 +1,1971 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>intellect viz</title>
+<!-- The VIZ=1 viewer. viz.cpp writes the trace JSON into the script tag at
+     the end; everything else here is static. No network access. -->
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7;
+  --surface-1: #fcfcfb;
+  --surface-2: #f3f2ee;
+  --surface-3: #e7e6e0;
+  --text-1: #0b0b0b;
+  --text-2: #52514e;
+  --text-3: #6f6e69;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.10);
+  --border-strong: rgba(11, 11, 11, 0.22);
+  --wash: rgba(11, 11, 11, 0.06);
+  --s1: #2a78d6;
+  --s2: #eb6834;
+  --s3: #1baf7a;
+  --neutral: #a3a29b;
+  --edge: #b3b2aa;
+  --critical: #d03b3b;
+  --add: rgba(12, 163, 12, 0.14);
+  --del: rgba(208, 59, 59, 0.14);
+  --syn-kw: #8250df;
+  --syn-num: #0550ae;
+  --syn-str: #0a3069;
+  --syn-com: #6e7781;
+  --syn-var: #953800;
+  --syn-dir: #116329;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, Menlo, monospace;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface-1: #1a1a19;
+  --surface-2: #222221;
+  --surface-3: #2e2e2c;
+  --text-1: #f0efec;
+  --text-2: #c3c2b7;
+  --text-3: #93928b;
+  --grid: #2c2c2a;
+  --axis: #383835;
+  --border: rgba(255, 255, 255, 0.10);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --wash: rgba(255, 255, 255, 0.07);
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --neutral: #6b6a64;
+  --edge: #5a5954;
+  --add: rgba(12, 163, 12, 0.22);
+  --del: rgba(208, 59, 59, 0.26);
+  --syn-kw: #d2a8ff;
+  --syn-num: #79c0ff;
+  --syn-str: #a5d6ff;
+  --syn-com: #8b949e;
+  --syn-var: #ffa657;
+  --syn-dir: #7ee787;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--page); color: var(--text-1); font: 13px/1.45 var(--sans);
+  display: grid; grid-template-rows: auto 1fr; overflow: hidden;
+}
+button { font: inherit; color: inherit; }
+.btn {
+  background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 6px;
+  padding: 3px 10px; cursor: pointer; line-height: 20px; white-space: nowrap;
+}
+.btn:hover { background: var(--wash); }
+.btn:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--text-1); outline-offset: 1px; }
+.btn[disabled] { opacity: .45; cursor: default; }
+.btn.small { padding: 0 7px; font-size: 12px; }
+code, .mono { font-family: var(--mono); font-size: 12px; }
+
+header {
+  display: flex; align-items: center; gap: 16px; padding: 8px 14px;
+  background: var(--surface-1); border-bottom: 1px solid var(--border);
+}
+.brand { font-weight: 650; letter-spacing: .2px; }
+.brand span { color: var(--text-3); font-weight: 500; }
+.tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: 8px; }
+.tabs button { border: 0; background: none; padding: 3px 12px; border-radius: 6px; cursor: pointer; color: var(--text-2); }
+.tabs button[aria-selected="true"] { background: var(--surface-1); color: var(--text-1); box-shadow: 0 0 0 1px var(--border); }
+#summary { color: var(--text-2); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actions { display: flex; gap: 6px; }
+
+main { min-height: 0; }
+#kernels-view { display: grid; grid-template-columns: 290px minmax(0, 1fr) 380px; }
+#kernels-view[hidden], #profiler-view[hidden] { display: none; }
+
+/* sidebar */
+#sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface-1); }
+#filter { margin: 10px; padding: 5px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-1); color: var(--text-1); font: inherit; }
+#kernel-list { overflow-y: auto; flex: 1; padding: 0 6px 12px; }
+.kernel { border-radius: 8px; margin-bottom: 2px; }
+.kernel.active { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--border); }
+.kernel-head { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.kernel-head:hover { background: var(--wash); }
+.kline { display: flex; gap: 6px; align-items: baseline; }
+.kid { color: var(--text-3); font-variant-numeric: tabular-nums; min-width: 2.6em; }
+.ktitle { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--text-2); white-space: nowrap; }
+.pill.failed { border-color: var(--critical); color: var(--critical); }
+.ksub { color: var(--text-2); font-size: 12px; padding-left: calc(2.6em + 6px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps { padding: 2px 6px 8px calc(2.6em + 8px); }
+.step { display: flex; width: 100%; gap: 6px; text-align: left; border: 0; background: none; padding: 2px 8px; border-radius: 5px; cursor: pointer; color: var(--text-2); }
+.step:hover { background: var(--wash); color: var(--text-1); }
+.step.active { background: var(--surface-1); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 600; }
+.step .count { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; font-weight: 400; }
+.step.rewrite { padding-left: 18px; }
+.empty-note { color: var(--text-2); padding: 14px; }
+
+/* center */
+#stage { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
+#crumbs { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1); min-height: 41px; }
+#crumbs .where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#crumbs .where b { font-weight: 650; }
+#crumbs .muted { color: var(--text-2); }
+.group { display: flex; gap: 4px; }
+#view { position: relative; overflow: hidden; background: var(--surface-1); }
+.notice { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-2); text-align: center; padding: 30px; }
+.notice > div { max-width: 460px; }
+
+/* graph */
+svg.graph { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+svg.graph.panning { cursor: grabbing; }
+.edge { fill: none; stroke: var(--edge); stroke-width: 1.25; }
+.edge.hl { stroke: var(--text-1); stroke-width: 2; }
+.etag circle { fill: var(--surface-1); stroke: var(--text-2); stroke-width: 1; }
+.etag text { fill: var(--text-1); font: 600 8px var(--mono); text-anchor: middle; }
+.etag.port:not(.hl) { display: none; }
+.node { cursor: pointer; }
+.node .body { fill: var(--surface-2); }
+.node .card { fill: none; stroke: var(--border-strong); stroke-width: 1; }
+.node:hover .card { stroke: var(--text-2); }
+.node .stripe { fill: var(--cat); }
+.node .op { fill: var(--text-1); font: 600 12px var(--sans); }
+.node .op .arg { font-weight: 400; fill: var(--text-2); }
+.node .sub { fill: var(--text-2); font: 11px var(--mono); }
+.node.new .body { fill: var(--surface-3); }
+.node.new .card { stroke: var(--text-1); stroke-width: 1.5; }
+.node .tag { fill: var(--text-1); font: 600 9px var(--sans); letter-spacing: .4px; }
+.node .tag-bg { fill: var(--surface-1); stroke: var(--text-1); stroke-width: 1; }
+.node.selected .card { stroke: var(--text-1); stroke-width: 2.5; }
+.node.nbr .card { stroke: var(--text-1); }
+svg.graph.emphasis .node:not(.in-focus) { opacity: .28; }
+svg.graph.emphasis .edge:not(.in-focus) { opacity: .2; }
+.cat-memory { --cat: var(--s1); }
+.cat-reduce { --cat: var(--s2); }
+.cat-movement { --cat: var(--s3); }
+.cat-other { --cat: var(--neutral); }
+.legend { position: absolute; left: 10px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 12px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; color: var(--text-2); font-size: 12px; max-width: calc(100% - 20px); }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--cat); display: inline-block; flex: none; }
+.hint { color: var(--text-3); }
+.muted { color: var(--text-2); }
+
+/* linear and code */
+.listing { position: absolute; inset: 0; overflow: auto; font: 12px/1.6 var(--mono); padding: 8px 0 40px; }
+.row { display: flex; white-space: pre; padding-right: 20px; }
+.row:hover { background: var(--wash); }
+.row .ln { width: 4.5em; flex: none; text-align: right; padding-right: 14px; color: var(--text-3); user-select: none; }
+.row.is-src { background: var(--add); }
+.row.is-use { background: var(--del); }
+.row.flash { outline: 2px solid var(--text-1); outline-offset: -2px; }
+.stage-head { padding: 10px 14px 4px 4.5em; font: 600 12px var(--sans); color: var(--text-1); border-top: 1px solid var(--border); margin-top: 6px; white-space: nowrap; }
+.stage-head:first-child { border-top: 0; margin-top: 0; }
+.stage-head span { color: var(--text-2); font-weight: 400; }
+.lin .sw { width: 8px; height: 8px; border-radius: 2px; background: var(--cat); display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.lin .def { color: var(--text-2); }
+.lin .opn { font-weight: 650; }
+.lin .ref { color: var(--syn-var); cursor: pointer; text-decoration: none; }
+.lin .ref:hover { text-decoration: underline; }
+.lin .dt, .lin .note { color: var(--text-3); }
+.tok-kw { color: var(--syn-kw); }
+.tok-num { color: var(--syn-num); }
+.tok-str { color: var(--syn-str); }
+.tok-com { color: var(--syn-com); font-style: italic; }
+.tok-var { color: var(--syn-var); }
+.tok-dir { color: var(--syn-dir); }
+
+/* details */
+#details { border-left: 1px solid var(--border); overflow-y: auto; background: var(--surface-1); padding: 12px 14px 30px; min-height: 0; }
+.card-block { margin-bottom: 18px; }
+h2 { font-size: 14px; margin: 0 0 2px; display: flex; gap: 8px; align-items: baseline; }
+h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--text-2); margin: 18px 0 6px; font-weight: 650; }
+.sub-title { color: var(--text-2); margin-bottom: 8px; overflow-wrap: anywhere; }
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; }
+dl.kv dt { color: var(--text-2); }
+dl.kv dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th { text-align: left; font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--border-strong); padding: 4px 6px; white-space: nowrap; }
+td { padding: 3px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td, tr.on td { background: var(--wash); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip { border: 1px solid var(--border-strong); border-radius: 6px; padding: 0 6px; background: var(--surface-2); cursor: pointer; font: 11px/18px var(--mono); }
+.chip:hover { background: var(--wash); }
+.diff { border: 1px solid var(--border); border-radius: 6px; overflow: auto; font: 11.5px/1.55 var(--mono); }
+.diff div { white-space: pre; padding: 0 8px; }
+.diff .add { background: var(--add); }
+.diff .del { background: var(--del); }
+.diff .lbl { font: 600 11px var(--sans); color: var(--text-2); padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.para { color: var(--text-2); margin: 6px 0; }
+.link { background: none; border: 0; padding: 0; color: var(--text-1); text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* profiler */
+#profiler-view { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; }
+.tiles { display: flex; gap: 10px; padding: 12px 14px 4px; flex-wrap: wrap; }
+.tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; min-width: 120px; }
+.tile .label { color: var(--text-2); font-size: 12px; }
+.tile .value { font-size: 18px; font-weight: 600; }
+.prof-bar { display: flex; align-items: center; gap: 14px; padding: 6px 14px; color: var(--text-2); font-size: 12px; flex-wrap: wrap; }
+.prof-bar .legend-inline { display: flex; gap: 12px; }
+.scope-swatch { --cat: var(--surface-3); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.timeline-box { margin: 0 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); display: grid; grid-template-rows: auto 1fr; min-height: 0; overflow: hidden; }
+#axis { display: block; width: 100%; height: 26px; border-bottom: 1px solid var(--border); }
+.timeline-scroll { overflow-y: auto; overflow-x: hidden; min-height: 0; max-height: 52vh; }
+#timeline { display: block; width: 100%; cursor: crosshair; }
+.prof-bottom { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; padding: 12px 14px; min-height: 0; }
+.prof-tables { overflow: auto; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); }
+.prof-tables h3 { margin: 10px 10px 4px; }
+.prof-tables table { margin-bottom: 8px; }
+th.sortable { cursor: pointer; }
+th.sortable:hover { color: var(--text-1); }
+#prof-details { overflow-y: auto; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); padding: 10px 12px; }
+
+#tooltip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface-1); color: var(--text-1); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 420px; font-size: 12px; }
+#tooltip .big { font-weight: 650; font-size: 13px; }
+#tooltip .muted { color: var(--text-2); }
+#tooltip .mono { overflow-wrap: anywhere; }
+#overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 20; }
+#overlay[hidden] { display: none; }
+#overlay .panel { background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: 10px; padding: 16px 20px; width: min(520px, 92vw); }
+kbd { font: 11px var(--mono); border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--surface-2); }
+body.dragging::after { content: "Drop a trace .json or viewer .html"; position: fixed; inset: 12px; border: 2px dashed var(--text-2); border-radius: 12px; display: grid; place-items: center; font-size: 18px; background: color-mix(in srgb, var(--page) 80%, transparent); z-index: 30; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">intellect <span>viz</span></div>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
+    <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
+  </div>
+  <div id="summary"></div>
+  <div class="actions">
+    <label class="btn" title="Open a trace .json or a saved viewer .html">Open trace<input id="file" type="file" accept=".json,.html,.htm" hidden></label>
+    <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: auto</button>
+    <button class="btn" id="help" title="Keyboard shortcuts (?)">?</button>
+  </div>
+</header>
+
+<main id="kernels-view">
+  <aside id="sidebar">
+    <input id="filter" type="search" placeholder="Filter kernels   /" aria-label="Filter kernels">
+    <div id="kernel-list"></div>
+  </aside>
+  <section id="stage">
+    <div id="crumbs"></div>
+    <div id="view"></div>
+  </section>
+  <aside id="details"></aside>
+</main>
+
+<main id="profiler-view" hidden>
+  <div class="tiles" id="tiles"></div>
+  <div class="prof-bar">
+    <div class="legend-inline" id="prof-legend"></div>
+    <span class="hint">Wheel or W/S to zoom, drag or A/D to pan, double-click to reset. Click an event for details.</span>
+  </div>
+  <div class="timeline-box">
+    <canvas id="axis"></canvas>
+    <div class="timeline-scroll"><canvas id="timeline"></canvas></div>
+  </div>
+  <div class="prof-bottom">
+    <div class="prof-tables" id="prof-tables"></div>
+    <aside id="prof-details"></aside>
+  </div>
+</main>
+
+<div id="tooltip" hidden></div>
+<div id="overlay" hidden>
+  <div class="panel" role="dialog" aria-label="Keyboard shortcuts">
+    <h2>Keyboard shortcuts</h2>
+    <dl class="kv" style="margin-top:10px">
+      <dt><kbd>&uarr;</kbd> <kbd>&darr;</kbd> or <kbd>k</kbd> <kbd>j</kbd></dt><dd>Previous / next step (continues into the next kernel)</dd>
+      <dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Previous / next kernel</dd>
+      <dt><kbd>f</kbd></dt><dd>Fit the graph to the view</dd>
+      <dt><kbd>/</kbd></dt><dd>Filter kernels</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Kernels / Profiler tab</dd>
+      <dt><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></dt><dd>Zoom and pan the profiler timeline</dd>
+      <dt><kbd>?</kbd></dt><dd>Show this help</dd>
+    </dl>
+    <p class="para">Steps follow one <code>generate()</code> call: the tensor graph as built, the lowered IR, one step per optimization rewrite, the stage plan, the linearized program and the rendered source.</p>
+    <div style="text-align:right"><button class="btn" id="overlay-close">Close</button></div>
+  </div>
+</div>
+
+<script id="trace" type="application/json">__INTELLECT_VIZ_TRACE__</script>
+<script>
+(() => {
+'use strict';
+
+// ---------------------------------------------------------------- helpers
+const $ = (sel, root = document) => root.querySelector(sel);
+const SVG = 'http://www.w3.org/2000/svg';
+
+// Builds an element. Text always goes through text nodes, never innerHTML:
+// names and sources in a trace are program data.
+function h(tag, props, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'style') e.style.cssText = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of children.flat()) if (c != null && c !== false) e.append(c);
+  return e;
+}
+function s(tag, attrs, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const shapeText = shape => '[' + (shape || []).join(',') + ']';
+const numel = shape => (shape || []).reduce((a, b) => a * b, 1);
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+function fmtUs(us) {
+  const a = Math.abs(us);
+  if (a >= 1e6) return (us / 1e6).toFixed(a >= 1e7 ? 1 : 2) + ' s';
+  if (a >= 1e3) return (us / 1e3).toFixed(a >= 1e5 ? 0 : a >= 1e4 ? 1 : 2) + ' ms';
+  if (a >= 100) return us.toFixed(0) + ' µs';
+  return us.toFixed(a >= 10 ? 1 : 2) + ' µs';
+}
+const fmtMs = ms => fmtUs(ms * 1000);
+function fmtBytes(b) {
+  if (b >= 1 << 30) return (b / (1 << 30)).toFixed(2) + ' GiB';
+  if (b >= 1 << 20) return (b / (1 << 20)).toFixed(2) + ' MiB';
+  if (b >= 1 << 10) return (b / (1 << 10)).toFixed(1) + ' KiB';
+  return b + ' B';
+}
+function kv(pairs) {
+  const dl = h('dl', { class: 'kv' });
+  for (const [k, v] of pairs) if (v != null && v !== '') dl.append(h('dt', { text: k }), h('dd', {}, v));
+  return dl;
+}
+function table(headers, rows) {
+  const t = h('table');
+  t.append(h('thead', {}, h('tr', {}, headers.map(x => h('th', { class: x.num ? 'num' : null, text: x.label || x })))));
+  const body = h('tbody');
+  for (const r of rows) body.append(r);
+  t.append(body);
+  return t;
+}
+const measure = (() => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  const cache = new Map();
+  return (text, font) => {
+    const key = font + '\u0000' + text;
+    let w = cache.get(key);
+    if (w === undefined) {
+      ctx.font = font;
+      w = ctx.measureText(text).width;
+      if (cache.size > 50000) cache.clear();
+      cache.set(key, w);
+    }
+    return w;
+  };
+})();
+function fitText(text, font, width) {
+  if (measure(text, font) <= width) return text;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measure(text.slice(0, mid) + '…', font) <= width) lo = mid; else hi = mid - 1;
+  }
+  return lo ? text.slice(0, lo) + '…' : '';
+}
+
+// Op categories. Only three get a hue, so any two can sit side by side and
+// stay distinguishable (validated all-pairs, both themes); every node also
+// prints its op, so color is never the only cue.
+const CATEGORY = {};
+for (const op of ['ARRAY', 'BUFFER', 'DEFINE_GLOBAL', 'LOAD', 'STORE']) CATEGORY[op] = 'memory';
+for (const op of ['REDUCE', 'MATMUL', 'DEFINE_ACC', 'READ_ACC', 'WRITE_ACC']) CATEGORY[op] = 'reduce';
+for (const op of ['RESHAPE', 'PERMUTE', 'EXPAND']) CATEGORY[op] = 'movement';
+const CATEGORIES = [
+  ['memory', 'Memory: inputs, buffers, loads, stores'],
+  ['reduce', 'Reduce, matmul, accumulators'],
+  ['movement', 'Movement: reshape, permute, expand'],
+  ['other', 'Elementwise, constants, index math'],
+];
+const catOf = op => CATEGORY[op] || 'other';
+
+// ---------------------------------------------------------------- trace
+let T = null;
+
+function prepare(trace) {
+  trace.kernels = trace.kernels || [];
+  trace.events = trace.events || [];
+  trace.byId = new Map();
+  for (const [i, k] of trace.kernels.entries()) {
+    k.index = i;
+    const parts = k.scope ? k.scope.split('/') : [];
+    k.title = parts.length ? parts[parts.length - 1]
+      : k.name && k.name !== 'kernel' ? k.name
+      : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
+    k.path = parts.slice(0, -1).join(' / ');
+    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status]
+      .join(' ').toLowerCase();
+    k.runs = []; k.compiles = []; k.codegens = [];
+    k.layouts = new Map();
+    trace.byId.set(k.id, k);
+  }
+  for (const e of trace.events) {
+    const k = trace.byId.get(e.kernel);
+    e.name = e.cat === 'scope' ? (e.label || 'scope')
+      : k ? `#${k.id} ${k.title}` : e.kernel ? `kernel #${e.kernel}` : e.cat;
+    if (!k) continue;
+    if (e.cat === 'run') k.runs.push(e);
+    else if (e.cat === 'compile') k.compiles.push(e);
+    else if (e.cat === 'codegen') k.codegens.push(e);
+  }
+  for (const k of trace.kernels) {
+    let total = 0, max = 0, gpu = 0, hasGpu = false;
+    for (const e of k.runs) {
+      total += e.dur;
+      max = Math.max(max, e.dur);
+      if (e.details && e.details.execution != null) { gpu += e.details.execution; hasGpu = true; }
+    }
+    k.runTotal = total;
+    k.runMax = max;
+    k.runMean = k.runs.length ? total / k.runs.length : 0;
+    k.compileTotal = k.compiles.reduce((a, e) => a + e.dur, 0);
+    k.gpuExec = hasGpu ? gpu : null;
+  }
+  return trace;
+}
+
+function parseTraceText(text) {
+  text = text.trim();
+  if (!text.startsWith('{')) {
+    const m = text.match(/<script id="trace" type="application\/json">([\s\S]*?)<\/script>/);
+    if (!m) throw new Error('no trace found in this file');
+    text = m[1].trim();
+  }
+  return JSON.parse(text);
+}
+
+// ---------------------------------------------------------------- state
+const S = {
+  tab: 'kernels', kernel: 0, step: 0, filter: '',
+  node: null, stage: null,   // selection in the current step
+  view: null,                // graph transform {kernel, k, x, y}
+};
+const kernel = () => T.kernels[S.kernel];
+const step = () => kernel() && kernel().steps[S.step];
+
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (p.get('tab') === 'profiler') S.tab = 'profiler';
+  const k = T.byId.get(Number(p.get('k')));
+  if (k) {
+    S.kernel = k.index;
+    const st = Number(p.get('s'));
+    if (st >= 0 && st < k.steps.length) S.step = st;
+  }
+}
+function writeHash() {
+  const k = kernel();
+  const p = new URLSearchParams();
+  if (S.tab === 'profiler') p.set('tab', 'profiler');
+  if (k) { p.set('k', k.id); p.set('s', S.step); }
+  history.replaceState(null, '', '#' + p);
+}
+
+function selectKernel(index, stepIndex = 0) {
+  if (!T.kernels[index]) return;
+  S.kernel = index;
+  S.step = Math.max(0, Math.min(stepIndex, T.kernels[index].steps.length - 1));
+  S.node = S.stage = null;
+  renderSidebar();
+  renderStep();
+}
+function selectStep(index) {
+  const k = kernel();
+  if (!k || index < 0 || index >= k.steps.length) return;
+  S.step = index;
+  S.node = S.stage = null;
+  updateSidebarSteps();
+  renderStep();
+}
+function moveStep(delta) {
+  const k = kernel();
+  if (!k) return;
+  const next = S.step + delta;
+  if (next >= 0 && next < k.steps.length) return selectStep(next);
+  const visible = visibleKernels();
+  const at = visible.indexOf(k);
+  const other = visible[at + (delta > 0 ? 1 : -1)];
+  if (other) selectKernel(other.index, delta > 0 ? 0 : other.steps.length - 1);
+}
+function moveKernel(delta) {
+  const visible = visibleKernels();
+  const at = visible.indexOf(kernel());
+  const other = visible[at < 0 ? 0 : at + delta];
+  if (other) selectKernel(other.index, 0);
+}
+function visibleKernels() {
+  const f = S.filter.trim().toLowerCase();
+  return f ? T.kernels.filter(k => k.search.includes(f)) : T.kernels;
+}
+
+// ---------------------------------------------------------------- sidebar
+function stepLabel(k, st, i) {
+  if (st.kind === 'rewrite') {
+    const n = k.steps.slice(0, i + 1).filter(x => x.kind === 'rewrite').length;
+    return [`${n}. ${st.name}`, st.nodes ? String(st.nodes.length) : ''];
+  }
+  if (st.kind === 'schedule') return [st.name, plural(st.stages.length, 'stage')];
+  if (st.kind === 'linear') return [st.name, String(st.lines.length)];
+  if (st.kind === 'code') return [st.name, plural(st.source.split('\n').length - 1, 'line')];
+  return [st.name, st.nodes ? String(st.nodes.length) : ''];
+}
+
+function renderSidebar() {
+  const list = $('#kernel-list');
+  list.replaceChildren();
+  const visible = visibleKernels();
+  if (!visible.length) {
+    list.append(h('div', { class: 'empty-note', text: T.kernels.length ? 'No kernel matches the filter.' : 'No kernels were generated while tracing.' }));
+    return;
+  }
+  for (const k of visible) {
+    const active = k.index === S.kernel;
+    const item = h('div', { class: 'kernel' + (active ? ' active' : '') });
+    const sub = [k.backend, `${k.root_op} ${shapeText(k.shape)}`];
+    if (k.stages) sub.push(plural(k.stages, 'stage'));
+    if (k.rewrites) sub.push(plural(k.rewrites, 'rewrite'));
+    item.append(h('button', { class: 'kernel-head', title: k.scope || k.name, onclick: () => selectKernel(k.index, active ? S.step : 0) },
+      h('div', { class: 'kline' },
+        h('span', { class: 'kid', text: '#' + k.id }),
+        h('span', { class: 'ktitle', text: k.title }),
+        k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null),
+      k.path ? h('div', { class: 'ksub', text: k.path }) : null,
+      h('div', { class: 'ksub', text: sub.join(' · ') })));
+    if (active) {
+      const steps = h('div', { class: 'steps' });
+      k.steps.forEach((st, i) => {
+        const [label, count] = stepLabel(k, st, i);
+        steps.append(h('button', { class: 'step' + (st.kind === 'rewrite' ? ' rewrite' : '') + (i === S.step ? ' active' : ''), 'data-step': i, onclick: () => selectStep(i) },
+          h('span', { text: label }), h('span', { class: 'count', text: count })));
+      });
+      item.append(steps);
+    }
+    list.append(item);
+  }
+  const active = $('.kernel.active', list);
+  if (active) active.scrollIntoView({ block: 'nearest' });
+}
+function updateSidebarSteps() {
+  for (const b of document.querySelectorAll('#kernel-list .step'))
+    b.classList.toggle('active', Number(b.dataset.step) === S.step);
+  const b = $('#kernel-list .step.active');
+  if (b) b.scrollIntoView({ block: 'nearest' });
+}
+
+// ---------------------------------------------------------------- steps
+function renderStep() {
+  writeHash();
+  hideTip();
+  const view = $('#view');
+  const crumbs = $('#crumbs');
+  crumbs.replaceChildren();
+  view.replaceChildren();
+  const k = kernel(), st = step();
+  if (!k) {
+    crumbs.append(h('div', { class: 'where muted', text: 'Nothing to show' }));
+    view.append(h('div', { class: 'notice' }, h('div', { text: T.events.length ? 'No kernels were generated while tracing. The Profiler tab has the timeline.' : 'This trace is empty. Run a program with VIZ=1 that compiles kernels.' })));
+    renderDetails();
+    return;
+  }
+  const where = h('div', { class: 'where' }, h('span', { class: 'muted', text: `#${k.id} ` }), h('b', { text: k.title }), h('span', { class: 'muted', text: '  ›  ' }), st ? stepLabel(k, st, S.step)[0] : 'no steps');
+  crumbs.append(where,
+    h('div', { class: 'group' },
+      h('button', { class: 'btn small', title: 'Previous step (↑)', text: '↑', onclick: () => moveStep(-1) }),
+      h('button', { class: 'btn small', title: 'Next step (↓)', text: '↓', onclick: () => moveStep(1) })));
+  if (!st) {
+    view.append(h('div', { class: 'notice' }, h('div', { text: 'This kernel failed before any step was recorded.' })));
+  } else if (st.kind === 'linear') renderLinear(k, st, view);
+  else if (st.kind === 'code') renderCode(k, st, view);
+  else renderGraphStep(k, st, view, crumbs);
+  renderDetails();
+}
+
+// Graph steps: lowered graphs, rewrites and schedules. Returns what to draw.
+function graphOf(k, st) {
+  if (st.root != null) return st;
+  // A rewrite past the snapshot budget: show the final graph instead.
+  return k.steps.find(x => x.kind === 'schedule' && x.root != null) || null;
+}
+function previousGraph(k, i) {
+  for (let j = i - 1; j >= 0; j--) {
+    const st = k.steps[j];
+    if ((st.kind === 'rewrite' || st.name === 'lowered') && st.root != null) return st;
+  }
+  return null;
+}
+
+// What a rewrite changed relative to the graph before it. Hash-consing gives
+// every ancestor of a replaced node a new identity too; those keep their op,
+// argument and IR id, so they count as rebuilt rather than new.
+function rewriteDiff(k, st) {
+  const prev = previousGraph(k, k.steps.indexOf(st));
+  if (!prev || st.root == null) return null;
+  const sig = id => { const n = k.nodes[id]; return `${n.op}|${n.arg || ''}|${shapeText(n.shape)}|${n.id}`; };
+  const before = new Set(prev.nodes), beforeSigs = new Set(prev.nodes.map(sig));
+  const afterSigs = new Set(st.nodes.map(sig));
+  const changed = st.nodes.filter(id => !before.has(id));
+  return {
+    fresh: new Set(changed.filter(id => !beforeSigs.has(sig(id)))),
+    rebuilt: changed.filter(id => beforeSigs.has(sig(id))).length,
+    removed: prev.nodes.filter(id => !afterSigs.has(sig(id))).length,
+  };
+}
+
+// Badges a schedule step puts on its nodes: the stages computing them.
+function stageBadges(st) {
+  const badges = new Map();
+  if (st.kind !== 'schedule') return badges;
+  for (const stage of st.stages) {
+    for (const id of stage.nodes) {
+      const b = badges.get(id) || [];
+      b.push(stage.value === id ? `S${stage.index}→buf${stage.buffer}` : `S${stage.index}`);
+      badges.set(id, b);
+    }
+  }
+  return badges;
+}
+
+const NODE_H = 38, OP_FONT = '600 12px ' + getComputedStyle(document.documentElement).getPropertyValue('--sans');
+const SUB_FONT = '11px ' + getComputedStyle(document.documentElement).getPropertyValue('--mono');
+function nodeText(k, id, badges) {
+  const n = k.nodes[id];
+  const sub = [shapeText(n.shape)];
+  if (n.op !== 'STAGE' && n.id != null) sub.push('%' + n.id);
+  const b = badges.get(id);
+  if (b) sub.push(b.join(','));
+  return { op: n.op, arg: n.arg || '', sub: sub.join('  ') };
+}
+
+function getLayout(k, stepIndex, g, badges) {
+  const key = stepIndex;
+  if (k.layouts.has(key)) return k.layouts.get(key);
+  const items = g.nodes.map(id => {
+    const t = nodeText(k, id, badges);
+    const opWidth = measure(t.op + (t.arg ? ' ' + t.arg : ''), OP_FONT);
+    const w = Math.min(320, Math.max(72, Math.ceil(Math.max(opWidth, measure(t.sub, SUB_FONT))) + 24));
+    return { id, w, h: NODE_H, src: k.nodes[id].src };
+  });
+  const layout = layoutGraph(items);
+  k.layouts.set(key, layout);
+  return layout;
+}
+
+function renderGraphStep(k, st, view, crumbs) {
+  const g = graphOf(k, st);
+  if (!g) {
+    view.append(h('div', { class: 'notice' }, h('div', { text: 'No graph was recorded for this step.' })));
+    return;
+  }
+  const big = g.nodes.length > 2500 && !st.forceRender;
+  if (big) {
+    view.append(h('div', { class: 'notice' }, h('div', {},
+      h('p', { text: `This graph has ${g.nodes.length.toLocaleString()} nodes; laying it out may take a few seconds.` }),
+      h('button', { class: 'btn', text: 'Show it anyway', onclick: () => { st.forceRender = true; renderStep(); } }))));
+    return;
+  }
+  const badges = stageBadges(g);
+  const layout = getLayout(k, k.steps.indexOf(g), g, badges);
+  const diff = st.kind === 'rewrite' ? rewriteDiff(k, st) : null;
+  const fresh = diff ? diff.fresh : new Set();
+  if (st.kind === 'rewrite' && S.node == null && st.focus != null) S.node = st.focus;
+
+  const counts = h('span', { class: 'muted', text: `${plural(g.nodes.length, 'node')} · ${plural(layout.edges.length, 'edge')}` });
+  crumbs.insertBefore(counts, crumbs.lastChild);
+  crumbs.append(h('div', { class: 'group' },
+    h('button', { class: 'btn small', text: 'Fit', title: 'Fit to view (f)', onclick: () => graph.fit() }),
+    h('button', { class: 'btn small', text: '−', title: 'Zoom out', onclick: () => graph.zoomBy(1 / 1.25) }),
+    h('button', { class: 'btn small', text: '+', title: 'Zoom in', onclick: () => graph.zoomBy(1.25) })));
+
+  const svg = s('svg', { class: 'graph', role: 'img', 'aria-label': `${st.name} graph with ${g.nodes.length} nodes` });
+  const defs = s('defs');
+  const marker = s('marker', { id: 'arrow', viewBox: '0 0 8 8', refX: '7', refY: '4', markerWidth: '7', markerHeight: '7', orient: 'auto' });
+  marker.append(s('path', { d: 'M0,0 L8,4 L0,8 z', fill: 'var(--edge)' }));
+  defs.append(marker);
+  const root = s('g');
+  const edgeLayer = s('g'), nodeLayer = s('g');
+  root.append(edgeLayer, nodeLayer);
+  svg.append(defs, root);
+
+  const edgesOf = new Map(), nodeEls = new Map();
+  const preds = new Map(), users = new Map();
+  for (const e of layout.edges) {
+    const path = s('path', { class: 'edge', d: e.d, 'marker-end': 'url(#arrow)' });
+    edgeLayer.append(path);
+    for (const id of [e.from, e.to]) {
+      if (!edgesOf.has(id)) edgesOf.set(id, []);
+      edgesOf.get(id).push(path);
+    }
+    (preds.get(e.to) || preds.set(e.to, []).get(e.to)).push(e.from);
+    (users.get(e.from) || users.set(e.from, []).get(e.from)).push(e.to);
+    // Like tinygrad: a count when one source feeds the node more than once,
+    // otherwise the operand index, shown while the edge is highlighted.
+    if (e.count > 1 || e.ports > 1) {
+      const [x, y] = e.end;
+      const tag = s('g', { class: `etag ${e.count > 1 ? 'count' : 'port'}`,
+        transform: `translate(${x - 14 * Math.cos(e.angle)},${y - 14 * Math.sin(e.angle)})` });
+      tag.append(s('circle', { r: 6 }), s('text', { dy: '0.35em' }, String(e.count > 1 ? e.count : e.port)));
+      edgeLayer.append(tag);
+      edgesOf.get(e.to).push(tag);
+      edgesOf.get(e.from).push(tag);
+    }
+  }
+  for (const n of layout.nodes) {
+    const t = nodeText(k, n.id, badges);
+    const node = k.nodes[n.id];
+    const el = s('g', { class: `node cat-${catOf(node.tint || node.op)}${fresh.has(n.id) ? ' new' : ''}`, transform: `translate(${n.x},${n.y})` });
+    const bounds = { width: n.w, height: n.h, rx: 6 };
+    const clipId = `node-clip-${n.id}`;
+    const clip = s('clipPath', { id: clipId, clipPathUnits: 'userSpaceOnUse' });
+    clip.append(s('rect', bounds));
+    defs.append(clip);
+    const body = s('g', { 'clip-path': `url(#${clipId})` });
+    body.append(s('rect', { class: 'body', ...bounds }),
+      s('rect', { class: 'stripe', width: 5, height: n.h }));
+    // Keep the stripe inside the rounded card, with its outline above the fill.
+    el.append(body, s('rect', { class: 'card', ...bounds }));
+    const op = s('text', { class: 'op', x: 13, y: 16 });
+    op.append(s('tspan', {}, t.op));
+    const room = n.w - 24 - measure(t.op + ' ', OP_FONT);
+    if (t.arg && room > 8) op.append(s('tspan', { class: 'arg' }, ' ' + fitText(t.arg, OP_FONT, room)));
+    el.append(op);
+    el.append(s('text', { class: 'sub', x: 13, y: 30 }, fitText(t.sub, SUB_FONT, n.w - 20)));
+    if (fresh.has(n.id)) {
+      el.append(s('rect', { class: 'tag-bg', x: n.w - 30, y: -7, width: 28, height: 13, rx: 6.5 }));
+      el.append(s('text', { class: 'tag', x: n.w - 16, y: 3, 'text-anchor': 'middle' }, 'NEW'));
+    }
+    el.dataset.id = n.id;
+    nodeLayer.append(el);
+    nodeEls.set(n.id, el);
+  }
+  view.append(svg);
+  view.append(graphLegend(layout.nodes.map(n => k.nodes[n.id])));
+
+  graph.attach({ svg, root, layout, nodeEls, edgesOf, preds, users, kernel: k.index, step: st, output: g.root });
+  // Lowered, rewritten and scheduled graphs share most nodes, so stepping
+  // through them keeps the zoom; other graphs start fitted.
+  const family = st.kind === 'rewrite' || st.kind === 'schedule' || st.name === 'lowered' ? 'iop' : st.name;
+  if (S.view && S.view.kernel === k.index && S.view.family === family) graph.setTransform(S.view.t);
+  else graph.fit(true);
+  S.view = { kernel: k.index, family, t: graph.t };
+  if (st.kind === 'rewrite' && S.node != null) graph.reveal(S.node);
+  graph.applySelection();
+}
+
+function graphLegend(nodes) {
+  const present = new Set(nodes.map(n => catOf(n.tint || n.op)));
+  const legend = h('div', { class: 'legend' });
+  for (const [key, label] of CATEGORIES)
+    if (present.has(key)) legend.append(h('span', { class: `key cat-${key}` }, h('span', { class: 'swatch' }), label));
+  legend.append(h('span', { class: 'hint', text: 'Drag to pan, wheel to zoom, click a node' }));
+  return legend;
+}
+
+// Pan, zoom and selection for the graph on screen.
+const graph = {
+  ctx: null, t: { k: 1, x: 0, y: 0 },
+  attach(ctx) {
+    this.ctx = ctx;
+    const svg = ctx.svg;
+    let drag = null;
+    svg.addEventListener('wheel', e => {
+      e.preventDefault();
+      const r = svg.getBoundingClientRect();
+      this.zoomAt(Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    svg.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      drag = { x: e.clientX, y: e.clientY, tx: this.t.x, ty: this.t.y, moved: false, target: e.target.closest('.node') };
+      try { svg.setPointerCapture(e.pointerId); } catch {}
+    });
+    svg.addEventListener('pointermove', e => {
+      if (!drag) {
+        const n = e.target.closest('.node');
+        if (n) showNodeTip(Number(n.dataset.id), e); else hideTip();
+        return;
+      }
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (!drag.moved) { drag.moved = true; svg.classList.add('panning'); hideTip(); }
+      this.setTransform({ k: this.t.k, x: drag.tx + dx, y: drag.ty + dy });
+    });
+    svg.addEventListener('pointerup', () => {
+      if (drag && !drag.moved) {
+        S.node = drag.target ? Number(drag.target.dataset.id) : null;
+        S.stage = null;
+        this.applySelection();
+        renderDetails();
+      }
+      drag = null;
+      svg.classList.remove('panning');
+    });
+    svg.addEventListener('pointerleave', () => { if (!drag) hideTip(); });
+    svg.addEventListener('dblclick', e => { if (!e.target.closest('.node')) this.fit(); });
+  },
+  setTransform(t) {
+    this.t = t;
+    if (!this.ctx) return;
+    this.ctx.root.setAttribute('transform', `translate(${t.x},${t.y}) scale(${t.k})`);
+    if (S.view) S.view.t = t;
+  },
+  size() {
+    const r = this.ctx.svg.getBoundingClientRect();
+    return [r.width || 800, r.height || 600];
+  },
+  // The whole graph; readable=true keeps text legible instead and, when the
+  // graph is then wider or taller than the view, opens on the output.
+  fit(readable = false) {
+    if (!this.ctx) return;
+    this.needsFit = !this.ctx.svg.getBoundingClientRect().width;
+    const [w, hgt] = this.size();
+    const L = this.ctx.layout, view = hgt - 70;
+    let k = Math.min(1.4, (w - 40) / Math.max(1, L.width), view / Math.max(1, L.height));
+    if (readable && k < 0.85) {
+      k = 0.85;
+      const out = L.nodes.find(n => n.id === this.ctx.output) || L.nodes[L.nodes.length - 1];
+      const x = L.width * k <= w - 40 ? (w - L.width * k) / 2 : w - 30 - L.width * k;
+      const y = L.height * k <= view ? (view - L.height * k) / 2 + 10 : view / 2 + 10 - (out.y + out.h / 2) * k;
+      this.setTransform({ k, x, y });
+      return;
+    }
+    this.setTransform({ k, x: (w - L.width * k) / 2, y: Math.max(20, (view + 20 - L.height * k) / 2) });
+  },
+  zoomAt(f, cx, cy) {
+    const k = Math.min(4, Math.max(0.02, this.t.k * f));
+    const r = k / this.t.k;
+    this.setTransform({ k, x: cx - (cx - this.t.x) * r, y: cy - (cy - this.t.y) * r });
+  },
+  zoomBy(f) { const [w, hgt] = this.size(); this.zoomAt(f, w / 2, hgt / 2); },
+  // Pans so node id is on screen, keeping the zoom.
+  reveal(id) {
+    const n = this.ctx && this.ctx.layout.nodes.find(x => x.id === id);
+    if (!n) return;
+    const [w, hgt] = this.size();
+    const { k, x, y } = this.t;
+    const sx = n.x * k + x, sy = n.y * k + y;
+    if (sx >= 0 && sy >= 0 && sx + n.w * k <= w && sy + n.h * k <= hgt - 50) return;
+    this.setTransform({ k, x: w / 2 - (n.x + n.w / 2) * k, y: (hgt - 50) / 2 - (n.y + n.h / 2) * k });
+  },
+  applySelection(stageIndex = S.stage) {
+    const c = this.ctx;
+    if (!c) return;
+    for (const el of c.svg.querySelectorAll('.selected, .nbr, .in-focus, .hl')) el.classList.remove('selected', 'nbr', 'in-focus', 'hl');
+    c.svg.classList.remove('emphasis');
+    const st = c.step;
+    if (stageIndex != null && st.kind === 'schedule' && st.stages[stageIndex]) {
+      const stage = st.stages[stageIndex];
+      const members = new Set(stage.nodes);
+      c.svg.classList.add('emphasis');
+      for (const id of members) {
+        const el = c.nodeEls.get(id);
+        if (el) el.classList.add('in-focus');
+        for (const p of c.edgesOf.get(id) || []) p.classList.add('in-focus');
+      }
+    }
+    if (S.node == null) return;
+    const el = c.nodeEls.get(S.node);
+    if (!el) return;
+    el.classList.add('selected');
+    for (const p of c.edgesOf.get(S.node) || []) p.classList.add('hl');
+    for (const id of [...(c.preds.get(S.node) || []), ...(c.users.get(S.node) || [])]) {
+      const n = c.nodeEls.get(id);
+      if (n) n.classList.add('nbr');
+    }
+  },
+};
+
+// ---------------------------------------------------------------- layout
+// Built-in layered DAG layout: rank, reduce crossings, align and compact
+// blocks, then draw B-splines through the routing points. Like tinygrad's
+// viewer, repeated operands use one counted edge and paths meet box borders.
+
+// A clamped uniform cubic B-spline through the routing points: it
+// starts and ends on the end points and only approaches the ones between.
+function basisPath(points) {
+  const r1 = n => Math.round(n * 10) / 10;
+  const [first, ...rest] = points;
+  let d = `M${r1(first.x)},${r1(first.y)}`;
+  if (!rest.length) return d;
+  if (rest.length === 1) return d + `L${r1(rest[0].x)},${r1(rest[0].y)}`;
+  let x0 = first.x, y0 = first.y, x1 = rest[0].x, y1 = rest[0].y;
+  d += `L${r1((5 * x0 + x1) / 6)},${r1((5 * y0 + y1) / 6)}`;
+  const curve = (x, y) => {
+    d += `C${r1((2 * x0 + x1) / 3)},${r1((2 * y0 + y1) / 3)} ${r1((x0 + 2 * x1) / 3)},${r1((y0 + 2 * y1) / 3)} ` +
+      `${r1((x0 + 4 * x1 + x) / 6)},${r1((y0 + 4 * y1 + y) / 6)}`;
+    x0 = x1; y0 = y1; x1 = x; y1 = y;
+  };
+  for (const p of rest.slice(1)) curve(p.x, p.y);
+  curve(x1, y1);
+  return d + `L${r1(x1)},${r1(y1)}`;
+}
+
+function layoutGraph(items) {
+  const N = items.length;
+  const index = new Map(items.map((n, i) => [n.id, i]));
+  const inputs = items.map(n => (n.src || []).filter(x => index.has(x)).map(x => index.get(x)));
+  const preds = inputs.map(src => [...new Set(src)]);
+  const succs = items.map(() => []);
+  preds.forEach((ps, v) => ps.forEach(u => succs[u].push(v)));
+
+  const indeg = preds.map(p => p.length);
+  const topo = [];
+  for (let v = 0; v < N; v++) if (!indeg[v]) topo.push(v);
+  for (let i = 0; i < topo.length; i++) for (const w of succs[topo[i]]) if (--indeg[w] === 0) topo.push(w);
+  if (topo.length !== N) throw new Error('The visualization graph must be acyclic');
+
+  const layer = new Array(N).fill(0);
+  for (const v of topo) for (const u of preds[v]) layer[v] = Math.max(layer[v], layer[u] + 1);
+  for (let i = topo.length - 1; i >= 0; i--) {
+    const v = topo[i];
+    if (!succs[v].length) continue;
+    let m = Infinity;
+    for (const w of succs[v]) m = Math.min(m, layer[w]);
+    if (m - 1 > layer[v]) layer[v] = m - 1;
+  }
+
+  // Virtual graph: real nodes, then one dummy per layer an edge skips.
+  const vl = layer.slice(), vw = items.map(n => n.w), vh = items.map(n => n.h);
+  const vp = items.map(() => []), vs = items.map(() => []);
+  const link = (a, b) => { vs[a].push(b); vp[b].push(a); };
+  const edges = [];
+  for (let v = 0; v < N; v++) {
+    preds[v].forEach(u => {
+      const chain = [u];
+      let prev = u;
+      for (let l = layer[u] + 1; l < layer[v]; l++) {
+        const d = vl.length;
+        vl.push(l); vw.push(0); vh.push(2); vp.push([]); vs.push([]);
+        link(prev, d);
+        chain.push(d);
+        prev = d;
+      }
+      link(prev, v);
+      chain.push(v);
+      edges.push({ u, v, port: inputs[v].indexOf(u), ports: inputs[v].length, count: inputs[v].filter(s => s === u).length, chain });
+    });
+  }
+  const VN = vl.length;
+  let L = 0;
+  for (const l of vl) L = Math.max(L, l + 1);
+  const layers = Array.from({ length: L }, () => []);
+
+  // Initial order: follow consumers from each input so paths that converge
+  // near an output stay together through the ranks.
+  const key = new Float64Array(VN).fill(-1);
+  const onStack = new Uint8Array(VN);
+  let counter = 0;
+  const visit = start => {
+    const stack = [[start, 0]];
+    onStack[start] = 1;
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      const [v, i] = top;
+      if (i < vs[v].length) {
+        top[1]++;
+        const u = vs[v][i];
+        if (key[u] < 0 && !onStack[u]) { stack.push([u, 0]); onStack[u] = 1; }
+      } else {
+        stack.pop();
+        onStack[v] = 0;
+        if (key[v] < 0) key[v] = counter++;
+      }
+    }
+  };
+  for (let v = 0; v < VN; v++) if (!vp[v].length && v < N) visit(v);
+  for (let v = 0; v < VN; v++) if (key[v] < 0) visit(v);
+  for (let v = 0; v < VN; v++) layers[vl[v]].push(v);
+  const pos = new Float64Array(VN);
+  for (const arr of layers) { arr.sort((a, b) => key[a] - key[b]); arr.forEach((v, i) => pos[v] = i); }
+
+  const bary = (v, nbrs) => {
+    if (!nbrs.length) return pos[v];
+    let t = 0;
+    for (const u of nbrs) t += pos[u];
+    return t / nbrs.length;
+  };
+  const sortLayer = (arr, nbrs) => {
+    const b = new Map(arr.map(v => [v, bary(v, nbrs[v])]));
+    arr.sort((a, c) => b.get(a) - b.get(c));
+    arr.forEach((v, i) => pos[v] = i);
+  };
+  const inversions = seq => {
+    let count = 0;
+    const tmp = new Array(seq.length);
+    const sort = (lo, hi) => {
+      if (hi - lo < 2) return;
+      const mid = (lo + hi) >> 1;
+      sort(lo, mid); sort(mid, hi);
+      let i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) {
+        if (seq[j] < seq[i]) { count += mid - i; tmp[k++] = seq[j++]; } else tmp[k++] = seq[i++];
+      }
+      while (i < mid) tmp[k++] = seq[i++];
+      while (j < hi) tmp[k++] = seq[j++];
+      for (let x = lo; x < hi; x++) seq[x] = tmp[x];
+    };
+    sort(0, seq.length);
+    return count;
+  };
+  const crossings = () => {
+    let total = 0;
+    for (let l = 0; l + 1 < L; l++) {
+      const seq = [];
+      for (const u of layers[l]) {
+        const ps = vs[u].filter(w => vl[w] === l + 1).map(w => pos[w]).sort((a, b) => a - b);
+        for (const p of ps) seq.push(p);
+      }
+      total += inversions(seq);
+    }
+    return total;
+  };
+  const iterations = VN > 6000 ? 2 : VN > 2500 ? 6 : 16;
+  let best = layers.map(a => a.slice()), bestCount = crossings();
+  for (let it = 0; it < iterations && bestCount > 0; it++) {
+    if (it % 2 === 0) for (let l = 1; l < L; l++) sortLayer(layers[l], vp);
+    else for (let l = L - 2; l >= 0; l--) sortLayer(layers[l], vs);
+    const c = crossings();
+    if (c < bestCount) { bestCount = c; best = layers.map(a => a.slice()); }
+  }
+  for (let l = 0; l < L; l++) { layers[l] = best[l]; layers[l].forEach((v, i) => pos[v] = i); }
+
+  // Align median neighbors into blocks, protecting long-edge segments from
+  // crossing alignments. A block has one shared y coordinate across ranks;
+  // compacting blocks keeps long wires straight instead of relaxing each
+  // routing point independently. Run in four directions to remove bias.
+  const compact = (backward, upward) => {
+    const rows = layers.map(row => upward ? row.slice().reverse() : row.slice());
+    if (backward) rows.reverse();
+    const order = new Int32Array(VN);
+    for (const row of rows) row.forEach((v, i) => order[v] = i);
+    const parent = Int32Array.from({ length: VN }, (_, i) => i);
+    const root = v => {
+      let r = v;
+      while (parent[r] !== r) r = parent[r];
+      while (parent[v] !== v) { const next = parent[v]; parent[v] = r; v = next; }
+      return r;
+    };
+    const neighbors = backward ? vs : vp;
+    for (let l = 1; l < rows.length; l++) {
+      const row = rows[l];
+      const inner = row.map(v => v >= N && neighbors[v][0] >= N ? order[neighbors[v][0]] : null);
+      const lower = new Float64Array(row.length), upper = new Float64Array(row.length);
+      let bound = -Infinity;
+      for (let i = 0; i < row.length; i++) { lower[i] = bound; if (inner[i] != null) bound = Math.max(bound, inner[i]); }
+      bound = Infinity;
+      for (let i = row.length - 1; i >= 0; i--) { upper[i] = bound; if (inner[i] != null) bound = Math.min(bound, inner[i]); }
+      let last = -1;
+      for (let i = 0; i < row.length; i++) {
+        const v = row[i], ns = neighbors[v].slice().sort((a, b) => order[a] - order[b]);
+        if (!ns.length) continue;
+        for (const j of new Set([Math.floor((ns.length - 1) / 2), Math.floor(ns.length / 2)])) {
+          const u = ns[j], p = order[u];
+          if (p <= last || p < lower[i] || p > upper[i]) continue;
+          parent[root(v)] = root(u);
+          last = p;
+          break;
+        }
+      }
+    }
+    const blocks = new Map();
+    for (let v = 0; v < VN; v++) {
+      const r = root(v);
+      if (!blocks.has(r)) blocks.set(r, { after: new Map(), indegree: 0, y: 0 });
+    }
+    for (const row of rows) for (let i = 1; i < row.length; i++) {
+      const a = row[i - 1], b = row[i], ra = root(a), rb = root(b);
+      const gap = (vh[a] + vh[b]) / 2 + (a < N ? 25 : 10) + (b < N ? 25 : 10);
+      const edges = blocks.get(ra).after;
+      if (!edges.has(rb)) blocks.get(rb).indegree++;
+      edges.set(rb, Math.max(edges.get(rb) || 0, gap));
+    }
+    const queue = [...blocks.keys()].filter(r => !blocks.get(r).indegree);
+    for (let i = 0; i < queue.length; i++) {
+      const block = blocks.get(queue[i]);
+      for (const [next, gap] of block.after) {
+        const target = blocks.get(next);
+        target.y = Math.max(target.y, block.y + gap);
+        if (--target.indegree === 0) queue.push(next);
+      }
+    }
+    if (queue.length !== blocks.size) throw new Error('Conflicting graph alignment constraints');
+    const y = Array.from({ length: VN }, (_, v) => blocks.get(root(v)).y * (upward ? -1 : 1));
+    let min = Infinity, max = -Infinity;
+    for (let v = 0; v < VN; v++) { min = Math.min(min, y[v] - vh[v] / 2); max = Math.max(max, y[v] + vh[v] / 2); }
+    if (!VN) min = max = 0;
+    return { y: y.map(p => p - min), height: max - min, upward };
+  };
+  const arrangements = [compact(false, false), compact(false, true), compact(true, false), compact(true, true)];
+  const tightest = Math.min(...arrangements.map(a => a.height));
+  for (const a of arrangements) if (a.upward) a.y = a.y.map(y => y + tightest - a.height);
+  const Y = Array.from({ length: VN }, (_, v) => {
+    const ys = arrangements.map(a => a.y[v]).sort((a, b) => a - b);
+    return (ys[1] + ys[2]) / 2;
+  });
+  let minY = Infinity, maxY = -Infinity;
+  for (let v = 0; v < VN; v++) { minY = Math.min(minY, Y[v] - vh[v] / 2); maxY = Math.max(maxY, Y[v] + vh[v] / 2); }
+  if (!VN) minY = maxY = 0;
+  for (let v = 0; v < VN; v++) Y[v] -= minY;
+
+  const colW = layers.map(row => row.reduce((w, v) => Math.max(w, vw[v]), 0));
+  const colX = [];
+  let x = 0;
+  for (let l = 0; l < L; l++) { colX.push(x); x += colW[l] + 50; }
+  const width = Math.max(0, x - 50);
+  const center = v => ({ x: colX[vl[v]] + colW[vl[v]] / 2, y: Y[v], width: vw[v], height: vh[v] });
+  const nodes = items.map((n, v) => {
+    const p = center(v);
+    return { id: n.id, x: p.x - n.w / 2, y: p.y - n.h / 2, w: n.w, h: n.h };
+  });
+  // Give distinct connections separate attachment points in their lane
+  // order. Repeated operands still share the single counted connection.
+  const outgoing = items.map(() => []), incoming = items.map(() => []);
+  for (const e of edges) { outgoing[e.u].push(e); incoming[e.v].push(e); }
+  for (let v = 0; v < N; v++) {
+    outgoing[v].sort((a, b) => Y[a.chain[1]] - Y[b.chain[1]]);
+    incoming[v].sort((a, b) => Y[a.chain.at(-2)] - Y[b.chain.at(-2)]);
+    outgoing[v].forEach((e, i, es) => e.startY = Y[v] + vh[v] * ((i + 1) / (es.length + 1) - .5));
+    incoming[v].forEach((e, i, es) => e.endY = Y[v] + vh[v] * ((i + 1) / (es.length + 1) - .5));
+  }
+  const out = edges.map(e => {
+    const from = center(e.u), to = center(e.v);
+    const start = { x: from.x + from.width / 2, y: e.startY };
+    const end = { x: to.x - to.width / 2, y: e.endY };
+    const r1 = n => Math.round(n * 10) / 10;
+    let d = `M${r1(start.x)},${r1(start.y)}`;
+    // Keep bends in the gaps between columns. A dummy's straight lane spans
+    // the full column width, so smoothing cannot cut through a nearby card.
+    for (let i = 1; i < e.chain.length; i++) {
+      const a = e.chain[i - 1], b = e.chain[i];
+      const p = { x: colX[vl[a]] + colW[vl[a]], y: i === 1 ? start.y : Y[a] };
+      const q = { x: colX[vl[b]], y: i === e.chain.length - 1 ? end.y : Y[b] };
+      const mid = (p.x + q.x) / 2;
+      d += basisPath([p, { x: mid, y: p.y }, { x: mid, y: q.y }, q]).replace(/^M/, 'L');
+    }
+    d += `L${r1(end.x)},${r1(end.y)}`;
+    return { from: items[e.u].id, to: items[e.v].id, port: e.port, ports: e.ports, count: e.count,
+      d, end: [end.x, end.y], angle: 0 };
+  });
+  return { nodes, edges: out, width, height: maxY - minY };
+}
+
+
+// ---------------------------------------------------------------- linear IR
+function renderLinear(k, st, view) {
+  const schedule = k.steps.find(x => x.kind === 'schedule');
+  const code = k.steps.find(x => x.kind === 'code');
+  const bindings = code ? code.bindings : [];
+  const box = h('div', { class: 'listing lin', tabindex: 0 });
+  const rows = new Map(), users = new Map();
+  const lineById = new Map(st.lines.map(l => [l.id, l]));
+  for (const line of st.lines) for (const s of line.src) (users.get(s) || users.set(s, []).get(s)).push(line.id);
+  let lastStage = -2;
+  st.lines.forEach((line, i) => {
+    if (line.stage !== lastStage && line.stage >= 0) {
+      const stage = schedule && schedule.stages[line.stage];
+      const bits = [];
+      if (stage) {
+        bits.push(`writes buf${stage.buffer}`, stage.schedule + (stage.tile ? ' ' + stage.tile.join('x') : ''));
+        if (stage.reason) bits.push(stage.reason);
+      }
+      box.append(h('div', { class: 'stage-head' }, `Stage ${line.stage} `, h('span', { text: bits.join(' · ') })));
+    }
+    lastStage = line.stage;
+    const body = h('span', { style: `padding-left:${line.depth * 18}px` },
+      h('span', { class: `sw cat-${catOf(line.op)}` }),
+      h('span', { class: 'def', text: `%${line.id} = ` }),
+      h('span', { class: 'opn', text: line.op }));
+    if (line.arg != null) body.append(' ' + line.arg);
+    if (line.src.length) {
+      body.append(' (');
+      line.src.forEach((ref, j) => {
+        if (j) body.append(', ');
+        body.append(h('a', { class: 'ref', 'data-ref': ref, text: '%' + ref }));
+      });
+      body.append(')');
+    }
+    body.append(h('span', { class: 'dt', text: '  ' + line.dtype }));
+    if (line.op === 'DEFINE_GLOBAL' && line.arg != null) {
+      const b = bindings[Number(line.arg)];
+      if (b) body.append(h('span', { class: 'note', text: `  // ${globalName(b)}${b.role === 'input' ? ' input' : ''} ${shapeText(b.shape)}` }));
+    }
+    const row = h('div', { class: 'row', 'data-id': line.id }, h('span', { class: 'ln', text: i }), body);
+    rows.set(line.id, row);
+    box.append(row);
+  });
+  let lit = [];
+  const clear = () => { for (const r of lit) r.classList.remove('is-src', 'is-use'); lit = []; };
+  box.addEventListener('mouseover', e => {
+    const row = e.target.closest('.row');
+    clear();
+    if (!row) return;
+    const line = lineById.get(Number(row.dataset.id));
+    if (!line) return;
+    for (const ref of line.src) { const r = rows.get(ref); if (r) { r.classList.add('is-src'); lit.push(r); } }
+    for (const ref of users.get(line.id) || []) { const r = rows.get(ref); if (r) { r.classList.add('is-use'); lit.push(r); } }
+  });
+  box.addEventListener('mouseleave', clear);
+  box.addEventListener('click', e => {
+    const a = e.target.closest('.ref');
+    if (!a) return;
+    const row = rows.get(Number(a.dataset.ref));
+    if (!row) return;
+    row.scrollIntoView({ block: 'center' });
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 900);
+  });
+  view.append(box);
+  if (st.note) view.append(h('div', { class: 'legend', text: st.note }));
+}
+function globalName(b) {
+  return b.role === 'output' ? 'output' : b.role === 'scratch' ? 'scratch' + b.index : 'buf' + b.index;
+}
+
+// ---------------------------------------------------------------- source
+const KEYWORDS = {
+  c: 'void float int unsigned long char const static extern return for while do if else break continue sizeof struct typedef restrict __restrict__ __restrict __global__ __device__ __shared__ __syncthreads __forceinline__ inline signed size_t uint32_t uint64_t int32_t int64_t blockIdx threadIdx blockDim gridDim',
+  llvm: 'define declare ret br label float double half i1 i8 i16 i32 i64 ptr void align getelementptr inbounds load store fadd fsub fmul fdiv frem fneg fcmp icmp add sub mul sdiv srem udiv urem shl lshr ashr and or xor phi select call tail to nsw nuw exact olt ole ogt oge oeq one ord uno ult ule ugt uge ueq une slt sle sgt sge eq ne true false zeroinitializer noalias nocapture readonly writeonly local_unnamed_addr dso_local nounwind attributes sitofp fptosi zext sext trunc bitcast',
+};
+const KW = { c: new Set(KEYWORDS.c.split(' ')), cuda: new Set(KEYWORDS.c.split(' ')), llvm: new Set(KEYWORDS.llvm.split(' ')) };
+const TOKEN = {
+  c: /(\/\/.*$)|(\/\*.*?(?:\*\/|$))|("(?:[^"\\]|\\.)*")|(0[xX][0-9a-fA-F.pP+-]+[fFuUlL]*|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)|(#\s*\w+)|([A-Za-z_]\w*)/g,
+  llvm: /(;.*$)|("(?:[^"\\]|\\.)*")|(0x[0-9a-fA-F]+|-?\d+\.?\d*(?:[eE][+-]?\d+)?)|([%@][\w.$-]+)|(![\w.]+|#\d+)|([A-Za-z_][\w.]*)/g,
+  asm: /(#.*$)|("(?:[^"\\]|\\.)*")|(\$?-?(?:0x[0-9a-fA-F]+|\d+))|(%[a-z0-9]+)|(^\s*\.?[\w.$]+:|\.[a-z_]+\b)|([A-Za-z_][\w.]*)/g,
+};
+function highlightLine(line, lang, state) {
+  const out = [];
+  let rest = line;
+  if (state.comment) {
+    const end = rest.indexOf('*/');
+    if (end < 0) return [h('span', { class: 'tok-com', text: rest })];
+    out.push(h('span', { class: 'tok-com', text: rest.slice(0, end + 2) }));
+    rest = rest.slice(end + 2);
+    state.comment = false;
+  }
+  const re = TOKEN[lang === 'cuda' ? 'c' : lang] || TOKEN.c;
+  const kw = KW[lang] || new Set();
+  re.lastIndex = 0;
+  let at = 0, m;
+  while ((m = re.exec(rest))) {
+    if (m.index > at) out.push(rest.slice(at, m.index));
+    const t = m[0];
+    let cls = null;
+    if (lang === 'llvm') cls = m[1] ? 'com' : m[2] ? 'str' : m[3] ? 'num' : m[4] ? 'var' : m[5] ? 'dir' : kw.has(t) ? 'kw' : null;
+    else if (lang === 'asm') {
+      const first = !rest.slice(0, m.index).trim();
+      cls = m[1] ? 'com' : m[2] ? 'str' : m[3] ? 'num' : m[4] ? 'var' : m[5] ? 'dir' : first ? 'kw' : null;
+    } else {
+      if (m[2] && !t.endsWith('*/')) state.comment = true;
+      cls = m[1] || m[2] ? 'com' : m[3] ? 'str' : m[4] ? 'num' : m[5] ? 'dir' : kw.has(t) ? 'kw' : null;
+    }
+    out.push(cls ? h('span', { class: 'tok-' + cls, text: t }) : t);
+    at = m.index + t.length;
+    if (!t.length) re.lastIndex++;
+  }
+  if (at < rest.length) out.push(rest.slice(at));
+  return out;
+}
+function renderCode(k, st, view) {
+  const box = h('div', { class: 'listing' });
+  const state = { comment: false };
+  const lines = st.source.replace(/\n$/, '').split('\n');
+  lines.forEach((line, i) => box.append(h('div', { class: 'row' }, h('span', { class: 'ln', text: i + 1 }), h('span', {}, highlightLine(line, st.lang, state)))));
+  view.append(box);
+}
+
+// ---------------------------------------------------------------- details
+function renderDetails() {
+  const d = $('#details');
+  d.replaceChildren();
+  const k = kernel();
+  if (!k) return;
+  d.append(kernelCard(k));
+  const st = step();
+  if (!st) return;
+  if (st.kind === 'rewrite') d.append(rewriteCard(k, st));
+  if (st.kind === 'schedule') d.append(scheduleCard(k, st));
+  if (st.kind === 'linear') d.append(linearCard(k, st));
+  if (st.kind === 'code') d.append(codeCard(k, st));
+  if (st.kind !== 'linear' && st.kind !== 'code') d.append(nodeCard(k, st));
+}
+
+function kernelCard(k) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h2', {}, h('span', { text: `#${k.id} ${k.title}` }), k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null));
+  if (k.scope) box.append(h('div', { class: 'sub-title', text: k.scope }));
+  const pairs = [
+    ['Output', `${k.root_op} ${shapeText(k.shape)}`],
+    ['Backend', k.backend],
+    ['Schedule', `${k.schedule}${k.optimize ? '' : ', unoptimized'}`],
+    ['Kernel name', k.name],
+    ['Stages', k.stages ? String(k.stages) : null],
+    ['Rewrites', String(k.rewrites)],
+    ['Codegen', fmtUs(k.dur)],
+  ];
+  if (k.compiles.length) pairs.push(['Compile', fmtUs(k.compileTotal)]);
+  if (k.runs.length) {
+    pairs.push(['Runs', `${k.runs.length.toLocaleString()} · total ${fmtUs(k.runTotal)} · mean ${fmtUs(k.runMean)}`]);
+    if (k.gpuExec != null) pairs.push(['GPU execution', fmtMs(k.gpuExec)]);
+  }
+  if (k.error) pairs.push(['Note', k.error]);
+  box.append(kv(pairs));
+  if (k.runs.length || k.compiles.length)
+    box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; switchTab('profiler'); } })));
+  return box;
+}
+
+function nodeChip(k, id) {
+  const n = k.nodes[id];
+  return h('button', { class: 'chip', title: shapeText(n.shape), text: `${n.op}${n.id != null && n.op !== 'STAGE' ? ' %' + n.id : n.arg ? ' ' + n.arg : ''}`, onclick: () => { S.node = id; graph.applySelection(); graph.reveal(id); renderDetails(); } });
+}
+
+function nodeCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  if (S.node == null || !k.nodes[S.node]) {
+    box.append(h('p', { class: 'para', text: 'Click a node to see its sources and users.' }));
+    return box;
+  }
+  const id = S.node, n = k.nodes[id];
+  const ctx = graph.ctx;
+  box.append(h('h3', { text: 'Selected node' }));
+  box.append(h('h2', {}, h('span', { text: n.op }), n.id != null && n.op !== 'STAGE' ? h('span', { class: 'muted mono', text: '%' + n.id }) : null));
+  const pairs = [['Shape', `${shapeText(n.shape)} · ${plural(numel(n.shape), 'element')}`]];
+  if (n.arg) pairs.push(['Argument', n.arg]);
+  if (n.detail) pairs.push([n.op === 'STAGE' ? 'Stage' : 'Data', n.detail]);
+  if (st.kind === 'schedule') {
+    const stages = st.stages.filter(x => x.nodes.includes(id)).map(x => `S${x.index}` + (x.value === id ? ` (writes buf${x.buffer})` : ''));
+    if (stages.length) pairs.push(['Computed in', stages.join(', ')]);
+    const buf = st.buffers.find(b => b.source === id);
+    if (buf) pairs.push(['Buffer', `buf${buf.index} ${buf.role}`]);
+  }
+  box.append(kv(pairs));
+  const srcs = n.src || [];
+  if (srcs.length) box.append(h('h3', { text: 'Sources' }), h('div', { class: 'chips' }, srcs.map(x => nodeChip(k, x))));
+  const users = ctx && ctx.users.get(id);
+  if (users && users.length) box.append(h('h3', { text: 'Users' }), h('div', { class: 'chips' }, [...new Set(users)].map(x => nodeChip(k, x))));
+  return box;
+}
+
+function lineDiff(a, b) {
+  // Longest common subsequence over lines; small inputs only.
+  const n = a.length, m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j]) { out.push([' ', a[i]]); i++; j++; }
+    else if (j < m && (i >= n || dp[i][j + 1] >= dp[i + 1][j])) out.push(['+', b[j++]]);
+    else out.push(['-', a[i++]]);
+  }
+  return out;
+}
+
+function rewriteCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  const all = k.steps.filter(x => x.kind === 'rewrite');
+  box.append(h('h3', { text: `Rewrite ${all.indexOf(st) + 1} of ${all.length}` }));
+  box.append(h('h2', {}, h('span', { class: 'mono', text: st.name })));
+  const diff = rewriteDiff(k, st);
+  if (diff) {
+    const parts = [`removed ${plural(diff.removed, 'node')}`, diff.fresh.size ? `added ${diff.fresh.size} (outlined, tagged NEW)` : 'added none'];
+    if (diff.rebuilt) parts.push(`rebuilt ${diff.rebuilt} above them on the new sources`);
+    box.append(h('p', { class: 'para', text: 'This rewrite ' + parts.join(', ') + '.' }));
+  } else if (st.root == null) {
+    box.append(h('p', { class: 'para', text: 'No snapshot was kept for this rewrite (trace size budget), so the view shows the final graph.' }));
+  }
+  const lines = h('div', { class: 'diff' }, h('div', { class: 'lbl', text: 'Matched node → replacement (two levels deep)' }));
+  const a = st.before.replace(/\n$/, '').split('\n'), b = st.after.replace(/\n$/, '').split('\n');
+  for (const [tag, text] of lineDiff(a, b))
+    lines.append(h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag === ' ' ? ' ' : tag} ${text}` }));
+  box.append(lines);
+  return box;
+}
+
+function scheduleCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Stages' }));
+  box.append(h('p', { class: 'para', text: 'Each stage is one loop nest writing one buffer. Hover a row to emphasize its nodes; click to keep it.' }));
+  const rows = st.stages.map(stage => {
+    const value = k.nodes[stage.value];
+    const sched = stage.schedule + (stage.tile ? ' ' + stage.tile.join('x') : '') + (stage.block ? ` block ${stage.block}` : '') + (stage.chunk ? ` chunk ${stage.chunk}` : '');
+    const tr = h('tr', { class: 'clickable' + (S.stage === stage.index ? ' on' : ''), title: stage.reason },
+      h('td', { class: 'mono', text: 'S' + stage.index }),
+      h('td', { text: value ? `${value.op} ${shapeText(value.shape)}` : '' }),
+      h('td', { text: sched }),
+      h('td', { class: 'mono', text: stage.reads.map(r => 'buf' + r).join(' ') + ' → buf' + stage.buffer }));
+    tr.addEventListener('mouseenter', () => { if (S.stage == null) graph.applySelection(stage.index); });
+    tr.addEventListener('mouseleave', () => graph.applySelection());
+    tr.addEventListener('click', () => { S.stage = S.stage === stage.index ? null : stage.index; S.node = null; graph.applySelection(); renderDetails(); });
+    return tr;
+  });
+  box.append(table(['Stage', 'Value', 'Schedule', 'Buffers'], rows));
+  if (S.stage != null && st.stages[S.stage]) box.append(h('p', { class: 'para', text: `S${S.stage}: ${st.stages[S.stage].reason}` }));
+  box.append(h('h3', { text: 'Buffers' }));
+  box.append(table(['Buffer', 'Role', 'Shape', { label: 'Bytes', num: true }], st.buffers.map(b =>
+    h('tr', {}, h('td', { class: 'mono', text: 'buf' + b.index }), h('td', { text: b.role }), h('td', { class: 'mono', text: shapeText(b.shape) }), h('td', { class: 'num', text: fmtBytes(b.bytes) })))));
+  const scratch = st.buffers.filter(b => b.role === 'scratch').reduce((a, b) => a + b.bytes, 0);
+  if (scratch) box.append(h('p', { class: 'para', text: `Scratch memory: ${fmtBytes(scratch)} across ${st.buffers.filter(b => b.role === 'scratch').length} buffers.` }));
+  return box;
+}
+
+function linearCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Program' }));
+  const stages = new Set(st.lines.map(l => l.stage).filter(x => x >= 0));
+  box.append(kv([['Instructions', st.lines.length.toLocaleString()], ['Stages', String(stages.size)], ['Loops', String(st.lines.filter(l => l.op === 'LOOP').length)]]));
+  if (st.note) box.append(h('p', { class: 'para', text: st.note }));
+  box.append(h('p', { class: 'para', text: 'Hover an instruction to tint its operands (green) and users (red); click a %ref to jump to it.' }));
+  const counts = new Map();
+  for (const l of st.lines) counts.set(l.op, (counts.get(l.op) || 0) + 1);
+  box.append(h('h3', { text: 'Instructions by op' }));
+  box.append(table(['Op', { label: 'Count', num: true }], [...counts].sort((a, b) => b[1] - a[1]).map(([op, n]) =>
+    h('tr', {}, h('td', {}, h('span', { class: `swatch cat-${catOf(op)}`, style: 'margin-right:6px' }), op), h('td', { class: 'num', text: n.toLocaleString() })))));
+  return box;
+}
+
+function codeCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Source' }));
+  const copy = h('button', { class: 'btn small', text: 'Copy source' });
+  copy.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(st.source); copy.textContent = 'Copied'; }
+    catch { copy.textContent = 'Copy failed'; }
+    setTimeout(() => copy.textContent = 'Copy source', 1500);
+  });
+  box.append(kv([['Language', st.lang.toUpperCase()], ['Size', `${st.source.split('\n').length - 1} lines, ${fmtBytes(st.source.length)}`]]), h('p', {}, copy));
+  box.append(h('h3', { text: 'Arguments' }));
+  box.append(table(['Arg', 'Role', 'Shape', { label: 'Bytes', num: true }], st.bindings.map(b =>
+    h('tr', {}, h('td', { class: 'mono', text: globalName(b) }), h('td', { text: b.role + (b.input != null ? ` (tensor %${b.input})` : '') }), h('td', { class: 'mono', text: shapeText(b.shape) }), h('td', { class: 'num', text: fmtBytes(b.bytes) })))));
+  if (st.launches.length) {
+    box.append(h('h3', { text: 'CUDA launches' }));
+    box.append(table(['Entry', 'Schedule', { label: 'Grid', num: true }, { label: 'Block', num: true }, { label: 'Shared', num: true }], st.launches.map(l =>
+      h('tr', { title: `reads ${l.reads.map(r => 'buf' + r).join(', ')}, writes buf${l.buffer}` }, h('td', { class: 'mono', text: l.entry }), h('td', { text: l.schedule }), h('td', { class: 'num', text: l.grid.toLocaleString() }), h('td', { class: 'num', text: l.block }), h('td', { class: 'num', text: fmtBytes(l.shared) })))));
+  }
+  return box;
+}
+
+// ---------------------------------------------------------------- tooltip
+const tip = $('#tooltip');
+function placeTip(e) {
+  const pad = 14, r = tip.getBoundingClientRect();
+  let x = e.clientX + pad, y = e.clientY + pad;
+  if (x + r.width > innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y + r.height > innerHeight - 8) y = e.clientY - r.height - pad;
+  tip.style.left = Math.max(4, x) + 'px';
+  tip.style.top = Math.max(4, y) + 'px';
+}
+function showTip(children, e) {
+  tip.replaceChildren(...children);
+  tip.hidden = false;
+  placeTip(e);
+}
+function hideTip() { tip.hidden = true; }
+function showNodeTip(id, e) {
+  const n = kernel().nodes[id];
+  const lines = [h('div', { class: 'big', text: `${n.op}${n.arg ? ' ' + n.arg : ''}` }),
+    h('div', { class: 'mono', text: `${shapeText(n.shape)}${n.id != null && n.op !== 'STAGE' ? '  %' + n.id : ''}` })];
+  if (n.detail) lines.push(h('div', { class: 'muted mono', text: n.detail }));
+  showTip(lines, e);
+}
+
+// ---------------------------------------------------------------- profiler
+const ROW_H = 20, LANE_GAP = 14, GUTTER = 128;
+const prof = { ready: false, lanes: [], rows: [], height: 0, min: 0, max: 1, t0: 0, t1: 1, hover: null, selected: null, focusKernel: null, sort: { key: 'runTotal', dir: -1 } };
+const CAT_VAR = { codegen: '--s1', compile: '--s2', run: '--s3' };
+const CAT_LABEL = { codegen: 'Codegen: generate()', compile: 'Compile: JIT or NVRTC', run: 'Run', scope: 'Scope' };
+
+function laneRank(name) { return name === 'host' ? 0 : name === 'CPU' ? 1 : 2; }
+function prepareProfiler() {
+  prof.ready = true;
+  const byLane = new Map();
+  let max = 0;
+  for (const e of T.events) {
+    max = Math.max(max, e.ts + e.dur);
+    if (!byLane.has(e.lane)) byLane.set(e.lane, []);
+    byLane.get(e.lane).push(e);
+  }
+  const names = [...byLane.keys()].sort((a, b) => laneRank(a) - laneRank(b) || a.localeCompare(b));
+  prof.lanes = []; prof.rows = [];
+  let y = 8;
+  for (const name of names) {
+    const list = byLane.get(name).sort((a, b) => a.ts - b.ts || b.dur - a.dur);
+    const ends = [], rows = [];
+    for (const e of list) {
+      let r = 0;
+      while (r < ends.length && ends[r] > e.ts + 1e-3) r++; // back-to-back at clock resolution
+      if (r === ends.length) { ends.push(0); rows.push([]); }
+      ends[r] = e.ts + e.dur;
+      rows[r].push(e);
+    }
+    const lane = { name, y, rows: [], h: Math.max(1, rows.length) * ROW_H, count: list.length };
+    rows.forEach((events, i) => {
+      const row = { lane, events, y: y + i * ROW_H };
+      for (const e of events) e.row = row;
+      lane.rows.push(row);
+      prof.rows.push(row);
+    });
+    prof.lanes.push(lane);
+    y += lane.h + LANE_GAP;
+  }
+  prof.height = Math.max(y, 60);
+  prof.min = 0;
+  prof.max = Math.max(max, 1);
+  prof.t0 = prof.min;
+  prof.t1 = prof.max;
+}
+
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function niceStep(range, px) {
+  const raw = range / Math.max(1, px / 110);
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p;
+  return 10 * p;
+}
+function firstVisible(events, t) {
+  // Events in a row never overlap, so their ends are sorted too.
+  let lo = 0, hi = events.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (events[mid].ts + events[mid].dur < t) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
+let drawPending = false;
+function drawTimeline() {
+  if (drawPending) return;
+  drawPending = true;
+  requestAnimationFrame(() => { drawPending = false; paintTimeline(); });
+}
+function paintTimeline() {
+  if (S.tab !== 'profiler') return;
+  const canvas = $('#timeline'), axis = $('#axis');
+  const width = canvas.clientWidth || 800, dpr = devicePixelRatio || 1;
+  canvas.width = width * dpr; canvas.height = prof.height * dpr; canvas.style.height = prof.height + 'px';
+  axis.width = width * dpr; axis.height = 26 * dpr;
+  const ctx = canvas.getContext('2d'), ax = axis.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ax.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const col = { text1: cssVar('--text-1'), text2: cssVar('--text-2'), grid: cssVar('--grid'), surface: cssVar('--surface-1'), surface3: cssVar('--surface-3'), border: cssVar('--border-strong'), critical: cssVar('--critical'), wash: cssVar('--wash') };
+  const fill = { codegen: cssVar('--s1'), compile: cssVar('--s2'), run: cssVar('--s3') };
+  const plotW = width - GUTTER, range = prof.t1 - prof.t0, scale = plotW / range;
+  const X = t => GUTTER + (t - prof.t0) * scale;
+
+  ax.clearRect(0, 0, width, 26);
+  ax.font = '11px ' + cssVar('--sans');
+  ax.fillStyle = col.text2;
+  ax.textBaseline = 'middle';
+  const stepT = niceStep(range, plotW);
+  const ticks = [];
+  for (let t = Math.ceil(prof.t0 / stepT) * stepT; t <= prof.t1; t += stepT) ticks.push(t);
+  for (const t of ticks) { const x = X(t); ax.fillRect(x, 18, 1, 8); ax.fillText(fmtUs(t), x + 4, 11); }
+  ax.fillText('since start', 8, 11);
+
+  ctx.clearRect(0, 0, width, prof.height);
+  ctx.fillStyle = col.grid;
+  for (const t of ticks) ctx.fillRect(Math.round(X(t)), 0, 1, prof.height);
+  ctx.font = '11px ' + cssVar('--sans');
+  ctx.textBaseline = 'middle';
+  for (const lane of prof.lanes) {
+    ctx.fillStyle = col.wash;
+    ctx.fillRect(0, lane.y - 4, GUTTER - 8, lane.h + 8);
+    ctx.fillStyle = col.text1;
+    ctx.font = '600 12px ' + cssVar('--sans');
+    ctx.fillText(fitText(lane.name, '600 12px ' + cssVar('--sans'), GUTTER - 20), 8, lane.y + 10);
+    ctx.font = '11px ' + cssVar('--sans');
+    ctx.fillStyle = col.text2;
+    if (lane.h > ROW_H) ctx.fillText(plural(lane.count, 'event'), 8, lane.y + 28);
+  }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(GUTTER, 0, plotW, prof.height); ctx.clip();
+  const labelFont = '11px ' + cssVar('--sans');
+  for (const row of prof.rows) {
+    const evs = row.events;
+    let lastPx = -1;
+    for (let i = firstVisible(evs, prof.t0); i < evs.length; i++) {
+      const e = evs[i];
+      if (e.ts > prof.t1) break;
+      const x0 = Math.max(GUTTER, X(e.ts)), x1 = Math.min(width, X(e.ts + e.dur));
+      const w = x1 - x0;
+      const dim = prof.focusKernel != null && e.kernel !== prof.focusKernel;
+      ctx.globalAlpha = dim ? 0.18 : 1;
+      const scope = e.cat === 'scope';
+      ctx.fillStyle = scope ? col.surface3 : fill[e.cat] || col.text2;
+      if (w < 1.5) {
+        const px = Math.floor(x0);
+        if (px === lastPx) continue;
+        lastPx = px;
+        ctx.fillRect(px, row.y + 2, 1, ROW_H - 4);
+        continue;
+      }
+      lastPx = Math.floor(x1);
+      const bw = w > 4 ? w - 2 : w;  // 2px surface gap between neighbors
+      ctx.fillRect(x0, row.y + 2, bw, ROW_H - 4);
+      if (scope) { ctx.strokeStyle = col.border; ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, row.y + 2.5, bw - 1, ROW_H - 5); }
+      if (e.failed) { ctx.strokeStyle = col.critical; ctx.lineWidth = 2; ctx.strokeRect(x0 + 1, row.y + 3, bw - 2, ROW_H - 6); }
+      if (bw > 36) {
+        const label = fitText(e.name, labelFont, bw - 8);
+        if (label) { ctx.fillStyle = scope ? col.text1 : '#ffffff'; ctx.font = labelFont; ctx.fillText(label, x0 + 4, row.y + ROW_H / 2 + 0.5); }
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+  for (const [e, width_] of [[prof.hover, 1.5], [prof.selected, 2.5]]) {
+    if (!e) continue;
+    const row = e.row;
+    if (!row) continue;
+    const x0 = X(e.ts), x1 = Math.max(X(e.ts + e.dur), x0 + 2);
+    ctx.strokeStyle = col.text1; ctx.lineWidth = width_;
+    ctx.strokeRect(x0 - 1, row.y + 0.5, x1 - x0 + 2, ROW_H - 1);
+  }
+  ctx.restore();
+}
+
+function eventAt(px, py) {
+  const row = prof.rows.find(r => py >= r.y && py < r.y + ROW_H);
+  if (!row) return null;
+  const width = $('#timeline').clientWidth;
+  const scale = (width - GUTTER) / (prof.t1 - prof.t0);
+  const t = prof.t0 + (px - GUTTER) / scale, tol = 3 / scale;
+  const evs = row.events;
+  let best = null;
+  for (let i = firstVisible(evs, t - tol); i < evs.length && evs[i].ts <= t + tol; i++) {
+    const e = evs[i];
+    if (!best || Math.abs((e.ts + e.dur / 2) - t) < Math.abs((best.ts + best.dur / 2) - t)) best = e;
+  }
+  return best;
+}
+
+function eventTip(e) {
+  const lines = [h('div', { class: 'big', text: fmtUs(e.dur) }), h('div', { text: e.name }),
+    h('div', { class: 'muted', text: `${CAT_LABEL[e.cat] || e.cat} · ${e.lane} · at ${fmtUs(e.ts)}` })];
+  if (e.details) for (const [k, v] of Object.entries(e.details)) lines.push(h('div', { class: 'muted', text: `${k}: ${fmtMs(v)}` }));
+  if (e.failed) lines.push(h('div', { text: 'Failed: it threw an exception.' }));
+  return lines;
+}
+
+function zoomTimeline(f, px) {
+  const width = $('#timeline').clientWidth;
+  const frac = Math.min(1, Math.max(0, (px - GUTTER) / (width - GUTTER)));
+  const range = prof.t1 - prof.t0;
+  const next = Math.min(prof.max - prof.min, Math.max(1, range * f));
+  const at = prof.t0 + range * frac;
+  prof.t0 = at - next * frac;
+  prof.t1 = prof.t0 + next;
+  clampTimeline();
+  drawTimeline();
+}
+function panTimeline(dt) { prof.t0 += dt; prof.t1 += dt; clampTimeline(); drawTimeline(); }
+function clampTimeline() {
+  const range = prof.t1 - prof.t0, span = prof.max - prof.min;
+  if (range >= span) { prof.t0 = prof.min; prof.t1 = prof.max; return; }
+  if (prof.t0 < prof.min) { prof.t0 = prof.min; prof.t1 = prof.min + range; }
+  if (prof.t1 > prof.max) { prof.t1 = prof.max; prof.t0 = prof.max - range; }
+}
+
+function setupTimeline() {
+  const canvas = $('#timeline');
+  let drag = null;
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const d = e.deltaX || e.deltaY;
+      panTimeline(d * (prof.t1 - prof.t0) / (canvas.clientWidth - GUTTER));
+    } else zoomTimeline(Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.0015)), e.clientX - r.left);
+  }, { passive: false });
+  canvas.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, t0: prof.t0, moved: false };
+    try { canvas.setPointerCapture(e.pointerId); } catch {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    const r = canvas.getBoundingClientRect();
+    if (drag) {
+      const dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 3) drag.moved = true;
+      if (drag.moved) {
+        const range = prof.t1 - prof.t0;
+        prof.t0 = drag.t0 - dx * range / (canvas.clientWidth - GUTTER);
+        prof.t1 = prof.t0 + range;
+        clampTimeline();
+        hideTip();
+        drawTimeline();
+      }
+      return;
+    }
+    const ev = eventAt(e.clientX - r.left, e.clientY - r.top);
+    if (ev !== prof.hover) { prof.hover = ev; drawTimeline(); }
+    if (ev) showTip(eventTip(ev), e); else hideTip();
+  });
+  canvas.addEventListener('pointerup', e => {
+    if (drag && !drag.moved) {
+      const r = canvas.getBoundingClientRect();
+      prof.selected = eventAt(e.clientX - r.left, e.clientY - r.top);
+      renderProfDetails();
+      drawTimeline();
+    }
+    drag = null;
+  });
+  canvas.addEventListener('pointerleave', () => { prof.hover = null; hideTip(); drawTimeline(); });
+  canvas.addEventListener('dblclick', () => { prof.t0 = prof.min; prof.t1 = prof.max; drawTimeline(); });
+  new ResizeObserver(() => drawTimeline()).observe(canvas);
+}
+
+function renderProfiler() {
+  if (!prof.ready) prepareProfiler();
+  const tiles = $('#tiles');
+  tiles.replaceChildren();
+  const runs = T.events.filter(e => e.cat === 'run');
+  const sum = cat => T.events.filter(e => e.cat === cat).reduce((a, e) => a + e.dur, 0);
+  const tile = (label, value) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }));
+  tiles.append(tile('Trace span', fmtUs(prof.max)), tile('Kernels', T.kernels.length.toLocaleString()),
+    tile('Runs', runs.length.toLocaleString()), tile('Run time', fmtUs(sum('run'))),
+    tile('Compile time', fmtUs(sum('compile'))), tile('Codegen time', fmtUs(sum('codegen'))));
+  if (T.dropped_events || T.dropped_kernels)
+    tiles.append(tile('Dropped', `${T.dropped_kernels} kernels, ${T.dropped_events} events`));
+  const legend = $('#prof-legend');
+  legend.replaceChildren();
+  for (const cat of ['codegen', 'compile', 'run'])
+    legend.append(h('span', { class: 'key', style: `display:inline-flex;gap:6px;align-items:center;--cat:var(${CAT_VAR[cat]})` }, h('span', { class: 'swatch' }), CAT_LABEL[cat]));
+  legend.append(h('span', { class: 'key', style: 'display:inline-flex;gap:6px;align-items:center' }, h('span', { class: 'swatch scope-swatch' }), 'Scope (viz::Scope)'));
+  renderProfTables();
+  renderProfDetails();
+  drawTimeline();
+}
+
+function renderProfTables() {
+  const box = $('#prof-tables');
+  box.replaceChildren();
+  const used = T.kernels.filter(k => k.runs.length || k.compiles.length || k.codegens.length);
+  const gpu = used.some(k => k.gpuExec != null);
+  const cols = [
+    { key: 'id', label: 'Kernel', get: k => k.id },
+    { key: 'codegen', label: 'Codegen', num: true, get: k => k.dur, fmt: fmtUs },
+    { key: 'compileTotal', label: 'Compile', num: true, get: k => k.compileTotal, fmt: (v, k) => k.compiles.length ? fmtUs(v) : '–' },
+    { key: 'runs', label: 'Runs', num: true, get: k => k.runs.length, fmt: n => n.toLocaleString() },
+    { key: 'runTotal', label: 'Run total', num: true, get: k => k.runTotal, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
+    { key: 'runMean', label: 'Mean', num: true, get: k => k.runMean, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
+    { key: 'runMax', label: 'Max', num: true, get: k => k.runMax, fmt: (v, k) => k.runs.length ? fmtUs(v) : '–' },
+  ];
+  if (gpu) cols.push({ key: 'gpuExec', label: 'GPU exec', num: true, get: k => k.gpuExec || 0, fmt: (v, k) => k.gpuExec != null ? fmtMs(v) : '–' });
+  const runTotal = used.reduce((a, k) => a + k.runTotal, 0);
+  cols.push({ key: 'share', label: 'Share', num: true, get: k => runTotal ? k.runTotal / runTotal : 0, fmt: (v, k) => k.runs.length ? (v * 100).toFixed(1) + '%' : '–' });
+  const col = cols.find(c => c.key === prof.sort.key) || cols[4];
+  const sorted = used.slice().sort((a, b) => (col.get(a) - col.get(b)) * prof.sort.dir || a.id - b.id);
+  box.append(h('h3', { text: 'Kernels: the timeline as a table' }));
+  const t = h('table');
+  const head = h('tr');
+  for (const c of cols) {
+    const on = c.key === col.key;
+    head.append(h('th', { class: (c.num ? 'num ' : '') + 'sortable', 'aria-sort': on ? (prof.sort.dir > 0 ? 'ascending' : 'descending') : 'none', text: c.label + (on ? (prof.sort.dir > 0 ? ' ▲' : ' ▼') : ''),
+      onclick: () => { prof.sort = { key: c.key, dir: on ? -prof.sort.dir : (c.num ? -1 : 1) }; renderProfTables(); } }));
+  }
+  t.append(h('thead', {}, head));
+  const body = h('tbody');
+  for (const k of sorted) {
+    const tr = h('tr', { class: 'clickable' + (prof.focusKernel === k.id ? ' on' : '') });
+    tr.append(h('td', {}, h('button', { class: 'link', text: `#${k.id} ${k.title}`, title: (k.scope || k.name) + ' (open in Kernels)', onclick: ev => { ev.stopPropagation(); openKernel(k); } })));
+    for (const c of cols.slice(1)) tr.append(h('td', { class: 'num', text: c.fmt(c.get(k), k) }));
+    tr.addEventListener('click', () => { prof.focusKernel = prof.focusKernel === k.id ? null : k.id; prof.selected = null; renderProfTables(); renderProfDetails(); drawTimeline(); });
+    body.append(tr);
+  }
+  t.append(body);
+  box.append(used.length ? t : h('p', { class: 'para', style: 'margin:10px', text: 'No kernel events were recorded.' }));
+
+  const scopes = new Map();
+  for (const e of T.events) if (e.cat === 'scope') {
+    const s0 = scopes.get(e.name) || { n: 0, total: 0, max: 0 };
+    s0.n++; s0.total += e.dur; s0.max = Math.max(s0.max, e.dur);
+    scopes.set(e.name, s0);
+  }
+  if (scopes.size) {
+    box.append(h('h3', { text: 'Scopes' }));
+    box.append(table(['Scope', { label: 'Count', num: true }, { label: 'Total', num: true }, { label: 'Mean', num: true }, { label: 'Max', num: true }],
+      [...scopes].sort((a, b) => b[1].total - a[1].total).map(([name, v]) => h('tr', {}, h('td', { text: name }), h('td', { class: 'num', text: v.n.toLocaleString() }), h('td', { class: 'num', text: fmtUs(v.total) }), h('td', { class: 'num', text: fmtUs(v.total / v.n) }), h('td', { class: 'num', text: fmtUs(v.max) })))));
+  }
+}
+
+function renderProfDetails() {
+  const box = $('#prof-details');
+  box.replaceChildren();
+  const e = prof.selected;
+  if (!e) {
+    const k = prof.focusKernel != null && T.byId.get(prof.focusKernel);
+    if (k) {
+      box.append(h('h3', { text: 'Highlighted kernel' }), h('h2', { text: `#${k.id} ${k.title}` }));
+      box.append(kv([['Runs', k.runs.length.toLocaleString()], ['Run total', fmtUs(k.runTotal)], ['Mean run', fmtUs(k.runMean)], ['Compile', fmtUs(k.compileTotal)]]));
+      box.append(h('p', {}, h('button', { class: 'link', text: 'Open this kernel', onclick: () => openKernel(k) }), '  ', h('button', { class: 'link', text: 'Clear highlight', onclick: () => { prof.focusKernel = null; renderProfTables(); renderProfDetails(); drawTimeline(); } })));
+    } else box.append(h('p', { class: 'para', text: 'Click an event on the timeline, or a kernel row to highlight its events.' }));
+    return;
+  }
+  box.append(h('h3', { text: CAT_LABEL[e.cat] || e.cat }), h('h2', { text: e.name }));
+  const pairs = [['Duration', fmtUs(e.dur)], ['Starts', fmtUs(e.ts)], ['Lane', e.lane]];
+  if (e.failed) pairs.push(['Status', 'failed (threw)']);
+  box.append(kv(pairs));
+  if (e.details) {
+    box.append(h('h3', { text: e.cat === 'run' ? 'CUDA run breakdown' : 'Breakdown' }));
+    box.append(table(['Phase', { label: 'Time', num: true }], Object.entries(e.details).map(([k, v]) => h('tr', {}, h('td', { text: k }), h('td', { class: 'num', text: fmtMs(v) })))));
+  }
+  const k = T.byId.get(e.kernel);
+  if (k) box.append(h('p', {}, h('button', { class: 'link', text: `Open kernel #${k.id} ${k.title}`, onclick: () => openKernel(k) })));
+}
+
+function openKernel(k) {
+  switchTab('kernels');
+  if (S.filter && !k.search.includes(S.filter.toLowerCase())) { S.filter = ''; $('#filter').value = ''; }
+  const code = k.steps.findIndex(x => x.kind === 'schedule');
+  selectKernel(k.index, code >= 0 ? code : 0);
+}
+
+// ---------------------------------------------------------------- shell
+function switchTab(tab) {
+  S.tab = tab;
+  $('#tab-kernels').setAttribute('aria-selected', tab === 'kernels');
+  $('#tab-profiler').setAttribute('aria-selected', tab === 'profiler');
+  $('#kernels-view').hidden = tab !== 'kernels';
+  $('#profiler-view').hidden = tab !== 'profiler';
+  hideTip();
+  if (tab === 'profiler') renderProfiler();
+  else if (graph.needsFit && graph.ctx && graph.ctx.svg.isConnected) requestAnimationFrame(() => graph.fit(true));
+  writeHash();
+}
+
+const THEMES = ['auto', 'light', 'dark'];
+let themePref = 'auto';
+try { themePref = localStorage.getItem('intellect-viz-theme') || 'auto'; } catch {}
+const media = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const dark = themePref === 'dark' || (themePref === 'auto' && media.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  $('#theme').textContent = 'Theme: ' + themePref;
+  if (S.tab === 'profiler') drawTimeline();
+}
+media.addEventListener('change', applyTheme);
+
+function summaryText() {
+  const parts = [plural(T.kernels.length, 'kernel'), plural(T.events.length, 'event')];
+  if (T.dropped_kernels) parts.push(`${T.dropped_kernels} kernels dropped`);
+  if (T.dropped_events) parts.push(`${T.dropped_events} events dropped`);
+  return parts.join(' · ');
+}
+
+function load(trace) {
+  T = prepare(trace);
+  S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null;
+  prof.ready = false; prof.selected = prof.hover = null; prof.focusKernel = null;
+  readHash();
+  $('#summary').textContent = summaryText();
+  if (!T.kernels.length && T.events.length) S.tab = 'profiler';
+  switchTab(S.tab);
+  renderSidebar();
+  renderStep();
+}
+
+function openFile(file) {
+  file.text().then(text => load(parseTraceText(text))).catch(err => alert('Could not read ' + file.name + ': ' + err.message));
+}
+
+$('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
+$('#tab-profiler').addEventListener('click', () => switchTab('profiler'));
+$('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
+$('#file').addEventListener('change', e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
+$('#theme').addEventListener('click', () => {
+  themePref = THEMES[(THEMES.indexOf(themePref) + 1) % THEMES.length];
+  try { localStorage.setItem('intellect-viz-theme', themePref); } catch {}
+  applyTheme();
+});
+const overlay = $('#overlay');
+$('#help').addEventListener('click', () => { overlay.hidden = false; $('#overlay-close').focus(); });
+$('#overlay-close').addEventListener('click', () => overlay.hidden = true);
+overlay.addEventListener('click', e => { if (e.target === overlay) overlay.hidden = true; });
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
+addEventListener('drop', e => {
+  e.preventDefault();
+  document.body.classList.remove('dragging');
+  if (e.dataTransfer.files[0]) openFile(e.dataTransfer.files[0]);
+});
+addEventListener('resize', () => { if (S.tab === 'profiler') drawTimeline(); });
+
+addEventListener('keydown', e => {
+  if (e.target.matches('input, textarea')) {
+    if (e.key === 'Escape') e.target.blur();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!overlay.hidden) { if (e.key === 'Escape' || e.key === '?') overlay.hidden = true; return; }
+  const k = e.key;
+  if (k === '?') { overlay.hidden = false; return; }
+  if (k === '1') return switchTab('kernels');
+  if (k === '2') return switchTab('profiler');
+  if (S.tab === 'profiler') {
+    const width = $('#timeline').clientWidth;
+    if (k === 'w' || k === 'W') zoomTimeline(1 / 1.4, GUTTER + (width - GUTTER) / 2);
+    else if (k === 's' || k === 'S') zoomTimeline(1.4, GUTTER + (width - GUTTER) / 2);
+    else if (k === 'a' || k === 'A') panTimeline(-(prof.t1 - prof.t0) * 0.15);
+    else if (k === 'd' || k === 'D') panTimeline((prof.t1 - prof.t0) * 0.15);
+    else if (k === 'Escape') { prof.selected = null; prof.focusKernel = null; renderProfTables(); renderProfDetails(); drawTimeline(); }
+    else return;
+    e.preventDefault();
+    return;
+  }
+  if (k === 'ArrowDown' || k === 'j') moveStep(1);
+  else if (k === 'ArrowUp' || k === 'k') moveStep(-1);
+  else if (k === ']') moveKernel(1);
+  else if (k === '[') moveKernel(-1);
+  else if (k === 'f') graph.fit();
+  else if (k === '/') $('#filter').focus();
+  else if (k === 'Escape') { S.node = S.stage = null; graph.applySelection(); renderDetails(); }
+  else return;
+  e.preventDefault();
+});
+
+applyTheme();
+setupTimeline();
+let embedded = null;
+try {
+  const text = document.getElementById('trace').textContent.trim();
+  if (text.startsWith('{')) embedded = JSON.parse(text);
+} catch (err) { console.error(err); }
+if (embedded) load(embedded);
+else {
+  T = prepare({ kernels: [], events: [] });
+  $('#summary').textContent = 'No trace loaded';
+  renderSidebar();
+  $('#view').replaceChildren(h('div', { class: 'notice' }, h('div', {},
+    h('p', { text: 'No trace is embedded in this page.' }),
+    h('p', { class: 'para', text: 'Run a program with VIZ=1 to get a viewer with its trace, or open a trace .json written by viz::save().' }))));
+}
+})();
+</script>
+</body>
+</html>

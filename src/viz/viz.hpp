@@ -1,0 +1,46 @@
+#ifndef VIZ_HPP
+#define VIZ_HPP
+
+#include <filesystem>
+#include <string>
+
+// Records how each kernel is compiled (tensor graph, lowering, every
+// optimization rewrite, stage plan, linearized IR and source) and when
+// Kernels compile and run, then shows it in a self-contained HTML viewer.
+//
+// Run any program with VIZ=1 and, like tinygrad, it serves the viewer at
+// http://127.0.0.1:8000/ when it exits and opens a browser, until Ctrl+C.
+// VIZ_PORT picks the port, VIZ_BROWSER=0 skips the browser, and VIZ_PATH
+// writes that file instead of serving. Tracing is off otherwise and costs one
+// flag check per generate(), Kernel::compile() and run.
+namespace viz {
+
+bool enabled();
+// Starts or stops recording. Only VIZ=1 serves or writes anything at exit.
+void enable(bool on = true);
+// Writes everything recorded so far: the HTML viewer, or the raw trace when
+// path ends in .json. Throws std::runtime_error if the file cannot be written.
+void save(const std::filesystem::path &path);
+// Serves everything recorded so far on 127.0.0.1 at port, or the next free
+// one (0 lets the system pick), and opens a browser on it if asked. Blocks
+// until the process is stopped; throws std::runtime_error if it cannot listen.
+void serve(int port = 8000, bool open_browser = true);
+void clear();
+
+// Labels the kernels generated while it is alive and records its lifetime on
+// the profiler timeline. Nested scopes on one thread join with '/'.
+class Scope {
+public:
+  explicit Scope(std::string name);
+  ~Scope();
+  Scope(const Scope &) = delete;
+  Scope &operator=(const Scope &) = delete;
+
+private:
+  bool active;
+  double start_us = 0;
+};
+
+} // namespace viz
+
+#endif

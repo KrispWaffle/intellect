@@ -1,0 +1,109 @@
+# Visualizing compilation
+
+intellect can record how every kernel is built and when it runs, then show it
+in a single HTML page that lets you step through it, like tinygrad's `VIZ=1`.
+The page is self-contained, so it also works offline as a saved file.
+
+## Record a program
+
+Set `VIZ=1` when you run any program that uses intellect. When the program
+exits normally, it serves the viewer on a local port and opens your browser:
+
+```sh
+VIZ=1 ./build/debug/examples/mnist
+# viz: serving 9 kernels and 100028 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
+```
+
+In PowerShell, set `$env:VIZ = "1"` first. The program keeps serving until you
+press Ctrl+C. The server only listens on 127.0.0.1. These variables adjust it:
+
+| Variable | Effect |
+| --- | --- |
+| `VIZ_PORT` | Port to try first (default 8000). If it is taken, the next free one of the following 19 is used; `0` lets the system pick. |
+| `VIZ_BROWSER=0` | Do not open a browser; visit the printed URL yourself. |
+| `VIZ_PATH` | Write the page to this file and exit instead of serving. A path ending in `.json` writes the raw trace, which the viewer's **Open trace** button (or drag and drop) can load later. |
+
+`VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
+`/trace.json` with the raw trace.
+
+To control recording from code instead:
+
+```cpp
+#include "intellect.hpp"
+
+viz::enable();                     // start recording
+{
+  viz::Scope scope("forward");     // labels kernels and times this block
+  auto kernel = Kernel::compile(model_output, Device::cpu());
+  kernel.run();
+}
+viz::save("forward.html");         // or "forward.json"
+viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
+```
+
+`viz::enable()` alone never serves or writes anything; call `viz::serve()` or
+`viz::save()`, and `viz::clear()` to drop what was recorded. Scopes nest:
+kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
+`train/loss`. `nn::Optimizer::compile` already labels its kernels `loss`,
+`param 0 grad`, `param 0 update 0` and so on, and every `TrainStep` call is
+timed as `train step`. [viz.cpp](../examples/viz.cpp) records a few kernels
+and serves the page, or writes it with `viz FILE`.
+
+## What the page shows
+
+The **Kernels** tab lists one entry per `generate()` call, including those made
+by `Kernel::compile`, `JitKernel::compile` and `CudaJitKernel::compile`. Select
+a kernel to see its steps:
+
+| Step | Shows |
+| --- | --- |
+| tensor graph | The `Tensor` expression as you built it, one node per `Tensor`. |
+| lowered | The IR graph after lowering: identical subexpressions are merged, and identity reshapes, permutes, expands and empty reductions disappear. |
+| *rule name* | One step per optimization rewrite (`const_fold`, `mul_one`, `times_two`, ...), showing the whole graph after that rewrite. Nodes the rule produced are tagged NEW, and the side panel shows the matched node and its replacement as a diff. |
+| schedule | The optimized graph with each node labeled by the stage that computes it (`S2`, or `S2→buf5` for the node a stage writes), plus tables of stages, their schedules and reasons, and buffers. |
+| stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
+| linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
+| *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
+
+Graphs flow left to right, from inputs to the output. Node colors group ops:
+memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
+(reshape, permute, expand); everything else is gray. Click a node for its
+shape, argument, input values, sources and users. Drag to pan, scroll to zoom,
+and double-click the background or press `f` to fit the whole graph.
+
+The **Profiler** tab draws a timeline with a lane per device: `host` holds
+`generate()` calls and scopes, `CPU` and `CUDA device N` hold compiles and
+runs. Scroll to zoom (or `W`/`S`), drag to pan (or `A`/`D`), and click an event
+for its details. CUDA runs list their allocation, upload, execution and
+download times. Below the timeline, a sortable table totals codegen, compile
+and run time per kernel, which is the quickest way to find the slowest one.
+
+Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
+kernel, `[`/`]` move between kernels, `/` filters the list, `1`/`2` switch
+tabs and `?` lists every shortcut. The URL remembers the selected kernel and
+step, so reloading keeps your place.
+
+## Costs and limits
+
+- Tracing is off unless `VIZ` is set or `viz::enable()` is called. Off, it
+  costs one flag check per `generate()`, compile and run.
+- On, `generate()` also serializes each graph, takes a snapshot per rewrite and
+  linearizes the plan once more for the trace. Rewrite snapshots stop after
+  400,000 node entries per kernel; later rewrites are still listed, and their
+  step shows the final graph.
+- At most 2,000 kernels and 250,000 profiler events are kept; the page reports
+  how many were dropped.
+- Graphs with more than 2,500 nodes ask before laying out, which can take a few
+  seconds in the browser.
+- Runs are timed through `Kernel::run` and `Kernel::run_into` on the calling
+  thread, so they include host transfers. Calling `JitKernel` or
+  `CudaJitKernel` directly records their kernels but not their runs.
+- Lowering, optimization and planning called directly, as in
+  [ir.cpp](../examples/ir.cpp), are not recorded; only `generate()` is.
+- The exit-time server (or file) comes from a static destructor, so a program
+  that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
+  `viz::save()` yourself to be sure.
+- With `VIZ=1`, a program does not exit until you stop the server, so use
+  `VIZ_PATH` in scripts and CI.
+
+[Back to the README](../README.md)

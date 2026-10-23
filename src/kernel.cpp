@@ -3,6 +3,7 @@
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
+#include "viz/trace.hpp"
 #include <stdexcept>
 
 static BufferBinding make_binding(size_t index, BufferRole role,
@@ -29,12 +30,15 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   if (!output)
     throw std::invalid_argument("cannot generate a kernel for a null Tensor");
 
+  viz::KernelTrace trace(options);
   ComputationGraph cg;
   IOpPtr root = cg.lower(output);
+  trace.lowered(output, root);
   const std::vector<int> shape = root->shape;
   if (options.optimize)
-    cg.optimize(root);
+    cg.optimize(root, trace.rewrites());
   KernelPlan plan = plan_stages(root, options.backend, options.schedule);
+  trace.planned(plan);
 
   GeneratedKernel kernel;
   kernel.kernel_name = options.kernel_name;
@@ -80,5 +84,6 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   }
   }
   kernel.plan = std::move(plan);
+  trace.finish(kernel);
   return kernel;
 }

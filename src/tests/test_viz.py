@@ -1,0 +1,198 @@
+"""Runs intellect_viz_tests and checks the traces it writes, as the viewer
+reads them.
+
+Usage: test_viz.py --exe intellect_viz_tests --out DIR [--cc CC]
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+failures = 0
+
+
+def check_exit_server(exe):
+    """VIZ=1 serves the page at exit; fetch it over HTTP, then stop it."""
+    env = dict(os.environ, VIZ="1", VIZ_PORT="0", VIZ_BROWSER="0")
+    env.pop("VIZ_PATH", None)
+    proc = subprocess.Popen([exe, "--exit-serve"], env=env, stderr=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, text=True)
+    lines = []
+    reader = threading.Thread(target=lambda: lines.append(proc.stderr.readline()), daemon=True)
+    reader.start()
+    reader.join(60)
+    try:
+        match = re.search(r"http://127\.0\.0\.1:\d+/", lines[0] if lines else "")
+        check(match is not None, f"VIZ=1 announces its server: {lines}")
+        if not match:
+            return
+        url = match.group(0)
+        page = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
+        check('<script id="trace" type="application/json">{' in page, "the server sends the page with its trace")
+        trace = json.loads(urllib.request.urlopen(url + "trace.json", timeout=10).read())
+        check(len(trace["kernels"]) == 1, "the server sends the trace as JSON")
+        try:
+            urllib.request.urlopen(url + "missing", timeout=10)
+            check(False, "unknown paths are 404")
+        except urllib.error.HTTPError as e:
+            check(e.code == 404, f"unknown paths are 404, got {e.code}")
+        check(proc.poll() is None, "the server keeps running until stopped")
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def check(ok, what):
+    global failures
+    if not ok:
+        failures += 1
+        print("FAIL", what)
+
+
+def validate_kernel(k):
+    """Structural invariants every kernel in a trace must hold."""
+    name = f"kernel #{k['id']} ({k['scope']})"
+    nodes = k["nodes"]
+    for i, n in enumerate(nodes):
+        check(all(0 <= s < len(nodes) for s in n["src"]), f"{name}: node {i} sources in range")
+    for st in k["steps"]:
+        where = f"{name} step {st['name']}"
+        if "root" in st:
+            listed = set(st["nodes"])
+            check(st["root"] in listed, f"{where}: root is listed")
+            check(len(listed) == len(st["nodes"]), f"{where}: nodes listed once")
+            for i in st["nodes"]:
+                check(set(nodes[i]["src"]) <= listed, f"{where}: node {i} sources are in the graph")
+            # Listed in post-order: sources before users.
+            seen = set()
+            for i in st["nodes"]:
+                check(set(nodes[i]["src"]) <= seen, f"{where}: node {i} listed after its sources")
+                seen.add(i)
+        if st["kind"] == "schedule":
+            listed = set(st["nodes"])
+            for stage in st["stages"]:
+                check(set(stage["nodes"]) <= listed, f"{where}: stage {stage['index']} nodes in graph")
+                check(stage["value"] in stage["nodes"], f"{where}: stage {stage['index']} computes its value")
+            roles = [b["role"] for b in st["buffers"]]
+            check(roles and roles[-1] == "output", f"{where}: output buffer last")
+        if st["kind"] == "linear":
+            ids = set()
+            for line in st["lines"]:
+                check(set(line["src"]) <= ids, f"{where}: %{line['id']} reads defined values")
+                ids.add(line["id"])
+        if st["kind"] == "code":
+            check(st["source"] and st["bindings"], f"{where}: source and bindings")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--cc")
+    args = parser.parse_args()
+    out = Path(args.out)
+    command = [str(Path(args.exe).resolve()), "--out", str(out)]
+    if args.cc:
+        command += ["--cc", args.cc, "--work-root", str(out / "jit")]
+    run = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    print(run.stdout, end="")
+    print(run.stderr, end="", file=sys.stderr)
+    check(run.returncode == 0, f"intellect_viz_tests exited {run.returncode}")
+    if not (out / "trace.json").exists():
+        print("FAILED: no trace was written")
+        return 1
+
+    trace = json.loads((out / "trace.json").read_text(encoding="utf-8"))
+    check(trace["version"] == 1, "trace version")
+    kernels = trace["kernels"]
+    by_scope = {}
+    for k in kernels:
+        validate_kernel(k)
+        by_scope.setdefault(k["scope"].split("/")[-1], []).append(k)
+
+    weird = '</script><b>"quoted"/inner'
+    traced = [k for k in kernels if k["scope"] == weird]
+    check(len(traced) == 3, f"three kernels under the escaped scope, got {len(traced)}")
+    if traced:
+        k = traced[0]
+        names = [s["name"] for s in k["steps"]]
+        check(names == ["tensor graph", "lowered", "const_fold", "mul_one", "times_two",
+                        "schedule", "stage graph", "linearized IR", "C source"],
+              f"step sequence: {names}")
+        steps = {s["name"]: s for s in k["steps"]}
+        rewrites = [s for s in k["steps"] if s["kind"] == "rewrite"]
+        check(k["rewrites"] == 3 and all("root" in s and "focus" in s for s in rewrites),
+              "every rewrite has a snapshot and a focus node")
+        # The last snapshot is the optimized graph, node for node.
+        check(rewrites[-1]["root"] == steps["schedule"]["root"] and
+              set(rewrites[-1]["nodes"]) == set(steps["schedule"]["nodes"]),
+              "the last rewrite snapshot equals the scheduled graph")
+        # Each rewrite's focus is what its rule produced.
+        fold = k["nodes"][rewrites[0]["focus"]]
+        check(fold["op"] == "CONST" and fold.get("arg") == "1", f"const_fold produced {fold}")
+        twice = k["nodes"][rewrites[2]["focus"]]
+        check(twice["op"] == "ADD" and twice["src"][0] == twice["src"][1],
+              f"times_two produced x + x: {twice}")
+        check(k["nodes"][rewrites[1]["focus"]]["op"] == "MATMUL", "mul_one left the matmul in place")
+        check(k["status"] == "ok" and k["backend"] == "C", "kernel metadata")
+
+    cuda = by_scope.get("cuda", [])
+    check(len(cuda) == 1, "one CUDA kernel")
+    if cuda:
+        sched = next(s for s in cuda[0]["steps"] if s["kind"] == "schedule")
+        check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [16, 16, 16]
+                  for s in sched["stages"]), "the CUDA plan has a tiled matmul stage")
+        code = next(s for s in cuda[0]["steps"] if s["kind"] == "code")
+        check(code["lang"] == "cuda" and code["launches"], "CUDA source has launches")
+
+    failing = by_scope.get("failing", [])
+    check(len(failing) == 1 and failing[0]["status"] == "failed", "a throwing generate is recorded as failed")
+
+    deep = by_scope.get("deep", [])
+    check(len(deep) == 1, "one deep kernel")
+    if deep:
+        rewrites = [s for s in deep[0]["steps"] if s["kind"] == "rewrite"]
+        check(len(rewrites) == 3000 and all(s["name"] == "mul_one" for s in rewrites),
+              f"3000 mul_one rewrites, got {len(rewrites)}")
+        kept = sum("root" in s for s in rewrites)
+        check(0 < kept < len(rewrites), f"snapshots stop at the budget ({kept} kept)")
+
+    events = trace["events"]
+    ids = {k["id"] for k in kernels}
+    check(all(e["kernel"] in ids for e in events if e["cat"] == "codegen"),
+          "codegen events name recorded kernels")
+    check(any(e["cat"] == "scope" and e["label"] == "cuda" for e in events), "scopes are timed")
+    if args.cc:
+        jit = by_scope.get("jit", [])
+        check(len(jit) == 1, "one JIT kernel")
+        if jit:
+            mine = [e for e in events if e.get("kernel") == jit[0]["id"]]
+            cats = sorted(e["cat"] for e in mine)
+            check(cats == ["codegen", "compile", "run", "run"], f"JIT kernel events: {cats}")
+            check(all(e["lane"] == "CPU" for e in mine if e["cat"] != "codegen"), "runs on the CPU lane")
+
+    page = (out / "trace.html").read_text(encoding="utf-8")
+    match = re.search(r'<script id="trace" type="application/json">(.*?)</script>', page, re.S)
+    check(match is not None, "the page embeds the trace")
+    if match:
+        embedded = json.loads(match.group(1))
+        check([k["id"] for k in embedded["kernels"]] == [k["id"] for k in kernels],
+              "the page embeds the same kernels")
+
+    check_exit_server(str(Path(args.exe).resolve()))
+
+    for name in ("empty.json", "cleared.json"):
+        check(json.loads((out / name).read_text(encoding="utf-8"))["kernels"] == [], f"{name} has no kernels")
+
+    print("PASSED" if not failures else f"FAILED ({failures} failures)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

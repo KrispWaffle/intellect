@@ -57,9 +57,26 @@ add_library(intellect_core STATIC
     src/backends/cuda/tune_cache.cpp
     src/backends/cuda/jit.cpp
     src/backends/cuda/render.cpp
+    src/viz/viz.cpp
+    src/viz/server.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# The VIZ=1 viewer is one HTML page compiled into the library.
+set(viz_viewer_header "${CMAKE_CURRENT_BINARY_DIR}/generated/viz_viewer.hpp")
+add_custom_command(OUTPUT "${viz_viewer_header}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/viz/viewer.html"
+        "-DOUTPUT=${viz_viewer_header}" -DNAME=intellect_viz_viewer
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake"
+    DEPENDS src/viz/viewer.html cmake/EmbedFile.cmake
+    COMMENT "Embedding the viz viewer"
+    VERBATIM)
+target_sources(intellect_core PRIVATE "${viz_viewer_header}")
+target_include_directories(intellect_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+if(WIN32)
+    target_link_libraries(intellect_core PUBLIC ws2_32) # the viewer's local server
+endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
 target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS})
 target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>)

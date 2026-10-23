@@ -1,0 +1,133 @@
+// Runs the built-in layered layout and B-spline routing without a browser.
+// Usage: node test_viz_layout.cjs [viewer.html]
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const viewer = process.argv[2] || path.join(__dirname, '../viz/viewer.html');
+const html = fs.readFileSync(viewer, 'utf8');
+const start = html.indexOf('// ---------------------------------------------------------------- layout');
+const end = html.indexOf('// ---------------------------------------------------------------- linear IR', start);
+assert(start >= 0 && end > start, 'viewer contains the layout section');
+assert(!html.includes('__INTELLECT_VIZ_DAGRE__'), 'viewer contains no external layout placeholder');
+const context = vm.createContext({});
+const layoutGraph = vm.runInContext(html.slice(start, end) + '\nlayoutGraph', context);
+
+// Points along an SVG path made of M, L and C commands.
+function sample(d) {
+  const points = [];
+  let x = 0, y = 0;
+  for (const command of d.match(/[MLC][^MLC]*/g)) {
+    const v = command.slice(1).trim().split(/[ ,]+/).map(Number);
+    assert(v.every(Number.isFinite), `finite path: ${d}`);
+    if (command[0] === 'M') { [x, y] = v; points.push([x, y]); continue; }
+    const steps = command[0] === 'C' ? 16 : 1;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps, u = 1 - t;
+      points.push(command[0] === 'C'
+        ? [u**3*x + 3*u*u*t*v[0] + 3*u*t*t*v[2] + t**3*v[4], u**3*y + 3*u*u*t*v[1] + 3*u*t*t*v[3] + t**3*v[5]]
+        : [x + (v[0]-x)*t, y + (v[1]-y)*t]);
+    }
+    [x, y] = command[0] === 'C' ? v.slice(4) : v;
+  }
+  return points;
+}
+
+const onBorder = (n, [x, y]) =>
+  x >= n.x - .6 && x <= n.x + n.w + .6 && y >= n.y - .6 && y <= n.y + n.h + .6 &&
+  Math.min(Math.abs(x - n.x), Math.abs(x - n.x - n.w), Math.abs(y - n.y), Math.abs(y - n.y - n.h)) < .6;
+
+// Intersect a line segment with the inside of a card. Sampling the curves
+// also supplies the long straight segments, which can span whole columns.
+function entersCard(a, b, n) {
+  let lo = 0, hi = 1;
+  for (const [axis, min, max] of [[0, n.x + .2, n.x + n.w - .2], [1, n.y + .2, n.y + n.h - .2]]) {
+    const delta = b[axis] - a[axis];
+    if (!delta) { if (a[axis] <= min || a[axis] >= max) return false; continue; }
+    const t0 = (min - a[axis]) / delta, t1 = (max - a[axis]) / delta;
+    lo = Math.max(lo, Math.min(t0, t1));
+    hi = Math.min(hi, Math.max(t0, t1));
+    if (lo >= hi) return false;
+  }
+  return true;
+}
+
+let edgesChecked = 0;
+function check(items, name) {
+  const layout = layoutGraph(items);
+  const box = new Map(layout.nodes.map(n => [n.id, n]));
+  const attachments = new Set();
+  assert.equal(layout.nodes.length, items.length, `${name}: every node is placed`);
+  for (const a of layout.nodes) for (const b of layout.nodes) {
+    if (a.id >= b.id) continue;
+    const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    assert(!overlap, `${name}: nodes ${a.id} and ${b.id} overlap`);
+  }
+  for (const e of layout.edges) {
+    const points = sample(e.d);
+    assert(onBorder(box.get(e.from), points[0]), `${name}: edge ${e.from}->${e.to} starts on its source`);
+    assert(onBorder(box.get(e.to), points.at(-1)), `${name}: edge ${e.from}->${e.to} ends on its target`);
+    assert(points.at(-1)[0] > points[0][0], `${name}: edge ${e.from}->${e.to} runs left to right`);
+    for (const key of [`out:${e.from}:${points[0]}`, `in:${e.to}:${points.at(-1)}`]) {
+      assert(!attachments.has(key), `${name}: distinct edges share an attachment point`);
+      attachments.add(key);
+    }
+    for (const n of layout.nodes) {
+      if (n.id === e.from || n.id === e.to || n.x > points.at(-1)[0] || n.x + n.w < points[0][0]) continue;
+      // Paths are monotone in x. Search directly for this card's column.
+      let lo = 0, hi = points.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid][0] < n.x) lo = mid + 1; else hi = mid; }
+      for (let i = Math.max(1, lo); i < points.length && points[i-1][0] <= n.x + n.w; i++) {
+        assert(!entersCard(points[i-1], points[i], n), `${name}: edge ${e.from}->${e.to} crosses card ${n.id}`);
+      }
+    }
+    // Smooth routes: the vertical direction changes at most twice.
+    let turns = 0, last = 0;
+    for (let i = 1; i < points.length; i++) {
+      const dy = points[i][1] - points[i-1][1];
+      if (Math.abs(dy) < .05) continue;
+      const sign = Math.sign(dy);
+      if (last && sign !== last) turns++;
+      last = sign;
+    }
+    assert(turns <= 2, `${name}: edge ${e.from}->${e.to} wiggles (${turns} turns)`);
+    edgesChecked++;
+  }
+  return layout;
+}
+
+// A long chain whose output also reads the first node four times: the
+// repeated operands are one edge with a count, as tinygrad draws them.
+const chain = Array.from({ length: 24 }, (_, id) => ({ id, w: [72, 320, 110][id % 3], h: 38, src: id ? [id - 1] : [] }));
+chain[23].src.push(0, 0, 0, 0);
+const repeated = check(chain, 'chain').edges.filter(e => e.from === 0 && e.to === 23);
+assert.equal(repeated.length, 1, 'repeated operands share one edge');
+assert.equal(repeated[0].count, 4, 'the shared edge counts its uses');
+
+// Branching DAGs with long skip edges, like gradient graphs.
+let seed = 42;
+const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2**32;
+for (let test = 0; test < 12; test++) {
+  check(Array.from({ length: 40 }, (_, id) => {
+    const src = id ? [id % 3 ? id - 1 : Math.floor((id - 1) / 2)] : [];
+    if (id > 2 && random() < .7) src.push(Math.floor(random() * (id - 1)));
+    return { id, src, h: 38, w: [72, 150, 320][id % 3] };
+  }), `dag ${test}`);
+}
+
+assert.equal(layoutGraph([]).nodes.length, 0);
+assert.equal(check([{ id: 0, w: 72, h: 38, src: [] }], 'single').edges.length, 0);
+check([
+  { id: 'input', w: 72, h: 38, src: [] },
+  { id: 'weight', w: 110, h: 46, src: [] },
+  { id: 'sum', w: 160, h: 38, src: ['input', 'weight'] },
+  { id: 'unused', w: 72, h: 38, src: [] },
+], 'disconnected and string IDs');
+const deep = Array.from({ length: 512 }, (_, id) => ({ id, w: 72, h: 38, src: id ? [id-1] : [] }));
+deep.at(-1).src.push(0);
+check(deep, 'long skip');
+assert.throws(() => layoutGraph([
+  { id: 0, w: 72, h: 38, src: [1] }, { id: 1, w: 72, h: 38, src: [0] },
+]), /acyclic/, 'invalid cyclic traces report an error');
+console.log(`PASS: ${edgesChecked} smooth edges with separate attachment points; no overlapping nodes or edges crossing cards`);

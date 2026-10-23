@@ -462,7 +462,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
 // Rules rebuild nodes instead of mutating them, and run on each node until no
 // precondition holds, so a match always means a real rewrite.
 IOpPtr apply_optimizations(IOpPtr root,
-                           const std::vector<OptimizationRule> &rules) {
+                           const std::vector<OptimizationRule> &rules,
+                           const RewriteObserver &observer) {
   std::unordered_map<IOp *, IOpPtr> cache;
   std::unordered_set<IOp *> visiting;
   std::unordered_map<std::string, IOpPtr> table;
@@ -497,7 +498,10 @@ IOpPtr apply_optimizations(IOpPtr root,
       changed = false;
       for (const auto &rule : rules) {
         if (rule.match(result)) {
-          result = intern(rule.rewrite(result), table);
+          IOpPtr rewritten = intern(rule.rewrite(result), table);
+          if (observer)
+            observer({rule, *node, result, rewritten});
+          result = std::move(rewritten);
           changed = true;
           break;
         }
@@ -631,11 +635,11 @@ OptimizationRule times_two = {
 std::vector<OptimizationRule> optimization_rules = {
     const_fold, mul_one, div_one, add_zero, sub_zero, times_two,
 };
-void ComputationGraph::optimize(IOpPtr &root) {
+void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)
     throw std::invalid_argument("cannot optimize a null IOp");
   auto shape = root->shape;
-  root = apply_optimizations(root, optimization_rules);
+  root = apply_optimizations(root, optimization_rules, observer);
   if (root->shape != shape)
     throw std::logic_error("optimizer changed output shape from " +
                            shape_to_str(shape) + " to " +

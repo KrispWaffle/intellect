@@ -96,6 +96,25 @@ endif()
 add_test(NAME nn COMMAND intellect_nn_tests ${nn_args})
 set_tests_properties(nn PROPERTIES TIMEOUT 300 LABELS "jit;nn")
 
+# VIZ traces: in-process checks, then test_viz.py validates the files written.
+# VIZ=0 so a VIZ=1 shell cannot turn tracing on behind the test's back.
+add_executable(intellect_viz_tests src/tests/tests_viz.cpp)
+target_link_libraries(intellect_viz_tests PRIVATE intellect::intellect)
+set_target_properties(intellect_viz_tests PROPERTIES CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(intellect_viz_tests)
+add_test(NAME viz COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/src/tests/test_viz.py"
+    --exe "$<TARGET_FILE:intellect_viz_tests>" --out "${PROJECT_BINARY_DIR}/viz-test/$<CONFIG>"
+    --cc "${INTELLECT_TEST_CC}")
+set_tests_properties(viz PROPERTIES TIMEOUT 300 LABELS "viz;jit" ENVIRONMENT "VIZ=0")
+
+find_program(INTELLECT_TEST_NODE NAMES node nodejs
+    DOC "Optional Node.js runtime for viewer layout tests")
+if(INTELLECT_TEST_NODE)
+    add_test(NAME viz.layout COMMAND "${INTELLECT_TEST_NODE}"
+        "${PROJECT_SOURCE_DIR}/src/tests/test_viz_layout.cjs")
+    set_tests_properties(viz.layout PROPERTIES TIMEOUT 60 LABELS "viz;unit")
+endif()
+
 foreach(suite build runner cuda_runner)
     add_test(NAME "tools.${suite}" COMMAND Python3::Interpreter
         "${PROJECT_SOURCE_DIR}/tools/test_${suite}.py"
@@ -131,7 +150,7 @@ endforeach()
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
     DEPENDS intellect intellect_tests intellect_jit_tests intellect_jit_sleeper intellect_nn_tests
-        intellect_schedule_tests intellect_schedule_numeric_tests
+        intellect_viz_tests intellect_schedule_tests intellect_schedule_numeric_tests
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     USES_TERMINAL
     COMMENT "Running the test suite"

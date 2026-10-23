@@ -1,7 +1,10 @@
 #include "execution.hpp"
+#include "viz/trace.hpp"
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -99,22 +102,63 @@ Device Device::cuda(int ordinal) {
 struct Kernel::Impl {
   Device device;
   std::variant<JitKernel, CudaJitKernel> executor;
+  std::uint64_t viz_id = 0;
+  std::string lane; // profiler timeline row
 
   // Device, backend and options are already validated; the artifact is
   // handed to the executor untouched.
   static std::unique_ptr<Impl> create(Device device, GeneratedKernel kernel,
                                       const CompileOptions &options) {
-    if (device.kind() == Device::Kind::CPU)
-      return std::make_unique<Impl>(
+    std::uint64_t viz_id = kernel.viz_id;
+    std::string lane = device_name(device);
+    viz::Span span("compile", viz_id, lane);
+    std::unique_ptr<Impl> impl;
+    if (device.kind() == Device::Kind::CPU) {
+      impl = std::make_unique<Impl>(
           device, JitKernel::compile(std::move(kernel), options.native));
-    CudaJitOptions cuda;
-    cuda.device = device.ordinal();
-    cuda.context = options.cuda.context;
-    cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
-    cuda.reuse_scratch = options.cuda.reuse_scratch;
-    cuda.tune = options.cuda.tune;
-    return std::make_unique<Impl>(
-        device, CudaJitKernel::compile(std::move(kernel), cuda));
+    } else {
+      CudaJitOptions cuda;
+      cuda.device = device.ordinal();
+      cuda.context = options.cuda.context;
+      cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
+      cuda.reuse_scratch = options.cuda.reuse_scratch;
+      cuda.tune = options.cuda.tune;
+      impl = std::make_unique<Impl>(
+          device, CudaJitKernel::compile(std::move(kernel), cuda));
+    }
+    impl->viz_id = viz_id;
+    impl->lane = std::move(lane);
+    if (const auto *cuda = std::get_if<CudaJitKernel>(&impl->executor);
+        cuda && span.active()) {
+      span.detail("nvrtc", cuda->timings().nvrtc_ms);
+      span.detail("module load", cuda->timings().module_load_ms);
+    }
+    return impl;
+  }
+
+  // Runs body as one event on the profiler timeline when viz is enabled.
+  template <class F> auto traced_run(F &&body) const {
+    viz::Span span("run", viz_id, lane);
+    if constexpr (std::is_void_v<decltype(body())>) {
+      body();
+      add_breakdown(span);
+    } else {
+      auto result = body();
+      add_breakdown(span);
+      return result;
+    }
+  }
+
+  // The CUDA executor's timings of the run that just finished.
+  void add_breakdown(viz::Span &span) const {
+    const auto *cuda = std::get_if<CudaJitKernel>(&executor);
+    if (!cuda || !span.active())
+      return;
+    const CudaTimings &t = cuda->timings();
+    span.detail("allocation", t.allocation_ms);
+    span.detail("upload", t.upload_ms);
+    span.detail("execution", t.execution_ms);
+    span.detail("download", t.download_ms);
   }
 };
 
@@ -204,11 +248,17 @@ void Kernel::reset_inputs() {
 }
 
 void Kernel::run_into(std::span<float> output) const {
-  std::visit([&](const auto &e) { e.run_into(output); }, checked().executor);
+  const Impl &self = checked();
+  self.traced_run([&] {
+    std::visit([&](const auto &e) { e.run_into(output); }, self.executor);
+  });
 }
 
 std::vector<float> Kernel::run() const {
-  return std::visit([](const auto &e) { return e.run(); }, checked().executor);
+  const Impl &self = checked();
+  return self.traced_run([&] {
+    return std::visit([](const auto &e) { return e.run(); }, self.executor);
+  });
 }
 
 const CudaJitKernel &Kernel::cuda() const {
