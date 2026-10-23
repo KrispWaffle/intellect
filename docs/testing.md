@@ -400,6 +400,11 @@ NVRTC compilation tests, followed by all tests labeled `hardware`, including
 the execution API, scheduling, residency and tuning tests. It uploads separate
 JUnit reports and logs as `cuda-results-windows`.
 
+The separate manual **Benchmarks** workflow uses the same runner and GPU queue.
+It captures CPU and CUDA timings, validates results and uploads measurements
+with an optional comparison against an earlier run. See
+[Manual local workflow](benchmarks.md#manual-local-workflow).
+
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are off.
 CTest's GPU resource lock serializes hardware tests, and workflow concurrency

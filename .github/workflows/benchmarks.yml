@@ -1,0 +1,143 @@
+# Manual measurements on the same local machine as CUDA CI.
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Workload size
+        type: choice
+        options: [representative, smoke]
+        default: representative
+      samples:
+        description: Samples per case and schedule (after 3 warmups)
+        type: choice
+        options: ['15', '30', '60']
+        default: '15'
+      baseline_run_id:
+        description: Optional earlier Benchmarks run ID to compare
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+# Shared with CUDA CI so tests cannot compete with measurements on this GPU.
+concurrency:
+  group: intellect-cuda
+  cancel-in-progress: false
+
+jobs:
+  benchmark:
+    name: Local CPU and CUDA / Release
+    runs-on: [self-hosted, Windows, X64, intellect-gpu]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    env:
+      BENCH_SUITE: ${{ inputs.suite }}
+      BENCH_SAMPLES: ${{ inputs.samples }}
+      BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs and record machine
+        run: |
+          if ($env:BENCH_SUITE -notin @('representative', 'smoke')) { throw 'Invalid suite' }
+          if ($env:BENCH_SAMPLES -notin @('15', '30', '60')) { throw 'Invalid sample count' }
+          if ($env:BASELINE_RUN_ID -and $env:BASELINE_RUN_ID -notmatch '^[1-9][0-9]*$') { throw 'Invalid baseline run ID' }
+          New-Item -ItemType Directory -Path build/benchmark-results -ErrorAction Stop | Out-Null
+          $os = Get-CimInstance Win32_OperatingSystem
+          $machine = [ordered]@{
+            schema_version = 1
+            runner = $env:RUNNER_NAME
+            os = $os.Caption
+            os_version = $os.Version
+            cpu = @(Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors)
+          }
+          $machine | ConvertTo-Json -Depth 5 | Set-Content build/benchmark-results/machine.json -Encoding UTF8
+
+      - name: Configure local toolchain
+        run: ./.github/scripts/configure_local_cuda.ps1 -Preset benchmark
+
+      - name: Build fresh benchmark binaries
+        id: build
+        # Fresh objects are required by the capture tool's provenance checks.
+        run: cmake --build --preset benchmark --clean-first --parallel 2
+
+      - name: Benchmark CPU C and LLVM schedules
+        id: cpu
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          & $env:INTELLECT_GPU_PYTHON examples/capture_cuda_bench.py `
+            --build-dir build/benchmark --config Release --target cpu_schedule_bench `
+            --output-dir build/benchmark-results/cpu -- `
+            --backend both --cc "$env:INTELLECT_GPU_CC" --clang "$env:INTELLECT_GPU_CLANG" `
+            --suite "$env:BENCH_SUITE" --samples "$env:BENCH_SAMPLES" --warmups 3 --seed 20261023
+
+      - name: Benchmark CUDA schedules and buffer reuse
+        id: cuda
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          & $env:INTELLECT_GPU_PYTHON examples/capture_cuda_bench.py `
+            --build-dir build/benchmark --config Release `
+            --output-dir build/benchmark-results/cuda -- --require `
+            --suite "$env:BENCH_SUITE" --samples "$env:BENCH_SAMPLES" --warmups 3 --seed 20261023 `
+            --mode both --schedule 'baseline,default,tile16,scalar32-reduction,staged32-reduction'
+
+      - name: Download optional baseline
+        if: ${{ !cancelled() && steps.cpu.outcome == 'success' && steps.cuda.outcome == 'success' && inputs.baseline_run_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmarks-windows
+          path: build/benchmark-baseline
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.baseline_run_id }}
+
+      - name: Validate captures and publish comparison
+        if: ${{ success() }}
+        run: |
+          $baseline = @()
+          if ($env:BASELINE_RUN_ID) { $baseline = @('--baseline', 'build/benchmark-baseline') }
+          & $env:INTELLECT_GPU_PYTHON scripts/report_benchmarks.py build/benchmark-results @baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content build/benchmark-results/summary.md -Raw | Add-Content $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+
+      - name: Upload samples, sources, provenance and report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks-windows
+          path: |
+            build/benchmark-results/
+            !build/benchmark-results/**/jit-work/**
+            !build/benchmark-results/**/cuda-cache/**
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish results page
+    needs: benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmarks-windows
+          path: build/benchmark-results
+      - name: Update benchmark-results branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_benchmarks.py build/benchmark-results --history build/benchmark-history

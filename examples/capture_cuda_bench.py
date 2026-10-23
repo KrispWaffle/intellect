@@ -272,6 +272,15 @@ def jit_metadata(arguments):
     return {'backend': backend, 'compilers': compilers, 'flags': re.findall(r'"([^"]+)"', flags[1])}
 
 
+def nvrtc_options(runtime, target):
+    """Read the current runtime's complete option initializer; reject unknown expressions."""
+    options = re.search(r'p->compiler_options\s*=\s*\{\s*"--gpu-architecture=compute_"\s*\+\s*'
+                        r'std::to_string\(id\.compute_target\)\s*,(.*?)\};', runtime, re.S)
+    if not options or not re.fullmatch(r'\s*"--[^"\\]+"(?:\s*,\s*"--[^"\\]+")*\s*,?\s*', options[1]):
+        raise RuntimeError('NVRTC option layout changed; update benchmark capture')
+    return ['--gpu-architecture=compute_' + str(target), *re.findall(r'"([^"]+)"', options[1])]
+
+
 def cuda_metadata(bin_dir, device):
     directory = os.add_dll_directory(str(bin_dir)) if os.name == 'nt' else None
     try:
@@ -308,11 +317,7 @@ def cuda_metadata(bin_dir, device):
             compute.append(value.value)
         target = max(a for a in archs if a <= compute[0] * 10 + compute[1])
         runtime = (ROOT / 'src/backends/cuda/jit.cpp').read_text()
-        options = re.search(r'const char \*opts\[\]\s*=\s*\{(.*?)\};', runtime, re.S)
-        if not options or 'arch.c_str()' not in options[1]:
-            raise RuntimeError('NVRTC option layout changed; update benchmark capture')
-        flags = ['--gpu-architecture=compute_' + str(target),
-                 *re.findall(r'"(--[^\"]+)"', options[1])]
+        flags = nvrtc_options(runtime, target)
         return {'ordinal': device, 'name': name.value.decode(),
                 'uuid': str(uuid.UUID(bytes=identity.raw)), 'compute_capability': compute,
                 'driver_api': version.value, 'nvrtc_version': [major.value, minor.value],
@@ -341,7 +346,9 @@ def main():
         parser.error('output directory must be new or empty')
     cache = read_cache(build)
     cpu = args.target == 'cpu_schedule_bench'
-    if not cpu and cache.get('INTELLECT_ENABLE_CUDA') != 'ON':
+    # Match if(INTELLECT_ENABLE_CUDA), including TRUE written by JSON presets.
+    cuda = cache.get('INTELLECT_ENABLE_CUDA', '').upper()
+    if not cpu and (cuda in ('', '0', 'OFF', 'NO', 'FALSE', 'N', 'IGNORE', 'NOTFOUND') or cuda.endswith('-NOTFOUND')):
         parser.error('capture needs a CUDA-enabled build')
     exe = build / 'examples' / (args.target + ('.exe' if os.name == 'nt' else ''))
     if not exe.is_file():

@@ -1,5 +1,61 @@
 # Matmul benchmarks
 
+## Manual local workflow
+
+Read the latest report and previous runs on the
+[benchmark results page](https://github.com/KrispWaffle/intellect/tree/benchmark-results).
+Each successful run updates that branch's README and retains its summary,
+measurements and capture manifests under `runs/<run-id>-<attempt>/`. Results
+stay in this private repository and do not add commits to the source branch.
+An Ubuntu job publishes these small reports after the local measurements finish;
+only that publishing job receives repository write permission. Failed runs stay
+in Actions and do not replace the last successful report.
+
+**Actions > Benchmarks > Run workflow** runs CPU and CUDA benchmarks on the
+local Windows `intellect-gpu` runner. Start the runner first using the command
+in [Local GPU runner](testing.md#this-pc), and stop it with Ctrl+C when finished.
+The workflow has no push, pull request or scheduled trigger. It shares the
+`intellect-cuda` concurrency group with CUDA CI, so the two workflows cannot
+measure and test on the GPU at the same time. Other programs on the PC can
+still affect timings; close heavy applications before measuring.
+
+Choose `representative` for the full workload set or `smoke` for a shorter run,
+and 15, 30 or 60 samples after three warmups. Both use a fixed seed of 20261023.
+The Release build compiles only the two benchmark targets, with tests and
+sanitizers off. The jobs run sequentially:
+
+- CPU C and LLVM JIT, with scalar, block4 and block8 schedules.
+- CUDA baseline, default, tile16, scalar32-reduction and staged32-reduction,
+  each with fresh allocation and buffer reuse.
+
+Every measured result is checked against the reference implementation. The
+capture tool verifies fresh binaries and records source, compiler and device
+provenance. The report also validates raw samples, plan metadata and artifact
+hashes. GPU absence, incorrect results or invalid captures fail the workflow.
+The full numerical corpus remains in CUDA CI.
+
+The job summary shows call times and timing changes. The `benchmarks-windows`
+artifact retains `measurements.csv`, `summary.md`, machine details and both
+captures for 90 days. Captures include raw samples, generated sources, plans,
+logs and build provenance. Compiled JIT binaries and driver caches are excluded.
+CPU timings include validation and scratch allocation. CUDA reports GPU event
+time and whole-call time separately. Compile times are single observations,
+kept in the CSV; they are not medians of the repeated execution samples.
+
+To compare runs, enter an earlier **Benchmarks run ID**, the number at the end
+of its Actions URL, in `baseline_run_id`. Its artifact must still be available.
+Use the same suite, sample count, machine and toolchain. The report withholds
+percentages when those settings differ and lists added or removed measurements.
+Positive percentages mean slower. Source changes and stage/scratch counts are
+reported for review. Timing regressions do not fail the job.
+
+`scripts/report_benchmarks.py CAPTURE [--baseline EARLIER_CAPTURE]` can regenerate
+the report from downloaded artifacts without executing their binaries. The
+capture directory contains `machine.json`, `cpu/` and `cuda/`. The `benchmark`
+CMake preset and `.github/scripts/configure_local_cuda.ps1 -Preset benchmark`
+also support running the workflow commands directly in PowerShell after loading
+the runner environment. Use a new output directory for each capture.
+
 ## Record a performance run
 
 `scripts/record_performance.py` records CPU matmul throughput and the full
