@@ -38,6 +38,7 @@ set(INTELLECT_TEST_SUITES codegen jit nn viz schedule execution cuda tools examp
 set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     unit        # in-process checks and the fixture setups that generate artifacts
     deep        # one deep-graph case per process
+    fuzz        # bounded, seeded graph generation and numerical comparisons
     backend c asm asm-windows asm-sysv llvm   # generated code compiled and run natively
     cli         # the intellect executable
     source      # CUDA source and metadata checks that need no CUDA toolkit

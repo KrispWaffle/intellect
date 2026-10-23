@@ -21,3 +21,6 @@ intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
         --suites "${suites}")
 intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")
+
+intellect_add_test(tools.ci_groups TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ci_groups.py")

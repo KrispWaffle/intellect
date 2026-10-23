@@ -14,3 +14,7 @@ target_compile_definitions(intellect_schedule_numeric_tests PRIVATE INTELLECT_TE
 intellect_test_work_dir(artifacts schedule-test-artifacts)
 intellect_add_kernel_tests(schedule. intellect_schedule_numeric_tests schedule_kernels
     "${artifacts}" schedule)
+
+intellect_add_test_program(intellect_compiler_structure_tests SOURCES compiler_structure_tests.cpp)
+intellect_add_test(schedule.structure TIMEOUT 120 LABELS schedule unit source
+    COMMAND intellect_compiler_structure_tests)

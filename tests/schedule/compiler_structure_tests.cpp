@@ -1,0 +1,91 @@
+// Small performance contracts expressed as stage/scratch budgets, independent
+// of generated text and machine timing. Improvements below a budget are fine.
+#include "intellect.hpp"
+#include "support/check.hpp"
+#include <algorithm>
+#include <functional>
+#include <iostream>
+
+namespace {
+using TensorPtr = std::shared_ptr<Tensor>;
+struct Budget { size_t stages, scratch_bytes; };
+struct Case {
+  const char *name;
+  std::function<TensorPtr()> build;
+  Budget baseline, scheduled;
+  Op shared_producer;
+};
+
+TensorPtr input(std::vector<int> shape) {
+  auto count = checked_numel(shape);
+  return std::make_shared<Tensor>(shape, std::vector<float>(count, 0.5f));
+}
+
+void within_budget(const GeneratedKernel &kernel, Budget budget, const std::string &context) {
+  size_t scratch = 0;
+  for (const auto &binding : kernel.bindings)
+    if (binding.role == BufferRole::Scratch) scratch += binding.byte_size;
+  check(kernel.plan.stages.size() <= budget.stages, context + ": stage budget exceeded: " +
+        std::to_string(kernel.plan.stages.size()) + " > " + std::to_string(budget.stages));
+  check(scratch <= budget.scratch_bytes, context + ": scratch budget exceeded: " +
+        std::to_string(scratch) + " > " + std::to_string(budget.scratch_bytes));
+  if (kernel.backend == genType::CUDA) {
+    check(kernel.launches.size() == kernel.plan.stages.size(), context + ": one launch per nonempty stage");
+    check(kernel.launches.size() <= budget.stages, context + ": CUDA launch budget exceeded");
+  }
+}
+} // namespace
+
+int main() {
+  try {
+    const Case cases[] = {
+      {"elementwise_chain", [] {
+        auto a = input({2, 3}), b = input({3});
+        return (a + b) * (a - b);
+      }, {1, 0}, {1, 0}, Op::ARRAY},
+      {"matmul_bias", [] { return matmul(input({2, 4}), input({4, 3})) + input({3}); },
+       {2, 24}, {1, 0}, Op::ARRAY},
+      {"shared_matmul", [] {
+        auto m = matmul(input({2, 4}), input({4, 3})), bias = input({3});
+        return (m + bias) + (m - bias);
+      }, {2, 24}, {2, 24}, Op::MATMUL},
+      {"shared_reduction", [] {
+        auto r = sum(input({2, 3}), {1});
+        return r + r;
+      }, {2, 8}, {2, 8}, Op::REDUCE},
+    };
+    for (const auto &c : cases) {
+      for (auto backend : {genType::C, genType::ASM, genType::LLVM, genType::CUDA}) {
+        for (bool optimize : {false, true}) {
+          for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+            GenerateOptions go;
+            go.backend = backend; go.optimize = optimize; go.schedule = schedule;
+            auto generated = generate(c.build(), go);
+            const std::string context = std::string(c.name) + " backend=" + std::to_string(static_cast<int>(backend)) +
+                (optimize ? " optimized" : " unoptimized") +
+                (schedule == ScheduleMode::Baseline ? " baseline" : " default");
+            within_budget(generated, schedule == ScheduleMode::Baseline ? c.baseline : c.scheduled, context);
+            if (c.shared_producer != Op::ARRAY) {
+              auto producers = std::count_if(generated.plan.stages.begin(), generated.plan.stages.end(),
+                  [&](const auto &stage) { return stage.compute && stage.compute->op == c.shared_producer; });
+              check(producers == 1, context + ": shared producer must be computed once");
+            }
+          }
+        }
+      }
+    }
+    // Check that the budgets actually reject both kinds of regression.
+    auto kernel = generate(cases[2].build());
+    auto extra_stage = kernel;
+    extra_stage.plan.stages.push_back(extra_stage.plan.stages.back());
+    rejects([&] { within_budget(extra_stage, {2, 24}, "negative control"); }, "extra stage detected");
+    auto extra_scratch = kernel;
+    for (auto &b : extra_scratch.bindings) if (b.role == BufferRole::Scratch) b.byte_size += 4;
+    rejects([&] { within_budget(extra_scratch, {2, 24}, "negative control"); }, "extra scratch detected");
+    std::cout << "Compiler structure: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "Compiler structure failure: " << e.what() << '\n';
+    return 1;
+  }
+}

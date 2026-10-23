@@ -4,8 +4,7 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -70,15 +69,41 @@ jobs:
             -DINTELLECT_TEST_NODE="$(command -v node)"
           # The viewer layout test is registered only when Node.js is found.
           ctest --preset "${{ matrix.preset }}" -N -R '^viz[.]layout$' | grep -q 'Total Tests: 1'
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check
 
       - name: Build
+        id: build
         run: cmake --build --preset "${{ matrix.preset }}" --parallel "$(nproc)"
 
-      - name: Test
+      # Each group shares the build. Run the remaining groups even after a test
+      # failure, but never after a failed build or cancellation.
+      - name: Test numerical correctness and code generation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 40
         run: |
-          ctest --preset "${{ matrix.preset }}" --parallel "$(nproc)" \
-            --output-junit "$GITHUB_WORKSPACE/$BUILD_DIR/ctest-junit.xml"
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
+            --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group codegen
+
+      - name: Test JIT and execution
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
+            --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group execution
+
+      - name: Test scheduling
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
+            --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group schedule
+
+      - name: Test tooling and visualization
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
+            --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group tools
 
       - name: Upload test results
         if: ${{ !cancelled() }}
@@ -86,7 +111,7 @@ jobs:
         with:
           name: test-results-${{ matrix.name }}
           path: |
-            ${{ env.BUILD_DIR }}/ctest-junit.xml
+            ${{ env.BUILD_DIR }}/ci-results
             ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest*.log
             ${{ env.BUILD_DIR }}/CMakeCache.txt
             ${{ env.BUILD_DIR }}/CMakeFiles/CMakeConfigureLog.yaml
@@ -109,9 +134,11 @@ jobs:
             ${{ env.BUILD_DIR }}/nn-work
             ${{ env.BUILD_DIR }}/viz-test
             ${{ env.BUILD_DIR }}/tool-tests
+            ${{ env.BUILD_DIR }}/fuzz-work
             !**/run
             !**/*.o
             !**/*.so
+            !**/*.dll
             !**/*.a
             !**/*.exe
           if-no-files-found: ignore

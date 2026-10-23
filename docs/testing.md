@@ -54,6 +54,7 @@ describe what a test needs or does:
 |---|---|
 | `unit` | In-process checks, including the setups that generate artifacts |
 | `deep` | One deep-graph case per process |
+| `fuzz` | Bounded graph generation with reproducible seeds and numerical comparisons |
 | `backend`, `c`, `asm`, `asm-windows`, `asm-sysv`, `llvm` | Generated code compiled and run by a native compiler |
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA source and metadata checks that need no CUDA toolkit |
@@ -244,6 +245,52 @@ python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 which can be rerun directly. `intellect_tests --deep CASE DEPTH` runs one deep
 case; `tools/run_tests.py --help` describes the generated-kernel groups.
 
+## Compiler regression tests
+
+`codegen.fuzz` generates 16 small graphs from consecutive seeds starting at
+20261023. Each graph has eight operation steps, with at most 64 elements in
+any tensor. It combines arithmetic, broadcasting, reductions, matmul,
+reshape/transpose, ReLU and shared subexpressions. Inputs and graph choices
+come from the existing fixed integer PRNG, so each seed can be rerun alone.
+The first operation cycles through the eight families across consecutive
+seeds; later operations and operands are randomized.
+
+Each graph runs through C, native assembly and LLVM, with optimization on
+and off and both Baseline and Default scheduling. Results are compared with
+the independent host reference and with the first backend's result, using
+an absolute plus relative tolerance of `2e-5 + 2e-5 * abs(expected)`. A size
+mismatch or nonfinite result fails. LLVM is optional locally and required by
+the CI presets. This covers finite, small CPU graphs; existing numeric cases
+retain coverage of empty tensors, special values and strict floating-point
+semantics.
+
+The test prints the seed and backend variant before running it and writes
+`graph.txt`, generated sources and plans to
+`build/<preset>/fuzz-work/<configuration>/seed-<seed>/`. The graph trace
+includes operation parameters, input values and reference results. Reproduce
+a case with the arguments printed in `graph.txt`, for example on Linux:
+
+```sh
+build/ci-debug/tests/codegen/intellect_graph_fuzz_tests \
+  --work-root build/ci-debug/fuzz-work/Debug \
+  --cc gcc-13 --clang clang-18 --require-llvm \
+  --seed 20261023 --cases 1 --steps 8
+```
+
+Set `-DINTELLECT_FUZZ_CASES=N` and `-DINTELLECT_FUZZ_STEPS=N` when configuring
+to adjust the CTest budget. The executable also accepts these as `--cases`
+and `--steps`; the bounds are 1..128 cases and 1..16 steps. CTest limits the
+run to 600 seconds, and each JIT compilation has a 20-second timeout.
+
+`schedule.structure` checks explicit stage and scratch-byte budgets for
+elementwise chains, matmul+bias, shared matmul and shared reduction. It also
+checks that shared producers are computed once and checks CUDA launch counts
+without a toolkit or GPU. These are upper bounds, so an optimization that
+uses fewer stages or less scratch passes. The cases and budgets live in
+`tests/schedule/compiler_structure_tests.cpp`. This measures planned scratch
+storage, not runtime allocator calls or GPU speed. Cross-commit generated-code
+replay is not implemented.
+
 ## Sanitizers
 
 `-DINTELLECT_ENABLE_SANITIZERS=ON` (or the `sanitize` preset) builds the
@@ -276,8 +323,11 @@ as the sleeper) are not instrumented, and nothing on the GPU is checked.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs only on pushes to `main`, on Ubuntu 24.04
-without a CUDA toolkit or GPU:
+`.github/workflows/ci.yml` runs only when manually dispatched, on Ubuntu 24.04
+without a CUDA toolkit or GPU. In GitHub, open **Actions > CI > Run workflow**,
+select the branch, and start the run. Pushes and pull requests do not trigger
+it. The manual trigger must be present on the default branch for GitHub to
+show the Run workflow button.
 
 | Job | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
 |---|---|---|---|---|
@@ -292,11 +342,29 @@ fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
-Every job uploads `test-results-<job>` with the JUnit report, CTest's
-`LastTest*.log`, `CMakeCache.txt` and the configure log, even when tests fail.
+Each compiler job builds once and runs four named steps:
+
+- Numerical correctness and code generation, including neural-network tests,
+  CUDA source checks, deep tests and graph fuzzing.
+- JIT and execution.
+- Scheduling, including structural regression checks.
+- Tooling and visualization.
+
+`tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
+CTest for each group's actual inventory, including automatically selected
+fixtures, and fails unless every registered test runs in exactly one group.
+The configuration step runs this check, so a newly added suite cannot silently
+lose CI coverage. The filters target the CPU-only CI presets; a configuration
+with examples or CUDA hardware tests may need different groups. Later groups
+still run after a test failure, provided the build succeeded and the job was
+not cancelled. Any failed group fails the job.
+
+Every job uploads `test-results-<job>` with separate JUnit reports, console logs
+and CTest `LastTest*.log` files for each group under `ci-results/<group>/`,
+plus `CMakeCache.txt` and the configure log, even when tests fail.
 Failed jobs also upload `test-work-<job>`: the generated kernels, drivers and
-traces from the per-configuration work directories, without compiled
-programs.
+traces from the per-configuration work directories, including the fuzz cases,
+without compiled programs.
 
 The same commands run locally on Linux, with the compilers spelled out as in
 the workflow:
@@ -310,8 +378,16 @@ ctest --preset ci-debug --parallel 4
 ```
 
 To add a configuration, add a matrix entry with its `preset`, `cxx`, `cc` and
-extra apt `packages`; a new preset inherits the hidden `ci` preset. To leave a
-group out of every job, pass a label to the test step, for example
-`-LE deep`; avoid `-LE cuda`, which would also drop the CUDA source checks.
+extra apt `packages`; a new preset inherits the hidden `ci` preset. To change
+group membership, edit `GROUPS` in `tests/tools/run_ci_group.py` and verify:
+
+```sh
+python tests/tools/run_ci_group.py --preset ci-debug --check
+python tests/tools/run_ci_group.py --preset ci-debug \
+  --build-dir build/ci-debug --parallel 4 --group codegen
+```
+
+Keep every test assigned once. Avoid broadly excluding `cuda`, which would
+also drop source checks that run without a GPU.
 
 [Back to the README](../README.md)
