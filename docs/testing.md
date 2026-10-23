@@ -276,8 +276,8 @@ as the sleeper) are not instrumented, and nothing on the GPU is checked.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual
-dispatch, on Ubuntu 24.04 without a CUDA toolkit or GPU:
+`.github/workflows/ci.yml` runs only on pushes to `main`, on Ubuntu 24.04
+without a CUDA toolkit or GPU:
 
 | Job | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
 |---|---|---|---|---|
