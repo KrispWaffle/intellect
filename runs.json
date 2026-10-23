@@ -1,0 +1,14 @@
+[
+  {
+    "id": "40025023016-1",
+    "run_id": "40025023016",
+    "attempt": "1",
+    "recorded_utc": "2026-10-23T21:15:54+00:00",
+    "commit": "0e5681c9d3ad397d6e706bffe412a2ac895ec114",
+    "ref": "main",
+    "suite": "representative",
+    "samples": 15,
+    "runner": "intellect-rtx3060ti",
+    "url": "https://github.com/KrispWaffle/intellect/actions/runs/40025023016"
+  }
+]

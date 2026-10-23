@@ -1,0 +1,13 @@
+﻿{
+    "schema_version":  1,
+    "runner":  "intellect-rtx3060ti",
+    "os":  "Microsoft Windows 11 Home",
+    "os_version":  "10.0.26200",
+    "cpu":  [
+                {
+                    "Name":  "12th Gen Intel(R) Core(TM) i7-12700",
+                    "NumberOfCores":  12,
+                    "NumberOfLogicalProcessors":  20
+                }
+            ]
+}
