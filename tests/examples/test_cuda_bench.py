@@ -371,6 +371,12 @@ def validate_cpu_checks(rows, backends, total):
             assert row['blocked_stages'] != '0', 'block check that blocked nothing'
         blocked[row['schedule']] += int(row['blocked_stages'])
     assert blocked['block4'] and blocked['block8'], 'special checks never ran a block schedule'
+    # verify() runs the same eligible configurations on every selected backend.
+    # A self-reported total alone cannot detect a lost backend or case/backend.
+    configurations = {(case, schedule, optimize) for case, _, schedule, optimize in keys}
+    expected = {(case, backend, schedule, optimize)
+                for case, schedule, optimize in configurations for backend in backends}
+    assert keys == expected, 'check backend coverage mismatch'
 
 
 def validate_cpu(directory, *, require_manifest=False):
@@ -592,6 +598,20 @@ class CpuArtifactTests(unittest.TestCase):
             k[:] = [row for row in k if row['schedule'] != 'block8']
             c['special_configurations'] = len(k)
         self.rejects('never ran a block', unblocked)
+
+    def test_special_checks_require_every_configured_backend(self):
+        for missing_case in (None, 'odd'):
+            def omit_backend(config, summary, raw, special):
+                special[:] = [row for row in special if not (
+                    row['backend'] == 'llvm' and
+                    (missing_case is None or row['case'] == missing_case))]
+                config['special_configurations'] = len(special)
+            with self.subTest(missing_case=missing_case):
+                self.rejects('backend coverage', omit_backend)
+
+    def test_single_backend_checks_remain_valid(self):
+        rows = [row for row in self.special if row['backend'] == 'c']
+        validate_cpu_checks(rows, ['c'], len(rows))
 
 
 class ArtifactTests(unittest.TestCase):
