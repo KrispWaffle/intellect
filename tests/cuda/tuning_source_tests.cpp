@@ -231,7 +231,7 @@ static void capped(const GeneratedKernel &g) {
 static void source_regression() {
   auto a = input({2,3}), b = input({3,4});
   const std::string expected[] = {
-R"CUDA(extern "C" __global__ void golden_stage_0(float *buf0, float *output) {
+R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, float *output) {
   unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (tid >= 6ull) return;
   int i3 = (int)tid;
@@ -241,7 +241,7 @@ R"CUDA(extern "C" __global__ void golden_stage_0(float *buf0, float *output) {
   output[i3] = v6;
 }
 )CUDA",
-R"CUDA(extern "C" __global__ void golden_stage_0(float *buf0, float *buf1, float *output) {
+R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, const float *__restrict__ buf1, float *output) {
   extern __shared__ float tile[];
   float *a_tile = tile, *b_tile = tile + 256;
   const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;

@@ -540,6 +540,39 @@ static void contexts() {
   }
   check(current_context() == nullptr,"context tests restore empty caller stack");
 }
+// Use the same device allocation for distinct input bindings, including tiled
+// operands. A repeated Tensor operand also exercises one binding loaded twice.
+static void qualified_inputs(bool retain, bool sharing) {
+  HostTensor h{{17,17}, std::vector<float>(17 * 17)};
+  for (size_t i = 0; i < h.values.size(); ++i) h.values[i] = float(i % 7) - 3.0f;
+  auto a = std::make_shared<Tensor>(h.shape,h.values);
+  auto b = std::make_shared<Tensor>(h.shape,h.values);
+  auto c = CudaContext::create();
+  auto input = c.allocate(h.shape); input.upload(h.values);
+  for (int path = 0; path < 5; ++path) {
+    auto graph = path == 0 ? a + b : path == 1 ? matmul(a,b) :
+                 path == 2 ? sum(a,{1}) : path == 3 ? sum(a + b,{1}) : matmul(a,a);
+    auto expected = path == 0 ? host_binary('+',h,h) :
+                    path == 1 || path == 4 ? host_matmul(h,h) :
+                    host_reduce(path == 2 ? h : host_binary('+',h,h),ReduceKind::Sum,{1},false);
+    auto g = generate(graph,{genType::CUDA});
+    if (path == 1 || path == 4) g = force_test_tiles(std::move(g));
+    if (path == 2 || path == 3)
+      check(force_test_schedule(g,cuda_reduction_schedule(32)) == 1,"qualified staged reduction selected");
+    if (path == 1 || path == 4)
+      check(g.launches.back().schedule.kind == ScheduleKind::CudaMatmul,"qualified tiled matmul selected");
+    CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
+    auto k = CudaJitKernel::compile(g,o);
+    auto output = c.allocate(g.bindings.back().shape);
+    std::vector<CudaDeviceInput> args;
+    for (const auto &binding : g.bindings)
+      if (binding.role == BufferRole::Input) args.push_back({binding.argument_index,&input});
+    for (int repeat = 0; repeat < 2; ++repeat) {
+      k.run_device(args,output);
+      equal_bits(download(output),expected.values,"qualified shared/repeated input path " + std::to_string(path));
+    }
+  }
+}
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -552,6 +585,7 @@ int main(int argc, char **argv) {
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     for (bool retain : {false,true}) for (bool sharing : {false,true}) {
       empty_output_with_scratch(retain,sharing);
+      qualified_inputs(retain,sharing);
       cross_product(retain,sharing); faults(retain,sharing); numeric_residency(retain,sharing);
     }
     std::cout << "CUDA residency: " << checks << " checks passed\n"; return 0;

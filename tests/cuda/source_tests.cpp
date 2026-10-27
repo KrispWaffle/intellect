@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/jit.hpp"
+#include "backends/cuda/access.hpp"
 #include "backends/cuda/render.hpp"
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
@@ -12,6 +13,44 @@ static Linearizer stages() {
   auto graph = sum(x, {1}, true) + mean(x, {1}, true);
   ComputationGraph cg; Linearizer lin; lin.linearize(cg.lower(graph)); return lin;
 }
+static void input_qualifiers(const std::string &source, const KernelInfo &info) {
+  size_t entries = 0;
+  for (auto at = source.find("extern \"C\" __global__ void "); at != std::string::npos;
+       at = source.find("extern \"C\" __global__ void ", at + 1)) {
+    ++entries;
+    auto begin = source.find('(', at), end = source.find(')', begin);
+    auto signature = source.substr(begin + 1, end - begin - 1);
+    std::string expected;
+    for (size_t i = 0; i < info.num_globals; ++i) {
+      if (i) expected += ", ";
+      expected += info.roles[i] == BufferRole::Input ? "const float *__restrict__ " : "float *";
+      expected += param_name(info, i);
+    }
+    check(signature == expected, "only input bindings are const restrict in every entry");
+  }
+  check(entries != 0, "qualifier test has emitted entries");
+}
+static void input_qualifiers(const GeneratedKernel &g) {
+  if (g.launches.empty()) return;
+  KernelInfo info;
+  info.num_globals = g.bindings.size();
+  for (const auto &b : g.bindings) info.roles.push_back(b.role);
+  input_qualifiers(g.source, info);
+}
+static void scratch_reuse_qualifiers() {
+  auto x = std::make_shared<Tensor>(std::vector<int>{4,37},std::vector<float>(148,1.0f));
+  auto v = sum(x,{1},true);
+  for (int i = 0; i < 3; ++i) v = sum(v,{1},true);
+  GenerateOptions options{genType::CUDA}; options.optimize = false;
+  auto g = generate(v,options);
+  auto access = cuda_detail::prepare_cuda_access(g,true);
+  check(access->verified_access() && access->physical_bytes() < access->logical_bytes(),
+        "qualifier fixture actually shares scratch slots");
+  input_qualifiers(g);
+  check(force_test_schedule(g,cuda_reduction_schedule(32)) > 0,
+        "scratch qualifier fixture uses staged reductions");
+  input_qualifiers(g);
+}
 static void scheduled_sources() {
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
@@ -21,6 +60,7 @@ static void scheduled_sources() {
       GenerateOptions options{genType::CUDA};
       options.optimize = optimize; options.schedule = mode;
       auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+      input_qualifiers(generated);
       size_t tiles = 0;
       for (const auto &launch : generated.launches) {
         if (launch.schedule.kind != ScheduleKind::CudaMatmul) continue;
@@ -72,6 +112,7 @@ static void reduction_sources() {
       for (int chunk : {0, 32}) {
         auto g = base;
         size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));
+        input_qualifiers(g);
         check(forced == (chunk ? c.cuda_shared : c.cuda_reductions), name + " forced CUDA reductions");
         if (!chunk) check(g.source == base.source, name + " 32-thread CTAs change only launch geometry");
         check(g.launches.size() == base.launches.size(), name + " launch count");
@@ -149,6 +190,7 @@ int main() {
       rejects([&]{ validate_stages(bad,"test"); },"forged loop identity"); }
     CodegenCUDA emitter;
     auto first=emitter.generate(lin,"first");
+    input_qualifiers(first, validate_stages(lin, "first"));
     auto empty=tensor({0},{}); ComputationGraph cg; Linearizer zero; zero.linearize(cg.lower(empty));
     emitter.generate(zero,"empty");
     check(emitter.generate(lin,"first")==first,"renderer resets state");
@@ -175,6 +217,7 @@ int main() {
     rejects([&]{ CudaJitKernel::compile(generated); },"disabled compile");
     rejects([&]{ CudaJitKernel::compile(tensor(1.0f)); },"disabled Tensor compile");
 #endif
+    scratch_reuse_qualifiers();
     scheduled_sources();
     reduction_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;

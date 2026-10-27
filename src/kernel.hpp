@@ -41,7 +41,8 @@ struct KernelLaunch {
 };
 
 // Parameters follow binding order: surviving inputs, scratch, then output.
-// Signature: void kernel_name(float *buf0, ..., float *output).
+// Pointer ABI: void kernel_name(float *buf0, ..., float *output).
+// CUDA source qualifies input pointers as const float *__restrict__.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
 // is unnecessary. These buffers must not overlap each other or any input.
 // Inputs are read-only and may alias each other.
