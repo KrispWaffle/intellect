@@ -4,7 +4,10 @@
 transformer so their schedules and runtime costs are easier to inspect. It
 needs no dataset. Every execution variant checks its output against an
 independent double-precision host calculation with absolute/relative tolerance
-of `2e-4`. It does not train a model or inspect gradients.
+of `2e-4`. Each execution path (host, device-resident, and stage-timed) writes
+its own output, which is filled with NaN before its first call and again before
+sampling. It is checked after both, so a path that leaves its output unwritten
+fails. It does not train a model or inspect gradients.
 
 Build target `example_kernel_analysis` in a configured CMake build. For the
 local GCC/Ninja preset, run these commands from the repository root:

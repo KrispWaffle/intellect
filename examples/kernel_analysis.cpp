@@ -19,6 +19,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -143,13 +144,14 @@ Workload workload(const std::string &name, int n) {
 }
 
 // Double-precision host calculations are independent of intellect's graph.
-double verify(const std::vector<float> &actual, const std::vector<double> &expected) {
-  if (actual.size() != expected.size()) throw std::runtime_error("reference size mismatch");
+double verify(const std::vector<float> &actual, const std::vector<double> &expected,
+              const std::string &what) {
+  if (actual.size() != expected.size()) throw std::runtime_error(what + ": reference size mismatch");
   double max_error = 0;
   for (size_t i = 0; i < actual.size(); ++i) {
     double error = std::abs(double(actual[i]) - expected[i]);
     if (!std::isfinite(actual[i]) || error > 2e-4 + 2e-4 * std::abs(expected[i]))
-      throw std::runtime_error("reference mismatch at element " + std::to_string(i));
+      throw std::runtime_error(what + ": reference mismatch at element " + std::to_string(i));
     max_error = std::max(max_error, error);
   }
   return max_error;
@@ -328,13 +330,28 @@ struct Variant {
   std::vector<float> result;
   double error = 0;
   Path host, resident, staged;
-  // CUDA only: resident buffers shared by the resident and stage-timed paths.
+  // CUDA only. The resident and stage-timed paths share input buffers but
+  // write separate outputs, so each path's results are validated on their own.
   std::optional<Kernel> profiled;
   std::vector<CudaDeviceBuffer> buffers;
   std::vector<CudaDeviceInput> inputs;
-  std::optional<CudaDeviceBuffer> output;
+  std::optional<CudaDeviceBuffer> output, staged_output;
   double setup_ms = 0;
 };
+
+std::string label(const Workload &w, const Variant &v, const std::string &path) {
+  return w.name + " / " + v.name + " / " + path;
+}
+// NaN everywhere, so validation catches a path that left its output unwritten.
+void poison(CudaDeviceBuffer &output, size_t size) {
+  output.upload(std::vector<float>(size, std::numeric_limits<float>::quiet_NaN()));
+}
+double check_device(const Workload &w, const Variant &v, const CudaDeviceBuffer &output,
+                    const std::string &path) {
+  std::vector<float> result(v.result.size());
+  output.download(result);
+  return verify(result, w.expected, label(w, v, path));
+}
 
 CompileOptions variant_options(const Options &o, const std::string &variant,
                                const std::optional<CudaContext> &context) {
@@ -350,8 +367,10 @@ CompileOptions variant_options(const Options &o, const std::string &variant,
 
 void prepare(const Options &o, const Workload &w, Variant &v, const std::optional<CudaContext> &context) {
   v.result = v.kernel.run();
-  v.error = verify(v.result, w.expected);
+  v.error = verify(v.result, w.expected, label(w, v, "host run()"));
   v.host.run = [&v] { v.kernel.run_into(v.result); };
+  // Reset before sampling, so the final check covers the sampled calls.
+  std::fill(v.result.begin(), v.result.end(), std::numeric_limits<float>::quiet_NaN());
   if (!o.cuda) return;
   v.host.cuda = &v.kernel.cuda();
   // A second build with an event after each launch, so the event overhead
@@ -371,22 +390,27 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
     v.inputs.push_back({b.argument_index, &v.buffers.back()});
   }
   v.output = context->allocate(g.bindings.back().shape);
+  v.staged_output = context->allocate(g.bindings.back().shape);
   v.setup_ms = elapsed(start);
-  // Poison once so validation catches an unwritten output.
-  v.output->upload(std::vector<float>(v.result.size(), std::numeric_limits<float>::quiet_NaN()));
-  v.kernel.cuda().run_device(v.inputs, *v.output);
-  v.output->download(v.result);
-  v.error = std::max(v.error, verify(v.result, w.expected));
   v.resident.cuda = &v.kernel.cuda();
   v.resident.run = [&v] { v.kernel.cuda().run_device(v.inputs, *v.output); };
   v.staged.cuda = &v.profiled->cuda();
-  v.staged.run = [&v] { v.profiled->cuda().run_device(v.inputs, *v.output); };
+  v.staged.run = [&v] { v.profiled->cuda().run_device(v.inputs, *v.staged_output); };
+  // Check each path's first call, then poison again so the final check
+  // covers only the sampled calls.
+  for (auto [path, output, name] : {std::tuple{&v.resident, &*v.output, "resident run_device()"},
+                                    std::tuple{&v.staged, &*v.staged_output, "stage-timed run_device()"}}) {
+    poison(*output, v.result.size());
+    path->run();
+    v.error = std::max(v.error, check_device(w, v, *output, name));
+    poison(*output, v.result.size());
+  }
 }
 
 void report_variant(const Options &o, const Workload &w, Variant &v, const std::string *baseline_source,
                     std::ostream &out, std::ostream &csv, std::ostream &stage_csv) {
   // Validation transfers are outside the timed samples.
-  v.error = std::max(v.error, verify(v.result, w.expected));
+  v.error = std::max(v.error, verify(v.result, w.expected, label(w, v, "sampled host run_into()")));
   const auto &g = v.kernel.generated();
   out << "\n=== " << w.name << " / " << v.name << " / " << (o.cuda ? "CUDA" : "CPU") << " ===\n"
       << "Compile wall ms=" << v.compile_ms << " (graph lowering, source generation, compilation, loading)\n";
@@ -411,8 +435,8 @@ void report_variant(const Options &o, const Workload &w, Variant &v, const std::
         << " physical_bytes=" << scratch.physical_bytes << " allocations=" << scratch.allocations
         << " verified_access=" << scratch.verified_access << '\n'
         << "Resident buffer setup/upload ms=" << v.setup_ms << " (excluded from samples)\n";
-    v.output->download(v.result);
-    v.error = std::max(v.error, verify(v.result, w.expected));
+    v.error = std::max(v.error, check_device(w, v, *v.output, "sampled resident run_device()"));
+    v.error = std::max(v.error, check_device(w, v, *v.staged_output, "sampled stage-timed run_device()"));
     if (v.resident.m.upload != 0 || v.resident.m.download != 0)
       throw std::runtime_error("resident execution unexpectedly transferred data");
     timing(out, "Device-resident run_device()", v.resident.m, true);
