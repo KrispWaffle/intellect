@@ -856,7 +856,10 @@ Reference, codegen, first-call and warm timings remain separate in the CSVs.
 
 Keep the new schedules explicit. Pinned-clock crossover thresholds, native
 Linux performance and kernel-only CPU latency remain unestablished. Step 6
-device residency and scratch reuse, and step 7 optional tuning, remain pending.
+provides explicit synchronous [device residency](cuda.md#device-resident-execution)
+and opt-in [verified scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention).
+Step 7 adds [optional tuning](cuda.md#optional-autotuning) of strict scalar and
+tile16 schedules for eligible matmul stages; tuning is disabled by default.
 
 ## Earlier tiled matmul measurements
 
