@@ -11,7 +11,7 @@
 #include <vector>
 
 #if INTELLECT_ENABLE_CUDA
-#include <cuda.h>
+#include "backends/cuda/driver_compat.hpp"
 #endif
 
 namespace cuda_detail {

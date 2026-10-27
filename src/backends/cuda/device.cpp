@@ -150,7 +150,7 @@ ContextOperation::ContextOperation(std::shared_ptr<ContextState> state, bool cle
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextCreate);
 #endif
-    check(cuCtxCreate(&owner->context, 0, owner->device), "cuCtxCreate", owner.get());
+    check(cuda_detail::create_context(&owner->context, 0, owner->device), "cuCtxCreate", owner.get());
   } else {
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     test::record_call(test::DriverCall::ContextPush);

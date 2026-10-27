@@ -118,7 +118,7 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_test(example.cuda_bench GPU TIMEOUT 120 LABELS examples cuda
         WORKING_DIRECTORY "${example_dir}"
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
-            --bin-dir "${CUDAToolkit_BIN_DIR}" --cache "${cache}" --hardware ${bench_required}
+            --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${cache}" --hardware ${bench_required}
             -- "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
             --exe "$<TARGET_FILE:example_cuda_bench>" --work-dir "${cuda_bench_dir}" ${bench_required}
         PROPERTIES SKIP_RETURN_CODE 77)

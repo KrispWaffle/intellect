@@ -27,6 +27,7 @@ intellect_add_cuda_test(cuda.schedule.compile intellect_cuda_compile_tests COMPI
 # the setup for the other hardware tests.
 intellect_add_test_program(intellect_cuda_smoke STANDALONE SOURCES smoke.cpp
     LIBRARIES CUDA::nvrtc CUDA::cuda_driver)
+target_include_directories(intellect_cuda_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src")
 intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke TIMEOUT 120 LABELS cuda
     PROPERTIES FIXTURES_SETUP cuda_driver)
 intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES SOURCES hardware_tests.cpp)

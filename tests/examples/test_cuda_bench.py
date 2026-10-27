@@ -1343,7 +1343,7 @@ class FreshnessTests(unittest.TestCase):
         path.write_text(text)
         os.utime(path, ns=(timestamp, timestamp))
 
-    def preflight(self, complete=False, change=None):
+    def preflight(self, complete=False, change=None, runtime_dir=None):
         self.output = self.project / f'capture-{self.attempt}'
         self.attempt += 1
         class ReachedBenchmark(Exception):
@@ -1355,6 +1355,8 @@ class FreshnessTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, banner, '')
             if not complete:
                 raise ReachedBenchmark
+            expected_runtime = runtime_dir or self.project / 'sdk/bin'
+            self.assertEqual(kwargs['env']['PATH'].split(os.pathsep)[0], str(expected_runtime))
             results = self.output / 'results'
             results.mkdir()
             (results / 'config.json').write_text('{"cases":[{}],"device":0}')
@@ -1365,7 +1367,7 @@ class FreshnessTests(unittest.TestCase):
         with patch.object(sys, 'argv', args), patch.object(sys, 'stdout', new=io.StringIO()), \
              patch.object(self.capture.subprocess, 'run', side_effect=run), \
              patch.object(self.capture.subprocess, 'check_output', return_value='baseline\n'), \
-             patch.object(self.capture, 'cuda_metadata', return_value={'name': 'test', 'nvrtc_version': [12, 8]}), \
+             patch.object(self.capture, 'cuda_metadata', return_value={'name': 'test', 'nvrtc_version': [12, 8]}) as metadata, \
              patch.object(self.capture.shutil, 'which', return_value=None):
             try:
                 self.capture.main()
@@ -1373,10 +1375,20 @@ class FreshnessTests(unittest.TestCase):
                 return
             if not complete:
                 self.fail('capture did not reach the benchmark')
+            metadata.assert_called_once_with(self.project / 'sdk/bin', 0,
+                                             runtime_dir or self.project / 'sdk/bin')
         return json.loads((self.output / 'capture.json').read_text())
 
     def test_fresh_build(self):
         self.preflight()
+
+    def test_capture_uses_runtime_directory_without_changing_toolkit_headers(self):
+        runtime_dir = self.project / 'sdk/bin/x64'
+        cache = self.files['build/CMakeCache.txt']
+        cache += f'INTELLECT_CUDA_RUNTIME_DIR:INTERNAL={runtime_dir.as_posix()}\n'
+        self.write('build/CMakeCache.txt', cache, self.before)
+        manifest = self.preflight(complete=True, runtime_dir=runtime_dir)
+        self.assertEqual(manifest['cmake_cache']['INTELLECT_CUDA_RUNTIME_DIR'], runtime_dir.as_posix())
 
     def test_capture_records_effective_build_identity(self):
         manifest = self.preflight(complete=True)

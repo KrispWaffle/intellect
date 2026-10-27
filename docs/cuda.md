@@ -13,12 +13,41 @@ CMake finds `CUDA::nvrtc` and `CUDA::cuda_driver` through FindCUDAToolkit; use
 only a C++20 compiler, not nvcc. NVRTC compiles source in process and the driver
 loads PTX for the selected device.
 
+CUDA 12.x and 13.x use the same runtime API here; the internal context creation
+adapter supplies CUDA 13's optional parameters without changing context ownership.
+Windows build validation covers official CUDA 12.8, 13.3, and 13.4 toolkits with
+MSVC 2022. GPU smoke checks cover 12.8 and 13.3 on an RTX 5070 with driver 610.88.
+Use a fresh build directory and an explicit `CUDAToolkit_ROOT` when switching
+toolkits; do not reuse a cache containing another version's headers or libraries.
+For example, configure separate `build/cuda128` and `build/cuda134` directories
+with roots `C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8` and
+`C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4` respectively.
+
+Because execution uses NVRTC-generated PTX, the driver must support that PTX
+version; CUDA's general minor-version compatibility does not guarantee PTX JIT
+compatibility. For example, CUDA 13.4 builds with driver 610.88 installed but
+its PTX is rejected by that driver's CUDA 13.3 implementation with
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. Use a driver supporting the selected
+toolkit's PTX or select an older compatible toolkit; do not mix NVRTC DLLs from
+different versions. See NVIDIA's [minor-version compatibility limits](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
+
 On Windows, deploy the matching NVRTC and NVRTC builtins DLLs next to the
 executable, or make them discoverable in that process's DLL search path. The
 NVIDIA driver provides `nvcuda.dll`; do not substitute a toolkit stub. On Linux,
 make the toolkit NVRTC shared libraries and installed driver library discoverable
 by the dynamic loader. CMake's test deployment does not replace application
 packaging. A toolkit without a GPU can run the NVRTC-only compilation test.
+
+CMake resolves Windows runtime DLLs within the selected toolkit's `bin/x64`
+(newer CUDA 13) or `bin` directory and requires both NVRTC and its builtins in
+the same directory. It copies these DLLs next to built executables and records
+`INTELLECT_CUDA_RUNTIME_DIR` for test and benchmark processes. `CUDAToolkit_BIN_DIR`
+continues to identify the original toolkit tools/header layout. No global PATH
+change or external CMake adapter is needed. Run `cuda.smoke`, `execution.cuda`,
+`cuda.residency`, `cuda.tuning`, and `example.cuda_bench` with
+`INTELLECT_REQUIRE_CUDA_TESTS=ON` against each selected toolkit to check runtime
+loading, context behavior, and capture inputs; the CUDA hardware suites provide
+broader numerical coverage. CI workflows remain manually dispatched.
 
 The research setup for this change uses an ignored, project-local SDK assembled
 from pinned official NVIDIA runtime 12.8.90 and NVRTC 12.8.93 wheels. It is not a

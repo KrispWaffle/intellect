@@ -3,7 +3,7 @@
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
-#include <cuda.h>
+#include "backends/cuda/driver_compat.hpp"
 #include <bit>
 #include <climits>
 #include <exception>
@@ -68,8 +68,8 @@ struct CallerContexts {
     previous = current_context();
     CUdevice device; driver(cuDeviceGet(&device,0),"cuDeviceGet");
     try {
-      driver(cuCtxCreate(&a,0,device),"cuCtxCreate A");
-      driver(cuCtxCreate(&b,0,device),"cuCtxCreate B");
+      driver(cuda_detail::create_context(&a,0,device),"cuCtxCreate A");
+      driver(cuda_detail::create_context(&b,0,device),"cuCtxCreate B");
     } catch (...) { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); throw; }
   }
   ~CallerContexts() noexcept { if (b) cuCtxDestroy(b); if (a) cuCtxDestroy(a); }
