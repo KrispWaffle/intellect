@@ -342,12 +342,15 @@ struct CudaJitKernel::Impl {
   }
   void reset_times() const {
     times.allocation_ms = times.upload_ms = times.execution_ms = times.download_ms = 0;
+    times.stage_ms.clear();
   }
 #if INTELLECT_ENABLE_CUDA
   mutable std::unique_ptr<Executable> executable;
   mutable std::array<std::unique_ptr<Executable>, 2> deferred_cleanup;
   CUstream stream = nullptr;
   CUevent start = nullptr, stop = nullptr;
+  // Boundaries between launches for stage_timing, created on first use.
+  mutable std::vector<CUevent> stage_events;
   cuda_detail::CudaTuneIdentity identity{};
   std::vector<std::string> compiler_options;
   std::optional<cuda_detail::CudaSemanticKey> key;
@@ -359,7 +362,7 @@ struct CudaJitKernel::Impl {
   double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr) const;
   void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
   ~Impl() noexcept {
-    if (!owner || (!stream && !start && !stop && retained_host.slots.empty() &&
+    if (!owner || (!stream && !start && !stop && stage_events.empty() && retained_host.slots.empty() &&
         (!executable || (!executable->module && executable->retained_scratch.slots.empty())) &&
         !deferred_cleanup[0] && !deferred_cleanup[1])) return;
     try {
@@ -377,6 +380,7 @@ struct CudaJitKernel::Impl {
       }
       if (start) cuda_detail::cleanup_result(cuEventDestroy(start), operation.state());
       if (stop) cuda_detail::cleanup_result(cuEventDestroy(stop), operation.state());
+      for (auto event : stage_events) cuda_detail::cleanup_result(cuEventDestroy(event), operation.state());
       if (stream) cuda_detail::cleanup_result(cuStreamDestroy(stream), operation.state());
     } catch (...) {
       retained_host.abandon();
@@ -519,8 +523,14 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
                                    std::vector<void *> &args, Budget *budget) const {
   auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
   bool graph = options.graphs && !budget;
+  bool stages = options.stage_timing && !budget;
   // Capture before the start event so execution_ms times only the replay.
   if (graph) prepare_graph(op, e, args);
+  while (stages && stage_events.size() + 1 < e.functions.size()) {
+    CUevent event = nullptr;
+    check(cuEventCreate(&event, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    stage_events.push_back(event);
+  }
   point(); check(cuEventRecord(start, stream), "cuEventRecord", &op.state()); point();
   if (graph) {
 #ifdef INTELLECT_CUDA_TEST_HOOKS
@@ -541,12 +551,25 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
     point();
     check(cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
                          l.shared_bytes, stream, args.data(), nullptr), "cuLaunchKernel", &op.state());
+    if (stages && i + 1 < e.functions.size())
+      check(cuEventRecord(stage_events[i], stream), "cuEventRecord", &op.state());
     point();
   }
   point(); check(cuEventRecord(stop, stream), "cuEventRecord", &op.state()); point();
   point(); cuda_detail::execution_sync(op, stop); point();
   float ms;
   point(); check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime", &op.state()); point();
+  if (stages) {
+    times.stage_ms.clear();
+    CUevent previous = start;
+    for (size_t i = 0; i < e.functions.size(); ++i) {
+      CUevent next = i + 1 < e.functions.size() ? stage_events[i] : stop;
+      float stage;
+      check(cuEventElapsedTime(&stage, previous, next), "cuEventElapsedTime", &op.state());
+      times.stage_ms.push_back(stage);
+      previous = next;
+    }
+  }
   return ms;
 }
 #endif
@@ -586,6 +609,8 @@ CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
 CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
   if (options.tune.budget.count() < 0 || options.tune.budget.count() > 5000)
     reject("tuning budget must be between 0 and 5000 milliseconds");
+  if (options.graphs && options.stage_timing)
+    reject("stage timing requires direct launches; disable graphs");
 #if INTELLECT_ENABLE_CUDA
   if (options.context && !options.context->impl)
     throw std::logic_error("cuda jit: explicit context was moved from");

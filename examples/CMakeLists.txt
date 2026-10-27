@@ -66,6 +66,12 @@ set_target_properties(example_function_jit PROPERTIES
     OUTPUT_NAME function_jit CXX_EXTENSIONS OFF)
 intellect_configure_cuda_target(example_function_jit)
 
+add_executable(example_kernel_analysis kernel_analysis.cpp)
+target_link_libraries(example_kernel_analysis PRIVATE intellect::intellect)
+set_target_properties(example_kernel_analysis PROPERTIES
+    OUTPUT_NAME kernel_analysis CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_kernel_analysis)
+
 add_executable(example_linear_regression linear_regression.cpp)
 target_link_libraries(example_linear_regression PRIVATE intellect::intellect)
 set_target_properties(example_linear_regression PROPERTIES
