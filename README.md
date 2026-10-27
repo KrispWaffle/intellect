@@ -273,8 +273,11 @@ inputs, with bit-identical results. Explicit plans can also request strict
 4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
 reductions. These do not change `Baseline` or automatic `Default` selection.
 See the [performance guide](docs/performance.md) for plan mutation, legality and
-finite CPU/CUDA schedule benchmarks. Device-resident execution and autotuning
-are still pending.
+finite CPU/CUDA schedule benchmarks. CUDA also supports explicit synchronous
+[device-resident execution](docs/cuda.md#device-resident-execution), opt-in
+[verified scratch sharing](docs/cuda.md#scratch-sharing-versus-allocation-retention)
+and [optional autotuning](docs/cuda.md#optional-autotuning) of strict scalar and
+tile16 schedules for eligible matmul stages.
 
 ## Documentation
 
