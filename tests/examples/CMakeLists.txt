@@ -5,7 +5,7 @@ add_dependencies(check example_simple example_basic example_basic_jit example_ba
     example_emit_program example_jit example_matmul_bench example_matmul_bench_aot example_execution
     example_linear_regression example_mnist example_spiral example_viz example_cpu_schedule_bench
     example_cuda example_cuda_bench example_cuda_matmul_bench example_cuda_residency_bench
-    example_cuda_tuning example_schedule example_function_jit)
+    example_cuda_tuning example_schedule example_function_jit example_kernel_analysis)
 
 # Source and IR printers.
 intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
@@ -86,6 +86,10 @@ intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit sc
         --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_bench_dir}"
         --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang})
 
+intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_kernel_analysis --size 8 --samples 3
+    PROPERTIES PASS_REGULAR_EXPRESSION "All reference checks passed")
+
 # CUDA benchmark and tuning command lines, without a GPU.
 intellect_add_test(example.cuda_bench_cli TIMEOUT 30 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
@@ -110,6 +114,10 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23" FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.kernel_analysis.cuda example_kernel_analysis ARGS --cuda
+        --size 16 --samples 3 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES PASS_REGULAR_EXPRESSION "Per-stage GPU ms.*All reference checks passed"
+        FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.function_jit.cuda example_function_jit ARGS --cuda --device 0
         --iterations 50 TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES PASS_REGULAR_EXPRESSION "launches per call: direct" FIXTURES_REQUIRED cuda_driver)

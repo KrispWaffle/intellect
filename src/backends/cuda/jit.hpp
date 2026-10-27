@@ -43,6 +43,10 @@ struct CudaJitOptions {
   // the graph in place, so graphs pay off when pointers stay put: retained
   // buffers for run/run_into, the same buffers for run_device.
   bool graphs = false;
+  // Records an event after every launch so CudaTimings::stage_ms holds each
+  // launch's GPU time. The extra events add a little overhead per launch.
+  // Requires direct launches, so it cannot be combined with graphs.
+  bool stage_timing = false;
 };
 // Graph activity since compile. Direct launches leave every count at zero.
 struct CudaGraphInfo {
@@ -67,6 +71,10 @@ struct CudaAvailability {
 struct CudaTimings {
   double nvrtc_ms = 0, module_load_ms = 0;
   double allocation_ms = 0, upload_ms = 0, execution_ms = 0, download_ms = 0;
+  // One entry per launch with CudaJitOptions::stage_timing, otherwise empty.
+  // Each spans the previous event to this launch's end, so it includes any
+  // idle gap while the host was still issuing the launch.
+  std::vector<double> stage_ms;
 };
 
 // Borrowed spans must remain valid until reset/rebind or the last run.
