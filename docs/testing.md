@@ -193,7 +193,10 @@ that the helpers reject bad registrations and set the documented properties.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
   under the default schedule.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
-  device options. `execution.cuda` runs the API on a GPU.
+  device options. `execution.function`: the function JIT's tracing, replay,
+  specialization and eviction, outputs and rejected calls on the CPU.
+  `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
+  in-place updates and capture failures, and the function JIT with graphs.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
   With `INTELLECT_ENABLE_CUDA=ON`, `cuda.compile` and `cuda.schedule.compile`

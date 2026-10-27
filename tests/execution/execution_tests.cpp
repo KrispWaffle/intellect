@@ -136,7 +136,7 @@ void descriptors() {
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
         o.native.compile_timeout == 60000ms && !o.native.keep_artifacts, "native defaults");
   check(!o.cuda.context && o.cuda.reuse_device_buffers && !o.cuda.reuse_scratch &&
-        !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms, "CUDA defaults");
+        !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs, "CUDA defaults");
   CompileOptions selected = Device::cuda(2);
   check(selected.device == Device::cuda(2) && !selected.backend && !selected.graph, "implicit device conversion");
   GraphCompileOptions graph;
@@ -315,6 +315,7 @@ void invalid() {
     {"tune.enabled", [](auto &o) { o.cuda.tune.enabled = true; }},
     {"tune.budget 0", [](auto &o) { o.cuda.tune.budget = 0ms; }},
     {"tune.budget 251", [](auto &o) { o.cuda.tune.budget = 251ms; }},
+    {"graphs", [](auto &o) { o.cuda.graphs = true; }},
   };
   const std::pair<const char *, Mutation> inactive_native[] = {
     {"compiler", [](auto &o) { o.native.compiler = config.cc; }},
@@ -375,6 +376,7 @@ void invalid() {
   defaults.cuda.reuse_scratch = false;
   defaults.cuda.tune.enabled = false;
   defaults.cuda.tune.budget = 250ms;
+  defaults.cuda.graphs = false;
   equal_bits(Kernel::compile(graph, defaults).run(), {3, 4, 5}, "default inactive CUDA settings");
   auto inferred = for_generated(Backend::C);
   inferred.backend = Backend::C;

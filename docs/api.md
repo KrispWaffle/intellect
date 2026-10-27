@@ -45,6 +45,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations but uploads current inputs on each call. |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
+| `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
@@ -113,6 +114,61 @@ graph controls in `options.graph.emplace()`, move `JitOptions` fields to
 CUDA ordinal through `options.device`, not through the CUDA options group. For an
 existing `GeneratedKernel`, leave `graph` unset. The CLI still emits source unless
 `--run` is supplied; its `--emit` and `--device` grammar is unchanged.
+
+## Function JIT
+
+`jit(fn, options)` wraps a function from input tensors to output tensors, like
+`jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
+shapes, it traces `fn`, compiles one `Kernel` per output and caches the plan.
+Later calls with the same shapes bind the new inputs and replay the plan. They
+do not call `fn`, rebuild the graph or recompile:
+
+```cpp
+auto w = tensor({3}, {0.5f, 1.0f, 2.0f});
+auto f = jit([&](const TensorList &in) -> TensorList {
+  auto y = in.at(0) * w + in.at(1);
+  return {y, sum(y)};
+}, Device::cpu());
+
+auto out = f({tensor({3}, {1, 2, 3}), tensor({3}, {1, 1, 1})}); // traces, compiles
+out = f({tensor({3}, {4, 5, 6}), tensor({3}, {0, 0, 0})});      // replays
+f({tensor({2, 3}, std::vector<float>(6, 1.0f)), tensor({3}, {0, 0, 0})}); // new shapes: traces again
+f.traces();          // 2
+f.specializations(); // 2
+```
+
+The second argument is a `FunctionOptions`, implicitly constructible from a
+`Device` or `CompileOptions`. Its `compile` field configures every output kernel.
+Set `compile.cuda.graphs` to replay each kernel's launches as a CUDA graph.
+`max_specializations` (default 16, must be nonzero) bounds the cached plans: a
+new signature past the limit evicts the least recently called plan.
+
+Each call returns new ARRAY tensors. `call_into(inputs, outputs)` writes into
+existing ARRAY tensors with the output shapes instead. Outputs must not share
+storage with each other or with any tensor the plan reads. Inputs must be
+contiguous ARRAY tensors, so pass the outputs of an earlier call directly but
+compile a lazy expression first. A plan binds the caller's inputs only during the
+call and does not keep them alive.
+
+The function sees placeholder inputs while it is traced:
+
+- Tracing only builds expressions. A branch on input values or host state is
+  frozen into the plan, as in JAX.
+- ARRAY tensors the function closes over, such as parameters, stay live. Every
+  call reads their current values, so updating `w->values()` changes the next
+  result without recompiling.
+- Tensors the function creates, and host values such as `tensor(scale)`, become
+  constants of the trace.
+- Outputs compile as separate kernels. A subexpression shared by two outputs
+  runs once per output, the same tradeoff as `Optimizer::compile`.
+- Gradients built inside the function with `gradients()` compile like any other
+  output.
+
+`f.kernels(input_shapes)` returns the cached plan's kernels in output order, or
+null, for inspection such as `kernels->at(0).cuda().graphs()`. `clear()` drops
+every plan. Do not call one `CompiledFunction` concurrently.
+[examples/function_jit.cpp](../examples/function_jit.cpp) runs a jitted layer on
+the CPU and times graph replay on CUDA.
 
 ## Source generation
 

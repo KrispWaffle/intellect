@@ -281,12 +281,21 @@ struct Executable {
   CUmodule module = nullptr;
   std::vector<CUfunction> functions;
   Allocations retained_scratch;
+  // Replay graph of functions, valid for the arguments it captured.
+  CUgraphExec graph = nullptr;
+  std::vector<CUdeviceptr> graph_arguments;
   Executable(GeneratedKernel k, std::shared_ptr<const cuda_detail::CudaAccessPlan> a)
       : kernel(std::move(k)), launches(kernel.launches), access(std::move(a)),
         scratch{access->logical_bytes(), access->physical_bytes(),
                 access->allocation().slot_bytes.size(), access->verified_access()} {}
+  void drop_graph(ContextOperation &op) noexcept {
+    if (graph) cuda_detail::cleanup_result(cuGraphExecDestroy(graph), op.state());
+    graph = nullptr; graph_arguments.clear();
+  }
   CUresult clear(ContextOperation &op) noexcept {
     auto released = retained_scratch.clear(op);
+    // The graph references module functions, so it goes first.
+    drop_graph(op);
     if (module) {
       auto result = cuda_detail::unload_module(module, op.state());
       if (result != CUDA_SUCCESS) return result;
@@ -322,6 +331,7 @@ struct CudaJitKernel::Impl {
   std::shared_ptr<const cuda_detail::CudaAccessPlan> requested_access;
   mutable CudaTimings times;
   mutable CudaTuneInfo tune;
+  mutable CudaGraphInfo graph_info;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   const float *input_data(size_t i) const {
@@ -344,7 +354,9 @@ struct CudaJitKernel::Impl {
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
-  double execute(ContextOperation &, const Executable &, std::vector<void *> &, Budget * = nullptr) const;
+  void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
+  // Tuning trials (budget set) always launch directly.
+  double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr) const;
   void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
   ~Impl() noexcept {
     if (!owner || (!stream && !start && !stop && retained_host.slots.empty() &&
@@ -460,11 +472,66 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
   point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
   if (budget) TUNE_POINT(*budget, AfterCompile);
 }
-double CudaJitKernel::Impl::execute(ContextOperation &op, const Executable &e,
+// Captures e's launches when it has no graph or args point elsewhere than at
+// the last capture. A changed capture updates the executable graph in place
+// and reinstantiates only if the update is refused. On failure e keeps either
+// its previous consistent graph or none.
+void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
+                                        std::vector<void *> &args) const {
+  std::vector<CUdeviceptr> pointers(args.size());
+  for (size_t i = 0; i < args.size(); ++i) pointers[i] = *static_cast<CUdeviceptr *>(args[i]);
+  if (e.graph && pointers == e.graph_arguments) return;
+  struct Captured {
+    CUgraph value = nullptr;
+    ~Captured() { if (value) cuGraphDestroy(value); }
+  } captured;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::GraphCapture);
+#endif
+  check(cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "cuStreamBeginCapture", &op.state());
+  CUresult launched = CUDA_SUCCESS;
+  for (size_t i = 0; i < e.functions.size() && launched == CUDA_SUCCESS; ++i) {
+    const auto &l = e.launches[i];
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch)) {
+      launched = CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES; break;
+    }
+#endif
+    launched = cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
+                              l.shared_bytes, stream, args.data(), nullptr);
+  }
+  // Always end the capture so the stream returns to normal operation.
+  auto ended = cuStreamEndCapture(stream, &captured.value);
+  check(launched, "cuLaunchKernel capture", &op.state());
+  check(ended, "cuStreamEndCapture", &op.state());
+  bool updated = e.graph && cuda_detail::update_graph_exec(e.graph, captured.value) == CUDA_SUCCESS;
+  if (!updated) {
+    e.drop_graph(op);
+    CUgraphExec fresh = nullptr;
+    check(cuGraphInstantiateWithFlags(&fresh, captured.value, 0), "cuGraphInstantiateWithFlags", &op.state());
+    e.graph = fresh;
+  }
+  e.graph_arguments = std::move(pointers);
+  ++graph_info.captures;
+  if (updated) ++graph_info.updates;
+}
+double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
                                    std::vector<void *> &args, Budget *budget) const {
   auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
+  bool graph = options.graphs && !budget;
+  // Capture before the start event so execution_ms times only the replay.
+  if (graph) prepare_graph(op, e, args);
   point(); check(cuEventRecord(start, stream), "cuEventRecord", &op.state()); point();
-  for (size_t i = 0; i < e.functions.size(); ++i) {
+  if (graph) {
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
+      check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch injected", &op.state());
+    cuda_detail::test::record_call(cuda_detail::test::DriverCall::GraphLaunch);
+#endif
+    check(cuGraphLaunch(e.graph, stream), "cuGraphLaunch", &op.state());
+    ++graph_info.replays;
+  }
+  for (size_t i = 0; !graph && i < e.functions.size(); ++i) {
     const auto &l = e.launches[i];
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
@@ -632,6 +699,7 @@ const GeneratedKernel &CudaJitKernel::generated() const {
 }
 const CudaTimings &CudaJitKernel::timings() const { return checked().times; }
 const CudaTuneInfo &CudaJitKernel::tuning() const { return checked().tune; }
+const CudaGraphInfo &CudaJitKernel::graphs() const { return checked().graph_info; }
 CudaContext CudaJitKernel::context() const { return CudaContext(checked().owner); }
 const CudaScratchInfo &CudaJitKernel::scratch_info() const {
 #if INTELLECT_ENABLE_CUDA

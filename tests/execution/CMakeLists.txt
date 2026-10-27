@@ -15,6 +15,11 @@ intellect_add_test(execution TIMEOUT 600 LABELS execution jit
         --sleeper "$<TARGET_FILE:intellect_jit_sleeper>"
         ${intellect_llvm_args} ${intellect_default_compiler_args})
 
+intellect_add_test_program(intellect_function_tests STRICT_FP SOURCES function_tests.cpp)
+intellect_test_work_dir(function_work function-work)
+intellect_add_test(execution.function TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_function_tests --work-root "${function_work}" --cc "${INTELLECT_TEST_CC}")
+
 set(cli_args)
 if(INTELLECT_JIT_CC)
     list(APPEND cli_args --default-cc)

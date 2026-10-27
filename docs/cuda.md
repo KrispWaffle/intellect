@@ -230,6 +230,48 @@ Planless Scalar and CudaMatmul programs retain their supported compatibility pat
 `CudaReduction` still requires a complete plan. A verified empty program may report
 true with zero bytes and slots.
 
+## CUDA graph replay
+
+Graphs are disabled by default. Set `CudaJitOptions::graphs = true`, or
+`options.cuda.graphs = true` for `Kernel::compile`, to replay a kernel's launches
+as one CUDA graph instead of one `cuLaunchKernel` per stage:
+
+```cpp
+CompileOptions options{Device::cuda(0)};
+options.cuda.graphs = true;
+auto kernel = Kernel::compile(nn::log_softmax(x), options);
+kernel.run();                   // captures the stage launches, then replays them
+kernel.run();                   // replays without capturing
+kernel.cuda().graphs().replays; // 2
+```
+
+The first nonempty run captures the launch sequence on the kernel's stream and
+instantiates it. Later runs replay that graph with one `cuGraphLaunch`. The
+captured kernels, launch order, grid and arguments are the same as direct
+launches, so results are bit-identical. Uploads, downloads and synchronization
+happen outside the graph, as before.
+
+A graph is valid only for the device pointers it captured. Each run compares its
+argument pointers with the last capture. When they differ, it captures again and
+updates the executable graph in place with `cuGraphExecUpdate`, and reinstantiates
+only if the driver refuses the update. Pointers stay put for host runs with
+`reuse_device_buffers=true` (the default) and for `run_device` calls with the same
+buffers. Per-call allocation or alternating resident outputs recapture on most
+runs. They still run correctly, but get little or no benefit.
+
+`kernel.graphs()` reports `captures` (including the first), `updates` (captures
+applied in place) and `replays` (graph launches). With graphs off, all three stay
+zero. Tuning trials always launch directly. A tuned or cached selection is the
+program that gets captured. A failed capture ends the capture and leaves no graph
+behind, so the next run captures again. `timings().execution_ms` measures the
+replay only: capture happens before the start event.
+
+Graphs remove per-launch CPU overhead. They do not remove the stages themselves
+or the host transfers of `run`/`run_into`. The benefit is largest for small
+multi-stage programs on resident buffers.
+[examples/function_jit.cpp](../examples/function_jit.cpp) compares the two on a
+10-stage layer norm and log-softmax.
+
 ## Optional autotuning
 
 Tuning is disabled by default. Set `CudaJitOptions::tune.enabled = true` to compare

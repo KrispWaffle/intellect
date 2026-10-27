@@ -42,6 +42,7 @@ struct CudaExecutionOptions {
   bool reuse_device_buffers = true;
   bool reuse_scratch = false;
   CudaTuneOptions tune;
+  bool graphs = false; // CudaJitOptions::graphs
 };
 
 struct CompileOptions {

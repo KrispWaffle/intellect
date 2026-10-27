@@ -13,6 +13,7 @@
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
 #include "execution.hpp"
+#include "function.hpp"
 #include "autograd.hpp"
 #include "nn.hpp"
 #include "viz/viz.hpp"
