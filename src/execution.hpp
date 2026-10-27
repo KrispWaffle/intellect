@@ -43,6 +43,7 @@ struct CudaExecutionOptions {
   bool reuse_scratch = false;
   CudaTuneOptions tune;
   bool graphs = false; // CudaJitOptions::graphs
+  bool stage_timing = false; // CudaJitOptions::stage_timing
 };
 
 struct CompileOptions {

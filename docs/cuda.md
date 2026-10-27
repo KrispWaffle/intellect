@@ -272,6 +272,30 @@ multi-stage programs on resident buffers.
 [examples/function_jit.cpp](../examples/function_jit.cpp) compares the two on a
 10-stage layer norm and log-softmax.
 
+## Per-stage timing
+
+`timings().execution_ms` covers a run's whole launch sequence. Set
+`CudaJitOptions::stage_timing = true`, or `options.cuda.stage_timing = true` for
+`Kernel::compile`, to also record an event after each launch:
+
+```cpp
+CompileOptions options{Device::cuda(0)};
+options.cuda.stage_timing = true;
+auto kernel = Kernel::compile(nn::log_softmax(x), options);
+kernel.run();
+kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
+```
+
+Launch `i` belongs to plan stage `i`, and the entries sum to `execution_ms`.
+Each entry spans the previous event to the end of that launch, so when the host
+issues launches more slowly than the GPU runs them, the idle wait is charged to
+the next stage. The extra events add a little overhead per launch; measure
+whole-call time with a build that leaves stage timing off.
+[examples/kernel_analysis.cpp](../examples/kernel_analysis.cpp) does that.
+Stage timing needs direct launches, so `Kernel::compile` rejects it together with
+`graphs`. Tuning trials never record stage times. Runs without launches leave
+`stage_ms` empty.
+
 ## Optional autotuning
 
 Tuning is disabled by default. Set `CudaJitOptions::tune.enabled = true` to compare

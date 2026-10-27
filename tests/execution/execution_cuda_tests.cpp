@@ -547,6 +547,40 @@ static void graphs() {
   check(tuned.cuda().graphs().captures == 1 && tuned.cuda().graphs().replays == 2, "selected program replays");
 }
 
+// Stage timing splits execution_ms per launch without changing results.
+static void stage_timing() {
+  CallerContexts caller;
+  auto x = ramp({4, 8}, 0.25f);
+  auto expr = nn::log_softmax(x * tensor(0.5f));
+  auto direct = Kernel::compile(expr, Device::cuda(0));
+  auto expected = direct.run();
+  check(direct.cuda().timings().stage_ms.empty(), "stage timing is opt-in");
+  auto o = on_gpu(true); o.cuda.stage_timing = true;
+  auto k = Kernel::compile(expr, o);
+  for (int i = 0; i < 2; ++i) {
+    equal_bits(k.run(), expected, "stage-timed run " + std::to_string(i));
+    const auto &t = k.cuda().timings();
+    check(t.stage_ms.size() == k.generated().launches.size(), "one time per launch");
+    double total = 0;
+    for (double ms : t.stage_ms) { check(ms >= 0, "stage time is nonnegative"); total += ms; }
+    check(std::abs(total - t.execution_ms) <= 1e-3 + 1e-3 * t.execution_ms, "stage times sum to execution");
+  }
+  auto context = CudaContext::create(0);
+  o = CompileOptions{Device::cuda(0)}; o.cuda.context = context; o.cuda.stage_timing = true;
+  auto resident = Kernel::compile(expr, o);
+  auto in = context.allocate({4, 8}), out = context.allocate({4, 8});
+  in.upload(x->values());
+  const CudaDeviceInput inputs[] = {{input_index(resident.generated(), x), &in}};
+  resident.cuda().run_device(inputs, out);
+  equal_bits(download(out), expected, "stage-timed resident run");
+  check(resident.cuda().timings().stage_ms.size() == resident.generated().launches.size(),
+        "resident runs time each launch");
+  o.cuda.graphs = true;
+  rejects_exactly<std::invalid_argument>([&] { Kernel::compile(expr, o); }, "stage timing with graphs",
+                                         "cuda jit:");
+  caller.preserved("stage timing");
+}
+
 // The function JIT on CUDA: each output kernel replays as a graph.
 static void function_graphs() {
   CallerContexts caller;
@@ -608,6 +642,7 @@ int main(int argc, char **argv) {
     resident();
     tuning();
     graphs();
+    stage_timing();
     function_graphs();
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;

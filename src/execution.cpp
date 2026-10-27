@@ -73,6 +73,8 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.tune.budget requires a CUDA device");
     if (cuda.graphs != defaults.graphs)
       reject("options.cuda.graphs requires a CUDA device");
+    if (cuda.stage_timing != defaults.stage_timing)
+      reject("options.cuda.stage_timing requires a CUDA device");
     return;
   }
   const JitOptions defaults;
@@ -126,6 +128,7 @@ struct Kernel::Impl {
       cuda.reuse_scratch = options.cuda.reuse_scratch;
       cuda.tune = options.cuda.tune;
       cuda.graphs = options.cuda.graphs;
+      cuda.stage_timing = options.cuda.stage_timing;
       impl = std::make_unique<Impl>(
           device, CudaJitKernel::compile(std::move(kernel), cuda));
     }
