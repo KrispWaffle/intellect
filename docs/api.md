@@ -143,6 +143,24 @@ Set `compile.cuda.graphs` to replay each kernel's launches as a CUDA graph.
 `max_specializations` (default 16, must be nonzero) bounds the cached plans: a
 new signature past the limit evicts the least recently called plan.
 
+Set `FunctionOptions::reuse_outputs = true` to opt in to a narrow CPU/C
+optimization: a returned reduction such as `sum(y)` or `mean(y)` can read `y`
+from an exact earlier output of the same call. The reduction must have nonempty
+axes and directly consume that output. ARRAY/CONST producers, producers without
+ARRAY input bindings, other consumer expressions, reversed output order, and
+CUDA/LLVM/ASM keep the original compilation path. Structurally equal but distinct
+Tensor nodes do not qualify. For example, `{y, sum(y), mean(y)}` reuses `y`, while
+`{sum(y), y}` and `{y, sum(y + tensor(1.0f))}` still recompute it.
+
+This preserves the reduction's existing float32 materialization boundary and
+reduction order with the native JIT's strict arithmetic flags. It does not add
+fusion or enable fast math. Each output still has one inspectable kernel; a
+reusing kernel has an internal placeholder binding, which the function binds to
+the earlier output only during the call. Caller graphs are not changed. Plans
+retain a placeholder buffer for each reused output; caller output buffers serve
+as the actual intermediate storage. Tiny producers may cost more to bind than
+to recompute, which is why reuse is off by default.
+
 Each call returns new ARRAY tensors. `call_into(inputs, outputs)` writes into
 existing ARRAY tensors with the output shapes instead. Outputs must not share
 storage with each other or with any tensor the plan reads. Inputs must be
@@ -159,8 +177,9 @@ The function sees placeholder inputs while it is traced:
   result without recompiling.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
-- Outputs compile as separate kernels. A subexpression shared by two outputs
-  runs once per output, the same tradeoff as `Optimizer::compile`.
+- Outputs compile as separate kernels. By default a subexpression shared by two
+  outputs runs once per output, the same tradeoff as `Optimizer::compile`.
+  `reuse_outputs` enables only the limited CPU reduction reuse described above.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
 

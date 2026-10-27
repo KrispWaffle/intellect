@@ -17,6 +17,10 @@ struct FunctionOptions {
   // Plans kept per function, one per input-shape signature. A new signature
   // past the limit evicts the least recently called plan. Must be nonzero.
   size_t max_specializations = 16;
+  // Opt in to CPU/C reuse for {y, sum(y)} and other direct, nonempty-axis
+  // reductions of an exact earlier computed output. Reuses an existing
+  // materialization boundary; other outputs/backends still recompute.
+  bool reuse_outputs = false;
 
   FunctionOptions() = default;
   // Intentional implicit conversions for jit(fn, Device::cuda(0)).
@@ -33,8 +37,9 @@ struct FunctionOptions {
 // Tracing only builds expressions: fn sees placeholder values, so any branch on
 // input values or host state is frozen into the plan. ARRAY tensors fn closes
 // over, such as parameters, stay live inputs that every call reads; tensors fn
-// creates are constants of its trace. Outputs compile separately, so a
-// subexpression shared by two outputs runs once per output.
+// creates are constants of its trace. Outputs compile separately, so by default
+// a subexpression shared by two outputs runs once per output. reuse_outputs
+// enables the limited CPU reduction reuse described in FunctionOptions.
 // Do not call one CompiledFunction concurrently.
 class CompiledFunction {
 public:
