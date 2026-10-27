@@ -1,4 +1,4 @@
-#include <cuda.h>
+#include "backends/cuda/driver_compat.hpp"
 #include <nvrtc.h>
 
 #include <bit>
@@ -102,7 +102,7 @@ extern "C" __global__ void vector_add(const float* a, const float* b, float* out
         check(nvrtcGetPTXSize(resources.program, &ptx_size), "nvrtcGetPTXSize");
         std::vector<char> ptx(ptx_size);
         check(nvrtcGetPTX(resources.program, ptx.data()), "nvrtcGetPTX");
-        check(cuCtxCreate(&resources.context, 0, device), "cuCtxCreate");
+        check(cuda_detail::create_context(&resources.context, 0, device), "cuCtxCreate");
         CUcontext popped = nullptr;
         check(cuCtxPopCurrent(&popped), "cuCtxPopCurrent");
         struct Current {

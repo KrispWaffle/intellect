@@ -281,11 +281,12 @@ def nvrtc_options(runtime, target):
     return ['--gpu-architecture=compute_' + str(target), *re.findall(r'"([^"]+)"', options[1])]
 
 
-def cuda_metadata(bin_dir, device):
-    directory = os.add_dll_directory(str(bin_dir)) if os.name == 'nt' else None
+def cuda_metadata(bin_dir, device, runtime_dir=None):
+    runtime_dir = runtime_dir or bin_dir
+    directory = os.add_dll_directory(str(runtime_dir)) if os.name == 'nt' else None
     try:
         if os.name == 'nt':
-            nvrtc_path = next(p for p in sorted(bin_dir.glob('nvrtc64_*.dll')) if '.alt.' not in p.name)
+            nvrtc_path = next(p for p in sorted(runtime_dir.glob('nvrtc64_*.dll')) if '.alt.' not in p.name)
             rtc = ctypes.CDLL(str(nvrtc_path))
             driver = ctypes.WinDLL('nvcuda.dll')
         else:
@@ -308,7 +309,7 @@ def cuda_metadata(bin_dir, device):
         call(driver, 'cuDeviceGetName', name, len(name), dev)
         call(driver, 'cuDeviceGetUuid', identity, dev)
         # Attribute numbers are read from the SDK used to build this target.
-        header = (bin_dir.parent / 'include/cuda.h').read_text()
+        header = (bin_dir.parent / 'include/cuda.h').read_text(encoding='utf-8')
         compute = []
         for part in ('MAJOR', 'MINOR'):
             attribute = int(re.search(r'CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_' + part + r'\s*=\s*(\d+)', header)[1])
@@ -367,8 +368,9 @@ def main():
     results = output / 'results'
     environment = os.environ.copy()
     bin_dir = Path(cache['CUDAToolkit_BIN_DIR']) if not cpu else None
+    runtime_dir = Path(cache.get('INTELLECT_CUDA_RUNTIME_DIR', str(bin_dir))) if not cpu else None
     if not cpu:
-        environment['PATH'] = str(bin_dir) + os.pathsep + environment.get('PATH', '')
+        environment['PATH'] = str(runtime_dir) + os.pathsep + environment.get('PATH', '')
         environment['CUDA_CACHE_PATH'] = str(output / 'cuda-cache')
     command = [str(exe), *arguments, '--output-dir', str(results)]
     if cpu and '--work-root' not in arguments:
@@ -392,7 +394,7 @@ def main():
         'timing_note': 'Public JitKernel::run_into latency per call, from batched calls; includes input validation and per-call scratch allocation, not kernel-only.' if cpu else 'Compile wall includes validation, context setup, NVRTC and module load. GPU events include ordered stages, not copies. Whole-call wall includes allocation cleanup and runtime overhead. Component medians are independent and need not sum to wall.',
         'jit': jit,
         'cmake_cache': {k: v for k, v in cache.items() if k.startswith(('CMAKE_CXX_', 'CMAKE_GENERATOR',
-            'CUDAToolkit', 'INTELLECT_ENABLE_CUDA', 'INTELLECT_REQUIRE_CUDA'))}}
+            'CUDAToolkit', 'INTELLECT_ENABLE_CUDA', 'INTELLECT_REQUIRE_CUDA', 'INTELLECT_CUDA_RUNTIME_DIR'))}}
     for path in [build / 'CMakeCache.txt', build / 'build.ninja',
                  build / f'examples/example_{args.target}.vcxproj', build / 'intellect_core.vcxproj',
                  *build.glob('CMakeFiles/*/CMakeCXXCompiler.cmake')]:
@@ -415,7 +417,7 @@ def main():
     if result.returncode == 0:
         config = json.loads((results / 'config.json').read_text())
         if not cpu:
-            manifest['cuda'] = cuda_metadata(bin_dir, config['device'])
+            manifest['cuda'] = cuda_metadata(bin_dir, config['device'], runtime_dir)
         manifest['artifact_hashes'] = {p.relative_to(output).as_posix(): digest(p)
                                        for p in results.rglob('*') if p.is_file()}
         if shutil.which('nvidia-smi'):

@@ -126,6 +126,49 @@ intellect_add_test(t TIMEOUT 5 LABELS alpha COMMAND "${PY}" --work-root "${dir}"
         self.assertTrue(command[-1].endswith("/some/work/Release"), command)
 
 
+    def test_cuda_runtime_layouts(self):
+        for suffix in ('', '/x64'):
+            with self.subTest(suffix=suffix):
+                body = f'''
+include("{(ROOT / 'cmake/CUDA.cmake').as_posix()}")
+set(bin "${{CMAKE_BINARY_DIR}}/sdk/bin")
+file(MAKE_DIRECTORY "${{bin}}{suffix}")
+file(WRITE "${{bin}}{suffix}/nvrtc64_130_0.dll" "runtime")
+file(WRITE "${{bin}}{suffix}/nvrtc-builtins64_134.dll" "builtins")
+file(WRITE "${{bin}}{suffix}/nvrtc64_130_0.alt.dll" "alternate")
+intellect_find_cuda_runtime("${{bin}}" runtime dlls)
+file(WRITE "${{CMAKE_BINARY_DIR}}/runtime.txt" "${{runtime}};${{dlls}}")
+'''
+                result, build = self.configure(body)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                entries = (build / 'runtime.txt').read_text().split(';')
+                self.assertEqual(Path(entries[0]), build / ('sdk/bin' + suffix))
+                self.assertEqual(len(entries), 3)
+                self.assertFalse(any('.alt.' in entry for entry in entries))
+
+    def test_cuda_runtime_requires_a_complete_pair_in_one_directory(self):
+        body = f'''
+include("{(ROOT / 'cmake/CUDA.cmake').as_posix()}")
+set(bin "${{CMAKE_BINARY_DIR}}/sdk/bin")
+file(MAKE_DIRECTORY "${{bin}}/x64")
+file(WRITE "${{bin}}/nvrtc64_130_0.dll" "runtime")
+file(WRITE "${{bin}}/x64/nvrtc-builtins64_134.dll" "builtins")
+intellect_find_cuda_runtime("${{bin}}" runtime dlls)
+'''
+        self.rejected(body, 'Cannot locate both NVRTC and NVRTC builtins DLLs')
+
+    def test_cuda_runner_uses_resolved_runtime_directory(self):
+        tests, build = self.inventory('''
+set(CUDAToolkit_BIN_DIR "${CMAKE_BINARY_DIR}/sdk/bin")
+set(INTELLECT_CUDA_RUNTIME_DIR "${CUDAToolkit_BIN_DIR}/x64")
+add_executable(prog IMPORTED)
+set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha)
+''')
+        command, _ = tests['hw']
+        self.assertEqual(Path(command[command.index('--bin-dir') + 1]), build / 'sdk/bin/x64')
+
+
 def main():
     global CMAKE, CTEST, SCRATCH
     parser = argparse.ArgumentParser(description=__doc__,
