@@ -171,6 +171,11 @@ unread bindings. Use `BufferBinding::argument_index`, not an assumed graph input
 order. Input list order does not matter. Buffers must match shape, dtype, element
 count, capacity and context-owner identity. Nonempty inputs must be initialized.
 Inputs may alias each other; the output cannot alias an input or private scratch.
+Generated CUDA entries declare input bindings as `const float *__restrict__`.
+This permits input/input sharing because those elements are never modified during
+a launch. Direct source callers must also keep inputs disjoint from writable storage,
+as required by the kernel ABI. Scratch and output parameters remain `float *`,
+including scratch read by later stages, so scratch slot reuse stays unrestricted.
 There are no views, imported pointers, external streams or device-backed Tensors.
 The second graph above still uses an ordinary host ARRAY for shape specialization.
 

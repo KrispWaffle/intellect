@@ -12,6 +12,17 @@ cuda_detail::CudaSourceLimit::CudaSourceLimit()
 namespace {
 using cuda_detail::CudaText;
 
+void parameters(const KernelInfo &info, CudaText &out) {
+  // The kernel ABI keeps inputs disjoint from writable storage. Read-only
+  // inputs may alias each other; scratch slots may be reused across stages.
+  for (size_t i = 0; i < info.num_globals; ++i) {
+    if (i) out << ", ";
+    out << (info.roles[i] == BufferRole::Input
+                ? "const float *__restrict__ " : "float *")
+        << param_name(info, i);
+  }
+}
+
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
                    const std::string &entry_name, CudaText &out) {
@@ -44,11 +55,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
 
   out << "extern \"C\" __global__ void "
       << entry_name << "(";
-  for (size_t i = 0; i < info.num_globals; i++) {
-    if (i)
-      out << ", ";
-    out << "float *" << param_name(info, i);
-  }
+  parameters(info, out);
   out << ") {\n";
   emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
   emit("if (tid >= ", stage.output_numel, "ull) return;");
@@ -200,8 +207,7 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   uint64_t rows = (m + 15) / 16, cols = (n + 15) / 16;
   auto name = [&](size_t index) { return param_name(info, index); };
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
-  for (size_t i = 0; i < info.num_globals; i++)
-    out << (i ? ", " : "") << "float *" << name(i);
+  parameters(info, out);
   out << ") {\n"
       << "  extern __shared__ float tile[];\n"
       << "  float *a_tile = tile, *b_tile = tile + 256;\n"
@@ -275,8 +281,7 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
   std::string r = std::to_string(count) + "ull", o = std::to_string(outputs) + "ull";
   auto x = param_name(info, buffer_index(plan, reduce->src[0]));
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
-  for (size_t i = 0; i < info.num_globals; i++)
-    out << (i ? ", " : "") << "float *" << param_name(info, i);
+  parameters(info, out);
   out << ") {\n"
       << "  extern __shared__ float tile[];\n"
       << "  const unsigned t = threadIdx.x;\n"
