@@ -355,7 +355,63 @@ def validate_cpu_plan(plan, schedule, case):
     assert plan['stage_schedules'] == ';'.join(map(cpu_stage_text, stages)), 'stage schedule summary'
 
 
-def validate_cpu_checks(rows, backends, total):
+def expected_cpu_checks(backends, suite, corpus=False):
+    """Schema-1 correctness inventory, independent of capture rows and totals.
+
+    Reviewed against special_cases() and numeric_cases.cpp, not generated from
+    verify() output. Baseline plans do not fuse; both block widths require a
+    nonempty 2D matmul with K > 0 or a nonempty, adjacent-axis reduction with
+    R > 0. Empty axes lower to identity. Current optimize rules do not change
+    eligibility for these cases. Update this inventory deliberately when the
+    suite or eligibility contract changes; never infer it from recorded rows.
+    --case filters timed workloads only, so it never narrows this inventory.
+    """
+    assert suite in ('smoke', 'representative'), 'unknown CPU correctness suite'
+    kinds = ('sum', 'mean', 'min', 'max')
+    scalar_only = set()
+    if corpus:
+        # Reduction identities, nonadjacent axes, empty domains/outputs are
+        # excluded. One-element reductions still have a legal all-tail block.
+        names = {f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
+            'all', 'all_keepdims', 'last_negative', 'first', 'negative_pair',
+            'middle_rank4', 'one_element', 'long_rows', 'specials', 'signed_zero_columns')}
+        names.update(('reduce_sugar_free', 'reduce_sugar_member'))
+        names.update('matmul_' + suffix for suffix in (
+            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'member', 'no_fma', 'specials'))
+        # Every composed case except empty_stage_feeds_output has at least one
+        # eligible stage (including reduce_feeds_matmul's reduction and the
+        # batched_attention_like reduction, despite their ineligible matmuls).
+        names.update('composed_' + suffix for suffix in (
+            'linear_bias_sum', 'center_rows', 'shared_matmul', 'shared_elementwise',
+            'nested_reduce', 'matmul_chain', 'reduce_feeds_matmul', 'expression_operands',
+            'same_input_both_sides', 'intern_axes', 'intern_kinds', 'intern_keepdims',
+            'normalize_rows', 'reduce_of_broadcast', 'scalar_results', 'batched_attention_like'))
+        # Fixed HostRandom(20261017) corpus: eligible reductions 1/5/9/25/29
+        # have axes [1,2]/[0]/[2]/[1]/[0,1,2]; 13/17/21 have empty axes.
+        # Matmuls 6/18/22 are 2D with K=3; others are vector/batched or K=0.
+        # All eight random composed graphs have positive 2D matmul/reduction.
+        names.update(('random_1_reduce_sum', 'random_5_reduce_max', 'random_9_reduce_mean',
+                      'random_25_reduce_min', 'random_29_reduce_max',
+                      'random_6_matmul', 'random_18_matmul', 'random_22_matmul',
+                      'random_3_composed_max', 'random_7_composed_sum', 'random_11_composed_mean',
+                      'random_15_composed_sum', 'random_19_composed_min', 'random_23_composed_max',
+                      'random_27_composed_max', 'random_31_composed_sum'))
+    else:
+        names = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
+        names.update(('matmul-specials-37x37x37', 'matmul-no-fma-1x2x8', 'sum-order-8x3-axis1'))
+        if suite == 'representative':
+            names.update(('matmul_no_fma', 'matmul_specials', 'matmul_long_k'))
+            names.update(f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
+                'specials', 'signed_zero_columns', 'long_rows', 'middle_rank4'))
+            scalar_only = {f'reduce_{kind}_empty_output' for kind in kinds}
+            scalar_only.update(('reduce_sum_empty_domain', 'reduce_mean_empty_domain'))
+    return {(name, backend, schedule, optimize)
+            for name in names | scalar_only for backend in backends
+            for schedule in (('scalar',) if name in scalar_only else CPU_SCHEDULES)
+            for optimize in (('0', '1') if corpus else ('1',))}
+
+
+def validate_cpu_checks(rows, backends, total, *, suite, corpus=False):
     keys = {(r['case'], r['backend'], r['schedule'], r['optimize']) for r in rows}
     assert len(keys) == len(rows) == total, 'check row count'
     blocked = dict.fromkeys(CPU_SCHEDULES, 0)
@@ -371,12 +427,13 @@ def validate_cpu_checks(rows, backends, total):
             assert row['blocked_stages'] != '0', 'block check that blocked nothing'
         blocked[row['schedule']] += int(row['blocked_stages'])
     assert blocked['block4'] and blocked['block8'], 'special checks never ran a block schedule'
-    # verify() runs the same eligible configurations on every selected backend.
-    # A self-reported total alone cannot detect a lost backend or case/backend.
-    configurations = {(case, schedule, optimize) for case, _, schedule, optimize in keys}
-    expected = {(case, backend, schedule, optimize)
-                for case, schedule, optimize in configurations for backend in backends}
-    assert keys == expected, 'check backend coverage mismatch'
+    expected = expected_cpu_checks(backends, suite, corpus)
+    missing, unexpected = sorted(expected - keys), sorted(keys - expected)
+    label = 'corpus' if corpus else 'special'
+    assert not missing and not unexpected, (
+        f'{label} configuration coverage mismatch: '
+        f'missing={missing[:8]} ({len(missing)} total); '
+        f'unexpected={unexpected[:8]} ({len(unexpected)} total)')
 
 
 def validate_cpu(directory, *, require_manifest=False):
@@ -443,9 +500,11 @@ def validate_cpu(directory, *, require_manifest=False):
         assert paired == {row['batch_calls']}, 'paired schedules use different batch sizes'
         assert abs(statistics.median(calls) - values['call_ms']) < 2e-9, 'call median does not match samples'
         assert abs(min(calls) - values['min_call_ms']) < 2e-9 and abs(max(calls) - values['max_call_ms']) < 2e-9
-    validate_cpu_checks(read_csv(directory / 'special.csv'), backends, config['special_configurations'])
+    validate_cpu_checks(read_csv(directory / 'special.csv'), backends, config['special_configurations'],
+                        suite=config['suite'])
     if config['verify_corpus']:
-        validate_cpu_checks(read_csv(directory / 'corpus.csv'), backends, config['corpus_configurations'])
+        validate_cpu_checks(read_csv(directory / 'corpus.csv'), backends, config['corpus_configurations'],
+                            suite=config['suite'], corpus=True)
     else:
         assert config['corpus_configurations'] == 0 and not (directory / 'corpus.csv').exists()
     return len(summary), len(raw)
@@ -480,6 +539,15 @@ def cpu_plan(name, backend, schedule, spec):
             'bindings': bindings, 'stages': [stage]}
 
 
+def cpu_check_rows(backends, suite, corpus=False):
+    """Synthetic metadata for identity-mutation tests; no compiler execution."""
+    return [{'case': name, 'backend': backend, 'schedule': schedule, 'optimize': optimize,
+             'output_elements': '1', 'blocked_stages': '0' if schedule == 'scalar' else '1',
+             'checked_runs': '2', 'exact_scalar_bits': 'false', 'correctness': 'passed'}
+            for name, backend, schedule, optimize in sorted(expected_cpu_checks(backends, suite, corpus),
+                key=lambda k: (k[0], k[1], k[3], CPU_SCHEDULES.index(k[2])))]
+
+
 class CpuArtifactTests(unittest.TestCase):
     shapes = {'odd': ([9, 21], [21, 13]), 'batched': ([2, 3, 4], [2, 4, 5]), 'suffix': ('reduce', [17, 33], [1]),
               'apart': ('reduce', [5, 6, 7], [0, 2])}
@@ -494,7 +562,7 @@ class CpuArtifactTests(unittest.TestCase):
         backends = ['c', 'llvm']
         self.config = {'schema_version': 1, 'benchmark': 'cpu_schedule', 'status': 'passed',
                        'schedules': list(CPU_SCHEDULES), 'backends': backends, 'warmups': 0, 'samples': 3,
-                       'batch_ms': 10, 'timing_scope': 'public run_into latency; not kernel-only',
+                       'suite': 'smoke', 'batch_ms': 10, 'timing_scope': 'public run_into latency; not kernel-only',
                        'verify_corpus': False, 'corpus_configurations': 0, 'cases': []}
         self.summary, self.raw, self.special = [], [], []
         for seed, (name, spec) in enumerate(self.shapes.items()):
@@ -521,10 +589,8 @@ class CpuArtifactTests(unittest.TestCase):
                         self.raw.append({'case': name, 'backend': backend, 'schedule': schedule, 'sample': str(sample),
                                          'batch_calls': '4', 'batch_ms': str(call * 4), 'call_ms': str(call),
                                          'order': str((k - sample) % 3)})
-                    if schedule == 'scalar' or plan['blocked_stages']:
-                        self.special.append({'case': name, 'backend': backend, 'schedule': schedule, 'optimize': '1',
-                            'output_elements': str(elements(output)), 'blocked_stages': str(plan['blocked_stages']),
-                            'checked_runs': '2', 'exact_scalar_bits': 'false', 'correctness': 'passed'})
+        self.special = cpu_check_rows(backends, 'smoke')
+        self.corpus = []
         self.config['special_configurations'] = len(self.special)
 
     def check(self, change=None):
@@ -532,7 +598,8 @@ class CpuArtifactTests(unittest.TestCase):
         if change:
             change(config, summary, raw, special)
         (self.directory / 'config.json').write_text(json.dumps(config))
-        for name, rows in (('summary.csv', summary), ('samples.csv', raw), ('special.csv', special)):
+        for name, rows in [('summary.csv', summary), ('samples.csv', raw), ('special.csv', special)] + (
+                [('corpus.csv', self.corpus)] if config['verify_corpus'] else []):
             with (self.directory / name).open('w', newline='') as stream:
                 writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
                 writer.writeheader()
@@ -600,18 +667,80 @@ class CpuArtifactTests(unittest.TestCase):
         self.rejects('never ran a block', unblocked)
 
     def test_special_checks_require_every_configured_backend(self):
-        for missing_case in (None, 'odd'):
+        for missing_case in (None, 'tail-sum-37x37-axis0'):
             def omit_backend(config, summary, raw, special):
                 special[:] = [row for row in special if not (
                     row['backend'] == 'llvm' and
                     (missing_case is None or row['case'] == missing_case))]
                 config['special_configurations'] = len(special)
             with self.subTest(missing_case=missing_case):
-                self.rejects('backend coverage', omit_backend)
+                self.rejects('configuration coverage', omit_backend)
 
     def test_single_backend_checks_remain_valid(self):
         rows = [row for row in self.special if row['backend'] == 'c']
-        validate_cpu_checks(rows, ['c'], len(rows))
+        validate_cpu_checks(rows, ['c'], len(rows), suite='smoke')
+
+
+    def test_expected_inventory_contract(self):
+        for suite, count in (('smoke', 33), ('representative', 96)):
+            for backends in (['c'], ['llvm'], ['c', 'llvm']):
+                with self.subTest(suite=suite, backends=backends):
+                    for corpus, per_backend in ((False, count), (True, 486)):
+                        rows = cpu_check_rows(backends, suite, corpus)
+                        self.assertEqual(len(rows), per_backend * len(backends))
+                        validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
+        special = expected_cpu_checks(['c'], 'representative')
+        self.assertIn(('reduce_min_empty_output', 'c', 'scalar', '1'), special)
+        self.assertNotIn(('reduce_min_empty_output', 'c', 'block4', '1'), special)
+        corpus = expected_cpu_checks(['c'], 'smoke', True)
+        for name in ('matmul_k0', 'matmul_batch_both', 'reduce_sum_outer_unsorted_keepdims',
+                     'reduce_sum_empty_axes_identity', 'reduce_sum_empty_domain', 'random_13_reduce_min'):
+            self.assertFalse(any(key[0] == name for key in corpus), name)
+        for name in ('reduce_sum_one_element', 'composed_batched_attention_like', 'random_6_matmul'):
+            self.assertIn((name, 'c', 'block8', '0'), corpus)
+
+    def test_missing_whole_case_and_schedule_optimization_pairs(self):
+        for corpus in (False, True):
+            for suite in ('smoke', 'representative'):
+                original = cpu_check_rows(['c', 'llvm'], suite, corpus)
+                name = 'reduce_sum_all' if corpus else 'tail-sum-37x37-axis0'
+                for schedule, optimize in ((None, None), ('block4', '1'), ('block8', '0' if corpus else '1')):
+                    rows = [r for r in original if not (r['case'] == name and
+                            (schedule is None or (r['schedule'], r['optimize']) == (schedule, optimize)))]
+                    with self.subTest(corpus=corpus, suite=suite, schedule=schedule, optimize=optimize), \
+                         self.assertRaisesRegex(AssertionError, 'coverage mismatch: missing=.*' + name):
+                        # Totals are deliberately repaired, and other cases still block.
+                        validate_cpu_checks(rows, ['c', 'llvm'], len(rows), suite=suite, corpus=corpus)
+
+    def test_duplicate_and_unexpected_configurations(self):
+        for corpus in (False, True):
+            original = cpu_check_rows(['c'], 'representative', corpus)
+            rows = original + [dict(original[0])]
+            with self.subTest(corpus=corpus), self.assertRaisesRegex(AssertionError, 'check row count'):
+                validate_cpu_checks(rows, ['c'], len(rows), suite='representative', corpus=corpus)
+            for name, schedule, optimize in (('invented', 'scalar', '1'),
+                    ('reduce_sum_empty_domain', 'scalar', '0'),
+                    ('reduce_min_empty_output', 'block4', '1')):
+                row = dict(original[0], case=name, schedule='scalar', optimize=optimize,
+                           blocked_stages='0', exact_scalar_bits='false')
+                rows = original + [row]
+                if schedule != 'scalar':
+                    rows = [r for r in rows if r['case'] != name] + [row, dict(row, schedule=schedule, blocked_stages='1')]
+                with self.subTest(corpus=corpus, name=name), \
+                     self.assertRaisesRegex(AssertionError, 'coverage mismatch:.*unexpected=.*' + name):
+                    validate_cpu_checks(rows, ['c'], len(rows), suite='representative', corpus=corpus)
+
+    def test_artifact_dispatch_checks_independent_inventories(self):
+        def omit_special(c, s, r, rows):
+            rows[:] = [x for x in rows if x['case'] != 'tail-sum-37x37-axis0']
+            c['special_configurations'] = len(rows)
+        self.rejects('special configuration coverage', omit_special)
+        self.corpus = cpu_check_rows(['c', 'llvm'], 'smoke', True)
+        self.config.update(verify_corpus=True, corpus_configurations=len(self.corpus))
+        self.assertEqual(self.check(), (24, 72))
+        self.corpus = [r for r in self.corpus if r['case'] != 'reduce_sum_all']
+        self.config['corpus_configurations'] = len(self.corpus)
+        self.rejects('corpus configuration coverage', lambda *args: None)
 
 
 class ArtifactTests(unittest.TestCase):

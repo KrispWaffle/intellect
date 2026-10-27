@@ -86,6 +86,26 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 report.load_capture(Path(scratch), "cpu", {})
 
+    def test_whole_cpu_special_case_omission_cannot_produce_report(self):
+        fixture = report.checks.CaptureArtifactTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        directory, _, _ = fixture.fixture(cpu=True)
+        rows = report.checks.read_csv(directory / "special.csv")
+        rows = [r for r in rows if r["case"] != "tail-sum-37x37-axis0"]
+        with (directory / "special.csv").open("w", newline="") as stream:
+            writer = report.csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        config = report.read_json(directory / "config.json")
+        config["special_configurations"] = len(rows)
+        (directory / "config.json").write_text(json.dumps(config))
+        # Even a self-consistent total and updated capture hashes cannot turn
+        # missing correctness evidence into a reportable capture.
+        fixture.save_manifest(directory)
+        with self.assertRaisesRegex(AssertionError, "special configuration coverage"):
+            report.load_capture(directory.parent.parent, "cpu", {})
+
     def test_toolchain_signature_ignores_paths_but_tracks_binary_and_flags(self):
         manifest = {"build_provenance": {"configuration": "Release", "generator": "VS",
                     "compiler": {"id": "MSVC", "version": "19.51", "sha256": "host"}},
