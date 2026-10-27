@@ -50,6 +50,7 @@ add_library(intellect_core STATIC
     src/render/validation.cpp
     src/jit.cpp
     src/execution.cpp
+    src/function.cpp
     src/backends/cuda/device.cpp
     src/backends/cuda/access.cpp
     src/backends/cuda/scratch_plan.cpp

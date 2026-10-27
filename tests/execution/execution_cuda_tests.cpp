@@ -459,6 +459,135 @@ static void tuning() {
   equal_bits(hit.run(), expected, "cache hit values");
 }
 
+static std::shared_ptr<Tensor> ramp(std::vector<int> shape, float scale) {
+  std::vector<float> v(static_cast<size_t>(checked_numel(shape)));
+  for (size_t i = 0; i < v.size(); ++i) v[i] = scale * static_cast<float>(static_cast<int>(i % 7) - 3);
+  return std::make_shared<Tensor>(std::move(shape), std::move(v));
+}
+
+// Graph replay must match direct launches bit for bit and skip cuLaunchKernel.
+static void graphs() {
+  CallerContexts caller;
+  auto x = ramp({4, 8}, 0.25f);
+  auto expr = nn::log_softmax(x * tensor(0.5f));
+  auto direct = Kernel::compile(expr, Device::cuda(0));
+  check(direct.generated().launches.size() > 1, "graph test program has several launches");
+  auto expected = direct.run();
+  check(!direct.cuda().graphs().captures && !direct.cuda().graphs().replays, "graphs are opt-in");
+  for (bool reuse : {true, false}) {
+    auto o = on_gpu(reuse); o.cuda.graphs = true;
+    auto k = Kernel::compile(expr, o);
+    check(!k.cuda().graphs().captures, "compile does not capture");
+    ScopedDriverProbe probe;
+    for (int i = 0; i < 4; ++i) equal_bits(k.run(), expected, "graph replay " + std::to_string(i));
+    auto c = probe.counters();
+    const auto &g = k.cuda().graphs();
+    check(!calls(c, DriverCall::Launch), "graph runs never launch kernels directly");
+    check(calls(c, DriverCall::GraphLaunch) == 4 && g.replays == 4, "one graph launch per run");
+    check(calls(c, DriverCall::GraphCapture) == g.captures && g.captures >= 1 && g.updates < g.captures,
+          "captures counted");
+    if (reuse) check(g.captures == 1 && !g.updates, "retained buffers capture once");
+    // New host values reach the retained device inputs without recapturing.
+    auto idx = input_index(k.generated(), x);
+    auto y = ramp({4, 8}, -0.5f);
+    k.bind_input(idx, y);
+    auto rebound = Kernel::compile(nn::log_softmax(y * tensor(0.5f)), Device::cuda(0)).run();
+    equal_bits(k.run(), rebound, "graph replay of rebound input");
+    if (reuse) check(k.cuda().graphs().captures == 1, "rebinding host inputs keeps the graph");
+    caller.preserved("graph replay");
+  }
+
+  // Resident runs recapture when an argument moves and update the graph in place.
+  auto context = CudaContext::create(0);
+  CompileOptions o{Device::cuda(0)}; o.cuda.context = context; o.cuda.graphs = true;
+  auto k = Kernel::compile(expr, o);
+  auto in = context.allocate({4, 8}), first = context.allocate({4, 8}), second = context.allocate({4, 8});
+  in.upload(x->values());
+  const CudaDeviceInput inputs[] = {{input_index(k.generated(), x), &in}};
+  k.cuda().run_device(inputs, first);
+  k.cuda().run_device(inputs, first);
+  check(k.cuda().graphs().captures == 1 && k.cuda().graphs().replays == 2, "resident replay");
+  k.cuda().run_device(inputs, second);
+  check(k.cuda().graphs().captures == 2 && k.cuda().graphs().updates == 1, "moved output updates the graph");
+  equal_bits(download(first), expected, "resident graph first output");
+  equal_bits(download(second), expected, "resident graph second output");
+  k.cuda().run_device(inputs, first);
+  check(k.cuda().graphs().captures == 3 && k.cuda().graphs().updates == 2, "moving back updates again");
+  caller.preserved("resident graphs");
+
+  // A failed capture leaves no graph; the next run captures cleanly.
+  auto failing = Kernel::compile(expr, [] { auto f = on_gpu(true); f.cuda.graphs = true; return f; }());
+  {
+    ScopedDriverProbe probe; probe.fail_on(FaultPoint::Launch);
+    rejects<std::runtime_error>([&] { failing.run(); }, "capture launch failure");
+    check(probe.counters().injected_failures == 1 && !failing.cuda().graphs().captures &&
+          !calls(probe.counters(), DriverCall::GraphLaunch), "failed capture leaves no graph");
+    caller.preserved("failed capture");
+    equal_bits(failing.run(), expected, "run after a failed capture");
+    check(failing.cuda().graphs().captures == 1 && failing.cuda().graphs().replays == 1, "recapture after failure");
+    probe.fail_on(FaultPoint::Launch);
+    rejects<std::runtime_error>([&] { failing.run(); }, "graph launch failure");
+    equal_bits(failing.run(), expected, "replay after a failed graph launch");
+    check(failing.cuda().graphs().captures == 1, "a failed launch keeps the graph");
+  }
+
+  // Tuning trials launch directly; the selected program then replays as a graph.
+  auto l = ramp({5, 19}, 0.125f), r = ramp({19, 7}, -0.25f);
+  auto mm = matmul(l, r) + tensor(0.375f);
+  CompileOptions t{Device::cuda(0)};
+  auto &tg = t.graph.emplace(); tg.optimize = false; tg.schedule = ScheduleMode::Default;
+  auto plain = Kernel::compile(mm, t).run();
+  t.cuda.tune.enabled = true; t.cuda.tune.budget = 5000ms; t.cuda.graphs = true;
+  auto tuned = Kernel::compile(mm, t);
+  equal_bits(tuned.run(), plain, "tuned graph first run");
+  equal_bits(tuned.run(), plain, "tuned graph replay");
+  auto state = tuned.cuda().tuning().state;
+  check(state == CudaTuneState::Measured || state == CudaTuneState::CacheHit, "tuning still selects: " +
+        tuned.cuda().tuning().reason);
+  check(tuned.cuda().graphs().captures == 1 && tuned.cuda().graphs().replays == 2, "selected program replays");
+}
+
+// The function JIT on CUDA: each output kernel replays as a graph.
+static void function_graphs() {
+  CallerContexts caller;
+  auto w = ramp({8}, 0.5f);
+  FunctionOptions fo; fo.compile = Device::cuda(0); fo.compile.cuda.graphs = true;
+  auto f = jit([&](const TensorList &in) -> TensorList {
+    return {nn::log_softmax(in.at(0) * w), sum(in.at(0))};
+  }, fo);
+  auto host = [](const std::shared_ptr<Tensor> &t) {
+    auto v = t->values(); return std::vector<float>(v.begin(), v.end());
+  };
+  for (int call = 0; call < 3; ++call) {
+    auto x = ramp({4, 8}, 0.25f * static_cast<float>(call + 1));
+    auto out = f({x});
+    equal_bits(host(out[0]), Kernel::compile(nn::log_softmax(x * w), Device::cuda(0)).run(),
+               "jit log_softmax " + std::to_string(call));
+    equal_bits(host(out[1]), Kernel::compile(sum(x), Device::cuda(0)).run(), "jit sum " + std::to_string(call));
+  }
+  check(f.traces() == 1, "GPU function traced once");
+  const auto &kernels = *f.kernels({{4, 8}});
+  for (const auto &k : kernels)
+    check(k.device() == Device::cuda(0) && k.cuda().graphs().captures == 1 && k.cuda().graphs().replays == 3,
+          "each output kernel captures once and replays");
+  f({ramp({2, 8}, 1.0f)});
+  check(f.traces() == 2 && f.specializations() == 2, "new shape specializes on the GPU");
+  caller.preserved("function graphs");
+
+  // The README example.
+  auto wr = nn::kaiming_uniform({16, 4});
+  FunctionOptions options{Device::cuda(0)};
+  options.compile.cuda.graphs = true;
+  auto forward = jit([&](const TensorList &in) -> TensorList {
+    return {nn::log_softmax(matmul(in.at(0), wr))};
+  }, options);
+  auto probs = forward({nn::rand({8, 16})});
+  probs = forward({nn::rand({8, 16})});
+  forward({nn::rand({32, 16})});
+  check(probs[0]->shape == std::vector<int>{8, 4} && forward.traces() == 2, "README function example");
+  check(forward.kernels({{8, 16}})->at(0).cuda().graphs().replays == 2, "README example replays");
+}
+
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -478,6 +607,8 @@ int main(int argc, char **argv) {
     }
     resident();
     tuning();
+    graphs();
+    function_graphs();
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

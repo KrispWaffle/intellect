@@ -38,6 +38,17 @@ struct CudaJitOptions {
   std::optional<CudaContext> context;
   bool reuse_scratch = false;
   CudaTuneOptions tune;
+  // Captures the launch sequence as a CUDA graph and replays it with one
+  // cuGraphLaunch. A run whose device pointers changed recaptures and updates
+  // the graph in place, so graphs pay off when pointers stay put: retained
+  // buffers for run/run_into, the same buffers for run_device.
+  bool graphs = false;
+};
+// Graph activity since compile. Direct launches leave every count at zero.
+struct CudaGraphInfo {
+  size_t captures = 0;  // stream captures, including the first
+  size_t updates = 0;   // captures applied to the existing executable graph
+  size_t replays = 0;   // cuGraphLaunch calls
 };
 struct CudaDeviceInput {
   size_t argument_index;
@@ -82,6 +93,7 @@ public:
   CudaContext context() const;
   const CudaScratchInfo &scratch_info() const;
   const CudaTuneInfo &tuning() const;
+  const CudaGraphInfo &graphs() const;
   void bind_input(size_t, std::span<const float>);
   void bind_input(size_t, std::shared_ptr<const Tensor>);
   void reset_inputs();

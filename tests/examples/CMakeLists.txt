@@ -5,7 +5,7 @@ add_dependencies(check example_simple example_basic example_basic_jit example_ba
     example_emit_program example_jit example_matmul_bench example_matmul_bench_aot example_execution
     example_linear_regression example_mnist example_spiral example_viz example_cpu_schedule_bench
     example_cuda example_cuda_bench example_cuda_matmul_bench example_cuda_residency_bench
-    example_cuda_tuning example_schedule)
+    example_cuda_tuning example_schedule example_function_jit)
 
 # Source and IR printers.
 intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
@@ -48,6 +48,9 @@ intellect_add_test(example.simple TIMEOUT 90 LABELS examples jit WORKING_DIRECTO
     COMMAND example_simple PROPERTIES PASS_REGULAR_EXPRESSION "11 22 33")
 intellect_add_test(example.basic_jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_basic_jit PROPERTIES PASS_REGULAR_EXPRESSION "10 40 90")
+intellect_add_test(example.function_jit TIMEOUT 90 LABELS examples execution jit
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_function_jit PROPERTIES PASS_REGULAR_EXPRESSION "cpu  traces 2, specializations 2")
 intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_linear_regression PROPERTIES PASS_REGULAR_EXPRESSION "Recovered the true weights")
@@ -107,6 +110,9 @@ if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23" FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(example.function_jit.cuda example_function_jit ARGS --cuda --device 0
+        --iterations 50 TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
+        PROPERTIES PASS_REGULAR_EXPRESSION "launches per call: direct" FIXTURES_REQUIRED cuda_driver)
 
     # The benchmark smoke runs through test_cuda_bench.py, which validates its artifacts.
     set(bench_required)

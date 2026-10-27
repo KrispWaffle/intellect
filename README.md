@@ -162,6 +162,28 @@ and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
 `log` and the shape operations. The assembly backend cannot run `exp` or `log`,
 so train with C, LLVM or CUDA.
 
+## JIT a function
+
+`jit()` traces a function once per input-shape signature and replays the
+compiled kernels on later calls, like `jax.jit` or tinygrad's `TinyJit`:
+
+```cpp
+auto w = nn::kaiming_uniform({16, 4});
+FunctionOptions options{Device::cuda(0)};
+options.compile.cuda.graphs = true; // replay each kernel's launches as a CUDA graph
+auto forward = jit([&](const TensorList &in) -> TensorList {
+    return {nn::log_softmax(matmul(in.at(0), w))};
+}, options);
+
+auto probs = forward({nn::rand({8, 16})}); // traces and compiles
+probs = forward({nn::rand({8, 16})});      // replays: no tracing or compiling
+forward({nn::rand({32, 16})});             // a new shape compiles another plan
+```
+
+Parameters the function closes over, like `w`, are read on every call.
+Values the function computes on the host are frozen at trace time. See
+[function JIT](docs/api.md#function-jit) and [CUDA graph replay](docs/cuda.md#cuda-graph-replay).
+
 ## Generate source
 
 `generate()` returns source code without invoking a compiler. Using the tensors

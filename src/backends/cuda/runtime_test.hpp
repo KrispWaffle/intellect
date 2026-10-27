@@ -11,7 +11,7 @@ namespace cuda_detail::test {
 enum class DriverCall {
   ContextCreate, ContextPush, ContextPop, ContextDestroy,
   ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
-  Launch, StreamSync, EventSync, Compile, DtoD, Count
+  Launch, StreamSync, EventSync, Compile, DtoD, GraphCapture, GraphLaunch, Count
 };
 enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
