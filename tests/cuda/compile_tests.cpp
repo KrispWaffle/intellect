@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
     }
     if (!compile_only) throw std::runtime_error("usage: intellect_cuda_compile_tests --compile-only [--schedule-only]");
     size_t count = 0;
-    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
       if (!schedule_only) for (const auto &c : numeric_cases()) for (bool optimize : {false, true}) {
       Tensors inputs;
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
       ++count;
     }
     size_t tiled = 0;
-    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
+    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
       for (const auto &c : schedule_cases()) for (bool optimize : {false, true}) {
         Tensors inputs;
         for (const auto &h : c.numeric.inputs)
@@ -78,8 +78,24 @@ int main(int argc, char **argv) {
       ++count;
     }
     if (!staged) throw std::runtime_error("no staged reductions compiled");
+    // Tree entries: one warp, a block of 1024 lanes and a split, for every reduction kind.
+    size_t trees = 0;
+    for (const auto &c : reductions) for (const auto &s : {tree_reduction_schedule(32),
+                                                           tree_reduction_schedule(1024),
+                                                           tree_reduction_schedule(256, 8)}) {
+      auto inputs = host_inputs(c);
+      GenerateOptions options{genType::CUDA};
+      options.kernel_name = "test_" + c.name;
+      auto generated = generate(c.build(inputs), options);
+      size_t forced = force_test_schedule(generated, s);
+      if (!forced) continue;
+      trees += forced;
+      compile_source(generated);
+      ++count;
+    }
+    if (!trees) throw std::runtime_error("no tree reductions compiled");
     std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries, "
-              << staged << " staged reduction entries\n";
+              << staged << " staged reduction entries, " << trees << " tree reduction entries\n";
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

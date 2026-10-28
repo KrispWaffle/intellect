@@ -18,7 +18,7 @@ namespace {
 bool same_schedule(const StageSchedule &a, const StageSchedule &b) {
   return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n &&
          a.tile_k == b.tile_k && a.output_block == b.output_block &&
-         a.reduction_chunk == b.reduction_chunk;
+         a.reduction_chunk == b.reduction_chunk && a.reduction_blocks == b.reduction_blocks;
 }
 bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
   return a.entry_name == b.entry_name && a.grid_x == b.grid_x &&
@@ -117,7 +117,8 @@ bool validate_metadata(const GeneratedKernel &k) {
           stage.schedule.kind != s.kind || expected.tile_m != s.tile_m ||
           expected.tile_n != s.tile_n || expected.tile_k != s.tile_k ||
           expected.output_block != s.output_block ||
-          expected.reduction_chunk != s.reduction_chunk)
+          expected.reduction_chunk != s.reduction_chunk ||
+          expected.reduction_blocks != s.reduction_blocks)
         reject("plan and launch destination, reads or schedule disagree");
       if (s.kind == ScheduleKind::CudaMatmul &&
           (l.lhs_buffer >= k.plan.buffer_specs.size() ||
@@ -126,8 +127,11 @@ bool validate_metadata(const GeneratedKernel &k) {
            k.plan.buffer_specs[l.rhs_buffer].source != stage.compute->src[1]))
         reject("plan and launch matmul operand identities disagree");
     }
-    if (s.kind != ScheduleKind::CudaReduction && (s.output_block || s.reduction_chunk))
+    if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
+        (s.output_block || s.reduction_chunk))
       reject("unexpected reduction schedule fields");
+    if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
+      reject("unexpected reduction block split");
     if (s.kind == ScheduleKind::Scalar) {
       if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
           l.shared_bytes || l.block_x != 256 ||
@@ -161,6 +165,17 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.block_x != (staged ? 256u : 32u) || l.shared_bytes != (staged ? 4224u : 0u) ||
           (static_cast<uint64_t>(l.output_numel) + 31) / 32 != l.grid_x)
         reject("invalid CUDA reduction schedule or grid");
+    } else if (s.kind == ScheduleKind::CudaTreeReduction) {
+      // Lane strides follow the plan's REDUCE loop, so the plan is required too.
+      if (!has_plan)
+        reject("CUDA tree reduction schedule requires its stage plan");
+      uint64_t t = s.reduction_chunk, outputs = s.output_block, split = s.reduction_blocks;
+      if (s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 1024 || (t & (t - 1)) ||
+          outputs != uint64_t(tree_reduction_schedule(int(t)).output_block) ||
+          split < 1 || split > 32 || (split & (split - 1)) || (split > 1 && outputs != 1) ||
+          l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != outputs * t ||
+          (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs * split != l.grid_x)
+        reject("invalid CUDA tree reduction schedule or grid");
     } else {
       reject("unknown stage schedule");
     }

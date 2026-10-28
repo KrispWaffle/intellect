@@ -27,7 +27,8 @@ bool valid_decision(const CudaTuneDecision &d) {
       std::isfinite(d.tile16_ms) && d.tile16_ms >= 0 &&
       s.kind == (scalar ? ScheduleKind::Scalar : ScheduleKind::CudaMatmul) &&
       s.tile_m == (scalar ? 0 : 16) && s.tile_n == (scalar ? 0 : 16) &&
-      s.tile_k == (scalar ? 0 : 16) && !s.output_block && !s.reduction_chunk;
+      s.tile_k == (scalar ? 0 : 16) && !s.output_block && !s.reduction_chunk &&
+      !s.reduction_blocks;
 }
 }
 struct CudaTuneLease::Impl {

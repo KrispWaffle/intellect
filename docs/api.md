@@ -53,6 +53,8 @@ For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
 Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
 remain separate controls; `ScheduleMode::Default` and tuning require opt-in.
+`ScheduleMode::Fast` is the one schedule that reassociates: its CUDA tree
+sum/mean reductions round differently from `Baseline` and `Default`.
 
 ```cpp
 CompileOptions options{Device::cpu()};

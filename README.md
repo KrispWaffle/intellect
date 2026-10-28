@@ -112,8 +112,10 @@ CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
 `ScheduleMode::Default` folds the bias add into the matmul kernel and, on CUDA,
-tiles large 2D matmuls. Results are bit-identical to the default
-`ScheduleMode::Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
+tiles large 2D matmuls and gives min/max reductions parallel tree kernels.
+Results are bit-identical to the default `ScheduleMode::Baseline`.
+`ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
+results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
 a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
@@ -291,7 +293,10 @@ rebinding, strict float32 behavior and benchmark commands.
 The default `ScheduleMode::Baseline` assigns one thread per output and keeps
 reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
-inputs, with bit-identical results. Explicit plans can also request strict
+inputs, with bit-identical results. On CUDA it also runs min/max reductions as
+warp-shuffle trees that keep the sequential result bit for bit. The opt-in
+`ScheduleMode::Fast` adds tree sums and means, splitting large full reductions
+across blocks; these reassociate additions. Explicit plans can also request strict
 4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
 reductions. These do not change `Baseline` or automatic `Default` selection.
 See the [performance guide](docs/performance.md) for plan mutation, legality and

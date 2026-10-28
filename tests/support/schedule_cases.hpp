@@ -5,6 +5,7 @@
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
+#include <algorithm>
 #include <bit>
 #include <limits>
 #include <span>
@@ -381,6 +382,11 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
       return in.size() == 2 && c->src[1]->shape.size() == 2 && in.back() > 0;
     return adjacent;
   }
+  // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
+  // partials in module memory bounded at 65536 slots.
+  if (s.kind == ScheduleKind::CudaTreeReduction)
+    return backend == genType::CUDA && reduction &&
+           checked_numel(c->shape) <= 65536 / std::max(1, s.reduction_blocks);
   // The 32-thread CTA reuses scalar indexing, so any reduction layout qualifies; staging needs
   // each output's values contiguous, i.e. only size-1 dimensions after the reduced axes.
   if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
@@ -420,6 +426,29 @@ inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedul
     }
   if (forced) render_test_plan(generated);
   return forced;
+}
+
+// Automatic tree reductions: CUDA only, never in Baseline, and sums only in Fast, which allows
+// reassociation. Min/max trees are exact, so Default may pick them.
+inline bool automatic_tree_allowed(const StagePlan &stage, genType backend, ScheduleMode mode) {
+  const auto &c = stage.compute;
+  if (stage.schedule.kind != ScheduleKind::CudaTreeReduction || backend != genType::CUDA ||
+      mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
+    return false;
+  auto kind = c->reduction.kind;
+  return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
+}
+
+// Puts automatic tree reductions back on the scalar schedule, for checks that compare a
+// forced schedule against scalar source.
+inline void scalar_tree_reductions(GeneratedKernel &generated) {
+  bool changed = false;
+  for (auto &stage : generated.plan.stages)
+    if (stage.schedule.kind == ScheduleKind::CudaTreeReduction) {
+      stage.schedule = {};
+      changed = true;
+    }
+  if (changed) render_test_plan(generated);
 }
 
 inline Tensors host_inputs(const NumericCase &c) {

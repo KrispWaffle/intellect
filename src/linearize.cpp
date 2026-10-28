@@ -493,7 +493,8 @@ void Linearizer::linearize(const KernelPlan &plan) {
   bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
                           [](const StagePlan &stage) {
                             return stage.schedule.kind == ScheduleKind::CudaMatmul ||
-                                   stage.schedule.kind == ScheduleKind::CudaReduction;
+                                   stage.schedule.kind == ScheduleKind::CudaReduction ||
+                                   stage.schedule.kind == ScheduleKind::CudaTreeReduction;
                           });
   validate_plan(plan, cuda ? genType::CUDA : genType::C);
   lowered_plan = {};
@@ -585,7 +586,8 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
         stage.destination_buffer != expected.destination_buffer ||
         stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
         s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
-        s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk)
+        s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk ||
+        s.reduction_blocks != e.reduction_blocks)
       throw std::logic_error("scalar lowering has a different stage source or schedule");
     auto count = static_cast<size_t>(checked_numel(stage.value->shape));
     if (!count)

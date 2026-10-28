@@ -52,7 +52,7 @@ static void scratch_reuse_qualifiers() {
   input_qualifiers(g);
 }
 static void scheduled_sources() {
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
     for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
       Tensors inputs;
       for (const auto &h : c.numeric.inputs)
@@ -102,13 +102,15 @@ static size_t occurrences(const std::string &text, const std::string &needle) {
 // thread on the path to each barrier.
 static void reduction_sources() {
   size_t scalar = 0, staged = 0;
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
     for (bool optimize : {false, true}) for (const auto &c : strict_schedule_cases()) {
       const auto &name = c.numeric.name;
       auto inputs = host_inputs(c.numeric);
       GenerateOptions options{genType::CUDA};
       options.optimize = optimize; options.schedule = mode; options.kernel_name = "r";
       auto base = generate(c.numeric.build(inputs), options);
+      // The comparisons below are against scalar reduction source.
+      scalar_tree_reductions(base);
       for (int chunk : {0, 32}) {
         auto g = base;
         size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));

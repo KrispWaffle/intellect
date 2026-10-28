@@ -97,11 +97,19 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::CudaMatmul: out.u8(2); break;
   case ScheduleKind::CpuOutputBlock: out.u8(3); break;
   case ScheduleKind::CudaReduction: out.u8(4); break;
+  case ScheduleKind::CudaTreeReduction: out.u8(5); break;
   default: reject("unknown schedule kind");
   }
   for (int n : {s.tile_m, s.tile_n, s.tile_k, s.output_block, s.reduction_chunk}) {
     if (n < 0) reject("negative schedule field");
     out.u32(static_cast<uint32_t>(n));
+  }
+  // Only tree reductions encode a split, so other schedules keep their bytes.
+  if (s.kind == ScheduleKind::CudaTreeReduction) {
+    if (s.reduction_blocks < 0) reject("negative schedule field");
+    out.u32(static_cast<uint32_t>(s.reduction_blocks));
+  } else if (s.reduction_blocks) {
+    reject("unexpected reduction block split");
   }
 }
 void identity(Writer &out, const CudaTuneIdentity &i) {

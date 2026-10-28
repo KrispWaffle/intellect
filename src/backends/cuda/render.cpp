@@ -1,5 +1,6 @@
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/source_text.hpp"
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <limits>
@@ -23,9 +24,85 @@ void parameters(const KernelInfo &info, CudaText &out) {
   }
 }
 
+// Folds each lane's partial into lane 0 of its output. Sums add in a fixed
+// shuffle tree. Min/max take the other partial when it is NaN and this one is
+// not, or when neither is NaN and it is better or ties at a later index; NaN
+// against NaN keeps the earlier index. That matches the sequential recurrence.
+// With a split, each block stores its partial and the last block to finish
+// folds all of them in block order, then rearms the completion count.
+template <class Emit>
+void tree_combine(const std::string &acc, const std::string &at, Op op, int lanes,
+                  int split, const std::string &entry, Emit &emit) {
+  const bool select = op != Op::ADD;
+  auto shuffle = [&](const std::string &pad, int first) {
+    emit(pad, "for (unsigned offset = ", first, "u; offset > 0u; offset >>= 1) {");
+    emit(pad, "  const float other = __shfl_down_sync(0xffffffffu, ", acc, ", offset);");
+    if (!select) {
+      emit(pad, "  ", acc, " = __fadd_rn(", acc, ", other);");
+    } else {
+      emit(pad, "  const int other_at = __shfl_down_sync(0xffffffffu, ", at, ", offset);");
+      emit(pad, "  if (other != other ? (", acc, " == ", acc, " || other_at < ", at,
+           ") : (", acc, " == ", acc, " && (other", op == Op::MINIMUM ? " < " : " > ",
+           acc, " || (other == ", acc, " && other_at > ", at, ")))) {");
+      emit(pad, "    ", acc, " = other;");
+      emit(pad, "    ", at, " = other_at;");
+      emit(pad, "  }");
+    }
+    emit(pad, "}");
+  };
+  // Lanes at or past count never feed lane 0 at these offsets.
+  auto fold = [&](int count, const std::string &value, const std::string &index) {
+    emit("if (lane < 32u) {");
+    emit("  if (lane < ", count, "u) {");
+    emit("    ", acc, " = ", value, ";");
+    if (select)
+      emit("    ", at, " = ", index, ";");
+    emit("  }");
+    shuffle("  ", count / 2);
+    emit("}");
+  };
+  shuffle("", std::min(lanes, 32) / 2);
+  if (lanes > 32) {
+    int warps = lanes / 32;
+    emit("__shared__ float tree_value[", warps, "];");
+    if (select)
+      emit("__shared__ int tree_at[", warps, "];");
+    emit("if (lane % 32u == 0u) {");
+    emit("  tree_value[lane / 32u] = ", acc, ";");
+    if (select)
+      emit("  tree_at[lane / 32u] = ", at, ";");
+    emit("}");
+    emit("__syncthreads();");
+    fold(warps, "tree_value[lane]", "tree_at[lane]");
+  }
+  if (split == 1)
+    return;
+  std::string slot = "tid * " + std::to_string(split) + "ull + ";
+  emit("__shared__ bool tree_last;");
+  emit("if (lane == 0u) {");
+  emit("  ", entry, "_value[", slot, "part] = ", acc, ";");
+  if (select)
+    emit("  ", entry, "_at[", slot, "part] = ", at, ";");
+  emit("  __threadfence();");
+  emit("  tree_last = atomicAdd(&", entry, "_done[tid], 1u) == ", split - 1, "u;");
+  emit("}");
+  emit("__syncthreads();");
+  emit("if (!tree_last) return;");
+  // L2 loads: other blocks' partials never passed through this block's L1.
+  fold(split, "__ldcg(&" + entry + "_value[" + slot + "lane])",
+       "__ldcg(&" + entry + "_at[" + slot + "lane])");
+  emit("if (lane == 0u) ", entry, "_done[tid] = 0u;");
+}
+
+// Scalar stages give each output one thread. With a tree schedule, each output
+// gets tree->reduction_chunk lanes that stride through the reduction loop, then
+// combine their partials with warp shuffles and, past one warp, shared memory.
+// Min/max lanes also track the last index of their selection, so the combine
+// reproduces the sequential result, NaN and signed-zero ties included.
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
-                   const std::string &entry_name, CudaText &out) {
+                   const std::string &entry_name, CudaText &out,
+                   const StageSchedule *tree = nullptr) {
   std::unordered_map<int, std::string> val_map;
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
@@ -53,11 +130,60 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     }
   };
 
+  // The tree loop is the stage's only inner loop; its accumulator is the only one.
+  IOpPtr tree_loop, tree_acc;
+  Op tree_op = Op::ADD;
+  if (tree) {
+    for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+      const auto &u = lin.iops[pos];
+      if (u->op == Op::LOOP && u != stage.outer_loop) {
+        if (tree_loop)
+          throw std::invalid_argument("CUDA: tree reduction needs one inner loop");
+        tree_loop = u;
+      } else if (u->op == Op::DEFINE_ACC) {
+        if (tree_acc)
+          throw std::invalid_argument("CUDA: tree reduction needs one accumulator");
+        tree_acc = u;
+      } else if (u->op == Op::WRITE_ACC) {
+        tree_op = u->src[1]->op;
+      }
+    }
+    if (!tree_acc ||
+        (tree_op != Op::ADD && tree_op != Op::MINIMUM && tree_op != Op::MAXIMUM))
+      throw std::invalid_argument("CUDA: tree reduction needs a sum, min or max accumulator");
+  }
+  const int lanes = tree ? tree->reduction_chunk : 1;
+  const int split = tree ? tree->reduction_blocks : 1;
+  std::string at; // step index of a min/max accumulator's current selection
+
+  if (split > 1) {
+    // Zeroed at module load; the folding block rearms each count it consumes.
+    uint64_t slots = static_cast<uint64_t>(stage.output_numel) * split;
+    out << "__device__ float " << entry_name << "_value[" << slots << "];\n";
+    if (tree_op != Op::ADD)
+      out << "__device__ int " << entry_name << "_at[" << slots << "];\n";
+    out << "__device__ unsigned " << entry_name << "_done[" << stage.output_numel
+        << "];\n";
+  }
   out << "extern \"C\" __global__ void "
       << entry_name << "(";
   parameters(info, out);
   out << ") {\n";
-  emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
+  if (!tree) {
+    emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
+  } else if (tree->output_block > 1) {
+    emit("const unsigned lane = threadIdx.x % ", lanes, "u;");
+    emit("unsigned long long tid = (unsigned long long)blockIdx.x * ", tree->output_block,
+         "ull + threadIdx.x / ", lanes, "u;");
+  } else if (split > 1) {
+    emit("const unsigned lane = threadIdx.x;");
+    emit("unsigned long long tid = blockIdx.x / ", split, "u;");
+    emit("const unsigned long long part = blockIdx.x % ", split, "u;");
+  } else {
+    emit("const unsigned lane = threadIdx.x;");
+    emit("unsigned long long tid = blockIdx.x;");
+  }
+  // All lanes of an output return together, so shuffles and barriers stay uniform.
   emit("if (tid >= ", stage.output_numel, "ull) return;");
   for (auto &u : lin.iops) {
     if (u->op == Op::DEFINE_GLOBAL)
@@ -81,6 +207,16 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = index;
       if (u == stage.outer_loop) {
         emit("int ", index, " = (int)tid;");
+      } else if (u == tree_loop) {
+        // 64-bit stepping: the int bound may sit within one stride of INT_MAX.
+        std::string first = split > 1 ? "(long long)(part * " + std::to_string(lanes) +
+                                             "ull + lane)"
+                                       : "(long long)lane";
+        emit("for (long long ", index, "_ = ", int_literal(std::get<int>(u->arg)), " + ",
+             first, "; ", index, "_ < ", val(u->src[0]), "; ", index, "_ += ",
+             lanes * split, ") {");
+        indent_level++;
+        emit("int ", index, " = (int)", index, "_;");
       } else {
         emit("for (int ", index, " = ", int_literal(std::get<int>(u->arg)),
              "; ", index, " < ", val(u->src[0]), "; ", index, "++) {");
@@ -93,6 +229,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         indent_level--;
         emit("}");
       }
+      if (tree && u->src[0] == tree_loop)
+        tree_combine(val(tree_acc), at, tree_op, lanes, split, entry_name, emit);
       break;
     case Op::IADD:
     case Op::IMUL:
@@ -110,12 +248,19 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     case Op::STORE:
-      emit(val(u->src[0]), "[", val(u->src[1]), "] = ", val(u->src[2]), ";");
+      // After the combine only lane 0 holds the whole reduction.
+      emit(tree ? "if (lane == 0u) " : "", val(u->src[0]), "[", val(u->src[1]),
+           "] = ", val(u->src[2]), ";");
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
       emit("float ", name, " = ", val(u->src[0]), ";");
       val_map[u->id] = name;
+      if (u == tree_acc && tree_op != Op::ADD) {
+        // Every lane seeds with step 0; repeating it cannot change a min/max.
+        at = name + "_at";
+        emit("int ", at, " = 0;");
+      }
       break;
     case Op::WRITE_ACC:
       emit(val(u->src[0]), " = ", val(u->src[1]), ";");
@@ -123,9 +268,16 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::MINIMUM:
     case Op::MAXIMUM: {
       std::string a = val(u->src[0]), b = val(u->src[1]);
-      emit("float ", name, " = (", a,
-           (u->op == Op::MINIMUM ? " < " : " > "), b, " || ", a,
-           " != ", a, ") ? ", a, " : ", b, ";");
+      std::string keep = "(" + a + (u->op == Op::MINIMUM ? " < " : " > ") + b +
+                         " || " + a + " != " + a + ")";
+      if (!at.empty() && u->src[0]->op == Op::READ_ACC && u->src[0]->src[0] == tree_acc) {
+        // Taking the right operand moves the selection to this step.
+        emit("const bool ", name, "_keep = ", keep, ";");
+        emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
+        emit("if (!", name, "_keep) ", at, " = ", val(tree_loop), ";");
+      } else {
+        emit("float ", name, " = ", keep, " ? ", a, " : ", b, ";");
+      }
       val_map[u->id] = name;
       break;
     }
@@ -365,7 +517,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
-    if (s.kind != ScheduleKind::CudaReduction && (s.output_block || s.reduction_chunk))
+    if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
+        (s.output_block || s.reduction_chunk))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
       const auto &a = stage.compute->src[0]->shape, &b = stage.compute->src[1]->shape;
@@ -390,6 +543,18 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       grid = (static_cast<uint64_t>(count) + 31) / 32;
       launch.block_x = s.reduction_chunk ? 256 : 32;
       launch.shared_bytes = s.reduction_chunk ? 4224 : 0; // float tile[32][33]
+    } else if (s.kind == ScheduleKind::CudaTreeReduction) {
+      const auto &reduce = stage.compute;
+      int t = s.reduction_chunk;
+      if (!reduce || reduce->op != Op::REDUCE || stage.value != reduce ||
+          s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 1024 || (t & (t - 1)) ||
+          s.output_block != tree_reduction_schedule(t).output_block)
+        throw std::invalid_argument("CUDA: unsupported tree reduction schedule");
+      int b = s.reduction_blocks;
+      if (b < 1 || b > 32 || (b & (b - 1)) || (b > 1 && s.output_block != 1))
+        throw std::invalid_argument("CUDA: unsupported tree reduction split");
+      grid = (static_cast<uint64_t>(count) + s.output_block - 1) / s.output_block * b;
+      launch.block_x = static_cast<uint32_t>(s.output_block * t);
     } else if (s.kind != ScheduleKind::Scalar) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
@@ -398,6 +563,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.grid_x = static_cast<uint32_t>(grid);
     if (s.kind == ScheduleKind::CudaMatmul)
       tiled_stage(plan, info, stage, launch, text);
+    else if (s.kind == ScheduleKind::CudaTreeReduction)
+      scalar_stage(lin, info, scalar, launch.entry_name, text, &s);
     else if (launch.shared_bytes)
       reduction_stage(plan, info, stage, launch, text);
     else

@@ -3,19 +3,20 @@
 This guide covers stage plans, direct matmul bias fusion, strict 16x16x16
 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
-sharing from step 6, and bounded opt-in tuning from step 7. Everything here keeps
-the strict float32
+sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
+reductions. Everything except tree sum/mean keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-The CPU-block and reduction schedules remain explicit only. Neither the public `Baseline` default nor
-the automatic `Default` policy has changed.
+The CPU-block and staged reduction schedules remain explicit only. `Default`
+selects exact min/max tree reductions on CUDA; only the opt-in `Fast` mode
+selects reassociated tree sums.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls still upload current inputs and download their
 output on every run. The explicit synchronous resident API does not change that
 host behavior.
 
-FMA, Tensor Cores, reassociated reductions and matmul tile sizes other than
-16x16x16 are outside this work.
+FMA, Tensor Cores and matmul tile sizes other than 16x16x16 are outside this
+work. Reassociated reductions exist only as tree sum/mean stages.
 
 ## Graph optimization versus schedules
 
@@ -34,8 +35,12 @@ setting makes host input values resident. The schedule modes are:
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
 - `Default`: fuses a direct matmul bias epilogue on every backend. On CUDA only,
-  it also selects the strict tile for large ordinary 2D matmuls. C, LLVM and
-  assembly stay scalar.
+  it also selects the strict tile for large ordinary 2D matmuls and exact tree
+  reductions for min/max. C, LLVM and assembly stay scalar. Results match
+  `Baseline` bit for bit.
+- `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
+  additions, so sums round differently from `Baseline`; the fold order is fixed,
+  so repeated calls agree bit for bit. On C, LLVM and assembly it equals `Default`.
 
 ```cpp
 GenerateOptions options{genType::CUDA};
@@ -278,6 +283,45 @@ fields. To execute, pass the regenerated `GeneratedKernel` to
 `CudaJitKernel::compile`; the runtime requires its plan for `CudaReduction` and
 checks launch geometry against it. Empty-domain sums/means retain their scalar
 constant lowering. An empty min/max reduction domain remains an error.
+
+## CUDA tree reductions
+
+`ScheduleKind::CudaTreeReduction` spreads each output's terms over 32 to 1024
+lanes, folds them with warp shuffles, and can split a wide output across up to
+32 blocks. The [CUDA guide](cuda.md#tree-reductions) has the fields, launch
+geometry, numerics and automatic policy. `Default` selects it for min/max, whose
+result stays bit-identical; `Fast` also selects it for sum and mean. Request it
+explicitly with `tree_reduction_schedule(threads, blocks)` from `schedule.hpp`:
+
+```cpp
+auto generated = generate(sum(x), {genType::CUDA});
+auto &stage = generated.plan.stages.at(0);
+stage.schedule = tree_reduction_schedule(1024, 8); // 8 blocks of 1024 lanes
+stage.reason = "explicit split tree sum";
+auto code = generate_cuda(generated.plan, generated.kernel_name);
+generated.source = std::move(code.source);
+generated.launches = std::move(code.launches);
+```
+
+`kernel_analysis --cuda` reports a `fast` variant next to `baseline`, `default`
+and `default-reuse`; see [kernel analysis](kernel-analysis.md).
+
+Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC Release) with
+`kernel_analysis --cuda --size 512`, 100 interleaved samples. Values are
+device-resident GPU execution medians in ms:
+
+| Case | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| loss | 1.766 | 1.723 | 0.057 |
+| norm | 0.115 | 0.115 | 0.027 |
+| attention | 0.431 | 0.297 | 0.252 |
+
+Per stage, the loss's full sum over 512x512 terms fell from 1.640 ms on one
+thread to 0.008 ms as a 32-block split of 1024 lanes. Row max over 512 terms fell
+from 0.050 to 0.004 ms in Default, and row sums and means from about 0.050 to
+0.007–0.010 ms in Fast. At N=256 the loss went from 0.483 to 0.058 ms. The
+short tree stages have p95 times near 0.03–0.04 ms, so compare medians.
+Attention's Default gain over Baseline also includes its existing matmul tiles.
 
 ## Bounded opt-in tuning
 

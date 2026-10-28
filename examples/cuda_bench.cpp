@@ -377,7 +377,8 @@ bool launched(const StagePlan &s) { return checked_numel(s.value->shape) > 0; }
 bool fused(const StagePlan &s) { return s.compute && s.compute != s.value; }
 bool same(const StageSchedule &a, const StageSchedule &b) {
   return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n && a.tile_k == b.tile_k &&
-         a.output_block == b.output_block && a.reduction_chunk == b.reduction_chunk;
+         a.output_block == b.output_block && a.reduction_chunk == b.reduction_chunk &&
+         a.reduction_blocks == b.reduction_blocks;
 }
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
@@ -386,6 +387,10 @@ std::string stage_schedules(const KernelPlan &plan) {
     if (s.schedule.kind == ScheduleKind::CudaReduction)
       result += std::to_string(s.schedule.output_block) + "x" +
                 std::to_string(s.schedule.reduction_chunk);
+    else if (s.schedule.kind == ScheduleKind::CudaTreeReduction)
+      result += std::to_string(s.schedule.output_block) + "x" +
+                std::to_string(s.schedule.reduction_chunk) + "x" +
+                std::to_string(s.schedule.reduction_blocks);
     else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
                 "x" + std::to_string(s.schedule.tile_k);
@@ -492,6 +497,11 @@ void launched_stages(Variant &v, const std::string &name) {
         (l.block_x != (s.reduction_chunk ? 256u : 32u) || l.grid_x != (n + 31) / 32 ||
          l.shared_bytes != (s.reduction_chunk ? 4224u : 0u) || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    if (s.kind == ScheduleKind::CudaTreeReduction &&
+        (l.block_x != uint64_t(s.output_block) * s.reduction_chunk ||
+         l.grid_x != (n + s.output_block - 1) / s.output_block * s.reduction_blocks ||
+         l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
+      throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
     v.tiled += s.kind == ScheduleKind::CudaMatmul;
     v.reduced += s.kind == ScheduleKind::CudaReduction;
   }
@@ -547,7 +557,7 @@ void schedule_self_test(std::string_view inject) {
   expect(biased, "default", 1, 0, 1, "below measured");
   expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
   expect(vector, "tile16", 1, 0, 0, "tile16 not legal: vector operand");
-  expect(suffix, "default", 1, 0, 0, "scalar elementwise or reduction");
+  expect(suffix, "default", 1, 0, 0, "strict sequential sum");
   auto small = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
   auto staged = expect(suffix, "staged32-reduction", 1, 0, 0, "forced strict 32x32 staged", 1);
   const auto &l = small.g.launches[0], &s = staged.g.launches[0];
@@ -626,7 +636,8 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
           << ",\"axes\":" << shape_text(m->reduction.axes);
     out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))
         << ",\"tile\":" << tile_text(s.schedule) << ",\"output_block\":" << s.schedule.output_block
-        << ",\"reduction_chunk\":" << s.schedule.reduction_chunk << ",\"reads\":" << index_text(s.read_buffers)
+        << ",\"reduction_chunk\":" << s.schedule.reduction_chunk
+        << ",\"reduction_blocks\":" << s.schedule.reduction_blocks << ",\"reads\":" << index_text(s.read_buffers)
         << ",\"launched\":" << (launched(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
@@ -639,7 +650,8 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
         << ",\"reads\":" << index_text(l.read_buffers)
         << ",\"schedule\":" << json_string(schedule_name(l.schedule.kind))
         << ",\"tile\":" << tile_text(l.schedule) << ",\"output_block\":" << l.schedule.output_block
-        << ",\"reduction_chunk\":" << l.schedule.reduction_chunk << ",\"lhs\":" << l.lhs_buffer
+        << ",\"reduction_chunk\":" << l.schedule.reduction_chunk
+        << ",\"reduction_blocks\":" << l.schedule.reduction_blocks << ",\"lhs\":" << l.lhs_buffer
         << ",\"rhs\":" << l.rhs_buffer << ",\"shared_bytes\":" << l.shared_bytes << '}';
   }
   out << "]}";
@@ -846,7 +858,7 @@ int main(int argc, char **argv) {
       config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
-                "\"default\":\"ScheduleMode::Default; measured automatic tile threshold and direct matmul bias fusion\","
+                "\"default\":\"ScheduleMode::Default; measured automatic tile threshold, direct matmul bias fusion and exact min/max tree reductions\","
                 "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
                 "other stages keep scalar with a recorded reason\","
                 "\"scalar32-reduction\":\"Default plan with every legal REDUCE stage forced to strict cuda_reduction "
