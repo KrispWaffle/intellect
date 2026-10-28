@@ -388,12 +388,13 @@ static void strict_legality() {
       ComputationGraph graph;
       auto root = graph.lower(c.build(inputs));
       if (optimize) graph.optimize(root);
-      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
         for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
           auto plan = plan_stages(root, backend, mode);
           std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt");
           for (const auto &stage : plan.stages)
-            check(stage.schedule.kind == ScheduleKind::Scalar || stage.schedule.kind == ScheduleKind::CudaMatmul,
+            check(stage.schedule.kind == ScheduleKind::Scalar || stage.schedule.kind == ScheduleKind::CudaMatmul ||
+                  automatic_tree_allowed(stage, backend, mode),
                   tag + " automatic policy selects no unapproved schedule");
           for (size_t i = 0; i < plan.stages.size(); ++i)
             for (const auto &s : strict_candidates) {
@@ -646,6 +647,125 @@ static void native(const JitOptions &cc, const JitOptions &clang) {
   std::cout << "Native blocks: " << runs << " forced kernels, " << mutants << " mutants detected\n";
 }
 
+// Automatic tree reductions: exact min/max from Default, reassociated sums only in Fast, CUDA only.
+static void tree_policy() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(static_cast<size_t>(checked_numel(shape)), 1.0f));
+  };
+  auto plan = [](const TensorPtr &root, genType backend, ScheduleMode mode) {
+    ComputationGraph graph;
+    return plan_stages(graph.lower(root), backend, mode);
+  };
+  auto only = [](const KernelPlan &p) -> StagePlan {
+    check(p.stages.size() == 1, "tree policy fixture has one stage");
+    return p.stages[0];
+  };
+  auto rows = t({64, 512});
+  using M = ScheduleMode;
+  for (auto mode : {M::Default, M::Fast}) {
+    const auto &s = only(plan((max)(rows, {1}), genType::CUDA, mode));
+    check(s.schedule.kind == ScheduleKind::CudaTreeReduction && s.schedule.reduction_chunk == 64 &&
+          s.schedule.output_block == 1 && s.schedule.reduction_blocks == 1 &&
+          s.reason == "exact tree min/max", "max rows select an exact 64-lane tree");
+  }
+  check(only(plan((min)(rows, {1}), genType::CUDA, M::Default)).schedule.kind == ScheduleKind::CudaTreeReduction,
+        "Default min tree");
+  const std::function<TensorPtr(const TensorPtr &)> sums[] = {
+    [](const TensorPtr &x) { return sum(x, {1}); }, [](const TensorPtr &x) { return mean(x, {1}); }};
+  for (const auto &reduction : sums) {
+    const auto &strict = only(plan(reduction(rows), genType::CUDA, M::Default));
+    check(strict.schedule.kind == ScheduleKind::Scalar && strict.reason == "strict sequential sum",
+          "Default keeps sums sequential");
+    const auto &fast = only(plan(reduction(rows), genType::CUDA, M::Fast));
+    check(fast.schedule.kind == ScheduleKind::CudaTreeReduction && fast.reason == "reassociated tree sum",
+          "Fast reassociates sums");
+  }
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM})
+    for (auto mode : {M::Default, M::Fast})
+      check(only(plan((max)(rows, {1}), backend, mode)).schedule.kind == ScheduleKind::Scalar,
+            "CPU backends never select trees");
+  check(only(plan((max)(rows, {1}), genType::CUDA, M::Baseline)).schedule.kind == ScheduleKind::Scalar,
+        "Baseline never selects trees");
+  const auto &short_rows = only(plan(sum(t({4096, 31}), {1}), genType::CUDA, M::Fast));
+  check(short_rows.schedule.kind == ScheduleKind::Scalar && short_rows.reason == "reduction below tree threshold",
+        "31-term rows stay scalar");
+  const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Fast));
+  check(strided.schedule.kind == ScheduleKind::Scalar &&
+        strided.reason == "strided reduction keeps coalesced scalar loads", "wide prefix sum stays scalar");
+  check(only(plan(sum(t({64, 1024}), {0}), genType::CUDA, M::Fast)).schedule.kind ==
+        ScheduleKind::CudaTreeReduction, "narrow prefix sum uses a tree");
+  check(only(plan(sum(t({4096, 64}), {1}), genType::CUDA, M::Fast)).schedule.reduction_chunk == 32,
+        "many short rows get one warp each");
+  auto full = plan(sum(t({512, 512})), genType::CUDA, M::Fast);
+  const auto s = only(full).schedule;
+  check(s.reduction_chunk == 1024 && s.output_block == 1 && s.reduction_blocks == 32,
+        "full sum splits across 32 blocks of 1024 lanes");
+  check(pretty_print_plan(full).find("schedule=cuda_tree_reduction block=1 chunk=1024 split=32") !=
+        std::string::npos, "printed tree schedule");
+  auto launch = generate_cuda(full, "tree").launches.at(0);
+  check(launch.grid_x == 32 && launch.block_x == 1024 && !launch.shared_bytes, "split launch geometry");
+  auto warp = generate_cuda(plan(sum(t({70, 64}), {1}), genType::CUDA, M::Fast), "tree").launches.at(0);
+  check(warp.grid_x == 9 && warp.block_x == 256, "one-warp outputs pack eight to a block");
+  rejects([&] { plan(sum(rows, {1}), genType::CUDA, static_cast<ScheduleMode>(3)); }, "mode past Fast");
+}
+// Each field away from a legal tree schedule, and tree fields on other kinds.
+static void tree_tampering() {
+  HostRandom rng(13);
+  auto t = [&](std::vector<int> shape) {
+    auto h = host_random(rng, shape);
+    return std::make_shared<Tensor>(h.shape, h.values);
+  };
+  ComputationGraph graph;
+  auto root = graph.lower(sum(matmul(t({9, 33}), t({33, 13})), {1}) + sum((max)(t({4096, 40}), {1})));
+  auto base = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
+  size_t reduce = 0, wide = 0, matmul_stage = 0;
+  for (size_t i = 0; i < base.stages.size(); ++i) {
+    const auto &c = base.stages[i].compute;
+    if (!c) continue;
+    if (c->op == Op::MATMUL) matmul_stage = i;
+    else if (checked_numel(c->shape) == 4096) wide = i;
+    else reduce = i;
+  }
+  using SK = ScheduleKind;
+  struct Tamper { const char *name; size_t stage; StageSchedule s; };
+  const Tamper bad[] = {
+    {"16 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 8, 16, 1}},
+    {"48 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 48, 1}},
+    {"2048 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 2048, 1}},
+    {"one-warp output block 1", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 32, 1}},
+    {"64-lane output block 4", reduce, {SK::CudaTreeReduction, 0, 0, 0, 4, 64, 1}},
+    {"zero blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 0}},
+    {"3 blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 3}},
+    {"64 blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 64}},
+    {"one-warp split", reduce, {SK::CudaTreeReduction, 0, 0, 0, 8, 32, 2}},
+    {"tile field", reduce, {SK::CudaTreeReduction, 0, 0, 16, 1, 64, 1}},
+    {"split over 65536 slots", wide, tree_reduction_schedule(1024, 32)},
+    {"tree matmul", matmul_stage, tree_reduction_schedule(64)},
+    {"scalar split", reduce, {SK::Scalar, 0, 0, 0, 0, 0, 1}},
+    {"staged split", reduce, {SK::CudaReduction, 0, 0, 0, 32, 32, 1}},
+    {"tile split", matmul_stage, {SK::CudaMatmul, 16, 16, 16, 0, 0, 1}},
+  };
+  for (const auto &b : bad) {
+    auto good = base, forced = base;
+    forced.stages[b.stage].schedule = b.s;
+    accepted_and_rejected(good, forced, genType::CUDA, std::string("tree tamper ") + b.name);
+  }
+  for (const auto &s : {tree_reduction_schedule(32), tree_reduction_schedule(1024, 32)}) {
+    auto good = base;
+    good.stages[reduce].schedule = s;
+    validate_plan(good, genType::CUDA);
+    generate_cuda(good, "tree");
+  }
+  auto wide_split = base;
+  wide_split.stages[wide].schedule = tree_reduction_schedule(1024, 16);
+  validate_plan(wide_split, genType::CUDA);
+  ComputationGraph cpu_graph;
+  auto cpu = plan_stages(cpu_graph.lower((max)(t({8, 40}), {1})), genType::C, ScheduleMode::Baseline);
+  auto tree_on_c = cpu;
+  tree_on_c.stages[0].schedule = tree_reduction_schedule(32);
+  accepted_and_rejected(cpu, tree_on_c, genType::C, "tree on C");
+}
+
 int main(int argc, char **argv) {
   try {
     bool native_only = false, require_llvm = false;
@@ -673,6 +793,8 @@ int main(int argc, char **argv) {
       lowering_helpers();
       strict_legality();
       strict_tampering();
+      tree_policy();
+      tree_tampering();
     }
     std::cout << "Schedules: " << checks << " checks passed\n";
     return 0;

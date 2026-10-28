@@ -474,7 +474,10 @@ for large ordinary 2D matmuls. Explicit tile16 plans also support batched and
 broadcast matmul with rank >= 2 operands, positive K and a nonempty output;
 only automatic `Default` batch selection remains deferred. Each tiled output
 still accumulates in ascending K, so results match the scalar schedule bit for
-bit. Neither automatic policy changed in step 5.
+bit. On CUDA, `Default` also gives min/max reductions of 32 or more terms a
+[tree reduction](#tree-reductions) that keeps the sequential result bit for bit.
+`ScheduleMode::Fast` is `Default` plus tree sum/mean reductions, which
+reassociate additions and so round differently from the scalar order.
 
 Explicit `ScheduleKind::CudaReduction` plans add two strict reduction variants.
 Both set `output_block = 32` and zero matmul tile fields:
@@ -505,7 +508,50 @@ reassociation or relaxed math. Sum starts at positive zero. Mean divides by
 the float32 reduction count. Empty sum is positive zero, empty mean is NaN, and
 empty min/max is an error. Min/max propagate NaNs and select the right operand
 on signed-zero ties. Tests compare non-NaN results bit-for-bit and accept any NaN
-against NaN. Neither buffer reuse nor the schedule changes arithmetic or ordering.
+against NaN. Buffer reuse never changes arithmetic or ordering, and neither does
+any `Baseline` or `Default` schedule. Only tree sum/mean stages, which `Fast` or
+an explicit plan selects, reassociate.
+
+## Tree reductions
+
+`ScheduleKind::CudaTreeReduction` gives each output `reduction_chunk` lanes, a
+power of two from 32 to 1024. Lanes stride through the reduction's terms, so a
+suffix reduction's loads are consecutive across a warp. Each output then folds
+its lanes' partials with `__shfl_down_sync`, through static shared memory once
+it spans more than one warp. One-warp outputs pack `output_block = 8` to a
+256-thread block; wider outputs own a block of `reduction_chunk` threads
+(`output_block = 1`). Any nonempty reduction layout is legal, including
+nonadjacent axes. Only lane 0 runs the epilogue (the mean's division) and the
+store.
+
+A wide output can also split its terms across `reduction_blocks` blocks, a power
+of two up to 32. Each block stores its partial in module-scope `__device__`
+memory, and the last block to finish, found with `__threadfence` and
+`atomicAdd`, folds them in block order and rearms the completion count. Splits
+need `output_block = 1` and at most 65536 partial slots
+(`output_numel * reduction_blocks`). Calls on one kernel are serialized, so
+counts never interleave. Other schedules keep `reduction_blocks = 0`.
+
+The fold order is fixed by the schedule, so results are deterministic call to
+call. Sums start every lane at positive zero and add with `__fadd_rn`, which
+rounds differently from the sequential order. Min/max lanes also track the step
+index of their current selection. A partial replaces another when it is NaN and
+the other is not, or when neither is NaN and it is better or ties at a later
+index; NaN against NaN keeps the earlier index. That reproduces the sequential
+recurrence exactly, including NaN propagation and signed-zero ties.
+
+Automatic selection, in `Default` for min/max and in `Fast` for every kind:
+
+| Condition | Schedule |
+|---|---|
+| fewer than 32 terms | scalar |
+| not a suffix layout and more than 1024 outputs | scalar; per-output threads already load coalesced |
+| otherwise | tree; lanes double from 32 while that keeps at most 64K threads and at least 8 terms per lane |
+| 1024 lanes reached | blocks double up to 32 under the same rule |
+
+The runtime requires the plan for tree reductions and checks their geometry:
+`ceil(output_numel / output_block) * reduction_blocks` blocks of
+`output_block * reduction_chunk` threads and no dynamic shared memory.
 
 ## Timings and finite benchmark
 

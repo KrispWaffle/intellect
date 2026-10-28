@@ -15,8 +15,11 @@ struct BufferDescriptor {
   IOpPtr source;
 };
 
-enum class ScheduleMode { Baseline, Default };
-enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction };
+// Baseline and Default keep the scalar evaluation order bit for bit. Fast is
+// Default plus CUDA tree sum/mean reductions, which reassociate additions.
+enum class ScheduleMode { Baseline, Default, Fast };
+enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
+                          CudaTreeReduction };
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
@@ -25,6 +28,7 @@ struct StageSchedule {
   int tile_k = 0;
   int output_block = 0;
   int reduction_chunk = 0;
+  int reduction_blocks = 0; // CudaTreeReduction only
 };
 
 struct StagePlan {
@@ -52,6 +56,14 @@ struct ContiguousLayout {
   int inner;
 };
 ContiguousLayout contiguous_layout(const IOp &compute);
+
+// A CUDA tree reduction gives each output reduction_chunk threads, a power of
+// two from 32 to 1024. One-warp outputs pack output_block = 8 to a block; wider
+// outputs own their block (output_block = 1) and may split their terms across
+// reduction_blocks blocks, a power of two up to 32, whose partials the last
+// block to finish folds in a fixed order. Min/max keep the scalar result bit
+// for bit; sum/mean reassociate the additions.
+StageSchedule tree_reduction_schedule(int threads, int blocks = 1);
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
                        ScheduleMode mode = ScheduleMode::Baseline);

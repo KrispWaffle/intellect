@@ -416,6 +416,10 @@ struct KernelRecord {
         put_key(out, "chunk");
         out += std::to_string(s.schedule.reduction_chunk);
       }
+      if (s.schedule.reduction_blocks > 1) {
+        put_key(out, "split");
+        out += std::to_string(s.schedule.reduction_blocks);
+      }
       put_key(out, "reads");
       put_ints(out, s.read_buffers);
       put_key(out, "reason");
@@ -957,8 +961,9 @@ KernelTrace::KernelTrace(const GenerateOptions &options) {
   record->name = options.kernel_name;
   record->scope = scope_path();
   record->backend = backend_text(options.backend);
-  record->schedule =
-      options.schedule == ScheduleMode::Default ? "Default" : "Baseline";
+  record->schedule = options.schedule == ScheduleMode::Default ? "Default"
+                     : options.schedule == ScheduleMode::Fast  ? "Fast"
+                                                               : "Baseline";
   record->optimize = options.optimize;
 }
 

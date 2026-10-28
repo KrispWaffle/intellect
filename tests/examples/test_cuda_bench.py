@@ -63,7 +63,9 @@ POLICIES = SCHEDULES + tuple(REDUCTION_POLICIES)
 
 def stage_text(stage):
     detail = {'cuda_matmul': lambda: 'x'.join(map(str, stage['tile'])),
-              'cuda_reduction': lambda: f"{stage['output_block']}x{stage['reduction_chunk']}"}
+              'cuda_reduction': lambda: f"{stage['output_block']}x{stage['reduction_chunk']}",
+              'cuda_tree_reduction': lambda: (f"{stage['output_block']}x{stage['reduction_chunk']}"
+                                              f"x{stage['reduction_blocks']}")}
     return (stage['schedule'] + detail.get(stage['schedule'], str)() +
             ('+bias' if stage['fused'] else '') + ('' if stage['launched'] else '(empty)'))
 
@@ -117,12 +119,24 @@ def validate_plan(plan, policy, version=2):
         assert stage['reads'] == sorted(set(stage['reads'])) and all(r < destination for r in stage['reads'])
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
         tiled, reduced = stage['schedule'] == 'cuda_matmul', stage['schedule'] == 'cuda_reduction'
-        known = ('scalar', 'cuda_matmul', 'cuda_reduction') if version >= 3 else ('scalar', 'cuda_matmul')
+        tree = stage['schedule'] == 'cuda_tree_reduction'
+        known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction') if version >= 3 \
+            else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
         assert stage['tile'] == ([16, 16, 16] if tiled else [0, 0, 0]), 'tile does not match schedule'
-        if version >= 3:
+        if tree:
+            # Default selects only exact min/max trees; the benchmark never runs Fast.
+            lanes, blocks = stage['reduction_chunk'], stage['reduction_blocks']
+            assert policy != 'baseline' and stage['compute_op'] == 'REDUCE' and not stage['fused'] and \
+                stage['reduce_kind'] in (2, 3), 'tree reduction outside an exact Default min/max stage'
+            assert lanes in (32, 64, 128, 256, 512, 1024) and \
+                stage['output_block'] == (8 if lanes == 32 else 1) and \
+                blocks in (1, 2, 4, 8, 16, 32) and (blocks == 1 or lanes > 32), 'tree reduction fields'
+        elif version >= 3:
             assert [stage['output_block'], stage['reduction_chunk']] == \
                 ([32, REDUCTION_POLICIES.get(policy)] if reduced else [0, 0]), 'reduction fields do not match schedule'
+            assert stage.get('reduction_blocks', 0) == 0, 'reduction blocks outside a tree'
+        if version >= 3:
             if stage['compute_op'] == 'REDUCE':
                 reduce_count(stage)
             assert reduced == must_reduce(stage, policy), 'stage reduction does not match its policy'
@@ -141,11 +155,16 @@ def validate_plan(plan, policy, version=2):
     keys = ('destination', 'reads', 'schedule', 'tile') + (('output_block', 'reduction_chunk') if version >= 3 else ())
     for stage, launch in zip(launched, launches):
         assert [launch[k] for k in keys] == [stage[k] for k in keys], 'launch differs from stage'
+        assert launch.get('reduction_blocks', 0) == stage.get('reduction_blocks', 0), 'launch differs from stage'
         n = launch['output_numel']
         assert n == elements(stage['output_shape']) and launch['grid_x'] > 0
         if stage['schedule'] == 'cuda_matmul':
             assert launch['lhs'] in stage['reads'] and launch['rhs'] in stage['reads'] and launch['shared_bytes'] > 0, \
                 'tiled launch operands'
+        elif stage['schedule'] == 'cuda_tree_reduction':
+            block, lanes, blocks = launch['output_block'], launch['reduction_chunk'], launch['reduction_blocks']
+            assert (launch['block_x'], launch['grid_x'], launch['shared_bytes'], launch['lhs'], launch['rhs']) == \
+                (block * lanes, -(-n // block) * blocks, 0, 0, 0), 'tree reduction launch geometry'
         elif stage['schedule'] == 'cuda_reduction':
             staged = stage['reduction_chunk'] == 32
             assert (launch['block_x'], launch['grid_x'], launch['shared_bytes'], launch['lhs'], launch['rhs']) == \

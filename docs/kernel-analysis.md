@@ -50,7 +50,9 @@ the example's generated files at that destination.
 ## Read the results
 
 - `baseline` uses the Baseline schedule; `default` enables the existing
-  automatic scheduling/fusion choices. CUDA adds `default-reuse`, which uses
+  automatic scheduling/fusion choices, including exact min/max tree reductions
+  on CUDA. CUDA also adds `fast`, the Fast schedule, whose tree sums and means
+  reassociate additions, and `default-reuse`, which uses
   the same Default schedule and enables scratch storage reuse across
   nonoverlapping intermediate lifetimes.
 - Each stage reports its operation, output shape, schedule, buffer dependencies,

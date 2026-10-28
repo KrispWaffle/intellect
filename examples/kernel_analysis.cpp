@@ -357,7 +357,9 @@ CompileOptions variant_options(const Options &o, const std::string &variant,
                                const std::optional<CudaContext> &context) {
   CompileOptions options{o.cuda ? Device::cuda(0) : Device::cpu()};
   options.graph = GraphCompileOptions{};
-  options.graph->schedule = variant == "baseline" ? ScheduleMode::Baseline : ScheduleMode::Default;
+  options.graph->schedule = variant == "baseline" ? ScheduleMode::Baseline
+                            : variant == "fast"    ? ScheduleMode::Fast
+                                                   : ScheduleMode::Default;
   if (o.cuda) {
     options.cuda.context = context;
     options.cuda.reuse_scratch = variant == "default-reuse";
@@ -423,7 +425,7 @@ void report_variant(const Options &o, const Workload &w, Variant &v, const std::
   bool same_source = baseline_source && *baseline_source == g.source;
   if (same_source)
     out << "Generated source is identical to baseline"
-        << (v.name == "default" ? "; timing differences from baseline are measurement noise.\n"
+        << (v.name != "default-reuse" ? "; timing differences from baseline are measurement noise.\n"
                                 : "; only scratch storage differs.\n");
   timing(out, "Host run_into()", v.host.m, o.cuda);
   size_t physical_scratch = memory.scratch;
@@ -563,7 +565,7 @@ int main(int argc, char **argv) try {
     report << "WARNING: below N=256 or 100 samples, launch overhead and noise can exceed\n"
            << "schedule differences; compare variants only when their gap is well above it.\n";
   const std::vector<std::string> variants = o.cuda
-      ? std::vector<std::string>{"baseline", "default", "default-reuse"}
+      ? std::vector<std::string>{"baseline", "default", "default-reuse", "fast"}
       : std::vector<std::string>{"baseline", "default"};
   for (const auto &name : cases) {
     if (o.selected != "all" && o.selected != name) continue;

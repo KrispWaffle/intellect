@@ -264,12 +264,55 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
   return result;
 }
 
+// In suffix reductions adjacent lanes load adjacent elements. Other layouts stride
+// lanes across rows, losing the scalar schedule's coalesced loads, so they only
+// pay off when there are too few outputs to occupy the GPU.
+StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
+                                std::string &reason) {
+  const auto &reduce = *stage.compute;
+  ReduceKind kind = reduce.reduction.kind;
+  bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
+  if (!exact && mode != ScheduleMode::Fast) {
+    reason = "strict sequential sum";
+    return {};
+  }
+  const auto &shape = reduce.src[0]->shape;
+  const auto &axes = reduce.reduction.axes;
+  std::uint64_t outputs = checked_numel(stage.value->shape);
+  std::uint64_t count = reduction_size(shape, axes);
+  if (!outputs || count < 32) {
+    reason = "reduction below tree threshold";
+    return {};
+  }
+  bool suffix = true;
+  for (size_t q = 1; q < axes.size(); q++)
+    suffix = suffix && axes[q] == axes[q - 1] + 1;
+  for (size_t d = axes.back() + 1; d < shape.size(); d++)
+    suffix = suffix && shape[d] == 1;
+  if (!suffix && outputs > 1024) {
+    reason = "strided reduction keeps coalesced scalar loads";
+    return {};
+  }
+  // Aim for about 64K threads in flight, with at least 8 terms per thread.
+  int threads = 32, blocks = 1;
+  while (threads < 1024 && outputs * threads * 2 <= 65536 &&
+         std::uint64_t(threads) * 16 <= count)
+    threads *= 2;
+  while (threads == 1024 && blocks < 32 && outputs * threads * blocks * 2 <= 65536 &&
+         std::uint64_t(threads) * blocks * 16 <= count)
+    blocks *= 2;
+  reason = exact ? "exact tree min/max" : "reassociated tree sum";
+  return tree_reduction_schedule(threads, blocks);
+}
+
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
                                ScheduleMode mode, std::string &reason) {
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
     return {};
   }
+  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
+    return select_reduction(stage, mode, reason);
   if (!stage.compute || stage.compute->op != Op::MATMUL) {
     reason = "scalar elementwise or reduction stage";
     return {};
@@ -321,6 +364,8 @@ void validate_blocked(const StagePlan &stage, const std::string &what) {
 
 void validate_schedule(const StagePlan &stage, genType backend) {
   const auto &s = stage.schedule;
+  if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
+    throw std::invalid_argument("only CUDA tree reductions split across blocks");
   if (s.kind == ScheduleKind::CpuOutputBlock) {
     if (backend != genType::C && backend != genType::LLVM)
       throw std::invalid_argument("CPU output blocks need the C or LLVM backend");
@@ -342,7 +387,24 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("staged CUDA reduction needs contiguous suffix axes");
     return;
   }
-  if (s.output_block || s.reduction_chunk)
+  if (s.kind == ScheduleKind::CudaTreeReduction) {
+    if (backend != genType::CUDA)
+      throw std::invalid_argument("CUDA tree reduction needs the CUDA backend");
+    int t = s.reduction_chunk, b = s.reduction_blocks;
+    if (t < 32 || t > 1024 || (t & (t - 1)) ||
+        s.output_block != tree_reduction_schedule(t).output_block)
+      throw std::invalid_argument("unsupported CUDA tree reduction threads or block");
+    if (b < 1 || b > 32 || (b & (b - 1)) || (b > 1 && s.output_block != 1))
+      throw std::invalid_argument("unsupported CUDA tree reduction block split");
+    validate_blocked(stage, "CUDA tree reduction");
+    // Split partials live in module memory sized by the output count.
+    if (b > 1 && checked_numel(stage.value->shape) > 65536 / b)
+      throw std::invalid_argument("CUDA tree reduction split has too many outputs");
+    if (stage.compute->op != Op::REDUCE)
+      throw std::invalid_argument("CUDA tree reduction schedule needs a reduction stage");
+    return;
+  }
+  if (s.output_block || s.reduction_chunk || s.reduction_blocks)
     throw std::invalid_argument("schedule must have zero block and chunk fields");
   if (s.kind == ScheduleKind::Scalar) {
     if (s.tile_m || s.tile_n || s.tile_k)
@@ -371,6 +433,10 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
 }
 } // namespace
+
+StageSchedule tree_reduction_schedule(int threads, int blocks) {
+  return {ScheduleKind::CudaTreeReduction, 0, 0, 0, threads == 32 ? 8 : 1, threads, blocks};
+}
 
 ContiguousLayout contiguous_layout(const IOp &compute) {
   if (compute.op != Op::MATMUL && compute.op != Op::REDUCE)
@@ -406,12 +472,13 @@ ContiguousLayout contiguous_layout(const IOp &compute) {
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   check_backend(backend);
-  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
+  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
+      mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph(root);
   auto stages = partition(root, graph.order, {});
   Fusions fusions;
-  if (mode == ScheduleMode::Default) {
+  if (mode != ScheduleMode::Baseline) {
     fusions = select_fusions(graph, stages);
     stages = partition(root, graph.order, fusions);
   }
@@ -536,6 +603,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cpu_output_block";
   case ScheduleKind::CudaReduction:
     return "cuda_reduction";
+  case ScheduleKind::CudaTreeReduction:
+    return "cuda_tree_reduction";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
@@ -557,6 +626,8 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << " block=" << stage.schedule.output_block;
     if (stage.schedule.reduction_chunk)
       out << " chunk=" << stage.schedule.reduction_chunk;
+    if (stage.schedule.reduction_blocks > 1)
+      out << " split=" << stage.schedule.reduction_blocks;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";
