@@ -255,7 +255,18 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, int
   go.kernel_name = "strict_" + std::to_string(chunk);
   auto generated = generate(c.build(inputs), go);
   size_t forced = force_test_schedule(generated, cuda_reduction_schedule(chunk));
-  check(forced == (chunk ? test.cuda_shared : test.cuda_reductions), c.name + " forced reductions");
+  size_t expected = chunk ? test.cuda_shared : test.cuda_reductions;
+  // Preserve the independent Baseline inventory while excluding fused
+  // epilogues from the explicit, unfused reduction schedules.
+  for (auto stage : generated.plan.stages)
+    if (stage.compute && stage.compute->op == Op::REDUCE && stage.value != stage.compute) {
+      stage.value = stage.compute;
+      if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk))) {
+        check(expected > 0, c.name + " fused reduction is in the Baseline inventory");
+        --expected;
+      }
+    }
+  check(forced == expected, c.name + " forced reductions");
   size_t dispatched = 0;
   for (const auto &launch : generated.launches)
     dispatched += launch.schedule.kind == ScheduleKind::CudaReduction &&
@@ -519,11 +530,99 @@ static size_t tree_sums(bool reuse) {
   for (int call = 0; call < 3; ++call) equal_bits(kernel.run(), first, "rounded full sum determinism");
   return forced;
 }
+static void tree_epilogues(bool reuse) {
+  CudaJitOptions runtime; runtime.reuse_device_buffers = reuse;
+  auto compare = [&](const TensorPtr &root, const std::vector<float> &expected,
+                     bool exact, const std::string &name) {
+    auto baseline = CudaJitKernel::compile(root, {genType::CUDA}, runtime).run();
+    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      GenerateOptions options{genType::CUDA}; options.schedule = mode;
+      auto kernel = CudaJitKernel::compile(root, options, runtime);
+      auto first = kernel.run();
+      if (mode == ScheduleMode::Default) equal_bits(first, baseline, name + " strict baseline");
+      if (exact) equal_bits(first, expected, name + " host reference");
+      else {
+        check(first.size() == expected.size(), name + " size");
+        for (size_t i = 0; i < first.size(); ++i)
+          check(std::isfinite(first[i]) &&
+                std::fabs(first[i] - expected[i]) <= 2e-5f * (1 + std::fabs(expected[i])),
+                name + " host tolerance " + std::to_string(i));
+      }
+      for (int call = 0; call < 3; ++call)
+        equal_bits(kernel.run(), first, name + " deterministic epilogue");
+    }
+  };
+  HostTensor h{{3, 37}, std::vector<float>(3 * 37)};
+  for (size_t i = 0; i < h.values.size(); ++i)
+    h.values[i] = static_cast<float>(i % 13 + 1) / 16.0f;
+  auto x = std::make_shared<Tensor>(h.shape, h.values);
+  auto means = host_reduce(h, ReduceKind::Mean, {1}, true);
+  auto denominator = means, ordered = means;
+  for (size_t i = 0; i < means.values.size(); ++i) {
+    denominator.values[i] = std::sqrt(means.values[i] + 0.25f);
+    ordered.values[i] = 3.0f / (8.0f - means.values[i]);
+  }
+  compare(sqrt(mean(x, {1}, true) + tensor(0.25f)), denominator.values, true, "row sqrt mean");
+  compare(tensor(3.0f) / (tensor(8.0f) - mean(x, {1}, true)), ordered.values, true,
+          "noncommutative row epilogue");
+  compare(x / sqrt(mean(x, {1}, true) + tensor(0.25f)),
+          host_binary('/', h, denominator).values, true, "row epilogue then broadcast");
+  auto sums = host_reduce(h, ReduceKind::Sum, {1}, true);
+  for (float &v : sums.values) v = std::log(v);
+  compare(log(sum(x, {1}, true)), sums.values, false, "row log sum");
+
+  // A reciprocal exposes the selected sign of a zero; NaNs must survive the epilogue.
+  size_t specials = 0;
+  for (const auto &c : strict_schedule_cases())
+    if (c.numeric.name == "strict_max_specials_suffix" ||
+        c.numeric.name == "strict_min_specials_prefix") {
+      auto inputs = host_inputs(c.numeric);
+      auto expected = c.numeric.ref(c.numeric.inputs).values;
+      for (float &v : expected) v = 2.0f / v;
+      compare(tensor(2.0f) / c.numeric.build(inputs), expected, true, c.numeric.name + " epilogue");
+      ++specials;
+    }
+  check(specials == 2, "both min/max special epilogues exercised");
+  auto empty = std::make_shared<Tensor>(std::vector<int>{3, 0}, std::vector<float>{});
+  compare(sqrt(sum(empty, {1}) + tensor(0.25f)), std::vector<float>(3, 0.5f), true,
+          "empty-domain sum epilogue");
+  compare(sqrt(mean(empty, {1}) + tensor(0.25f)),
+          std::vector<float>(3, std::numeric_limits<float>::quiet_NaN()), true,
+          "empty-domain mean epilogue");
+  auto no_rows = std::make_shared<Tensor>(std::vector<int>{0, 64}, std::vector<float>{});
+  compare(sqrt(sum(no_rows, {1}) + tensor(0.25f)), {}, true, "empty-output epilogue");
+
+  // Non-power-of-two values exercise rounding; split completion is rearmed on every call.
+  HostTensor long_rows{{2, 65536}, std::vector<float>(2 * 65536)};
+  std::vector<double> exact(2);
+  for (size_t i = 0; i < long_rows.values.size(); ++i) {
+    float value = 0.1f + static_cast<float>(i % 23) / 31.0f;
+    long_rows.values[i] = value;
+    exact[i / 65536] += value;
+  }
+  auto large = std::make_shared<Tensor>(long_rows.shape, long_rows.values);
+  GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
+  auto generated = generate(log(sum(large, {1}, true)), fast);
+  check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
+        generated.plan.stages[0].compute->op == Op::REDUCE &&
+        generated.plan.stages[0].value->op == Op::LOG &&
+        generated.plan.stages[0].schedule.reduction_blocks > 1,
+        "split reduction and row log share one launch");
+  auto kernel = CudaJitKernel::compile(std::move(generated), runtime);
+  auto first = kernel.run();
+  for (size_t i = 0; i < exact.size(); ++i)
+    check(std::fabs(first[i] - std::log(exact[i])) < 2e-5,
+          "split row epilogue double reference");
+  for (int call = 0; call < 4; ++call)
+    equal_bits(kernel.run(), first, "split row epilogue deterministic replay");
+}
 // Launch metadata of a split sum and a one-warp max must agree with their plan.
 static void tree_metadata() {
   HostRandom rng(9);
   auto x = host_random(rng, {64, 4096}), y = host_random(rng, {40, 33});
-  auto graph = sum(std::make_shared<Tensor>(x.shape, x.values)) +
+  // Keep an elementwise producer so scalar metadata mutations remain exercised
+  // after the final ADD becomes a reduction epilogue.
+  auto graph = sum(std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f)) +
                sum((max)(std::make_shared<Tensor>(y.shape, y.values), {1}));
   GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
   auto generated = generate(graph, fast);
@@ -543,7 +642,7 @@ static void tree_metadata() {
   {
     auto kernel = CudaJitKernel::compile(generated);
     double expected = 0;
-    for (float v : x.values) expected += v;
+    for (float v : x.values) expected += v * 0.5f;
     auto maxima = host_reduce(y, ReduceKind::Max, {1}, false).values;
     for (float v : maxima) expected += v;
     auto got = kernel.run();
@@ -568,7 +667,8 @@ static void tree_metadata() {
     {"warp kind scalar", [w](auto &g) { g.launches[w].schedule = {}; }},
     {"scalar split", [](auto &g) {
        for (auto &l : g.launches)
-         if (l.schedule.kind == ScheduleKind::Scalar) { l.schedule.reduction_blocks = 1; break; } }},
+         if (l.schedule.kind == ScheduleKind::Scalar) { l.schedule.reduction_blocks = 1; return; }
+       throw std::runtime_error("tree metadata fixture has no scalar launch"); }},
   };
   for (const auto &[name, mutate] : mutations) {
     auto bad = generated;
@@ -780,6 +880,7 @@ int main(int argc,char **argv) {
       }
       check(automatic_trees >= 6, "Default selects exact trees on the special rows");
       trees += tree_exact(reuse) + tree_sums(reuse);
+      tree_epilogues(reuse);
       reduction_contexts(reuse);
     }
     tiled_metadata();

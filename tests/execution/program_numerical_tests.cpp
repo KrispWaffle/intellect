@@ -31,15 +31,19 @@ void same(const std::vector<float> &actual, const std::vector<float> &expected,
 // including new data on the same compiled program and live captured ARRAYs.
 void differential(const Tensors &roots, const std::function<void(int)> &update,
                   const std::string &name) {
+  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
   for (bool optimize : {false, true}) {
     update(0);
     auto selected = options;
     selected.graph = GraphCompileOptions{};
     selected.graph->optimize = optimize;
+    selected.graph->schedule = schedule;
     ProgramExecutor program(plan_program(roots, generate_options(selected)), selected);
     std::vector<Kernel> baseline;
+    auto reference = selected;
+    reference.graph->schedule = ScheduleMode::Baseline;
     for (const auto &root : roots)
-      baseline.push_back(Kernel::compile(root, selected));
+      baseline.push_back(Kernel::compile(root, reference));
     for (int iteration = 0; iteration < 3; ++iteration) {
       update(iteration);
       const auto &plan = program.plan();

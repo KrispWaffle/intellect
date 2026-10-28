@@ -157,8 +157,9 @@ GenerateOptions generate_options(const CompileOptions &options) {
       reject("CUDA stage timing cannot be combined with graphs");
   }
   const auto graph = options.graph.value_or(GraphCompileOptions{});
-  if (graph.schedule != ScheduleMode::Baseline)
-    reject("shared programs require the Baseline schedule");
+  if (graph.schedule != ScheduleMode::Baseline &&
+      graph.schedule != ScheduleMode::Default && graph.schedule != ScheduleMode::Fast)
+    reject("unsupported schedule");
   return {backend, graph.kernel_name, graph.optimize, graph.x86_abi, graph.schedule};
 }
 

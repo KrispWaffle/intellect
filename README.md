@@ -111,7 +111,8 @@ This needs a build with `-DINTELLECT_ENABLE_CUDA=ON`; see
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
-`ScheduleMode::Default` folds the bias add into the matmul kernel and, on CUDA,
+`ScheduleMode::Default` folds the bias add into the matmul kernel, computes
+same-shape reduction epilogues once per output, and, on CUDA,
 tiles large 2D matmuls and gives min/max reductions parallel tree kernels.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
@@ -293,7 +294,9 @@ rebinding, strict float32 behavior and benchmark commands.
 The default `ScheduleMode::Baseline` assigns one thread per output and keeps
 reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
-inputs, with bit-identical results. On CUDA it also runs min/max reductions as
+inputs, with bit-identical results. It also fuses same-shape reduction epilogues
+such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
+On CUDA it runs min/max reductions as
 warp-shuffle trees that keep the sequential result bit for bit. The opt-in
 `ScheduleMode::Fast` adds tree sums and means, splitting large full reductions
 across blocks; these reassociate additions. Explicit plans can also request strict

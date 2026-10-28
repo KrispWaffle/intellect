@@ -18,14 +18,6 @@ bool leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
-// These operations remap indices or contain a recurrence. Their non-leaf
-// operands must be materialized, as in the ordinary Baseline partitioner.
-bool compute(const IOp &node) {
-  return node.op == Op::MATMUL || node.op == Op::RESHAPE ||
-         node.op == Op::PERMUTE ||
-         (node.op == Op::REDUCE && !node.reduction.axes.empty());
-}
-
 // Ordinary input binding metadata, without allocating host array storage.
 // Only program executors may use these leaves: their bindings are redirected
 // to produced ValueIds rather than read through Tensor::data.
@@ -43,38 +35,6 @@ IOpPtr materialization(const std::vector<int> &shape) {
   array->shape = shape;
   array->tensor = std::move(placeholder);
   return array;
-}
-
-std::vector<IOpPtr> partition_forest(const std::vector<IOpPtr> &roots,
-                                    const std::vector<IOpPtr> &order) {
-  std::unordered_map<const IOp *, const IOp *> owner;
-  for (const auto &root : roots)
-    owner.emplace(root.get(), root.get());
-  for (auto it = order.rbegin(); it != order.rend(); ++it) {
-    const IOp *node = it->get();
-    if (leaf(*node))
-      continue;
-    const bool own = compute(*node);
-    if (own)
-      owner[node] = node;
-    const IOp *stage = owner.at(node);
-    for (const auto &source : node->src) {
-      if (leaf(*source))
-        continue;
-      auto [entry, fresh] = owner.try_emplace(source.get(),
-                                            own ? source.get() : stage);
-      if (!fresh && (own || entry->second != stage))
-        entry->second = source.get();
-    }
-  }
-  std::vector<IOpPtr> stages;
-  for (const auto &node : order) {
-    const auto found = owner.find(node.get());
-    if (node->op != Op::ARRAY && found != owner.end() &&
-        found->second == node.get())
-      stages.push_back(node);
-  }
-  return stages;
 }
 
 // A stage owns a cloned expression. Prior materializations become ordinary
@@ -119,8 +79,9 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options) {
   if (options.backend != genType::C && options.backend != genType::CUDA)
     invalid("only C and CUDA backends are supported");
-  if (options.schedule != ScheduleMode::Baseline)
-    invalid("only the Baseline schedule is supported");
+  if (options.schedule != ScheduleMode::Baseline &&
+      options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
+    invalid("unsupported schedule");
   if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
     invalid("unsupported x86 ABI");
   validate_kernel_name(options.kernel_name);
@@ -136,7 +97,8 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   if (options.optimize)
     graph.optimize_forest(roots);
   const auto order = schedule_detail::validate_forest(roots);
-  const auto stages = partition_forest(roots, order);
+  const auto stages = schedule_detail::partition_forest(
+      roots, order, options.backend, options.schedule);
 
   ProgramPlan result;
   std::unordered_map<const IOp *, ValueId> values;
@@ -155,7 +117,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
 
   for (const auto &root : stages) {
     auto cut = cut_stage(root, materialized);
-    auto local = plan_stages(cut, options.backend, ScheduleMode::Baseline);
+    auto local = plan_stages(cut, options.backend, options.schedule);
     if (local.stages.size() != 1)
       throw std::logic_error("program partition did not produce one ordinary stage");
     GenerateOptions stage_options = options;
@@ -265,8 +227,9 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
     invalid("copy source is absent");
   if (options.backend != genType::C && options.backend != genType::CUDA)
     invalid("copy requires a C or CUDA backend");
-  if (options.schedule != ScheduleMode::Baseline)
-    invalid("copy requires the Baseline schedule");
+  if (options.schedule != ScheduleMode::Baseline &&
+      options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
+    invalid("unsupported schedule");
   if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
     invalid("unsupported x86 ABI");
   validate_kernel_name(options.kernel_name);
@@ -277,7 +240,7 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
     placeholder->tensor = plan.values[source].input;
   GenerateOptions stage_options = options;
   stage_options.kernel_name += "_stage_" + std::to_string(plan.stages.size());
-  auto local = plan_stages(placeholder, options.backend, ScheduleMode::Baseline);
+  auto local = plan_stages(placeholder, options.backend, options.schedule);
   ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)

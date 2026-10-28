@@ -110,6 +110,60 @@ void parity(bool adam) {
   }
 }
 
+void scheduled_training(ScheduleMode schedule, bool adam) {
+  // Both the scalar loss and each broadcast parameter gradient reduce at least
+  // 32 terms, so Fast exercises tree reductions in forward and backward work.
+  constexpr int rows = 33, columns = 65;
+  auto x = zeros({rows, columns}), target = zeros({rows, columns});
+  auto p = zeros({columns}), q = zeros({columns});
+  for (size_t i = 0; i < x->values().size(); ++i) {
+    x->values()[i] = static_cast<float>(static_cast<int>(i % 29) - 14) / 16.0f;
+    target->values()[i] = static_cast<float>(i % 13) / 32.0f;
+  }
+  for (int i = 0; i < columns; ++i)
+    p->values()[i] = q->values()[i] = 0.25f + static_cast<float>(i % 7) / 16.0f;
+  auto residual = p * x - target, reference_residual = q * x - target;
+  auto loss = mean(residual * residual);
+  auto reference_loss = mean(reference_residual * reference_residual);
+  std::unique_ptr<nn::Optimizer> optimizer, reference;
+  if (adam) {
+    optimizer = std::make_unique<nn::Adam>(std::vector{p}, 0.01f);
+    reference = std::make_unique<nn::Adam>(std::vector{q}, 0.01f);
+  } else {
+    optimizer = std::make_unique<nn::SGD>(std::vector{p}, 0.01f);
+    reference = std::make_unique<nn::SGD>(std::vector{q}, 0.01f);
+  }
+  auto selected = options;
+  selected.graph.emplace();
+  selected.graph->schedule = schedule;
+  auto baseline = options;
+  baseline.graph.reset();
+  auto expected = reference->compile(reference_loss, baseline);
+  auto actual = nn::compile_resident(*optimizer, loss, selected);
+  const float tolerance = cuda && schedule == ScheduleMode::Fast ? 2e-5f : 0;
+  const auto initial = copy(p);
+  for (int step = 0; step < 4; ++step) {
+    x->values()[0] = 0.125f * static_cast<float>(step + 1);
+    check(same(actual(), expected(), tolerance), "scheduled training loss matches Baseline");
+    compare(p->values(), initial, "scheduled state remains resident");
+  }
+  actual.download_state();
+  compare(p->values(), q->values(), "scheduled optimizer updates match Baseline", tolerance);
+  if (adam)
+    check(static_cast<nn::Adam &>(*optimizer).steps() == 4, "scheduled Adam advances four steps");
+  if (cuda && options.cuda.graphs) {
+    check(actual.cuda_graphs().captures == 2 && actual.cuda_graphs().replays == 4,
+          "scheduled training replays both state parities");
+  }
+  // A checkpoint/restart must retain the selected schedule and the optimizer
+  // moments when a previously compiled program is reused.
+  p->values()[0] = q->values()[0] = -0.25f;
+  actual.upload_state();
+  check(same(actual(), expected(), tolerance), "scheduled training resumes checkpoint");
+  actual.download_state();
+  compare(p->values(), q->values(), "scheduled checkpoint update parity", tolerance);
+}
+
 void checkpoints_and_lease() {
   auto p = tensor({2}, {0.4f, -0.3f});
   auto q = tensor({2}, {0.4f, -0.3f});
@@ -323,8 +377,8 @@ void unsupported() {
   rejects([&] { nn::compile_resident(optimizer, p, options); }, "nonscalar loss");
   auto bad = options;
   bad.graph = GraphCompileOptions{};
-  bad.graph->schedule = ScheduleMode::Default;
-  rejects([&] { nn::compile_resident(optimizer, sum(p), bad); }, "nonbaseline schedule");
+  bad.graph->schedule = static_cast<ScheduleMode>(-1);
+  rejects([&] { nn::compile_resident(optimizer, sum(p), bad); }, "unknown schedule");
   struct Derived : nn::SGD { using nn::SGD::SGD; } derived({p}, 0.1f);
   rejects([&] { nn::compile_resident(derived, sum(p), options); }, "custom optimizer session");
   if (!cuda) {
@@ -371,6 +425,10 @@ int main(int argc, char **argv) {
     }
     parity(false);
     parity(true);
+    for (auto schedule : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      scheduled_training(schedule, false);
+      scheduled_training(schedule, true);
+    }
     checkpoints_and_lease();
     lifetime_and_moves();
     rejection_recovery();

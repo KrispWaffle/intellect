@@ -2,6 +2,7 @@
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/program_storage.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "autograd.hpp"
 #include "resident_training.hpp"
 #include "support/check.hpp"
 #include <algorithm>
@@ -310,6 +311,78 @@ void recycled_storage(bool graphs) {
   check(e.graphs().captures == (graphs ? 2u : 0u), "reused slots preserve fixed graph parities");
 }
 
+void scheduled_reductions(bool graphs) {
+  auto x = zeros({33, 65}), p = zeros({65}), large = zeros({262144});
+  for (size_t i = 0; i < x->values().size(); ++i)
+    x->values()[i] = 0.125f + static_cast<float>(i % 19) / 32.0f;
+  for (size_t i = 0; i < p->values().size(); ++i)
+    p->values()[i] = 0.25f + static_cast<float>(i % 7) / 16.0f;
+  for (size_t i = 0; i < large->values().size(); ++i)
+    large->values()[i] = static_cast<float>(i % 8) / 8.0f;
+  auto denominator = sqrt(mean(x, {1}, true) + tensor(0.25f));
+  auto output = p * (x / denominator);
+  auto loss = mean(output * output);
+  auto gradient = gradients(loss, {p}).front();
+  std::vector<std::shared_ptr<Tensor>> roots{
+      output, loss, gradient, log(sum(x, {1}, true)),
+      max(x, {1}) + tensor(0.125f), sum(large) + tensor(0.25f)};
+  std::vector<Kernel> reference;
+  for (const auto &root : roots)
+    reference.push_back(Kernel::compile(root, Device::cuda()));
+  for (auto schedule : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    auto selected = code();
+    selected.schedule = schedule;
+    auto plan = plan_program(roots, selected);
+    size_t trees = 0, split = 0;
+    for (const auto &stage : plan.stages)
+      for (const auto &launch : stage.kernel.launches) {
+        trees += launch.schedule.kind == ScheduleKind::CudaTreeReduction;
+        split += launch.schedule.reduction_blocks > 1;
+      }
+    check(trees > 0, "scheduled program selects CUDA tree reductions");
+    check(split == (schedule == ScheduleMode::Fast ? 1u : 0u),
+          "Fast program selects split full reduction");
+    CudaJitOptions options;
+    options.graphs = graphs;
+    options.stage_timing = !graphs;
+    ProgramExecutor program(plan, options);
+    std::vector<std::vector<float>> previous;
+    for (int iteration = 0; iteration < 3; ++iteration) {
+      for (ValueId id = 0; id < plan.values.size(); ++id) {
+        const auto &input = plan.values[id].input;
+        if (input)
+          program.upload(id, {std::get<float *>(input->data),
+                              static_cast<size_t>(input->numel)});
+      }
+      program.run();
+      std::vector<std::vector<float>> actual;
+      for (size_t i = 0; i < roots.size(); ++i) {
+        actual.push_back(read(program, plan.results[i], roots[i]->numel));
+        const auto expected = reference[i].run();
+        if (schedule == ScheduleMode::Default)
+          equal_bits(actual.back(), expected, "strict scheduled program output/gradient");
+        else
+          for (size_t element = 0; element < expected.size(); ++element)
+            check(std::fabs(actual.back()[element] - expected[element]) <=
+                      2e-4f * std::max(1.0f, std::fabs(expected[element])),
+                  "Fast scheduled program output/gradient matches reference");
+        if (iteration)
+          equal_bits(actual.back(), previous[i], "scheduled program repeat is deterministic");
+      }
+      previous = std::move(actual);
+    }
+    if (graphs)
+      check(program.graphs().captures == 1 && program.graphs().replays == 3,
+            "scheduled trees replay in a captured program");
+    else {
+      size_t launches = 0;
+      for (const auto &stage : plan.stages) launches += stage.kernel.launches.size();
+      check(program.timings().stage_ms.size() == launches,
+            "scheduled direct program times every launch");
+    }
+  }
+}
+
 void rejected_and_empty() {
   Training t;
   ScopedDriverProbe probe;
@@ -500,6 +573,7 @@ int main(int argc, char **argv) {
     upload_bit_snapshots();
     resident_upload_counts(false); resident_upload_counts(true);
     recycled_storage(false); recycled_storage(true);
+    scheduled_reductions(false); scheduled_reductions(true);
     rejected_and_empty();
     allocation_and_execution_failure();
     adam_transaction(false); adam_transaction(true);

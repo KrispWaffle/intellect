@@ -363,7 +363,9 @@ static Fixture mixed(int tag) {
       [tag](const Hosts &h) { return host_binary('+',host_binary('+',
           host_reduce(host_matmul(host_matmul(h[0],h[1]),h[2]),ReduceKind::Sum,{1},true),
           host_reduce(h[3],ReduceKind::Mean,{1},true)),host_scalar(static_cast<float>(tag))); }};
-  Fixture f(std::move(c)); size_t mm = 0;
+  // This fixture exercises fixed unfused chunk0/chunk32 reductions while only
+  // matmuls are tuned. Start from Baseline so row epilogues remain separate.
+  Fixture f(std::move(c), ScheduleMode::Baseline); size_t mm = 0;
   for (auto &s : f.generated.plan.stages) {
     if (s.compute && s.compute->op == Op::MATMUL && ++mm == 2) s.schedule = {ScheduleKind::CudaMatmul,16,16,16};
     if (s.compute && s.compute->op == Op::REDUCE)

@@ -1,6 +1,6 @@
 # Performance schedules and benchmarks
 
-This guide covers stage plans, direct matmul bias fusion, strict 16x16x16
+This guide covers stage plans, matmul bias and reduction epilogue fusion, strict 16x16x16
 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
@@ -34,7 +34,8 @@ setting makes host input values resident. The schedule modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
-- `Default`: fuses a direct matmul bias epilogue on every backend. On CUDA only,
+- `Default`: fuses a direct matmul bias epilogue and same-shape reduction
+  epilogues on every backend. On CUDA only,
   it also selects the strict tile for large ordinary 2D matmuls and exact tree
   reductions for min/max. C, LLVM and assembly stay scalar. Results match
   `Baseline` bit for bit.
@@ -115,7 +116,7 @@ why a stage is scalar:
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
 
-A `; fused matmul bias` suffix marks a fused stage.
+A `; fused matmul bias` or `; fused reduction epilogue` suffix marks a fused stage.
 
 Empty stages stay in the plan but emit no code or launch. CUDA launches match
 the nonempty stages one to one, in order. Scalar launches have zero tile
@@ -135,10 +136,37 @@ following hold:
   already materializes.
 
 The fused stage computes the complete matmul (seeded with +0, ascending K),
-then performs one rounded add in the original operand order. Chained
-epilogues, reduction epilogues and bias expressions that would need
-recomputing are not fused. Non-leaf matmul operands remain materialized. A
+then performs one rounded add in the original operand order. Chained matmul
+epilogues and bias expressions that would need recomputing are not fused.
+Non-leaf matmul operands remain materialized. A
 fused stage removes one launch and one scratch buffer.
+
+## Reduction epilogues
+
+`Default` and `Fast` fuse a single-consumer chain of elementwise operations
+above a reduction while each operation retains the reduction's exact shape.
+Unary math and binary arithmetic/comparisons are supported; a binary side
+input must be a leaf or an existing materialized boundary. Fusion stops before
+broadcast expansion, another reduction/movement, or a shared intermediate.
+Returned program outputs remain materialized even when another output uses them.
+
+For example, `sqrt(mean(x, {-1}, true) + eps)` computes the mean, adds epsilon
+and takes the square root once per row. A later row broadcast reads that result.
+Similarly, `log(sum(exp(x), {-1}, true))` takes one log per row. The original
+operand order and rounded operations are preserved; division by a row value
+is still division, not multiplication by a reciprocal. Baseline remains unchanged.
+
+The fused result replaces the reduction's scratch buffer. This removes a launch
+when the epilogue previously had its own stage; when it previously ran inside a
+broadcast consumer, launch count stays the same and repeated row work is removed.
+Scalar reductions and CUDA tree reductions support these epilogues. In a tree,
+only the final result lane evaluates the epilogue after all partials are combined.
+Explicit CPU output blocks and shared-staged CUDA reductions remain unfused.
+
+Training can opt into these schedules through `CompileOptions::graph->schedule`
+for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
+Baseline; Fast explicitly permits reassociated CUDA sums/means in the loss,
+gradients and updates. See [resident training](resident-training.md) for an example.
 
 ## Strict tiled matmul
 

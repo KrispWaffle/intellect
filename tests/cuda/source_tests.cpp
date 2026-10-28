@@ -115,7 +115,18 @@ static void reduction_sources() {
         auto g = base;
         size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));
         input_qualifiers(g);
-        check(forced == (chunk ? c.cuda_shared : c.cuda_reductions), name + " forced CUDA reductions");
+        size_t expected = chunk ? c.cuda_shared : c.cuda_reductions;
+        // The independent corpus inventory describes Baseline. Default/Fast
+        // can fuse a reduction epilogue, which these explicit schedules reject.
+        for (auto stage : base.plan.stages)
+          if (stage.compute && stage.compute->op == Op::REDUCE && stage.value != stage.compute) {
+            stage.value = stage.compute;
+            if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk))) {
+              check(expected > 0, name + " fused reduction is in the Baseline inventory");
+              --expected;
+            }
+          }
+        check(forced == expected, name + " forced CUDA reductions");
         if (!chunk) check(g.source == base.source, name + " 32-thread CTAs change only launch geometry");
         check(g.launches.size() == base.launches.size(), name + " launch count");
         size_t seen = 0;
