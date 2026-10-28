@@ -298,6 +298,8 @@ A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements.
+`where` sends the gradient only to the selected value, with zero gradient for
+the condition.
 
 ```cpp
 auto w = tensor({2}, {0.5f, 0.5f});

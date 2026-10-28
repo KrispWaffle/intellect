@@ -57,6 +57,9 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::EXPAND:
     arity = 1;
     break;
+  case Op::WHERE:
+    arity = 3;
+    break;
   case Op::ADD:
   case Op::SUB:
   case Op::MUL:
@@ -70,7 +73,7 @@ void validate_node(const IOp &node, const std::string &where) {
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
-                                "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, "
+                                "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, REDUCE, MATMUL, RESHAPE, "
                                 "PERMUTE and EXPAND");
   }
@@ -105,6 +108,10 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = permuted_shape(node.src[0]->shape, node.permutation);
     } else if (node.op == Op::EXPAND) {
       expect = broadcast_shape(node.src[0]->shape, node.shape);
+    } else if (node.op == Op::WHERE) {
+      expect = broadcast_shape(node.src[0]->shape,
+                               broadcast_shape(node.src[1]->shape,
+                                               node.src[2]->shape));
     } else {
       expect = broadcast_shape(node.src[0]->shape, node.src[1]->shape);
     }

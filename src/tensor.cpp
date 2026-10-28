@@ -537,6 +537,15 @@ std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b) {
   return make_binary_op(Op::CMPEQ, a, b);
 }
+std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
+                              const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b) {
+  if (!condition || !a || !b)
+    throw std::invalid_argument("WHERE operand is null");
+  auto shape = broadcast_shape(condition->shape,
+                               broadcast_shape(a->shape, b->shape));
+  return make_node(Op::WHERE, {condition, a, b}, std::move(shape));
+}
 // x * -1 is exact negation.
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
   return a * tensor(-1.0f);

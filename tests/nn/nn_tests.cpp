@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -106,7 +107,8 @@ void source_only() {
   expect_throw([&] { generate(log(x), g); }, "asm log");
 
   g.backend = genType::CUDA;
-  auto cuda = generate(transpose(exp(tensor({2, 2}, {1, 2, 3, 4}))) + sum(less(x, x)), g);
+  auto cuda = generate(transpose(exp(tensor({2, 2}, {1, 2, 3, 4}))) +
+                       sum(where(less(x, x), x, tensor(0.0f))), g);
   check(cuda.source.find("expf") != std::string::npos, "cuda exp uses expf");
   check(!cuda.launches.empty(), "cuda launches");
 }
@@ -157,6 +159,7 @@ void autograd() {
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
   gradcheck("relu", {a}, sum(relu(a) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
+  gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));
   gradcheck("mean axis", {a}, sum(mean(a * a, {1})));
   gradcheck("max", {a}, sum(max(a, {1}) * tensor(3.0f)));
   gradcheck("transpose/reshape", {a, w},
@@ -169,6 +172,8 @@ void autograd() {
   check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
         "unused parameter gets a zero gradient");
   check(gradients(sum(a), {}).empty(), "no parameters, no gradients");
+  check(run(gradients(sum(where(a, b, tensor(0.0f))), {a})[0]) ==
+            std::vector<float>(6, 0), "where condition gets a zero gradient");
   auto z = tensor({2}, {0, 1});
   check(run(gradients(sum(relu(z)), {z})[0]) == std::vector<float>{0, 1},
         "relu(0) has gradient 0");
@@ -184,18 +189,44 @@ float host_nll(const std::vector<float> &row, int label) {
   return -(row[label] - m - std::log(s));
 }
 
-void nn_module() {
+void crossentropy(Backend be) {
   auto logits = tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2});
-  auto rows = run(sum(exp(nn::log_softmax(logits)), {1}));
+  auto rows = run(sum(exp(nn::log_softmax(logits)), {1}), be);
   check(close(rows, {1, 1, 1}, 1e-6f), "log_softmax rows normalize:" + show(rows));
   auto labels = tensor({3}, {3, 0, 2});
   float want = (host_nll({1, 2, 3, 4}, 3) + host_nll({-1, 0, 1, 0}, 0) +
                 host_nll({2, 2, 2, 2}, 2)) / 3;
-  auto loss = run(nn::sparse_categorical_crossentropy(logits, labels));
+  auto loss = run(nn::sparse_categorical_crossentropy(logits, labels), be);
   check(close(loss, {want}, 1e-6f), "cross-entropy value:" + show(loss));
   expect_throw([&] { nn::sparse_categorical_crossentropy(logits, tensor({2}, {0, 1})); },
                "cross-entropy with mismatched labels");
 
+  const float neg_inf = -std::numeric_limits<float>::infinity();
+  auto masked_logits = tensor({1, 2}, {0, neg_inf});
+  auto masked_loss = nn::sparse_categorical_crossentropy(masked_logits, tensor({1}, {0}));
+  expect("cross-entropy ignores non-selected -inf", be, masked_loss, {0});
+  expect("cross-entropy finite gradients with non-selected -inf", be,
+         gradients(masked_loss, {masked_logits})[0], {0, 0});
+
+  auto mixed_logits = tensor({3, 3}, {0, neg_inf, std::log(3.0f),
+                                     neg_inf, 2, neg_inf, 0, 0, 0});
+  auto mixed_loss = nn::sparse_categorical_crossentropy(mixed_logits, tensor({3}, {0, 1, 2}));
+  expect("cross-entropy batch with -inf and finite logits", be, mixed_loss,
+         {(std::log(4.0f) + std::log(3.0f)) / 3.0f}, 1e-6f);
+  // (softmax - one_hot) / batch size, including both masked and finite classes.
+  expect("cross-entropy finite batch gradients with -inf", be,
+         gradients(mixed_loss, {mixed_logits})[0],
+         {-0.25f, 0, 0.25f, 0, 0, 0, 1.0f / 9, 1.0f / 9, -2.0f / 9}, 1e-6f);
+
+  auto impossible_loss = nn::sparse_categorical_crossentropy(masked_logits, tensor({1}, {1}));
+  auto impossible_value = run(impossible_loss, be);
+  check(impossible_value == std::vector<float>{std::numeric_limits<float>::infinity()},
+        "cross-entropy selected -inf has infinite loss:" + show(impossible_value));
+  expect("cross-entropy finite gradients with selected -inf", be,
+         gradients(impossible_loss, {masked_logits})[0], {1, -1});
+}
+
+void nn_module() {
   nn::manual_seed(3);
   auto r1 = nn::rand({64});
   nn::manual_seed(3);
@@ -282,10 +313,12 @@ int main(int argc, char **argv) {
     if (!cc.empty())
       base_options.native.compiler = cc;
     ops(Backend::C);
+    crossentropy(Backend::C);
     if (!clang.empty()) {
       CompileOptions keep = base_options;
       base_options.native.compiler = clang;
       ops(Backend::LLVM);
+      crossentropy(Backend::LLVM);
       base_options = keep;
     } else {
       std::puts("LLVM checks skipped (no --clang)");
