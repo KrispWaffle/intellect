@@ -51,10 +51,6 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
 
 GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
                                            const GenerateOptions &options) {
-  validate_plan(plan, options.backend);
-  validate_kernel_name(options.kernel_name);
-  if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
-    throw std::invalid_argument("unsupported x86 ABI in kernel plan");
   const auto shape = plan.root->shape;
   GeneratedKernel kernel;
   kernel.kernel_name = options.kernel_name;

@@ -1,5 +1,6 @@
 #include "program_plan.hpp"
 #include "kernel_internal.hpp"
+#include "schedule_internal.hpp"
 #include "render/cstyle.hpp"
 #include <stdexcept>
 #include <string>
@@ -25,28 +26,23 @@ bool compute(const IOp &node) {
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
-// All roots have already passed plan_stages' graph validation. Iterative DFS
-// retains root/source order and visits a shared node only once.
-std::vector<IOpPtr> forest_order(const std::vector<IOpPtr> &roots) {
-  std::vector<IOpPtr> order;
-  std::unordered_set<const IOp *> seen;
-  for (const auto &root : roots) {
-    std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
-    while (!stack.empty()) {
-      auto [node, done] = std::move(stack.back());
-      stack.pop_back();
-      if (done) {
-        order.push_back(std::move(node));
-        continue;
-      }
-      if (!seen.insert(node.get()).second)
-        continue;
-      stack.emplace_back(node, true);
-      for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-        stack.emplace_back(*it, false);
-    }
-  }
-  return order;
+// Ordinary input binding metadata, without allocating host array storage.
+// Only program executors may use these leaves: their bindings are redirected
+// to produced ValueIds rather than read through Tensor::data.
+IOpPtr materialization(const std::vector<int> &shape) {
+  auto placeholder = std::make_shared<Tensor>(0.0f);
+  placeholder->op = Op::ARRAY;
+  placeholder->shape = shape;
+  placeholder->numel = checked_numel(shape);
+  placeholder->strides = contiguous_strides(shape);
+  placeholder->data = static_cast<float *>(nullptr);
+  auto array = std::make_shared<IOp>();
+  array->op = Op::ARRAY;
+  array->dtype = Dtype::FLOAT;
+  array->id = placeholder->id;
+  array->shape = shape;
+  array->tensor = std::move(placeholder);
+  return array;
 }
 
 std::vector<IOpPtr> partition_forest(const std::vector<IOpPtr> &roots,
@@ -139,10 +135,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   }
   if (options.optimize)
     graph.optimize_forest(roots);
-  // Also checks shape, dtype, operation metadata and recurrence domains.
-  for (const auto &root : roots)
-    (void)plan_stages(root, options.backend, ScheduleMode::Baseline);
-  const auto order = forest_order(roots);
+  const auto order = schedule_detail::validate_forest(roots);
   const auto stages = partition_forest(roots, order);
 
   ProgramPlan result;
@@ -182,21 +175,12 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
     }
     result.stages.push_back(std::move(stage));
 
-    // Retained by subsequent ordinary input bindings. This storage is never
-    // read by a program executor: its binding is redirected to the ValueId.
-    auto placeholder = zeros(root->shape);
-    inputs.emplace(placeholder.get(), destination);
-    auto array = std::make_shared<IOp>();
-    array->op = Op::ARRAY;
-    array->dtype = Dtype::FLOAT;
-    array->id = placeholder->id;
-    array->shape = root->shape;
-    array->tensor = std::move(placeholder);
+    auto array = materialization(root->shape);
+    inputs.emplace(array->tensor.get(), destination);
     materialized.emplace(root.get(), std::move(array));
   }
   for (const auto &root : roots)
     result.results.push_back(values.at(root.get()));
-  validate_program(result);
   return result;
 }
 
@@ -277,34 +261,28 @@ void validate_program(const ProgramPlan &plan) {
 
 ValueId append_program_copy(ProgramPlan &plan, ValueId source,
                             const GenerateOptions &options) {
-  validate_program(plan);
   if (source >= plan.values.size())
     invalid("copy source is absent");
   if (options.backend != genType::C && options.backend != genType::CUDA)
     invalid("copy requires a C or CUDA backend");
   if (options.schedule != ScheduleMode::Baseline)
     invalid("copy requires the Baseline schedule");
+  if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
+    invalid("unsupported x86 ABI");
+  validate_kernel_name(options.kernel_name);
   if (!plan.stages.empty() && plan.stages[0].kernel.backend != options.backend)
     invalid("copy backend differs from the program");
-  auto placeholder = zeros(plan.values[source].shape);
+  auto placeholder = materialization(plan.values[source].shape);
+  if (plan.values[source].input)
+    placeholder->tensor = plan.values[source].input;
   GenerateOptions stage_options = options;
   stage_options.kernel_name += "_stage_" + std::to_string(plan.stages.size());
-  ProgramStage stage{generate(placeholder, stage_options), {}};
+  auto local = plan_stages(placeholder, options.backend, ScheduleMode::Baseline);
+  ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)
     stage.binding_values.push_back(binding.role == BufferRole::Input
                                       ? source : destination);
-  // Use the original ARRAY for external sources so metadata verification can
-  // distinguish different live arrays of the same shape.
-  if (plan.values[source].input) {
-    auto &kernel = stage.kernel;
-    for (size_t i = 0; i < kernel.bindings.size(); ++i) {
-      if (kernel.bindings[i].role != BufferRole::Input)
-        continue;
-      kernel.bindings[i].input = plan.values[source].input;
-      kernel.plan.buffer_specs[i].source->tensor = plan.values[source].input;
-    }
-  }
   ProgramValue value{plan.values[source].shape, {}};
   plan.values.reserve(plan.values.size() + 1);
   plan.stages.reserve(plan.stages.size() + 1);

@@ -1,8 +1,10 @@
 #include "program.hpp"
 #include "support/check.hpp"
+#include <array>
 #include <bit>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <type_traits>
@@ -100,6 +102,15 @@ void transaction() {
   same(read(program, p_id), {2, 4}, "second parity");
   same(read(program, q_id), {20, 40}, "second state parity");
   program.run();
+  const std::vector<float> replacement{9, 10};
+  const std::array<ProgramUpload, 2> duplicate_uploads{{
+      {p_id, replacement}, {p_id, replacement}}};
+  rejects<std::invalid_argument>([&] { program.upload_inputs(duplicate_uploads); },
+                                 "duplicate upload batch rejected");
+  program.commit();
+  same(read(program, p_id), {2, 4}, "invalid batch copies nothing and disarms publication");
+  same(read(program, q_id), {20, 40}, "invalid batch preserves every state value");
+  program.run();
   rejects<std::invalid_argument>([&] { program.upload(p_id, std::vector<float>{3}); },
                                  "bad upload clears publication readiness");
   program.commit();
@@ -141,6 +152,72 @@ void edges() {
                                  "cannot upload produced value");
   rejects<std::logic_error>([&] { program.cuda_timings(); }, "CPU timing query");
 }
+void combined_module() {
+  auto x = tensor({2}, {2, 3});
+  auto shared = x * x;
+  auto plan = plan_program({sum(shared), shared + x, exp(shared), sqrt(shared)},
+                          generate_options(options));
+  check(plan.stages.size() >= 4, "multi-stage compile fixture");
+  {
+    ProgramExecutor program(plan, options);
+    std::vector<fs::path> directories;
+    for (const auto &entry : fs::directory_iterator(options.native.work_root))
+      if (entry.is_directory()) directories.push_back(entry.path());
+    check(directories.size() == 1, "all program stages share one JIT module directory");
+    std::ifstream file(directories.front() / "program.c", std::ios::binary);
+    check(file.good(), "program emits one C translation unit");
+    const std::string source{std::istreambuf_iterator<char>(file), {}};
+    for (const auto &stage : plan.stages)
+      check(source.find("void " + stage.kernel.kernel_name + "(") != std::string::npos,
+            "translation unit contains every stage");
+    upload_inputs(program);
+    program.run();
+    same(read(program, plan.results[0]), {13}, "combined module reduction");
+    same(read(program, plan.results[1]), {6, 12}, "combined module shared producer");
+    same(read(program, plan.results[3]), {2, 3}, "combined module math declarations");
+    x->values()[0] = 4;
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[0]), {25}, "combined module reuses code with new inputs");
+  }
+  check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
+  auto duplicate = plan;
+  auto &renamed = duplicate.stages[1].kernel;
+  const auto definition = renamed.source.find("void " + renamed.kernel_name + "(");
+  check(definition != std::string::npos, "duplicate-name fixture locates stage definition");
+  renamed.source.replace(definition + 5, renamed.kernel_name.size(),
+                         duplicate.stages[0].kernel.kernel_name);
+  renamed.kernel_name = duplicate.stages[0].kernel.kernel_name;
+  {
+    ProgramExecutor program(duplicate, options);
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[0]), {25}, "duplicate stage names retain separate definitions");
+    same(read(program, plan.results[1]), {20, 12}, "duplicate stage names preserve producer mapping");
+  }
+  auto mismatched = plan;
+  mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
+  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
+                              "metadata-only duplicate name cannot dispatch another stage's code");
+  mismatched = plan;
+  std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
+  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
+                              "metadata-only swapped names cannot dispatch another stage's code");
+  check(fs::is_empty(options.native.work_root), "stage-name failures clean their artifacts");
+  plan.stages.back().kernel.source += "\n#error injected_last_stage_compile_failure\n";
+  const auto error = rejects<std::runtime_error>([&] { ProgramExecutor bad(plan, options); },
+                                                "last stage compiler failure");
+  check(error.find("injected_last_stage_compile_failure") != std::string::npos,
+        "combined compiler diagnostics are preserved");
+  check(fs::is_empty(options.native.work_root), "failed combined compilation cleans its directory");
+
+  auto no_compiler = options;
+  no_compiler.native.compiler = options.native.work_root / "does-not-exist";
+  ProgramExecutor empty(plan_program({}, generate_options(options)), no_compiler);
+  empty.run(); empty.commit();
+  ProgramExecutor input_only(plan_program({x}, generate_options(options)), no_compiler);
+  upload_inputs(input_only); input_only.run();
+  same(read(input_only, input_only.plan().results[0]), {4, 3},
+       "program with no stages needs no compiler");
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -152,7 +229,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges();
+    differential(); transaction(); edges(); combined_module();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;

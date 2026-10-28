@@ -8,9 +8,14 @@
 #include <utility>
 
 // Internal execution interface shared by the CPU oracle and resident CUDA path.
-// Values own their storage; no caller Tensor graph or values are modified.
+// The executor owns storage; no caller Tensor graph or values are modified.
 namespace program_detail {
 GenerateOptions generate_options(const CompileOptions &);
+
+struct ProgramUpload {
+  ValueId value;
+  std::span<const float> data;
+};
 
 class ProgramExecutor {
 public:
@@ -25,6 +30,9 @@ public:
   const ProgramPlan &plan() const;
   // Construction leaves inputs uninitialized. Upload only external input IDs.
   void upload(ValueId, std::span<const float>);
+  // Copies a batch synchronously. CUDA waits once and may skip byte-identical
+  // inputs; explicit state/checkpoint uploads use the default forced copy.
+  void upload_inputs(std::span<const ProgramUpload>, bool skip_unchanged = false);
   void download(ValueId, std::span<float>) const;
   void run();
   // Publishes the fixed state swaps once, only after a successful run. No-op

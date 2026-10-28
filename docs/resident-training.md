@@ -6,6 +6,11 @@ so an intermediate used by several outputs can be computed once. The executor
 keeps parameter and optimizer buffers between calls. CPU/C supplies the same
 execution contract for validation; CUDA keeps these buffers on the device.
 
+CPU stages compile together in one C translation unit and one compiler process.
+CUDA reuses intermediate storage after its last consumer; loss and both copies
+of optimizer state keep dedicated buffers. Planning retains shape and binding
+metadata for intermediate arrays without allocating unused host arrays.
+
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
 Existing single-output kernel source and binding metadata keep their meanings.
@@ -105,6 +110,13 @@ parameters, gradients and moment arrays do not round-trip through the host
 between steps. Programs can contain several kernels because dependent global
 reductions and matrix operations require execution boundaries. Sharing the
 forward computation does not imply a single CUDA kernel.
+
+CUDA compares non-state inputs byte-for-byte with their last uploaded snapshot,
+so in-place host edits are observed and unchanged captured arrays avoid another
+transfer. Changed inputs use separate regions of pinned staging storage and
+one wait for the whole upload batch. This requires a host snapshot of each
+external input and a host comparison on each call. Explicit `upload_state()`
+always refreshes all state targets together, including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the correctness
 contract. This path does not enable fast math or reassociation. Performance

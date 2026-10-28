@@ -3,6 +3,7 @@
 
 #include "backends/cuda/jit.hpp"
 #include "program_plan.hpp"
+#include "../../program.hpp"
 #include <memory>
 #include <span>
 #include <utility>
@@ -24,6 +25,10 @@ public:
   ProgramExecutor &operator=(const ProgramExecutor &) = delete;
 
   void upload(program_detail::ValueId, std::span<const float>);
+  void upload_inputs(std::span<const program_detail::ProgramUpload>,
+                     bool skip_unchanged = false);
+  // Inputs and requested results remain readable. An intermediate whose slot
+  // is reused must be included in plan.results to preserve it for readback.
   void download(program_detail::ValueId, std::span<float>) const;
   void run();
   void commit() noexcept;

@@ -37,12 +37,15 @@ struct ProgramPlan {
 // C and CUDA Baseline only. Shared lowering/optimization retains arithmetic
 // order; every distinct requested expression is a materialization boundary.
 // No caller Tensor graph or storage is modified. An empty forest is valid.
+// Executors validate the completed program once, after all copies/results have
+// been appended; callers editing a plan may also explicitly validate_program.
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options = {});
 void validate_program(const ProgramPlan &plan);
 // Appends an ordinary copy stage with a distinct produced value. Useful when
 // simultaneous state assignments share a result, or simplify to an input.
 // Returns the new value; the caller controls whether it becomes a result.
+// Checks the new copy only; validate the completed program before execution.
 ValueId append_program_copy(ProgramPlan &plan, ValueId source,
                             const GenerateOptions &options = {});
 } // namespace program_detail

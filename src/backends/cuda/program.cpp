@@ -1,5 +1,6 @@
 #include "backends/cuda/program.hpp"
 #include "backends/cuda/program_internal.hpp"
+#include "backends/cuda/program_storage.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -28,6 +29,10 @@ struct ProgramExecutor::Impl {
   std::array<std::vector<ValueId>, 2> mapping;
   std::vector<size_t> bytes;
   std::vector<bool> ready;
+  std::vector<bool> readable;
+  std::vector<size_t> upload_offsets;
+  std::vector<bool> uploaded;
+  std::vector<ValueId> state_inputs;
   unsigned parity = 0;
   bool committable = false;
   bool usable = true;
@@ -50,12 +55,14 @@ struct ProgramExecutor::Impl {
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
   void *staging = nullptr;
+  void *upload_staging = nullptr;
 
   void abandon_staging() noexcept {
     // cuCtxDestroy reclaims cuMemAllocHost allocations as well as device
     // allocations. Do not free pages while DMA completion is uncertain, or
     // call any API on their addresses after their context has been destroyed.
     staging = nullptr;
+    upload_staging = nullptr;
   }
   ~Impl() noexcept {
     if (!state) return;
@@ -74,10 +81,10 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
-      if (staging) {
-        if (drained != CUDA_SUCCESS || cuMemFreeHost(staging) != CUDA_SUCCESS)
-          abandon_staging();
-        else staging = nullptr;
+      for (auto *buffer : {&staging, &upload_staging}) {
+        if (*buffer && drained == CUDA_SUCCESS)
+          cleanup_result(cuMemFreeHost(*buffer), op.state());
+        *buffer = nullptr;
       }
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
@@ -171,9 +178,6 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   }
   auto &p = *impl;
   p.has_swaps = !swaps.empty();
-  p.mapping[0].resize(plan.values.size());
-  for (size_t i = 0; i < plan.values.size(); ++i) p.mapping[0][i] = i;
-  p.mapping[1] = p.mapping[0];
   for (auto [before, after] : swaps) {
     if (before >= plan.values.size() || after >= plan.values.size() || before == after ||
         swapped[before] || swapped[after]) reject("state swap ids must be distinct and disjoint");
@@ -181,7 +185,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
         plan.values[after].input || plan.values[before].shape != plan.values[after].shape)
       reject("state swaps require matching input and produced values");
     swapped[before] = swapped[after] = true;
-    std::swap(p.mapping[1][before], p.mapping[1][after]);
+    p.state_inputs.push_back(before);
   }
   p.plan = std::move(plan);
   p.options = std::move(options);
@@ -189,7 +193,23 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     const auto count = static_cast<size_t>(checked_numel(value.shape));
     if (count > std::numeric_limits<size_t>::max() / sizeof(float)) reject("value size overflows");
     p.bytes.push_back(count * sizeof(float));
-    p.ready.push_back(false);
+  }
+  const auto storage = plan_program_storage(p.plan, swaps);
+  p.mapping[0] = storage.value_slots;
+  p.mapping[1] = p.mapping[0];
+  for (auto [before, after] : swaps)
+    std::swap(p.mapping[1][before], p.mapping[1][after]);
+  p.ready.resize(storage.slot_bytes.size(), false);
+  p.readable = storage.readable;
+  p.uploaded.resize(p.plan.values.size(), false);
+  p.upload_offsets.resize(p.plan.values.size());
+  size_t upload_bytes = 0;
+  for (ValueId id = 0; id < p.plan.values.size(); ++id) {
+    if (!p.plan.values[id].input) continue;
+    p.upload_offsets[id] = upload_bytes;
+    if (p.bytes[id] > std::numeric_limits<size_t>::max() - upload_bytes)
+      reject("upload staging size overflows");
+    upload_bytes += p.bytes[id];
   }
 #if INTELLECT_ENABLE_CUDA
   auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
@@ -209,8 +229,8 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   check(cuStreamCreate(&p.stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate program", &op.state());
   check(cuEventCreate(&p.start, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
   check(cuEventCreate(&p.stop, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
-  p.values.reserve(p.bytes.size());
-  for (auto bytes : p.bytes) {
+  p.values.reserve(storage.slot_bytes.size());
+  for (auto bytes : storage.slot_bytes) {
     p.values.emplace_back(p.state); p.values.back().allocate(op, bytes);
   }
   p.scratch.resize(p.modules.size());
@@ -224,6 +244,8 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   const size_t staging_bytes = p.bytes.empty() ? 0 : *std::max_element(p.bytes.begin(), p.bytes.end());
   if (staging_bytes)
     check(cuMemAllocHost(&p.staging, staging_bytes), "cuMemAllocHost program", &op.state());
+  if (upload_bytes)
+    check(cuMemAllocHost(&p.upload_staging, upload_bytes), "cuMemAllocHost program inputs", &op.state());
   if (p.options.stage_timing) {
     p.stage_events.reserve(p.launch_count);
     for (size_t i = 0; i + 1 < p.launch_count; ++i) {
@@ -274,35 +296,77 @@ const CudaTimings &ProgramExecutor::timings() const { return checked().times; }
 const CudaGraphInfo &ProgramExecutor::graphs() const { return checked().graph_info; }
 
 void ProgramExecutor::upload(ValueId id, std::span<const float> input) {
+  const program_detail::ProgramUpload entry{id, input};
+  upload_inputs(std::span(&entry, 1));
+}
+
+void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUpload> inputs,
+                                  bool skip_unchanged) {
   auto &p = checked();
   p.committable = false;
   p.healthy();
-  const size_t slot = p.slot(id), bytes = p.bytes[id];
-  if (!p.plan.values[id].input) reject("upload requires an external input value");
-  if (input.size() != bytes / sizeof(float) || (bytes && !input.data())) reject("upload size or storage is invalid");
+  std::vector<bool> seen(p.plan.values.size(), false);
+  // Reject the whole batch before touching storage or queuing DMA. In
+  // particular, duplicate IDs must not overwrite staging still being read.
+  for (const auto &[id, input] : inputs) {
+    (void)p.slot(id);
+    if (!p.plan.values[id].input) reject("upload requires an external input value");
+    const size_t bytes = p.bytes[id];
+    if (input.size() != bytes / sizeof(float) || (bytes && !input.data()))
+      reject("upload size or storage is invalid");
+    if (seen[id]) reject("upload batch contains a duplicate input");
+    seen[id] = true;
+  }
 #if INTELLECT_ENABLE_CUDA
-  ContextOperation op(p.state);
-  p.ready[slot] = bytes == 0;
   const auto started = Clock::now();
-  if (bytes) {
+  ContextOperation op(p.state);
+  std::vector<program_detail::ProgramUpload> changed;
+  changed.reserve(inputs.size());
+  for (const auto &entry : inputs) {
+    const auto id = entry.value;
+    const size_t bytes = p.bytes[id];
+    const auto *snapshot = bytes ? static_cast<const char *>(p.upload_staging) + p.upload_offsets[id] : nullptr;
+    if (skip_unchanged && p.uploaded[id] && p.ready[p.slot(id)] &&
+        (!bytes || std::memcmp(snapshot, entry.data.data(), bytes) == 0)) continue;
+    changed.push_back(entry);
+  }
+  if (!changed.empty()) {
+    // A failed copy or context pop leaves every selected snapshot invalid.
+    for (const auto &[id, input] : changed) {
+      p.uploaded[id] = false;
+      p.ready[p.slot(id)] = false;
+    }
     try {
-      std::memcpy(p.staging, input.data(), bytes);
+      bool enqueued = false;
+      for (const auto &[id, input] : changed) {
+        const size_t bytes = p.bytes[id];
+        if (!bytes) continue;
+        auto *snapshot = static_cast<char *>(p.upload_staging) + p.upload_offsets[id];
+        std::memcpy(snapshot, input.data(), bytes);
 #ifdef INTELLECT_CUDA_TEST_HOOKS
-      test::record_call(test::DriverCall::HtoD);
+        test::record_call(test::DriverCall::HtoD);
 #endif
-      check(cuMemcpyHtoDAsync(p.values[slot].pointer(), p.staging, bytes, p.stream),
-            "cuMemcpyHtoDAsync program", &op.state());
+        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), snapshot, bytes, p.stream),
+              "cuMemcpyHtoDAsync program", &op.state());
+        enqueued = true;
 #ifdef INTELLECT_CUDA_TEST_HOOKS
-      test::record_transfer(test::DriverCall::HtoD, bytes);
+        test::record_transfer(test::DriverCall::HtoD, bytes);
 #endif
-      check(stream_sync(p.stream), "cuStreamSynchronize program upload", &op.state());
+      }
+      if (enqueued)
+        check(stream_sync(p.stream), "cuStreamSynchronize program uploads", &op.state());
     } catch (...) { p.failed(op); throw; }
   }
   op.finish();
-  p.ready[slot] = true;
+  for (const auto &[id, input] : changed) {
+    p.ready[p.slot(id)] = true;
+    p.uploaded[id] = true;
+  }
   if (!p.uploads_pending) p.times.upload_ms = 0;
-  p.uploads_pending = true;
-  p.times.upload_ms += elapsed(started);
+  if (!inputs.empty()) {
+    p.uploads_pending = true;
+    p.times.upload_ms += elapsed(started);
+  }
 #endif
 }
 
@@ -312,6 +376,8 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
   const size_t slot = p.slot(id), bytes = p.bytes[id];
   if (output.size() != bytes / sizeof(float) || (bytes && !output.data())) reject("download size or storage is invalid");
   if (!p.ready[slot]) throw std::logic_error("cuda program: value is uninitialized");
+  if (!p.readable[id])
+    throw std::logic_error("cuda program: intermediate storage was recycled; request it as a result");
 #if INTELLECT_ENABLE_CUDA
   try {
     ContextOperation op(p.state);
@@ -407,7 +473,10 @@ void ProgramExecutor::run() {
 
 void ProgramExecutor::commit() noexcept {
   if (impl && impl->committable) {
-    if (impl->has_swaps) impl->parity ^= 1;
+    if (impl->has_swaps) {
+      impl->parity ^= 1;
+      for (auto id : impl->state_inputs) impl->uploaded[id] = false;
+    }
     impl->committable = false;
   }
 }

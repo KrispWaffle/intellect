@@ -1,4 +1,5 @@
 #include "program_plan.hpp"
+#include "schedule_internal.hpp"
 #include "autograd.hpp"
 #include "jit.hpp"
 #include "support/check.hpp"
@@ -37,8 +38,21 @@ struct RunPlan {
     validate_program(plan);
     for (const auto &value : plan.values)
       values.emplace_back(static_cast<size_t>(checked_numel(value.shape)));
-    for (const auto &stage : plan.stages)
-      kernels.push_back(JitKernel::compile(stage.kernel, jit_options));
+    // Ordinary JitKernel requires retained host storage. Give this independent
+    // test oracle its own backing tensors; production program plans carry only
+    // metadata for intermediate inputs and bind executor-owned storage instead.
+    std::vector<std::shared_ptr<Tensor>> backing(plan.values.size());
+    for (const auto &stage : plan.stages) {
+      auto kernel = stage.kernel;
+      for (auto &binding : kernel.bindings) {
+        const auto id = stage.binding_values[binding.argument_index];
+        if (binding.role != BufferRole::Input || plan.values[id].input)
+          continue;
+        if (!backing[id]) backing[id] = zeros(binding.shape);
+        binding.input = backing[id];
+      }
+      kernels.push_back(JitKernel::compile(std::move(kernel), jit_options));
+    }
   }
   std::vector<std::vector<float>> run() {
     for (size_t i = 0; i < plan.values.size(); ++i) {
@@ -207,6 +221,71 @@ void copy_results() {
   same(results[1], results[3], "shared state result copy");
 }
 
+void forest_validation() {
+  auto x = tensor({2}, {1, 2});
+  auto shared = x;
+  constexpr size_t depth = 2048, count = 64;
+  for (size_t i = 0; i < depth; ++i) shared = exp(shared);
+  ComputationGraph graph;
+  const auto common = graph.lower(shared);
+  std::vector<IOpPtr> roots;
+  for (size_t i = 0; i < count; ++i)
+    roots.push_back(graph.lower(shared + tensor(static_cast<float>(i))));
+  roots.push_back(common);
+  roots.push_back(roots.front());
+  const auto order = schedule_detail::validate_forest(roots);
+  check(order.size() == depth + 1 + 2 * count,
+        "forest validates each shared node once and retains distinct roots");
+  check(order[depth] == common && order.back() == roots[count - 1],
+        "forest validation retains dependency and root order");
+  check(schedule_detail::validate_forest({}).empty(), "empty IOp forest is valid");
+  auto bad = std::make_shared<IOp>(*roots.front());
+  roots.push_back(bad);
+  bad->shape = {3};
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with invalid result shape");
+  bad->shape = {2};
+  bad->dtype = Dtype::INT;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with invalid dtype");
+  bad->dtype = Dtype::FLOAT;
+  bad->src[0] = nullptr;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with null source");
+  bad->src[0] = bad;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with cycle");
+  bad->src[0] = common; // break the test's owning cycle
+  roots.push_back(nullptr);
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "null later forest root");
+}
+
+void metadata_only_materializations() {
+  auto x = tensor({1}, {2});
+  auto expanded = exp(expand(x, {1024 * 1024}));
+  for (auto backend : {genType::C, genType::CUDA}) {
+    GenerateOptions options;
+    options.backend = backend;
+    auto plan = plan_program({expanded, sum(expanded)}, options);
+    plan.results.push_back(append_program_copy(plan, plan.results[0], options));
+    validate_program(plan);
+    size_t placeholders = 0;
+    for (const auto &stage : plan.stages)
+      for (const auto &binding : stage.kernel.bindings) {
+        const auto id = stage.binding_values[binding.argument_index];
+        if (binding.role != BufferRole::Input || plan.values[id].input)
+          continue;
+        ++placeholders;
+        check(binding.input->numel == 1024 * 1024 &&
+                  std::holds_alternative<float *>(binding.input->data) &&
+                  std::get<float *>(binding.input->data) == nullptr,
+              "materialization and copy metadata allocate no host array");
+      }
+    check(placeholders >= 2, "large intermediate is shared by reduction and copy");
+  }
+}
+
 void validation() {
   auto x = tensor({2}, {1, 2});
   auto y = x + tensor(1.0f);
@@ -272,6 +351,8 @@ int main(int argc, char **argv) {
     training_forest();
     numerical_edges();
     copy_results();
+    forest_validation();
+    metadata_only_materializations();
     validation();
     std::cout << "Program plan: " << checks << " checks passed\n";
     return 0;

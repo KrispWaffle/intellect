@@ -1,5 +1,7 @@
 #include "program.hpp"
 #include "backends/cuda/program.hpp"
+#include "jit_internal.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
@@ -14,7 +16,9 @@ struct NativeProgram {
   const ProgramPlan &plan;
   std::vector<std::vector<float>> values;
   std::vector<bool> initialized;
-  std::vector<Kernel> kernels;
+  std::unique_ptr<jit_detail::ProgramModule> module;
+  std::vector<std::vector<float *>> arguments;
+  std::vector<std::vector<std::vector<float>>> scratch;
   std::vector<std::pair<ValueId, ValueId>> swaps;
   bool ready = false;
 
@@ -31,18 +35,35 @@ struct NativeProgram {
     }
     for (const auto &value : plan.values)
       values.emplace_back(static_cast<size_t>(checked_numel(value.shape)));
-    auto compiled_options = options;
-    compiled_options.graph.reset();
-    for (const auto &stage : plan.stages)
-      kernels.push_back(Kernel::compile(stage.kernel, compiled_options));
+    std::vector<const GeneratedKernel *> kernels;
+    kernels.reserve(plan.stages.size());
+    arguments.resize(plan.stages.size());
+    scratch.resize(plan.stages.size());
+    for (size_t i = 0; i < plan.stages.size(); ++i) {
+      const auto &kernel = plan.stages[i].kernel;
+      kernels.push_back(&kernel);
+      arguments[i].resize(kernel.bindings.size());
+      scratch[i].resize(kernel.bindings.size());
+      for (const auto &binding : kernel.bindings)
+        if (binding.role == BufferRole::Scratch) {
+          auto &buffer = scratch[i][binding.argument_index];
+          buffer.resize(binding.numel);
+          arguments[i][binding.argument_index] = buffer.empty() ? nullptr : buffer.data();
+        }
+    }
+    viz::Span span("compile", 0, "CPU");
+    module = std::make_unique<jit_detail::ProgramModule>(kernels, options.native);
   }
 
-  void upload(ValueId id, std::span<const float> data) {
-    ready = false;
+  void validate_upload(ValueId id, std::span<const float> data) const {
     if (id >= values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
     if (data.size() != values[id].size() || (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
+  }
+  void upload(ValueId id, std::span<const float> data) {
+    ready = false;
+    validate_upload(id, data);
     std::copy(data.begin(), data.end(), values[id].begin());
     initialized[id] = true;
   }
@@ -71,13 +92,15 @@ struct NativeProgram {
           if (binding.role == BufferRole::Input) {
             if (!initialized[id])
               throw std::logic_error("program: stage reads an uninitialized value");
-            kernels[index].bind_input(binding.argument_index,
-                                     std::span<const float>(values[id]));
           } else if (binding.role == BufferRole::Output) {
             output = id;
           }
+          if (binding.role != BufferRole::Scratch)
+            arguments[index][binding.argument_index] =
+                values[id].empty() ? nullptr : values[id].data();
         }
-        kernels[index].run_into(values[output]);
+        viz::Span span("run", stage.kernel.viz_id, "CPU");
+        module->run(index, arguments[index].data());
         initialized[output] = true;
       }
       ready = true;
@@ -148,12 +171,12 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
                                std::vector<std::pair<ValueId, ValueId>> swaps)
     : impl(std::make_unique<Impl>()) {
   const auto generated = generate_options(options);
-  validate_program(plan);
   for (const auto &stage : plan.stages)
     if (stage.kernel.backend != generated.backend)
       reject("stage backend differs from selected device");
   impl->plan = std::move(plan);
   if (generated.backend == genType::C) {
+    validate_program(impl->plan);
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps));
   } else {
     CudaJitOptions cuda;
@@ -186,6 +209,20 @@ void ProgramExecutor::upload(ValueId id, std::span<const float> data) {
   auto &self = checked();
   if (self.native) self.native->upload(id, data);
   else self.cuda->upload(id, data);
+}
+void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool skip_unchanged) {
+  auto &self = checked();
+  if (self.native) {
+    self.native->ready = false;
+    std::vector<bool> seen(self.plan.values.size(), false);
+    for (const auto &input : inputs) {
+      self.native->validate_upload(input.value, input.data);
+      if (seen[input.value]) reject("upload batch contains a duplicate input");
+      seen[input.value] = true;
+    }
+    for (const auto &input : inputs)
+      self.native->upload(input.value, input.data);
+  } else self.cuda->upload_inputs(inputs, skip_unchanged);
 }
 void ProgramExecutor::download(ValueId id, std::span<float> data) const {
   const auto &self = checked();

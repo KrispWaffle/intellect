@@ -1,4 +1,5 @@
 #include "jit.hpp"
+#include "jit_internal.hpp"
 #include "render/codegen.hpp"
 #include <algorithm>
 #include <atomic>
@@ -14,6 +15,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <unordered_set>
 #include <variant>
 
 #ifdef _WIN32
@@ -759,6 +761,79 @@ static const char *module_extension() {
 #else
   return ".so";
 #endif
+}
+
+struct jit_detail::ProgramModule::Impl {
+  WorkDir dir; // Remove artifacts only after unloading the shared module.
+  NativeModule module;
+  std::vector<Entry> entries;
+};
+
+jit_detail::ProgramModule::ProgramModule(
+    std::span<const GeneratedKernel *const> kernels, const JitOptions &options)
+    : impl(std::make_unique<Impl>()) {
+  if (options.compile_timeout.count() <= 0)
+    reject("compile_timeout must be positive");
+  if (kernels.empty())
+    return;
+  std::unordered_set<std::string> symbols;
+  for (const auto *kernel : kernels) {
+    if (!kernel || kernel->backend != genType::C || kernel->source.empty())
+      reject("program stages require nonempty C source");
+    symbols.insert(kernel->kernel_name);
+  }
+  const auto compiler = resolve_compiler(options, genType::C);
+  auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
+                                       : fs::absolute(options.work_root);
+  root.make_preferred();
+  impl->dir.create(root, options.keep_artifacts);
+  const auto &dir = impl->dir.path;
+  const auto source = dir / "program.c";
+  const auto module = dir / (std::string("module") + module_extension());
+  const auto log = dir / "compiler.log";
+  std::string combined;
+  std::vector<std::string> entries;
+  entries.reserve(kernels.size());
+  const auto entry_prefix = "intellect_program_entry_" + random_hex() + "_";
+  for (const auto *kernel : kernels) {
+    auto entry = entry_prefix + std::to_string(entries.size());
+    while (!symbols.insert(entry).second)
+      entry += '_';
+    auto stage = entry + "_stage";
+    while (!symbols.insert(stage).second)
+      stage += '_';
+    // Keep each stage's source-to-entry association even when generated names
+    // repeat. Missing/mismatched definitions must not bind another stage's code.
+    combined += "#define " + kernel->kernel_name + " " + stage + "\n" +
+                kernel->source + "\n" + entry_source(*kernel, entry) +
+                "#undef " + kernel->kernel_name + "\n\n";
+    entries.push_back(std::move(entry));
+  }
+  write_file(source, combined);
+  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
+#ifndef _WIN32
+  args.emplace_back("-fPIC");
+#endif
+  args.insert(args.end(), {"-shared", source, "-o", module});
+#ifndef _WIN32
+  args.emplace_back("-lm");
+#endif
+  const auto result = run_process(compiler, args, dir, log, options.compile_timeout);
+  if (!result.success || !fs::is_regular_file(module)) {
+    const auto diagnostics = read_log(log);
+    fail("compiling the C program with '" + compiler.string() + "' " +
+         (result.success ? "produced no module" : result.status) +
+         (diagnostics.empty() ? "" : ":\n" + diagnostics));
+  }
+  impl->module.load(module);
+  for (const auto &entry : entries)
+    impl->entries.push_back(impl->module.symbol(entry));
+}
+
+jit_detail::ProgramModule::~ProgramModule() noexcept = default;
+
+void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
+  impl->entries.at(stage)(arguments);
 }
 
 struct JitKernel::Impl {

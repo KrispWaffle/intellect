@@ -1,5 +1,6 @@
 #include "backends/cuda/program.hpp"
 #include "backends/cuda/program_internal.hpp"
+#include "backends/cuda/program_storage.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "resident_training.hpp"
 #include "support/check.hpp"
@@ -13,7 +14,10 @@
 
 using cuda_detail::ProgramExecutor;
 using namespace cuda_detail::test;
-using namespace program_detail;
+using program_detail::ProgramPlan;
+using program_detail::ProgramUpload;
+using program_detail::ValueId;
+using program_detail::plan_program;
 static_assert(std::is_nothrow_move_constructible_v<ProgramExecutor>);
 static_assert(std::is_nothrow_move_assignable_v<ProgramExecutor>);
 static_assert(!std::is_copy_constructible_v<ProgramExecutor>);
@@ -171,6 +175,141 @@ void recovery(bool graphs) {
   equal_bits(read(e, t.weights, 3), std::vector<float>{-0.25f, 0.25f, 0.75f}, "retry can commit");
 }
 
+void batched_uploads(bool graphs) {
+  Training t;
+  CudaJitOptions options;
+  options.graphs = graphs;
+  ProgramExecutor e(t.plan, options, t.swaps());
+  std::vector<ProgramUpload> batch{{t.weights, t.w->values()}, {t.inputs, t.x->values()}};
+  ScopedDriverProbe probe;
+  e.upload_inputs(batch, true);
+  auto before = probe.counters();
+  check(calls(before, DriverCall::HtoD) == 2 && calls(before, DriverCall::StreamSync) == 1,
+        "batch uploads all inputs with one wait");
+  e.run();
+  equal_bits(read(e, t.loss, 1), std::vector<float>{155}, "batched upload loss");
+  before = probe.counters();
+  e.upload_inputs(batch, true);
+  auto after = probe.counters();
+  check(calls(after, DriverCall::HtoD) == calls(before, DriverCall::HtoD) &&
+        calls(after, DriverCall::StreamSync) == calls(before, DriverCall::StreamSync),
+        "unchanged inputs skip all transfers and waits after readback");
+  e.commit();
+  equal_bits(read(e, t.weights, 3), t.w->values(), "cached upload still disarms commit");
+  std::vector<float> changed{7, 5, 6};
+  batch[1].data = changed;
+  before = probe.counters();
+  e.upload_inputs(batch, true);
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 1 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
+        "only changed input uploads");
+  changed[0] = 99; // the upload owns its snapshot after returning
+  e.run();
+  equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "batch snapshots caller storage");
+  e.commit();
+  before = probe.counters();
+  batch[1].data = t.x->values();
+  e.upload_inputs(batch, true);
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
+        "state swap invalidates cached state upload in either graph parity");
+  e.run();
+  equal_bits(read(e, t.loss, 1), std::vector<float>{155}, "batch restores host checkpoint");
+  before = probe.counters();
+  auto invalid = batch;
+  invalid.push_back(batch.front());
+  rejects<std::invalid_argument>([&] { e.upload_inputs(invalid); }, "duplicate batch id");
+  invalid.back() = {t.next, t.w->values()};
+  rejects<std::invalid_argument>([&] { e.upload_inputs(invalid); }, "invalid later batch id");
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) == calls(before, DriverCall::HtoD),
+        "entire upload batch validates before transfers");
+  e.commit();
+  equal_bits(read(e, t.weights, 3), t.w->values(), "invalid batch disarms commit");
+}
+
+void upload_bit_snapshots() {
+  auto x = tensor({2}, {0.0f, std::bit_cast<float>(uint32_t{0x7fc00001})});
+  auto plan = plan_program({x}, code());
+  const auto id = input_id(plan, x);
+  ProgramExecutor e(plan, {});
+  ProgramUpload input{id, x->values()};
+  e.upload_inputs(std::span(&input, 1), true);
+  ScopedDriverProbe probe;
+  e.upload_inputs(std::span(&input, 1), true);
+  check(calls(probe.counters(), DriverCall::HtoD) == 0, "identical NaN payload skips upload");
+  x->values()[0] = -0.0f;
+  e.upload_inputs(std::span(&input, 1), true);
+  check(calls(probe.counters(), DriverCall::HtoD) == 1, "signed zero change uploads");
+  x->values()[1] = std::bit_cast<float>(uint32_t{0x7fc00002});
+  e.upload_inputs(std::span(&input, 1), true);
+  check(calls(probe.counters(), DriverCall::HtoD) == 2, "NaN payload change uploads");
+  const auto actual = read(e, id, 2);
+  for (size_t i = 0; i < actual.size(); ++i)
+    check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(x->values()[i]),
+          "upload cache preserves exact bits");
+}
+
+void resident_upload_counts(bool graphs) {
+  auto w = tensor({2}, {1, 2}), x = tensor({2}, {2, -1}), target = tensor({2}, {1, 0});
+  auto residual = w * x - target;
+  nn::Adam optimizer({w}, 0.125f, 0.5f, 0.5f, 0.25f);
+  CompileOptions options = Device::cuda(0);
+  options.cuda.graphs = graphs;
+  auto session = nn::compile_resident(optimizer, sum(residual * residual), options);
+  ScopedDriverProbe probe;
+  session();
+  auto before = probe.counters();
+  check(calls(before, DriverCall::HtoD) == 4 && calls(before, DriverCall::StreamSync) == 2,
+        "Adam first step batches four inputs with one upload wait and one loss readback wait");
+  session();
+  auto after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
+        "Adam repeats only two changing correction scalars in one upload batch");
+  x->values()[0] = 3;
+  before = after;
+  session();
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 3 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
+        "Adam detects a changed batch while skipping unchanged captured arrays");
+}
+
+void recycled_storage(bool graphs) {
+  auto x = tensor({2, 2}, {1, -2, 3, -4});
+  auto y = x;
+  for (int i = 0; i < 8; ++i) y = transpose(y) * tensor(0.5f) + tensor(0.25f);
+  const auto plan = plan_program({y}, code());
+  const auto input = input_id(plan, x), output = plan.results.front();
+  const std::vector<std::pair<ValueId, ValueId>> swaps{{input, output}};
+  const auto storage = cuda_detail::plan_program_storage(plan, swaps);
+  check(storage.slot_bytes.size() < plan.values.size(), "chain reuses intermediate device slots");
+  auto reference = Kernel::compile(y, Device::cuda(0));
+  CudaJitOptions options;
+  options.graphs = graphs;
+  ScopedDriverProbe probe;
+  ProgramExecutor e(plan, options, swaps);
+  check(calls(probe.counters(), DriverCall::Allocate) == storage.slot_bytes.size(),
+        "device allocation count follows live slots rather than total values");
+  for (int step = 0; step < 4; ++step) {
+    x->values()[0] = static_cast<float>(step);
+    const auto expected = reference.run();
+    e.upload(input, x->values());
+    e.run();
+    equal_bits(read(e, output, 4), expected, "recycled intermediates preserve results");
+    for (ValueId id = 0; id < plan.values.size(); ++id)
+      if (!storage.readable[id])
+        rejects<std::logic_error>([&] { read(e, id, checked_numel(plan.values[id].shape)); },
+                                  "overwritten intermediate cannot be read");
+    e.commit();
+    equal_bits(read(e, input, 4), expected, "recycled intermediates preserve state swaps");
+  }
+  check(e.graphs().captures == (graphs ? 2u : 0u), "reused slots preserve fixed graph parities");
+}
+
 void rejected_and_empty() {
   Training t;
   ScopedDriverProbe probe;
@@ -225,6 +364,9 @@ void allocation_and_execution_failure() {
     check(probe.counters().injected_failures == 1, "completion fault reached");
   }
   e.commit();
+  const ProgramUpload unchanged{t.inputs, t.x->values()};
+  rejects<std::runtime_error>([&] { e.upload_inputs(std::span(&unchanged, 1), true); },
+                              "cached uploads still reject poisoned context");
   rejects<std::runtime_error>([&] { e.run(); }, "fatal completion failure poisons context");
 }
 
@@ -354,6 +496,10 @@ int main(int argc, char **argv) {
     }
     resident(false); resident(true);
     recovery(false); recovery(true);
+    batched_uploads(false); batched_uploads(true);
+    upload_bit_snapshots();
+    resident_upload_counts(false); resident_upload_counts(true);
+    recycled_storage(false); recycled_storage(true);
     rejected_and_empty();
     allocation_and_execution_failure();
     adam_transaction(false); adam_transaction(true);

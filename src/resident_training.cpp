@@ -114,6 +114,9 @@ struct ResidentTrainStep::Impl {
     summary.values = plan.values.size();
     summary.outputs = plan.results.size();
     summary.state_tensors = state_bindings.size();
+    // Only loss is read after execution. Swap destinations retain their own
+    // storage; gradients can be recycled after their final update consumer.
+    plan.results.resize(1);
     executor = std::make_unique<program_detail::ProgramExecutor>(
         std::move(plan), options, std::move(swaps));
     upload_state();
@@ -150,8 +153,11 @@ struct ResidentTrainStep::Impl {
     const auto spans = host_storage();
     lease.state->restore_host_checkpoint();
     initialized = false;
+    std::vector<program_detail::ProgramUpload> uploads;
+    uploads.reserve(state_bindings.size());
     for (const auto &binding : state_bindings)
-      executor->upload(binding.value, spans[binding.value]);
+      uploads.push_back({binding.value, spans[binding.value]});
+    executor->upload_inputs(uploads);
     initialized = true;
   }
 
@@ -179,9 +185,11 @@ struct ResidentTrainStep::Impl {
     lease.state->prepare_resident();
     try {
       const auto &plan = executor->plan();
+      std::vector<program_detail::ProgramUpload> uploads;
       for (ValueId id = 0; id < plan.values.size(); ++id)
         if (plan.values[id].input && !state_values.contains(id))
-          executor->upload(id, spans[id]);
+          uploads.push_back({id, spans[id]});
+      executor->upload_inputs(uploads, true);
       executor->run();
       float loss = 0;
       executor->download(plan.results.front(), std::span<float>(&loss, 1));

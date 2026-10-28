@@ -621,7 +621,10 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
     throw std::logic_error("cuda jit: explicit context was moved from");
   auto access = cuda_detail::prepare_cuda_access(kernel,
       cuda_detail::CudaAccessRequest{options.reuse_scratch, options.tune.enabled});
-  for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
+  // Program stages bind executor-owned device storage, including intermediate
+  // ARRAY metadata with no host allocation. Standalone kernels read the host.
+  if (standalone_resources)
+    for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
   auto context = options.context ? *options.context : CudaContext::create(options.device);
   auto p = std::make_unique<Impl>();
   p->owner = context.impl; p->options = options;
