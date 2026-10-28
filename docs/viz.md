@@ -46,7 +46,7 @@ viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
 `train/loss`. `nn::Optimizer::compile` already labels its kernels `loss`,
 `param 0 grad`, `param 0 update 0` and so on, and every `TrainStep` call is
-timed as `train step`. [viz.cpp](../examples/viz.cpp) records a few kernels
+timed as `train step`. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
 and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows
@@ -99,11 +99,11 @@ step, so reloading keeps your place.
   thread, so they include host transfers. Calling `JitKernel` or
   `CudaJitKernel` directly records their kernels but not their runs.
 - Lowering, optimization and planning called directly, as in
-  [ir.cpp](../examples/ir.cpp), are not recorded; only `generate()` is.
+  [ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/ir.cpp), are not recorded; only `generate()` is.
 - The exit-time server (or file) comes from a static destructor, so a program
   that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
   `viz::save()` yourself to be sure.
 - With `VIZ=1`, a program does not exit until you stop the server, so use
   `VIZ_PATH` in scripts and CI.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

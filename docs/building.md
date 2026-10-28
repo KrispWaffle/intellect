@@ -127,4 +127,4 @@ and Makefiles in tracked and unignored files. Tests and examples are included
 unless you select specific paths. Paths are relative to the repository root.
 Ignored build outputs, symlinks, and non-source files are skipped.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

@@ -1,0 +1,2 @@
+# Keep local previews, the documentation sync, and Vercel on the same release.
+zensical==0.0.73

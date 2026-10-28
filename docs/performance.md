@@ -58,7 +58,7 @@ an explicitly illegal schedule is an error, not a request for silent fallback.
 
 ## Run and time both schedules
 
-[`examples/schedule.cpp`](../examples/schedule.cpp) compares Baseline and Default
+[`examples/schedule.cpp`](https://github.com/KrispWaffle/intellect/blob/main/examples/schedule.cpp) compares Baseline and Default
 for `matmul(a, b) + bias`. Change `constexpr int n` to choose the square matrix
 size; the example currently uses 4096. It prints both CUDA plans, compiles and
 runs each schedule, and verifies every output against `2*n + 10`.
@@ -84,7 +84,7 @@ timings and measurements in rotating schedule order.
 
 `GeneratedKernel::plan` is the `KernelPlan` that produced the source. To see
 plans without generating code, call `plan_stages(root, backend, mode)` on a
-lowered graph, as [examples/ir.cpp](../examples/ir.cpp) does for both modes and
+lowered graph, as [examples/ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/ir.cpp) does for both modes and
 for C and CUDA. Run `build/ninja-gcc/examples/ir.exe` or
 `build/cuda-msvc/examples/Release/ir.exe`; it needs no GPU.
 
@@ -957,4 +957,4 @@ Read the numbers with these limits:
 - Clocks were not pinned and absolute times vary between runs. These are
   single-machine observations, not hardware-independent speedups.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

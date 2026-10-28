@@ -58,4 +58,4 @@ list; launch plans are available through the C++ API. `--run` uses
 An unavailable or disabled runtime is an execution error, not a source emission
 error. See [CUDA setup](cuda.md).
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

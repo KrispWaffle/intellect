@@ -79,7 +79,7 @@ and Tensor bindings retain their owners. Host execution reads the current values
 each call, including after borrowed storage changes. Shapes are fixed at compile
 time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
-See [examples/execution.cpp](../examples/execution.cpp) for checked rebinding and
+See [examples/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/execution.cpp) for checked rebinding and
 output reuse through the common API.
 
 `kernel.device()`, `backend()`, and `generated()` describe the selected executor.
@@ -189,7 +189,7 @@ The function sees placeholder inputs while it is traced:
 `f.kernels(input_shapes)` returns the cached plan's kernels in output order, or
 null, for inspection such as `kernels->at(0).cuda().graphs()`. `clear()` drops
 every plan. Do not call one `CompiledFunction` concurrently.
-[examples/function_jit.cpp](../examples/function_jit.cpp) runs a jitted layer on
+[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) runs a jitted layer on
 the CPU and times graph replay on CUDA.
 
 ## Source generation
@@ -253,7 +253,7 @@ auto first = compiled.run();  // {80, 143}
 auto again = compiled.run();  // Reuses the compiled module.
 ```
 
-See [examples/jit.cpp](../examples/jit.cpp) for replacing inputs with spans or
+See [examples/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/jit.cpp) for replacing inputs with spans or
 Tensors, running a kernel again, and using `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
@@ -367,7 +367,7 @@ available.
 
 ## Examples
 
-The [examples](../examples) directory has complete programs that use the
+The [examples](https://github.com/KrispWaffle/intellect/tree/main/examples) directory has complete programs that use the
 library:
 
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
@@ -460,4 +460,4 @@ simulated compiler. The assembly contains no `.note.GNU-stack` section, so
 recent GNU ld may warn about an executable stack. The emitted symbol has no
 leading underscore, so Mach-O (macOS) is not supported.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

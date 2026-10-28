@@ -90,4 +90,4 @@ The compiled tests check this bit-for-bit for C, assembly and LLVM on the Window
 are not compared. LLVM execution tests require clang; without it, LLVM output
 is still generated and checked as source.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

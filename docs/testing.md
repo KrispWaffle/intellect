@@ -477,4 +477,4 @@ ctest --preset ci-cuda -L '^cuda$' -LE '^hardware$' --parallel 2
 ctest --preset ci-cuda -L '^hardware$' --parallel 2
 ```
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

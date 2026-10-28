@@ -269,7 +269,7 @@ replay only: capture happens before the start event.
 Graphs remove per-launch CPU overhead. They do not remove the stages themselves
 or the host transfers of `run`/`run_into`. The benefit is largest for small
 multi-stage programs on resident buffers.
-[examples/function_jit.cpp](../examples/function_jit.cpp) compares the two on a
+[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) compares the two on a
 10-stage layer norm and log-softmax.
 
 ## Per-stage timing
@@ -291,7 +291,7 @@ Each entry spans the previous event to the end of that launch, so when the host
 issues launches more slowly than the GPU runs them, the idle wait is charged to
 the next stage. The extra events add a little overhead per launch; measure
 whole-call time with a build that leaves stage timing off.
-[examples/kernel_analysis.cpp](../examples/kernel_analysis.cpp) does that.
+[examples/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/kernel_analysis.cpp) does that.
 Stage timing needs direct launches, so `Kernel::compile` rejects it together with
 `graphs`. Tuning trials never record stage times. Runs without launches leave
 `stage_ms` empty.
@@ -334,7 +334,7 @@ succeed.
 | `Fallback` | The attempt could not finish safely, for example because of budget exhaustion, a busy device, a recoverable candidate failure or a validation mismatch. The requested schedule remains selected. |
 
 A completed attempt is terminal for that object. Repeated calls do not retry it.
-The finite [cuda_tuning example](../examples/cuda_tuning.cpp) prints the actual
+The finite [cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda_tuning.cpp) prints the actual
 state and reason before and after execution, selected plan, extra compile count,
 validation count, sample medians/counts, optional time to commit and budget-overrun
 flag. It separately reports ordinary compile/NVRTC/module-load and whole-call timings.
@@ -675,4 +675,4 @@ false baseline remains available. Transfer and launch overhead are candidates
 for further measurement; these results do not justify changing reduction order
 or enabling FMA/relaxed math.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)

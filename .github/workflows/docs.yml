@@ -1,0 +1,71 @@
+name: Sync documentation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'zensical.toml'
+      - 'requirements-docs.txt'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Read current main inside the lock so delayed runs cannot publish older docs.
+concurrency:
+  group: docs-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out documentation source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+
+      - name: Install documentation dependencies
+        run: python -m pip install -r requirements-docs.txt
+
+      - name: Build and check links
+        run: python -m zensical build --clean --strict
+
+      - name: Check out documentation mirror
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: KrispWaffle/intellect-docs
+          ref: main
+          path: build/docs-repo
+          ssh-key: ${{ secrets.DOCS_SYNC_SSH_KEY }}
+          persist-credentials: true
+
+      - name: Mirror documentation and push changes
+        shell: bash
+        run: |
+          source_sha=$(git rev-parse HEAD)
+          export GIT_AUTHOR_NAME="$(git log -1 --format=%an)"
+          export GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae)"
+          export GIT_COMMITTER_NAME='github-actions[bot]'
+          export GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+
+          rsync -a --delete docs/ build/docs-repo/docs/
+          cp zensical.toml requirements-docs.txt build/docs-repo/
+          cd build/docs-repo
+          git add -- docs zensical.toml requirements-docs.txt
+          if git diff --cached --quiet; then
+            echo 'Documentation is already in sync.'
+            exit 0
+          fi
+          git commit -m "Sync documentation from intellect" \
+            -m "Source: https://github.com/KrispWaffle/intellect/commit/$source_sha"
+          git push origin HEAD:main

@@ -1,0 +1,60 @@
+# intellect
+
+A small tensor compiler in C++20. Build tensor expressions, run them as native
+code or on CUDA, and differentiate them for training. You can also generate C,
+LLVM IR, x86-64 assembly, or CUDA source without executing it.
+
+**[Get started](getting-started.md)** with a complete CMake project and your
+first CPU kernel, or jump to the [API reference](api.md).
+
+## Start here
+
+| I want to… | Read |
+| --- | --- |
+| Add intellect to a C++ project and run a kernel | [Quickstart](getting-started.md) |
+| Build the repository and choose a toolchain | [Building](building.md) |
+| Try the compiler from a terminal | [Command line](cli.md) |
+| Check supported operations and shape rules | [Operations and numerical behavior](operations.md) |
+
+## Use intellect
+
+- **[Execution](api.md#execution):** compile once, rebind inputs, reuse output
+  storage, and select a device or backend.
+- **[Function JIT](api.md#function-jit):** trace a function and reuse compiled
+  kernels for later calls with the same input shapes.
+- **[Gradients and training](api.md#gradients-and-training):** differentiate
+  expressions and update model parameters with optimizers.
+- **[Resident training](resident-training.md):** compile a shared training
+  program and keep parameters and optimizer state on the device.
+- **[Source generation](api.md#source-generation):** emit code and inspect its
+  argument bindings without a runtime compiler or GPU.
+- **[CUDA execution](cuda.md):** set up the optional runtime, manage device
+  buffers, and use CUDA graph replay.
+
+## Inspect and measure
+
+- **[Visualizing compilation](viz.md):** explore tensor graphs, compiler
+  rewrites, stage plans, generated source, and profiler events.
+- **[Performance schedules](performance.md):** understand scheduling modes,
+  fusion, tiling, and the numerical guarantees of each choice.
+- **[Matmul benchmarks](benchmarks.md):** reproduce JIT and ahead-of-time
+  comparisons.
+- **[Kernel analysis](kernel-analysis.md):** inspect transformer workloads,
+  scratch storage, and CPU or CUDA timings.
+
+## Contribute
+
+[Testing](testing.md) covers the suite layout, focused checks, and adding a test.
+[Working on the docs](documentation.md) explains how to preview, build, and
+publish this site with Zensical.
+
+## Scope and defaults
+
+Inputs are contiguous float32 arrays with shapes fixed when you construct the
+graph. Dynamic shapes, arbitrary strides, and multi-output kernels are not
+supported. CPU execution, the C backend, and `ScheduleMode::Baseline` are the
+defaults. CUDA execution is explicit and needs an enabled runtime; CUDA source
+generation works without a toolkit or GPU.
+
+Read [operations and numerical behavior](operations.md) for rounding, NaN,
+signed-zero, and empty-tensor rules before changing compiler behavior.

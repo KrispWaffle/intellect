@@ -8,6 +8,7 @@ todo.md
 *.s
 driver.cpp
 /build/
+/.cache/
 /cmake-build-*/
 /CMakeUserPresets.json
 /.enma/

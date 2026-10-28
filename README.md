@@ -8,6 +8,12 @@ code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
 
+**[Documentation](https://intellect-docs-eight.vercel.app/)** · [Quickstart](docs/getting-started.md) ·
+[Preview and edit the docs](docs/documentation.md)
+
+The documentation site uses Zensical, with search, topic navigation, and a table
+of contents on each page. The Markdown sources remain readable here on GitHub.
+
 ## Add to your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,

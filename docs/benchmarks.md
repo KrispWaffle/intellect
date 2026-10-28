@@ -79,8 +79,8 @@ commands, source and executable hashes, and Git state. CUDA results pass the
 existing artifact validator before the run is marked complete. An existing
 output directory is never overwritten.
 
-The [2026-10-17 capture](../benchmarks/2026-10-17/matmul-summary.csv) records this
-machine's measured rates. Its [manifest](../benchmarks/2026-10-17/manifest.json)
+The [2026-10-17 capture](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-10-17/matmul-summary.csv) records this
+machine's measured rates. Its [manifest](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-10-17/manifest.json)
 identifies the working tree used, including uncommitted changes. CPU rows are
 medians of throughput reports. CUDA rows convert median per-call latency to
 GFLOP/s; GPU-only timings exclude transfers. These statistics and input values
@@ -313,4 +313,4 @@ runtime overhead. Compile costs are separate from both. The continuous CPU/CUDA
 matmul examples above are unchanged. Device residency and autotuning remain
 pending.
 
-[Back to the README](../README.md)
+[Documentation home](index.md)
