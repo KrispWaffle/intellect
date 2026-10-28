@@ -1,61 +1,94 @@
 # CUDA execution
 
+CUDA support has two parts. Source generation always works. Execution is optional
+and needs a CUDA toolkit, a driver, and a GPU.
+
+```mermaid
+flowchart LR
+    E[Tensor expression] --> G["generate()<br/>CUDA source + launch plan"]
+    G --> N["NVRTC<br/>(in process)"]
+    N --> P[PTX]
+    P --> D["CUDA driver<br/>loads module"]
+    D --> R["run() on the GPU"]
+    subgraph always["No CUDA dependency"]
+        G
+    end
+    subgraph optional["INTELLECT_ENABLE_CUDA=ON"]
+        N
+        P
+        D
+        R
+    end
+```
+
 ## Build and deployment
 
-CUDA is optional. `INTELLECT_ENABLE_CUDA=OFF` is the default and has no CUDA
-SDK dependency. `generate(expression, {genType::CUDA})` still returns CUDA source
-and launch metadata in that build. Generation never compiles or executes code.
+`INTELLECT_ENABLE_CUDA` is `OFF` by default and needs no CUDA SDK. In that build
+`generate(expression, {genType::CUDA})` still returns CUDA source and launch
+metadata; generation never compiles or executes code.
 
-To execute, configure with `-DINTELLECT_ENABLE_CUDA=ON` and install a CUDA toolkit
-with NVRTC and development libraries, plus an NVIDIA driver compatible with it.
-CMake finds `CUDA::nvrtc` and `CUDA::cuda_driver` through FindCUDAToolkit; use
-`-DCUDAToolkit_ROOT=/path/to/cuda` for a nonstandard installation. The host needs
-only a C++20 compiler, not nvcc. NVRTC compiles source in process and the driver
-loads PTX for the selected device.
+To execute, configure with `-DINTELLECT_ENABLE_CUDA=ON`. You need:
 
-CUDA 12.x and 13.x use the same runtime API here; the internal context creation
-adapter supplies CUDA 13's optional parameters without changing context ownership.
-Windows build validation covers official CUDA 12.8, 13.3, and 13.4 toolkits with
-MSVC 2022. GPU smoke checks cover 12.8 and 13.3 on an RTX 5070 with driver 610.88.
-Use a fresh build directory and an explicit `CUDAToolkit_ROOT` when switching
-toolkits; do not reuse a cache containing another version's headers or libraries.
-For example, configure separate `build/cuda128` and `build/cuda134` directories
-with roots `C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8` and
-`C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4` respectively.
+- A CUDA 12.x or 13.x toolkit with NVRTC and development libraries. CMake finds
+  `CUDA::nvrtc` and `CUDA::cuda_driver` through FindCUDAToolkit; pass
+  `-DCUDAToolkit_ROOT=/path/to/cuda` for a nonstandard location.
+- An NVIDIA driver that supports that toolkit's PTX (see below).
+- A host C++20 compiler. nvcc is not used: NVRTC compiles in process and the
+  driver loads the PTX.
 
-Because execution uses NVRTC-generated PTX, the driver must support that PTX
-version; CUDA's general minor-version compatibility does not guarantee PTX JIT
-compatibility. For example, CUDA 13.4 builds with driver 610.88 installed but
-its PTX is rejected by that driver's CUDA 13.3 implementation with
-`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`. Use a driver supporting the selected
-toolkit's PTX or select an older compatible toolkit; do not mix NVRTC DLLs from
-different versions. See NVIDIA's [minor-version compatibility limits](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
+### Driver and PTX version
 
-On Windows, deploy the matching NVRTC and NVRTC builtins DLLs next to the
-executable, or make them discoverable in that process's DLL search path. The
-NVIDIA driver provides `nvcuda.dll`; do not substitute a toolkit stub. On Linux,
-make the toolkit NVRTC shared libraries and installed driver library discoverable
-by the dynamic loader. CMake's test deployment does not replace application
-packaging. A toolkit without a GPU can run the NVRTC-only compilation test.
+The driver must accept the PTX version that NVRTC produces. CUDA's
+[minor-version compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html)
+does not cover PTX JIT. For example, CUDA 13.4 builds fine with driver 610.88,
+but that driver implements CUDA 13.3 and rejects the PTX with
+`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`.
 
-CMake resolves Windows runtime DLLs within the selected toolkit's `bin/x64`
-(newer CUDA 13) or `bin` directory and requires both NVRTC and its builtins in
-the same directory. It copies these DLLs next to built executables and records
-`INTELLECT_CUDA_RUNTIME_DIR` for test and benchmark processes. `CUDAToolkit_BIN_DIR`
-continues to identify the original toolkit tools/header layout. No global PATH
-change or external CMake adapter is needed. Run `cuda.smoke`, `execution.cuda`,
-`cuda.residency`, `cuda.tuning`, and `example.cuda_bench` with
-`INTELLECT_REQUIRE_CUDA_TESTS=ON` against each selected toolkit to check runtime
-loading, context behavior, and capture inputs; the CUDA hardware suites provide
-broader numerical coverage. CI workflows remain manually dispatched.
+Fix it by upgrading the driver or choosing an older toolkit. Do not mix NVRTC
+DLLs from different versions.
 
-The research setup for this change uses an ignored, project-local SDK assembled
-from pinned official NVIDIA runtime 12.8.90 and NVRTC 12.8.93 wheels. It is not a
-standard full toolkit installation. Those wheels omitted import libraries and
-version metadata; the local setup generated import libraries from the DLL exports
-and a version sentinel. Its provenance and hashes live in
-`.enma/cuda-prereqs/README.md`. Do not copy that private build path into portable
-CMake configuration or treat the wheel layout as an installed CUDA toolkit.
+### Switching toolkits
+
+Use a fresh build directory and an explicit `CUDAToolkit_ROOT` per toolkit. A
+cache containing another version's headers or libraries is not safe to reuse:
+
+| Build directory | `CUDAToolkit_ROOT` |
+|---|---|
+| `build/cuda128` | `C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8` |
+| `build/cuda134` | `C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.4` |
+
+### Runtime libraries
+
+| Platform | The running process needs |
+|---|---|
+| Windows | The toolkit's NVRTC and NVRTC builtins DLLs next to the executable or on its DLL search path. `nvcuda.dll` comes from the driver; never substitute a toolkit stub. |
+| Linux | The toolkit's NVRTC shared libraries and the installed driver library, discoverable by the dynamic loader. |
+
+For the build tree on Windows, CMake does this for you. It takes both DLLs from
+the selected toolkit's `bin/x64` (newer CUDA 13) or `bin` directory, requires
+them to sit in the same directory, copies them next to built executables, and
+records `INTELLECT_CUDA_RUNTIME_DIR` for test and benchmark processes. No PATH
+change is needed. `CUDAToolkit_BIN_DIR` still names the original tools and header
+layout. This does not replace packaging your own application.
+
+### Validated configurations
+
+| Check | Toolkits |
+|---|---|
+| Windows build, MSVC 2022 | CUDA 12.8, 13.3, 13.4 |
+| GPU smoke, RTX 5070, driver 610.88 | CUDA 12.8, 13.3 |
+
+To check a toolkit, run `cuda.smoke`, `execution.cuda`, `cuda.residency`,
+`cuda.tuning` and `example.cuda_bench` with `INTELLECT_REQUIRE_CUDA_TESTS=ON`.
+These cover runtime loading, context behavior and capture inputs; the CUDA
+hardware suites cover numerics. A toolkit without a GPU can still run the
+NVRTC-only compilation test. CI workflows are manually dispatched.
+
+> **Local research SDK.** The development machine uses an ignored, project-local
+> SDK built from pinned NVIDIA runtime 12.8.90 and NVRTC 12.8.93 wheels, with
+> generated import libraries and a version sentinel. Provenance and hashes are in
+> `.enma/cuda-prereqs/README.md`. It is not a full toolkit install: do not put its
+> path in shared CMake configuration.
 
 ## Compile once, run repeatedly
 
@@ -73,51 +106,74 @@ auto kernel = CudaJitKernel::compile(rows, {genType::CUDA}, options);
 auto result = kernel.run(); // 80, 143
 ```
 
-`examples/cuda.cpp` checks this composition, repeated execution, borrowed-span
-rebinding, host mutation, reset, Tensor rebinding and `run_into`. It also chains
-two kernels through caller-owned device buffers with one upload and one final
-download. Build target
-`example_cuda` and run `examples/cuda` in the build directory, adding the
-configuration directory and `.exe` for Visual Studio.
+[examples/cuda.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda.cpp)
+covers repeated runs, input rebinding, `run_into`, and chaining two kernels
+through device buffers. Build target `example_cuda` and run `examples/cuda` from
+the build directory (add the configuration directory and `.exe` for Visual Studio).
 
-`availability(device)` reports unavailable prerequisites with a reason. A bad
-device index or program is an error, not a reason to skip a test. The CLI reports
-execution errors as exit code 1. The example and benchmark return 77 only when
-availability reports missing prerequisites.
+**Availability.** `availability(device)` returns a reason when prerequisites are
+missing. A bad device index or program is an error, not a skip. The CLI exits
+with 1 on execution errors; the example and benchmark return 77 only for missing
+prerequisites.
 
-`bind_input(argument_index, span)` borrows the host memory. Keep it alive until
-reset/rebind or the last execution. The Tensor overload retains its owner. Every
-run uploads current host inputs, even if pointers are unchanged. `reset_inputs()`
-restores the original bindings. Shapes and sizes must match; shape changes require
-recompilation. `run_into` accepts an exactly sized output span that cannot overlap
-an input. One object must not run or rebind concurrently. Kernels are move-only
-and own their stream, compiled module and private allocations. A context ownership
-state can be shared explicitly with other kernels and device buffers.
+**Inputs and outputs.** Every run uploads the current host inputs, even when the
+pointers have not changed. Shapes are fixed; a new shape needs a new compile.
 
-`reuse_device_buffers` defaults to true. The first nonempty host run allocates
-device storage for input, scratch and output bindings. Each instance retains its
-private allocations until destruction, including while idle or after
-`reset_inputs()`. With default `reuse_scratch=false`, requested buffer bytes are
-the sum of `bindings[i].byte_size`, in addition to context and module overhead.
-Keeping several kernels alive retains each kernel's private storage separately.
+| Call | Behavior |
+|---|---|
+| `bind_input(argument_index, span)` | Borrows host memory. Keep it alive until reset, rebind or the last run. |
+| `bind_input(argument_index, tensor)` | Retains the Tensor's owner. |
+| `reset_inputs()` | Restores the original bindings. |
+| `run()` | Returns a new output vector. |
+| `run_into(span)` | Writes an exactly sized span that must not overlap an input. |
 
-Set `options.reuse_device_buffers = false` before compiling to allocate and free
-device buffers on each run instead. That explicit baseline releases buffer memory
-between calls at the cost of repeated allocation. Both modes still upload current
-host inputs and download output on every nonempty run. Scratch data stays on
-device between stages within a run. Neither mode caches host input values.
+**Ownership.** Kernels are move-only and own their stream, compiled module and
+private allocations. Do not run or rebind one kernel concurrently. A context can
+be shared explicitly with other kernels and device buffers.
+
+### Device buffer reuse
+
+Set `reuse_device_buffers` before compiling:
+
+| | `true` (default) | `false` |
+|---|---|---|
+| Allocation | First nonempty run allocates input, scratch and output storage | Allocates and frees on every run |
+| Held between runs | Until destruction, even while idle or after `reset_inputs()` | Nothing |
+| Memory per kernel | Sum of `bindings[i].byte_size` (with `reuse_scratch=false`), plus context and module overhead | Context and module overhead |
+
+Each live kernel keeps its own storage. In both modes, every nonempty run uploads
+inputs and downloads the output, scratch stays on the device between stages, and
+host input values are never cached.
 
 ## Device-resident execution
 
-`CudaContext::create(device)` returns a copyable ownership handle. Set
-`CudaJitOptions::context` when compiling kernels that exchange device buffers.
-The explicit context selects the device even if `options.device` differs. Without
-it, each compile creates a fresh owner using `options.device`. Two independently
-created contexts on the same device are not interchangeable. `kernel.context()`
-returns a handle to that kernel's owner.
+Host runs move data every call. Device-resident runs let you upload once, chain
+kernels on device buffers, and download once:
 
-This complete example uploads once, chains two separately compiled kernels twice,
-then downloads the final result:
+```mermaid
+flowchart LR
+    subgraph host["Each run() / run_into()"]
+        direction LR
+        h1[Upload inputs] --> h2[Launch stages] --> h3[Download output]
+    end
+    subgraph resident["run_device()"]
+        direction LR
+        r0["input.upload()"] --> r1["first.run_device()"]
+        r1 --> r2["second.run_device()"]
+        r2 -. repeat .-> r1
+        r2 --> r3["output.download()"]
+    end
+```
+
+Kernels that exchange buffers must share a context:
+
+- `CudaContext::create(device)` returns a copyable ownership handle. Pass it as
+  `CudaJitOptions::context`; it overrides `options.device`.
+- Without one, each compile creates its own owner. Two contexts created on the
+  same device are not interchangeable.
+- `kernel.context()` returns the kernel's owner.
+
+This complete example uploads once, chains two kernels twice, then downloads:
 
 ```cpp
 #include "intellect.hpp"
@@ -156,85 +212,103 @@ int main() {
 }
 ```
 
-`CudaDeviceBuffer` is move-only and owns a contiguous, shape-specialized float32
-allocation. `shape()`, `dtype()`, `numel()` and `byte_size()` describe it.
-A nonempty allocation starts uninitialized. A successful `upload` or completed
-`run_device` initializes it; `initialized()` reports that state. Zero-element
-buffers are initialized without allocation or transfer. A rank-zero shape has one
-element. Moves transfer ownership and readiness; other operations on a moved-from
-buffer or context throw `std::logic_error`. Self-move is a no-op. Copies of a
-context, buffers and kernels retain the same context state, so a buffer outlives
-its producing kernel and the original context handle.
+### Device buffers
 
-Every Input binding needs exactly one `CudaDeviceInput`, including currently
-unread bindings. Use `BufferBinding::argument_index`, not an assumed graph input
-order. Input list order does not matter. Buffers must match shape, dtype, element
-count, capacity and context-owner identity. Nonempty inputs must be initialized.
-Inputs may alias each other; the output cannot alias an input or private scratch.
-Generated CUDA entries declare input bindings as `const float *__restrict__`.
-This permits input/input sharing because those elements are never modified during
-a launch. Direct source callers must also keep inputs disjoint from writable storage,
-as required by the kernel ABI. Scratch and output parameters remain `float *`,
-including scratch read by later stages, so scratch slot reuse stays unrestricted.
+`CudaDeviceBuffer` is a move-only, contiguous, shape-specialized float32
+allocation, described by `shape()`, `dtype()`, `numel()` and `byte_size()`.
+
+- **Readiness.** A nonempty buffer starts uninitialized. A successful `upload` or
+  completed `run_device` initializes it; check with `initialized()`. Zero-element
+  buffers are initialized with no allocation or transfer. Rank zero means one
+  element.
+- **Moves.** Moves transfer ownership and readiness. Using a moved-from buffer or
+  context throws `std::logic_error`; self-move is a no-op.
+- **Lifetime.** Buffers and kernels retain the context state, so a buffer can
+  outlive its producing kernel and the original context handle.
+
+### Binding device inputs
+
+- Pass exactly one `CudaDeviceInput` per Input binding, including unread ones.
+  Identify each by `BufferBinding::argument_index`, not by graph input order.
+  List order does not matter.
+- Each buffer must match the binding's shape, dtype, element count, capacity and
+  context owner. Nonempty inputs must be initialized.
+- Inputs may alias each other. The output cannot alias an input or private
+  scratch.
+
+Aliasing follows the generated signatures: inputs are `const float *__restrict__`
+and never written during a launch; scratch and output are plain `float *`, so
+scratch slot reuse stays unrestricted. Callers launching source directly must also
+keep inputs disjoint from writable storage.
+
 There are no views, imported pointers, external streams or device-backed Tensors.
-The second graph above still uses an ordinary host ARRAY for shape specialization.
+Shape specialization still uses a host tensor, like `shape_input` above.
 
-`upload` and `download` require exactly sized host spans. Upload completes before
-returning; download completes the host destination. `run_device` synchronizes all
-its launches before returning. Synchronous operations sharing one context serialize.
-Do not race operations, moves or destruction on the same object. Sequential moves
-to another host thread are supported, and every operation preserves the caller's
-entire CUDA context stack.
+### Synchronization
 
-`run_device` never reads host Tensor storage or changes `bind_input` replacements.
-Changing host data after an upload does not change resident inputs until the next
-explicit upload. A later host `run` or `run_into` still uploads the current active
-host values and observes the same replacements as before the resident call.
-Validation failures leave output contents and readiness unchanged. Once submission
-starts, the nonempty output is uninitialized until success. After a submitted
-failure, upload or successfully overwrite it before downloading or consuming it.
-Fatal execution/context errors poison the shared context and propagate; they do
-not trigger a silent retry. Recoverable argument, compilation and allocation
-failures do not invalidate unrelated owners.
+- `upload` and `download` take exactly sized host spans and complete before
+  returning. `run_device` synchronizes all its launches before returning.
+- Operations on one context serialize. Do not race operations, moves or
+  destruction on the same object. Moving an object to another thread between
+  operations is fine, and every operation preserves the caller's CUDA context stack.
+- `run_device` never reads host Tensor storage or changes `bind_input`
+  replacements. Host changes reach resident inputs only through the next
+  `upload`. A later `run` or `run_into` still uploads the current host values.
+
+### Errors
+
+| Failure | Effect |
+|---|---|
+| Validation, before submission | Output contents and readiness are unchanged. |
+| After submission | The nonempty output is uninitialized; upload to it or overwrite it successfully before reading it. |
+| Fatal execution or context error | Poisons the shared context and propagates. Never retried silently. |
+| Recoverable argument, compile or allocation error | Unrelated owners stay valid. |
 
 ## Scratch sharing versus allocation retention
 
-These controls are independent and do not alter schedules or arithmetic:
+Two independent options. Neither changes schedules or arithmetic.
 
-- `reuse_device_buffers=true` retains private allocations across calls. For host
-  calls that includes inputs and output; for resident calls it retains only
-  private scratch. Caller-owned device buffers have their own lifetime regardless
-  of this option. Set false for the per-call private allocation baseline.
-- `reuse_scratch=false` is the default. Set true to request lifetime sharing
-  between logical scratch bindings in one kernel. Inputs and the output never
-  share a scratch slot, nor do different kernels share private scratch pools.
+| Option | Default | Effect |
+|---|---|---|
+| `reuse_device_buffers` | `true` | Keeps private allocations across calls: inputs, scratch and output for host calls; only private scratch for resident calls. Caller-owned buffers are unaffected. |
+| `reuse_scratch` | `false` | Lets scratch bindings within one kernel share physical slots when their lifetimes don't overlap. Inputs and the output never share; kernels never share pools. |
 
-Sharing requires an exact regeneration check of the submitted CUDA source and
-all launch fields against a validated deep plan snapshot. The runtime keeps
-private immutable access facts, not mutable public graph nodes. Slots can share
-only when an earlier scratch's last read is strictly before the later producer.
-A launch that reads one scratch while producing another cannot alias them. Empty
-scratch bindings keep their argument positions but need no allocation.
+Sharing is only applied after verification:
 
-`kernel.scratch_info()` reports `logical_bytes`, `physical_bytes`, `allocations`
-and `verified_access`. `allocations` is the planned physical scratch slot count,
-not an allocation-call counter or the amount currently retained. All fields
-exclude inputs, output and dynamic shared memory. When neither sharing nor tuning
-is requested, verification is false and scratch slots stay distinct. Tuning can
-verify access without enabling sharing; `reuse_scratch=false` still keeps distinct
-slots. A valid plan with modified
-source, or accepted metadata-only source without a plan, also keeps distinct
-slots and reports false. The submitted source still compiles unchanged. This is
-an optimization fallback, not a sandbox. Invalid metadata remains an error.
-Planless Scalar and CudaMatmul programs retain their supported compatibility path;
-`CudaReduction` still requires a complete plan. A verified empty program may report
-true with zero bytes and slots.
+- The runtime regenerates the submitted CUDA source and every launch field from a
+  validated deep plan snapshot and requires an exact match. It keeps private,
+  immutable access facts rather than mutable graph nodes.
+- Two scratch bindings share a slot only if the earlier one's last read comes
+  strictly before the later one's producer. A launch that reads one scratch while
+  producing another never aliases them.
+- Empty scratch bindings keep their argument positions but are not allocated.
+
+If verification is not possible, for example a valid plan with modified source,
+or metadata-only source without a plan, slots stay distinct, `verified_access`
+is false, and the source still compiles unchanged. This is an optimization
+fallback, not a sandbox; invalid metadata is still an error. Planless `Scalar`
+and `CudaMatmul` programs keep their compatibility path. `CudaReduction` always
+requires a complete plan.
+
+`kernel.scratch_info()` reports:
+
+| Field | Meaning |
+|---|---|
+| `logical_bytes` | Bytes across all scratch bindings. |
+| `physical_bytes` | Bytes across planned physical scratch slots. |
+| `allocations` | Planned physical slot count, not an allocation-call counter or what is currently retained. |
+| `verified_access` | Whether the access check passed. |
+
+All fields exclude inputs, output and dynamic shared memory. Without sharing or
+tuning, nothing is verified and slots stay distinct. Tuning can verify access
+without enabling sharing. A verified empty program may report true with zero
+bytes and slots.
 
 ## CUDA graph replay
 
-Graphs are disabled by default. Set `CudaJitOptions::graphs = true`, or
-`options.cuda.graphs = true` for `Kernel::compile`, to replay a kernel's launches
-as one CUDA graph instead of one `cuLaunchKernel` per stage:
+Off by default. Set `CudaJitOptions::graphs = true`, or `options.cuda.graphs =
+true` for `Kernel::compile`, to replay a kernel's launches as one CUDA graph
+instead of one `cuLaunchKernel` per stage:
 
 ```cpp
 CompileOptions options{Device::cuda(0)};
@@ -245,32 +319,39 @@ kernel.run();                   // replays without capturing
 kernel.cuda().graphs().replays; // 2
 ```
 
-The first nonempty run captures the launch sequence on the kernel's stream and
-instantiates it. Later runs replay that graph with one `cuGraphLaunch`. The
-captured kernels, launch order, grid and arguments are the same as direct
-launches, so results are bit-identical. Uploads, downloads and synchronization
-happen outside the graph, as before.
+A graph is only valid for the device pointers it captured, so each run checks them:
 
-A graph is valid only for the device pointers it captured. Each run compares its
-argument pointers with the last capture. When they differ, it captures again and
-updates the executable graph in place with `cuGraphExecUpdate`, and reinstantiates
-only if the driver refuses the update. Pointers stay put for host runs with
-`reuse_device_buffers=true` (the default) and for `run_device` calls with the same
-buffers. Per-call allocation or alternating resident outputs recapture on most
-runs. They still run correctly, but get little or no benefit.
+```mermaid
+flowchart TD
+    A["run()"] --> B{Graph exists?}
+    B -- no --> C[Capture launches<br/>and instantiate]
+    B -- yes --> D{Same device pointers<br/>as last capture?}
+    D -- yes --> R["Replay with cuGraphLaunch"]
+    D -- no --> E[Capture again]
+    E --> F{cuGraphExecUpdate<br/>succeeds?}
+    F -- yes --> R
+    F -- no --> G[Reinstantiate]
+    G --> R
+    C --> R
+```
 
-`kernel.graphs()` reports `captures` (including the first), `updates` (captures
-applied in place) and `replays` (graph launches). With graphs off, all three stay
-zero. Tuning trials always launch directly. A tuned or cached selection is the
-program that gets captured. A failed capture ends the capture and leaves no graph
-behind, so the next run captures again. `timings().execution_ms` measures the
-replay only: capture happens before the start event.
+- **Results are bit-identical.** The graph holds the same kernels, order, grids and
+  arguments as direct launches. Uploads, downloads and synchronization stay
+  outside it.
+- **Pointers stay stable** for host runs with `reuse_device_buffers=true` and for
+  `run_device` with the same buffers. Per-call allocation or alternating resident
+  outputs recapture on most runs: still correct, but little benefit.
+- **Counters.** `kernel.graphs()` reports `captures` (including the first),
+  `updates` (captures applied in place) and `replays`. All stay zero with graphs off.
+- **Interactions.** Tuning trials always launch directly; the tuned or cached
+  selection is what gets captured. A failed capture leaves no graph, so the next
+  run tries again. `timings().execution_ms` measures only the replay.
 
-Graphs remove per-launch CPU overhead. They do not remove the stages themselves
-or the host transfers of `run`/`run_into`. The benefit is largest for small
-multi-stage programs on resident buffers.
-[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) compares the two on a
-10-stage layer norm and log-softmax.
+Graphs remove per-launch CPU overhead, not the stages themselves or the host
+transfers of `run`/`run_into`. They help most for small multi-stage programs on
+resident buffers.
+[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp)
+compares both on a 10-stage layer norm and log-softmax.
 
 ## Per-stage timing
 
@@ -286,81 +367,73 @@ kernel.run();
 kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
 ```
 
-Launch `i` belongs to plan stage `i`, and the entries sum to `execution_ms`.
-Each entry spans the previous event to the end of that launch, so when the host
-issues launches more slowly than the GPU runs them, the idle wait is charged to
-the next stage. The extra events add a little overhead per launch; measure
-whole-call time with a build that leaves stage timing off.
-[examples/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/kernel_analysis.cpp) does that.
-Stage timing needs direct launches, so `Kernel::compile` rejects it together with
-`graphs`. Tuning trials never record stage times. Runs without launches leave
-`stage_ms` empty.
+- `stage_ms[i]` is plan stage `i`, and the entries sum to `execution_ms`.
+- Each entry runs from the previous event to the end of its launch. If the host
+  issues launches more slowly than the GPU runs them, the idle wait is charged to
+  the next stage.
+- The events add a little per-launch overhead, so measure whole-call time with
+  stage timing off, as
+  [examples/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/kernel_analysis.cpp)
+  does.
+- Stage timing needs direct launches: `Kernel::compile` rejects it together with
+  `graphs`. Tuning trials record no stage times, and runs without launches leave
+  `stage_ms` empty.
 
 ## Optional autotuning
 
-Tuning is disabled by default. Set `CudaJitOptions::tune.enabled = true` to compare
-strict scalar and tile16 schedules for eligible matmul stages. The requested plan
-is the fallback. Tuning does not change fusion, stage partitioning, fixed reduction
-schedules, shape specialization or numerical policy. It is not a `GenerateOptions`
-setting and does not change `Baseline` or `Default` policy.
+Off by default. Set `CudaJitOptions::tune.enabled = true` to compare the strict
+scalar and tile16 schedules for eligible matmul stages on the first run. The
+requested plan is the fallback. Tuning is not a `GenerateOptions` setting and does
+not change fusion, stage partitioning, fixed reduction schedules, shape
+specialization, numerical policy, or `Baseline` and `Default` behavior.
 
-`CudaTuneOptions::budget` defaults to 250 milliseconds and accepts 0 through 5000.
-The example below uses 5000 to give a first comparison more time to finish. This
-does not change the API default. The budget covers active optional first-run work,
-not idle time between compile and run, mandatory input admission/upload, or the
-final requested execution. It is cooperative, not a hard timeout. A synchronous
-compile, allocation or GPU operation can finish after the budget; the runtime
-then stops additional optional work, cleans up and uses the requested fallback.
-Zero budget permits a valid cache hit but no new comparison on a miss.
+`kernel.tuning()` returns `CudaTuneInfo`. Its state is decided at compile time
+and, while `Pending`, by the first admitted run:
 
-The no-throw swap to the selected executable is the commit point. Trial buffers
-and the losing candidate module are released, and the final budget and context
-health checks run, before that swap. Expiry before it keeps the requested
-fallback. After a successful swap, retiring the obsolete fallback module is
-mandatory cleanup outside the optional budget. A successful `elapsed_ms` stops at
-the commit point; the whole first call also includes that retirement and the final
-requested execution. A decision is cached only after retirement and health checks
-succeed.
-
-`kernel.tuning()` returns `CudaTuneInfo`:
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Disabled: tuning off
+    [*] --> Skipped: ineligible or over an admission bound
+    [*] --> CacheHit: compatible cached decision
+    [*] --> Pending: cache miss
+    [*] --> Fallback: cached selection failed
+    Pending --> Measured: both candidates validated and timed
+    Pending --> Fallback: could not finish safely
+```
 
 | State | Meaning |
 |---|---|
 | `Disabled` | Tuning was not enabled. No cache lookup or trials. |
-| `Pending` | A cache miss compiled the requested fallback. The first admitted execution may compare candidates. Rejected ordinary arguments leave this state unchanged. |
-| `Skipped` | The request is not eligible or exceeds an optional admission bound. Ordinary execution remains available. |
-| `Measured` | Both candidates passed validation and completed measurement within the budget. Either scalar or tile16 may win. |
-| `CacheHit` | A compatible cached decision selected the ordinary compiled module, without new trials. |
-| `Fallback` | The attempt could not finish safely, for example because of budget exhaustion, a busy device, a recoverable candidate failure or a validation mismatch. The requested schedule remains selected. |
+| `Pending` | Cache miss; the requested fallback is compiled. The first admitted run may compare candidates. Rejected arguments leave it pending. |
+| `Skipped` | Not eligible, or over an optional admission bound. Ordinary execution works. |
+| `Measured` | Both candidates passed validation and were measured within budget. Either may win. |
+| `CacheHit` | A compatible cached decision selected the module, with no new trials. |
+| `Fallback` | The attempt could not finish safely, for example budget exhaustion, a busy device, a recoverable candidate failure or a validation mismatch. The requested schedule stays. |
 
-A completed attempt is terminal for that object. Repeated calls do not retry it.
-The finite [cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda_tuning.cpp) prints the actual
-state and reason before and after execution, selected plan, extra compile count,
-validation count, sample medians/counts, optional time to commit and budget-overrun
-flag. It separately reports ordinary compile/NVRTC/module-load and whole-call timings.
-It checks a 65x129 by 129x81 matmul plus broadcast bias against an independent
-ascending-K float32 reference, including NaNs. It changes borrowed host input
-values between repeated calls, then compiles a fresh equivalent graph with other
-values and another kernel name. If the first comparison completes and its decision
-is retained, that fresh compile can demonstrate `CacheHit`. The example reports
-fallback honestly; it does not require a GPU performance winner or a cache hit.
+A finished attempt is final for that kernel; later calls do not retry.
 
-Build and run it on the development Windows layout:
+### Budget and commit
 
-```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda_tuning --parallel 4
-build/cuda-msvc/examples/Release/cuda_tuning.exe --require
-```
+`CudaTuneOptions::budget` defaults to 250 ms and accepts 0 to 5000.
 
-Other multi-configuration builds also add `Release/`. Single-configuration builds
-omit it; non-Windows builds omit `.exe`. The executable accepts only optional
-`--require`, exits after four checked calls, and returns 77 for unavailable CUDA,
-or 1 with `--require`. Invalid arguments return 2. Its CTest registration uses the
-same required-or-skip policy and `intellect_gpu` lock as the other CUDA examples.
-This is a diagnostic example, not a benchmark or a hard-latency guarantee.
+- It covers optional first-run work only: not idle time after compile, mandatory
+  input admission and upload, or the final requested execution.
+- It is cooperative, not a hard timeout. A synchronous compile, allocation or GPU
+  operation can finish late; the runtime then stops optional work, cleans up and
+  uses the fallback.
+- A zero budget allows a valid cache hit but no new comparison.
 
-This standalone program enables tuning and checks one irregular matmul plus bias.
-Compile its host reference with `/fp:strict` on MSVC or
+The commit point is a no-throw swap to the selected executable. Before it, trial
+buffers and the losing module are released and the budget and context health are
+checked; expiring before the swap keeps the fallback. After it, retiring the old
+module is mandatory cleanup outside the budget. `elapsed_ms` stops at the commit
+point. A decision is cached only after retirement and health checks succeed.
+
+### Example
+
+This standalone program tunes one irregular matmul plus bias and checks it against
+a strict host reference. Compile it with `/fp:strict` on MSVC or
 `-fno-fast-math -ffp-contract=off` on GCC/Clang:
 
 ```cpp
@@ -419,131 +492,177 @@ int main() {
 }
 ```
 
-An opt-in first execution can replace the selected executable. References from
-`generated()` and `scratch_info()`, including interior strings, plans and launches,
-can become invalid. Fetch reporting references after that first call. The selected
-public metadata does not authorize later graph mutation to change the executable.
-Disabled tuning retains the existing metadata behavior.
+The budget of 5000 ms gives a first comparison time to finish; it does not change
+the API default.
 
-Trial validation uses private guarded input copies, reference/candidate outputs
-and scratch, never the caller's output as trial workspace. The scalar reference
-uses distinct scratch. Sharing, when requested, is validated separately if it
-changes allocation mapping. Output comparisons require identical non-NaN bits;
-any NaN matches any NaN. Input preservation includes exact NaN payload bits.
-Only validated configurations are timed. The final requested call still uploads
-current host inputs, or uses the explicitly supplied resident buffers. Tuning does
-not cache input values or reset host replacements.
+The fuller
+[cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda_tuning.cpp)
+prints the state and reason before and after execution, the selected plan,
+compile and validation counts, sample medians, time to commit and whether the
+budget overran, plus ordinary compile and whole-call timings. It checks a 65x129
+by 129x81 matmul plus bias (including NaNs) against an ascending-K float32
+reference, changes borrowed inputs between calls, then compiles an equivalent
+graph to show `CacheHit` when the first decision was kept. It reports fallback
+honestly and requires neither a winner nor a cache hit.
 
-Recoverable optional failures may select fallback only after successful cleanup
-and a healthy context check. If that cleanup itself fails, the call reports the
-error; later tuning on the same context uses fallback until the retained
-resources are released. Fatal execution/context errors propagate and poison
-all owners sharing that context. They never become successful fallback calls.
-Private trials do not invalidate a ready resident output; normal readiness rules
-apply when the final execution is submitted. See the
-[performance guide](performance.md#bounded-opt-in-tuning) for cache identity,
-measurement order and fixed resource bounds. No new performance measurements are
-reported in this section.
+```sh
+cmake --build build/cuda-msvc --config Release --target example_cuda_tuning --parallel 4
+build/cuda-msvc/examples/Release/cuda_tuning.exe --require
+```
+
+Single-configuration builds omit `Release/`; non-Windows builds omit `.exe`. The
+only option is `--require`. It exits after four checked calls and returns 77 when
+CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
+with the same required-or-skip policy and `intellect_gpu` lock as the other CUDA
+examples. It is a diagnostic, not a benchmark or latency guarantee.
+
+### Tuning guarantees
+
+- **Fetch metadata after the first run.** It can replace the executable,
+  invalidating references from `generated()` and `scratch_info()`, including
+  strings, plans and launches. Later graph mutation cannot change the selection.
+  Without tuning, metadata behaves as before.
+- **Trials are isolated.** They use private guarded input copies and separate
+  reference and candidate outputs and scratch, never the caller's output. Sharing,
+  when requested, is validated separately if it changes the allocation mapping.
+- **Validation is bitwise.** Outputs must have identical non-NaN bits; any NaN
+  matches any NaN. Inputs must be preserved down to NaN payload bits. Only
+  validated configurations are timed.
+- **The final call is ordinary.** It uploads current host inputs, or uses the
+  resident buffers supplied. Tuning caches no input values and does not reset
+  host replacements.
+- **Failures.** Recoverable failures fall back only after cleanup and a healthy
+  context check. If cleanup fails, the call reports the error and later tuning on
+  that context falls back until the resources are released. Fatal errors
+  propagate and poison every owner of the context. Trials do not invalidate a
+  ready resident output.
+
+See the [performance guide](performance.md#bounded-opt-in-tuning) for cache
+identity, measurement order and resource bounds.
 
 ## Stages and numerical behavior
 
-`GeneratedKernel::kernel_name` is the stem. CUDA entries are named
-`stem_stage_0`, `stem_stage_1`, and so on. `launches` gives their ordered grid,
-block, output count, destination and read buffers, plus the stage schedule,
-matmul operand buffers and dynamic shared-memory bytes. `plan` holds
-the `KernelPlan` they came from. All entries receive every
-binding in the original order: inputs, scratch, then output. Source-only callers
-must allocate those buffers and honor the launch order. Empty stages do not
-launch. Generation validates the exact stage dependencies against IR. The runtime
-checks declared launch metadata bounds, roles, producer order and device limits;
-it does not parse CUDA source to prove that the declarations match its accesses.
-A caller-supplied `GeneratedKernel` is trusted code and metadata, like native JIT
-input, not a sandbox.
+### Launches and bindings
 
-For a validated zero-output program with no launches, `compile` checks bindings
-and device availability but skips NVRTC, context creation and device resources.
-`run_into` still validates the output span and active inputs, then returns without
-allocation, transfer or launch. Its timing fields remain zero. This does not let
-nonempty outputs omit a launch plan.
+A kernel named `stem` has entries `stem_stage_0`, `stem_stage_1`, and so on.
 
-Scalar stages compute one output per GPU thread, with reduction and matmul
-inner loops sequential in row-major order. `GenerateOptions::schedule` defaults
-to `ScheduleMode::Baseline`, where every stage is scalar. `ScheduleMode::Default`
-fuses a direct matmul bias add and selects a strict 16x16x16 shared-memory tile
-for large ordinary 2D matmuls. It also fuses same-shape elementwise chains after
-reductions, so row operations such as `sqrt(mean + eps)` and `log(sum)` run
-once per row before broadcasting. See [reduction epilogues](performance.md#reduction-epilogues).
-Explicit tile16 plans also support batched and
-broadcast matmul with rank >= 2 operands, positive K and a nonempty output;
-only automatic `Default` batch selection remains deferred. Each tiled output
-still accumulates in ascending K, so results match the scalar schedule bit for
-bit. On CUDA, `Default` also gives min/max reductions of 32 or more terms a
-[tree reduction](#tree-reductions) that keeps the sequential result bit for bit.
-`ScheduleMode::Fast` is `Default` plus tree sum/mean reductions, which
-reassociate additions and so round differently from the scalar order.
+- `launches` lists them in order with grid, block, output count, destination and
+  read buffers, stage schedule, matmul operand buffers and dynamic shared bytes.
+- `plan` is the `KernelPlan` they came from.
+- Every entry takes every binding in the original order: inputs, scratch, then
+  output. Source-only callers must allocate those buffers and follow the launch
+  order. Empty stages do not launch.
 
-Explicit `ScheduleKind::CudaReduction` plans add two strict reduction variants.
-Both set `output_block = 32` and zero matmul tile fields:
+Generation validates stage dependencies against the IR. The runtime checks
+declared launch bounds, roles, producer order and device limits, but does not
+parse CUDA source to prove that the declarations match. A caller-supplied
+`GeneratedKernel` is trusted code, as with the native JIT, not a sandbox.
 
-- `reduction_chunk = 0` accepts any nonempty unfused reduction with a positive
-  reduction count, including nonadjacent axes. It emits the same scalar code
-  with a 32-thread block and no shared memory, instead of `Scalar`'s 256 threads.
-- `reduction_chunk = 32` requires adjacent axes with trailing dimension product
-  1, including suffix reductions and axes followed only by size-1 dimensions.
-  It uses 256 physical threads and 4224 dynamic shared bytes for a padded
-  `float tile[32][33]`. Up to 32 owners consume loaded terms sequentially in
-  ascending order, skipping padding. Both variants use `ceil(output_numel/32)`
-  blocks; neither uses a tree reduction or reassociates updates.
+A validated program with no outputs and no launches skips NVRTC, context
+creation and device resources at compile. `run_into` still validates the output
+span and active inputs, then returns with zero timings. Nonempty outputs always
+need a launch plan.
 
-Leave unsupported shapes `Scalar`; an explicitly illegal plan rejects rather
-than falling back. There is no new `GenerateOptions` knob. Mutate the plan and
-call `generate_cuda(plan, name)` from `backends/cuda/render.hpp` to regenerate source and
-launches together. The runtime requires the plan for `CudaReduction` and checks
-its geometry. See the [performance guide](performance.md#explicit-cuda-reduction-schedules)
-for a complete example, legality and measurements. Empty-domain sum/mean keep
-their scalar lowering. There is no tensor-core path. CUDA supports the same
-contiguous, shape-specialized float32 contract as CPU code, not dynamic shapes
-or new dtypes. Optional tuning compares only these existing strict matmul schedules.
+### Schedules
 
-CUDA arithmetic uses explicit round-to-nearest operations and preserves float
-constant bits. NVRTC uses `--fmad=false --ftz=false --prec-div=true`, without
-reassociation or relaxed math. Sum starts at positive zero. Mean divides by
-the float32 reduction count. Empty sum is positive zero, empty mean is NaN, and
-empty min/max is an error. Min/max propagate NaNs and select the right operand
-on signed-zero ties. Tests compare non-NaN results bit-for-bit and accept any NaN
-against NaN. Buffer reuse never changes arithmetic or ordering, and neither does
-any `Baseline` or `Default` schedule. Only tree sum/mean stages, which `Fast` or
-an explicit plan selects, reassociate.
+`GenerateOptions::schedule` selects how stages are built:
+
+| Mode | CUDA stages | Same bits as `Baseline` |
+|---|---|---|
+| `Baseline` (default) | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. | — |
+| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
+| `Fast` | `Default` plus tree sum/mean. | No: additions are reassociated |
+
+Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
+once per row before broadcasting. Tiles accumulate each output in ascending K, so they match scalar results bit for
+bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
+>= 2 operands, positive K and a nonempty output; `Default` does not yet select
+them automatically for batches.
+
+### Explicit reduction plans
+
+`ScheduleKind::CudaReduction` has two strict variants. Both use
+`output_block = 32`, zero matmul tile fields and `ceil(output_numel/32)` blocks,
+and neither reassociates:
+
+| `reduction_chunk` | Accepts | Threads per block | Shared memory |
+|---|---|---|---|
+| `0` | Any nonempty unfused reduction with a positive count, including nonadjacent axes. Same scalar code as `Scalar`. | 32 (`Scalar` uses 256) | None |
+| `32` | Adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | 256 | 4224 bytes, a padded `float tile[32][33]` |
+
+With chunk 32, up to 32 owners consume the loaded terms sequentially in ascending
+order, skipping padding.
+
+To use one, mutate the plan and call `generate_cuda(plan, name)` from
+`backends/cuda/render.hpp`, which regenerates source and launches together. There
+is no `GenerateOptions` knob. Leave unsupported shapes `Scalar`: an illegal
+explicit plan is rejected, never silently replaced. The runtime requires the plan
+and checks its geometry. See the
+[performance guide](performance.md#explicit-cuda-reduction-schedules) for a
+complete example, legality rules and measurements.
+
+Empty-domain sum/mean keep their scalar lowering. There is no tensor-core path.
+CUDA follows the CPU contract: contiguous, shape-specialized float32, with no
+dynamic shapes or other dtypes.
+
+### Numerical rules
+
+- Arithmetic uses explicit round-to-nearest operations and preserves float
+  constant bits. NVRTC runs with `--fmad=false --ftz=false --prec-div=true`, with
+  no reassociation or relaxed math.
+- Sum starts at positive zero; mean divides by the float32 reduction count.
+- Empty sum is positive zero, empty mean is NaN, and empty min/max is an error.
+- Min/max propagate NaNs and pick the right operand on signed-zero ties.
+- Buffer reuse and the `Baseline` and `Default` schedules never change arithmetic
+  or ordering. Only tree sum/mean stages, from `Fast` or an explicit plan,
+  reassociate.
+
+Tests compare non-NaN results bit for bit and accept any NaN against NaN.
 
 ## Tree reductions
 
-`ScheduleKind::CudaTreeReduction` gives each output `reduction_chunk` lanes, a
-power of two from 32 to 1024. Lanes stride through the reduction's terms, so a
-suffix reduction's loads are consecutive across a warp. Each output then folds
-its lanes' partials with `__shfl_down_sync`, through static shared memory once
-it spans more than one warp. One-warp outputs pack `output_block = 8` to a
-256-thread block; wider outputs own a block of `reduction_chunk` threads
-(`output_block = 1`). Any nonempty reduction layout is legal, including
-nonadjacent axes. Only lane 0 runs the epilogue (the mean's division) and the
-store.
+`ScheduleKind::CudaTreeReduction` reduces each output with `reduction_chunk`
+lanes, a power of two from 32 to 1024. Any nonempty reduction layout is legal,
+including nonadjacent axes.
 
-A wide output can also split its terms across `reduction_blocks` blocks, a power
-of two up to 32. Each block stores its partial in module-scope `__device__`
-memory, and the last block to finish, found with `__threadfence` and
-`atomicAdd`, folds them in block order and rearms the completion count. Splits
-need `output_block = 1` and at most 65536 partial slots
-(`output_numel * reduction_blocks`). Calls on one kernel are serialized, so
-counts never interleave. Other schedules keep `reduction_blocks = 0`.
+```mermaid
+flowchart LR
+    T[Terms of one output] --> L["Lanes stride through terms<br/>(coalesced for suffix reductions)"]
+    L --> W["Fold within a warp<br/>__shfl_down_sync"]
+    W --> S["Fold across warps<br/>static shared memory"]
+    S --> O[Lane 0 runs epilogue<br/>and stores]
+    S -.->|split across blocks| P["Store block partial in<br/>__device__ memory"]
+    P --> F["Last block folds<br/>partials in block order"]
+    F --> O
+```
 
-The fold order is fixed by the schedule, so results are deterministic call to
-call. Sums start every lane at positive zero and add with `__fadd_rn`, which
-rounds differently from the sequential order. Min/max lanes also track the step
-index of their current selection. A partial replaces another when it is NaN and
-the other is not, or when neither is NaN and it is better or ties at a later
-index; NaN against NaN keeps the earlier index. That reproduces the sequential
-recurrence exactly, including NaN propagation and signed-zero ties.
+| Lanes per output | `output_block` | Threads per block |
+|---|---|---|
+| 32 (one warp) | 8 | 256 |
+| 64 to 1024 | 1 | `reduction_chunk` |
 
-Automatic selection, in `Default` for min/max and in `Fast` for every kind:
+The shared-memory step only runs when an output spans more than one warp. The
+epilogue (the mean's division and any fused elementwise chain) runs only after
+all shuffles, barriers and split-block partials have completed.
+
+**Split reductions.** A wide output can split its terms across `reduction_blocks`
+blocks, a power of two up to 32. The last block to finish, found with
+`__threadfence` and `atomicAdd`, folds the partials and rearms the completion
+count. Splits need `output_block = 1` and at most 65536 partial slots
+(`output_numel * reduction_blocks`). Calls on one kernel are serialized, so counts
+never interleave. Other schedules keep `reduction_blocks = 0`.
+
+**Rounding.** The fold order is fixed by the schedule, so results are deterministic
+from call to call. Sums start each lane at positive zero and add with `__fadd_rn`,
+which rounds differently from sequential order.
+
+**Min/max stay exact.** Each lane also tracks the step index of its selection. A
+partial replaces another when it is NaN and the other is not, or when neither is
+NaN and it is better or ties at a later index; NaN against NaN keeps the earlier
+index. This reproduces the sequential result exactly, including NaN propagation
+and signed-zero ties.
+
+Automatic selection, used by `Default` for min/max and by `Fast` for every kind:
 
 | Condition | Schedule |
 |---|---|
@@ -552,94 +671,70 @@ Automatic selection, in `Default` for min/max and in `Fast` for every kind:
 | otherwise | tree; lanes double from 32 while that keeps at most 64K threads and at least 8 terms per lane |
 | 1024 lanes reached | blocks double up to 32 under the same rule |
 
-The runtime requires the plan for tree reductions and checks their geometry:
+The runtime requires the plan and checks its geometry:
 `ceil(output_numel / output_block) * reduction_blocks` blocks of
-`output_block * reduction_chunk` threads and no dynamic shared memory.
-Only the final result lane performs mean's division and any fused epilogue,
-after all shuffles, barriers and split-block partials have completed.
+`output_block * reduction_chunk` threads, with no dynamic shared memory.
 
 ## Timings and finite benchmark
 
-Build `example_cuda_bench`, then run `examples/cuda_bench` in the build directory.
-It exits after 40 representative workloads: elementwise, broadcast, reduction,
-composed and matmul cases, including strict 256³ to 1024³, batched and broadcast
-matmuls and 7 added reduction cases. Each case, mode and schedule runs three
-warmups and fifteen samples.
-Two axes are independent. `--mode allocate` explicitly sets
-`reuse_device_buffers=false` and `--mode reuse` uses the API default of true;
-`both`, the default, runs each. `--schedule` defaults to `baseline`; `all` still
-means only `baseline,default,tile16`. Use `--schedule reductions` to compare
-`default,scalar32-reduction,staged32-reduction`, or pass a comma-separated list
-of policy names. These benchmark policies do not change automatic scheduling.
-Several schedules are measured in rotating paired order. Independent host
-references compute expected results
-before measurement, and every result is checked bit-for-bit outside the timed
-call. No native JIT is needed. The [performance guide](performance.md#representative-cuda-benchmark)
-describes schedules, artifacts, captures and measured results.
+Build `example_cuda_bench` and run `examples/cuda_bench` from the build directory.
+It runs 40 workloads (elementwise, broadcast, reduction, composed and matmul,
+including strict 256³ to 1024³, batched and broadcast matmuls, and 7 reduction
+cases), each with three warmups and fifteen samples, then exits. No native JIT is
+needed.
 
-CSV output reports milliseconds. NVRTC and module load are single compile costs;
-allocation, upload, execution and download are medians of per-run
-`CudaJitKernel::timings()` values after warmup. Execution uses GPU events around
-stage launches only. Other components use monotonic host timers. Wall time is
-the median whole `run_into` duration, including validation, synchronization and
-cleanup, so it need not equal the sum of component medians. Allocation excludes
-cleanup and reused allocations are paid before measured samples. Upload and
-download include synchronous pageable-host copies. Do not compare event time
-alone to CPU end-to-end time.
+| Option | Values |
+|---|---|
+| `--mode` | `allocate` (`reuse_device_buffers=false`), `reuse` (API default), or `both` (default) |
+| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar32-reduction,staged32-reduction`; or a comma-separated list |
 
-Run GPU benchmarks serially, without concurrent GPU tests or workloads. Record
-GPU, driver, toolkit, build configuration and sample counts with results.
+These benchmark policies do not change automatic scheduling. Multiple schedules
+run in rotating paired order. Independent host references are computed first, and
+every result is checked bit for bit outside the timed call.
+
+CSV columns are in milliseconds:
+
+| Column | Measures |
+|---|---|
+| NVRTC, module load | One compile cost each. |
+| Allocation | Median; excludes cleanup. Reused allocations are paid before sampling. |
+| Upload, download | Median; synchronous pageable-host copies. |
+| Execution | GPU events around stage launches only. |
+| Wall | Median whole `run_into`, including validation, synchronization and cleanup; need not equal the sum of the components. |
+
+Components other than execution use monotonic host timers. Do not compare GPU
+event time alone to CPU end-to-end time.
+
+Run GPU benchmarks serially with no other GPU work, and record GPU, driver,
+toolkit, build configuration and sample counts.
 `examples/capture_cuda_bench.py` records these and refuses stale builds. The
-benchmark compares this library's modes and schedules, not peak throughput.
-Further optimization must follow the measured bottleneck without weakening
-strict math.
+benchmark compares this library's modes and schedules, not peak throughput. The
+[performance guide](performance.md#representative-cuda-benchmark) covers
+schedules, artifacts, captures and results.
 
-`example_cuda_residency_bench` is a separate finite benchmark for explicit
-residency and scratch sharing. It compares host and device calls with identical
-plans, values and a shared context. Resident public-call time excludes separately
-reported upload setup and correctness transfers. See
-[resident benchmark](performance.md#resident-cuda-benchmark) for commands, artifacts
-and timing scope, plus the
+`example_cuda_residency_bench` separately compares host and device calls with
+identical plans, values and a shared context. Its resident call time excludes
+separately reported upload setup and correctness transfers. See the
+[resident benchmark](performance.md#resident-cuda-benchmark) and
 [measured comparisons](performance.md#measured-resident-and-scratch-comparisons).
-The standalone capture does not use the existing manifest validator. Its zero
-resident transfer timings are not proof of absent copies; separate runtime tests
-count actual driver transfers.
+Its standalone capture does not use the manifest validator, and its zero resident
+transfer timings do not prove copies are absent; runtime tests count actual driver
+transfers.
 
 ## Earlier allocation measurement
 
-This section predates stage schedules. It used the earlier four-case benchmark
-(elementwise counts 256 and 1048576, 1024 by 1024 row sum and 128 by 128
-matmul) with the scalar schedule. Its "baseline" is the explicit per-call
-allocation mode, now `--mode allocate`. The current executable runs the larger
-suite above, so the command below no longer reproduces these four rows.
+This predates stage schedules: an earlier four-case benchmark using the scalar
+schedule, where "baseline" is today's `--mode allocate`. The current benchmark
+runs a larger suite and no longer reproduces these rows.
 
-On 2026-10-17 at 22:28:19 UTC, the development RTX 3060 Ti (8 GiB, compute 8.6),
-driver 617.42, NVRTC 12.8.93 and MSVC 19.51 Release completed all bitwise checks.
-The run used three warmups and fifteen measured calls per case/mode after the
-caller-context stack fix, empty-plan fix and default-reuse change. The build and
-measurement held the same `intellect-build` mutex as build/test lanes to exclude
-their GPU work. The verified Release executable was newer than
-`examples/cuda_bench.cpp`, `src/cuda_jit.cpp` and `src/cuda_jit.hpp`.
-
-The local build command was:
-
-```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4
-```
-
-The measurement wrapper invoked the following executable with a process-local
-cache path. It also checked source timestamps and saved source/binary hashes in
-`.enma/cuda-examples/benchmark-final.json`. The CSV is
+Measured 2026-10-17 22:28:19 UTC on an RTX 3060 Ti (8 GiB, compute 8.6), driver
+617.42, NVRTC 12.8.93, MSVC 19.51 Release, three warmups and fifteen calls per
+case and mode, with all bitwise checks passing. The run held the `intellect-build`
+mutex to exclude other GPU work and reused the existing driver cache. Hashes are
+in `.enma/cuda-examples/benchmark-final.json`; the CSV is
 `.enma/cuda-examples/benchmark-isolated.csv`.
 
-```powershell
-$env:CUDA_CACHE_PATH = Join-Path $PWD '.enma/cuda-examples/driver-cache'
-New-Item -ItemType Directory -Force $env:CUDA_CACHE_PATH | Out-Null
-& '.\build\cuda-msvc\examples\Release\cuda_bench.exe' --require
-```
-
-`--require` makes unavailable CUDA prerequisites a failure rather than a skip.
-This run reused the existing driver-cache directory. Medians are in milliseconds:
+Medians in milliseconds:
 
 | Case | Mode | Allocation | Upload | GPU execution | Download | Whole call |
 |---|---|---:|---:|---:|---:|---:|
@@ -652,13 +747,11 @@ This run reused the existing driver-cache directory. Medians are in milliseconds
 | matmul-128x128x128 | baseline | 0.051700 | 0.192100 | 0.022208 | 0.025800 | 0.412000 |
 | matmul-128x128x128 | reuse | 0.000000 | 0.033500 | 0.015104 | 0.017600 | 0.074100 |
 
-Baseline/reuse whole-call ratios were 6.67, 1.31, 1.59 and 5.56 respectively.
-These are single-machine observations, not hardware-independent speedup factors.
-Baseline always ran before reuse, so run order does not isolate every clock/cache
-effect. This run replaces earlier measurements that predated the final runtime;
-exploratory runs with a different mutex also had unverified isolation.
+Baseline/reuse whole-call ratios were 6.67, 1.31, 1.59 and 5.56: single-machine
+observations, not general speedups. Baseline always ran first, so run order does
+not isolate every clock or cache effect.
 
-Single compile costs for this isolated run were:
+Single compile costs:
 
 | Case | NVRTC baseline/reuse | Module load baseline/reuse |
 |---|---:|---:|
@@ -667,17 +760,12 @@ Single compile costs for this isolated run were:
 | row-sum-1024x1024 | 26.961900 / 28.778500 | 0.400200 / 0.511500 |
 | matmul-128x128x128 | 29.275400 / 29.125000 | 0.443100 / 0.390500 |
 
-Compile costs occur before allocation reuse can matter. Module loads used the
-existing driver cache, and baseline ran first for every case. Neither compile-cost
-pair isolates an allocation-reuse benefit.
+Compile happens before reuse can matter, so these pairs show no reuse benefit.
 
-For the large pointwise case, transfer time dominates GPU arithmetic. For small
-pointwise and matmul calls, host launch/copy/allocation overhead dominates the
-GPU-event time. Row reduction has a larger sequential GPU component but still
-spends more time in transfers and host overhead. Reuse is now the default for
-repeated calls, with the retained-memory tradeoff described above. The explicit
-false baseline remains available. Transfer and launch overhead are candidates
-for further measurement; these results do not justify changing reduction order
-or enabling FMA/relaxed math.
+Transfers dominate the large pointwise case. Host launch, copy and allocation
+overhead dominate small pointwise and matmul calls. The row reduction has a larger
+sequential GPU share but still spends more time in transfers and host overhead.
+These results motivated reuse as the default; they do not justify changing
+reduction order or enabling FMA or relaxed math.
 
 [Documentation home](index.md)

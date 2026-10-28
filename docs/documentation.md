@@ -73,6 +73,8 @@ output over HTTP to check it, for example with
   Paths outside `docs/` are not copied into the site.
 - Give fenced code blocks a language (`cpp`, `cmake`, `sh`, or `powershell`) for
   syntax highlighting and a copy button.
+- Draw diagrams in ` ```mermaid ` fences; they render both in the site and on
+  GitHub. Add one only when it explains a flow better than prose.
 - Run the strict build before submitting changes, then check navigation, search,
   tables, and code blocks in the preview. Documentation-only changes do not need
   a C++ build or the compiler test suite.

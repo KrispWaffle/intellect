@@ -62,7 +62,12 @@ toggle.name = "Switch to light mode"
 tables = {}
 toc.permalink = true
 pymdownx.highlight = {}
-pymdownx.superfences = {}
+
+# Render ```mermaid fences as diagrams; GitHub renders the same fences natively.
+[project.markdown_extensions.pymdownx.superfences]
+custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
 
 [project.validation]
 invalid_links = true
