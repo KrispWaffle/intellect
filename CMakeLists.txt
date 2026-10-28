@@ -51,12 +51,16 @@ add_library(intellect_core STATIC
     src/jit.cpp
     src/execution.cpp
     src/function.cpp
+    src/program_plan.cpp
+    src/program.cpp
+    src/resident_training.cpp
     src/backends/cuda/device.cpp
     src/backends/cuda/access.cpp
     src/backends/cuda/scratch_plan.cpp
     src/backends/cuda/semantic_key.cpp
     src/backends/cuda/tune_cache.cpp
     src/backends/cuda/jit.cpp
+    src/backends/cuda/program.cpp
     src/backends/cuda/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp

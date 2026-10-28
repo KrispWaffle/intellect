@@ -343,10 +343,25 @@ one per gradient and one per updated buffer (Adam has three per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
 ran, because a kernel's output may not alias its inputs. Adam's bias
-corrections are inputs, so later steps do not recompile. The optimizer must
-outlive its steps. `CompileOptions` apply to every kernel, so
+corrections are inputs, so later steps do not recompile. Steps from exact
+`SGD` and `Adam` instances retain their optimizer state and may outlive the
+optimizer object. Custom subclasses retain their virtual hooks and must
+outlive their steps; an expired owner is rejected before execution. Failed
+built-in Adam updates leave parameters, moments and step count unchanged.
+`CompileOptions` apply to every kernel, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.
+
+For shared forward computation and persistent device state, opt into
+`nn::compile_resident(optim, loss, options)`. It compiles loss, gradients and
+updates together and keeps parameters and Adam moments in owned buffers.
+Call `download_state()` to export a host checkpoint and `upload_state()` to
+restart from edited host values. Destruction discards updates since the last
+checkpoint without an implicit readback. The session excludes other steps
+using the same optimizer until it is destroyed. See
+[resident training](resident-training.md) for lifecycle, supported options
+and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
+available.
 
 ## Examples
 

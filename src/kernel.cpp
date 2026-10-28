@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "kernel_internal.hpp"
 #include "linearize.hpp"
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
@@ -34,12 +35,27 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   ComputationGraph cg;
   IOpPtr root = cg.lower(output);
   trace.lowered(output, root);
-  const std::vector<int> shape = root->shape;
+  const auto output_shape = root->shape;
   if (options.optimize)
     cg.optimize(root, trace.rewrites());
   KernelPlan plan = plan_stages(root, options.backend, options.schedule);
   trace.planned(plan);
 
+  auto kernel = kernel_detail::render_plan(std::move(plan), options);
+  if (kernel.bindings.back().shape != output_shape)
+    throw std::logic_error("kernel plan lost the " +
+                           shape_to_str(output_shape) + " output");
+  trace.finish(kernel);
+  return kernel;
+}
+
+GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
+                                           const GenerateOptions &options) {
+  validate_plan(plan, options.backend);
+  validate_kernel_name(options.kernel_name);
+  if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
+    throw std::invalid_argument("unsupported x86 ABI in kernel plan");
+  const auto shape = plan.root->shape;
   GeneratedKernel kernel;
   kernel.kernel_name = options.kernel_name;
   kernel.backend = options.backend;
@@ -84,6 +100,5 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   }
   }
   kernel.plan = std::move(plan);
-  trace.finish(kernel);
   return kernel;
 }

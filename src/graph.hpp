@@ -78,6 +78,12 @@ public:
                int d);
   // observer, when set, sees every rule application in order.
   void optimize(IOpPtr &root, const RewriteObserver &observer = {});
+  // Optimizes an ordered forest with one rewrite cache and interning table,
+  // retaining shared nodes across roots. Visits roots and sources in order;
+  // a shared node is rewritten once. Replaces roots only after all succeed,
+  // without mutating the input graphs. An empty forest is a no-op.
+  void optimize_forest(std::vector<IOpPtr> &roots,
+                       const RewriteObserver &observer = {});
   void
   analyze_graph(IOp *node,
                 std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache);

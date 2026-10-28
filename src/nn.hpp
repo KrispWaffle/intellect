@@ -5,6 +5,7 @@
 #include "tensor.hpp"
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace nn {
@@ -23,7 +24,70 @@ TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
 
 class Optimizer;
 
-// Returns the loss from before the update. The optimizer must outlive it.
+namespace detail {
+struct Assignment {
+  TensorPtr target;
+  TensorPtr value;
+};
+
+// Shared step control for the host and resident executors. Built-in optimizers
+// retain their state; legacy subclass hooks use a checked, non-owning owner.
+// Calls using one state are not concurrent. A resident lease excludes host
+// steps until release. Its host checkpoint consists of the exported targets
+// plus optimizer metadata; releasing discards unexported device updates.
+class StepState {
+public:
+  explicit StepState(bool resident_capable = true);
+  virtual ~StepState() = default;
+  StepState(const StepState &) = delete;
+  StepState &operator=(const StepState &) = delete;
+  void check() const;
+  void prepare();
+  void prepare_resident();
+  void commit() noexcept;
+  void rollback() noexcept;
+  void acquire_resident();
+  void check_resident() const;
+  // Call only after all target readbacks have succeeded and been committed.
+  void mark_host_current() noexcept;
+  // Before uploading host edits, restore metadata matching the host targets.
+  void restore_host_checkpoint();
+  void release_resident() noexcept;
+  bool host_current() const noexcept { return host_current_; }
+  virtual std::vector<TensorPtr> step_inputs() const { return {}; }
+
+protected:
+  virtual void check_owner() const {}
+  virtual void on_prepare() {}
+  virtual void on_commit() noexcept {}
+  virtual void on_rollback() noexcept {}
+  virtual void on_checkpoint() noexcept {}
+  virtual void on_restore_checkpoint() noexcept {}
+
+private:
+  bool resident_capable_, resident_ = false, host_current_ = true;
+  bool pending_ = false, pending_resident_ = false;
+  void prepare(bool resident);
+};
+
+struct TrainingRecipe {
+  TensorPtr loss;
+  std::vector<TensorPtr> parameters, gradients, gradient_buffers, step_inputs;
+  std::vector<Assignment> updates;
+  std::vector<std::string> update_labels;
+  std::shared_ptr<StepState> state;
+  bool owns_optimizer_state = false;
+};
+
+// Materialized gradients feed the legacy separate kernels. Symbolic gradients
+// let the program compiler share their graph with the loss and assignments.
+TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
+                              bool materialize_gradients);
+} // namespace detail
+
+// Returns the loss from before the update. Steps compiled from exact SGD/Adam
+// instances retain the optimizer state. Custom subclass hooks require a live
+// optimizer and reject expired owners before execution. Calls are not concurrent.
 class TrainStep {
 public:
   float operator()();
@@ -35,12 +99,12 @@ private:
     Kernel kernel;
     std::vector<float> next;
   };
-  Optimizer *optimizer = nullptr;
+  std::shared_ptr<detail::StepState> state;
   Kernel loss;
   std::vector<Kernel> gradient_kernels;
   std::vector<TensorPtr> gradient_buffers;
   std::vector<Update> updates;
-  TrainStep(Optimizer *optimizer, Kernel loss) noexcept;
+  TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
 };
 
 class Optimizer {
@@ -55,17 +119,18 @@ public:
   const std::vector<TensorPtr> &parameters() const { return params; }
 
 protected:
-  struct Assignment {
-    TensorPtr target;
-    TensorPtr value;
-  };
+  using Assignment = detail::Assignment;
   virtual std::vector<Assignment> assignments(const TensorPtr &parameter,
                                               const TensorPtr &gradient) = 0;
   virtual void before_update() {}
 
 private:
   friend class TrainStep;
+  friend class Adam;
+  friend detail::TrainingRecipe detail::prepare_recipe(Optimizer &, const TensorPtr &, bool);
   std::vector<TensorPtr> params;
+  std::shared_ptr<void> lifetime;
+  std::shared_ptr<detail::StepState> execution_state;
 };
 
 class SGD : public Optimizer {
@@ -84,7 +149,7 @@ class Adam : public Optimizer {
 public:
   explicit Adam(std::vector<TensorPtr> parameters, float lr = 0.001f,
                 float b1 = 0.9f, float b2 = 0.999f, float eps = 1e-8f);
-  int steps() const { return t; }
+  int steps() const;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
@@ -93,10 +158,8 @@ protected:
 
 private:
   float lr, b1, b2, eps;
-  int t = 0;
-  // 1 / (1 - b^t), inputs so steps never recompile.
-  TensorPtr correction1, correction2;
-  std::vector<TensorPtr> m, v;
+  struct State;
+  std::shared_ptr<State> state;
 };
 } // namespace nn
 

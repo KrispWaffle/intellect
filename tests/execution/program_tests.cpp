@@ -1,0 +1,163 @@
+#include "program.hpp"
+#include "support/check.hpp"
+#include <bit>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <type_traits>
+
+using namespace program_detail;
+namespace fs = std::filesystem;
+namespace {
+CompileOptions options;
+
+ValueId input_id(const ProgramPlan &plan, const std::shared_ptr<Tensor> &input) {
+  for (ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input == input) return id;
+  throw std::logic_error("missing program input");
+}
+void upload_inputs(ProgramExecutor &program) {
+  for (ValueId id = 0; id < program.plan().values.size(); ++id)
+    if (auto input = program.plan().values[id].input)
+      program.upload(id, {std::get<float *>(input->data), static_cast<size_t>(input->numel)});
+}
+std::vector<float> read(const ProgramExecutor &program, ValueId id) {
+  std::vector<float> result(checked_numel(program.plan().values.at(id).shape));
+  program.download(id, result);
+  return result;
+}
+void same(const std::vector<float> &actual, const std::vector<float> &expected,
+          const std::string &name) {
+  check(actual.size() == expected.size(), name + " size");
+  for (size_t i = 0; i < actual.size(); ++i)
+    check((std::isnan(actual[i]) && std::isnan(expected[i])) ||
+          std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]),
+          name + " element " + std::to_string(i));
+}
+void differential() {
+  const float tiny = std::numeric_limits<float>::denorm_min();
+  const float inf = std::numeric_limits<float>::infinity();
+  auto x = tensor({2, 4}, {std::bit_cast<float>(uint32_t{0x3f800001}), -0.0f,
+                          1e20f, -1e20f, tiny, -tiny, inf, -inf});
+  auto b = tensor({2, 4}, {std::bit_cast<float>(uint32_t{0x3f7ffffe}), 1, 1, 1,
+                          0.5f, 0.5f, 1, 1});
+  auto c = tensor({2, 4}, {-1, -0.0f, 0, 0, 0, 0, 0, 0});
+  auto y = x * b + c;
+  std::vector<std::shared_ptr<Tensor>> roots{sum(y), y, y * y, sum(y * y),
+                                           transpose(y), y, x, tensor(2.0f)};
+  for (bool optimize : {false, true}) {
+    auto opts = options;
+    opts.graph = GraphCompileOptions{};
+    opts.graph->optimize = optimize;
+    ProgramExecutor program(plan_program(roots, generate_options(opts)), opts);
+    std::vector<Kernel> baseline;
+    for (const auto &root : roots) baseline.push_back(Kernel::compile(root, opts));
+    rejects<std::logic_error>([&] { program.run(); }, "unuploaded inputs");
+    rejects<std::logic_error>([&] { read(program, program.plan().results[0]); },
+                              "uninitialized output");
+    for (int iteration = 0; iteration < 2; ++iteration) {
+      upload_inputs(program);
+      program.run();
+      for (size_t i = 0; i < roots.size(); ++i)
+        same(read(program, program.plan().results[i]), baseline[i].run(),
+             "strict differential " + std::to_string(i));
+      x->values()[2] = 3.0f;
+      b->values()[3] = -2.0f;
+    }
+    check(std::signbit(read(program, program.plan().results[1])[1]),
+          "shared materialization preserves signed zero");
+    check(x->op == Op::ARRAY && y->src[0]->op == Op::MUL,
+          "caller graphs remain unchanged");
+  }
+  auto a = tensor({2, 3}, {0.25f, 0.5f, 0.75f, -1, 2, -3});
+  auto w = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+  auto z = matmul(a, w);
+  roots = {sum(z), z, z + tensor(1.0f), mean(z, {0})};
+  ProgramExecutor matrix(plan_program(roots, generate_options(options)), options);
+  upload_inputs(matrix); matrix.run();
+  for (size_t i = 0; i < roots.size(); ++i)
+    same(read(matrix, matrix.plan().results[i]), Kernel::compile(roots[i], options).run(),
+         "matrix differential");
+}
+void transaction() {
+  auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
+  auto plan = plan_program({p + q, p - q, sum(p)}, generate_options(options));
+  auto p_id = input_id(plan, p), q_id = input_id(plan, q);
+  const auto results = plan.results;
+  ProgramExecutor program(std::move(plan), options,
+                          {{p_id, results[0]}, {q_id, results[1]}});
+  upload_inputs(program);
+  program.commit(); // no successful run yet
+  same(read(program, p_id), {1, 2}, "premature commit no-op");
+  program.run();
+  same(read(program, p_id), {1, 2}, "run does not publish current parameter");
+  same(read(program, results[0]), {11, 22}, "first candidate");
+  program.commit(); program.commit();
+  same(read(program, p_id), {11, 22}, "one publication");
+  same(read(program, q_id), {-9, -18}, "transaction uses old state for every update");
+  program.run(); program.commit();
+  same(read(program, p_id), {2, 4}, "second parity");
+  same(read(program, q_id), {20, 40}, "second state parity");
+  program.run();
+  rejects<std::invalid_argument>([&] { program.upload(p_id, std::vector<float>{3}); },
+                                 "bad upload clears publication readiness");
+  program.commit();
+  same(read(program, p_id), {2, 4}, "failed refresh leaves current state");
+  program.upload(p_id, std::vector<float>{3, 4});
+  program.run(); program.commit();
+  same(read(program, p_id), {23, 44}, "recovery");
+  same({p->values().begin(), p->values().end()}, {1, 2}, "host parameter untouched");
+  auto moved = std::move(program);
+  rejects<std::logic_error>([&] { program.run(); }, "moved-from program");
+  moved.run(); moved.commit();
+  same(read(moved, p_id), {6, 8}, "moved program preserves parity");
+}
+void edges() {
+  auto x = zeros({0, 3});
+  ProgramExecutor empty(plan_program({exp(x), sum(exp(x)), x}, generate_options(options)), options);
+  upload_inputs(empty); empty.run();
+  same(read(empty, empty.plan().results[0]), {}, "empty output");
+  same(read(empty, empty.plan().results[1]), {0}, "empty reduction");
+  auto bad = options; bad.backend = Backend::LLVM;
+  rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported program backend");
+  bad = options; bad.cuda.stage_timing = true;
+  rejects<std::invalid_argument>([&] { generate_options(bad); }, "CPU rejects CUDA controls");
+  bad = options; bad.graph = GraphCompileOptions{}; bad.graph->schedule = ScheduleMode::Default;
+  rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported schedule");
+  auto p = tensor({1}, {2});
+  auto plan = plan_program({p + tensor(1.0f)}, generate_options(options));
+  const auto id = input_id(plan, p), output = plan.results[0];
+  rejects<std::invalid_argument>([&] { ProgramExecutor invalid(plan, options, {{id, id}}); },
+                                 "self swap rejected");
+  rejects<std::invalid_argument>([&] { ProgramExecutor invalid(plan, options, {{id, output}, {id, output}}); },
+                                 "overlapping swaps rejected");
+  ProgramExecutor program(std::move(plan), options);
+  rejects<std::invalid_argument>([&] { program.upload(id, {static_cast<const float *>(nullptr), 1}); },
+                                 "null nonempty input rejected");
+  rejects<std::invalid_argument>([&] { program.download(id, {static_cast<float *>(nullptr), 1}); },
+                                 "null nonempty output rejected");
+  rejects<std::invalid_argument>([&] { program.upload(output, std::vector<float>{2}); },
+                                 "cannot upload produced value");
+  rejects<std::logic_error>([&] { program.cuda_timings(); }, "CPU timing query");
+}
+} // namespace
+int main(int argc, char **argv) {
+  try {
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (i + 1 < argc && arg == "--work-root") options.native.work_root = argv[++i];
+      else if (i + 1 < argc && arg == "--cc") options.native.compiler = argv[++i];
+      else throw std::invalid_argument("unknown argument " + arg);
+    }
+    check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
+    fs::create_directories(options.native.work_root);
+    differential(); transaction(); edges();
+    check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
+    std::cout << "Program execution: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "Program execution failure after " << checks << " checks: " << e.what() << '\n';
+    return 1;
+  }
+}

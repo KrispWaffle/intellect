@@ -1,0 +1,50 @@
+#ifndef INTELLECT_PROGRAM_PLAN_HPP
+#define INTELLECT_PROGRAM_PLAN_HPP
+
+#include "kernel.hpp"
+#include <cstddef>
+#include <memory>
+#include <vector>
+
+// Internal representation for an ordered forest of outputs. Each stage is an
+// ordinary single-output kernel; this map connects its bindings to persistent
+// program values without changing GeneratedKernel's public pointer ABI.
+namespace program_detail {
+using ValueId = size_t;
+inline constexpr ValueId no_value = static_cast<ValueId>(-1);
+
+struct ProgramValue {
+  std::vector<int> shape;
+  // Only external ARRAY values retain a caller Tensor. Intermediate values
+  // and constant results have null input and exactly one preceding producer.
+  std::shared_ptr<const Tensor> input;
+};
+
+struct ProgramStage {
+  GeneratedKernel kernel;
+  // Indexed by argument_index. Scratch bindings use no_value; input/output
+  // bindings refer to a compatible global value. Outputs never overwrite.
+  std::vector<ValueId> binding_values;
+};
+
+struct ProgramPlan {
+  std::vector<ProgramValue> values;
+  std::vector<ProgramStage> stages;
+  // Caller order, including repeated roots and direct external ARRAY results.
+  std::vector<ValueId> results;
+};
+
+// C and CUDA Baseline only. Shared lowering/optimization retains arithmetic
+// order; every distinct requested expression is a materialization boundary.
+// No caller Tensor graph or storage is modified. An empty forest is valid.
+ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
+                         const GenerateOptions &options = {});
+void validate_program(const ProgramPlan &plan);
+// Appends an ordinary copy stage with a distinct produced value. Useful when
+// simultaneous state assignments share a result, or simplify to an input.
+// Returns the new value; the caller controls whether it becomes a result.
+ValueId append_program_copy(ProgramPlan &plan, ValueId source,
+                            const GenerateOptions &options = {});
+} // namespace program_detail
+
+#endif

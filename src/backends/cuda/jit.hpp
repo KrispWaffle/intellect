@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+namespace cuda_detail { struct ProgramAccess; }
+
 struct CudaTuneOptions {
   bool enabled = false;
   std::chrono::milliseconds budget{250};
@@ -114,6 +116,9 @@ private:
   std::unique_ptr<Impl> impl;
   explicit CudaJitKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
+  static CudaJitKernel compile_impl(GeneratedKernel, const CudaJitOptions &,
+                                    bool standalone_resources);
+  friend struct cuda_detail::ProgramAccess;
 };
 
 #endif

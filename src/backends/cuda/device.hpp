@@ -8,6 +8,7 @@
 
 class CudaDeviceBuffer;
 class CudaJitKernel;
+namespace cuda_detail { struct ProgramAccess; }
 
 class CudaContext {
 public:
@@ -27,6 +28,7 @@ private:
   explicit CudaContext(std::shared_ptr<Impl>);
   friend class CudaDeviceBuffer;
   friend class CudaJitKernel;
+  friend struct cuda_detail::ProgramAccess;
 };
 
 class CudaDeviceBuffer {
