@@ -1,0 +1,128 @@
+# Resident training programs
+
+`nn::compile_resident` compiles the loss, gradients and optimizer assignments
+as one ordered program. Shared expressions are lowered and optimized together,
+so an intermediate used by several outputs can be computed once. The executor
+keeps parameter and optimizer buffers between calls. CPU/C supplies the same
+execution contract for validation; CUDA keeps these buffers on the device.
+
+CPU stages compile together in one C translation unit and one compiler process.
+CUDA reuses intermediate storage after its last consumer; loss and both copies
+of optimizer state keep dedicated buffers. Planning retains shape and binding
+metadata for intermediate arrays without allocating unused host arrays.
+
+This is an explicit opt-in API. `Optimizer::compile()` continues to return a
+host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
+Existing single-output kernel source and binding metadata keep their meanings.
+
+```cpp
+#include "intellect.hpp"
+
+auto x = tensor({2, 2}, {1, 2, 3, 4});
+auto w = tensor({2, 1}, {0.25f, -0.5f});
+auto target = tensor({2, 1}, {1, 2});
+auto error = matmul(x, w) - target;
+auto loss = mean(error * error);
+nn::Adam optimizer({w}, 0.001f);
+
+CompileOptions options = Device::cuda(0); // Device::cpu() also works.
+auto train = nn::compile_resident(optimizer, loss, options);
+for (int step = 0; step < 100; ++step) {
+  // Change the existing batch arrays here; each call reads their current values.
+  float before_update = train();
+}
+train.download_state(); // Publish parameters and optimizer state to the host.
+auto trained_weights = w->values();
+```
+
+Construction uploads the current host checkpoint. Each call reads fresh batch
+inputs and returns the loss from before the update. Every assignment reads the
+old state and writes alternate buffers. Only a successful step publishes all
+new parameter and optimizer values together. A failed step does not publish a
+partial update or advance Adam's step counter.
+
+## Host checkpoints
+
+Host parameters remain at their last checkpoint while the session trains.
+Reading `w->values()` does not trigger a transfer, and editing it does not change
+the resident parameter until `upload_state()` is called.
+
+| operation | behavior |
+|---|---|
+| `download_state()` | Reads all current parameters and optimizer arrays, then publishes them together and records the matching optimizer step count. |
+| `upload_state()` | Discards unexported resident updates, uploads the current host arrays, and restores the optimizer metadata from the last host checkpoint. |
+| session destruction | Performs no readback. Discards unexported updates and restores optimizer metadata matching the last host checkpoint. |
+
+Call `download_state()` before destroying a session if its recent work should be
+kept. For Adam, a checkpoint includes moment arrays and step/correction metadata,
+not just model parameters. Editing parameter values before `upload_state()` uses
+the existing checkpoint's moment arrays and step count; it does not create a new
+optimizer or reset its history.
+
+All state readbacks are staged before host arrays are modified. If an upload
+fails, retry `upload_state()` successfully before running another step. This
+explicit recovery rule prevents execution with a partly refreshed state.
+
+A live session exclusively owns its optimizer's execution state. Other host or
+resident steps using that state reject execution while the session is alive.
+The optimizer object itself may be destroyed: compiled sessions from the
+built-in `SGD` and `Adam` retain their state. Calls on one session or shared
+optimizer state are not concurrent.
+
+Inputs are identified by exact Tensor identity. Reusing a parameter Tensor in
+the loss reads its resident value; a distinct Tensor that happens to overlap
+its host storage remains a separate host input. Assignment targets must not
+overlap one another. Shapes and the expression structure are fixed at compile
+time; change values in existing batch arrays, or compile a new session for a
+new graph or shape.
+
+## Supported configurations
+
+The initial implementation supports exact built-in `nn::SGD` and `nn::Adam`
+instances, CPU/C and CUDA, and `ScheduleMode::Baseline`. Custom optimizer
+subclasses, LLVM/assembly program execution, the Default schedule and CUDA
+autotuning are rejected explicitly. Existing APIs retain their wider backend
+and scheduling support.
+
+CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
+to capture the complete stage sequence; the two buffer parities have separate
+cached graphs. Batch data refreshes do not change buffer addresses. Set
+`options.cuda.stage_timing` for individual launch timings in direct mode;
+stage timing and graphs cannot be combined. Timing options keep the existing
+CUDA meaning, including host launch gaps between recorded stage events.
+
+```cpp
+CompileOptions options = Device::cuda();
+options.cuda.graphs = true;
+auto train = nn::compile_resident(optimizer, loss, options);
+float loss_before_update = train();
+const auto &activity = train.cuda_graphs();
+```
+
+`train.info()` reports program stage/value/output counts and the logical size
+of one copy of the state targets. This excludes alternate buffers, intermediates
+and scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
+throw for a CPU session. The returned references belong to the session.
+
+Returning a scalar loss requires synchronization and a small readback on every
+step. Batch inputs and Adam's correction scalars are refreshed as needed;
+parameters, gradients and moment arrays do not round-trip through the host
+between steps. Programs can contain several kernels because dependent global
+reductions and matrix operations require execution boundaries. Sharing the
+forward computation does not imply a single CUDA kernel.
+
+CUDA compares non-state inputs byte-for-byte with their last uploaded snapshot,
+so in-place host edits are observed and unchanged captured arrays avoid another
+transfer. Changed inputs use separate regions of pinned staging storage and
+one wait for the whole upload batch. This requires a host snapshot of each
+external input and a host comparison on each call. Explicit `upload_state()`
+always refreshes all state targets together, including after a buffer swap.
+
+Floating-point operation and reduction order remain part of the correctness
+contract. This path does not enable fast math or reassociation. Performance
+depends on the amount of shared work and transfer overhead; small programs may
+cost more than the existing host path. Measure warmed complete calls in the
+target environment, and include explicit checkpoint costs when the application
+needs a checkpoint every step.
+
+[Back to the API guide](api.md)

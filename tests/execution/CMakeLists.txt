@@ -2,6 +2,7 @@
 # alone and keeps CUDA SDK headers out of its interface.
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp" CONTENT [[
 #include "execution.hpp"
+#include "resident_training.hpp"
 #if defined(CUDA_VERSION) || defined(__cuda_cuda_h__) || defined(__NVRTC_H__)
 #error "execution.hpp must not include CUDA SDK headers"
 #endif
@@ -20,6 +21,25 @@ intellect_test_work_dir(function_work function-work)
 intellect_add_test(execution.function TIMEOUT 300 LABELS execution jit
     COMMAND intellect_function_tests --work-root "${function_work}" --cc "${INTELLECT_TEST_CC}")
 
+intellect_add_test_program(intellect_program_forest_tests STRICT_FP SOURCES program_forest_tests.cpp)
+intellect_add_test(execution.program_forest TIMEOUT 120 LABELS execution
+    COMMAND intellect_program_forest_tests)
+
+intellect_add_test_program(intellect_program_plan_tests STRICT_FP SOURCES program_plan_tests.cpp)
+intellect_test_work_dir(program_plan_work program-plan-work)
+intellect_add_test(execution.program_plan TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_program_plan_tests --work-root "${program_plan_work}" --cc "${INTELLECT_TEST_CC}")
+
+intellect_add_test_program(intellect_program_tests STRICT_FP SOURCES program_tests.cpp)
+intellect_test_work_dir(program_work program-work)
+intellect_add_test(execution.program TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_program_tests --work-root "${program_work}" --cc "${INTELLECT_TEST_CC}")
+
+intellect_add_test_program(intellect_program_numerical_tests STRICT_FP SOURCES program_numerical_tests.cpp)
+intellect_test_work_dir(program_numerical_work program-numerical-work)
+intellect_add_test(execution.program_numerical TIMEOUT 300 LABELS execution jit
+    COMMAND intellect_program_numerical_tests --work-root "${program_numerical_work}" --cc "${INTELLECT_TEST_CC}")
+
 set(cli_args)
 if(INTELLECT_JIT_CC)
     list(APPEND cli_args --default-cc)
@@ -31,6 +51,10 @@ intellect_add_test(execution.cli TIMEOUT 120 LABELS execution cli
         --cuda "$<BOOL:${INTELLECT_ENABLE_CUDA}>" ${cli_args})
 
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_test_program(intellect_program_cuda_tests STRICT_FP CUDA_TEST_HOOKS
+        SOURCES program_cuda_tests.cpp)
+    intellect_add_cuda_test(execution.program_cuda intellect_program_cuda_tests
+        TIMEOUT 600 LABELS execution cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_execution_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES execution_cuda_tests.cpp)
     intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests

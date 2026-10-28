@@ -1,4 +1,5 @@
 #include "schedule.hpp"
+#include "schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -116,43 +117,46 @@ void validate_result(const IOp &node, const std::string &where) {
                                 " that its operands do not produce");
 }
 
-GraphInfo validate_graph(const IOpPtr &root) {
-  if (!root)
-    throw std::invalid_argument("cannot plan a null IOp");
+GraphInfo validate_graph(std::span<const IOpPtr> roots) {
   GraphInfo info;
   std::unordered_map<const IOp *, bool> state;
-  std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
-  while (!stack.empty()) {
-    auto [node, resolved] = std::move(stack.back());
-    stack.pop_back();
-    if (!node)
-      throw std::invalid_argument("IOp graph contains a null node");
-    std::string where = op_to_str(node->op) + " id " + std::to_string(node->id);
-    if (resolved) {
-      validate_result(*node, where);
-      state[node.get()] = true;
-      info.order.push_back(node);
-      continue;
+  std::vector<std::pair<IOpPtr, bool>> stack;
+  for (const auto &root : roots) {
+    if (!root)
+      throw std::invalid_argument("cannot plan a null IOp");
+    stack.emplace_back(root, false);
+    while (!stack.empty()) {
+      auto [node, resolved] = std::move(stack.back());
+      stack.pop_back();
+      if (!node)
+        throw std::invalid_argument("IOp graph contains a null node");
+      std::string where = op_to_str(node->op) + " id " + std::to_string(node->id);
+      if (resolved) {
+        validate_result(*node, where);
+        state[node.get()] = true;
+        info.order.push_back(node);
+        continue;
+      }
+      if (auto it = state.find(node.get()); it != state.end()) {
+        if (!it->second)
+          throw std::invalid_argument("IOp graph has a cycle through " + where);
+        continue;
+      }
+      state[node.get()] = false;
+      validate_node(*node, where);
+      if (node->op == Op::ARRAY)
+        info.inputs.push_back(node);
+      for (const auto &s : node->src)
+        info.consumers[s.get()]++;
+      if (is_leaf(*node)) {
+        state[node.get()] = true;
+        info.order.push_back(node);
+        continue;
+      }
+      stack.push_back({node, true});
+      for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+        stack.push_back({*it, false});
     }
-    if (auto it = state.find(node.get()); it != state.end()) {
-      if (!it->second)
-        throw std::invalid_argument("IOp graph has a cycle through " + where);
-      continue;
-    }
-    state[node.get()] = false;
-    validate_node(*node, where);
-    if (node->op == Op::ARRAY)
-      info.inputs.push_back(node);
-    for (const auto &s : node->src)
-      info.consumers[s.get()]++;
-    if (is_leaf(*node)) {
-      state[node.get()] = true;
-      info.order.push_back(node);
-      continue;
-    }
-    stack.push_back({node, true});
-    for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-      stack.push_back({*it, false});
   }
   return info;
 }
@@ -470,12 +474,16 @@ ContiguousLayout contiguous_layout(const IOp &compute) {
   return layout;
 }
 
+std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roots) {
+  return validate_graph(roots).order;
+}
+
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   check_backend(backend);
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
-  GraphInfo graph = validate_graph(root);
+  GraphInfo graph = validate_graph({&root, 1});
   auto stages = partition(root, graph.order, {});
   Fusions fusions;
   if (mode != ScheduleMode::Baseline) {
@@ -510,7 +518,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
 
 void validate_plan(const KernelPlan &plan, genType backend) {
   check_backend(backend);
-  GraphInfo graph = validate_graph(plan.root);
+  GraphInfo graph = validate_graph({&plan.root, 1});
   std::unordered_set<const IOp *> members;
   for (const auto &node : graph.order)
     members.insert(node.get());

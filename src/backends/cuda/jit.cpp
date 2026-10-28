@@ -1,6 +1,7 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/runtime_internal.hpp"
+#include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/tune_cache.hpp"
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
@@ -607,6 +608,10 @@ CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
   return compile(generate(output, g), o);
 }
 CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
+  return compile_impl(std::move(kernel), options, true);
+}
+CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitOptions &options,
+                                        bool standalone_resources) {
   if (options.tune.budget.count() < 0 || options.tune.budget.count() > 5000)
     reject("tuning budget must be between 0 and 5000 milliseconds");
   if (options.graphs && options.stage_timing)
@@ -616,7 +621,10 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOption
     throw std::logic_error("cuda jit: explicit context was moved from");
   auto access = cuda_detail::prepare_cuda_access(kernel,
       cuda_detail::CudaAccessRequest{options.reuse_scratch, options.tune.enabled});
-  for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
+  // Program stages bind executor-owned device storage, including intermediate
+  // ARRAY metadata with no host allocation. Standalone kernels read the host.
+  if (standalone_resources)
+    for (const auto &b : kernel.bindings) if (b.role == BufferRole::Input) storage(b, b.input);
   auto context = options.context ? *options.context : CudaContext::create(options.device);
   auto p = std::make_unique<Impl>();
   p->owner = context.impl; p->options = options;
@@ -707,12 +715,58 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOption
     }
   }
   if (!compiled) p->compile_executable(op, *p->executable, nullptr, &p->times);
-  check(cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate", &op.state());
-  check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
-  check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+  if (standalone_resources) {
+    check(cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate", &op.state());
+    check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+  }
   op.finish(); return CudaJitKernel(std::move(p));
 #else
   (void)kernel; fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
+#endif
+}
+namespace cuda_detail {
+CudaJitKernel ProgramAccess::compile_stage(GeneratedKernel kernel, const CudaJitOptions &options) {
+  if (options.tune.enabled || options.graphs || options.stage_timing)
+    reject("program modules require fixed direct-launch compilation");
+  return CudaJitKernel::compile_impl(std::move(kernel), options, false);
+}
+std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
+  if (!context.impl) throw std::logic_error("cuda program: context was moved from");
+  return context.impl->state;
+}
+#if INTELLECT_ENABLE_CUDA
+const ScratchAllocationPlan &ProgramAccess::scratch(const CudaJitKernel &kernel) {
+  return kernel.checked().executable->access->allocation();
+}
+void ProgramAccess::abandon(CudaJitKernel &kernel) noexcept {
+  // Only compile_stage modules use this bridge: no owned stream, graph,
+  // scratch, or deferred tuning modules. Keep the context owner alive while
+  // dropping the local handle; cuCtxDestroy performs final reclamation.
+  if (kernel.impl && kernel.impl->executable)
+    kernel.impl->executable->module = nullptr;
+}
+void ProgramAccess::enqueue(const CudaJitKernel &kernel, ContextOperation &op,
+                            CUstream stream, std::span<void *> args,
+                            std::span<const CUevent> ends, bool capturing) {
+  const auto &p = kernel.checked();
+  const auto &e = *p.executable;
+  if (p.owner->state.get() != &op.state() || args.size() != p.bindings.size() ||
+      (!ends.empty() && ends.size() != e.functions.size()))
+    throw std::logic_error("cuda program: invalid stage launch resources");
+  for (size_t i = 0; i < e.functions.size(); ++i) {
+    const auto &l = e.launches[i];
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+    if (test::fault(test::FaultPoint::Launch))
+      check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuLaunchKernel program injected", &op.state());
+    if (!capturing) test::record_call(test::DriverCall::Launch);
+#endif
+    check(cuLaunchKernel(e.functions[i], l.grid_x, 1, 1, l.block_x, 1, 1,
+                        l.shared_bytes, stream, args.data(), nullptr), "cuLaunchKernel program", &op.state());
+    if (!ends.empty())
+      check(cuEventRecord(ends[i], stream), "cuEventRecord program stage", &op.state());
+  }
+}
 #endif
 }
 const GeneratedKernel &CudaJitKernel::generated() const {

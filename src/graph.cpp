@@ -461,7 +461,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
 
 // Rules rebuild nodes instead of mutating them, and run on each node until no
 // precondition holds, so a match always means a real rewrite.
-IOpPtr apply_optimizations(IOpPtr root,
+static std::vector<IOpPtr>
+apply_optimizations_forest(const std::vector<IOpPtr> &roots,
                            const std::vector<OptimizationRule> &rules,
                            const RewriteObserver &observer) {
   std::unordered_map<IOp *, IOpPtr> cache;
@@ -470,7 +471,9 @@ IOpPtr apply_optimizations(IOpPtr root,
 
   // Explicit post-order stack, sources left to right; second marks a node
   // whose sources are already rewritten.
-  std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
+  std::vector<std::pair<IOpPtr, bool>> stack;
+  for (auto it = roots.rbegin(); it != roots.rend(); ++it)
+    stack.push_back({*it, false});
   while (!stack.empty()) {
     auto [node, resolved] = std::move(stack.back());
     stack.pop_back();
@@ -518,7 +521,17 @@ IOpPtr apply_optimizations(IOpPtr root,
     visiting.erase(node.get());
     cache[node.get()] = result;
   }
-  return cache.at(root.get());
+  std::vector<IOpPtr> result;
+  result.reserve(roots.size());
+  for (const auto &root : roots)
+    result.push_back(cache.at(root.get()));
+  return result;
+}
+
+IOpPtr apply_optimizations(IOpPtr root,
+                           const std::vector<OptimizationRule> &rules,
+                           const RewriteObserver &observer) {
+  return apply_optimizations_forest({std::move(root)}, rules, observer).front();
 }
 
 static bool is_binary(const IOpPtr &n, Op op) {
@@ -644,6 +657,16 @@ void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
     throw std::logic_error("optimizer changed output shape from " +
                            shape_to_str(shape) + " to " +
                            shape_to_str(root->shape));
+}
+void ComputationGraph::optimize_forest(std::vector<IOpPtr> &roots,
+                                      const RewriteObserver &observer) {
+  auto optimized = apply_optimizations_forest(roots, optimization_rules, observer);
+  for (size_t i = 0; i < roots.size(); ++i)
+    if (optimized[i]->shape != roots[i]->shape)
+      throw std::logic_error("optimizer changed output shape from " +
+                             shape_to_str(roots[i]->shape) + " to " +
+                             shape_to_str(optimized[i]->shape));
+  roots = std::move(optimized);
 }
 void ComputationGraph::analyze_graph(
     IOp *node, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache) {

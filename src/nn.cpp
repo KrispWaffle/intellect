@@ -4,8 +4,11 @@
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <limits>
 #include <random>
 #include <stdexcept>
+#include <typeinfo>
 #include <unordered_set>
 #include <utility>
 
@@ -76,26 +79,153 @@ TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
          tensor(-static_cast<float>(rows));
 }
 
-TrainStep::TrainStep(Optimizer *optimizer, Kernel loss) noexcept
-    : optimizer(optimizer), loss(std::move(loss)) {}
+namespace detail {
+StepState::StepState(bool resident_capable) : resident_capable_(resident_capable) {}
+
+void StepState::check() const {
+  check_owner();
+  if (resident_)
+    throw std::logic_error("Optimizer: state belongs to an active resident session");
+  if (pending_)
+    throw std::logic_error("Optimizer: an update is already pending");
+}
+
+void StepState::check_resident() const {
+  check_owner();
+  if (!resident_)
+    throw std::logic_error("Optimizer: no resident session owns this state");
+}
+
+void StepState::prepare(bool resident) {
+  if (resident) check_resident();
+  else check();
+  if (pending_)
+    throw std::logic_error("Optimizer: an update is already pending");
+  pending_ = true;
+  pending_resident_ = resident;
+  try {
+    on_prepare();
+  } catch (...) {
+    rollback();
+    throw;
+  }
+}
+
+void StepState::prepare() { prepare(false); }
+void StepState::prepare_resident() { prepare(true); }
+
+void StepState::commit() noexcept {
+  if (!pending_) return;
+  on_commit();
+  if (pending_resident_) host_current_ = false;
+  pending_ = false;
+}
+
+void StepState::rollback() noexcept {
+  if (!pending_) return;
+  on_rollback();
+  pending_ = false;
+}
+
+void StepState::acquire_resident() {
+  check();
+  if (!resident_capable_)
+    throw std::logic_error("Optimizer: resident execution requires a built-in SGD or Adam");
+  on_checkpoint();
+  resident_ = true;
+  host_current_ = true;
+}
+
+void StepState::mark_host_current() noexcept {
+  if (!resident_ || pending_) return;
+  on_checkpoint();
+  host_current_ = true;
+}
+
+void StepState::restore_host_checkpoint() {
+  check_resident();
+  if (pending_)
+    throw std::logic_error("Optimizer: cannot restore a checkpoint during an update");
+  on_restore_checkpoint();
+  host_current_ = true;
+}
+
+void StepState::release_resident() noexcept {
+  if (!resident_) return;
+  rollback();
+  on_restore_checkpoint();
+  resident_ = false;
+  host_current_ = true;
+}
+} // namespace detail
+
+namespace {
+class LegacyStepState : public detail::StepState {
+public:
+  LegacyStepState(std::weak_ptr<void> lifetime, std::function<void()> before)
+      : StepState(false), lifetime(std::move(lifetime)), before(std::move(before)) {}
+private:
+  std::weak_ptr<void> lifetime;
+  std::function<void()> before;
+  void check_owner() const override {
+    if (lifetime.expired())
+      throw std::logic_error("Optimizer: custom optimizer no longer exists");
+  }
+  void on_prepare() override { check_owner(); before(); }
+};
+
+struct PendingUpdate {
+  detail::StepState &state;
+  ~PendingUpdate() { state.rollback(); }
+};
+
+std::span<float> update_storage(const TensorPtr &target, const Kernel &kernel) {
+  const auto &output = kernel.generated().bindings.back();
+  if (target->op != Op::ARRAY || target->shape != output.shape ||
+      target->numel < 0 || static_cast<size_t>(target->numel) != output.numel ||
+      target->strides != contiguous_strides(target->shape) ||
+      !std::holds_alternative<float *>(target->data))
+    throw std::invalid_argument("Optimizer: update target storage changed after compile");
+  float *data = std::get<float *>(target->data);
+  if (!data && output.numel)
+    throw std::invalid_argument("Optimizer: update target has no storage");
+  return {data, output.numel};
+}
+} // namespace
+
+TrainStep::TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept
+    : state(std::move(state)), loss(std::move(loss)) {}
 
 float TrainStep::operator()() {
   viz::Scope scope("train step");
+  if (!state)
+    throw std::logic_error("Optimizer: TrainStep was moved from");
+  state->check();
+  std::vector<std::span<float>> destinations;
+  destinations.reserve(updates.size());
+  for (const auto &update : updates)
+    destinations.push_back(update_storage(update.target, update.kernel));
   float value = loss.run().at(0);
   for (size_t i = 0; i < gradient_kernels.size(); i++)
     gradient_kernels[i].run_into(gradient_buffers[i]->values());
-  optimizer->before_update();
+  PendingUpdate pending{*state};
+  state->prepare();
+  // A legacy subclass hook may have changed target metadata. Validate every
+  // destination before executing updates or committing any target.
+  for (size_t i = 0; i < updates.size(); ++i)
+    destinations[i] = update_storage(updates[i].target, updates[i].kernel);
   // Outputs may not alias inputs, and every update reads the old state.
   for (auto &update : updates)
     update.kernel.run_into(update.next);
-  for (auto &update : updates)
-    std::copy(update.next.begin(), update.next.end(),
-              update.target->values().begin());
+  for (size_t i = 0; i < updates.size(); ++i)
+    std::copy(updates[i].next.begin(), updates[i].next.end(), destinations[i].begin());
+  state->commit();
   return value;
 }
 
 Optimizer::Optimizer(std::vector<TensorPtr> parameters)
-    : params(std::move(parameters)) {
+    : params(std::move(parameters)), lifetime(std::make_shared<int>(0)),
+      execution_state(std::make_shared<detail::StepState>()) {
   std::unordered_set<const Tensor *> seen;
   for (const auto &p : params) {
     if (!p || p->op != Op::ARRAY)
@@ -105,6 +235,43 @@ Optimizer::Optimizer(std::vector<TensorPtr> parameters)
   }
 }
 
+detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
+                                              const TensorPtr &loss,
+                                              bool materialize_gradients) {
+  TrainingRecipe recipe;
+  recipe.loss = loss;
+  recipe.parameters = optimizer.params;
+  recipe.owns_optimizer_state = typeid(optimizer) == typeid(SGD) ||
+                                typeid(optimizer) == typeid(Adam);
+  if (recipe.owns_optimizer_state) {
+    recipe.state = optimizer.execution_state;
+    recipe.step_inputs = recipe.state->step_inputs();
+  } else {
+    // Built-in subclasses may override before_update(), so only exact built-in
+    // types bypass the legacy virtual hook. No callback owns a dangling owner.
+    recipe.state = std::make_shared<LegacyStepState>(optimizer.lifetime,
+        [&optimizer] { optimizer.before_update(); });
+  }
+  recipe.gradients = gradients(loss, recipe.parameters);
+  for (size_t i = 0; i < recipe.parameters.size(); ++i) {
+    TensorPtr gradient = recipe.gradients[i];
+    if (materialize_gradients) {
+      gradient = zeros(recipe.parameters[i]->shape);
+      recipe.gradient_buffers.push_back(gradient);
+    }
+    size_t index = 0;
+    for (auto assignment : optimizer.assignments(recipe.parameters[i], gradient)) {
+      if (!assignment.target || assignment.target->op != Op::ARRAY ||
+          !assignment.value || assignment.value->shape != assignment.target->shape)
+        throw std::logic_error("Optimizer: assignment does not match its target");
+      recipe.updates.push_back(std::move(assignment));
+      recipe.update_labels.push_back("param " + std::to_string(i) + " update " +
+                                     std::to_string(index++));
+    }
+  }
+  return recipe;
+}
+
 TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options) {
   viz::Scope compiling("optimizer compile");
@@ -112,22 +279,18 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
     viz::Scope scope(label);
     return Kernel::compile(output, options);
   };
-  TrainStep step(this, compile(loss, "loss"));
-  auto grads = gradients(loss, params);
-  for (size_t i = 0; i < params.size(); i++) {
+  auto loss_kernel = compile(loss, "loss");
+  auto recipe = detail::prepare_recipe(*this, loss, true);
+  TrainStep step(recipe.state, std::move(loss_kernel));
+  for (size_t i = 0; i < recipe.gradients.size(); i++) {
     std::string param = "param " + std::to_string(i);
-    step.gradient_kernels.push_back(compile(grads[i], param + " grad"));
-    step.gradient_buffers.push_back(zeros(params[i]->shape));
-    int update = 0;
-    for (auto &[target, value] :
-         assignments(params[i], step.gradient_buffers.back())) {
-      if (!target || target->op != Op::ARRAY || !value ||
-          value->shape != target->shape)
-        throw std::logic_error("Optimizer: assignment does not match its target");
-      step.updates.push_back(
-          {target, compile(value, param + " update " + std::to_string(update++)),
-           std::vector<float>(target->numel)});
-    }
+    step.gradient_kernels.push_back(compile(recipe.gradients[i], param + " grad"));
+  }
+  step.gradient_buffers = std::move(recipe.gradient_buffers);
+  for (size_t i = 0; i < recipe.updates.size(); ++i) {
+    auto &[target, value] = recipe.updates[i];
+    step.updates.push_back({target, compile(value, recipe.update_labels[i]),
+                            std::vector<float>(target->numel)});
   }
   return step;
 }
@@ -140,32 +303,68 @@ std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
   return {{parameter, parameter - gradient * tensor(lr)}};
 }
 
+struct Adam::State : detail::StepState {
+  float b1, b2;
+  int t = 0, candidate = 0, checkpoint_t = 0;
+  // 1 / (1 - b^t), scalar inputs so steps never recompile.
+  TensorPtr correction1 = scalar_array(1.0f), correction2 = scalar_array(1.0f);
+  std::vector<TensorPtr> m, v;
+  float previous1 = 1, previous2 = 1, checkpoint1 = 1, checkpoint2 = 1;
+  float *c1 = correction1->values().data(), *c2 = correction2->values().data();
+  bool saved = false;
+
+  State(const std::vector<TensorPtr> &parameters, float b1, float b2) : b1(b1), b2(b2) {
+    for (const auto &p : parameters) {
+      m.push_back(zeros(p->shape));
+      v.push_back(zeros(p->shape));
+    }
+  }
+  std::vector<TensorPtr> step_inputs() const override { return {correction1, correction2}; }
+  void on_prepare() override {
+    if (t == std::numeric_limits<int>::max())
+      throw std::overflow_error("Adam: step count overflow");
+    candidate = t + 1;
+    const float next1 = static_cast<float>(1.0 / (1.0 - std::pow(double(b1), candidate)));
+    const float next2 = static_cast<float>(1.0 / (1.0 - std::pow(double(b2), candidate)));
+    previous1 = *c1; previous2 = *c2; saved = true;
+    *c1 = next1; *c2 = next2;
+  }
+  void on_commit() noexcept override { t = candidate; saved = false; }
+  void on_rollback() noexcept override {
+    if (saved) { *c1 = previous1; *c2 = previous2; saved = false; }
+  }
+  void on_checkpoint() noexcept override {
+    checkpoint_t = t; checkpoint1 = *c1; checkpoint2 = *c2;
+  }
+  void on_restore_checkpoint() noexcept override {
+    t = checkpoint_t; *c1 = checkpoint1; *c2 = checkpoint2;
+  }
+};
+
 Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
            float eps)
     : Optimizer(std::move(parameters)), lr(lr), b1(b1), b2(b2), eps(eps),
-      correction1(scalar_array(1.0f)), correction2(scalar_array(1.0f)) {
-  for (const auto &p : this->parameters()) {
-    m.push_back(zeros(p->shape));
-    v.push_back(zeros(p->shape));
-  }
+      state(std::make_shared<State>(this->parameters(), b1, b2)) {
+  execution_state = state;
 }
+
+int Adam::steps() const { return state->t; }
 
 std::vector<Optimizer::Assignment>
 Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
   const auto &ps = parameters();
   size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
-  auto next_m = m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
-  auto next_v = v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
-  auto next_p = parameter - tensor(lr) * (next_m * correction1) /
-                                (sqrt(next_v * correction2) + tensor(eps));
-  return {{m[i], next_m}, {v[i], next_v}, {parameter, next_p}};
+  auto next_m = state->m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
+  auto next_v = state->v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
+  auto next_p = parameter - tensor(lr) * (next_m * state->correction1) /
+                                (sqrt(next_v * state->correction2) + tensor(eps));
+  return {{state->m[i], next_m}, {state->v[i], next_v}, {parameter, next_p}};
 }
 
 void Adam::before_update() {
-  t++;
-  correction1->values()[0] =
-      static_cast<float>(1.0 / (1.0 - std::pow(double(b1), t)));
-  correction2->values()[0] =
-      static_cast<float>(1.0 / (1.0 - std::pow(double(b2), t)));
+  // Legacy subclasses retain the immediate virtual-hook behavior. Exact Adam
+  // steps use this same shared state transactionally through their recipe.
+  state->prepare();
+  state->commit();
 }
 } // namespace nn

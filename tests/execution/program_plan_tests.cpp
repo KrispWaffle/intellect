@@ -1,0 +1,363 @@
+#include "program_plan.hpp"
+#include "schedule_internal.hpp"
+#include "autograd.hpp"
+#include "jit.hpp"
+#include "support/check.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <unordered_set>
+
+namespace {
+using namespace program_detail;
+using TensorList = std::vector<std::shared_ptr<Tensor>>;
+JitOptions jit_options;
+
+void same(const std::vector<float> &actual, const std::vector<float> &expected,
+          const std::string &what) {
+  check(actual.size() == expected.size(), what + " size");
+  for (size_t i = 0; i < actual.size(); ++i)
+    check((std::isnan(actual[i]) && std::isnan(expected[i])) ||
+              std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]),
+          what + " element " + std::to_string(i));
+}
+
+// Independent minimal executor for planner tests. It only follows the mapping
+// contract, so tests do not rely on the production program executor's behavior.
+struct RunPlan {
+  ProgramPlan plan;
+  std::vector<std::vector<float>> values;
+  std::vector<JitKernel> kernels;
+  explicit RunPlan(ProgramPlan source) : plan(std::move(source)) {
+    validate_program(plan);
+    for (const auto &value : plan.values)
+      values.emplace_back(static_cast<size_t>(checked_numel(value.shape)));
+    // Ordinary JitKernel requires retained host storage. Give this independent
+    // test oracle its own backing tensors; production program plans carry only
+    // metadata for intermediate inputs and bind executor-owned storage instead.
+    std::vector<std::shared_ptr<Tensor>> backing(plan.values.size());
+    for (const auto &stage : plan.stages) {
+      auto kernel = stage.kernel;
+      for (auto &binding : kernel.bindings) {
+        const auto id = stage.binding_values[binding.argument_index];
+        if (binding.role != BufferRole::Input || plan.values[id].input)
+          continue;
+        if (!backing[id]) backing[id] = zeros(binding.shape);
+        binding.input = backing[id];
+      }
+      kernels.push_back(JitKernel::compile(std::move(kernel), jit_options));
+    }
+  }
+  std::vector<std::vector<float>> run() {
+    for (size_t i = 0; i < plan.values.size(); ++i) {
+      const auto &input = plan.values[i].input;
+      if (input && !values[i].empty())
+        std::copy_n(std::get<float *>(input->data), values[i].size(), values[i].begin());
+    }
+    for (size_t i = 0; i < kernels.size(); ++i) {
+      const auto &stage = plan.stages[i];
+      ValueId output = no_value;
+      for (const auto &binding : stage.kernel.bindings) {
+        const auto id = stage.binding_values[binding.argument_index];
+        if (binding.role == BufferRole::Input)
+          kernels[i].bind_input(binding.argument_index, std::span<const float>(values[id]));
+        else if (binding.role == BufferRole::Output)
+          output = id;
+      }
+      kernels[i].run_into(values.at(output));
+    }
+    std::vector<std::vector<float>> results;
+    for (auto id : plan.results)
+      results.push_back(values[id]);
+    return results;
+  }
+};
+
+size_t count_op(const ProgramPlan &plan, Op op) {
+  size_t count = 0;
+  for (const auto &stage : plan.stages) {
+    std::unordered_set<const IOp *> seen;
+    std::vector<IOpPtr> stack{stage.kernel.plan.root};
+    while (!stack.empty()) {
+      auto node = std::move(stack.back());
+      stack.pop_back();
+      if (!seen.insert(node.get()).second)
+        continue;
+      count += node->op == op;
+      for (const auto &source : node->src)
+        stack.push_back(source);
+    }
+  }
+  return count;
+}
+
+void compare(const TensorList &outputs, GenerateOptions options,
+             const std::string &what) {
+  RunPlan shared(plan_program(outputs, options));
+  const auto actual = shared.run();
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    auto baseline = JitKernel::compile(outputs[i], options, jit_options);
+    same(actual[i], baseline.run(), what + " output " + std::to_string(i));
+  }
+}
+
+void shared_forward() {
+  auto x = tensor({2, 2}, {1, 2, 3, 4});
+  auto w = tensor({2, 2}, {0.5f, -1, 2, 0.25f});
+  auto b = tensor({2}, {0.5f, 1});
+  auto forward = x->matmul(w) + b;
+  TensorList outputs{sum(forward), forward + tensor(3.0f),
+                     forward * tensor(3.0f), forward, x, forward};
+  auto plan = plan_program(outputs);
+  check(count_op(plan, Op::MATMUL) == 1, "shared forward matmul is computed exactly once");
+  check(plan.results[3] == plan.results[5], "duplicate roots map to one value");
+  check(plan.values[plan.results[4]].input == x, "ARRAY root returns its external value");
+  check(forward->op == Op::ADD && forward->src[0]->op == Op::MATMUL &&
+            forward->src[1] == b,
+        "planning does not mutate the caller graph");
+  size_t output_stage = 0, reduction_stage = 0;
+  for (size_t i = 0; i < plan.stages.size(); ++i) {
+    const auto &stage = plan.stages[i];
+    check(stage.kernel.plan.stages.size() == 1, "each global stage is one valid ordinary stage");
+    if (stage.binding_values.back() == plan.results[3])
+      output_stage = i;
+    if (stage.binding_values.back() == plan.results[0])
+      reduction_stage = i;
+  }
+  check(output_stage < reduction_stage, "later requested forward root precedes its first consumer");
+  RunPlan shared(std::move(plan));
+  std::vector<JitKernel> independent;
+  for (const auto &output : outputs)
+    independent.push_back(JitKernel::compile(output, {}, jit_options));
+  for (int iteration = 0; iteration < 2; ++iteration) {
+    auto actual = shared.run();
+    for (size_t i = 0; i < outputs.size(); ++i)
+      same(actual[i], independent[i].run(), "shared live forward");
+    x->values()[0] = -9.0f;
+    w->values()[3] = -0.75f;
+    b->values()[1] = 2.0f;
+  }
+  GenerateOptions cuda;
+  cuda.backend = genType::CUDA;
+  auto device_plan = plan_program(outputs, cuda);
+  check(count_op(device_plan, Op::MATMUL) == 1, "CUDA source shares the same forward matmul");
+  for (const auto &stage : device_plan.stages)
+    check(stage.kernel.backend == genType::CUDA && !stage.kernel.launches.empty(),
+          "CUDA stage retains its ordinary launch metadata");
+}
+
+void training_forest() {
+  auto x = tensor({2, 2}, {1, -2, 3, 0.5f});
+  auto w = tensor({2, 2}, {0.1f, 0.25f, -0.5f, 0.125f});
+  auto b = tensor({2}, {0.25f, -0.125f});
+  auto forward = x->matmul(w) + b;
+  auto loss = sum(forward * forward);
+  const auto grads = gradients(loss, {w, b});
+  TensorList outputs{loss, grads[0], grads[1], w - tensor(0.01f) * grads[0],
+                     b - tensor(0.01f) * grads[1]};
+  auto plan = plan_program(outputs);
+  for (size_t gradient = 1; gradient <= 2; ++gradient) {
+    const auto id = plan.results[gradient];
+    size_t producer = plan.stages.size(), consumer = plan.stages.size();
+    for (size_t i = 0; i < plan.stages.size(); ++i) {
+      const auto &stage = plan.stages[i];
+      if (stage.binding_values.back() == id)
+        producer = i;
+      if (stage.binding_values.back() == plan.results[gradient + 2])
+        consumer = i;
+    }
+    check(producer < consumer, "gradient root is materialized before its update");
+    const auto &update = plan.stages.at(consumer);
+    check(std::find(update.binding_values.begin(), update.binding_values.end(), id) !=
+              update.binding_values.end(),
+          "update reads the produced gradient instead of recomputing it");
+  }
+  compare(outputs, {}, "loss/gradient/update forest");
+}
+
+void numerical_edges() {
+  for (bool optimize : {false, true}) {
+    GenerateOptions options;
+    options.optimize = optimize;
+    const float denorm = std::numeric_limits<float>::denorm_min();
+    const float inf = std::numeric_limits<float>::infinity();
+    auto a = tensor({8}, {4097, -0.0f, 0.0f, denorm, -denorm, inf, -inf,
+                          std::numeric_limits<float>::quiet_NaN()});
+    auto b = tensor({8}, {4097, 1, -1, 1, 1, 0, 1, 1});
+    auto product = a * b;
+    auto cancellation = product - tensor(16785408.0f);
+    compare({product, cancellation, sum(product), product->reshape({2, 4})->transpose()},
+            options, "strict numeric materializations");
+  }
+  auto empty = zeros({0, 2});
+  auto y = empty + tensor(2.0f);
+  compare({y, sum(y), tensor(-0.0f)}, {}, "empty and constant roots");
+  auto a = tensor({1}, {1.0e20f});
+  auto b = tensor({1}, {-1.0e20f});
+  auto c = tensor({1}, {3.0f});
+  auto ab = a + b;
+  compare({ab, ab + c, a + (b + c)}, {}, "addition order");
+}
+
+void copy_results() {
+  auto x = tensor({2}, {3, -4});
+  auto plan = plan_program({x, x * tensor(3.0f)});
+  const auto a = append_program_copy(plan, plan.results[0]);
+  const auto b = append_program_copy(plan, plan.results[1]);
+  check(a != plan.results[0] && b != plan.results[1] && a != b,
+        "copy stages have distinct produced values");
+  plan.results.push_back(a);
+  plan.results.push_back(b);
+  validate_program(plan);
+  RunPlan run(std::move(plan));
+  auto results = run.run();
+  same(results[0], results[2], "external state identity copy");
+  same(results[1], results[3], "shared state result copy");
+}
+
+void forest_validation() {
+  auto x = tensor({2}, {1, 2});
+  auto shared = x;
+  constexpr size_t depth = 2048, count = 64;
+  for (size_t i = 0; i < depth; ++i) shared = exp(shared);
+  ComputationGraph graph;
+  const auto common = graph.lower(shared);
+  std::vector<IOpPtr> roots;
+  for (size_t i = 0; i < count; ++i)
+    roots.push_back(graph.lower(shared + tensor(static_cast<float>(i))));
+  roots.push_back(common);
+  roots.push_back(roots.front());
+  const auto order = schedule_detail::validate_forest(roots);
+  check(order.size() == depth + 1 + 2 * count,
+        "forest validates each shared node once and retains distinct roots");
+  check(order[depth] == common && order.back() == roots[count - 1],
+        "forest validation retains dependency and root order");
+  check(schedule_detail::validate_forest({}).empty(), "empty IOp forest is valid");
+  auto bad = std::make_shared<IOp>(*roots.front());
+  roots.push_back(bad);
+  bad->shape = {3};
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with invalid result shape");
+  bad->shape = {2};
+  bad->dtype = Dtype::INT;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with invalid dtype");
+  bad->dtype = Dtype::FLOAT;
+  bad->src[0] = nullptr;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with null source");
+  bad->src[0] = bad;
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "later forest root with cycle");
+  bad->src[0] = common; // break the test's owning cycle
+  roots.push_back(nullptr);
+  rejects<std::invalid_argument>([&] { schedule_detail::validate_forest(roots); },
+                                 "null later forest root");
+}
+
+void metadata_only_materializations() {
+  auto x = tensor({1}, {2});
+  auto expanded = exp(expand(x, {1024 * 1024}));
+  for (auto backend : {genType::C, genType::CUDA}) {
+    GenerateOptions options;
+    options.backend = backend;
+    auto plan = plan_program({expanded, sum(expanded)}, options);
+    plan.results.push_back(append_program_copy(plan, plan.results[0], options));
+    validate_program(plan);
+    size_t placeholders = 0;
+    for (const auto &stage : plan.stages)
+      for (const auto &binding : stage.kernel.bindings) {
+        const auto id = stage.binding_values[binding.argument_index];
+        if (binding.role != BufferRole::Input || plan.values[id].input)
+          continue;
+        ++placeholders;
+        check(binding.input->numel == 1024 * 1024 &&
+                  std::holds_alternative<float *>(binding.input->data) &&
+                  std::get<float *>(binding.input->data) == nullptr,
+              "materialization and copy metadata allocate no host array");
+      }
+    check(placeholders >= 2, "large intermediate is shared by reduction and copy");
+  }
+}
+
+void validation() {
+  auto x = tensor({2}, {1, 2});
+  auto y = x + tensor(1.0f);
+  auto valid = plan_program({y, sum(y)});
+  auto bad = valid;
+  bad.stages[0].binding_values.pop_back();
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "missing binding mapping");
+  bad = plan_program({y, y + tensor(2.0f)});
+  bad.stages[0].binding_values[0] = bad.results[1];
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "future value read");
+  bad = valid;
+  bad.stages[0].binding_values.back() = 0;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "overwrite external input");
+  bad = valid;
+  bad.stages[1].binding_values.back() = valid.results[0];
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "overwrite intermediate");
+  bad = valid;
+  bad.stages[0].kernel.bindings[0].byte_size += sizeof(float);
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "invalid binding byte size");
+  bad = valid;
+  bad.stages[0].kernel.bindings[0].argument_index += 1;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "invalid argument order");
+  bad = valid;
+  bad.results.push_back(no_value);
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "absent result");
+  bad = valid;
+  bad.values.push_back({{1}, {}});
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "unproduced value");
+  auto other = tensor({2}, {1, 2});
+  bad = valid;
+  bad.values[0].input = other;
+  rejects<std::invalid_argument>([&] { validate_program(bad); }, "wrong external identity");
+  GenerateOptions unsupported;
+  unsupported.backend = genType::ASM;
+  rejects<std::invalid_argument>([&] { (void)plan_program({y}, unsupported); }, "unsupported backend");
+  unsupported.backend = genType::C;
+  unsupported.schedule = ScheduleMode::Default;
+  rejects<std::invalid_argument>([&] { (void)plan_program({y}, unsupported); }, "unsupported schedule");
+  rejects<std::invalid_argument>([&] { (void)plan_program({nullptr}); }, "null root");
+  rejects<std::invalid_argument>([&] { (void)append_program_copy(valid, no_value); }, "absent copy source");
+  auto none = plan_program({});
+  check(none.values.empty() && none.stages.empty() && none.results.empty(), "empty forest is valid");
+  validate_program(valid);
+  check(valid.results.size() == 2, "invalid copies do not change valid original plan");
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    for (int i = 1; i < argc; ++i) {
+      std::string argument = argv[i];
+      if (argument == "--work-root" && i + 1 < argc)
+        jit_options.work_root = argv[++i];
+      else if (argument == "--cc" && i + 1 < argc)
+        jit_options.compiler = argv[++i];
+      else
+        throw std::invalid_argument("unknown or incomplete argument: " + argument);
+    }
+    if (jit_options.work_root.empty())
+      throw std::invalid_argument("--work-root is required");
+    std::filesystem::create_directories(jit_options.work_root);
+    shared_forward();
+    training_forest();
+    numerical_edges();
+    copy_results();
+    forest_validation();
+    metadata_only_materializations();
+    validation();
+    std::cout << "Program plan: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "Program plan failure: " << error.what() << '\n';
+    return 1;
+  }
+}

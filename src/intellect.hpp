@@ -16,6 +16,7 @@
 #include "function.hpp"
 #include "autograd.hpp"
 #include "nn.hpp"
+#include "resident_training.hpp"
 #include "viz/viz.hpp"
 
 

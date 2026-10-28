@@ -42,6 +42,9 @@ struct Plan {
   // Per kernel: (function input, binding argument_index) for each input
   // placeholder it reads. Other input bindings are tensors fn closed over.
   std::vector<std::vector<std::pair<size_t, size_t>>> arguments;
+  // Per kernel: (earlier output, binding argument_index). These are internal
+  // reads, distinct from caller inputs and live captured tensors.
+  std::vector<std::vector<std::pair<size_t, size_t>>> dependencies;
   std::uint64_t last_used = 0;
 };
 
@@ -76,19 +79,61 @@ struct CompiledFunction::Impl {
       reject("the function returned no tensors");
     Plan plan;
     plan.input_shapes = std::move(shapes);
+    TensorList materialized(outputs.size());
+    const bool reuse = options.reuse_outputs &&
+        options.compile.device.value_or(Device::cpu()) == Device::cpu() &&
+        options.compile.backend.value_or(Backend::C) == Backend::C;
     for (size_t i = 0; i < outputs.size(); i++) {
       if (!outputs[i])
         reject("output " + std::to_string(i) + " is null");
       viz::Scope output("output " + std::to_string(i));
-      Kernel kernel = Kernel::compile(outputs[i], options.compile);
+      auto expression = outputs[i];
+      size_t producer = i;
+      // A nonempty-axis reduction already materializes its nonleaf operand
+      // before consuming it. Keep that rounding boundary and reduction order;
+      // do not introduce materialization into arbitrary elementwise consumers.
+      if (reuse && expression->op == Op::REDUCE &&
+          expression->src.size() == 1 && !expression->reduction.axes.empty()) {
+        for (size_t j = 0; j < i; ++j) {
+          if (expression->src[0] != outputs[j] ||
+              outputs[j]->op == Op::ARRAY || outputs[j]->op == Op::CONST)
+            continue;
+          const auto &bindings = plan.kernels[j].generated().bindings;
+          // Keep expressions without ARRAY inputs on the original folding path.
+          if (std::none_of(bindings.begin(), bindings.end(), [](const auto &b) {
+                return b.role == BufferRole::Input;
+              }))
+            continue;
+          producer = j;
+          if (!materialized[j])
+            materialized[j] = zeros(outputs[j]->shape);
+          // Clone only the reduction root; caller-owned graphs stay untouched.
+          auto reduction = tensor(0.0f);
+          reduction->op = expression->op;
+          reduction->shape = expression->shape;
+          reduction->strides = expression->strides;
+          reduction->numel = expression->numel;
+          reduction->reduction = expression->reduction;
+          reduction->src = {materialized[j]};
+          expression = std::move(reduction);
+          break;
+        }
+      }
+      Kernel kernel = Kernel::compile(expression, options.compile);
       std::vector<std::pair<size_t, size_t>> arguments;
-      for (const auto &b : kernel.generated().bindings)
+      std::vector<std::pair<size_t, size_t>> dependencies;
+      for (const auto &b : kernel.generated().bindings) {
+        if (producer < i && b.role == BufferRole::Input &&
+            b.input == materialized[producer])
+          dependencies.emplace_back(producer, b.argument_index);
         for (size_t j = 0; b.role == BufferRole::Input && j < placeholders.size(); j++)
           if (b.input == placeholders[j])
             arguments.emplace_back(j, b.argument_index);
+      }
       plan.output_shapes.push_back(outputs[i]->shape);
       plan.kernels.push_back(std::move(kernel));
       plan.arguments.push_back(std::move(arguments));
+      plan.dependencies.push_back(std::move(dependencies));
     }
     return plan;
   }
@@ -120,13 +165,19 @@ struct CompiledFunction::Impl {
   }
 
   // Every tensor the plan reads on this call, so outputs can be checked
-  // against all kernels: a later kernel must not see an earlier one's output.
+  // against all kernels before any writes. Internal dependency placeholders
+  // are excluded; output/output overlap is checked separately.
   static std::vector<Storage> reads(const Plan &plan, const TensorList &inputs) {
     std::vector<Storage> result;
     for (size_t k = 0; k < plan.kernels.size(); k++) {
       const auto &bindings = plan.kernels[k].generated().bindings;
       for (const auto &b : bindings) {
         if (b.role != BufferRole::Input)
+          continue;
+        const auto &dependencies = plan.dependencies[k];
+        if (std::any_of(dependencies.begin(), dependencies.end(), [&](auto d) {
+              return d.second == b.argument_index;
+            }))
           continue;
         const Tensor *t = b.input.get();
         for (auto [input, index] : plan.arguments[k])
@@ -166,6 +217,8 @@ struct CompiledFunction::Impl {
       Unbind unbind{kernel};
       for (auto [input, index] : plan.arguments[k])
         kernel.bind_input(index, std::shared_ptr<const Tensor>(inputs[input]));
+      for (auto [output, index] : plan.dependencies[k])
+        kernel.bind_input(index, std::shared_ptr<const Tensor>(outputs[output]));
       kernel.run_into(outputs[k]->values());
     }
   }

@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-static const char *usage = "usage: function_jit [--cuda] [--device INDEX] [--iterations N]\n";
+static const char *usage = "usage: function_jit [--cuda] [--device INDEX] [--iterations N] [--require]\n";
 
 // A layer norm followed by log-softmax: several small launches per call on CUDA.
 static TensorList layer(const TensorList &in, const std::shared_ptr<Tensor> &gain) {
@@ -70,12 +70,14 @@ static double resident_us(int ordinal, bool graphs, int iterations, size_t &laun
 }
 
 int main(int argc, char **argv) {
-  bool use_cuda = false;
+  bool use_cuda = false, required = false;
   int ordinal = 0, iterations = 2000;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--cuda") {
       use_cuda = true;
+    } else if (arg == "--require") {
+      required = true;
     } else if ((arg == "--device" || arg == "--iterations") && i + 1 < argc) {
       std::string value = argv[++i];
       int &target = arg == "--device" ? ordinal : iterations;
@@ -99,7 +101,7 @@ int main(int argc, char **argv) {
       return 0;
     if (auto available = CudaJitKernel::availability(ordinal); !available.available) {
       std::cout << "cuda skipped: " << available.reason << '\n';
-      return 77;
+      return required ? 1 : 77;
     }
     size_t launches = 0;
     double direct = resident_us(ordinal, false, iterations, launches);
