@@ -229,8 +229,12 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         indent_level--;
         emit("}");
       }
-      if (tree && u->src[0] == tree_loop)
+      if (tree && u->src[0] == tree_loop) {
         tree_combine(val(tree_acc), at, tree_op, lanes, split, entry_name, emit);
+        // All shuffles and barriers have finished. Only the result lane runs
+        // mean's division and any row epilogue before storing the output.
+        emit("if (lane != 0u) return;");
+      }
       break;
     case Op::IADD:
     case Op::IMUL:
@@ -546,7 +550,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     } else if (s.kind == ScheduleKind::CudaTreeReduction) {
       const auto &reduce = stage.compute;
       int t = s.reduction_chunk;
-      if (!reduce || reduce->op != Op::REDUCE || stage.value != reduce ||
+      if (!reduce || reduce->op != Op::REDUCE || stage.value->shape != reduce->shape ||
           s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 1024 || (t & (t - 1)) ||
           s.output_block != tree_reduction_schedule(t).output_block)
         throw std::invalid_argument("CUDA: unsupported tree reduction schedule");

@@ -34,8 +34,8 @@ struct ProgramPlan {
   std::vector<ValueId> results;
 };
 
-// C and CUDA Baseline only. Shared lowering/optimization retains arithmetic
-// order; every distinct requested expression is a materialization boundary.
+// C and CUDA. Shared lowering/optimization retains the selected schedule's
+// numerical semantics; requested expressions stay materialization boundaries.
 // No caller Tensor graph or storage is modified. An empty forest is valid.
 // Executors validate the completed program once, after all copies/results have
 // been appended; callers editing a plan may also explicitly validate_program.

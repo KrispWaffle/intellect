@@ -134,7 +134,7 @@ void edges() {
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported program backend");
   bad = options; bad.cuda.stage_timing = true;
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "CPU rejects CUDA controls");
-  bad = options; bad.graph = GraphCompileOptions{}; bad.graph->schedule = ScheduleMode::Default;
+  bad = options; bad.graph = GraphCompileOptions{}; bad.graph->schedule = static_cast<ScheduleMode>(-1);
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported schedule");
   auto p = tensor({1}, {2});
   auto plan = plan_program({p + tensor(1.0f)}, generate_options(options));

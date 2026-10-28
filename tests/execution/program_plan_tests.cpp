@@ -152,6 +152,59 @@ void shared_forward() {
           "CUDA stage retains its ordinary launch metadata");
 }
 
+void scheduled_forests() {
+  auto x = zeros({3, 65});
+  for (size_t i = 0; i < x->values().size(); ++i)
+    x->values()[i] = 0.125f * static_cast<float>(i % 17 + 1);
+  auto rows = mean(x, {1}, true);
+  auto denominator = sqrt(rows + tensor(0.25f));
+  TensorList roots{rows, denominator, x / denominator, denominator};
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    GenerateOptions selected;
+    selected.schedule = mode;
+    auto plan = plan_program(roots, selected);
+    check(count_op(plan, Op::REDUCE) == 1,
+          "scheduled forest computes shared requested reduction once");
+    check(plan.results[1] == plan.results[3], "scheduled duplicate roots share a value");
+    check(plan.results[0] != plan.results[1], "scheduled requested reduction remains available");
+    const auto copied = append_program_copy(plan, plan.results[1], selected);
+    plan.results.push_back(copied);
+    auto actual = RunPlan(std::move(plan)).run();
+    for (size_t i = 0; i < roots.size(); ++i) {
+      auto baseline = JitKernel::compile(roots[i], {}, jit_options);
+      same(actual[i], baseline.run(), "scheduled shared CPU result");
+    }
+    same(actual.back(), actual[1], "scheduled result copy");
+
+    selected.backend = genType::CUDA;
+    auto device = plan_program(roots, selected);
+    validate_program(device);
+    size_t trees = 0;
+    for (const auto &stage : device.stages)
+      for (const auto &local : stage.kernel.plan.stages)
+        trees += local.schedule.kind == ScheduleKind::CudaTreeReduction;
+    check(trees == (mode == ScheduleMode::Fast ? 1u : 0u),
+          "shared CUDA program selects tree sums only in Fast");
+    check(count_op(device, Op::REDUCE) == 1, "scheduled CUDA shared reduction is not duplicated");
+  }
+
+  // A returned matmul cannot disappear into a separately requested epilogue.
+  auto w = tensor({65, 1}, std::vector<float>(65, 0.5f));
+  auto product = matmul(x, w), shifted = product + tensor(0.25f);
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    GenerateOptions selected;
+    selected.schedule = mode;
+    auto pinned = plan_program({product, shifted, shifted}, selected);
+    check(count_op(pinned, Op::MATMUL) == 1, "requested matmul remains shared");
+    compare({product, shifted, shifted}, selected, "requested matmul and epilogue");
+    auto fused = plan_program({shifted}, selected);
+    check(fused.stages.size() == 1 &&
+              fused.stages[0].kernel.plan.stages[0].compute->op == Op::MATMUL,
+          "unshared matmul bias uses selected fusion policy");
+    compare({shifted}, selected, "fused program matmul bias");
+  }
+}
+
 void training_forest() {
   auto x = tensor({2, 2}, {1, -2, 3, 0.5f});
   auto w = tensor({2, 2}, {0.1f, 0.25f, -0.5f, 0.125f});
@@ -322,7 +375,7 @@ void validation() {
   unsupported.backend = genType::ASM;
   rejects<std::invalid_argument>([&] { (void)plan_program({y}, unsupported); }, "unsupported backend");
   unsupported.backend = genType::C;
-  unsupported.schedule = ScheduleMode::Default;
+  unsupported.schedule = static_cast<ScheduleMode>(-1);
   rejects<std::invalid_argument>([&] { (void)plan_program({y}, unsupported); }, "unsupported schedule");
   rejects<std::invalid_argument>([&] { (void)plan_program({nullptr}); }, "null root");
   rejects<std::invalid_argument>([&] { (void)append_program_copy(valid, no_value); }, "absent copy source");
@@ -348,6 +401,7 @@ int main(int argc, char **argv) {
       throw std::invalid_argument("--work-root is required");
     std::filesystem::create_directories(jit_options.work_root);
     shared_forward();
+    scheduled_forests();
     training_forest();
     numerical_edges();
     copy_results();

@@ -15,8 +15,9 @@ struct ResidentProgramInfo {
 };
 
 // An opt-in training session with owned persistent parameter/optimizer buffers.
-// Calls are not concurrent. Supports exact SGD/Adam instances with C or CUDA
-// Baseline scheduling. Existing Tensor::values() continues to expose host data.
+// Calls are not concurrent. Supports exact SGD/Adam instances with C or CUDA.
+// Baseline is the default schedule; Default and Fast are explicit choices.
+// Existing Tensor::values() continues to expose host data.
 //
 // Construction uploads the host checkpoint. Each call reads fresh batch inputs
 // and returns the pre-update loss, then commits every parameter/state update

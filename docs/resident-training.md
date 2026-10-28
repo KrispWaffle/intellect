@@ -78,11 +78,29 @@ new graph or shape.
 
 ## Supported configurations
 
-The initial implementation supports exact built-in `nn::SGD` and `nn::Adam`
-instances, CPU/C and CUDA, and `ScheduleMode::Baseline`. Custom optimizer
-subclasses, LLVM/assembly program execution, the Default schedule and CUDA
+Resident training supports exact built-in `nn::SGD` and `nn::Adam` instances,
+CPU/C and CUDA, and all three schedule modes. `Baseline` remains the default.
+Set the schedule explicitly on either `Optimizer::compile` or
+`nn::compile_resident`:
+
+```cpp
+CompileOptions options = Device::cuda();
+options.graph.emplace();
+options.graph->schedule = ScheduleMode::Fast;
+auto train = nn::compile_resident(optimizer, loss, options);
+```
+
+`Default` preserves the strict arithmetic order while using eligible fusion,
+tiled matmuls and exact CUDA tree min/max reductions. `Fast` additionally
+uses CUDA tree sum/mean reductions. Their reassociation can change losses,
+gradients, optimizer state and the training trajectory; it is an explicit
+choice. On CPU, `Fast` has the same behavior as `Default`. Requested outputs
+and values shared by several outputs remain materialized, so scheduling does
+not duplicate the shared forward computation.
+
+Custom optimizer subclasses, LLVM/assembly program execution and CUDA
 autotuning are rejected explicitly. Existing APIs retain their wider backend
-and scheduling support.
+support.
 
 CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
 to capture the complete stage sequence; the two buffer parities have separate
@@ -118,8 +136,9 @@ one wait for the whole upload batch. This requires a host snapshot of each
 external input and a host comparison on each call. Explicit `upload_state()`
 always refreshes all state targets together, including after a buffer swap.
 
-Floating-point operation and reduction order remain part of the correctness
-contract. This path does not enable fast math or reassociation. Performance
+Floating-point operation and reduction order remain part of the selected
+schedule's correctness contract. Only explicit `Fast` CUDA sum/mean reductions
+permit reassociation; no mode enables fast math or FMA contraction. Performance
 depends on the amount of shared work and transfer overhead; small programs may
 cost more than the existing host path. Measure warmed complete calls in the
 target environment, and include explicit checkpoint costs when the application

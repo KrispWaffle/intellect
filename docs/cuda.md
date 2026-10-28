@@ -470,7 +470,10 @@ Scalar stages compute one output per GPU thread, with reduction and matmul
 inner loops sequential in row-major order. `GenerateOptions::schedule` defaults
 to `ScheduleMode::Baseline`, where every stage is scalar. `ScheduleMode::Default`
 fuses a direct matmul bias add and selects a strict 16x16x16 shared-memory tile
-for large ordinary 2D matmuls. Explicit tile16 plans also support batched and
+for large ordinary 2D matmuls. It also fuses same-shape elementwise chains after
+reductions, so row operations such as `sqrt(mean + eps)` and `log(sum)` run
+once per row before broadcasting. See [reduction epilogues](performance.md#reduction-epilogues).
+Explicit tile16 plans also support batched and
 broadcast matmul with rank >= 2 operands, positive K and a nonempty output;
 only automatic `Default` batch selection remains deferred. Each tiled output
 still accumulates in ascending K, so results match the scalar schedule bit for
@@ -552,6 +555,8 @@ Automatic selection, in `Default` for min/max and in `Fast` for every kind:
 The runtime requires the plan for tree reductions and checks their geometry:
 `ceil(output_numel / output_block) * reduction_blocks` blocks of
 `output_block * reduction_chunk` threads and no dynamic shared memory.
+Only the final result lane performs mean's division and any fused epilogue,
+after all shuffles, barriers and split-block partials have completed.
 
 ## Timings and finite benchmark
 

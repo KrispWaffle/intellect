@@ -163,13 +163,22 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 
-std::vector<IOpPtr> partition(const IOpPtr &root,
+std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions) {
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
-  std::unordered_map<const IOp *, const IOp *> owner{{root.get(), root.get()}};
+  // Propagate ownership through the single-consumer epilogue chain. The
+  // reduction's operands still need materialization, but its epilogue does not.
+  for (const auto &node : order)
+    for (const auto &source : node->src)
+      if (auto fused = fused_owner.find(source.get());
+          fused != fused_owner.end() && node.get() != fused->second)
+        fused_owner[node.get()] = fused->second;
+  std::unordered_map<const IOp *, const IOp *> owner;
+  for (const auto &root : roots)
+    owner.emplace(root.get(), root.get());
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     const IOp *node = it->get();
     if (is_leaf(*node))
@@ -183,9 +192,9 @@ std::vector<IOpPtr> partition(const IOpPtr &root,
     for (const auto &s : node->src) {
       if (is_leaf(*s))
         continue;
-      if (auto fused = fusions.find(node);
-          fused != fusions.end() && fused->second == s) {
-        owner[s.get()] = node;
+      if (auto fused = fused_owner.find(s.get());
+          fused != fused_owner.end() && fused->second == stage) {
+        owner[s.get()] = stage;
         continue;
       }
       auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
@@ -203,15 +212,14 @@ std::vector<IOpPtr> partition(const IOpPtr &root,
 }
 
 Fusions select_fusions(const GraphInfo &graph,
-                        const std::vector<IOpPtr> &baseline) {
+                        const std::vector<IOpPtr> &baseline,
+                        bool include_prefixes = false) {
   std::unordered_set<const IOp *> boundaries;
   for (const auto &node : baseline)
     boundaries.insert(node.get());
   Fusions result;
   for (const auto &node : graph.order) {
-    if (node->op != Op::ADD)
-      continue;
-    for (size_t side = 0; side < 2; side++) {
+    if (node->op == Op::ADD) for (size_t side = 0; side < 2; side++) {
       const auto &compute = node->src[side];
       const auto &bias = node->src[1 - side];
       if (compute->op != Op::MATMUL || compute->shape != node->shape ||
@@ -223,8 +231,44 @@ Fusions select_fusions(const GraphInfo &graph,
       result.emplace(node.get(), compute);
       break;
     }
+    if (result.count(node.get()))
+      continue;
+    const bool unary = node->op == Op::EXP || node->op == Op::LOG ||
+                       node->op == Op::SQRT;
+    const bool binary = node->op == Op::ADD || node->op == Op::SUB ||
+                        node->op == Op::MUL || node->op == Op::DIV ||
+                        node->op == Op::MINIMUM || node->op == Op::MAXIMUM ||
+                        node->op == Op::CMPLT || node->op == Op::CMPEQ;
+    if (!unary && !binary)
+      continue;
+    for (size_t side = 0; side < node->src.size(); ++side) {
+      const auto &source = node->src[side];
+      auto prefix = result.find(source.get());
+      auto compute = prefix == result.end() ? source : prefix->second;
+      if (compute->op != Op::REDUCE || compute->reduction.axes.empty() ||
+          source->shape != node->shape || graph.consumers.at(source.get()) != 1)
+        continue;
+      if (binary) {
+        const auto &other = node->src[1 - side];
+        if (!is_leaf(*other) && !boundaries.count(other.get()))
+          continue;
+      }
+      result.emplace(node.get(), compute);
+      break;
+    }
   }
-  return result;
+  if (include_prefixes)
+    return result;
+  // Keep only the endpoint of each chain. Prefixes remain available above so
+  // validation can also accept an explicitly chosen shorter epilogue.
+  auto endpoints = result;
+  for (const auto &[value, compute] : result)
+    if (compute->op == Op::REDUCE)
+      for (const auto &source : value->src)
+        if (auto prefix = result.find(source.get());
+            prefix != result.end() && prefix->second == compute)
+          endpoints.erase(source.get());
+  return endpoints;
 }
 
 using BufferMap = std::unordered_map<const IOp *, size_t>;
@@ -352,11 +396,12 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
 
 // Blocked schedules cover one unfused compute with a nonempty recurrence; empty
 // outputs and domains keep the scalar schedule's constant lowering.
-void validate_blocked(const StagePlan &stage, const std::string &what) {
+void validate_blocked(const StagePlan &stage, const std::string &what,
+                       bool epilogue = false) {
   const auto &s = stage.schedule;
   if (s.tile_m || s.tile_n || s.tile_k)
     throw std::invalid_argument(what + " schedule must have zero tile dimensions");
-  if (!stage.compute || stage.compute != stage.value)
+  if (!stage.compute || (!epilogue && stage.compute != stage.value))
     throw std::invalid_argument(what + " schedule needs an unfused matmul or reduction");
   int count = stage.compute->op == Op::MATMUL
                   ? stage.compute->src[0]->shape.back()
@@ -400,7 +445,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("unsupported CUDA tree reduction threads or block");
     if (b < 1 || b > 32 || (b & (b - 1)) || (b > 1 && s.output_block != 1))
       throw std::invalid_argument("unsupported CUDA tree reduction block split");
-    validate_blocked(stage, "CUDA tree reduction");
+    validate_blocked(stage, "CUDA tree reduction", true);
     // Split partials live in module memory sized by the output count.
     if (b > 1 && checked_numel(stage.value->shape) > 65536 / b)
       throw std::invalid_argument("CUDA tree reduction split has too many outputs");
@@ -478,17 +523,41 @@ std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roo
   return validate_graph(roots).order;
 }
 
+std::vector<IOpPtr> schedule_detail::partition_forest(
+    std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
+    genType backend, ScheduleMode mode) {
+  check_backend(backend);
+  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
+      mode != ScheduleMode::Fast)
+    throw std::invalid_argument("unknown schedule mode");
+  auto stages = partition(roots, order, {});
+  if (mode != ScheduleMode::Baseline) {
+    GraphInfo graph;
+    graph.order = order;
+    for (const auto &node : order)
+      for (const auto &source : node->src)
+        ++graph.consumers[source.get()];
+    // Returning a value is another consumer: fusion must not swallow a result
+    // that the program exposes, even if it also feeds another output.
+    for (const auto &root : roots)
+      ++graph.consumers[root.get()];
+    stages = partition(roots, order, select_fusions(graph, stages));
+  }
+  std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
+  return stages;
+}
+
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   check_backend(backend);
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
-  auto stages = partition(root, graph.order, {});
+  auto stages = partition({&root, 1}, graph.order, {});
   Fusions fusions;
   if (mode != ScheduleMode::Baseline) {
     fusions = select_fusions(graph, stages);
-    stages = partition(root, graph.order, fusions);
+    stages = partition({&root, 1}, graph.order, fusions);
   }
   KernelPlan plan;
   plan.root = root;
@@ -503,7 +572,8 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     stage.destination_buffer = plan.buffer_specs.size();
     stage.schedule = select_schedule(stage, backend, mode, stage.reason);
     if (stage.compute && stage.compute != stage.value)
-      stage.reason += "; fused matmul bias";
+      stage.reason += stage.compute->op == Op::REDUCE
+                          ? "; fused reduction epilogue" : "; fused matmul bias";
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
@@ -522,11 +592,13 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   std::unordered_set<const IOp *> members;
   for (const auto &node : graph.order)
     members.insert(node.get());
-  const auto baseline = partition(plan.root, graph.order, {});
+  const auto baseline = partition({&plan.root, 1}, graph.order, {});
+  const auto candidates = select_fusions(graph, baseline, true);
   std::unordered_set<const IOp *> baseline_boundaries;
   for (const auto &node : baseline)
     baseline_boundaries.insert(node.get());
   Fusions fusions;
+  std::unordered_set<const IOp *> fused_computes;
   for (const auto &stage : plan.stages) {
     if (!stage.value || !members.count(stage.value.get()))
       throw std::invalid_argument("stage value is not in the root graph");
@@ -539,8 +611,18 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       throw std::invalid_argument("stage compute is not a graph matmul, reduction or movement");
     if (stage.value == stage.compute)
       continue;
+    if (!fused_computes.insert(stage.compute.get()).second)
+      throw std::invalid_argument("duplicate fused compute");
     const auto &value = stage.value;
     const auto &compute = stage.compute;
+    if (compute->op == Op::REDUCE) {
+      auto candidate = candidates.find(value.get());
+      if (candidate == candidates.end() || candidate->second != compute)
+        throw std::invalid_argument("invalid reduction epilogue");
+      if (!fusions.emplace(value.get(), compute).second)
+        throw std::invalid_argument("duplicate fused stage");
+      continue;
+    }
     if (value->op != Op::ADD || compute->op != Op::MATMUL ||
         value->shape != compute->shape || graph.consumers.at(compute.get()) != 1)
       throw std::invalid_argument("invalid matmul bias epilogue");
@@ -557,7 +639,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
   }
-  auto expected_stages = partition(plan.root, graph.order, fusions);
+  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))

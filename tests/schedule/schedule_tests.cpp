@@ -546,6 +546,34 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
     check((std::isnan(a[i]) && std::isnan(b[i])) ||
           std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]), name + " element " + std::to_string(i));
 }
+static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
+  HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
+  for (size_t i = 0; i < input.values.size(); ++i)
+    input.values[i] = static_cast<float>(i % 13 + 1) / 16.0f;
+  auto x = std::make_shared<Tensor>(input.shape, input.values);
+  auto means = host_reduce(input, ReduceKind::Mean, {1}, true);
+  auto denominator = sqrt(mean(x, {1}, true) + tensor(0.25f));
+  auto ordered = tensor(3.0f) / (tensor(8.0f) - mean(x, {1}, true));
+  auto expected_denominator = means, expected_ordered = means;
+  for (size_t i = 0; i < means.values.size(); ++i) {
+    expected_denominator.values[i] = std::sqrt(means.values[i] + 0.25f);
+    expected_ordered.values[i] = 3.0f / (8.0f - means.values[i]);
+  }
+  const std::pair<TensorPtr, HostTensor> cases[] = {
+    {denominator, expected_denominator}, {ordered, expected_ordered},
+    {x / denominator, host_binary('/', input, expected_denominator)},
+  };
+  for (auto backend : {genType::C, genType::LLVM}) {
+    const auto &compiler = backend == genType::C ? cc : clang;
+    if (compiler.compiler.empty()) continue;
+    for (const auto &[root, expected] : cases)
+      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        GenerateOptions options{backend}; options.schedule = mode;
+        auto kernel = JitKernel::compile(generate(root, options), compiler);
+        equal_bits(kernel.run(), expected.values, "native reduction epilogue");
+      }
+  }
+}
 template<class F> static void fails_with(F f, const std::string &expected) {
   try { f(); } catch (const std::exception &e) {
     check(std::string(e.what()).find(expected) != std::string::npos, "expected " + expected + ": " + e.what());
@@ -708,6 +736,83 @@ static void tree_policy() {
   check(warp.grid_x == 9 && warp.block_x == 256, "one-warp outputs pack eight to a block");
   rejects([&] { plan(sum(rows, {1}), genType::CUDA, static_cast<ScheduleMode>(3)); }, "mode past Fast");
 }
+static void reduction_epilogues() {
+  auto array = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  auto x = array({3, 64}), eps = array({3, 1});
+  const TensorPtr roots[] = {
+    log(sum(x, {1}, true)), sqrt(mean(x, {1}, true) + eps),
+    tensor(3.0f) / (tensor(8.0f) - mean(x, {1}, true)),
+    sqrt(mean(array({2, 3, 4}), {0, 2}) + tensor(0.25f)),
+    sqrt(sum(array({3, 0}), {1}) + tensor(0.25f)),
+    sqrt(mean(array({3, 0}), {1}) + tensor(0.25f)),
+    sqrt(sum(array({0, 64}), {1}) + tensor(0.25f)),
+  };
+  for (const auto &root : roots) {
+    ComputationGraph graph;
+    auto lowered = graph.lower(root);
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        auto plan = plan_stages(lowered, backend, mode);
+        check(plan.stages.size() == 1, "same-shape reduction epilogue has one stage");
+        const auto &stage = plan.stages[0];
+        check(stage.value == lowered && stage.compute && stage.compute->op == Op::REDUCE &&
+              stage.compute->shape == stage.value->shape && stage.compute != stage.value,
+              "reduction epilogue retains the reduction and row shape");
+        validate_plan(plan, backend);
+        Linearizer lin; lin.linearize(plan);
+        validate_stages(lin, "reduction_epilogue");
+        check(lin.stage_specs.size() == (checked_numel(root->shape) ? 1u : 0u),
+              "empty reduction epilogue has no writes");
+        if (backend == genType::CUDA) generate_cuda(plan, "epilogue");
+      }
+  }
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    ComputationGraph graph;
+    auto row = sqrt(mean(x, {1}, true) + eps);
+    auto expanded = plan_stages(graph.lower(x / row), genType::CUDA, mode);
+    check(expanded.stages.size() == 2 && expanded.stages[0].value->shape == std::vector<int>({3, 1}) &&
+          expanded.stages[0].compute->op == Op::REDUCE && !expanded.stages[1].compute,
+          "epilogue stops before broadcasting to elements");
+    Linearizer lin; lin.linearize(expanded);
+    check(lin.stage_specs[0].output_numel == 3 && lin.stage_specs[1].output_numel == 192,
+          "sqrt is computed once per row before elementwise division");
+    size_t row_sqrts = 0, element_sqrts = 0;
+    for (size_t i = 0; i < lin.stage_specs.size(); ++i)
+      for (size_t j = lin.stage_specs[i].instruction_begin; j < lin.stage_specs[i].instruction_end; ++j)
+        if (lin.iops[j]->op == Op::SQRT) (i ? element_sqrts : row_sqrts)++;
+    check(row_sqrts == 1 && element_sqrts == 0, "row sqrt is absent from the broadcast stage");
+
+    auto reduced = sum(x, {1}, true);
+    auto shared = plan_stages(graph.lower(log(reduced) + reduced), genType::CUDA, mode);
+    check(shared.stages.size() == 2 && shared.stages[0].value == shared.stages[0].compute,
+          "shared reduction stays materialized");
+    auto broadcast = plan_stages(graph.lower(x / sum(x, {1}, true)), genType::CUDA, mode);
+    check(broadcast.stages.size() == 2 && broadcast.stages[0].value == broadcast.stages[0].compute,
+          "broadcast operation is not a reduction epilogue");
+
+    // An explicitly shortened epilogue is legal. A later stage must not also
+    // claim its already-fused reduction as its own compute operation.
+    auto shorter = plan_stages(graph.lower(row), genType::CUDA, mode);
+    auto prefix = shorter.stages[0];
+    prefix.value = shorter.root->src[0];
+    shorter.buffer_specs.insert(shorter.buffer_specs.end() - 1,
+        {BufferRole::Scratch, prefix.value->shape, prefix.value});
+    shorter.stages[0].compute.reset();
+    shorter.stages[0].schedule = {};
+    shorter.stages[0].destination_buffer++;
+    shorter.stages[0].read_buffers = {prefix.destination_buffer};
+    shorter.stages.insert(shorter.stages.begin(), prefix);
+    validate_plan(shorter, genType::CUDA);
+    generate_cuda(shorter, "short_epilogue");
+    auto duplicate = shorter;
+    duplicate.stages[1].compute = prefix.compute;
+    duplicate.stages[1].schedule = prefix.schedule;
+    rejects_exactly<std::invalid_argument>([&] { validate_plan(duplicate, genType::CUDA); },
+        "two epilogues claim one reduction", "duplicate fused compute");
+  }
+}
 // Each field away from a legal tree schedule, and tree fields on other kinds.
 static void tree_tampering() {
   HostRandom rng(13);
@@ -786,6 +891,7 @@ int main(int argc, char **argv) {
       check(!require_llvm || !clang.compiler.empty(), "required LLVM compiler present");
       std::filesystem::create_directories(cc.work_root);
       native(cc, clang);
+      native_epilogues(cc, clang);
     } else {
       structure();
       invalid_plans();
@@ -794,6 +900,7 @@ int main(int argc, char **argv) {
       strict_legality();
       strict_tampering();
       tree_policy();
+      reduction_epilogues();
       tree_tampering();
     }
     std::cout << "Schedules: " << checks << " checks passed\n";
