@@ -1,5 +1,413 @@
 # Benchmarks
 
+## Adaptive CUDA comparisons
+
+`examples/adaptive_cuda_bench.py` compares a candidate with a baseline using
+fresh processes. The audit of `cffc13c` found that most noise was between
+processes. Increasing the number of samples inside one process cannot measure
+that variation. One repetition here launches a baseline process and a candidate
+process sequentially, in a seeded randomized order. Each contributes one median
+per buffer mode and timing metric. Inner samples are never pooled across processes.
+
+Build `example_cuda_bench` as described below. For a schedule comparison using
+one executable:
+
+```sh
+python examples/adaptive_cuda_bench.py --exe build/comparison/examples/cuda_bench \
+  --baseline-schedule baseline --schedule default \
+  --config benchmarks/adaptive-defaults.json --output-dir build/adaptive-results
+```
+
+Use the `Release/` subdirectory and `.exe` suffix for Visual Studio builds.
+For a revision comparison, add `--baseline-exe PATH` and select the **same
+schedule** on both sides, for example `--baseline-schedule default --schedule default`.
+Both executables must contain this worker's `--list` and `--cache-dir` protocol.
+An unmodified executable from `cffc13c` cannot be used directly. Build the same
+measurement code around each revision in separate worktrees. Keep the toolchain,
+device, input seed, and measurement settings fixed. The driver checks input
+shapes, expression, reference type, and case seed across all repetitions.
+
+`--list` inventories cases without CUDA execution. The default compares all
+listed cases and both `allocate` and `reuse` modes. `--mode` selects one mode;
+repeat `--case NAME` to request an explicit subset. The report records that
+selection. Cases missing from either executable get an explicit unresolvable row.
+`--smoke` reduces the configured sampling and repetition budgets and **retains
+every case**. Native `cuda_bench --suite smoke` also retains the complete catalog;
+its warmups and samples remain controlled by the native flags. Large cases can
+therefore reach a smoke time cap, and still appear as unresolvable. Exhausting
+the suite budget also writes an unresolvable row for every remaining case.
+
+### Stopping rule
+
+The driver uses a small set of checkpoints fixed before collection, with a
+Bonferroni error allocation across those looks. It does not repeatedly inspect
+an ordinary 95% interval. Each case's configured `error_rate` is divided by
+`number_of_checkpoints * number_of_metrics * 2`. The last factor covers baseline
+and candidate uncertainty. Each buffer mode contributes two metrics, GPU-event
+time and whole-call wall time. With both modes, there are four metrics.
+
+For each arm, sort its `n` process medians. Choose the largest one-based rank `r`
+such that `2 * P(Binomial(n, 0.5) < r)` fits that interval's error allocation.
+The interval is `[X[r], X[n-r+1]]`. If no rank fits, use `[0, infinity]`.
+These are exact order-statistic intervals for a positive population median;
+ties make coverage conservative. See
+[Stark's treatment of population-percentile intervals](https://www.stat.berkeley.edu/pub/users/stark/SticiGui/Text/confidenceIntervals.htm).
+The candidate/baseline ratio interval is
+`[candidate_low / baseline_high, candidate_high / baseline_low]`.
+The union bound covers all configured looks and metrics for that case, so early
+stopping does not increase the allocated error rate. This is a **per-case**
+guarantee, not a guarantee across the whole suite.
+
+At a checkpoint, a metric is `equivalent` only when its entire ratio interval
+lies strictly inside `[0.95, 1.05]` with the placeholder 5% band. An interval
+strictly below the band is `faster`; one strictly above is `slower`. Touching a
+boundary is unresolved. A resolved metric keeps its decision and checkpoint.
+A demonstrated slowdown stops the case immediately. Otherwise the runner stops
+when every eligible metric resolves, so a GPU improvement cannot hide a wall-time
+regression. Metrics that have not resolved at a repetition cap, time cap, worker
+timeout, or another metric's slowdown are explicitly `unresolvable`. An invalid
+or incorrect worker result is `failed` and invalidates the case's decisions.
+An incomplete pair of processes contributes no observations.
+
+The provisional `metric_floor_ms` is 0.020 ms. At a checkpoint, an unresolved metric
+whose baseline median of process medians is below this floor becomes
+`unresolvable`. This is a conservative eligibility policy, not an inference that
+all short kernels are unstable. The error allocation still counts every metric.
+GPU and wall eligibility are independent, so a short GPU event does not suppress
+its wall result. The supplied table includes sub-20us baseline GPU medians for
+`elementwise-256`, `elementwise-65537`, `matmul-7x13x11`, and
+`broadcast-31x47`, among others; their GPU results default to unresolvable when
+the new run also measures them below the floor. Set the floor to zero to disable
+this policy. Pilot-derived `unresolvable_metrics` entries can also exclude exact
+case/mode/metric/schedule combinations before launch. All excluded rows remain
+in the report and prevent a success exit for that case.
+
+The population being estimated is the median of **per-process medians**, not
+the mean latency or a tail percentile. Within each executable, process medians
+must be independent observations from the same distribution. Separate processes
+do not remove drift, thermal changes, or contention. Run on an idle machine with
+stable conditions; the statistical guarantee does not cover contaminated runs.
+Cross-metric or cross-executable independence is not needed by the union bound.
+
+### Configuration and caps
+
+Every adaptive runtime default remains provisional. The measured A/A floors
+below are advisory; they do not calibrate the adaptive
+stopping policy. The fixed-checkpoint A/A pilot described below still needs to
+run on lyrica. Copy `benchmarks/adaptive-defaults.json`, choose values before measuring,
+and pass `--config FILE`. Do not retune checkpoints or thresholds after looking
+at the data. Unknown keys, duplicate JSON keys, and invalid limits are errors.
+The `smoke` object overrides the normal profile; its stopping object is complete.
+
+| Config key | Placeholder default | Smoke override | Meaning |
+|---|---:|---:|---|
+| `stopping.relative_band` | 0.05 | 0.05 | Relative equivalence half-width |
+| `stopping.error_rate` | 0.05 | 0.05 | Total error budget per case |
+| `stopping.min_reps` | 10 | 10 | Earliest permitted checkpoint |
+| `stopping.max_reps` | 20 | 10 | Maximum process observations per executable |
+| `stopping.checkpoints` | `[10, 20]` | `[10]` | Only permitted decision looks; last must equal maximum |
+| `case_time_cap_s` | 40.08 | 20.04 | Elapsed seconds for one workload across all modes and both executables |
+| `suite_time_cap_s` | 1545.4 | 772.7 | Total collection budget, including catalog calls |
+| `process_timeout_s` | 20.04 | inherited | Maximum child lifetime, clipped to case and suite budgets |
+| `listing_timeout_s` | 20.04 | inherited | Timeout for GPU-free worker catalog calls |
+| `metric_floor_ms` | 0.020 | inherited | Baseline timings below this floor are unresolvable; zero disables |
+| `unresolvable_metrics` | `[]` | inherited | Explicit pilot-derived exclusions, with reasons and schedule identities |
+| `warmups` | 3 | 1 | Checked warmup calls in each process |
+| `samples` | 15 | 3 | Checked inner calls whose median is one process observation |
+| `order_seed` | 20261029 | inherited | Reproducible randomized baseline/candidate order |
+| `driver_cache_max_bytes` | 1073741824 | inherited | CUDA driver cache capacity |
+
+The evidence summary is saved in `benchmarks/lyrica-provisional.json`. It records
+the user-supplied `cffc13c` versus `05829a9` scout digest on an RTX 5070,
+Ryzen 7 7800X3D, CUDA 13.3, with unpinned clocks. Its 702 rows used 10 independent
+process repetitions per side, except throughput's 5. The reported spreads are
+min..max ranges of process medians, **not confidence intervals**. Their overlap
+does not establish equivalence. That comparison had no baseline for the new #19
+reduction cases or #20 PyTorch cases; the latter were listed, not measured.
+
+These defaults are budget choices with explicit derivations:
+
+- Ten minimum reps retains the scout's observation count; the second checkpoint
+  and ceiling at twenty are a provisional doubling allowance. Neither is a
+  sample-size estimate from the reported ranges. With two looks, four metrics,
+  and two arms, the 0.05 error budget permits a finite exact median interval at
+  ten samples because `2 / 2^10 <= 0.05 / (2 * 4 * 2)`.
+- The 20.04-second process timeout uses the largest reported duration among the
+  timed full-suite isolation processes. The case cap is twice that, 40.08
+  seconds, and the listing timeout reuses 20.04. These are provisional limits,
+  **not predictions** of individual CUDA case costs. Only the last 35 processes
+  had wall timings; the single-case confirmation median was 9.36 seconds, and
+  other per-case wall medians are unknown. Per-call kernel medians cannot fill
+  that gap. Some cases may hit their cap before reaching the first checkpoint.
+- The suite budget is `3090.8 / 2 = 1545.4` seconds, half the scout's observed
+  51m31s total. Smoke halves that budget again and permits only the first look.
+  This bounds collection rather than promising a measured speedup. Cleanup and
+  final report writing can extend elapsed time beyond the deadline.
+- The 0.020-ms floor comes from the supplied short-timing category, which
+  contained 205 of 702 baseline rows across all families. It is a provisional
+  guard, not a calibrated resolution limit.
+- The 5% band is the requested decision band. The 0.05 error rate is an explicit
+  statistical policy, not an estimate of noise. Warmups and inner samples retain
+  the native defaults of 3/15 and the shorter smoke settings of 1/3. The fixed
+  order seed and cache capacity are reproducibility/storage settings, not
+  quantities inferred from the scout data.
+
+The time cap includes process startup, input/reference construction, compilation,
+warmups, sampling, artifact validation, and logging. A running worker is killed
+and reaped at its deadline. Cleanup and report writing can finish after that
+deadline, but no further repetition starts. The driver never adds an unplanned
+statistical look when a time cap interrupts a checkpoint interval.
+
+### Measured A/A advisory floors
+
+The current [floor file](../benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
+replaces the first-run CUDA advisory and the residency/CPU-schedule placeholders.
+It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
+90 CPU-schedule wall-time-per-call rows named `call_ms`, and 128 residency metric
+rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
+`active: false`, and `gates_pass_fail: false`.
+
+[`examples/aa_noise_advisory.py`](../examples/aa_noise_advisory.py) generates the
+file from the [supplied rounded values](../benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt).
+It validates complete coverage and pins the input's UTF-8/LF SHA256. Loading also
+checks every floor and provenance field against that source, rejecting invented
+medians or changed values under the historical identity. These commands only
+import/check data; they do not launch a benchmark:
+
+```sh
+python examples/aa_noise_advisory.py
+python examples/aa_noise_advisory.py --check
+```
+
+Each threshold is exactly the supplied `ci_frac`: the full width of the pooled
+A+B median bootstrap 95% CI divided by the pooled median of per-process medians.
+The bootstrap used 10,000 resamples and seed 20261029. There is no `|A-B|` term,
+multiplier, clipping, or conversion to a half-width. These are descriptive floors,
+not repeated-look confidence intervals or certified regression tolerances.
+Floors above 5% are retained with `above_5_percent_band: true`; they do not cause
+an exclusion or performance verdict. The adaptive stopping rule, caps, error
+allocation, and its separate placeholder eligibility policy remain unchanged.
+
+Provenance in the file records:
+
+- Second A/A run on lyrica, October 29, 2026, in
+  `C:\junk\intellect-perf\2026-10-29-aa2-ef53906c`, at commit
+  `ef53906c6974c9e743a897910ea49fd79ca39c1e`.
+- Eight balanced AB/BA pairs, original pairs 1-6 plus two recovery pairs.
+  Original B7 stalled, so both B7 and its partner A7 were excluded. Each rep was
+  a separate process pinned to core 2, with 15 samples, 3 warmups, and 100 launches
+  for the batched measurement.
+- Residency and CPU-schedule came from a short rerun with four AB/BA pairs per
+  suite, also pinned to core 2. **Both families are flagged noisy.** The launcher
+  pinned its `nvidia-smi` logger to that same core. Its log had 132 nonzero `0x4`
+  throttle-mask samples, all aligned to CPU-schedule processes. Alignment alone
+  does not establish a cause.
+
+The ten tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
+measurable in this artifact and have no `unresolvable` exclusion. Their batched
+floors come only from the supplied `B:` rows. Their normal pinned single-call
+floors come only from the normal rows. Reports show and check both forms under
+distinct labels, so flat batched results cannot hide a single-call launch-overhead
+change. Batching still applies to those two explicit workloads; no size cutoff
+or default-metric switch was added. Late copies remain diagnostic only and have
+no supplied floor.
+
+The headline counts cases with **absolute A/B median difference above 5%**
+(`abs(pct_diff) > 5`), not floors above 5%. Recomputed from the full `per-case.csv`
+and `short-per-case.csv` in the run directory, they agree with `analysis-final.md`:
+
+| Suite / metric | Cases | `abs(pct_diff) > 5` | Median `ci_frac` | `ci_frac > 0.05` |
+|---|---:|---:|---:|---:|
+| CUDA normal GPU-event | 420 | 16 | 0.016551746 | 51 |
+| CUDA normal wall | 420 | 3 | 0.018318792 | 21 |
+| Residency GPU-event | 64 | 7 | 0.044707749 | 30 |
+| Residency wall | 64 | 6 | 0.033987339 | 25 |
+| CPU-schedule wall | 90 | 3 | 0.011190182 | 10 |
+
+The apparent discrepancy counted different statistics. The generated
+`over_5_percent` values under `summary_from_supplied_rows` count `ci_frac > 0.05`.
+All 1,078 committed floors match the full CSV values rounded to four decimals,
+so no threshold correction is needed. Rounded floors give medians of 0.01655
+and 0.0183 for CUDA GPU-event and wall; the full CSV medians round to 0.0166
+and 0.0183. The bootstrap was not rerun. Missing wall/residency medians and other
+columns omitted from the committed rounded input remain absent or null.
+
+The roughly 20-us setting is the adaptive driver's configurable
+`metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](../benchmarks/adaptive-defaults.json);
+zero disables it. It is an eligibility floor, not a latency cutoff that selects
+batching. A/A batch diagnostics select the two explicit workloads above, across
+five paths in reuse mode; `--batch-launches` configures the batch length. Both
+single-call and batched per-launch GPU/wall rows remain visible for all ten cases.
+
+PyTorch floors remain placeholders: torch was not installed
+(`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
+[CSV](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
+and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
+are retained as historical evidence, explicitly superseded by this file.
+Their old tiny-case exclusions and possibly-too-loose thresholds are not current
+policy. `examples/cuda_noise_advisory.py --check` still reproduces that archive.
+
+### A/A sampling diagnostics
+
+The subsequent lyrica diagnosis found that both labels visit fast and slow
+states in the ten tiny reuse cases. Their samples split between roughly 7-8 us
+and 27-32 us. Clocks did not explain the split; host/driver launch timing is the
+current hypothesis. The second pinned run supplies the advisory floors above;
+the launch-timing hypothesis remains unconfirmed.
+
+[`benchmarks/aa/run.py`](../benchmarks/aa/run.py) collects this diagnosis without
+performance gates. It accepts one existing `--exe` path and never builds a
+binary. Both labels use that canonical path, and its SHA256 is checked before
+and after each process. Process pairs alternate `ab, ba, ab, ...`. Each label
+has its own driver cache under `--cache-dir`; a separate prewarm process for A
+and for B must complete before A1 starts. Prewarm observations are labelled
+separately and excluded from the measured repetitions. NVRTC's content-checked
+cache remains shared across labels and repetitions.
+
+Perf scout owns collection. Set the repetition count and process timeout
+explicitly before running this command on the measurement machine:
+
+```powershell
+python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
+  --output-dir build/aa-diagnostics --reps $reps --timeout-s $timeoutSeconds
+```
+
+`--reps` counts process pairs. `--timeout-s` also applies to the prewarm
+processes. Defaults are all five paths, both allocation modes, 15 samples and
+3 warmups; `--case` selects one workload explicitly. `--smoke` retains the full
+catalog. The output directory must be new. The script records operational
+completion or failure, never a performance pass/fail decision. A worker error,
+bad artifact, or timeout still fails collection.
+
+The worker's `--aa-diagnostics` mode preserves normal `samples.csv` and
+`summary.csv`. After all normal cases it repeats the selected `elementwise-256`
+and `matmul-7x13x11` workloads in the same process, writing `late-samples.csv`
+and `late-summary.csv`. The normal and late positions remain separate in the
+report. Both retain the existing numerical, plan, source, and sample checks.
+For each tiny reuse case/path/position, the diagnostic report gives per-rep
+fast, intermediate, and slow sample counts. It also keeps separately labelled
+single-call process medians for advisory A/B comparison; those medians do not
+replace the occupancy report.
+`--fast-max-us` defaults to 8 and `--slow-min-us` to 27, using the reported state
+edges as provisional classification choices. Samples at or below the first
+edge are fast, at or above the second are slow, and the gap is intermediate.
+The state label comes from each sample's GPU-event time; GPU and wall medians
+within each state are reported separately. These edges are not regression
+thresholds. The original summary medians remain available in the raw artifacts.
+
+After both single-call positions, `batch-samples.csv` records a supplementary
+`after_late` measurement for the tiny reuse cases. `--batch-launches` defaults
+to 100, matching the second A/A run's batched measurement.
+One batch uploads once, repeats the complete direct launch sequence inside one
+CUDA-event pair without synchronizing between repetitions, and downloads once.
+Each batch's output is checked. Total GPU-event and wall times and their values
+per repetition are recorded separately. This measurement never replaces the
+existing single-call metric or uses its fast/slow classification. The backend
+rejects graphs, per-stage timing, and autotuning for this diagnostic API.
+
+The report uses `--advisory-floors` to select a validated copy of the floor file,
+defaulting to the second-run artifact above. A new calibration requires updating
+the importer's pinned source and provenance. Single-call and batched per-launch A/B comparisons
+have independent GPU and wall floors. A descriptive `exceeds_floor` flag compares
+the absolute relative change in process medians with that row's floor. It never
+changes exit status or asserts statistical significance. Reports record whether
+core, sample count, warmups, and batch size match the calibration settings; a
+mismatch is explicit. Late rows and missing floor identities remain uncalibrated.
+
+`--cpu-core N` optionally pins the worker process and launch thread to one plain
+core index. It is off by default. Windows uses `SetProcessAffinityMask` and
+`SetThreadAffinityMask`; Linux uses `sched_setaffinity`. The worker checks the
+requested index against its available affinity mask. There is no core-type
+selection or topology-based remapping. `aa-runtime.json` records the requested
+core and actual core sampled at rep start/end. `aa-events.jsonl` records UTC,
+monotonic timestamps, and actual core at every case start/end, including late
+and batched positions. `aa-case-spans.jsonl` adds the full workload/path/mode
+identity, from the first checked call to the final sample. Those spans can
+overlap because schedule samples rotate. These core samples show where
+execution was observed, not continuous CPU residency.
+
+Every rep also records a background CPU-load sample over its worker interval.
+The estimate subtracts this process's CPU time from system busy CPU time and
+reports logical-core equivalents plus utilization as a fraction of the machine.
+Windows uses `GetSystemTimes` and `GetProcessTimes`. It is descriptive and does
+not gate or filter observations. Each process log records the effective
+benchmark-related environment, all environment names, and explicitly identifies
+redacted or omitted values. Driver cache paths are included. The report retains
+the native timestamps/load samples and links them to the label and repetition.
+
+### Same-SHA A/A calibration
+
+Run this fixed-checkpoint pilot later on lyrica with one executable used for both
+arms and the same schedule. It has not been run yet; the advisory bootstrap
+summary above does not replace it. Each arm still starts a separate process. The revision flag is an
+operator-declared source label; identical executable SHA256 hashes enforce A/A
+artifact identity. It does not substitute for matching build provenance.
+
+```sh
+python examples/adaptive_cuda_bench.py --exe PATH/TO/cuda_bench \
+  --schedule default --calibrate --calibration-source-revision cffc13c \
+  --config benchmarks/adaptive-defaults.json \
+  --output-dir build/lyrica-aa --write-config build/lyrica-aa-defaults.json
+```
+
+Calibration collects through the configured maximum, regardless of early
+equivalence, faster/slower decisions, the timing floor, or existing exclusions.
+Every checkpoint records all metrics. Time caps still apply; increase them in
+a separate calibration config when necessary to obtain complete pilot data.
+The normal short budget may leave expensive cases uncalibrated. Mismatched
+executables or schedules are rejected before timing.
+
+`--write-config` emits a new config with A/A provenance, observed coverage,
+recommended checkpoints, and explicit unresolved-metric policies. It leaves the
+band, error rate, maximum reps, and runtime caps fixed. It does not extrapolate
+unknown per-case costs from kernel medians. The recommendations use independent
+process medians and are **pilot-derived**, not certified performance thresholds.
+Incomplete or noisy cases remain explicitly unresolved. Use the emitted config
+for a **fresh independent run**; selecting defaults with the pilot does not turn
+that same pilot into confirmatory evidence. No GPU timing or fixed-checkpoint
+A/A pilot ran on rita for this change. The advisory JSON above only transforms
+the supplied lyrica summaries.
+
+### Caches and output
+
+`--cache-dir` defaults to `build/benchmark-cache`. Every process receives the
+same `CUDA_CACHE_PATH` under that directory, with driver caching enabled, and
+the same native `--cache-dir` for NVRTC PTX. A cache hit skips NVRTC compilation;
+context creation and module loading still happen in each process. The PTX key
+contains the complete generated source, compiler options including architecture,
+NVRTC version, and the host/toolkit build fingerprint. Entries compare the full
+key and verify PTX checksums. Publication is atomic and damaged entries fail.
+The API is opt-in through `CudaJitOptions::compile_cache_directory`; ordinary
+library users retain the existing behavior. Reconfigure and rebuild after a
+toolkit upgrade; replacing runtime libraries after the build is unsupported.
+
+`report.json` records effective configuration, executable and measurement-script
+hashes, case coverage, process order, process medians, checkpoint history, final
+intervals, and stop reasons. Unbounded endpoints use JSON `null`. `report.md`
+shows GPU and wall results separately. Each process directory retains its native
+config, raw samples, summary, generated sources, stdout/stderr, PID, command,
+exit status, artifact hashes, and elapsed wall seconds. Native summaries record
+`nvrtc_cache_hit`; `nvrtc_ms` is zero on a hit. Compilation and startup are not
+included in `gpu_ms` or `wall_ms`:
+
+- `gpu_ms` is CUDA-event execution time, excluding host transfers.
+- `wall_ms` is the whole checked call's wall latency, including transfers and
+  runtime overhead, with correctness checking outside the timer.
+- Per-process and per-case `elapsed_s` include setup and bookkeeping.
+
+Every completed repetition passes the existing benchmark artifact validator,
+including numerical correctness, raw-sample coverage, median consistency, and
+plan checks. A worker crash or missing GPU fails the case. Other cases still run
+within the suite budget and remain in the report. Exit code 0 requires all metrics to resolve without a
+slowdown; 1 means a failure or demonstrated slowdown; 2 means an unresolvable
+case with no failure or slowdown. No unresolved result is a pass.
+
+The older capture scripts and PyTorch comparison remain descriptive measurements.
+In particular, PyTorch's within-process p10/p90 overlap rule is not this
+sequential stopping test and must not be used to stop repeated comparisons.
+CTest registers the synthetic stopping/process tests even with examples and
+CUDA disabled, plus a CPU-only PTX cache test. No GPU timing is required for them.
+
 ## Compare with PyTorch
 
 `examples/compare_pytorch.py` compares intellect with **eager PyTorch** on the
@@ -151,7 +559,8 @@ The workflow has no push, pull request or scheduled trigger. It shares the
 measure and test on the GPU at the same time. Other programs on the PC can
 still affect timings; close heavy applications before measuring.
 
-Choose `representative` for the full workload set or `smoke` for a shorter run,
+Choose `representative` for the full workload set. CPU `smoke` selects its
+documented smaller suite; CUDA `smoke` retains every workload. Choose
 and 15, 30 or 60 samples after three warmups. Both use a fixed seed of 20261023.
 The Release build compiles only the two benchmark targets, with tests and
 sanitizers off. The jobs run sequentially:

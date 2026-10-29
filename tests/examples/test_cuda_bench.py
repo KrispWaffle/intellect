@@ -51,8 +51,8 @@ def read_csv(path):
     return rows
 
 
-def invoke(exe, *args):
-    return subprocess.run([str(exe), *args], text=True, capture_output=True, timeout=100)
+def invoke(exe, *args, timeout=100):
+    return subprocess.run([str(exe), *args], text=True, capture_output=True, timeout=timeout)
 
 
 SCHEDULES = ('baseline', 'default', 'tile16')
@@ -283,6 +283,11 @@ def validate(directory, *, require_manifest=False):
         assert source_path.is_relative_to(directory.resolve()), 'source outside artifact directory'
         assert len(source_path.read_bytes()) == int(row['source_bytes'])
         values = timings(row, SUMMARY_TIMINGS)
+        if 'compile_cache_directory' in config:
+            assert isinstance(config['compile_cache_directory'], str), 'invalid NVRTC cache directory'
+            assert row.get('nvrtc_cache_hit') in ('0', '1'), 'invalid NVRTC cache hit flag'
+            if row['nvrtc_cache_hit'] == '1':
+                assert config['compile_cache_directory'] and values['nvrtc_ms'] == 0, 'inconsistent NVRTC cache hit'
         assert values['nvrtc_ms'] + values['module_load_ms'] <= values['compile_wall_ms'] + 2e-9
         assert sum(values['first_' + k] for k in ('allocation_ms', 'upload_ms', 'download_ms')) <= values['first_wall_ms'] + 2e-9
         assert values['first_gpu_ms'] <= values['first_wall_ms'] + 2e-9
@@ -869,6 +874,20 @@ class ArtifactTests(unittest.TestCase):
                 self.check(lambda c, s, r: s[0].__setitem__(key, value))
         with self.assertRaises(AssertionError):
             self.check(lambda c, s, r: r[0].__setitem__('wall_ms', '0'))
+
+    def test_nvrtc_cache_metadata(self):
+        def cached(config, summary, raw):
+            config['compile_cache_directory'] = 'shared-cache'
+            for row in summary:
+                row.update(nvrtc_cache_hit='1', nvrtc_ms='0')
+        self.check(cached)
+        for flag, elapsed, directory in (('2', '0', 'cache'), ('1', '1', 'cache'), ('1', '0', '')):
+            def invalid(config, summary, raw):
+                cached(config, summary, raw)
+                config['compile_cache_directory'] = directory
+                summary[0].update(nvrtc_cache_hit=flag, nvrtc_ms=elapsed)
+            with self.subTest(flag=flag, elapsed=elapsed, directory=directory), self.assertRaises(AssertionError):
+                self.check(invalid)
 
 
 def schedule_plan(name, policy, a, b, bias=None):
@@ -1718,6 +1737,49 @@ def run_cpu(args):
     return 0
 
 
+class DiagnosticsCliTests:
+    @staticmethod
+    def run(exe):
+        with tempfile.TemporaryDirectory(prefix='cuda-diagnostics-') as temporary:
+            root = Path(temporary)
+            off = root / 'unpinned'
+            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(off))
+            assert result.returncode == 0, result.stderr
+            metadata = json.loads((off / 'aa-runtime.json').read_text())
+            events = [json.loads(line) for line in (off / 'aa-events.jsonl').read_text().splitlines()]
+            spans = [json.loads(line) for line in (off / 'aa-case-spans.jsonl').read_text().splitlines()]
+            assert metadata['status'] == 'self_test' and metadata['requested_core'] is None
+            assert metadata['affinity_applied'] is False
+            assert metadata['end']['monotonic_ns'] >= metadata['start']['monotonic_ns']
+            assert all(metadata[phase]['utc'].endswith('Z') for phase in ('start', 'end'))
+            assert [event['event'] for event in events] == ['start', 'end']
+            assert all(event['case'] == 'diagnostics-self-test' and event['position'] == 'normal' for event in events)
+            assert metadata['start']['monotonic_ns'] <= events[0]['monotonic_ns'] <= events[1]['monotonic_ns'] <= metadata['end']['monotonic_ns']
+            assert len(spans) == 1 and spans[0]['case'] == 'diagnostics-self-test'
+            assert (spans[0]['path'], spans[0]['mode'], spans[0]['position']) == ('baseline', 'reuse', 'normal')
+            assert events[0]['monotonic_ns'] <= spans[0]['start']['monotonic_ns'] <= spans[0]['end']['monotonic_ns'] <= events[1]['monotonic_ns']
+            load = metadata['cpu_load']
+            assert load['interval_s'] > 0 and load['process_cpu_s'] >= 0
+            if os.name == 'nt' or sys.platform.startswith('linux'):
+                assert metadata['available_cores']
+                assert 0 <= load['background_busy_cores'] <= load['logical_processors']
+                assert 0 <= load['background_utilization_fraction'] <= 1
+                core = metadata['available_cores'][0]
+                pinned = root / 'pinned'
+                result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(pinned), '--cpu-core', str(core))
+                assert result.returncode == 0, result.stderr
+                metadata = json.loads((pinned / 'aa-runtime.json').read_text())
+                events = [json.loads(line) for line in (pinned / 'aa-events.jsonl').read_text().splitlines()]
+                spans = [json.loads(line) for line in (pinned / 'aa-case-spans.jsonl').read_text().splitlines()]
+                assert metadata['requested_core'] == core and metadata['affinity_applied'] is True
+                assert all(metadata[phase]['core'] == core for phase in ('start', 'end'))
+                assert all(event['core'] == core for event in events)
+                assert all(span[phase]['core'] == core for span in spans for phase in ('start', 'end'))
+            invalid = root / 'invalid'
+            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(invalid), '--cpu-core', '1023')
+            assert result.returncode == 1 and 'affinity mask' in result.stderr, result.stderr
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path)
@@ -1728,7 +1790,11 @@ def main():
     parser.add_argument('--work-dir', type=Path)
     parser.add_argument('--cli-only', action='store_true')
     parser.add_argument('--require', action='store_true')
+    parser.add_argument('--gpu-timeout', type=int, default=1800,
+                        help='seconds for the full-coverage GPU smoke artifact check')
     args = parser.parse_args()
+    if args.gpu_timeout < 1:
+        parser.error('--gpu-timeout must be positive')
     if args.unit_tests:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ArtifactTests)
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ScheduleArtifactTests))
@@ -1745,12 +1811,21 @@ def main():
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()
     root = ROOT
-    sources = [root / 'examples/cuda_bench.cpp', root / 'tests/support/numeric_cases.cpp',
+    sources = [root / 'examples/cuda_bench.cpp', root / 'examples/aa_diagnostics.hpp', root / 'tests/support/numeric_cases.cpp',
                *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp'),
                *root.glob('src/backends/cuda/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
         assert invoke(exe, '--help').returncode == 0
+        catalog = json.loads(invoke(exe, '--list').stdout)
+        smoke_catalog = json.loads(invoke(exe, '--list', '--suite', 'smoke').stdout)
+        assert catalog == smoke_catalog, 'smoke silently dropped or changed workloads'
+        names = [case['name'] for case in catalog]
+        assert len(names) == len(set(names)) and len(names) > 8, 'incomplete or duplicate workload catalog'
+        assert {'matmul-1024x1024x1024', 'mse-4194304-all', 'product-sum-64x65536-axis1'} <= set(names)
+        selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
+        assert selected == [catalog[-1]], 'selection changed case metadata or seed'
+        DiagnosticsCliTests.run(exe)
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
         # A failing self-test must exit 1 with its own diagnostic, not terminate or look like a usage error.
@@ -1764,6 +1839,11 @@ def main():
                         ('--warmups', '101'), ('--warmups', '-1'), ('--samples',),
                         ('--mode', 'other'), ('--suite', 'other'), ('--seed', '4294967296'),
                         ('--device', '-1'), ('--unknown',), ('--schedule',), ('--schedule', 'fast'),
+                        ('--cache-dir',), ('--cache-dir', ''),
+                        ('--aa-diagnostics',), ('--diagnostics-self-test',),
+                        ('--aa-diagnostics', '--list', '--output-dir', 'unused'),
+                        ('--cpu-core', '0'), ('--cpu-core', '-1'), ('--cpu-core', '1024'),
+                        ('--batch-launches', '0'), ('--batch-launches', '1000001'), ('--batch-launches', '10'),
                         ('--schedule', 'tile16,tile16'), ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),
                         ('--self-test', '--inject-failure', 'other'), ('--self-test', '--verbose'),
@@ -1780,7 +1860,7 @@ def main():
                    '--output-dir', str(directory)]
         if args.require:
             command.append('--require')
-        result = invoke(exe, *command)
+        result = invoke(exe, *command, timeout=args.gpu_timeout)
         if result.returncode == 77 and not args.require:
             print(result.stderr)
             return 77
@@ -1793,7 +1873,16 @@ def main():
         assert not config['verify_corpus'] and (rows, samples) == (len(config['cases']) * 10, len(config['cases']) * 20)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
-        plans = {policy: [c['plans'][policy] for c in config['cases']] for policy in POLICIES}
+        catalog = json.loads(invoke(exe, '--list', '--suite', 'representative').stdout)
+        assert {c['name'] for c in config['cases']} == {c['name'] for c in catalog}, 'smoke coverage differs'
+        # Preserve every assertion for the original eight smoke cases while
+        # the artifact validator checks the complete representative catalog.
+        original_smoke = {'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3',
+                          'batch-broadcast-2x3x5x7x3', 'matmul-bias-sum-7x13x11',
+                          'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1'}
+        assert original_smoke <= {c['name'] for c in config['cases']}
+        plans = {policy: [c['plans'][policy] for c in config['cases'] if c['name'] in original_smoke]
+                 for policy in POLICIES}
         assert any(len(p['launches']) > 1 for p in plans['baseline'])
         assert any(b['role'] == 'scratch' for p in plans['baseline'] for b in p['bindings'])
         # Small and batched matmuls stay scalar by default but launch the forced tile.

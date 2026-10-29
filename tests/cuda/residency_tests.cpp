@@ -54,6 +54,48 @@ static GeneratedKernel chain() {
   GenerateOptions o{genType::CUDA}; o.optimize = false;
   return generate(v,o);
 }
+// Hardware coverage for the diagnostic API, excluded from GPU-free test runs.
+static void batched_host_launches() {
+  ScopedDriverProbe probe;
+  auto generated = chain();
+  auto kernel = CudaJitKernel::compile(generated);
+  auto expected = kernel.run();
+  std::vector<float> output(expected.size());
+  for (size_t repetitions : {size_t(1), size_t(3)}) {
+    std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
+    auto before = probe.counters();
+    kernel.run_batched_into(output,repetitions);
+    auto after = probe.counters();
+    equal_bits(output,expected,"batch preserves dependent-stage results");
+    check(delta(before,after,DriverCall::Launch) == generated.launches.size() * repetitions,
+          "batch submits the complete program for each repetition");
+    check(delta(before,after,DriverCall::HtoD) == 1 && delta(before,after,DriverCall::DtoH) == 1,
+          "batch uploads and downloads once");
+    check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) == 2,
+          "batch synchronizes once at event completion plus upload and final cleanup");
+    check(kernel.timings().execution_ms >= 0 && kernel.timings().stage_ms.empty(),
+          "batch exposes total event timing without per-stage events");
+  }
+  auto before = probe.counters();
+  rejects<std::invalid_argument>([&] { kernel.run_batched_into(output,0); },"zero batch repetitions");
+  rejects<std::invalid_argument>([&] { kernel.run_batched_into(output,1000001); },"excessive batch repetitions");
+  check(probe.counters().calls == before.calls,"invalid batch does not call the driver");
+  probe.fail_on(FaultPoint::Launch,generated.launches.size() + 1);
+  rejects<std::runtime_error>([&] { kernel.run_batched_into(output,3); },"failure inside later batch repetition");
+  kernel.run_batched_into(output,3);
+  equal_bits(output,expected,"batch recovers after a launch submission failure");
+  for (int mode = 0; mode < 3; ++mode) {
+    CudaJitOptions options;
+    options.graphs = mode == 0;
+    options.stage_timing = mode == 1;
+    options.tune.enabled = mode == 2;
+    auto unsupported = CudaJitKernel::compile(generated,options);
+    auto before_invalid = probe.counters();
+    rejects<std::invalid_argument>([&] { unsupported.run_batched_into(output,1); },
+                                  "unsupported batch execution mode");
+    check(probe.counters().calls == before_invalid.calls,"unsupported batch does not call the driver");
+  }
+}
 static void driver(CUresult result, const char *api) {
   if (result == CUDA_SUCCESS) return;
   const char *name = nullptr; cuGetErrorName(result,&name);
@@ -583,6 +625,7 @@ int main(int argc, char **argv) {
     auto available = CudaJitKernel::availability();
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
+    batched_host_launches();
     for (bool retain : {false,true}) for (bool sharing : {false,true}) {
       empty_output_with_scratch(retain,sharing);
       qualified_inputs(retain,sharing);

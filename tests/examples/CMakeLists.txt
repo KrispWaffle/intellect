@@ -139,7 +139,7 @@ if(INTELLECT_ENABLE_CUDA)
     endif()
     intellect_test_work_dir(cache cuda-cache)
     intellect_test_work_dir(cuda_bench_dir examples/cuda-bench-test)
-    intellect_add_test(example.cuda_bench GPU TIMEOUT 120 LABELS examples cuda
+    intellect_add_test(example.cuda_bench GPU TIMEOUT 1860 LABELS examples cuda
         WORKING_DIRECTORY "${example_dir}"
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
             --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${cache}" --hardware ${bench_required}

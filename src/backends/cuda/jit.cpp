@@ -3,6 +3,7 @@
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/tune_cache.hpp"
+#include "backends/cuda/nvrtc_cache.hpp"
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
 #include "cuda_tune_build.hpp"
@@ -360,7 +361,8 @@ struct CudaJitKernel::Impl {
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   // Tuning trials (budget set) always launch directly.
-  double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr) const;
+  double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr,
+                 size_t repetitions = 1) const;
   void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
   ~Impl() noexcept {
     if (!owner || (!stream && !start && !stop && stage_events.empty() && retained_host.slots.empty() &&
@@ -416,29 +418,48 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
 #endif
   }
   Program program;
+  std::string cache_key;
+  std::optional<std::vector<char>> cached;
+  if (!options.compile_cache_directory.empty()) {
+    int major = 0, minor = 0;
+    rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
+    cache_key = cuda_detail::NvrtcCache::identity(e.kernel.source, compiler_options,
+                                                  major, minor, cuda_tune_host_build);
+    cached = cuda_detail::NvrtcCache::load(options.compile_cache_directory, cache_key);
+  }
+  if (initial) {
+    initial->nvrtc_cache_hit = cached.has_value();
+    initial->nvrtc_ms = 0;
+  }
+  std::vector<char> ptx;
   auto t = Clock::now();
-  rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
-      "nvrtcCreateProgram");
-  point(true);
-  std::vector<const char *> opts;
-  for (const auto &s : compiler_options) opts.push_back(s.c_str());
-  point(false);
+  if (cached) {
+    ptx = std::move(*cached);
+  } else {
+    rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
+        "nvrtcCreateProgram");
+    point(true);
+    std::vector<const char *> opts;
+    for (const auto &s : compiler_options) opts.push_back(s.c_str());
+    point(false);
 #ifdef INTELLECT_CUDA_TEST_HOOKS
-  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+    cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
 #endif
-  auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
-  point(true);
-  size_t log_size = 0;
-  point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
-  std::string log(log_size, '\0');
-  point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
-  if (result != NVRTC_SUCCESS)
-    fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
-  size_t size = 0;
-  point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
-  std::vector<char> ptx(size);
-  point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
-  if (initial) initial->nvrtc_ms = elapsed(t);
+    auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
+    point(true);
+    size_t log_size = 0;
+    point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
+    std::string log(log_size, '\0');
+    point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
+    if (result != NVRTC_SUCCESS)
+      fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
+    size_t size = 0;
+    point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
+    ptx.resize(size);
+    point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
+    if (initial) initial->nvrtc_ms = elapsed(t);
+    cuda_detail::NvrtcCache::store(options.compile_cache_directory, cache_key, ptx);
+  }
   t = Clock::now();
   char error_log[8192]{};
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
@@ -474,7 +495,9 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     e.functions.push_back(fn);
   }
   if (initial) initial->module_load_ms = elapsed(t);
-  point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+  if (program.value) {
+    point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+  }
   if (budget) TUNE_POINT(*budget, AfterCompile);
 }
 // Captures e's launches when it has no graph or args point elsewhere than at
@@ -521,7 +544,7 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
   if (updated) ++graph_info.updates;
 }
 double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
-                                   std::vector<void *> &args, Budget *budget) const {
+                                   std::vector<void *> &args, Budget *budget, size_t repetitions) const {
   auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
   bool graph = options.graphs && !budget;
   bool stages = options.stage_timing && !budget;
@@ -542,7 +565,8 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
     check(cuGraphLaunch(e.graph, stream), "cuGraphLaunch", &op.state());
     ++graph_info.replays;
   }
-  for (size_t i = 0; !graph && i < e.functions.size(); ++i) {
+  for (size_t repetition = 0; !graph && repetition < repetitions; ++repetition)
+  for (size_t i = 0; i < e.functions.size(); ++i) {
     const auto &l = e.launches[i];
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
@@ -1150,6 +1174,17 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #endif
 
 void CudaJitKernel::run_into(std::span<float> output) const {
+  run_into_impl(output, 1);
+}
+void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions) const {
+  const auto &p = checked();
+  if (repetitions < 1 || repetitions > 1000000)
+    reject("batch repetitions must be between 1 and 1000000");
+  if (p.options.graphs || p.options.stage_timing || p.options.tune.enabled)
+    reject("batched diagnostics require direct launches without stage timing or autotuning");
+  run_into_impl(output, repetitions);
+}
+void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
   const auto &p = checked();
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
@@ -1195,7 +1230,7 @@ void CudaJitKernel::run_into(std::span<float> output) const {
       if (p.bindings[i].role != BufferRole::Scratch) ptrs[i] = admitted[i];
     auto args = arguments(ptrs);
     p.times.allocation_ms += elapsed(t);
-    p.times.execution_ms = p.execute(op, selected, args);
+    p.times.execution_ms = p.execute(op, selected, args, nullptr, repetitions);
     t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);
     cleanup.finish();

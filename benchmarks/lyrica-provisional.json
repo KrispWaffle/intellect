@@ -1,0 +1,44 @@
+{
+  "status": "provisional_not_calibration",
+  "source": "User-supplied perf-scout full-run digest; raw per-process observations are not included here.",
+  "host": "lyrica",
+  "head": "cffc13c",
+  "base": "05829a9",
+  "gpu": "RTX 5070",
+  "cpu": "Ryzen 7 7800X3D",
+  "cuda": "13.3",
+  "clocks_pinned": false,
+  "same_sha_aa_had_run_at_this_digest": false,
+  "second_aa_advisory": "calibration/2026-10-29-aa2-ef53906c-noise-floors.json",
+  "later_cuda_aa_advisory": "calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json",
+  "total_wall_s": 3090.8,
+  "reps_per_side": 10,
+  "throughput_reps_per_side": 5,
+  "rows": 702,
+  "base_median_below_0_020_ms_rows": 205,
+  "spread_definition": "(maximum - minimum) / median of per-process medians; a range, not a confidence interval",
+  "spread_bin_counts": {
+    "bins_percent": ["<2", "2-5", "5-10", ">=10"],
+    "base": [76, 80, 142, 404],
+    "head": [70, 93, 150, 389]
+  },
+  "family_spread_percent": {
+    "cpu_schedule/call_ms": {"rows": 90, "base_median": 6.1, "head_median": 5.6, "maximum": 78},
+    "cuda/gpu_ms": {"rows": 240, "base_median": 10.0, "head_median": 8.9, "maximum": 374},
+    "cuda/wall_ms": {"rows": 240, "base_median": 11.7, "head_median": 11.6, "maximum": 114},
+    "cuda_residency/gpu_ms": {"rows": 64, "base_median": 118, "head_median": 155, "maximum": 468},
+    "cuda_residency/wall_ms": {"rows": 64, "base_median": 73, "head_median": 119, "maximum": 484},
+    "throughput": {"rows": 4, "base_median": 3.0, "head_median": 2.4, "maximum": 7}
+  },
+  "timed_processes": {
+    "count": 35,
+    "full_suite_isolation": {"processes": 25, "revisions": 5, "min_s": 18.76, "max_s": 20.04,
+                             "per_case_commit_median_min_s": 18.89, "per_case_commit_median_max_s": 19.32},
+    "single_case_confirmation_min_2048x512_axis0_llvm": {
+      "processes": 10, "min_s": 9.24, "max_s": 9.45, "median_s": 9.36
+    },
+    "limitation": "Only the last 35 processes were timed; other per-case process wall medians are unavailable. Per-call GPU times cannot supply them."
+  },
+  "missing_baselines": ["PR #19 reduction cases", "PR #20 PyTorch cases; listed but not measured"],
+  "interpretation": "54 rows exceeded +5% and all observed ranges overlapped. This is descriptive, not a confidence-interval decision or A/A noise calibration."
+}

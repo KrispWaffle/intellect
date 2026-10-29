@@ -1,0 +1,48 @@
+{
+  "description": "PROVISIONAL runtime budget and stopping policy from lyrica cffc13c vs 05829a9 (3090.8 s). The fixed-checkpoint A/A pilot has not run. Measured second-run CUDA, residency and CPU-schedule floors are separate, inactive advisory data; they do not calibrate or gate adaptive inference.",
+  "provenance": {
+    "aa_noise_advisory": {
+      "file": "benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json",
+      "status": "measured_advisory",
+      "active": false,
+      "gates_pass_fail": false
+    },
+    "family_floor_status": {
+      "cuda": "measured_advisory",
+      "cuda_residency": "measured_noisy_advisory_shared_logging_core",
+      "cpu_schedule": "measured_noisy_advisory_shared_logging_core",
+      "pytorch": "placeholder_no_torch_installed_no_aa_data"
+    }
+  },
+  "stopping": {
+    "checkpoints": [10, 20],
+    "min_reps": 10,
+    "max_reps": 20,
+    "error_rate": 0.05,
+    "relative_band": 0.05
+  },
+  "warmups": 3,
+  "samples": 15,
+  "case_time_cap_s": 40.08,
+  "suite_time_cap_s": 1545.4,
+  "process_timeout_s": 20.04,
+  "listing_timeout_s": 20.04,
+  "metric_floor_ms": 0.020,
+  "unresolvable_metrics": [],
+  "order_seed": 20261029,
+  "driver_cache_max_bytes": 1073741824,
+  "smoke": {
+    "stopping": {
+      "checkpoints": [10],
+      "min_reps": 10,
+      "max_reps": 10,
+      "error_rate": 0.05,
+      "relative_band": 0.05
+    },
+    "warmups": 1,
+    "samples": 3,
+    "case_time_cap_s": 20.04,
+    "suite_time_cap_s": 772.7,
+    "process_timeout_s": 20.04
+  }
+}
