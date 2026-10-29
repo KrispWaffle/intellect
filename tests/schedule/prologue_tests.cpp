@@ -91,16 +91,21 @@ class PrologueTests {
     auto x = input({3, 65}), bias = input({65}), rows = input({3, 1});
     auto cube = input({3, 7, 5});
     auto empty_output = input({0, 65}), empty_domain = input({3, 0});
+    auto columns = input({7, 1025});
+    auto shared = exp(x);
     std::vector<Case> result{
       {"broadcast", sum((x - rows) * (bias + tensor(0.25f)), {1})},
       {"nonadjacent_axes", sum(exp(cube), {0, 2}, true)},
       {"prefix_axis", mean(cube * cube, {0}, true)},
+      {"many_output_columns", sum(columns * columns, {0})},
       {"empty_output", sum(exp(empty_output), {1}), true},
       {"empty_sum", sum(exp(empty_domain), {1}), true},
       {"empty_mean", mean(exp(empty_domain), {1}), true},
       {"expand", sum(expand(rows, {3, 65}) * bias, {1})},
       {"identity_reduction", sum(reduce(exp(x), ReduceKind::Sum, std::vector<int>{}), {1})},
       {"nested_epilogue", sum(sqrt(sum(x * x, {1}) + tensor(0.25f)))},
+      {"deep_epilogue", sum(sqrt(sum(x * x, {1})) * exp(input({3})))},
+      {"deep_shared", sum((shared + rows) * (shared - bias), {1}, true) + sum(shared, {1}, true)},
       {"reshape_boundary", sum(reshape(x * x, {5, 39}), {1})},
       {"permute_boundary", sum(transpose(x * x), {1})},
     };
@@ -126,9 +131,10 @@ class PrologueTests {
 
 public:
   static void structure() {
-    auto x = input({3, 65}), bias = input({65});
+    // CUDA Default needs enough independent outputs to pay for a scalar prologue.
+    auto x = input({1025, 65}), bias = input({65});
     const Tensors roots{sum(x * x, {1}), sum(exp(x - bias), {1}),
-      sum(expand(input({3, 1}), {3, 65}) * bias, {1}),
+      sum(expand(input({1025, 1}), {1025, 65}) * bias, {1}),
       sum(reduce(exp(x), ReduceKind::Sum, std::vector<int>{}), {1})};
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
       for (bool optimize : {false, true}) {
@@ -141,7 +147,7 @@ public:
             const auto &stage = fused.stages.front();
             check(stage.compute->op == Op::REDUCE && !materialized(fused, stage.compute->src[0]),
                   "reduction computes its producer without a buffer");
-            check(scratch_bytes(baseline) - scratch_bytes(fused) == 3 * 65 * sizeof(float),
+            check(scratch_bytes(baseline) - scratch_bytes(fused) == 1025 * 65 * sizeof(float),
                   "prologue removes one full-size intermediate");
             if (backend == genType::CUDA)
               check(generate_cuda(fused, "fused").launches.size() + 1 ==
@@ -152,12 +158,15 @@ public:
           auto baseline = plan(c.root, backend, ScheduleMode::Baseline, optimize);
           for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
             auto fused = plan(c.root, backend, mode, optimize);
-            check(fused.stages.size() < baseline.stages.size(), c.name + " stage count drops");
-            check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch drops");
+            const bool prologue = backend != genType::CUDA || mode == ScheduleMode::Fast;
+            check(prologue ? fused.stages.size() < baseline.stages.size()
+                           : fused.stages.size() <= baseline.stages.size(), c.name + " stage budget");
+            check(prologue ? scratch_bytes(fused) < scratch_bytes(baseline)
+                           : scratch_bytes(fused) <= scratch_bytes(baseline), c.name + " scratch budget");
             check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
                     return stage.compute && stage.compute->op == Op::REDUCE &&
                            !materialized(fused, stage.compute->src[0]);
-                  }), c.name + " contains a fused reduction prologue");
+                  }) == prologue, c.name + " scalar few-output prologue policy");
           }
         }
       }
@@ -186,20 +195,22 @@ public:
         auto nested = graph.lower(sum(sqrt(sum(x, {1}) + tensor(0.25f))));
         auto inner = nested->src[0]->src[0]->src[0];
         auto nested_plan = plan_stages(nested, backend, mode);
-        check(nested_plan.stages.size() == 2 && materialized(nested_plan, inner),
-              "nested reduction stays materialized while its epilogue moves to the outer loop");
-        check(!materialized(nested_plan, nested->src[0]), "nested elementwise suffix has no buffer");
+        const bool outer_prologue = backend != genType::CUDA || mode == ScheduleMode::Fast;
+        check(nested_plan.stages.size() == 2 &&
+              materialized(nested_plan, inner) == outer_prologue &&
+              materialized(nested_plan, nested->src[0]) != outer_prologue,
+              "nested epilogue moves only when the outer reduction has an eligible schedule");
 
         auto mat = graph.lower(sum(matmul(input({3, 4}), input({4, 65})), {1}));
         check(materialized(plan_stages(mat, backend, mode), mat->src[0]), "matmul boundary preserved");
-        auto biased = matmul(input({3, 4}), input({4, 65})) + bias;
+        auto biased = matmul(input({1025, 4}), input({4, 65})) + bias;
         for (const auto &root : {sum(biased, {1}), sum(exp(biased), {1})}) {
           auto retained = plan_stages(graph.lower(root), backend, mode);
           check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(biased) &&
                 retained.stages[0].compute->op == Op::MATMUL,
                 "matmul bias stays fused before a reduction prologue");
         }
-        for (const auto &root : {sum(reshape(x * x, {5, 39}), {1}), sum(transpose(x * x), {1})}) {
+        for (const auto &root : {sum(reshape(x * x, {65, 1025}), {1}), sum(transpose(x * x), {1})}) {
           auto boundary = graph.lower(root);
           check(materialized(plan_stages(boundary, backend, mode), boundary->src[0]),
                 "index-remapping boundary preserved");
@@ -212,6 +223,83 @@ public:
         check(forest.stages[1].kernel.bindings[0].role == BufferRole::Input &&
               forest.stages[1].binding_values[0] == forest.results[1],
               "forest reduction reads the exposed producer");
+      }
+    cost_policy();
+    nested_ownership();
+  }
+
+  static void cost_policy() {
+    auto p = input({64, 65536}), target = input({64, 65536});
+    auto difference = p - target;
+    // Both inputs contain 4M elements, but only one or 64 CUDA threads would
+    // evaluate their producers in Default's strict sequential reductions.
+    for (const auto &root : {mean(difference * difference), sum(p * target, {1})}) {
+      for (bool optimize : {false, true}) {
+        auto baseline = generate(root, options(genType::CUDA, ScheduleMode::Baseline, optimize));
+        auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, optimize));
+        check(baseline.plan.stages.size() == 2 && selected.plan.stages.size() == 2,
+              "large few-output Default reduction retains its producer stage");
+        const auto &stage = selected.plan.stages.back();
+        check(stage.schedule.kind == ScheduleKind::Scalar &&
+              materialized(selected.plan, stage.compute->src[0]),
+              "large few-output Default reduction reads the parallel producer");
+        check(selected.source == baseline.source,
+              "large few-output Default generates exactly the Baseline CUDA source");
+        auto fast = generate(root, options(genType::CUDA, ScheduleMode::Fast, optimize));
+        check(fast.plan.stages.size() == 1 &&
+              fast.plan.stages.front().schedule.kind == ScheduleKind::CudaTreeReduction &&
+              !materialized(fast.plan, fast.plan.stages.front().compute->src[0]),
+              "Fast still fuses large few-output tree reductions");
+      }
+    }
+    auto columns = generate(sum(p * target, {0}), options(genType::CUDA, ScheduleMode::Default));
+    check(columns.plan.stages.size() == 1 && columns.plan.stages[0].schedule.kind == ScheduleKind::Scalar,
+          "Default keeps coalesced column prologues with many outputs");
+    for (const auto &root : {(min)(p * target, {1}), (max)(p * target, {1})}) {
+      auto tree = generate(root, options(genType::CUDA, ScheduleMode::Default));
+      check(tree.plan.stages.size() == 1 && tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+            "Default keeps exact min/max tree prologues with few outputs");
+    }
+    for (int outputs : {1024, 1025}) {
+      auto value = input({outputs, 33});
+      auto selected = plan(sum(value * value, {1}), genType::CUDA, ScheduleMode::Default, false);
+      check(selected.stages.size() == (outputs == 1024 ? 2u : 1u),
+            "Default scalar prologue respects the output-count cutoff");
+    }
+  }
+
+  static void nested_ownership() {
+    auto x = input({1025, 7}), y = input({1025});
+    auto inner = sum(x * x, {1});
+    auto deep_epilogue = sum(sqrt(inner) * exp(y));
+    auto main_style = sum(sqrt(inner + tensor(0.25f)));
+    auto shared = exp(x);
+    auto deep_shared = sum((shared + tensor(0.25f)) * (shared - tensor(0.5f)), {1}, true) +
+                       sum(shared, {1}, true);
+    for (auto backend : {genType::C, genType::LLVM, genType::CUDA})
+      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        ComputationGraph graph;
+        for (const auto &root : {deep_epilogue, main_style, deep_shared}) {
+          auto lowered = graph.lower(root);
+          auto selected = plan_stages(lowered, backend, mode);
+          validate_plan(selected, backend);
+          Linearizer lin;
+          lin.linearize(selected);
+          validate_stages(lin, "nested_prologue");
+          check(std::count_if(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
+                  return stage.compute && stage.compute->op == Op::REDUCE;
+                }) == 2, "nested expressions retain two separate reduction stages");
+          if (root == deep_shared) {
+            auto lowered_shared = graph.lower(shared);
+            check(materialized(selected, lowered_shared), "shared node deep in a prologue stays materialized");
+            check(std::count_if(selected.stages.begin(), selected.stages.end(), [&](const auto &stage) {
+                    return stage.value == lowered_shared;
+                  }) == 1, "shared prologue dependency is computed once");
+          }
+          if (backend == genType::CUDA) generate_cuda(selected, "nested_prologue");
+          auto forest = program_detail::plan_program({root}, options(backend == genType::LLVM ? genType::C : backend, mode));
+          program_detail::validate_program(forest);
+        }
       }
   }
 
@@ -264,7 +352,7 @@ public:
           options(genType::CUDA, ScheduleMode::Baseline)).run();
       for (const auto &schedule : {tree_reduction_schedule(32), tree_reduction_schedule(64),
                                    tree_reduction_schedule(128, 4)}) {
-        auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Default));
+        auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Fast));
         if (!force_test_schedule(generated, schedule)) continue;
         auto kernel = CudaJitKernel::compile(std::move(generated));
         const auto first = kernel.run();

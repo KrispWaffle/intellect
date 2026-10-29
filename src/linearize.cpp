@@ -274,18 +274,33 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
 IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
   if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
     return read(node, index);
-  auto saved_shape = std::exchange(dest_shape, node->shape);
-  auto saved_loop = std::exchange(loop_var, index);
-  auto saved_coords = std::exchange(coords, {});
-  auto saved_indices = std::exchange(index_cache, {});
-  auto saved_exprs = std::exchange(expr_cache, {});
-  auto value = emit_expr(node);
-  dest_shape = std::move(saved_shape);
-  loop_var = std::move(saved_loop);
-  coords = std::move(saved_coords);
-  index_cache = std::move(saved_indices);
-  expr_cache = std::move(saved_exprs);
-  return value;
+  class ExpressionScope {
+    Linearizer &lin;
+    std::vector<int> shape;
+    IOpPtr index;
+    std::vector<IOpPtr> coords;
+    std::map<std::vector<int>, IOpPtr> indices;
+    std::unordered_map<IOp *, IOpPtr> exprs;
+
+    void swap() noexcept {
+      lin.dest_shape.swap(shape);
+      lin.loop_var.swap(index);
+      lin.coords.swap(coords);
+      lin.index_cache.swap(indices);
+      lin.expr_cache.swap(exprs);
+    }
+
+  public:
+    ExpressionScope(Linearizer &lin, const std::vector<int> &shape, const IOpPtr &index)
+        : lin(lin), shape(shape), index(index) {
+      // Finish allocating the new context before changing the outer one.
+      swap();
+    }
+    ExpressionScope(const ExpressionScope &) = delete;
+    ExpressionScope &operator=(const ExpressionScope &) = delete;
+    ~ExpressionScope() { swap(); }
+  } scope(*this, node->shape, index);
+  return emit_expr(node);
 }
 
 // One output element of a REDUCE, inside the outer loop over its result.

@@ -163,37 +163,7 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
-
-class ReductionPrologue {
-public:
-  static bool eligible(const IOp &node, const GraphInfo &graph) {
-    if (node.op != Op::REDUCE || node.reduction.axes.empty())
-      return false;
-    const auto &source = node.src[0];
-    // Movement and compute boundaries remain materialized. The remaining
-    // validated operations are elementwise, including expand/identity reduce.
-    return !is_leaf(*source) && !needs_stage(*source) &&
-           graph.consumers.at(source.get()) == 1;
-  }
-
-  static Prologues select(const GraphInfo &graph, Fusions &epilogues) {
-    Prologues result;
-    for (const auto &node : graph.order) {
-      if (!eligible(*node, graph))
-        continue;
-      auto epilogue = epilogues.find(node->src[0].get());
-      if (epilogue != epilogues.end()) {
-        // Retain tiled matmul bias fusion. A reduction epilogue can move to
-        // this loop, but its earlier reduction must become a boundary again.
-        if (epilogue->second->op != Op::REDUCE)
-          continue;
-        epilogues.erase(epilogue);
-      }
-      result.insert(node.get());
-    }
-    return result;
-  }
-};
+constexpr std::uint64_t reduction_output_cutoff = 1024;
 
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
@@ -376,7 +346,7 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
     suffix = suffix && axes[q] == axes[q - 1] + 1;
   for (size_t d = axes.back() + 1; d < shape.size(); d++)
     suffix = suffix && shape[d] == 1;
-  if (!suffix && outputs > 1024) {
+  if (!suffix && outputs > reduction_output_cutoff) {
     reason = "strided reduction keeps coalesced scalar loads";
     return {};
   }
@@ -391,6 +361,70 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   reason = exact ? "exact tree min/max" : "reassociated tree sum";
   return tree_reduction_schedule(threads, blocks);
 }
+
+class ReductionPrologue {
+  static bool eligible(const IOp &node, const GraphInfo &graph) {
+    if (node.op != Op::REDUCE || node.reduction.axes.empty())
+      return false;
+    const auto &source = node.src[0];
+    // Movement and compute boundaries remain materialized. The remaining
+    // validated operations are elementwise, including expand/identity reduce.
+    return !is_leaf(*source) && !needs_stage(*source) &&
+           graph.consumers.at(source.get()) == 1;
+  }
+
+  static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode) {
+    if (backend != genType::CUDA || mode != ScheduleMode::Default ||
+        checked_numel(node->shape) > reduction_output_cutoff)
+      return true;
+    // A strict sum has only one thread per output. Keep its producer parallel
+    // when there are too few outputs; selected trees retain parallel terms.
+    StagePlan stage{};
+    stage.value = stage.compute = node;
+    std::string reason;
+    return select_reduction(stage, mode, reason).kind == ScheduleKind::CudaTreeReduction;
+  }
+
+public:
+  struct Selection {
+    Fusions epilogues;
+    Prologues prologues;
+  };
+
+  static Selection select(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
+                          genType backend, ScheduleMode mode) {
+    if (mode == ScheduleMode::Baseline)
+      return {};
+    Selection result{select_fusions(graph, baseline), {}};
+    for (const auto &node : graph.order) {
+      if (!eligible(*node, graph) || !profitable(node, backend, mode))
+        continue;
+      auto epilogue = result.epilogues.find(node->src[0].get());
+      if (epilogue != result.epilogues.end()) {
+        // Retain tiled matmul bias fusion. A reduction epilogue can move to
+        // this loop, but its earlier reduction must become a boundary again.
+        if (epilogue->second->op != Op::REDUCE)
+          continue;
+        result.epilogues.erase(epilogue);
+      }
+      result.prologues.insert(node.get());
+    }
+    return result;
+  }
+
+  static Prologues infer(const GraphInfo &graph, const std::vector<StagePlan> &stages) {
+    // Legality is independent of automatic cost policy. Explicit plans may
+    // retain any materialization or choose a shorter epilogue.
+    std::unordered_set<const IOp *> materialized;
+    for (const auto &stage : stages)
+      materialized.insert(stage.value.get());
+    Prologues result;
+    for (const auto &node : graph.order)
+      if (eligible(*node, graph) && !materialized.count(node->src[0].get()))
+        result.insert(node.get());
+    return result;
+  }
+};
 
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
                                ScheduleMode mode, std::string &reason) {
@@ -580,9 +614,8 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
     // that the program exposes, even if it also feeds another output.
     for (const auto &root : roots)
       ++graph.consumers[root.get()];
-    auto fusions = select_fusions(graph, stages);
-    auto prologues = ReductionPrologue::select(graph, fusions);
-    stages = partition(roots, order, fusions, prologues);
+    auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
+    stages = partition(roots, order, fusions.epilogues, fusions.prologues);
   }
   std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
   return stages;
@@ -595,13 +628,9 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
   auto stages = partition({&root, 1}, graph.order, {});
-  Fusions fusions;
-  Prologues prologues;
-  if (mode != ScheduleMode::Baseline) {
-    fusions = select_fusions(graph, stages);
-    prologues = ReductionPrologue::select(graph, fusions);
-    stages = partition({&root, 1}, graph.order, fusions, prologues);
-  }
+  auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
+  if (mode != ScheduleMode::Baseline)
+    stages = partition({&root, 1}, graph.order, fusions.epilogues, fusions.prologues);
   KernelPlan plan;
   plan.root = root;
   for (const auto &input : graph.inputs)
@@ -610,14 +639,14 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     StagePlan stage;
     stage.value = value;
     stage.compute = needs_stage(*value) ? value : nullptr;
-    if (auto fused = fusions.find(value.get()); fused != fusions.end())
+    if (auto fused = fusions.epilogues.find(value.get()); fused != fusions.epilogues.end())
       stage.compute = fused->second;
     stage.destination_buffer = plan.buffer_specs.size();
     stage.schedule = select_schedule(stage, backend, mode, stage.reason);
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul bias";
-    if (prologues.count(stage.compute.get()))
+    if (fusions.prologues.count(stage.compute.get()))
       stage.reason += "; fused reduction prologue";
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
@@ -684,16 +713,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
   }
-  // Plans may explicitly retain any materialization (including Baseline).
-  // Reconstruct only the eligible prologues whose operand buffer is absent.
-  std::unordered_set<const IOp *> materialized;
-  for (const auto &stage : plan.stages)
-    materialized.insert(stage.value.get());
-  Prologues prologues;
-  for (const auto &node : graph.order)
-    if (ReductionPrologue::eligible(*node, graph) &&
-        !materialized.count(node->src[0].get()))
-      prologues.insert(node.get());
+  const auto prologues = ReductionPrologue::infer(graph, plan.stages);
   auto expected_stages = partition({&plan.root, 1}, graph.order, fusions, prologues);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||

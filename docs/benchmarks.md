@@ -271,9 +271,12 @@ directions. Final CPU and CUDA code checks passed.
 
 ## CUDA schedules and buffer reuse
 
-`example_cuda_bench` builds a separate finite NVRTC/driver benchmark with 40
+`example_cuda_bench` builds a separate finite NVRTC/driver benchmark with 42
 representative workloads, including strict 256³ to 1024³, batched and broadcast
-matmuls and 7 added reduction cases. It measures two independent axes:
+matmuls and reduction cases. The nightly representative suite includes
+`mse-4194304-all` (`mean((p-t)*(p-t))`) and
+`product-sum-64x65536-axis1` (`sum(r*r2,{1})`) to track the cost of moving
+elementwise work into reductions with few outputs. It measures two independent axes:
 
 - `--schedule baseline|default|tile16|scalar32-reduction|staged32-reduction|all|reductions|LIST`
   selects plans. `baseline` remains the default. `all` still means only

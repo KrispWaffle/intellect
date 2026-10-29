@@ -144,12 +144,19 @@ fused stage removes one launch and one scratch buffer.
 
 ## Reduction prologues
 
-`Default` and `Fast` evaluate a single-consumer elementwise reduction input
+`Default` and `Fast` can evaluate a single-consumer elementwise reduction input
 inside the reduction loop, using the input's shape and ordinary broadcast
-indexing. For example, `mean(centered * centered, {-1}, true)` and
+indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
 `sum(exp(shifted), {-1}, true)` no longer materialize the multiply or exponential.
 Each removes one launch and one full-size scratch buffer. Shared producers and
 returned program outputs stay materialized.
+
+On CUDA, `Default` fuses only when the selected reduction uses a tree or has more
+than 1,024 outputs, reusing the reduction policy's parallel-output cutoff.
+Otherwise a strict sum/mean would move parallel producer work into too few serial
+loops, so its producer keeps its own launch. Exact min/max trees and coalesced
+column reductions with enough outputs still fuse. `Fast` and CPU backends retain
+prologue fusion without this CUDA Default cost guard.
 
 Reduction, matmul, reshape, and permute boundaries remain separate. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming

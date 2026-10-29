@@ -81,7 +81,8 @@ def reduce_count(stage):
 
 def must_reduce(stage, policy):
     """Whether a reduction policy has to schedule this stage, mirroring the staged renderer's layout rule."""
-    if policy not in REDUCTION_POLICIES or stage['compute_op'] != 'REDUCE' or stage['fused']:
+    if policy not in REDUCTION_POLICIES or stage['compute_op'] != 'REDUCE' or stage['fused'] or \
+            stage.get('prologue', False):
         return False
     if elements(stage['output_shape']) == 0 or reduce_count(stage) == 0:
         return False
@@ -120,6 +121,10 @@ def validate_plan(plan, policy, version=2):
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
         tiled, reduced = stage['schedule'] == 'cuda_matmul', stage['schedule'] == 'cuda_reduction'
         tree = stage['schedule'] == 'cuda_tree_reduction'
+        prologue = stage.get('prologue', False)  # Older schema 3 captures have no prologues.
+        assert type(prologue) is bool, 'invalid prologue flag'
+        assert not prologue or (policy != 'baseline' and stage['compute_op'] == 'REDUCE'), \
+            'prologue outside a non-Baseline reduction'
         known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction') if version >= 3 \
             else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
@@ -231,7 +236,8 @@ def validate(directory, *, require_manifest=False):
         for policy, plan in plans[name].items():
             if policy not in REDUCTION_POLICIES or base is None:
                 continue
-            shape = lambda p: [(s['value_op'], s['output_shape'], s['destination'], s['fused'], s['reads'])
+            shape = lambda p: [(s['value_op'], s['output_shape'], s['destination'], s['fused'], s['reads'],
+                                s.get('prologue', False))
                                for s in p['stages']]
             assert shape(plan) == shape(base), 'reduction policy changed the default partition'
             for stage, other in zip(plan['stages'], base['stages']):
@@ -1147,6 +1153,28 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                      ['stages'][0].__setitem__('reason', 'scalar elementwise or reduction stage'))
         self.rejects('reduction output', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
                      ['stages'][0].__setitem__('axes', [0]))
+
+    def test_prologue_requires_materialized_schedule_fallback(self):
+        # sum(a*a, {1}) has the same binding shapes as sum(a, {1}), but its
+        # unbuffered input cannot use either explicitly forced reduction path.
+        for policy in REDUCTION_POLICIES:
+            plan = reduction_plan('prologue', 'default', [1025, 37], [1])
+            stage = plan['stages'][0]
+            stage.update(prologue=True, reason=f'{policy} not legal: fused prologue')
+            validate_plan(plan, policy, 3)
+            stage['prologue'] = False
+            with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+                validate_plan(plan, policy, 3)
+            forced = reduction_plan('prologue', policy, [1025, 37], [1])
+            forced['stages'][0]['prologue'] = True
+            with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+                validate_plan(forced, policy, 3)
+        self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'suffix', 'baseline')
+                     ['stages'][0].__setitem__('prologue', True))
+        self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'default')
+                     ['stages'][0].__setitem__('prologue', True))
+        self.rejects('invalid prologue flag', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
+                     ['stages'][0].__setitem__('prologue', 'true'))
 
     def test_reduction_launch_geometry(self):
         for name, policy, key, value in (('suffix', 'scalar32-reduction', 'block_x', 256),
