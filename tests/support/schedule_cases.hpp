@@ -369,13 +369,21 @@ inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
 
 // The step-5 contract's legality for canonical new schedules, derived here rather than asked
 // of the planner so the matrix tests compare two independent answers.
-inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s) {
+// Without a plan this checks the original, materialized shape inventory. With
+// a plan it also checks that buffer-based schedules still have an operand.
+inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
+                                  const KernelPlan *plan = nullptr) {
   const auto &c = stage.compute;
   if (!c || c != stage.value || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
   bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
+  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction &&
+      c->src[0]->op != Op::CONST &&
+      std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
+                   [&](const auto &buffer) { return buffer.source == c->src[0]; }))
+    return false;
   if (s.kind == ScheduleKind::CpuOutputBlock) {
     if (backend != genType::C && backend != genType::LLVM) return false;
     if (c->op == Op::MATMUL)
@@ -419,7 +427,7 @@ inline void render_test_plan(GeneratedKernel &generated) {
 inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedule &s) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages)
-    if (strict_schedule_legal(stage, generated.backend, s)) {
+    if (strict_schedule_legal(stage, generated.backend, s, &generated.plan)) {
       stage.schedule = s;
       stage.reason = "test-selected " + schedule_name(s.kind);
       ++forced;

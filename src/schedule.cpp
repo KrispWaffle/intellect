@@ -162,20 +162,59 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 }
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
+using Prologues = std::unordered_set<const IOp *>;
+
+class ReductionPrologue {
+public:
+  static bool eligible(const IOp &node, const GraphInfo &graph) {
+    if (node.op != Op::REDUCE || node.reduction.axes.empty())
+      return false;
+    const auto &source = node.src[0];
+    // Movement and compute boundaries remain materialized. The remaining
+    // validated operations are elementwise, including expand/identity reduce.
+    return !is_leaf(*source) && !needs_stage(*source) &&
+           graph.consumers.at(source.get()) == 1;
+  }
+
+  static Prologues select(const GraphInfo &graph, Fusions &epilogues) {
+    Prologues result;
+    for (const auto &node : graph.order) {
+      if (!eligible(*node, graph))
+        continue;
+      auto epilogue = epilogues.find(node->src[0].get());
+      if (epilogue != epilogues.end()) {
+        // Retain tiled matmul bias fusion. A reduction epilogue can move to
+        // this loop, but its earlier reduction must become a boundary again.
+        if (epilogue->second->op != Op::REDUCE)
+          continue;
+        epilogues.erase(epilogue);
+      }
+      result.insert(node.get());
+    }
+    return result;
+  }
+};
 
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
-                             const Fusions &fusions) {
+                             const Fusions &fusions,
+                             const Prologues &prologues = {}) {
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
-  // Propagate ownership through the single-consumer epilogue chain. The
-  // reduction's operands still need materialization, but its epilogue does not.
+  // Propagate ownership through the single-consumer epilogue chain.
   for (const auto &node : order)
     for (const auto &source : node->src)
       if (auto fused = fused_owner.find(source.get());
           fused != fused_owner.end() && node.get() != fused->second)
         fused_owner[node.get()] = fused->second;
+  // A prologue belongs to its reduction's final stage, including an epilogue.
+  // Do this after forward propagation: its operands keep their own boundaries.
+  for (const auto *reduce : prologues) {
+    auto epilogue = fused_owner.find(reduce);
+    fused_owner[reduce->src[0].get()] =
+        epilogue == fused_owner.end() ? reduce : epilogue->second;
+  }
   std::unordered_map<const IOp *, const IOp *> owner;
   for (const auto &root : roots)
     owner.emplace(root.get(), root.get());
@@ -541,7 +580,9 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
     // that the program exposes, even if it also feeds another output.
     for (const auto &root : roots)
       ++graph.consumers[root.get()];
-    stages = partition(roots, order, select_fusions(graph, stages));
+    auto fusions = select_fusions(graph, stages);
+    auto prologues = ReductionPrologue::select(graph, fusions);
+    stages = partition(roots, order, fusions, prologues);
   }
   std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
   return stages;
@@ -555,9 +596,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   GraphInfo graph = validate_graph({&root, 1});
   auto stages = partition({&root, 1}, graph.order, {});
   Fusions fusions;
+  Prologues prologues;
   if (mode != ScheduleMode::Baseline) {
     fusions = select_fusions(graph, stages);
-    stages = partition({&root, 1}, graph.order, fusions);
+    prologues = ReductionPrologue::select(graph, fusions);
+    stages = partition({&root, 1}, graph.order, fusions, prologues);
   }
   KernelPlan plan;
   plan.root = root;
@@ -574,6 +617,8 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul bias";
+    if (prologues.count(stage.compute.get()))
+      stage.reason += "; fused reduction prologue";
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
@@ -639,7 +684,17 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
   }
-  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions);
+  // Plans may explicitly retain any materialization (including Baseline).
+  // Reconstruct only the eligible prologues whose operand buffer is absent.
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  Prologues prologues;
+  for (const auto &node : graph.order)
+    if (ReductionPrologue::eligible(*node, graph) &&
+        !materialized.count(node->src[0].get()))
+      prologues.insert(node.get());
+  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions, prologues);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
@@ -667,9 +722,15 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   for (const auto &stage : plan.stages) {
     if (stage.compute) {
       for (const auto &s : stage.compute->src) {
-        if (!is_leaf(*s) && !produced.count(s.get()))
+        if (!is_leaf(*s) && !produced.count(s.get()) &&
+            !prologues.count(stage.compute.get()))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
+      // These forced schedules address the compute operand buffer directly.
+      if (prologues.count(stage.compute.get()) &&
+          stage.schedule.kind != ScheduleKind::Scalar &&
+          stage.schedule.kind != ScheduleKind::CudaTreeReduction)
+        throw std::invalid_argument("reduction prologue needs a scalar or CUDA tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)

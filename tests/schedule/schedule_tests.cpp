@@ -401,7 +401,7 @@ static void strict_legality() {
               auto forced = plan;
               forced.stages[i].schedule = s;
               std::string what = tag + " stage " + std::to_string(i) + " " + schedule_label(s);
-              if (strict_schedule_legal(plan.stages[i], backend, s)) {
+              if (strict_schedule_legal(plan.stages[i], backend, s, &plan)) {
                 validate_plan(forced, backend);
                 render_plan(forced, backend);
                 if (backend == genType::CUDA) forced_launch(plan, forced, i, s, what);

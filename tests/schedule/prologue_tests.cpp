@@ -1,0 +1,325 @@
+#include "support/check.hpp"
+#include "support/schedule_cases.hpp"
+#include "autograd.hpp"
+#include "jit.hpp"
+#include "nn.hpp"
+#include "program_plan.hpp"
+#include "backends/cuda/jit.hpp"
+#include <filesystem>
+#include <iostream>
+
+namespace {
+class PrologueTests {
+  struct Case {
+    std::string name;
+    TensorPtr root;
+    bool exact_fast = false;
+    bool nan_bits = false;
+  };
+
+  static TensorPtr input(std::vector<int> shape) {
+    std::vector<float> values(checked_numel(shape));
+    for (size_t i = 0; i < values.size(); ++i)
+      values[i] = static_cast<float>(static_cast<int>(i % 23) - 11) / 16.0f;
+    return tensor(std::move(shape), std::move(values));
+  }
+
+  static GenerateOptions options(genType backend, ScheduleMode mode, bool optimize = true) {
+    GenerateOptions result{backend};
+    result.schedule = mode;
+    result.optimize = optimize;
+    return result;
+  }
+
+  static size_t scratch_bytes(const KernelPlan &plan) {
+    size_t bytes = 0;
+    for (const auto &buffer : plan.buffer_specs)
+      if (buffer.role == BufferRole::Scratch)
+        bytes += checked_numel(buffer.shape) * sizeof(float);
+    return bytes;
+  }
+
+  static KernelPlan plan(const TensorPtr &value, genType backend, ScheduleMode mode, bool optimize) {
+    ComputationGraph graph;
+    auto root = graph.lower(value);
+    if (optimize) graph.optimize(root);
+    return plan_stages(root, backend, mode);
+  }
+
+  static bool materialized(const KernelPlan &plan, const IOpPtr &value) {
+    return std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                       [&](const auto &buffer) { return buffer.source == value; });
+  }
+
+  static void same(const std::vector<float> &actual, const std::vector<float> &expected,
+                   const std::string &name, bool exact = true, bool nan_bits = false) {
+    check(actual.size() == expected.size(), name + " size");
+    for (size_t i = 0; i < actual.size(); ++i) {
+      const bool bits = std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]);
+      // docs/operations.md excludes arithmetic NaN payloads/signs from exact
+      // comparisons. Min/max order cases additionally require the selected bits.
+      const bool nan = !nan_bits && std::isnan(actual[i]) && std::isnan(expected[i]);
+      check(bits || nan || (!exact && std::isfinite(actual[i]) && std::isfinite(expected[i]) &&
+                           std::fabs(actual[i] - expected[i]) <= 3e-5f * (1 + std::fabs(expected[i]))),
+            name + " element " + std::to_string(i));
+    }
+  }
+
+  static std::vector<Case> workloads(bool with_gradients) {
+    auto x = input({3, 65}), gain = input({65}), bias = input({65});
+    auto centered = x - mean(x, {1}, true);
+    auto norm = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f)) * gain + bias;
+    auto log_probs = nn::log_softmax(x);
+    std::vector<Case> result{{"norm", norm}, {"log_softmax", log_probs},
+      {"softmax", exp(log_probs)},
+      {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({3}, {0, 31, 64}))}};
+    if (with_gradients) {
+      const size_t forwards = result.size();
+      auto weights = input({3, 65});
+      for (size_t i = 0; i < forwards; ++i) {
+        auto loss = result[i].root->shape.empty() ? result[i].root : sum(result[i].root * weights);
+        const auto parameters = i == 0 ? Tensors{x, gain, bias} : Tensors{x};
+        auto grads = gradients(loss, parameters);
+        for (size_t j = 0; j < grads.size(); ++j)
+          result.push_back({result[i].name + "_gradient_" + std::to_string(j), grads[j]});
+      }
+    }
+    return result;
+  }
+
+  static std::vector<Case> edge_cases() {
+    auto x = input({3, 65}), bias = input({65}), rows = input({3, 1});
+    auto cube = input({3, 7, 5});
+    auto empty_output = input({0, 65}), empty_domain = input({3, 0});
+    std::vector<Case> result{
+      {"broadcast", sum((x - rows) * (bias + tensor(0.25f)), {1})},
+      {"nonadjacent_axes", sum(exp(cube), {0, 2}, true)},
+      {"prefix_axis", mean(cube * cube, {0}, true)},
+      {"empty_output", sum(exp(empty_output), {1}), true},
+      {"empty_sum", sum(exp(empty_domain), {1}), true},
+      {"empty_mean", mean(exp(empty_domain), {1}), true},
+      {"expand", sum(expand(rows, {3, 65}) * bias, {1})},
+      {"identity_reduction", sum(reduce(exp(x), ReduceKind::Sum, std::vector<int>{}), {1})},
+      {"nested_epilogue", sum(sqrt(sum(x * x, {1}) + tensor(0.25f)))},
+      {"reshape_boundary", sum(reshape(x * x, {5, 39}), {1})},
+      {"permute_boundary", sum(transpose(x * x), {1})},
+    };
+    // NaNs straddle lane/chunk boundaries. First NaN wins; the last equal value
+    // wins finite ties, including opposite zero signs. Negation is the prologue.
+    std::vector<float> special(6 * 65, 0.0f);
+    special[64] = -0.0f;
+    std::fill_n(special.begin() + 65, 65, -0.0f);
+    special[129] = 0.0f;
+    special[2 * 65 + 31] = std::bit_cast<float>(0x7fc00031u);
+    special[2 * 65 + 32] = std::bit_cast<float>(0x7fc00032u);
+    special[3 * 65 + 32] = std::bit_cast<float>(0x7fc00042u);
+    special[3 * 65 + 64] = std::bit_cast<float>(0x7fc00064u);
+    special[4 * 65] = std::numeric_limits<float>::infinity();
+    special[4 * 65 + 64] = -std::numeric_limits<float>::infinity();
+    std::fill_n(special.begin() + 5 * 65, 65, 2.0f);
+    auto values = tensor({6, 65}, std::move(special));
+    result.push_back({"min_specials", (min)(-values, {1}), true, true});
+    result.push_back({"max_specials", (max)(-values, {1}), true, true});
+    result.push_back({"sum_nan", sum(-values, {1})});
+    return result;
+  }
+
+public:
+  static void structure() {
+    auto x = input({3, 65}), bias = input({65});
+    const Tensors roots{sum(x * x, {1}), sum(exp(x - bias), {1}),
+      sum(expand(input({3, 1}), {3, 65}) * bias, {1}),
+      sum(reduce(exp(x), ReduceKind::Sum, std::vector<int>{}), {1})};
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+      for (bool optimize : {false, true}) {
+        for (const auto &root : roots) {
+          auto baseline = plan(root, backend, ScheduleMode::Baseline, optimize);
+          check(baseline.stages.size() == 2, "Baseline retains producer and reduction stages");
+          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+            auto fused = plan(root, backend, mode, optimize);
+            check(fused.stages.size() == 1, "prologue removes one stage");
+            const auto &stage = fused.stages.front();
+            check(stage.compute->op == Op::REDUCE && !materialized(fused, stage.compute->src[0]),
+                  "reduction computes its producer without a buffer");
+            check(scratch_bytes(baseline) - scratch_bytes(fused) == 3 * 65 * sizeof(float),
+                  "prologue removes one full-size intermediate");
+            if (backend == genType::CUDA)
+              check(generate_cuda(fused, "fused").launches.size() + 1 ==
+                    generate_cuda(baseline, "baseline").launches.size(), "prologue removes one launch");
+          }
+        }
+        for (const auto &c : workloads(false)) {
+          auto baseline = plan(c.root, backend, ScheduleMode::Baseline, optimize);
+          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+            auto fused = plan(c.root, backend, mode, optimize);
+            check(fused.stages.size() < baseline.stages.size(), c.name + " stage count drops");
+            check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch drops");
+            check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
+                    return stage.compute && stage.compute->op == Op::REDUCE &&
+                           !materialized(fused, stage.compute->src[0]);
+                  }), c.name + " contains a fused reduction prologue");
+          }
+        }
+      }
+
+    // Buffer-based forced block renderers do not support expression inputs.
+    for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
+      const auto schedules = backend == genType::CUDA
+          ? std::vector<StageSchedule>{cuda_reduction_schedule(0), cuda_reduction_schedule(32)}
+          : std::vector<StageSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
+      for (const auto &schedule : schedules) {
+        auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
+        generated.plan.stages.front().schedule = schedule;
+        rejects([&] { validate_plan(generated.plan, backend); }, "blocked prologue validation");
+        rejects([&] { render_test_plan(generated); }, "blocked prologue rendering");
+      }
+    }
+
+    for (auto backend : {genType::C, genType::CUDA})
+      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        ComputationGraph graph;
+        auto producer = x * x;
+        auto shared = graph.lower(sum(producer, {1}, true) + producer);
+        auto plan = plan_stages(shared, backend, mode);
+        check(materialized(plan, graph.lower(producer)), "multiple-consumer producer stays materialized");
+
+        auto nested = graph.lower(sum(sqrt(sum(x, {1}) + tensor(0.25f))));
+        auto inner = nested->src[0]->src[0]->src[0];
+        auto nested_plan = plan_stages(nested, backend, mode);
+        check(nested_plan.stages.size() == 2 && materialized(nested_plan, inner),
+              "nested reduction stays materialized while its epilogue moves to the outer loop");
+        check(!materialized(nested_plan, nested->src[0]), "nested elementwise suffix has no buffer");
+
+        auto mat = graph.lower(sum(matmul(input({3, 4}), input({4, 65})), {1}));
+        check(materialized(plan_stages(mat, backend, mode), mat->src[0]), "matmul boundary preserved");
+        auto biased = matmul(input({3, 4}), input({4, 65})) + bias;
+        for (const auto &root : {sum(biased, {1}), sum(exp(biased), {1})}) {
+          auto retained = plan_stages(graph.lower(root), backend, mode);
+          check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(biased) &&
+                retained.stages[0].compute->op == Op::MATMUL,
+                "matmul bias stays fused before a reduction prologue");
+        }
+        for (const auto &root : {sum(reshape(x * x, {5, 39}), {1}), sum(transpose(x * x), {1})}) {
+          auto boundary = graph.lower(root);
+          check(materialized(plan_stages(boundary, backend, mode), boundary->src[0]),
+                "index-remapping boundary preserved");
+        }
+
+        auto forest = program_detail::plan_program({sum(producer, {1}), producer, producer}, options(backend, mode));
+        program_detail::validate_program(forest);
+        check(forest.stages.size() == 2 && forest.results[0] != forest.results[1] &&
+              forest.results[1] == forest.results[2], "requested producer remains a shared forest result");
+        check(forest.stages[1].kernel.bindings[0].role == BufferRole::Input &&
+              forest.stages[1].binding_values[0] == forest.results[1],
+              "forest reduction reads the exposed producer");
+      }
+  }
+
+  static void native(const JitOptions &cc, const JitOptions &clang) {
+    auto cases = edge_cases();
+    auto training = workloads(true);
+    cases.insert(cases.end(), training.begin(), training.end());
+    for (auto backend : {genType::C, genType::LLVM}) {
+      const auto &compiler = backend == genType::C ? cc : clang;
+      if (compiler.compiler.empty()) continue;
+      for (bool optimize : {false, true}) for (const auto &c : cases) {
+        auto baseline = JitKernel::compile(c.root, options(backend, ScheduleMode::Baseline, optimize), compiler).run();
+        for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+          auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
+          same(kernel.run(), baseline, c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
+               " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized"),
+               true, c.nan_bits);
+        }
+      }
+    }
+  }
+
+  static int cuda(bool required) {
+    const auto available = CudaJitKernel::availability();
+    if (!available.available) {
+      std::cout << available.reason << '\n';
+      return required ? 1 : 77;
+    }
+    auto cases = edge_cases();
+    auto training = workloads(true);
+    cases.insert(cases.end(), training.begin(), training.end());
+    for (bool optimize : {false, true}) for (const auto &c : cases) {
+      const auto baseline = CudaJitKernel::compile(c.root,
+          options(genType::CUDA, ScheduleMode::Baseline, optimize)).run();
+      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
+        if (c.name == "min_specials" || c.name == "max_specials")
+          check(kernel.generated().plan.stages.size() == 1 &&
+                kernel.generated().plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+                c.name + " automatically selects a tree with its prologue");
+        same(kernel.run(), baseline, c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
+             (optimize ? " optimized" : " unoptimized"), mode == ScheduleMode::Default || c.exact_fast, c.nan_bits);
+      }
+    }
+    // Exercise the prologue inside one-warp, multi-warp and split tree loops.
+    // Repeated split launches prove that completion counters are rearmed.
+    for (const auto &c : edge_cases()) {
+      if (c.root->op != Op::REDUCE || c.name == "sum_nan") continue;
+      const auto baseline = CudaJitKernel::compile(c.root,
+          options(genType::CUDA, ScheduleMode::Baseline)).run();
+      for (const auto &schedule : {tree_reduction_schedule(32), tree_reduction_schedule(64),
+                                   tree_reduction_schedule(128, 4)}) {
+        auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Default));
+        if (!force_test_schedule(generated, schedule)) continue;
+        auto kernel = CudaJitKernel::compile(std::move(generated));
+        const auto first = kernel.run();
+        same(first, baseline, c.name + " forced CUDA baseline",
+             c.exact_fast, c.nan_bits);
+        same(kernel.run(), first, c.name + " forced CUDA repeat", true, true);
+      }
+    }
+    auto large = input({4, 65536});
+    // Squared dyadic values keep this long sum exact under either association.
+    auto large_sum = sum(large * large, {1});
+    auto generated = generate(large_sum, options(genType::CUDA, ScheduleMode::Fast));
+    check(generated.plan.stages.size() == 1 && generated.plan.stages[0].schedule.reduction_blocks > 1,
+          "automatic split keeps the prologue in its single stage");
+    auto baseline = CudaJitKernel::compile(large_sum,
+        options(genType::CUDA, ScheduleMode::Baseline)).run();
+    auto kernel = CudaJitKernel::compile(std::move(generated));
+    auto first = kernel.run();
+    same(first, baseline, "automatic split baseline");
+    same(kernel.run(), first, "automatic split repeat");
+    return 0;
+  }
+};
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    bool native = false, cuda = false, required = false, require_llvm = false;
+    JitOptions cc, clang;
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg == "--native") native = true;
+      else if (arg == "--cuda") cuda = true;
+      else if (arg == "--require") required = true;
+      else if (arg == "--require-llvm") require_llvm = true;
+      else if (i + 1 < argc && arg == "--cc") cc.compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--clang") clang.compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--work-root") cc.work_root = clang.work_root = argv[++i];
+      else throw std::runtime_error("unknown argument: " + arg);
+    }
+    if (cuda) {
+      const int result = PrologueTests::cuda(required);
+      if (result) return result;
+    } else if (native) {
+      check(!cc.compiler.empty() && !cc.work_root.empty(), "native mode requires --cc and --work-root");
+      check(!require_llvm || !clang.compiler.empty(), "required LLVM compiler present");
+      std::filesystem::create_directories(cc.work_root);
+      PrologueTests::native(cc, clang);
+    } else {
+      PrologueTests::structure();
+    }
+    std::cout << "Reduction prologues: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "Reduction prologue failure after " << checks << " checks: " << e.what() << '\n';
+    return 1;
+  }
+}

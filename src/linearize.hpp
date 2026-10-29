@@ -60,6 +60,7 @@ private:
 
   IOpPtr emit(Op op, Dtype dt, std::variant<float, std::string, int> arg = 0);
   IOpPtr emit_expr(IOpPtr node);
+  IOpPtr emit_expr_at(const IOpPtr &node, const IOpPtr &index);
 
   int alloc_id() { return next_id++; }
 

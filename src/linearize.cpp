@@ -3,6 +3,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 static bool is_binary_op(Op op) {
   return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV ||
@@ -267,6 +268,26 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
   return values.back();
 }
 
+// Evaluate a prologue in its input shape. Each reduction step (including a
+// min/max seed) has its own expression/index caches; the row epilogue retains
+// the outer context. Materialized operands keep the original load lowering.
+IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
+  if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
+    return read(node, index);
+  auto saved_shape = std::exchange(dest_shape, node->shape);
+  auto saved_loop = std::exchange(loop_var, index);
+  auto saved_coords = std::exchange(coords, {});
+  auto saved_indices = std::exchange(index_cache, {});
+  auto saved_exprs = std::exchange(expr_cache, {});
+  auto value = emit_expr(node);
+  dest_shape = std::move(saved_shape);
+  loop_var = std::move(saved_loop);
+  coords = std::move(saved_coords);
+  index_cache = std::move(saved_indices);
+  expr_cache = std::move(saved_exprs);
+  return value;
+}
+
 // One output element of a REDUCE, inside the outer loop over its result.
 // Inputs are combined in row-major order of the reduced coordinates.
 IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
@@ -334,15 +355,15 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
   if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
     acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
     auto r = open_loop(0, count);
-    accumulate(Op::ADD, acc, read(x, index_at(r)));
+    accumulate(Op::ADD, acc, emit_expr_at(x, index_at(r)));
     close_loop(r);
   } else {
     // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
-    acc = define_acc(read(x, base ? base : iconst(0)));
+    acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
     if (count > 1) {
       auto r = open_loop(1, count);
       accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
-                 read(x, index_at(r)));
+                 emit_expr_at(x, index_at(r)));
       close_loop(r);
     }
   }
