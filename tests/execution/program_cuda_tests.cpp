@@ -263,11 +263,15 @@ void resident_upload_counts(bool graphs) {
   ScopedDriverProbe probe;
   session();
   auto before = probe.counters();
-  check(calls(before, DriverCall::HtoD) == 4 && calls(before, DriverCall::StreamSync) == 2,
-        "Adam first step batches four inputs with one upload wait and one loss readback wait");
+  // x, target, two bias-correction scalars, and the runtime learning rate.
+  check(calls(before, DriverCall::HtoD) == 5 && before.htod_bytes == 28 &&
+        calls(before, DriverCall::StreamSync) == 2 &&
+        calls(before, DriverCall::DtoH) == 1 && before.dtoh_bytes == 4,
+        "Adam first step batches five inputs with one upload wait and one loss readback wait");
   session();
   auto after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
+        after.htod_bytes - before.htod_bytes == 8 &&
         calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
         "Adam repeats only two changing correction scalars in one upload batch");
   x->values()[0] = 3;
@@ -275,8 +279,26 @@ void resident_upload_counts(bool graphs) {
   session();
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 3 &&
+        after.htod_bytes - before.htod_bytes == 16 &&
         calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
         "Adam detects a changed batch while skipping unchanged captured arrays");
+  optimizer.lr = 0.0625f;
+  before = after;
+  session();
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 3 &&
+        after.htod_bytes - before.htod_bytes == 12 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2 &&
+        calls(after, DriverCall::DtoH) - calls(before, DriverCall::DtoH) == 1 &&
+        after.dtoh_bytes - before.dtoh_bytes == 4,
+        "Adam uploads a changed learning rate and two corrections with only loss readback");
+  before = after;
+  session();
+  after = probe.counters();
+  check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
+        after.htod_bytes - before.htod_bytes == 8 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
+        "Adam caches the changed learning rate on the next step");
 }
 
 void recycled_storage(bool graphs) {
