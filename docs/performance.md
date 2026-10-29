@@ -151,8 +151,10 @@ indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
 Each removes one launch and one full-size scratch buffer. Shared producers and
 returned program outputs stay materialized.
 
-On CUDA, `Default` fuses only when the selected reduction uses a tree or has more
-than 1,024 outputs, reusing the reduction policy's parallel-output cutoff.
+On CUDA, `Default` asks `select_reduction` for the same layout that
+`select_schedule` will assign. It fuses only tree layouts or scalar layouts with
+more than 1,024 outputs, reusing the reduction policy's parallel-output cutoff.
+`CudaReduction` layouts require a materialized input and do not fuse prologues.
 Otherwise a strict sum/mean would move parallel producer work into too few serial
 loops, so its producer keeps its own launch. Exact min/max trees and coalesced
 column reductions with enough outputs still fuse. `Fast` and CPU backends retain

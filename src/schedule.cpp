@@ -374,15 +374,18 @@ class ReductionPrologue {
   }
 
   static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode) {
-    if (backend != genType::CUDA || mode != ScheduleMode::Default ||
-        checked_numel(node->shape) > reduction_output_cutoff)
+    if (backend != genType::CUDA || mode != ScheduleMode::Default)
       return true;
-    // A strict sum has only one thread per output. Keep its producer parallel
-    // when there are too few outputs; selected trees retain parallel terms.
+    // Use the same layout decision as select_schedule, including for large
+    // outputs. CudaReduction layouts require a materialized operand; only
+    // scalar loops with enough outputs or selected trees can fuse profitably.
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
-    return select_reduction(stage, mode, reason).kind == ScheduleKind::CudaTreeReduction;
+    const auto layout = select_reduction(stage, mode, reason);
+    return layout.kind == ScheduleKind::CudaTreeReduction ||
+           (layout.kind == ScheduleKind::Scalar &&
+            checked_numel(node->shape) > reduction_output_cutoff);
   }
 
 public:
