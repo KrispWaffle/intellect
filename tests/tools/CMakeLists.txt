@@ -28,9 +28,10 @@ intellect_add_test(tools.ci_groups TIMEOUT 60 LABELS tools
 intellect_add_test(tools.benchmark_report TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_benchmark_report.py")
 
-# Adaptive inference and process isolation use synthetic observations only.
+# Adaptive inference and process isolation use synthetic observations only;
+# advisory-data checks import existing measurements without collecting timings.
 # Register even when INTELLECT_BUILD_EXAMPLES and CUDA are disabled.
-foreach(suite benchmark_stopping adaptive_bench benchmark_calibration)
+foreach(suite benchmark_stopping adaptive_bench benchmark_calibration cuda_noise_advisory)
     intellect_add_test(tools.${suite} TIMEOUT 120 LABELS tools unit
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/examples/test_${suite}.py")
 endforeach()

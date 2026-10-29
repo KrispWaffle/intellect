@@ -199,7 +199,7 @@ class AdaptiveTests(unittest.TestCase):
     def test_config_budget_derivation_from_provisional_digest(self):
         evidence = json.loads((ROOT / "benchmarks/lyrica-provisional.json").read_text())
         config = adaptive.AdaptiveConfig.load(adaptive.AdaptiveConfig.DEFAULT)
-        self.assertFalse(evidence["same_sha_aa_has_run"])
+        self.assertFalse(evidence["same_sha_aa_had_run_at_this_digest"])
         self.assertEqual(config["stopping"]["min_reps"], evidence["reps_per_side"])
         self.assertEqual(config["stopping"]["max_reps"], 2 * evidence["reps_per_side"])
         self.assertEqual(config["stopping"]["checkpoints"], [10, 20])

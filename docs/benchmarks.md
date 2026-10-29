@@ -91,9 +91,10 @@ Cross-metric or cross-executable independence is not needed by the union bound.
 
 ### Configuration and caps
 
-**Every numerical default is provisional pending a same-SHA A/A run on lyrica.
-That A/A run has not been performed.** Copy `benchmarks/adaptive-defaults.json`,
-choose values before measuring,
+Every numerical default remains provisional. The CUDA A/A observations recorded
+below are advisory and possibly too loose; they do not calibrate the adaptive
+stopping policy. The fixed-checkpoint A/A pilot described below still needs to
+run on lyrica. Copy `benchmarks/adaptive-defaults.json`, choose values before measuring,
 and pass `--config FILE`. Do not retune checkpoints or thresholds after looking
 at the data. Unknown keys, duplicate JSON keys, and invalid limits are errors.
 The `smoke` object overrides the normal profile; its stopping object is complete.
@@ -121,8 +122,8 @@ the user-supplied `cffc13c` versus `05829a9` scout digest on an RTX 5070,
 Ryzen 7 7800X3D, CUDA 13.3, with unpinned clocks. Its 702 rows used 10 independent
 process repetitions per side, except throughput's 5. The reported spreads are
 min..max ranges of process medians, **not confidence intervals**. Their overlap
-does not establish equivalence. There is no baseline for the new #19 reduction
-cases or #20 PyTorch cases; the latter were listed, not measured.
+does not establish equivalence. That comparison had no baseline for the new #19
+reduction cases or #20 PyTorch cases; the latter were listed, not measured.
 
 These defaults are budget choices with explicit derivations:
 
@@ -157,10 +158,68 @@ and reaped at its deadline. Cleanup and report writing can finish after that
 deadline, but no further repetition starts. The driver never adds an unplanned
 statistical look when a time cap interrupts a checkpoint interval.
 
+### Provisional CUDA A/A advisory data
+
+The supplied CUDA A/A summary is committed in
+[`2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv`](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv).
+Its generated
+[advisory JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
+records each case's GPU-event and wall observations separately.
+[`examples/cuda_noise_advisory.py`](../examples/cuda_noise_advisory.py) generates
+that artifact without running a benchmark.
+
+```sh
+python examples/cuda_noise_advisory.py
+python examples/cuda_noise_advisory.py --check
+```
+
+The generator pins the supplied CSV's SHA256 after UTF-8/LF normalization and
+validates the complete workload/path/mode/metric matrix. Changing the data
+requires a provenance review; `--check` detects a stale JSON without rewriting it.
+
+Every recorded threshold is **provisional and possibly too loose**. The artifact
+is advisory data, not an adaptive runner config. The runner does not load it for
+pass/fail decisions, change its 5% band, or import its unresolvable entries into
+the active exclusion policy. These thresholds must remain inactive until the
+unexplained A/B bias is understood. The existing stopping rule, error budget,
+caps, and placeholder timing floor remain unchanged.
+
+For each row, the advisory floor is `max(ci_frac, abs(pct_diff) / 100)`.
+`ci_frac` is the **full width** of a pooled A+B bootstrap 95% confidence interval
+for the median of per-process medians, divided by the pooled median. It is not
+a half-width or an interval for the A/B difference. The bootstrap used 10,000
+resamples and seed 20261029. `pct_diff` is
+`100 * (median_b - median_a) / median_a`. This descriptive floor partly reflects
+an observed side difference; it is not an anytime-valid stopping interval or a
+validated regression tolerance.
+
+Rows whose advisory floor exceeds 0.05 are marked `unresolvable` with no derived
+threshold. The same applies to both metrics for `elementwise-256/*/reuse` and
+`matmul-7x13x11/*/reuse`, across `baseline`, `default`, `scalar32-reduction`,
+`staged32-reduction`, and `tile16`. In those ten case/path combinations, side A
+GPU medians were about 2.1 to 2.5 times side B. The cause is unknown. Their raw
+observations remain in the data, but they cannot supply a threshold. Advisory
+`unresolvable` labels do not change the runner's exit code or classification.
+
+The JSON records this provenance alongside the row data:
+
+- Source on lyrica: `C:\junk\intellect-perf\2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv`.
+- Source analysis script: `2026-10-29-aa-cffc13cc54-provisional-analysis-v1.py`.
+- Same source SHA `cffc13c` on both sides, with clean repetitions A1 through A8
+  and B1 through B7. Each repetition was a separate process with 15 samples per
+  case. Coverage is 420 case/path/mode combinations with both `gpu_ms` and
+  `wall_ms`, for 840 rows.
+- Collection window: October 29, 2026, 11:21 to 11:33 AM PT,
+  `America/Los_Angeles`. Reported light background load was 0.3 to 0.7 cores.
+
+Residency, CPU-schedule, and PyTorch defaults remain placeholders pending perf
+scout's rerun. This CUDA summary supplies no thresholds for those families.
+
 ### Same-SHA A/A calibration
 
-Run this later on lyrica with one executable used for both arms and the same
-schedule. Each arm still starts a separate process. The revision flag is an
+Run this fixed-checkpoint pilot later on lyrica with one executable used for both
+arms and the same schedule. It has not been run yet; the advisory bootstrap
+summary above does not replace it. Each arm still starts a separate process. The revision flag is an
 operator-declared source label; identical executable SHA256 hashes enforce A/A
 artifact identity. It does not substitute for matching build provenance.
 
@@ -185,8 +244,9 @@ unknown per-case costs from kernel medians. The recommendations use independent
 process medians and are **pilot-derived**, not certified performance thresholds.
 Incomplete or noisy cases remain explicitly unresolved. Use the emitted config
 for a **fresh independent run**; selecting defaults with the pilot does not turn
-that same pilot into confirmatory evidence. No A/A measurement or calibration
-config based on real measurements was generated on rita for this change.
+that same pilot into confirmatory evidence. No GPU timing or fixed-checkpoint
+A/A pilot ran on rita for this change. The advisory JSON above only transforms
+the supplied lyrica CSV.
 
 ### Caches and output
 
