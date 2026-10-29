@@ -71,6 +71,8 @@ std::string op_to_str(Op op) {
     return "EXPAND";
   case Op::WHERE:
     return "WHERE";
+  case Op::DETACH:
+    return "DETACH";
   default:
     return "UNK";
   }
@@ -280,6 +282,7 @@ static size_t source_count(Op op) {
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
+  case Op::DETACH:
     return 1;
   default:
     return 0;
@@ -422,6 +425,11 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {operand};
     break;
   }
+  case Op::DETACH: {
+    auto operand = lowered.at(t->src[0].get());
+    check_recorded_shape(t, operand->shape, where);
+    return operand;
+  }
   case Op::RESHAPE: {
     auto operand = lowered.at(t->src[0].get());
     if (checked_numel(t->shape) != checked_numel(operand->shape))
@@ -468,7 +476,7 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, MATMUL, REDUCE, "
-                                "RESHAPE, PERMUTE and EXPAND");
+                                "RESHAPE, PERMUTE, EXPAND and DETACH");
   }
   return intern(node, interned);
 }

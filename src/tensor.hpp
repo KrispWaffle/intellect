@@ -51,7 +51,8 @@ enum class Op {
   RESHAPE,
   PERMUTE,
   EXPAND,
-  WHERE
+  WHERE,
+  DETACH
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -113,6 +114,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> exp();
   std::shared_ptr<Tensor> log();
   std::shared_ptr<Tensor> sqrt();
+  // Forward identity; gradients do not propagate to this operand.
+  std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
   std::shared_ptr<Tensor> relu();
   // One dimension may be -1.
@@ -224,6 +227,8 @@ std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
+// Forward identity (stop_gradient); retains a live expression, not a copy.
+std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> shape);
