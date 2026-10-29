@@ -212,14 +212,32 @@ change. Batching still applies to those two explicit workloads; no size cutoff
 or default-metric switch was added. Late copies remain diagnostic only and have
 no supplied floor.
 
-The supplied headline says 16 GPU and 3 wall floors exceed 5%. The supplied normal
-rows instead contain 51 and 21. The generator preserves the per-case values and
-records both the headline and the discrepancy. The GPU median is 0.01655; the
-rounded wall rows give 0.0183, versus the headline's 0.01832. The original
-`per-case.csv` and `short-per-case.csv` remain on lyrica. This import cannot
-recompute their bootstrap or reconcile the headline. Missing wall/residency
-medians and other omitted columns are left absent or null, not inferred from
-the GPU median column.
+The headline counts cases with **absolute A/B median difference above 5%**
+(`abs(pct_diff) > 5`), not floors above 5%. Recomputed from the full `per-case.csv`
+and `short-per-case.csv` in the run directory, they agree with `analysis-final.md`:
+
+| Suite / metric | Cases | `abs(pct_diff) > 5` | Median `ci_frac` | `ci_frac > 0.05` |
+|---|---:|---:|---:|---:|
+| CUDA normal GPU-event | 420 | 16 | 0.016551746 | 51 |
+| CUDA normal wall | 420 | 3 | 0.018318792 | 21 |
+| Residency GPU-event | 64 | 7 | 0.044707749 | 30 |
+| Residency wall | 64 | 6 | 0.033987339 | 25 |
+| CPU-schedule wall | 90 | 3 | 0.011190182 | 10 |
+
+The apparent discrepancy counted different statistics. The generated
+`over_5_percent` values under `summary_from_supplied_rows` count `ci_frac > 0.05`.
+All 1,078 committed floors match the full CSV values rounded to four decimals,
+so no threshold correction is needed. Rounded floors give medians of 0.01655
+and 0.0183 for CUDA GPU-event and wall; the full CSV medians round to 0.0166
+and 0.0183. The bootstrap was not rerun. Missing wall/residency medians and other
+columns omitted from the committed rounded input remain absent or null.
+
+The roughly 20-us setting is the adaptive driver's configurable
+`metric_floor_ms: 0.020` in [`benchmarks/adaptive-defaults.json`](../benchmarks/adaptive-defaults.json);
+zero disables it. It is an eligibility floor, not a latency cutoff that selects
+batching. A/A batch diagnostics select the two explicit workloads above, across
+five paths in reuse mode; `--batch-launches` configures the batch length. Both
+single-call and batched per-launch GPU/wall rows remain visible for all ten cases.
 
 PyTorch floors remain placeholders: torch was not installed
 (`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run

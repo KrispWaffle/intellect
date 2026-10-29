@@ -246,11 +246,18 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
         self.assertIs(bootstrap["recomputed_here"], False)
         self.assertIn("full width", bootstrap["definition"])
 
-    def test_reported_headline_and_conflicting_table_summary_are_both_preserved(self):
+    def test_headline_difference_counts_are_distinct_from_ci_width_counts(self):
         reported = self.document["provenance"]["reported_cuda_headline"]
-        self.assertEqual(reported, {"cases_per_metric": 420, "gpu_median_ci_frac": .01655,
-                                    "gpu_over_5_percent": 16, "wall_median_ci_frac": .01832,
-                                    "wall_over_5_percent": 3})
+        self.assertEqual(reported, {"cases_per_metric": 420, "count_definition": "abs(pct_diff) > 5",
+                                    "gpu_median_ci_frac": .016551745763204884,
+                                    "gpu_abs_pct_diff_over_5_percent": 16,
+                                    "wall_median_ci_frac": .01831879226015405,
+                                    "wall_abs_pct_diff_over_5_percent": 3})
+        self.assertEqual(self.document["provenance"]["reported_short_headline"], {
+            "count_definition": "abs(pct_diff) > 5",
+            "residency": {"cases_per_metric": 64, "gpu": 7, "wall": 6},
+            "cpu_schedule": {"cases_per_metric": 90, "wall": 3}})
+        self.assertIn("ci_frac > 0.05", self.document["summary_count_definition"])
         expected_counts = {"cuda/single_call/gpu_ms": 51, "cuda/single_call/wall_ms": 21,
                            "cuda/batched_per_launch/gpu_ms": 0, "cuda/batched_per_launch/wall_ms": 0,
                            "cpu_schedule/single_call/call_ms": 10,
@@ -265,9 +272,11 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
                                             "over_5_percent": above})
         self.assertAlmostEqual(summary["cuda/single_call/gpu_ms"]["median_ci_frac"], .01655)
         self.assertEqual(summary["cuda/single_call/wall_ms"]["median_ci_frac"], .0183)
-        discrepancy = self.document["provenance"]["headline_discrepancy"]
-        for fact in ("51 GPU", "21 wall", "16 and 3", "0.0183", "Per-case values are authoritative"):
-            self.assertIn(fact, discrepancy)
+        reconciliation = self.document["provenance"]["headline_reconciliation"]
+        for fact in ("abs(pct_diff) > 5", "16 GPU and 3 wall", "7 GPU and 6 wall",
+                     "CPU-schedule 3 wall", "51 GPU and 21 wall", "30 GPU and 25 wall",
+                     "CPU-schedule 10 wall", "1,078 imported floors match"):
+            self.assertIn(fact, reconciliation)
 
     def test_pytorch_remains_a_placeholder_with_no_floors(self):
         self.assertEqual(self.document["family_status"], {

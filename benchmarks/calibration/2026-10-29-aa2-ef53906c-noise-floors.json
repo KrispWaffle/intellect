@@ -46,19 +46,38 @@
     },
     "precision": "supplied rounded ci_frac and median_a values, preserved without fitting",
     "missing_columns": "median_b, pct_diff, raw process medians; CUDA wall and residency medians not supplied",
-    "original_files_on_lyrica_only": [
+    "validation_sources": [
       "per-case.csv",
-      "short-per-case.csv"
+      "short-per-case.csv",
+      "analysis-final.md"
     ],
+    "validation_source_sha256": {
+      "per-case.csv": "278a23afb85a5080baefe0b9beb4952164cc40e9f741ac4008446305e3473325",
+      "short-per-case.csv": "099e5bbfad0eaf421503b40831b4d07a1ab8fce62cf2ecc540d80fe619257e30",
+      "analysis-final.md": "eefe27cf980f568765719abd3fd8a34de87508395a15e96881e83c7424551a08"
+    },
     "late_rows": "omitted; diagnostic only",
     "reported_cuda_headline": {
       "cases_per_metric": 420,
-      "gpu_median_ci_frac": 0.01655,
-      "gpu_over_5_percent": 16,
-      "wall_median_ci_frac": 0.01832,
-      "wall_over_5_percent": 3
+      "count_definition": "abs(pct_diff) > 5",
+      "gpu_median_ci_frac": 0.016551745763204884,
+      "gpu_abs_pct_diff_over_5_percent": 16,
+      "wall_median_ci_frac": 0.01831879226015405,
+      "wall_abs_pct_diff_over_5_percent": 3
     },
-    "headline_discrepancy": "Supplied normal rows give 51 GPU and 21 wall floors above 5%, not the reported 16 and 3. Rounded wall median is 0.0183. Per-case values are authoritative; original files were not available to reconcile the counts."
+    "reported_short_headline": {
+      "count_definition": "abs(pct_diff) > 5",
+      "residency": {
+        "cases_per_metric": 64,
+        "gpu": 7,
+        "wall": 6
+      },
+      "cpu_schedule": {
+        "cases_per_metric": 90,
+        "wall": 3
+      }
+    },
+    "headline_reconciliation": "Headline counts use abs(pct_diff) > 5: CUDA 16 GPU and 3 wall; residency 7 GPU and 6 wall; CPU-schedule 3 wall. Floor-summary counts use ci_frac > 0.05: CUDA 51 GPU and 21 wall; residency 30 GPU and 25 wall; CPU-schedule 10 wall. These count different statistics and agree with the full CSVs. All 1,078 imported floors match CSV ci_frac rounded to four decimals."
   },
   "policy": {
     "floor_definition": "ci_frac exactly; full width, no |A-B| term, multiplier, or clamping",
@@ -79,6 +98,7 @@
     "status": "placeholder",
     "reason": "torch was not installed (ModuleNotFoundError); no PyTorch A/A data exists"
   },
+  "summary_count_definition": "over_5_percent counts ci_frac > 0.05, not abs(pct_diff) > 5",
   "summary_from_supplied_rows": {
     "cuda/single_call/gpu_ms": {
       "rows": 420,
