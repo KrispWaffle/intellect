@@ -56,7 +56,7 @@ TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
   if (!x)
     throw std::invalid_argument("log_softmax: input is null");
-  auto shifted = x - max(x, {axis}, true);
+  auto shifted = x - detach(max(x, {axis}, true));
   return shifted - log(sum(exp(shifted), {axis}, true));
 }
 

@@ -320,6 +320,9 @@ std::shared_ptr<Tensor> Tensor::log() {
 std::shared_ptr<Tensor> Tensor::sqrt() {
   return make_unary_op(Op::SQRT, shared_from_this(), shape);
 }
+std::shared_ptr<Tensor> Tensor::detach() {
+  return make_unary_op(Op::DETACH, shared_from_this(), shape);
+}
 std::shared_ptr<Tensor> Tensor::relu() {
   return make_binary_op(Op::MAXIMUM, shared_from_this(), tensor(0.0f));
 }
@@ -565,6 +568,9 @@ std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a) {
 }
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a) {
   return operand(a, "SQRT")->sqrt();
+}
+std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "DETACH")->detach();
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
   return operand(a, "MAXIMUM")->relu();

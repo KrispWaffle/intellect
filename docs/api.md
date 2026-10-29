@@ -301,6 +301,13 @@ reductions split it evenly between tied elements.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition.
 
+`detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
+that node (`stop_gradient`). It retains the live expression, so later input
+updates are still read; it does not copy or freeze values. No gradient propagates
+through this node to its source; other paths still differentiate normally.
+The detached result can itself be requested as a gradient parameter, like a
+leaf. Lowering removes the detach node, with no extra kernel or arithmetic.
+
 ```cpp
 auto w = tensor({2}, {0.5f, 0.5f});
 auto x = tensor({2}, {1.0f, 2.0f});
@@ -318,6 +325,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 - `log_softmax(x, axis = -1)` and `sparse_categorical_crossentropy(logits, labels)`.
   The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
   and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
+  `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
+  bit-identical to the undetached expression, while the stabilizing max-path
+  gradient is now exactly 0, including at ties. Its backward graph omits the
+  max tie mask, tie-count sum and division; ordinary max gradients still split
+  ties evenly.
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors.
 

@@ -56,6 +56,9 @@ std::vector<Tensor *> topological_order(const TensorPtr &root) {
     if (!visiting.insert(t).second)
       throw std::invalid_argument("gradients: Tensor graph has a cycle");
     stack.push_back({t, true});
+    // A detached expression is a leaf for differentiation, not for lowering.
+    if (t->op == Op::DETACH)
+      continue;
     for (auto it = t->src.rbegin(); it != t->src.rend(); ++it) {
       if (!*it)
         throw std::invalid_argument("gradients: " + op_to_str(t->op) +
@@ -86,8 +89,10 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
   std::unordered_set<const Tensor *> needs;
   for (Tensor *t : order) {
     bool need = wanted.count(t) > 0;
-    for (const auto &s : t->src)
-      need = need || needs.count(s.get());
+    // The source may also be reachable along a differentiable path.
+    if (t->op != Op::DETACH)
+      for (const auto &s : t->src)
+        need = need || needs.count(s.get());
     if (need)
       needs.insert(t);
   }
@@ -105,7 +110,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     Tensor *t = *it;
     auto found = grads.find(t);
-    if (found == grads.end() || t->src.empty())
+    if (found == grads.end() || t->src.empty() || t->op == Op::DETACH)
       continue;
     TensorPtr g = found->second;
     TensorPtr out = t->shared_from_this();

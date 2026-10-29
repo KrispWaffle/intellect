@@ -171,6 +171,11 @@ and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
 `log` and the shape operations. The assembly backend cannot run `exp` or `log`,
 so train with C, LLVM or CUDA.
 
+Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
+through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
+the forward result bit-identical while making the max-path gradient exactly 0
+and removing its tie-mask reduction and division from backward computation.
+
 ## JIT a function
 
 `jit()` traces a function once per input-shape signature and replays the
