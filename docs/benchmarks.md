@@ -1,4 +1,113 @@
-# Matmul benchmarks
+# Benchmarks
+
+## Compare with PyTorch
+
+`examples/compare_pytorch.py` compares intellect with **eager PyTorch** on the
+same float32 inputs. Build its native worker with the existing examples:
+
+```sh
+cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DINTELLECT_ENABLE_CUDA=ON
+cmake --build build/comparison --config Release --target example_pytorch_bench --parallel 4
+```
+
+Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
+`INTELLECT_JIT_CC` / pass `--compiler /path/to/clang`. On Windows, use the local
+Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
+The executable is `build/comparison/examples/pytorch_bench` for single-configuration
+generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.
+For a CPU-only build, omit `INTELLECT_ENABLE_CUDA` and run with `--devices cpu`.
+
+PyTorch is an **optional Python dependency**. Install a wheel appropriate for
+your Python version and device using the [PyTorch installer](https://pytorch.org/get-started/locally/),
+preferably in a virtual environment. For example, a CUDA 13.0 wheel on a compatible
+NVIDIA driver can be installed with:
+
+```sh
+python -m venv build/pytorch-venv
+# Activate that environment, then:
+python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+python examples/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
+  --devices cpu cuda --warmups 3 --samples 15 --output build/pytorch-results
+```
+
+The C++ build and all CTest tests need no PyTorch installation. The driver's
+`--help` and `--list` also work without importing PyTorch. A CPU smoke selection:
+
+```sh
+python examples/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
+  --devices cpu --case matmul-7x13x11 --case mlp-32x64x128x10 --samples 3
+```
+
+The default suite runs both CPU and CUDA, covering these workloads:
+
+| Workload | Shapes / operation |
+|---|---|
+| Matmul | M/K/N = 256/256/256, 512/512/512, 1024/1024/1024 |
+| Existing odd matmuls | 7/13/11, 9/21/13, 63/127/95, 63/257/65, 192/257/160, 127/129/65 |
+| Softmax | 64 x 256, last axis; intellect `exp(nn::log_softmax(x))` |
+| Cross-entropy | 64 x 256 logits, 64 class labels, stable mean sparse categorical loss |
+| Layernorm | 64 x 256, last axis, affine gain/bias, population variance, epsilon 1e-5 |
+| MLP training step | Batch 32, 64 inputs, 128 ReLU hidden units, 10 classes; mean cross-entropy; SGD learning rate 0.01, no momentum or weight decay |
+
+The odd shapes come from `cpu_schedule_bench` and `cuda_bench`. The worker reuses
+`kernel_analysis`'s `Kernel::run_into` / resident `run_device` execution paths,
+normalization expression, and nearest-rank percentile convention. Training uses
+the public `nn::compile_resident` API for a shared forward/backward/update graph.
+No changes to the library or existing benchmarks are needed.
+
+### What the numbers measure
+
+- Both engines read identical deterministic input and initial parameter bytes.
+  All arithmetic tensors are float32. Class IDs are stored as float32 by intellect
+  and converted to PyTorch's required int64 outside timing. TF32 is disabled;
+  PyTorch uses IEEE float32 matmul. Autocast, `torch.compile`, and CUDA graphs are off.
+- CPU kernels are serial, so both PyTorch intra-op and inter-op threads and the
+  BLAS/OpenMP environment are fixed at **one**. `--threads` rejects other counts.
+  This measures latency, unlike `matmul_bench`'s parallel independent-call throughput.
+- Each engine gets the same warmups and samples. Engine order alternates each
+  measured round. Each sample is one complete call, timed inside its own process;
+  subprocess startup, pipe communication, graph construction, compilation, input
+  creation/transfers, and correctness checks are excluded.
+- CUDA inference keeps inputs and outputs resident. Intellect's `run_device`
+  synchronizes internally; PyTorch calls `torch.cuda.synchronize(device)` before
+  and after the timed operation. Timings are **synchronous host wall latency**,
+  including dispatch and completion, not CUDA-event kernel-only timings.
+- Training includes forward, backward, gradient clearing/production, and SGD.
+  Both engines advance the same parameters for every warmup and measured step.
+  Both return the pre-update loss to the host (`loss.item()` on PyTorch).
+  Input batches and parameters stay on-device; parameter checkpoint downloads
+  happen only during untimed checks.
+- Intellect uses the Default schedule and persistent output storage;
+  PyTorch uses its normal eager operators and caching allocator. Runtime API
+  overhead and each engine's temporary/output allocation behavior are included.
+  These are application-call comparisons, not isolated identical kernel algorithms.
+- Full outputs and every updated MLP parameter are compared after warmup and
+  sampling. Nonfinite values fail. Tolerances are `rtol=2e-4, atol=2e-4`, with
+  the tighter `atol=2e-6` for MLP parameters. No speed threshold is a correctness check.
+
+Output includes PyTorch/Python/CUDA versions, CPU/GPU identity, thread counts,
+worker settings, median milliseconds, nearest-rank p10/p90 spread, and
+**intellect median / PyTorch median** (greater than one means intellect is slower).
+`--output` writes `report.md` and `report.json` (including raw samples and errors)
+to a **new** directory. Omit it to print only the Markdown report. Any unavailable
+device, failed workload, or correctness error is reported without a ratio and
+returns a nonzero exit code; explicit `--devices cpu` is a successful CPU-only run.
+Keep results under ignored `build/`, or deliberately use the existing
+`benchmarks/<date>/` convention. Do not commit ordinary captures or binaries.
+
+### Avoiding contention
+
+Run on an otherwise idle machine, outside other GPU benchmark jobs, and serialize
+nightly invocations with CUDA CI/the existing `intellect-cuda` workflow concurrency
+group. The script records `nvidia-smi` snapshots before a CUDA case and around its
+sampling. It refuses initially busy GPUs (at least 20% utilization or another
+compute-only process), and withholds a case if an external GPU process starts
+during setup/sampling. Its own driver and worker PIDs are excluded. Windows WDDM
+also labels idle desktop processes `C+G`; their presence alone is not rejected.
+Snapshots cannot rule out intermittent activity or an already-running graphics
+process becoming busy. Missing telemetry is recorded, not interpreted as an idle
+GPU. Inspect the process list and use `--contention-note` to record known activity;
+CPU affinity and GPU clocks are not pinned. Do not compare contaminated runs.
 
 ## Manual local workflow
 

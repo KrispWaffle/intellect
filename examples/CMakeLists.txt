@@ -72,6 +72,13 @@ set_target_properties(example_kernel_analysis PROPERTIES
     OUTPUT_NAME kernel_analysis CXX_EXTENSIONS OFF)
 intellect_configure_cuda_target(example_kernel_analysis)
 
+# Optional Python/PyTorch comparison driver talks to this native-only worker.
+add_executable(example_pytorch_bench pytorch_bench.cpp)
+target_link_libraries(example_pytorch_bench PRIVATE intellect::intellect)
+set_target_properties(example_pytorch_bench PROPERTIES
+    OUTPUT_NAME pytorch_bench CXX_EXTENSIONS OFF)
+intellect_configure_cuda_target(example_pytorch_bench)
+
 add_executable(example_linear_regression linear_regression.cpp)
 target_link_libraries(example_linear_regression PRIVATE intellect::intellect)
 set_target_properties(example_linear_regression PROPERTIES

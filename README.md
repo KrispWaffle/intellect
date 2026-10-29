@@ -326,6 +326,6 @@ tile16 schedules for eligible matmul stages.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
-- [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.
+- [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
   bias fusion, explicit CPU/reduction schedules and finite latency benchmarks.
