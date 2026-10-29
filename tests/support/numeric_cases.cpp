@@ -204,6 +204,30 @@ std::vector<NumericCase> numeric_cases() {
         {0.0f, -0.0f, 0.0f, inf, inf, 7.0f}},
        [](const Tensors &t) { return t[0] / t[1]; },
        [](const float *x) { return x[0] / x[1]; }});
+  add({"where_specials", {8},
+       {{1.0f, 0.0f, -0.0f, -2.0f, nan, inf, 1.0f, 0.0f},
+        {-0.0f, inf, nan, inf, 3.0f, -inf, nan, 1.0f},
+        {nan, -0.0f, 0.0f, nan, -inf, nan, 7.0f, nan}},
+       [](const Tensors &t) { return where(t[0], t[1], t[2]); },
+       [](const float *x) { return x[0] != 0.0f ? x[1] : x[2]; }});
+  cases.push_back({"where_broadcast",
+                   {{{2, 1, 1}, {1.0f, 0.0f}},
+                    {{1, 3, 1}, {-0.0f, 4.0f, -5.0f}},
+                    {{4}, {6.0f, 7.0f, 8.0f, 9.0f}}},
+                   [](const Tensors &t) { return where(t[0], t[1], t[2]); },
+                   [](const Hosts &) {
+                     return HostTensor{{2, 3, 4},
+                                       {-0.0f, -0.0f, -0.0f, -0.0f,
+                                        4.0f, 4.0f, 4.0f, 4.0f,
+                                        -5.0f, -5.0f, -5.0f, -5.0f,
+                                        6.0f, 7.0f, 8.0f, 9.0f,
+                                        6.0f, 7.0f, 8.0f, 9.0f,
+                                        6.0f, 7.0f, 8.0f, 9.0f}};
+                   }});
+  cases.push_back({"where_empty",
+                   {{{0, 1}, {}}, {{1, 3}, {1.0f, 2.0f, 3.0f}}, {{}, {4.0f}}},
+                   [](const Tensors &t) { return where(t[0], t[1], t[2]); },
+                   [](const Hosts &) { return HostTensor{{0, 3}, {}}; }});
 
   // Identities that are wrong under IEEE for NaN, infinities or -0 must not
   // be applied; the safe ones must not change any value.

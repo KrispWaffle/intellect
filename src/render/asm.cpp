@@ -66,6 +66,7 @@ static bool is_float_slot(const IOp &u) {
   case Op::MAXIMUM:
   case Op::CMPLT:
   case Op::CMPEQ:
+  case Op::WHERE:
   case Op::SQRT:
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
@@ -265,6 +266,15 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }
+
+    case Op::WHERE:
+      // Only the two signed zeros are false; copy the selected float's bits.
+      emit("movl " + slot(slots.at(u->src[0]->id)) + ", %eax");
+      emit("andl $0x7fffffff, %eax");
+      emit("movl " + slot(slots.at(u->src[2]->id)) + ", %edx");
+      emit("cmovne " + slot(slots.at(u->src[1]->id)) + ", %edx");
+      emit("movl %edx, " + slot(slots.at(u->id)));
+      break;
 
     case Op::SQRT:
       emit("sqrtss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");

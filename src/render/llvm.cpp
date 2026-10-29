@@ -221,6 +221,14 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       val_map[u.id] = res;
       break;
 
+    case Op::WHERE:
+      emit(res + ".c = fcmp une float " + get_val(*u.src[0]) + ", " +
+           float_constant(0.0f));
+      emit(res + " = select i1 " + res + ".c, float " + get_val(*u.src[1]) +
+           ", float " + get_val(*u.src[2]));
+      val_map[u.id] = res;
+      break;
+
     case Op::EXP:
     case Op::LOG:
     case Op::SQRT: {

@@ -50,7 +50,8 @@ enum class Op {
   CMPEQ,
   RESHAPE,
   PERMUTE,
-  EXPAND
+  EXPAND,
+  WHERE
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -213,6 +214,10 @@ std::shared_ptr<Tensor> minimum(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> less(const std::shared_ptr<Tensor> &a,
                              const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b);
+// Selects a for nonzero conditions (including NaN), otherwise b.
+std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
+                              const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp and log can differ by an ulp between backends.

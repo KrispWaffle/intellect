@@ -5,7 +5,7 @@ you build the expression.
 
 ## Broadcasting
 
-Elementwise `+`, `-`, `*`, `/`, `maximum`, `minimum`, `less` and `equal`
+Elementwise `+`, `-`, `*`, `/`, `maximum`, `minimum`, `less`, `equal` and `where`
 broadcast array inputs and scalar constants by aligning dimensions from the right. Dimensions must match or one must be 1. For example, `[2,1]`
 plus `[3]` produces `[2,3]`. Rank-zero arrays also broadcast.
 A dimension of 0 can broadcast with 1, producing 0. It cannot broadcast with
@@ -48,6 +48,11 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
 `less(a, b)` and `equal(a, b)` return `1.0f` where the comparison holds and
 `0.0f` elsewhere, so they can be used as masks. A NaN operand compares false.
+
+`where(condition, a, b)` broadcasts all three inputs and selects `a` for a
+nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
+Selection preserves the chosen value without multiplying the unchosen value
+by zero. Both input expressions may still be evaluated.
 
 `sqrt` is correctly rounded on every backend. `exp` and `log` call the target's
 math library (`expf`/`logf` in C and CUDA, `llvm.exp`/`llvm.log` in LLVM IR),

@@ -61,6 +61,7 @@ static bool is_float_value(const IOp &u) {
   case Op::MAXIMUM:
   case Op::CMPLT:
   case Op::CMPEQ:
+  case Op::WHERE:
   case Op::EXP:
   case Op::LOG:
   case Op::SQRT:
@@ -462,6 +463,12 @@ KernelInfo Verifier::run() {
       for (auto &s : u->src)
         expect_float(*u, *s);
       break;
+    case Op::WHERE:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 3);
+      for (auto &s : u->src)
+        expect_float(*u, *s);
+      break;
     case Op::EXP:
     case Op::LOG:
     case Op::SQRT:
@@ -473,7 +480,7 @@ KernelInfo Verifier::run() {
       fail("unsupported op " + where(*u) +
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
            "IMUL, IDIV, IREM, LOAD, STORE, DEFINE_ACC, READ_ACC, WRITE_ACC, "
-           "ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, EXP, LOG "
+           "ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, EXP, LOG "
            "and SQRT");
     }
     if (u->op != Op::LOOP)

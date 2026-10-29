@@ -226,6 +226,7 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
                node->op == Op::ARRAY) {
       result = read(node, broadcast_index(node->shape));
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
+               node->op == Op::WHERE ||
                is_identity_reduce(*node) || is_expand(*node)) {
       frames.push_back({node.get(), 0});
       return;
@@ -253,6 +254,15 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       result = emit(node->op, Dtype::FLOAT);
       result->src = {std::move(values.back())};
       values.pop_back();
+    } else if (node->op == Op::WHERE) {
+      IOpPtr rhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr lhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr condition = std::move(values.back());
+      values.pop_back();
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {condition, lhs, rhs};
     } else {
       IOpPtr rhs = std::move(values.back());
       values.pop_back();

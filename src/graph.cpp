@@ -69,6 +69,8 @@ std::string op_to_str(Op op) {
     return "PERMUTE";
   case Op::EXPAND:
     return "EXPAND";
+  case Op::WHERE:
+    return "WHERE";
   default:
     return "UNK";
   }
@@ -259,6 +261,8 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
 // which lower_node checks itself.
 static size_t source_count(Op op) {
   switch (op) {
+  case Op::WHERE:
+    return 3;
   case Op::ADD:
   case Op::SUB:
   case Op::MUL:
@@ -374,6 +378,16 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {lhs, rhs};
     break;
   }
+  case Op::WHERE: {
+    auto condition = lowered.at(t->src[0].get());
+    auto lhs = lowered.at(t->src[1].get());
+    auto rhs = lowered.at(t->src[2].get());
+    node->shape = broadcast_shape(condition->shape,
+                                  broadcast_shape(lhs->shape, rhs->shape));
+    check_recorded_shape(t, node->shape, where);
+    node->src = {condition, lhs, rhs};
+    break;
+  }
   case Op::MATMUL: {
     auto lhs = lowered.at(t->src[0].get());
     auto rhs = lowered.at(t->src[1].get());
@@ -453,7 +467,7 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
-                                "CMPEQ, EXP, LOG, SQRT, MATMUL, REDUCE, "
+                                "CMPEQ, WHERE, EXP, LOG, SQRT, MATMUL, REDUCE, "
                                 "RESHAPE, PERMUTE and EXPAND");
   }
   return intern(node, interned);

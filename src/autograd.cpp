@@ -139,6 +139,10 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     case Op::CMPLT:
     case Op::CMPEQ:
       break;
+    case Op::WHERE:
+      contribute(b, where(a, g, tensor(0.0f)));
+      contribute(t->src[2], where(a, tensor(0.0f), g));
+      break;
     case Op::EXP:
       contribute(a, g * out);
       break;

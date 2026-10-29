@@ -75,7 +75,8 @@ TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
   for (int c = 0; c < classes; c++)
     indices[c] = static_cast<float>(c);
   auto one_hot = equal(reshape(labels, {rows, 1}), tensor({classes}, indices));
-  return sum(one_hot * log_softmax(logits, 1)) /
+  // Select instead of multiplying: a masked-out -inf must not become 0 * -inf.
+  return sum(where(one_hot, log_softmax(logits, 1), tensor(0.0f))) /
          tensor(-static_cast<float>(rows));
 }
 
