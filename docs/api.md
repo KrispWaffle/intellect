@@ -344,12 +344,14 @@ The step is a set of single-output kernels compiled once: one for the loss,
 one per gradient and one per updated buffer (Adam has three per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
-ran, because a kernel's output may not alias its inputs. Adam's bias
-corrections are inputs, so later steps do not recompile. Steps from exact
-`SGD` and `Adam` instances retain their optimizer state and may outlive the
-optimizer object. Custom subclasses retain their virtual hooks and must
-outlive their steps; an expired owner is rejected before execution. Failed
-built-in Adam updates leave parameters, moments and step count unchanged.
+ran, because a kernel's output may not alias its inputs. The learning rate and
+Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
+change the next update without recompiling, including with `compile_resident`.
+Steps from exact `SGD` and `Adam` instances retain their optimizer state and may
+outlive the optimizer object, keeping its last learning rate. Custom subclasses
+retain their virtual hooks and must outlive their steps; an expired owner is
+rejected before execution. Failed built-in Adam updates leave parameters,
+moments and step count unchanged.
 `CompileOptions` apply to every kernel, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.

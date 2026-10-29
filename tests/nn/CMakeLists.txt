@@ -14,11 +14,20 @@ intellect_test_work_dir(optimizer_state_work optimizer-state-work)
 intellect_add_test(nn.optimizer_state TIMEOUT 300 LABELS nn jit
     COMMAND intellect_optimizer_state_tests --work-root "${optimizer_state_work}" --cc "${INTELLECT_TEST_CC}")
 
+intellect_add_test_program(intellect_learning_rate_tests STRICT_FP CUDA_TEST_HOOKS SOURCES learning_rate_tests.cpp)
+intellect_test_work_dir(learning_rate_work learning-rate-work)
+intellect_add_test(nn.learning_rate TIMEOUT 600 LABELS nn jit residency
+    COMMAND intellect_learning_rate_tests --work-root "${learning_rate_work}" --cc "${INTELLECT_TEST_CC}")
+
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
     COMMAND intellect_resident_training_tests --work-root "${resident_training_work}" --cc "${INTELLECT_TEST_CC}")
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(nn.learning_rate.cuda intellect_learning_rate_tests
+        ARGS --cuda TIMEOUT 600 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_cuda_test(nn.learning_rate.graphs intellect_learning_rate_tests
+        ARGS --cuda --graphs TIMEOUT 600 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.resident_training.cuda intellect_resident_training_tests
         ARGS --cuda TIMEOUT 600 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.resident_training.graphs intellect_resident_training_tests

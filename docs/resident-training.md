@@ -123,8 +123,10 @@ and scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
 throw for a CPU session. The returned references belong to the session.
 
 Returning a scalar loss requires synchronization and a small readback on every
-step. Batch inputs and Adam's correction scalars are refreshed as needed;
-parameters, gradients and moment arrays do not round-trip through the host
+step. Batch inputs, the learning rate and Adam's correction scalars are refreshed
+as needed. Setting `optimizer.lr` changes the next step without recompiling or
+recapturing CUDA graphs; the learning rate is independent of host checkpoints.
+Parameters, gradients and moment arrays do not round-trip through the host
 between steps. Programs can contain several kernels because dependent global
 reductions and matrix operations require execution boundaries. Sharing the
 forward computation does not imply a single CUDA kernel.
