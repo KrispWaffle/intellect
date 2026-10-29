@@ -171,6 +171,11 @@ and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
 `log` and the shape operations. The assembly backend cannot run `exp` or `log`,
 so train with C, LLVM or CUDA.
 
+Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
+through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
+the forward result bit-identical while making the max-path gradient exactly 0
+and removing its tie-mask reduction and division from backward computation.
+
 ## JIT a function
 
 `jit()` traces a function once per input-shape signature and replays the
@@ -326,6 +331,6 @@ tile16 schedules for eligible matmul stages.
 - [Command line](docs/cli.md): built-in examples, source output, and execution.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
-- [Matmul benchmarks](docs/benchmarks.md): JIT and ahead-of-time comparisons.
+- [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
   bias fusion, explicit CPU/reduction schedules and finite latency benchmarks.

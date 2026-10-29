@@ -1220,6 +1220,7 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::DIV: f[pc] = in(0)/in(1); break;
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
+    case Op::WHERE: f[pc] = in(0) != 0.0f ? in(1) : in(2); break;
     default: throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
     }
   }

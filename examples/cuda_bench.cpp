@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include "support/numeric_cases.hpp"
+#include "aa_diagnostics.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -21,11 +22,24 @@ namespace {
 using Clock = std::chrono::steady_clock;
 struct Options {
   int device = 0, warmups = 3, samples = 15;
+  size_t batch_launches = 100;
+  std::optional<int> cpu_core;
   uint32_t seed = 20261017;
-  bool required = false, corpus = false, smoke = false;
+  bool required = false, corpus = false, smoke = false, list = false;
+  bool aa_diagnostics = false, diagnostics_self_test = false, batch_explicit = false;
   std::string mode = "both", selected;
   std::vector<std::string> schedules{"baseline"};
-  std::filesystem::path directory;
+  std::filesystem::path directory, cache_directory;
+};
+class BenchmarkOptions {
+public:
+  static CudaJitOptions jit(const Options &options, bool reuse) {
+    CudaJitOptions result;
+    result.device = options.device;
+    result.reuse_device_buffers = reuse;
+    result.compile_cache_directory = options.cache_directory;
+    return result;
+  }
 };
 struct Workload {
   NumericCase numeric;
@@ -166,6 +180,32 @@ HostTensor strict_matmul(const HostTensor &a, const HostTensor &b) {
   return out;
 }
 
+class ReductionPrologueCases {
+public:
+  static NumericCase mse(HostRandom &rng, int count) {
+    return {"mse-" + std::to_string(count) + "-all",
+            {host_random(rng, {count}), host_random(rng, {count})},
+            [](const Tensors &t) {
+              auto difference = t[0] - t[1];
+              return mean(difference * difference);
+            },
+            [](const Hosts &h) {
+              auto difference = host_binary('-', h[0], h[1]);
+              return host_reduce_all(host_binary('*', difference, difference), ReduceKind::Mean);
+            }};
+  }
+
+  static NumericCase row_product(HostRandom &rng, int rows, int columns) {
+    const std::vector<int> shape{rows, columns};
+    return {"product-sum-" + std::to_string(rows) + "x" + std::to_string(columns) + "-axis1",
+            {host_random(rng, shape), host_random(rng, shape)},
+            [](const Tensors &t) { return sum(t[0] * t[1], {1}); },
+            [](const Hosts &h) {
+              return host_reduce(host_binary('*', h[0], h[1]), ReduceKind::Sum, {1}, false);
+            }};
+  }
+};
+
 // inject names one deliberately wrong expectation, proving that a failing
 // self-test reports its diagnostic and exits nonzero.
 void self_test(std::string_view inject) {
@@ -194,6 +234,12 @@ void self_test(std::string_view inject) {
   HostTensor fa{{2, 2}, {-1.0f, up, -1.0f, up}}, fb{{2, 2}, {1.0f, 1.0f, down, down}};
   check(strict_matmul(fa, fb).values, {0.0f, 0.0f, 0.0f, 0.0f}, "strict reference no-FMA");
   check(host_matmul(fa, fb).values, {0.0f, 0.0f, 0.0f, 0.0f}, "host reference no-FMA");
+  auto mse = ReductionPrologueCases::mse(rng, 4);
+  mse.inputs = {{{4}, {1, 2, 4, 8}}, {{4}, {0, 0, 0, 0}}};
+  check(mse.ref(mse.inputs).values, {21.25f}, "MSE reference");
+  auto product = ReductionPrologueCases::row_product(rng, 2, 3);
+  product.inputs = {{{2, 3}, {1, 2, 3, 4, 5, 6}}, {{2, 3}, {2, -3, 4, 5, -6, 7}}};
+  check(product.ref(product.inputs).values, {8, 32}, "row product reference");
   std::cout << "CUDA benchmark checker self-test passed\n";
 }
 
@@ -250,84 +296,94 @@ NumericCase strict_product(std::string name, HostRandom &rng, std::vector<int> a
 }
 std::vector<Workload> workloads(const Options &o) {
   std::vector<Workload> cases;
-  auto add = [&](std::string kind, std::string size, std::string expression, auto make,
+  uint32_t ordinal = 0;
+  auto add = [&](std::string name, std::string kind, std::string size, std::string expression, auto make,
                  std::string reference = "host") {
-    uint32_t seed = o.seed + static_cast<uint32_t>(cases.size());
+    uint32_t seed = o.seed + ordinal++;
+    if (!o.selected.empty() && name != o.selected) return;
     HostRandom rng(seed);
-    cases.push_back({make(rng), std::move(kind), std::move(size), std::move(expression),
+    // Enumeration and one-case repetitions do not allocate unrelated inputs.
+    auto numeric = o.list ? NumericCase{name, {}, {}, {}} : make(rng, name);
+    if (numeric.name != name) throw std::logic_error("workload catalog name differs from generated case");
+    cases.push_back({std::move(numeric), std::move(kind), std::move(size), std::move(expression),
                      std::move(reference), seed});
   };
   auto strict = [&](std::string kind, std::string size, std::string name, std::vector<int> a,
                     std::vector<int> b, std::vector<int> bias = {}) {
     std::string expression = bias.empty() ? "matmul(a,b)" : "matmul(a,b)+bias";
-    add(std::move(kind), std::move(size), std::move(expression), [&](auto &r) {
-      return strict_product(name, r, a, b, bias);
+    add(std::move(name), std::move(kind), std::move(size), std::move(expression), [&](auto &r, const auto &label) {
+      return strict_product(label, r, a, b, bias);
     }, "strict_matmul");
   };
-  add("elementwise", "small", "a*b+a", [](auto &r) { return elementwise("elementwise-256", r, 256); });
-  add("matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-7x13x11", r, {7, 13}, {13, 11});
+  add("elementwise-256", "elementwise", "small", "a*b+a", [](auto &r, const auto &name) {
+    return elementwise(name, r, 256);
   });
-  add("batched_matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("batched-2x5x7x3", r, {2, 5, 7}, {2, 7, 3});
+  add("matmul-7x13x11", "matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {7, 13}, {13, 11});
   });
-  add("broadcast_matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("batch-broadcast-2x3x5x7x3", r, {2, 1, 5, 7}, {1, 3, 7, 3});
+  add("batched-2x5x7x3", "batched_matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 5, 7}, {2, 7, 3});
   });
-  add("composed", "small", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r) {
-    return matrix("matmul-bias-sum-7x13x11", r, {7, 13}, {13, 11}, 2);
+  add("batch-broadcast-2x3x5x7x3", "broadcast_matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 1, 5, 7}, {1, 3, 7, 3});
   });
-  add("broadcast", "small", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-31x47", r, {31, 1}, {1, 47}, {47});
+  add("matmul-bias-sum-7x13x11", "composed", "small", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r, const auto &name) {
+    return matrix(name, r, {7, 13}, {13, 11}, 2);
+  });
+  add("broadcast-31x47", "broadcast", "small", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {31, 1}, {1, 47}, {47});
   });
   for (int axis : {0, 1})
-    add("reduction", "small", "sum(a,axis=" + std::to_string(axis) + ")", [axis](auto &r) {
-      return reduction("sum-17x31-axis" + std::to_string(axis), r, {17, 31}, ReduceKind::Sum, {axis});
+    add("sum-17x31-axis" + std::to_string(axis), "reduction", "small", "sum(a,axis=" + std::to_string(axis) + ")",
+        [axis](auto &r, const auto &name) {
+      return reduction(name, r, {17, 31}, ReduceKind::Sum, {axis});
     });
-  if (o.smoke) return cases;
+  // Smoke changes the sampling budget in the adaptive driver, never coverage.
   for (int n : {65537, 1048576})
-    add("elementwise", n == 65537 ? "medium" : "large", "a*b+a", [n](auto &r) {
-      return elementwise("elementwise-" + std::to_string(n), r, n);
+    add("elementwise-" + std::to_string(n), "elementwise", n == 65537 ? "medium" : "large", "a*b+a",
+        [n](auto &r, const auto &name) {
+      return elementwise(name, r, n);
     });
-  add("matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-63x127x95", r, {63, 127}, {127, 95});
+  add("matmul-63x127x95", "matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {63, 127}, {127, 95});
   });
-  add("matmul", "large", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-192x257x160", r, {192, 257}, {257, 160});
+  add("matmul-192x257x160", "matmul", "large", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {192, 257}, {257, 160});
   });
-  add("batched_matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("batched-4x31x47x29", r, {4, 31, 47}, {4, 47, 29});
+  add("batched-4x31x47x29", "batched_matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {4, 31, 47}, {4, 47, 29});
   });
-  add("broadcast_matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("batch-broadcast-2x3x23x37x19", r, {2, 1, 23, 37}, {1, 3, 37, 19});
+  add("batch-broadcast-2x3x23x37x19", "broadcast_matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 1, 23, 37}, {1, 3, 37, 19});
   });
-  add("matmul_bias", "medium", "matmul(a,b)+bias", [](auto &r) {
-    return matrix("matmul-bias-65x97x81", r, {65, 97}, {97, 81}, 1);
+  add("matmul-bias-65x97x81", "matmul_bias", "medium", "matmul(a,b)+bias", [](auto &r, const auto &name) {
+    return matrix(name, r, {65, 97}, {97, 81}, 1);
   });
-  add("composed", "medium", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r) {
-    return matrix("matmul-bias-sum-67x43x59", r, {67, 43}, {43, 59}, 2);
+  add("matmul-bias-sum-67x43x59", "composed", "medium", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r, const auto &name) {
+    return matrix(name, r, {67, 43}, {43, 59}, 2);
   });
-  add("broadcast", "medium", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-17x13x257", r, {17, 1, 257}, {1, 13, 1}, {257});
+  add("broadcast-17x13x257", "broadcast", "medium", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {17, 1, 257}, {1, 13, 1}, {257});
   });
-  add("broadcast", "large", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-513x1025", r, {513, 1}, {1, 1025}, {1025});
+  add("broadcast-513x1025", "broadcast", "large", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {513, 1}, {1, 1025}, {1025});
   });
   for (int axis : {0, 1})
-    add("reduction", "medium", "sum(a,axis=" + std::to_string(axis) + ")", [axis](auto &r) {
-      return reduction("sum-257x513-axis" + std::to_string(axis), r, {257, 513}, ReduceKind::Sum, {axis});
+    add("sum-257x513-axis" + std::to_string(axis), "reduction", "medium", "sum(a,axis=" + std::to_string(axis) + ")",
+        [axis](auto &r, const auto &name) {
+      return reduction(name, r, {257, 513}, ReduceKind::Sum, {axis});
     });
-  add("reduction", "medium", "mean(a,axis=1,keepdims=true)", [](auto &r) {
-    return reduction("mean-31x37x41-axis1", r, {31, 37, 41}, ReduceKind::Mean, {1}, true);
+  add("mean-31x37x41-axis1", "reduction", "medium", "mean(a,axis=1,keepdims=true)", [](auto &r, const auto &name) {
+    return reduction(name, r, {31, 37, 41}, ReduceKind::Mean, {1}, true);
   });
-  add("reduction", "medium", "max(a,axes=[0,2])", [](auto &r) {
-    return reduction("max-33x65x17-axes02", r, {33, 65, 17}, ReduceKind::Max, {0, 2});
+  add("max-33x65x17-axes02", "reduction", "medium", "max(a,axes=[0,2])", [](auto &r, const auto &name) {
+    return reduction(name, r, {33, 65, 17}, ReduceKind::Max, {0, 2});
   });
-  add("reduction", "large", "sum(a,axis=1)", [](auto &r) {
-    return reduction("sum-1024x1024-axis1", r, {1024, 1024}, ReduceKind::Sum, {1});
+  add("sum-1024x1024-axis1", "reduction", "large", "sum(a,axis=1)", [](auto &r, const auto &name) {
+    return reduction(name, r, {1024, 1024}, ReduceKind::Sum, {1});
   });
-  add("reduction", "large", "sum(a,axes=[0,1])", [](auto &r) {
-    return reduction("sum-1023x1025-all", r, {1023, 1025}, ReduceKind::Sum, {0, 1});
+  add("sum-1023x1025-all", "reduction", "large", "sum(a,axes=[0,1])", [](auto &r, const auto &name) {
+    return reduction(name, r, {1023, 1025}, ReduceKind::Sum, {0, 1});
   });
   // Appended so the earlier workloads keep their seeds.
   strict("matmul", "medium", "matmul-127x129x65", {127, 129}, {129, 65});
@@ -344,8 +400,8 @@ std::vector<Workload> workloads(const Options &o) {
   // Step 5 reduction layouts: suffix (staging target), prefix and middle.
   const auto reduce_case = [&](std::string size, std::string expression, std::string name,
                                std::vector<int> shape, ReduceKind kind, std::vector<int> axes) {
-    add("reduction", std::move(size), std::move(expression), [&](auto &r) {
-      return reduction(name, r, shape, kind, axes);
+    add(std::move(name), "reduction", std::move(size), std::move(expression), [&](auto &r, const auto &label) {
+      return reduction(label, r, shape, kind, axes);
     });
   };
   reduce_case("large", "sum(a,axis=1)", "sum-64x8192-axis1", {64, 8192}, ReduceKind::Sum, {1});
@@ -355,6 +411,15 @@ std::vector<Workload> workloads(const Options &o) {
   reduce_case("large", "min(a,axis=0)", "min-2048x512-axis0", {2048, 512}, ReduceKind::Min, {0});
   reduce_case("large", "mean(a,axis=1)", "mean-1024x1024-axis1", {1024, 1024}, ReduceKind::Mean, {1});
   reduce_case("large", "max(a,axis=1)", "max-1024x1024-axis1", {1024, 1024}, ReduceKind::Max, {1});
+  // Keep these few-output reductions in the nightly representative suite:
+  // serializing their elementwise inputs in Default can double GPU time.
+  // Append new cases so all existing workload seeds remain stable.
+  add("mse-4194304-all", "reduction", "large", "mean((p-t)*(p-t))", [](auto &r, const auto &) {
+    return ReductionPrologueCases::mse(r, 4194304);
+  });
+  add("product-sum-64x65536-axis1", "reduction", "large", "sum(r*r2,axis=1)", [](auto &r, const auto &) {
+    return ReductionPrologueCases::row_product(r, 64, 65536);
+  });
   return cases;
 }
 
@@ -447,35 +512,45 @@ bool suffix_reduction(const IOp &r) {
 // Default plan with every legal REDUCE stage forced to an explicit CUDA
 // reduction schedule. Declared layouts fall back with a reason; a planner or
 // renderer rejection of any other stage is a contract disagreement, not a skip.
-size_t force_reduction(GeneratedKernel &g, const std::string &policy) {
-  const int chunk = policy == "staged32-reduction" ? 32 : 0;
-  size_t forced = 0;
-  for (auto &stage : g.plan.stages) {
+class ReductionPolicy {
+public:
+  static bool prologue(const KernelPlan &plan, const StagePlan &stage) {
     const auto &r = stage.compute;
-    if (!r || r->op != Op::REDUCE) continue;
-    const char *illegal = fused(stage) ? "fused stage"
-                          : checked_numel(r->shape) == 0 ? "empty output"
-                          : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
-                          : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
-    if (illegal) {
-      stage.reason += "; " + policy + " not legal: " + illegal;
-      continue;
+    return r && r->op == Op::REDUCE && r->src[0]->op != Op::CONST &&
+        std::none_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                     [&](const auto &buffer) { return buffer.source == r->src[0]; });
+  }
+  static size_t force(GeneratedKernel &g, const std::string &policy) {
+    const int chunk = policy == "staged32-reduction" ? 32 : 0;
+    size_t forced = 0;
+    for (auto &stage : g.plan.stages) {
+      const auto &r = stage.compute;
+      if (!r || r->op != Op::REDUCE) continue;
+      const char *illegal = fused(stage) ? "fused stage"
+                            : prologue(g.plan, stage) ? "fused prologue"
+                            : checked_numel(r->shape) == 0 ? "empty output"
+                            : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
+                            : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
+      if (illegal) {
+        stage.reason += "; " + policy + " not legal: " + illegal;
+        continue;
+      }
+      stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
+      stage.reason = chunk ? "forced strict 32x32 staged suffix reduction"
+                           : "forced strict 32-thread reduction";
+      ++forced;
     }
-    stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
-    stage.reason = chunk ? "forced strict 32x32 staged suffix reduction"
-                         : "forced strict 32-thread reduction";
-    ++forced;
+    try {
+      validate_plan(g.plan, genType::CUDA);
+      auto code = generate_cuda(g.plan, g.kernel_name);
+      g.source = std::move(code.source);
+      g.launches = std::move(code.launches);
+    } catch (const std::invalid_argument &e) {
+      throw std::runtime_error(policy + " was rejected for a contract-legal stage: " + e.what());
+    }
+    return forced;
   }
-  try {
-    validate_plan(g.plan, genType::CUDA);
-    auto code = generate_cuda(g.plan, g.kernel_name);
-    g.source = std::move(code.source);
-    g.launches = std::move(code.launches);
-  } catch (const std::invalid_argument &e) {
-    throw std::runtime_error(policy + " was rejected for a contract-legal stage: " + e.what());
-  }
-  return forced;
-}
+};
 // Launches must carry exactly the schedules the plan reports, so a tile or
 // reduction label cannot survive a silent scalar fallback.
 void launched_stages(Variant &v, const std::string &name) {
@@ -517,7 +592,7 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   auto start = Clock::now();
   v.g = generate(output, options);
   if (policy == "tile16") v.forced = force_tile16(v.g);
-  else if (policy.ends_with("-reduction")) v.forced = force_reduction(v.g, policy);
+  else if (policy.ends_with("-reduction")) v.forced = ReductionPolicy::force(v.g, policy);
   v.codegen_ms = elapsed(start);
   if (output->shape != expected.shape || v.g.bindings.back().shape != expected.shape)
     throw std::runtime_error(c.name + ": reference shape mismatch");
@@ -558,9 +633,9 @@ void schedule_self_test(std::string_view inject) {
   expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
   expect(vector, "tile16", 1, 0, 0, "tile16 not legal: vector operand");
   expect(suffix, "default", 1, 0, 0, "strict sequential sum");
-  auto small = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
+  auto scalar = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
   auto staged = expect(suffix, "staged32-reduction", 1, 0, 0, "forced strict 32x32 staged", 1);
-  const auto &l = small.g.launches[0], &s = staged.g.launches[0];
+  const auto &l = scalar.g.launches[0], &s = staged.g.launches[0];
   if (l.block_x != 32 || l.grid_x != 2 || l.shared_bytes || s.block_x != 256 || s.grid_x != 2 ||
       s.shared_bytes != 4224 || staged.g.plan.stages[0].schedule.reduction_chunk != 32)
     throw std::runtime_error("schedule self-test: reduction launch geometry");
@@ -570,6 +645,26 @@ void schedule_self_test(std::string_view inject) {
   expect(empty, "scalar32-reduction", 0, 0, 0, "scalar32-reduction not legal: empty output");
   // Matmul fusion and partition stay those of the default plan.
   expect(composed, "staged32-reduction", 2, 0, 1, "forced strict 32x32 staged", 1, 1);
+  auto prologue = ReductionPrologueCases::row_product(rng, 1025, 37);
+  expect(prologue, "default", 1, 0, 0, "fused reduction prologue");
+  for (const auto &policy : {"scalar32-reduction", "staged32-reduction"})
+    expect(prologue, policy, 1, 0, 0, std::string(policy) + " not legal: fused prologue");
+  // Check the actual representative inventory, not just detached fixture builders.
+  auto representative = workloads(Options{});
+  for (const auto &name : {"mse-4194304-all", "product-sum-64x65536-axis1"}) {
+    auto found = std::find_if(representative.begin(), representative.end(), [&](const auto &c) {
+      return c.numeric.name == name;
+    });
+    if (found == representative.end())
+      throw std::runtime_error(std::string("schedule self-test: missing reduction regression case ") + name);
+    const auto &c = found->numeric;
+    const std::vector<int> shape = std::string_view(name) == "mse-4194304-all"
+                                      ? std::vector<int>{4194304} : std::vector<int>{64, 65536};
+    if (c.inputs.size() != 2 || c.inputs[0].shape != shape || c.inputs[1].shape != shape)
+      throw std::runtime_error(std::string("schedule self-test: wrong regression input shape ") + name);
+    expect(c, "baseline", 2, 0, 0, "baseline scalar");
+    expect(c, "default", 2, 0, 0, "strict sequential sum", 0, 1);
+  }
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
 
@@ -632,6 +727,7 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
           << ",\"rhs_shape\":" << shape_text(m->src[1]->shape);
     if (m && m->op == Op::REDUCE)
       out << ",\"reduce_kind\":" << int(m->reduction.kind)
+          << ",\"prologue\":" << (ReductionPolicy::prologue(g.plan, s) ? "true" : "false")
           << ",\"input_shape\":" << shape_text(m->src[0]->shape)
           << ",\"axes\":" << shape_text(m->reduction.axes);
     out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))
@@ -674,7 +770,8 @@ void case_json(std::ostream &out, const Workload &c, const HostTensor &expected,
 
 void measure(const Workload &c, const std::vector<Variant> &variants, const HostTensor &expected,
              double reference_ms, bool reuse, const Options &o,
-             std::ostream &summary, std::ostream *raw) {
+             std::ostream &summary, std::ostream *raw, bool publish_stdout = true,
+             AaDiagnostics *diagnostics = nullptr, const char *position = "normal") {
   const std::string mode = reuse ? "reuse" : "allocate";
   const size_t count = variants.size();
   std::vector<CudaJitKernel> kernels;
@@ -682,7 +779,7 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
   std::vector<CudaTimings> compile;
   for (const auto &v : variants) {
     auto start = Clock::now();
-    kernels.push_back(CudaJitKernel::compile(v.g, {o.device, reuse}));
+    kernels.push_back(CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse)));
     compile_ms.push_back(elapsed(start));
     compile.push_back(kernels.back().timings());
   }
@@ -695,15 +792,25 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     return sample;
   };
   std::vector<Sample> first;
-  for (size_t k = 0; k < count; ++k) first.push_back(call(k, "first"));
+  std::vector<AaDiagnostics::Stamp> starts(count), ends(count);
+  for (size_t k = 0; k < count; ++k) {
+    if (diagnostics) starts[k] = AaDiagnostics::stamp();
+    first.push_back(call(k, "first"));
+  }
   // Rotating the order pairs each sample index across variants without a fixed position.
   for (size_t i = 0; i < size_t(o.warmups); ++i)
     for (size_t p = 0; p < count; ++p) call((i + p) % count, "warmup");
   std::vector<std::vector<Sample>> samples(count);
-  for (size_t i = 0; i < size_t(o.samples); ++i)
-    for (size_t p = 0; p < count; ++p) samples[(i + p) % count].push_back(call((i + p) % count, "sample"));
+  for (size_t i = 0; i < size_t(o.samples); ++i) {
+    for (size_t p = 0; p < count; ++p) {
+      const size_t k = (i + p) % count;
+      samples[k].push_back(call(k, "sample"));
+      if (diagnostics && i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
+    }
+  }
   for (size_t k = 0; k < count; ++k) {
     const auto &v = variants[k];
+    if (diagnostics) diagnostics->case_span(c.numeric.name, v.policy, mode, position, starts[k], ends[k]);
     if (raw) for (size_t i = 0; i < samples[k].size(); ++i) {
       *raw << c.numeric.name << ',' << v.policy << ',' << mode << ',' << i << ',';
       timing_csv(*raw, samples[k][i]);
@@ -721,11 +828,56 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     row << ',';
     timing_csv(row, medians(samples[k]));
     row << ",passed," << csv_string(stage_schedules(v.g.plan)) << ',' << v.tiled << ',' << v.fused
-        << ',' << v.reduced << '\n';
+        << ',' << v.reduced << ',' << (compile[k].nvrtc_cache_hit ? 1 : 0) << '\n';
     summary << row.str();
-    if (&summary != &std::cout) std::cout << row.str();
+    if (publish_stdout && &summary != &std::cout) std::cout << row.str();
   }
 }
+
+class TinyDiagnostics {
+public:
+  static bool selected(const Workload &c) {
+    return c.numeric.name == "elementwise-256" || c.numeric.name == "matmul-7x13x11";
+  }
+
+  static void batch(const Workload &c, const std::vector<Variant> &variants, const HostTensor &expected,
+                    const Options &o, std::ostream &raw, AaDiagnostics &diagnostics) {
+    if (o.mode == "allocate") return;
+    std::vector<CudaJitKernel> kernels;
+    for (const auto &v : variants)
+      kernels.push_back(CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, true)));
+    std::vector<float> output(expected.values.size());
+    auto call = [&](size_t k) {
+      std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
+      const auto start = Clock::now();
+      kernels[k].run_batched_into(output, o.batch_launches);
+      const double wall = elapsed(start);
+      check(output, expected.values, c.numeric.name + "/" + variants[k].policy + "/batched");
+      return Sample{wall, kernels[k].timings()};
+    };
+    const size_t count = kernels.size();
+    std::vector<AaDiagnostics::Stamp> starts(count), ends(count);
+    for (size_t k = 0; k < count; ++k) {
+      starts[k] = AaDiagnostics::stamp();
+      call(k);
+    }
+    for (size_t i = 0; i < size_t(o.warmups); ++i)
+      for (size_t p = 0; p < count; ++p) call((i + p) % count);
+    for (size_t i = 0; i < size_t(o.samples); ++i) {
+      for (size_t p = 0; p < count; ++p) {
+        const size_t k = (i + p) % count;
+        const auto sample = call(k);
+        if (i + 1 == size_t(o.samples)) ends[k] = AaDiagnostics::stamp();
+        raw << c.numeric.name << ',' << variants[k].policy << ",reuse,after_late," << i << ','
+            << o.batch_launches << ',' << sample.times.execution_ms << ',' << sample.wall << ','
+            << sample.times.execution_ms / o.batch_launches << ',' << sample.wall / o.batch_launches
+            << ",passed\n";
+      }
+    }
+    for (size_t k = 0; k < count; ++k)
+      diagnostics.case_span(c.numeric.name, variants[k].policy, "reuse", "after_late", starts[k], ends[k]);
+  }
+};
 size_t verify_corpus(const Options &o, std::ostream *report) {
   size_t configurations = 0;
   std::vector<size_t> forced(o.schedules.size());
@@ -737,7 +889,7 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         auto v = variant(c, policy, optimize, expected);
         forced[p] += v.forced;
         for (bool reuse : modes(o)) {
-          auto kernel = CudaJitKernel::compile(v.g, {o.device, reuse});
+          auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
           for (int i = 0; i < 2; ++i)
             check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy);
           if (report)
@@ -785,8 +937,11 @@ int main(int argc, char **argv) {
                      "                  [--seed N] [--mode both|allocate|reuse] [--suite representative|smoke]\n"
                      "                  [--schedule baseline|default|tile16|scalar32-reduction|\n"
                      "                              staged32-reduction|all|reductions|LIST]\n"
-                     "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR]\n"
+                     "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR] [--cache-dir DIR]\n"
+                     "                  [--aa-diagnostics [--batch-launches N] [--cpu-core N]]\n"
+                     "       cuda_bench --list [--suite representative|smoke] [--case NAME]\n"
                      "       cuda_bench --self-test [--inject-failure checker|schedule]\n"
+                     "       cuda_bench --diagnostics-self-test --output-dir NEW_DIR [--cpu-core N]\n"
                      "Finite by default: representative suite, seed 20261017, 3 warmups, 15 samples, both modes,\n"
                      "baseline schedule. LIST is comma-separated; schedules are measured in rotating paired order.\n"
                      "default: measured automatic tiles and matmul bias fusion. tile16: default plan with every\n"
@@ -801,20 +956,37 @@ int main(int argc, char **argv) {
                      "CSV medians in ms; compilation and first-call costs are separate.\n"
                      "Artifacts: config.json, generated .cu sources, summary.csv, samples.csv, optional corpus.csv.\n"
                      "Corpus verification is untimed and separate from performance rows.\n"
+                     "--list emits the workload catalog as JSON without initializing CUDA.\n"
+                     "Smoke retains every workload. Use --warmups and --samples to reduce its budget.\n"
+                     "--cache-dir reuses NVRTC PTX across processes; CUDA_CACHE_PATH controls the driver cache.\n"
+                     "--aa-diagnostics requires --output-dir; adds late tiny cases, separately labelled batched\n"
+                     "launch samples, case timestamps, observed CPU cores, and background CPU load telemetry.\n"
+                     "--batch-launches is 1..1000000, default 100, and never changes the original timing metric.\n"
+                     "--cpu-core optionally pins the worker process/thread to one plain core index; off by default.\n"
+                     "--diagnostics-self-test checks telemetry and affinity without initializing CUDA.\n"
                      "Unavailable CUDA exits 77, or 1 with --require.\n";
         return 0;
       }
       if (option == "--require") { o.required = true; continue; }
       if (option == "--verify-corpus") { o.corpus = true; continue; }
+      if (option == "--list") { o.list = true; continue; }
+      if (option == "--aa-diagnostics") { o.aa_diagnostics = true; continue; }
+      if (option == "--diagnostics-self-test") { o.diagnostics_self_test = true; continue; }
       if (option != "--device" && option != "--warmups" && option != "--samples" &&
           option != "--seed" && option != "--mode" && option != "--suite" &&
-          option != "--case" && option != "--output-dir" && option != "--schedule")
+          option != "--case" && option != "--output-dir" && option != "--schedule" && option != "--cache-dir" &&
+          option != "--batch-launches" && option != "--cpu-core")
         throw std::invalid_argument("unknown option: " + std::string(option));
       if (++i == argc) throw std::invalid_argument("missing value for " + std::string(option));
       const std::string value = argv[i];
       if (option == "--device") o.device = static_cast<int>(number(value, 0, std::numeric_limits<int>::max()));
       else if (option == "--warmups") o.warmups = static_cast<int>(number(value, 0, 100));
       else if (option == "--samples") o.samples = static_cast<int>(number(value, 1, 1000));
+      else if (option == "--batch-launches") {
+        o.batch_launches = number(value, 1, 1000000);
+        o.batch_explicit = true;
+      }
+      else if (option == "--cpu-core") o.cpu_core = static_cast<int>(number(value, 0, 1023));
       else if (option == "--seed") o.seed = number(value, 0, std::numeric_limits<uint32_t>::max());
       else if (option == "--mode") {
         if (value != "both" && value != "allocate" && value != "reuse")
@@ -826,28 +998,62 @@ int main(int argc, char **argv) {
         o.smoke = value == "smoke";
       } else if (option == "--schedule") o.schedules = schedule_list(value);
       else if (option == "--case") o.selected = value;
+      else if (option == "--cache-dir") {
+        if (value.empty()) throw std::invalid_argument("cache directory must not be empty");
+        o.cache_directory = std::filesystem::absolute(value);
+      }
       else o.directory = value;
     }
+    if ((o.aa_diagnostics || o.diagnostics_self_test) && (o.directory.empty() || o.list))
+      throw std::invalid_argument("diagnostics requires --output-dir and cannot be combined with --list");
+    if ((o.cpu_core || o.batch_explicit) && !o.aa_diagnostics && !o.diagnostics_self_test)
+      throw std::invalid_argument("--cpu-core and --batch-launches require diagnostics");
   } catch (const std::invalid_argument &e) {
     std::cerr << "cuda_bench: " << e.what() << " (see --help)\n";
     return 2;
   }
+  std::unique_ptr<AaDiagnostics> diagnostics;
   try {
+    if (!o.directory.empty() && std::filesystem::exists(o.directory) &&
+        !std::filesystem::is_empty(o.directory))
+      throw std::invalid_argument("output directory must be new or empty");
+    if (o.aa_diagnostics || o.diagnostics_self_test) {
+      std::filesystem::create_directories(o.directory);
+      diagnostics = std::make_unique<AaDiagnostics>(o.directory, o.cpu_core);
+    }
+    if (o.diagnostics_self_test) {
+      diagnostics->event("diagnostics-self-test", "normal", "start");
+      const auto self_start = AaDiagnostics::stamp();
+      diagnostics->case_span("diagnostics-self-test", "baseline", "reuse", "normal", self_start, AaDiagnostics::stamp());
+      diagnostics->event("diagnostics-self-test", "normal", "end");
+      diagnostics->finish("self_test");
+      std::cout << "CUDA benchmark diagnostics self-test passed\n";
+      return 0;
+    }
     auto cases = workloads(o);
     if (!o.selected.empty()) {
       std::erase_if(cases, [&](const auto &c) { return c.numeric.name != o.selected; });
       if (cases.empty()) throw std::invalid_argument("unknown case: " + o.selected);
     }
-    if (!o.directory.empty() && std::filesystem::exists(o.directory) &&
-        !std::filesystem::is_empty(o.directory))
-      throw std::invalid_argument("output directory must be new or empty");
+    if (o.list) {
+      std::cout << '[';
+      for (size_t i = 0; i < cases.size(); ++i) {
+        const auto &c = cases[i];
+        std::cout << (i ? "," : "") << "{\"name\":" << json_string(c.numeric.name)
+                  << ",\"kind\":" << json_string(c.kind) << ",\"size_class\":" << json_string(c.size)
+                  << ",\"seed\":" << c.seed << '}';
+      }
+      std::cout << "]\n";
+      return 0;
+    }
     const auto available = CudaJitKernel::availability(o.device);
     if (!available.available) {
       std::cerr << "CUDA unavailable: " << available.reason << '\n';
+      if (diagnostics) diagnostics->finish("failed");
       return o.required ? 1 : 77;
     }
-    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,reduction_stages\n";
-    std::ofstream summary, raw, config, corpus;
+    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,reduction_stages,nvrtc_cache_hit\n";
+    std::ofstream summary, raw, config, corpus, late_summary, late_raw, batch_raw;
     if (!o.directory.empty()) {
       std::filesystem::create_directories(o.directory);
       summary = file(o.directory / "summary.csv");
@@ -855,6 +1061,14 @@ int main(int argc, char **argv) {
       config = file(o.directory / "config.json");
       summary << header;
       raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
+      if (diagnostics) {
+        late_summary = file(o.directory / "late-summary.csv");
+        late_raw = file(o.directory / "late-samples.csv");
+        batch_raw = file(o.directory / "batch-samples.csv");
+        late_summary << header;
+        late_raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
+        batch_raw << "case,path,mode,position,sample,launch_repetitions,gpu_total_ms,wall_total_ms,gpu_per_launch_ms,wall_per_launch_ms,correctness\n";
+      }
       config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
@@ -879,6 +1093,9 @@ int main(int argc, char **argv) {
                 "\"first_call_before_warmups\":true,\"device\":" << o.device << ",\"seed\":" << o.seed
              << ",\"warmups\":" << o.warmups << ",\"samples\":" << o.samples
              << ",\"suite\":\"" << (o.smoke ? "smoke" : "representative") << "\",\"mode\":" << json_string(o.mode)
+             << ",\"compile_cache_directory\":" << json_string(o.cache_directory.string())
+             << ",\"aa_diagnostics\":" << (o.aa_diagnostics ? "true" : "false")
+             << ",\"diagnostic_batch_launches\":" << o.batch_launches
              << ",\"verify_corpus\":" << (o.corpus ? "true" : "false") << ",\"cases\":[";
       if (o.corpus) {
         corpus = file(o.directory / "corpus.csv");
@@ -888,6 +1105,7 @@ int main(int argc, char **argv) {
     std::cout << header;
     for (size_t i = 0; i < cases.size(); ++i) {
       const auto &c = cases[i];
+      if (diagnostics) diagnostics->event(c.numeric.name, "normal", "start");
       auto start = Clock::now();
       auto expected = c.numeric.ref(c.numeric.inputs);
       const double reference_ms = elapsed(start);
@@ -904,14 +1122,44 @@ int main(int argc, char **argv) {
       }
       for (bool reuse : modes(o))
         measure(c, variants, expected, reference_ms, reuse, o,
-                summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr);
+                summary.is_open() ? summary : std::cout, raw.is_open() ? &raw : nullptr, true, diagnostics.get());
+      if (diagnostics) diagnostics->event(c.numeric.name, "normal", "end");
+    }
+    if (diagnostics) {
+      for (const auto &c : cases) {
+        if (!TinyDiagnostics::selected(c)) continue;
+        diagnostics->event(c.numeric.name, "late", "start");
+        const auto start = Clock::now();
+        const auto expected = c.numeric.ref(c.numeric.inputs);
+        const double reference_ms = elapsed(start);
+        std::vector<Variant> variants;
+        for (const auto &policy : o.schedules) variants.push_back(variant(c.numeric, policy, true, expected));
+        for (bool reuse : modes(o))
+          measure(c, variants, expected, reference_ms, reuse, o, late_summary, &late_raw, false, diagnostics.get(), "late");
+        diagnostics->event(c.numeric.name, "late", "end");
+      }
+      // Batched launches run last so they cannot affect either single-launch position.
+      for (const auto &c : cases) {
+        if (!TinyDiagnostics::selected(c) || o.mode == "allocate") continue;
+        diagnostics->event(c.numeric.name, "after_late", "start");
+        const auto expected = c.numeric.ref(c.numeric.inputs);
+        std::vector<Variant> variants;
+        for (const auto &policy : o.schedules) variants.push_back(variant(c.numeric, policy, true, expected));
+        TinyDiagnostics::batch(c, variants, expected, o, batch_raw, *diagnostics);
+        diagnostics->event(c.numeric.name, "after_late", "end");
+      }
     }
     size_t verified = o.corpus ? verify_corpus(o, corpus.is_open() ? &corpus : nullptr) : 0;
     if (config.is_open()) config << "],\"corpus_configurations\":" << verified << ",\"status\":\"passed\"}\n";
     std::cerr << "Benchmark: " << cases.size() << " workloads, " << o.samples
               << " checked samples per mode and schedule, schedules " << joined(o.schedules, "") << '\n';
+    if (diagnostics) diagnostics->finish("completed");
   } catch (const std::exception &e) {
     std::cerr << "cuda_bench: " << e.what() << '\n';
+    if (diagnostics) {
+      try { diagnostics->finish("failed"); }
+      catch (const std::exception &telemetry_error) { std::cerr << "diagnostics: " << telemetry_error.what() << '\n'; }
+    }
     return 1;
   }
 }

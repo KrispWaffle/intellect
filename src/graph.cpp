@@ -69,6 +69,10 @@ std::string op_to_str(Op op) {
     return "PERMUTE";
   case Op::EXPAND:
     return "EXPAND";
+  case Op::WHERE:
+    return "WHERE";
+  case Op::DETACH:
+    return "DETACH";
   default:
     return "UNK";
   }
@@ -259,6 +263,8 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
 // which lower_node checks itself.
 static size_t source_count(Op op) {
   switch (op) {
+  case Op::WHERE:
+    return 3;
   case Op::ADD:
   case Op::SUB:
   case Op::MUL:
@@ -276,6 +282,7 @@ static size_t source_count(Op op) {
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
+  case Op::DETACH:
     return 1;
   default:
     return 0;
@@ -374,6 +381,16 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {lhs, rhs};
     break;
   }
+  case Op::WHERE: {
+    auto condition = lowered.at(t->src[0].get());
+    auto lhs = lowered.at(t->src[1].get());
+    auto rhs = lowered.at(t->src[2].get());
+    node->shape = broadcast_shape(condition->shape,
+                                  broadcast_shape(lhs->shape, rhs->shape));
+    check_recorded_shape(t, node->shape, where);
+    node->src = {condition, lhs, rhs};
+    break;
+  }
   case Op::MATMUL: {
     auto lhs = lowered.at(t->src[0].get());
     auto rhs = lowered.at(t->src[1].get());
@@ -407,6 +424,11 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     check_recorded_shape(t, node->shape, where);
     node->src = {operand};
     break;
+  }
+  case Op::DETACH: {
+    auto operand = lowered.at(t->src[0].get());
+    check_recorded_shape(t, operand->shape, where);
+    return operand;
   }
   case Op::RESHAPE: {
     auto operand = lowered.at(t->src[0].get());
@@ -453,8 +475,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
-                                "CMPEQ, EXP, LOG, SQRT, MATMUL, REDUCE, "
-                                "RESHAPE, PERMUTE and EXPAND");
+                                "CMPEQ, WHERE, EXP, LOG, SQRT, MATMUL, REDUCE, "
+                                "RESHAPE, PERMUTE, EXPAND and DETACH");
   }
   return intern(node, interned);
 }

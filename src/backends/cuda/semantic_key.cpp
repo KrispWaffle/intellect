@@ -71,6 +71,7 @@ uint8_t op_tag(Op op) {
   case Op::RESHAPE: return 16;
   case Op::PERMUTE: return 17;
   case Op::EXPAND: return 18;
+  case Op::WHERE: return 19;
   default: reject("unsupported operation");
   }
 }
@@ -171,7 +172,7 @@ CanonicalGraph bounded_graph(const IOp *root) {
                    n->op == Op::REDUCE || n->op == Op::EXP ||
                    n->op == Op::LOG || n->op == Op::SQRT ||
                    n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
-                   n->op == Op::EXPAND ? 1 : 2;
+                   n->op == Op::EXPAND ? 1 : n->op == Op::WHERE ? 3 : 2;
     if (n->src.size() != arity) reject("invalid operation arity");
     if (n->op == Op::CONST && (!n->shape.empty() ||
         !std::holds_alternative<float>(n->arg))) reject("invalid float constant");

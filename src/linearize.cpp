@@ -3,6 +3,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
+#include <utility>
 
 static bool is_binary_op(Op op) {
   return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV ||
@@ -226,6 +227,7 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
                node->op == Op::ARRAY) {
       result = read(node, broadcast_index(node->shape));
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
+               node->op == Op::WHERE ||
                is_identity_reduce(*node) || is_expand(*node)) {
       frames.push_back({node.get(), 0});
       return;
@@ -253,6 +255,15 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       result = emit(node->op, Dtype::FLOAT);
       result->src = {std::move(values.back())};
       values.pop_back();
+    } else if (node->op == Op::WHERE) {
+      IOpPtr rhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr lhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr condition = std::move(values.back());
+      values.pop_back();
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {condition, lhs, rhs};
     } else {
       IOpPtr rhs = std::move(values.back());
       values.pop_back();
@@ -265,6 +276,41 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     values.push_back(result);
   }
   return values.back();
+}
+
+// Evaluate a prologue in its input shape. Each reduction step (including a
+// min/max seed) has its own expression/index caches; the row epilogue retains
+// the outer context. Materialized operands keep the original load lowering.
+IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
+  if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
+    return read(node, index);
+  class ExpressionScope {
+    Linearizer &lin;
+    std::vector<int> shape;
+    IOpPtr index;
+    std::vector<IOpPtr> coords;
+    std::map<std::vector<int>, IOpPtr> indices;
+    std::unordered_map<IOp *, IOpPtr> exprs;
+
+    void swap() noexcept {
+      lin.dest_shape.swap(shape);
+      lin.loop_var.swap(index);
+      lin.coords.swap(coords);
+      lin.index_cache.swap(indices);
+      lin.expr_cache.swap(exprs);
+    }
+
+  public:
+    ExpressionScope(Linearizer &lin, const std::vector<int> &shape, const IOpPtr &index)
+        : lin(lin), shape(shape), index(index) {
+      // Finish allocating the new context before changing the outer one.
+      swap();
+    }
+    ExpressionScope(const ExpressionScope &) = delete;
+    ExpressionScope &operator=(const ExpressionScope &) = delete;
+    ~ExpressionScope() { swap(); }
+  } scope(*this, node->shape, index);
+  return emit_expr(node);
 }
 
 // One output element of a REDUCE, inside the outer loop over its result.
@@ -334,15 +380,15 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
   if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
     acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
     auto r = open_loop(0, count);
-    accumulate(Op::ADD, acc, read(x, index_at(r)));
+    accumulate(Op::ADD, acc, emit_expr_at(x, index_at(r)));
     close_loop(r);
   } else {
     // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
-    acc = define_acc(read(x, base ? base : iconst(0)));
+    acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
     if (count > 1) {
       auto r = open_loop(1, count);
       accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
-                 read(x, index_at(r)));
+                 emit_expr_at(x, index_at(r)));
       close_loop(r);
     }
   }

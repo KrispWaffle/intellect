@@ -292,6 +292,11 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
            ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u);");
       val_map[u->id] = name;
       break;
+    case Op::WHERE:
+      emit("float ", name, " = (", val(u->src[0]), " != 0.0f) ? ",
+           val(u->src[1]), " : ", val(u->src[2]), ";");
+      val_map[u->id] = name;
+      break;
     case Op::EXP:
     case Op::LOG:
     case Op::SQRT: {

@@ -18,3 +18,15 @@ intellect_add_kernel_tests(schedule. intellect_schedule_numeric_tests schedule_k
 intellect_add_test_program(intellect_compiler_structure_tests SOURCES compiler_structure_tests.cpp)
 intellect_add_test(schedule.structure TIMEOUT 120 LABELS schedule unit source
     COMMAND intellect_compiler_structure_tests)
+
+intellect_add_test_program(intellect_prologue_tests NUMERIC_CASES STRICT_FP SOURCES prologue_tests.cpp)
+intellect_add_test(schedule.prologue.plan TIMEOUT 120 LABELS schedule unit source
+    COMMAND intellect_prologue_tests)
+intellect_test_work_dir(prologue_work schedule-prologue-work)
+intellect_add_test(schedule.prologue.native TIMEOUT 600 LABELS schedule jit
+    COMMAND intellect_prologue_tests --native --work-root "${prologue_work}"
+        --cc "${INTELLECT_TEST_CC}" ${intellect_llvm_args})
+if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(schedule.prologue.cuda intellect_prologue_tests ARGS --cuda
+        TIMEOUT 600 LABELS schedule cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+endif()

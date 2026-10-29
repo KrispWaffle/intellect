@@ -92,7 +92,7 @@ void shared_recipes_and_steps() {
   check(symbolic.gradients.size() == 1 && symbolic.gradient_buffers.empty() &&
         materialized.gradient_buffers.size() == 1, "gradient modes");
   check(symbolic.updates.size() == 3 && symbolic.updates[2].target == p &&
-        symbolic.step_inputs.size() == 2, "Adam recipe contains moments, parameter and corrections");
+        symbolic.step_inputs.size() == 3, "Adam recipe contains moments, parameter, corrections and rate");
   check(contains(symbolic.updates[0].value, symbolic.gradients[0]),
         "symbolic update shares gradient node");
   check(contains(materialized.updates[0].value, materialized.gradient_buffers[0]) &&
@@ -193,10 +193,19 @@ void legacy_hooks() {
   step();
   check(calls == 1, "SGD subclass hook still executes");
   equal_bits(values(p), {0.75f}, "SGD subclass update");
+  owner->lr = 0.25f;
+  step();
+  equal_bits(values(p), {0.375f}, "SGD override without base hook refreshes rate");
   owner.reset();
   rejects_exactly<std::logic_error>([&] { step(); }, "expired custom optimizer", "Optimizer:");
-  equal_bits(values(p), {0.75f}, "expired owner rejected before work");
-  check(calls == 1, "expired owner hook is not called");
+  equal_bits(values(p), {0.375f}, "expired owner rejected before work");
+  check(calls == 2, "expired owner hook is not called");
+
+  auto scheduled_p = tensor({1}, {1});
+  HookedSGD scheduled({scheduled_p}, [&] { scheduled.lr = 0.25f; });
+  auto scheduled_step = scheduled.compile(objective(scheduled_p), options);
+  scheduled_step();
+  equal_bits(values(scheduled_p), {0.5f}, "SGD hook changes rate for the current step");
 
   auto a = tensor({1}, {1}), b = tensor({1}, {2});
   bool invalidate = true;
@@ -218,6 +227,12 @@ void legacy_hooks() {
   adam_step();
   check(adam_calls == 1 && derived_adam.steps() == 1,
         "Adam subclass hook and explicit base hook retain their behavior");
+  derived_adam.lr = 0.0f;
+  const auto previous = values(q);
+  adam_step();
+  equal_bits(values(q), previous, "Adam subclass refreshes rate");
+  check(adam_calls == 2 && derived_adam.steps() == 2,
+        "zero rate still advances legacy Adam history");
 }
 
 // Device work is exercised by the resident tests. These checks isolate shared
@@ -249,12 +264,17 @@ void resident_checkpoint_protocol() {
   state.prepare_resident(); state.commit();
   state.mark_host_current();
   const auto exported1 = values(recipe.step_inputs[0]);
+  owner.lr = 0.25f;
   state.prepare_resident(); state.commit();
   check(owner.steps() == 2, "resident advances after checkpoint");
+  equal_bits(values(recipe.step_inputs[2]), {0.25f}, "resident preparation refreshes learning rate");
   state.restore_host_checkpoint();
   check(owner.steps() == 1 && state.host_current(), "upload restores last host checkpoint metadata");
   equal_bits(values(recipe.step_inputs[0]), exported1, "upload restores checkpoint correction");
+  equal_bits(values(recipe.step_inputs[2]), {0.25f}, "checkpoint restore keeps current learning rate");
+  owner.lr = 0.125f;
   state.prepare_resident();
+  equal_bits(values(recipe.step_inputs[2]), {0.125f}, "next preparation uses public learning rate");
   rejects_exactly<std::logic_error>([&] { state.restore_host_checkpoint(); },
                                    "checkpoint restore during update", "Optimizer:");
   state.release_resident();

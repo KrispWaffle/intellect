@@ -50,7 +50,9 @@ enum class Op {
   CMPEQ,
   RESHAPE,
   PERMUTE,
-  EXPAND
+  EXPAND,
+  WHERE,
+  DETACH
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -112,6 +114,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> exp();
   std::shared_ptr<Tensor> log();
   std::shared_ptr<Tensor> sqrt();
+  // Forward identity; gradients do not propagate to this operand.
+  std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
   std::shared_ptr<Tensor> relu();
   // One dimension may be -1.
@@ -214,11 +218,17 @@ std::shared_ptr<Tensor> less(const std::shared_ptr<Tensor> &a,
                              const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b);
+// Selects a for nonzero conditions (including NaN), otherwise b.
+std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
+                              const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp and log can differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
+// Forward identity (stop_gradient); retains a live expression, not a copy.
+std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> shape);

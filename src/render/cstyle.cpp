@@ -324,6 +324,14 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     break;
   }
 
+  case Op::WHERE: {
+    std::string name = alloc_tmp();
+    emit("float " + name + " = (" + val(u.src[0]) + " != 0.0f) ? " +
+         val(u.src[1]) + " : " + val(u.src[2]) + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
   case Op::EXP:
   case Op::LOG:
   case Op::SQRT: {

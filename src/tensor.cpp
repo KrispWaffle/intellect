@@ -320,6 +320,9 @@ std::shared_ptr<Tensor> Tensor::log() {
 std::shared_ptr<Tensor> Tensor::sqrt() {
   return make_unary_op(Op::SQRT, shared_from_this(), shape);
 }
+std::shared_ptr<Tensor> Tensor::detach() {
+  return make_unary_op(Op::DETACH, shared_from_this(), shape);
+}
 std::shared_ptr<Tensor> Tensor::relu() {
   return make_binary_op(Op::MAXIMUM, shared_from_this(), tensor(0.0f));
 }
@@ -537,6 +540,15 @@ std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b) {
   return make_binary_op(Op::CMPEQ, a, b);
 }
+std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
+                              const std::shared_ptr<Tensor> &a,
+                              const std::shared_ptr<Tensor> &b) {
+  if (!condition || !a || !b)
+    throw std::invalid_argument("WHERE operand is null");
+  auto shape = broadcast_shape(condition->shape,
+                               broadcast_shape(a->shape, b->shape));
+  return make_node(Op::WHERE, {condition, a, b}, std::move(shape));
+}
 // x * -1 is exact negation.
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {
   return a * tensor(-1.0f);
@@ -556,6 +568,9 @@ std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a) {
 }
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a) {
   return operand(a, "SQRT")->sqrt();
+}
+std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "DETACH")->detach();
 }
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
   return operand(a, "MAXIMUM")->relu();

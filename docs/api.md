@@ -298,6 +298,15 @@ A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements.
+`where` sends the gradient only to the selected value, with zero gradient for
+the condition.
+
+`detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
+that node (`stop_gradient`). It retains the live expression, so later input
+updates are still read; it does not copy or freeze values. No gradient propagates
+through this node to its source; other paths still differentiate normally.
+The detached result can itself be requested as a gradient parameter, like a
+leaf. Lowering removes the detach node, with no extra kernel or arithmetic.
 
 ```cpp
 auto w = tensor({2}, {0.5f, 0.5f});
@@ -316,6 +325,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 - `log_softmax(x, axis = -1)` and `sparse_categorical_crossentropy(logits, labels)`.
   The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
   and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
+  `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
+  bit-identical to the undetached expression, while the stabilizing max-path
+  gradient is now exactly 0, including at ties. Its backward graph omits the
+  max tie mask, tie-count sum and division; ordinary max gradients still split
+  ties evenly.
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors.
 
@@ -344,12 +358,14 @@ The step is a set of single-output kernels compiled once: one for the loss,
 one per gradient and one per updated buffer (Adam has three per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
-ran, because a kernel's output may not alias its inputs. Adam's bias
-corrections are inputs, so later steps do not recompile. Steps from exact
-`SGD` and `Adam` instances retain their optimizer state and may outlive the
-optimizer object. Custom subclasses retain their virtual hooks and must
-outlive their steps; an expired owner is rejected before execution. Failed
-built-in Adam updates leave parameters, moments and step count unchanged.
+ran, because a kernel's output may not alias its inputs. The learning rate and
+Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
+change the next update without recompiling, including with `compile_resident`.
+Steps from exact `SGD` and `Adam` instances retain their optimizer state and may
+outlive the optimizer object, keeping its last learning rate. Custom subclasses
+retain their virtual hooks and must outlive their steps; an expired owner is
+rejected before execution. Failed built-in Adam updates leave parameters,
+moments and step count unchanged.
 `CompileOptions` apply to every kernel, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.

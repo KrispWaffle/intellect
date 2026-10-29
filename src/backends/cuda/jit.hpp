@@ -4,6 +4,7 @@
 #include "kernel.hpp"
 #include "backends/cuda/device.hpp"
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -49,6 +50,9 @@ struct CudaJitOptions {
   // launch's GPU time. The extra events add a little overhead per launch.
   // Requires direct launches, so it cannot be combined with graphs.
   bool stage_timing = false;
+  // Empty disables disk caching. Shared across independent processes; the
+  // CUDA driver keeps its own PTX-to-device-code cache via CUDA_CACHE_PATH.
+  std::filesystem::path compile_cache_directory;
 };
 // Graph activity since compile. Direct launches leave every count at zero.
 struct CudaGraphInfo {
@@ -77,6 +81,7 @@ struct CudaTimings {
   // Each spans the previous event to this launch's end, so it includes any
   // idle gap while the host was still issuing the launch.
   std::vector<double> stage_ms;
+  bool nvrtc_cache_hit = false;
 };
 
 // Borrowed spans must remain valid until reset/rebind or the last run.
@@ -110,12 +115,19 @@ public:
   void run_device(std::span<const CudaDeviceInput> inputs,
                   CudaDeviceBuffer &output) const;
   void run_into(std::span<float>) const;
+  // Diagnostic batch: upload inputs once, repeat the complete direct launch
+  // sequence, and download once. execution_ms is the total for one event pair
+  // around the batch, with no synchronization between repetitions. Inputs stay
+  // fixed throughout. Requires 1..1,000,000 repetitions and rejects graphs,
+  // stage timing, and autotuning. Normal run_into measurements are unchanged.
+  void run_batched_into(std::span<float>, size_t repetitions) const;
   std::vector<float> run() const;
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;
   explicit CudaJitKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
+  void run_into_impl(std::span<float>, size_t repetitions) const;
   static CudaJitKernel compile_impl(GeneratedKernel, const CudaJitOptions &,
                                     bool standalone_resources);
   friend struct cuda_detail::ProgramAccess;
