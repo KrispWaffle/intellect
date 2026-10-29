@@ -5,7 +5,7 @@ add_dependencies(check example_simple example_basic example_basic_jit example_ba
     example_emit_program example_jit example_matmul_bench example_matmul_bench_aot example_execution
     example_linear_regression example_mnist example_spiral example_viz example_cpu_schedule_bench
     example_cuda example_cuda_bench example_cuda_matmul_bench example_cuda_residency_bench
-    example_cuda_tuning example_schedule example_function_jit example_kernel_analysis)
+    example_cuda_tuning example_schedule example_function_jit example_kernel_analysis example_pytorch_bench)
 
 # Source and IR printers.
 intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
@@ -89,6 +89,16 @@ intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit sc
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3
     PROPERTIES PASS_REGULAR_EXPRESSION "All reference checks passed")
+
+# Native worker checks use only Python's standard library, never PyTorch.
+intellect_test_work_dir(pytorch_bench_dir examples/pytorch-bench-test)
+intellect_add_test(example.pytorch_bench TIMEOUT 120 LABELS examples jit
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_bench.py"
+        --exe "$<TARGET_FILE:example_pytorch_bench>" --work-dir "${pytorch_bench_dir}"
+        --compiler "${INTELLECT_TEST_CC}")
+intellect_add_test(example.pytorch_driver TIMEOUT 60 LABELS examples
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_driver.py")
 
 # CUDA benchmark and tuning command lines, without a GPU.
 intellect_add_test(example.cuda_bench_cli TIMEOUT 30 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
