@@ -114,7 +114,8 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
 
 def source_paths():
     return sorted({ROOT / 'CMakeLists.txt', ROOT / 'examples/CMakeLists.txt',
-                   ROOT / 'examples/cuda_bench.cpp', ROOT / 'examples/cpu_schedule_bench.cpp', Path(__file__),
+                   ROOT / 'examples/cuda_bench.cpp', ROOT / 'examples/aa_diagnostics.hpp',
+                   ROOT / 'examples/cpu_schedule_bench.cpp', Path(__file__),
                    ROOT / 'tests/examples/test_cuda_bench.py',
                    ROOT / 'tests/support/numeric_cases.cpp', ROOT / 'tests/support/numeric_cases.hpp',
                    ROOT / 'tests/support/reference.hpp',

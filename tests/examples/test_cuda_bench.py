@@ -1737,6 +1737,49 @@ def run_cpu(args):
     return 0
 
 
+class DiagnosticsCliTests:
+    @staticmethod
+    def run(exe):
+        with tempfile.TemporaryDirectory(prefix='cuda-diagnostics-') as temporary:
+            root = Path(temporary)
+            off = root / 'unpinned'
+            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(off))
+            assert result.returncode == 0, result.stderr
+            metadata = json.loads((off / 'aa-runtime.json').read_text())
+            events = [json.loads(line) for line in (off / 'aa-events.jsonl').read_text().splitlines()]
+            spans = [json.loads(line) for line in (off / 'aa-case-spans.jsonl').read_text().splitlines()]
+            assert metadata['status'] == 'self_test' and metadata['requested_core'] is None
+            assert metadata['affinity_applied'] is False
+            assert metadata['end']['monotonic_ns'] >= metadata['start']['monotonic_ns']
+            assert all(metadata[phase]['utc'].endswith('Z') for phase in ('start', 'end'))
+            assert [event['event'] for event in events] == ['start', 'end']
+            assert all(event['case'] == 'diagnostics-self-test' and event['position'] == 'normal' for event in events)
+            assert metadata['start']['monotonic_ns'] <= events[0]['monotonic_ns'] <= events[1]['monotonic_ns'] <= metadata['end']['monotonic_ns']
+            assert len(spans) == 1 and spans[0]['case'] == 'diagnostics-self-test'
+            assert (spans[0]['path'], spans[0]['mode'], spans[0]['position']) == ('baseline', 'reuse', 'normal')
+            assert events[0]['monotonic_ns'] <= spans[0]['start']['monotonic_ns'] <= spans[0]['end']['monotonic_ns'] <= events[1]['monotonic_ns']
+            load = metadata['cpu_load']
+            assert load['interval_s'] > 0 and load['process_cpu_s'] >= 0
+            if os.name == 'nt' or sys.platform.startswith('linux'):
+                assert metadata['available_cores']
+                assert 0 <= load['background_busy_cores'] <= load['logical_processors']
+                assert 0 <= load['background_utilization_fraction'] <= 1
+                core = metadata['available_cores'][0]
+                pinned = root / 'pinned'
+                result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(pinned), '--cpu-core', str(core))
+                assert result.returncode == 0, result.stderr
+                metadata = json.loads((pinned / 'aa-runtime.json').read_text())
+                events = [json.loads(line) for line in (pinned / 'aa-events.jsonl').read_text().splitlines()]
+                spans = [json.loads(line) for line in (pinned / 'aa-case-spans.jsonl').read_text().splitlines()]
+                assert metadata['requested_core'] == core and metadata['affinity_applied'] is True
+                assert all(metadata[phase]['core'] == core for phase in ('start', 'end'))
+                assert all(event['core'] == core for event in events)
+                assert all(span[phase]['core'] == core for span in spans for phase in ('start', 'end'))
+            invalid = root / 'invalid'
+            result = invoke(exe, '--diagnostics-self-test', '--output-dir', str(invalid), '--cpu-core', '1023')
+            assert result.returncode == 1 and 'affinity mask' in result.stderr, result.stderr
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--exe', type=Path)
@@ -1768,7 +1811,7 @@ def main():
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()
     root = ROOT
-    sources = [root / 'examples/cuda_bench.cpp', root / 'tests/support/numeric_cases.cpp',
+    sources = [root / 'examples/cuda_bench.cpp', root / 'examples/aa_diagnostics.hpp', root / 'tests/support/numeric_cases.cpp',
                *root.glob('src/*.cpp'), *root.glob('src/*.hpp'), *root.glob('src/render/*pp'),
                *root.glob('src/backends/cuda/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
@@ -1782,6 +1825,7 @@ def main():
         assert {'matmul-1024x1024x1024', 'mse-4194304-all', 'product-sum-64x65536-axis1'} <= set(names)
         selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
         assert selected == [catalog[-1]], 'selection changed case metadata or seed'
+        DiagnosticsCliTests.run(exe)
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
         # A failing self-test must exit 1 with its own diagnostic, not terminate or look like a usage error.
@@ -1796,6 +1840,10 @@ def main():
                         ('--mode', 'other'), ('--suite', 'other'), ('--seed', '4294967296'),
                         ('--device', '-1'), ('--unknown',), ('--schedule',), ('--schedule', 'fast'),
                         ('--cache-dir',), ('--cache-dir', ''),
+                        ('--aa-diagnostics',), ('--diagnostics-self-test',),
+                        ('--aa-diagnostics', '--list', '--output-dir', 'unused'),
+                        ('--cpu-core', '0'), ('--cpu-core', '-1'), ('--cpu-core', '1024'),
+                        ('--batch-launches', '0'), ('--batch-launches', '1000001'), ('--batch-launches', '10'),
                         ('--schedule', 'tile16,tile16'), ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),
                         ('--self-test', '--inject-failure', 'other'), ('--self-test', '--verbose'),

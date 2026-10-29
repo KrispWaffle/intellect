@@ -361,7 +361,8 @@ struct CudaJitKernel::Impl {
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   // Tuning trials (budget set) always launch directly.
-  double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr) const;
+  double execute(ContextOperation &, Executable &, std::vector<void *> &, Budget * = nullptr,
+                 size_t repetitions = 1) const;
   void maybe_tune(ContextOperation &, const std::vector<CUdeviceptr> &) const;
   ~Impl() noexcept {
     if (!owner || (!stream && !start && !stop && stage_events.empty() && retained_host.slots.empty() &&
@@ -543,7 +544,7 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
   if (updated) ++graph_info.updates;
 }
 double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
-                                   std::vector<void *> &args, Budget *budget) const {
+                                   std::vector<void *> &args, Budget *budget, size_t repetitions) const {
   auto point = [&] { if (budget && budget->expired()) throw BudgetExpired{}; };
   bool graph = options.graphs && !budget;
   bool stages = options.stage_timing && !budget;
@@ -564,7 +565,8 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
     check(cuGraphLaunch(e.graph, stream), "cuGraphLaunch", &op.state());
     ++graph_info.replays;
   }
-  for (size_t i = 0; !graph && i < e.functions.size(); ++i) {
+  for (size_t repetition = 0; !graph && repetition < repetitions; ++repetition)
+  for (size_t i = 0; i < e.functions.size(); ++i) {
     const auto &l = e.launches[i];
 #ifdef INTELLECT_CUDA_TEST_HOOKS
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
@@ -1172,6 +1174,17 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #endif
 
 void CudaJitKernel::run_into(std::span<float> output) const {
+  run_into_impl(output, 1);
+}
+void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions) const {
+  const auto &p = checked();
+  if (repetitions < 1 || repetitions > 1000000)
+    reject("batch repetitions must be between 1 and 1000000");
+  if (p.options.graphs || p.options.stage_timing || p.options.tune.enabled)
+    reject("batched diagnostics require direct launches without stage timing or autotuning");
+  run_into_impl(output, repetitions);
+}
+void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
   const auto &p = checked();
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
@@ -1217,7 +1230,7 @@ void CudaJitKernel::run_into(std::span<float> output) const {
       if (p.bindings[i].role != BufferRole::Scratch) ptrs[i] = admitted[i];
     auto args = arguments(ptrs);
     p.times.allocation_ms += elapsed(t);
-    p.times.execution_ms = p.execute(op, selected, args);
+    p.times.execution_ms = p.execute(op, selected, args, nullptr, repetitions);
     t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     p.times.download_ms = elapsed(t);
     cleanup.finish();

@@ -115,12 +115,19 @@ public:
   void run_device(std::span<const CudaDeviceInput> inputs,
                   CudaDeviceBuffer &output) const;
   void run_into(std::span<float>) const;
+  // Diagnostic batch: upload inputs once, repeat the complete direct launch
+  // sequence, and download once. execution_ms is the total for one event pair
+  // around the batch, with no synchronization between repetitions. Inputs stay
+  // fixed throughout. Requires 1..1,000,000 repetitions and rejects graphs,
+  // stage timing, and autotuning. Normal run_into measurements are unchanged.
+  void run_batched_into(std::span<float>, size_t repetitions) const;
   std::vector<float> run() const;
 private:
   struct Impl;
   std::unique_ptr<Impl> impl;
   explicit CudaJitKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
+  void run_into_impl(std::span<float>, size_t repetitions) const;
   static CudaJitKernel compile_impl(GeneratedKernel, const CudaJitOptions &,
                                     bool standalone_resources);
   friend struct cuda_detail::ProgramAccess;

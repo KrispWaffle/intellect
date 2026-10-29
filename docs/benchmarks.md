@@ -215,6 +215,83 @@ The JSON records this provenance alongside the row data:
 Residency, CPU-schedule, and PyTorch defaults remain placeholders pending perf
 scout's rerun. This CUDA summary supplies no thresholds for those families.
 
+### A/A sampling diagnostics
+
+The subsequent lyrica diagnosis found that both labels visit fast and slow
+states in the ten tiny reuse cases. Their samples split between roughly 7-8 us
+and 27-32 us. Clocks did not explain the split; host/driver launch timing is the
+current hypothesis. The underlying cause remains unconfirmed, so the recorded
+thresholds stay provisional, possibly too loose, and advisory.
+
+[`benchmarks/aa/run.py`](../benchmarks/aa/run.py) collects this diagnosis without
+performance gates. It accepts one existing `--exe` path and never builds a
+binary. Both labels use that canonical path, and its SHA256 is checked before
+and after each process. Process pairs alternate `ab, ba, ab, ...`. Each label
+has its own driver cache under `--cache-dir`; a separate prewarm process for A
+and for B must complete before A1 starts. Prewarm observations are labelled
+separately and excluded from the measured repetitions. NVRTC's content-checked
+cache remains shared across labels and repetitions.
+
+Perf scout owns collection. Set the repetition count and process timeout
+explicitly before running this command on the measurement machine:
+
+```powershell
+python benchmarks/aa/run.py --exe PATH/TO/cuda_bench.exe `
+  --output-dir build/aa-diagnostics --reps $reps --timeout-s $timeoutSeconds
+```
+
+`--reps` counts process pairs. `--timeout-s` also applies to the prewarm
+processes. Defaults are all five paths, both allocation modes, 15 samples and
+3 warmups; `--case` selects one workload explicitly. `--smoke` retains the full
+catalog. The output directory must be new. The script records operational
+completion or failure, never a performance pass/fail decision. A worker error,
+bad artifact, or timeout still fails collection.
+
+The worker's `--aa-diagnostics` mode preserves normal `samples.csv` and
+`summary.csv`. After all normal cases it repeats the selected `elementwise-256`
+and `matmul-7x13x11` workloads in the same process, writing `late-samples.csv`
+and `late-summary.csv`. The normal and late positions remain separate in the
+report. Both retain the existing numerical, plan, source, and sample checks.
+For each tiny reuse case/path/position, the diagnostic report gives per-rep
+fast, intermediate, and slow sample counts instead of one blended median.
+`--fast-max-us` defaults to 8 and `--slow-min-us` to 27, using the reported state
+edges as provisional classification choices. Samples at or below the first
+edge are fast, at or above the second are slow, and the gap is intermediate.
+The state label comes from each sample's GPU-event time; GPU and wall medians
+within each state are reported separately. These edges are not regression
+thresholds. The original summary medians remain available in the raw artifacts.
+
+After both single-call positions, `batch-samples.csv` records a supplementary
+`after_late` measurement for the tiny reuse cases. `--batch-launches` defaults
+to 100, an explicit diagnostic policy choice that has not been calibrated.
+One batch uploads once, repeats the complete direct launch sequence inside one
+CUDA-event pair without synchronizing between repetitions, and downloads once.
+Each batch's output is checked. Total GPU-event and wall times and their values
+per repetition are recorded separately. This measurement never replaces the
+existing single-call metric or uses its fast/slow classification. The backend
+rejects graphs, per-stage timing, and autotuning for this diagnostic API.
+
+`--cpu-core N` optionally pins the worker process and launch thread to one plain
+core index. It is off by default. Windows uses `SetProcessAffinityMask` and
+`SetThreadAffinityMask`; Linux uses `sched_setaffinity`. The worker checks the
+requested index against its available affinity mask. There is no core-type
+selection or topology-based remapping. `aa-runtime.json` records the requested
+core and actual core sampled at rep start/end. `aa-events.jsonl` records UTC,
+monotonic timestamps, and actual core at every case start/end, including late
+and batched positions. `aa-case-spans.jsonl` adds the full workload/path/mode
+identity, from the first checked call to the final sample. Those spans can
+overlap because schedule samples rotate. These core samples show where
+execution was observed, not continuous CPU residency.
+
+Every rep also records a background CPU-load sample over its worker interval.
+The estimate subtracts this process's CPU time from system busy CPU time and
+reports logical-core equivalents plus utilization as a fraction of the machine.
+Windows uses `GetSystemTimes` and `GetProcessTimes`. It is descriptive and does
+not gate or filter observations. Each process log records the effective
+benchmark-related environment, all environment names, and explicitly identifies
+redacted or omitted values. Driver cache paths are included. The report retains
+the native timestamps/load samples and links them to the label and repetition.
+
 ### Same-SHA A/A calibration
 
 Run this fixed-checkpoint pilot later on lyrica with one executable used for both
