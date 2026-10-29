@@ -81,15 +81,15 @@ class AaArtifacts:
         result = []
         for (case, path, mode), values in sorted(groups.items()):
             record = {"case": case, "path": path, "mode": mode, "position": position,
-                      "sample_count": len(values), "measurement": "single_call"}
+                      "sample_count": len(values), "measurement": "single_call",
+                      "medians_ms": {metric: statistics.median(float(row[metric]) for row in values)
+                                     for metric in ("gpu_ms", "wall_ms")}}
             if case in AaArtifacts.TINY and mode == "reuse":
                 record["states"] = AaArtifacts.states(values, args.fast_max_us, args.slow_min_us)
-                # A blended median would hide the state occupancy this run diagnoses.
+                # Keep state occupancy alongside the original single-call medians.
                 record["summary_kind"] = "state_counts"
             else:
                 record["summary_kind"] = "median"
-                record["medians_ms"] = {metric: statistics.median(float(row[metric]) for row in values)
-                                        for metric in ("gpu_ms", "wall_ms")}
             result.append(record)
         return result
 
@@ -354,6 +354,113 @@ class AaWorker:
             (directory / "process.json").write_text(json.dumps(record, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
+class AaComparisons:
+    _source = None
+
+    @staticmethod
+    def source():
+        if AaComparisons._source is None:
+            spec = importlib.util.spec_from_file_location(
+                "aa_noise_advisory", AaArtifacts.ROOT / "examples/aa_noise_advisory.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            AaComparisons._source = module.AaNoiseAdvisory
+        return AaComparisons._source
+
+    @staticmethod
+    def load(path):
+        path = path.resolve()
+        document = AaComparisons.source().load(path)
+        if document.get("active") is not False or document.get("gates_pass_fail") is not False:
+            raise ValueError("A/A floors must be inactive and advisory only")
+        settings = document.get("provenance", {}).get("cuda", {})
+        limits = {"cpu_core": (0, 63), "samples": (1, 1000), "warmups": (0, 100),
+                  "batch_launches": (1, 1000000)}
+        if not isinstance(settings, dict) or any(type(settings.get(key)) is not int or
+                                                 not low <= settings[key] <= high
+                                                 for key, (low, high) in limits.items()):
+            raise ValueError("invalid advisory CUDA calibration settings")
+        return {"path": str(path), "sha256": AaArtifacts.digest(path), "document": document,
+                "calibration_settings": {key: settings[key] for key in limits},
+                "applicability_note": "Settings are compared with the supplied calibration provenance. "
+                                      "Matching settings alone does not establish matched hardware, executable, or load. "
+                                      "The complete source document preserves provenance and applicability restrictions."}
+
+    @staticmethod
+    def floor(report, row, metric):
+        measurement, position = row["measurement"], row["position"]
+        diagnostic = (measurement, position) not in (("single_call", "normal"),
+                                                     ("batched_per_launch", "after_late"))
+        metadata = report.get("advisory_floors", {})
+        document = metadata.get("document")
+        entry = None
+        if document is not None and not diagnostic:
+            case = "/".join(row[key] for key in ("case", "path", "mode"))
+            entry = AaComparisons.source().lookup(document, "cuda", case, metric, measurement)
+        floor = None if entry is None else AaArtifacts.finite(entry["threshold_fraction"], "advisory floor")
+        settings = {key: value for key, value in metadata.get("calibration_settings", {}).items()
+                    if key != "batch_launches" or measurement == "batched_per_launch"}
+        actual = {key: report.get("configuration", {}).get(key) for key in settings}
+        differences = {key: {"calibration": value, "collected": actual[key]}
+                       for key, value in settings.items() if actual[key] != value}
+        return {"floor": floor, "threshold": copy.deepcopy(entry),
+                "floor_status": "diagnostic_only" if diagnostic else "missing" if entry is None else "supplied_advisory",
+                "applicability": {"status": "uncalibrated" if diagnostic or entry is None else
+                                 "settings_differ" if differences else "settings_match_only",
+                                  "calibration_settings": settings, "collected_settings": actual,
+                                  "differences": differences},
+                "advisory": True, "active": False, "gates_pass_fail": False}
+
+    @staticmethod
+    def process_rows(process):
+        rows = [copy.deepcopy(row) for row in process.get("single_call", [])]
+        groups = {}
+        for row in process.get("batched_launch", []):
+            key = tuple(row[field] for field in ("case", "path", "mode", "position", "launch_repetitions"))
+            groups.setdefault(key, []).append(row)
+        for (case, path, mode, position, launches), samples in sorted(groups.items()):
+            rows.append({"case": case, "path": path, "mode": mode, "position": position,
+                         "measurement": "batched_per_launch", "sample_count": len(samples),
+                         "launch_repetitions": int(launches),
+                         "medians_ms": {metric + "_ms": statistics.median(float(row[metric + "_per_launch_ms"])
+                                                                         for row in samples)
+                                        for metric in ("gpu", "wall")}})
+        for row in rows:
+            row.update(rep=process["rep"], label=process["label"])
+        return rows
+
+    @staticmethod
+    def refresh(report):
+        rows, groups = [], {}
+        for process in report["repetitions"]:
+            for row in AaComparisons.process_rows(process):
+                row["advisory_floors"] = {metric: AaComparisons.floor(report, row, metric)
+                                          for metric in ("gpu_ms", "wall_ms")}
+                rows.append(row)
+                key = tuple(row[field] for field in ("case", "path", "mode", "position", "measurement"))
+                groups.setdefault(key, []).append(row)
+        comparisons = []
+        for key, processes in sorted(groups.items()):
+            for metric in ("gpu_ms", "wall_ms"):
+                values = {label: [AaArtifacts.finite(row["medians_ms"][metric], "process median")
+                                  for row in processes if row["label"] == label] for label in ("a", "b")}
+                medians = {label: statistics.median(samples) if samples else None for label, samples in values.items()}
+                a, b = medians["a"], medians["b"]
+                change = (b - a) / a if a is not None and a > 0 and b is not None else None
+                if change is not None and not math.isfinite(change):
+                    change = None
+                floor = processes[0]["advisory_floors"][metric]
+                comparisons.append({**dict(zip(("case", "path", "mode", "position", "measurement"), key)),
+                                    "family": "cuda", "metric": metric, "unit": "ms",
+                                    "n_a": len(values["a"]), "n_b": len(values["b"]),
+                                    "median_a": a, "median_b": b, "relative_change": change,
+                                    **copy.deepcopy(floor),
+                                    "exceeds_floor": abs(change) > floor["floor"]
+                                    if change is not None and floor["floor"] is not None else None})
+        report["process_medians"] = rows
+        report["advisory_comparisons"] = comparisons
+
+
 class AaRunner:
     @staticmethod
     def pair_order(rep):
@@ -363,6 +470,7 @@ class AaRunner:
 
     @staticmethod
     def write_report(directory, report):
+        AaComparisons.refresh(report)
         text = json.dumps(report, indent=2, allow_nan=False) + "\n"
         temporary = directory / "report.json.tmp"
         temporary.write_text(text, encoding="utf-8")
@@ -370,7 +478,8 @@ class AaRunner:
         lines = ["# CUDA A/A sampling diagnostics", "", report["warning"], "",
                  "Tiny reuse rows report state counts from individual GPU-event samples. "
                  "Wall times are summarized within the same GPU-labelled states. "
-                 "Original per-call medians remain in the native artifacts; batch samples are separate.", "",
+                 "Original per-process single-call medians and separate batch per-launch medians are shown below. "
+                 "Late single-call rows are diagnostic only and have no calibrated floors.", "",
                  "| Rep | Label | Case | Path | Position | Fast | Intermediate | Slow |",
                  "|---:|---|---|---|---|---:|---:|---:|"]
         for process in report["repetitions"]:
@@ -393,37 +502,73 @@ class AaRunner:
                 lines.append(f"| {process['rep']} | {process['label']} | {runtime['requested_core']} | "
                              f"{', '.join(map(str, cores))} | {runtime['cpu_load']['background_busy_cores']:.6g} | "
                              f"{runtime['start']['utc']} | {runtime['end']['utc']} |")
-        lines += ["", "## Batched launches", "",
-                  "Each row below is a distinct supplementary measurement. It does not replace the single-call metric.", "",
-                  "| Rep | Label | Case | Path | Position | Batch repetitions | GPU ms per repetition | Wall ms per repetition |",
-                  "|---:|---|---|---|---|---:|---:|---:|"]
-        for process in report["repetitions"]:
-            groups = {}
-            for row in process.get("batched_launch", []):
-                key = row["case"], row["path"], row["position"], row["launch_repetitions"]
-                groups.setdefault(key, []).append(row)
-            for (case, path, position, count), rows in sorted(groups.items()):
-                gpu = statistics.median(float(row["gpu_per_launch_ms"]) for row in rows)
-                wall = statistics.median(float(row["wall_per_launch_ms"]) for row in rows)
-                lines.append(f"| {process['rep']} | {process['label']} | {case} | {path} | {position} | {count} | {gpu:.9g} | {wall:.9g} |")
+        metadata = report.get("advisory_floors", {})
+        lines += ["", "## Advisory floors and applicability", "",
+                  f"Source: {metadata.get('path', 'missing')}. SHA256: {metadata.get('sha256', 'missing')}.", "",
+                  metadata.get("applicability_note", "No advisory floor document loaded."), "",
+                  "Floors are the supplied ci_frac fractions, independently selected for each metric and measurement. "
+                  "Missing floors are explicit. Settings differences do not suppress measurements or stop collection.", "",
+                  "A/B medians below are medians of collected process medians, excluding prewarm. "
+                  "Relative change is (median_b - median_a) / median_a. Exceeds floor describes abs(relative change) > floor; "
+                  "it is advisory only, with no pass/fail or exit effect. Undefined changes and comparisons are n/a."]
+        if metadata:
+            lines += ["", "| Setting | Calibration | Collected |", "|---|---:|---:|"]
+            for key, value in metadata["calibration_settings"].items():
+                lines.append(f"| {key} | {value} | {report['configuration'].get(key)} |")
+        for title, measurement, position in (("Normal single-call", "single_call", "normal"),
+                                              ("Batched per-launch", "batched_per_launch", "after_late"),
+                                              ("Late single-call diagnostics only (uncalibrated)", "single_call", "late")):
+            rows = [row for row in report["process_medians"]
+                    if (row["measurement"], row["position"]) == (measurement, position)]
+            lines += ["", "## " + title, "",
+                      "Each process contributes its own median. Single-call and batch measurements remain independent.", "",
+                      "| Rep | Label | Case/path/mode | Position | Launches per sample | GPU median ms | Wall median ms | GPU floor | Wall floor | Applicability |",
+                      "|---:|---|---|---|---:|---:|---:|---|---|---|"]
+            for row in rows:
+                floors = row["advisory_floors"]
+                name = "/".join(row[field] for field in ("case", "path", "mode"))
+                lines.append(f"| {row['rep']} | {row['label']} | {name} | {position} | {row.get('launch_repetitions', 1)} | "
+                             f"{row['medians_ms']['gpu_ms']:.9g} | {row['medians_ms']['wall_ms']:.9g} | "
+                             f"{AaRunner.floor_text(floors['gpu_ms'])} | {AaRunner.floor_text(floors['wall_ms'])} | "
+                             f"{floors['gpu_ms']['applicability']['status']} |")
+            lines += ["", "### Advisory A/B comparison across process medians", "",
+                      "| Case/path/mode | Metric | N A/B | Median A ms | Median B ms | Relative change | Floor | Exceeds floor (descriptive) | Applicability |",
+                      "|---|---|---|---:|---:|---:|---|---|---|"]
+            for row in report["advisory_comparisons"]:
+                if (row["measurement"], row["position"]) != (measurement, position):
+                    continue
+                name = "/".join(row[field] for field in ("case", "path", "mode"))
+                number = lambda value: "n/a" if value is None else f"{value:.9g}"
+                change = "n/a" if row["relative_change"] is None else f"{row['relative_change']:+.6%}"
+                exceeds = "n/a" if row["exceeds_floor"] is None else str(row["exceeds_floor"]).lower()
+                lines.append(f"| {name} | {row['metric']} | {row['n_a']}/{row['n_b']} | "
+                             f"{number(row['median_a'])} | {number(row['median_b'])} | {change} | "
+                             f"{AaRunner.floor_text(row)} | {exceeds} | {row['applicability']['status']} |")
         lines += ["", f"Collection status: {report['status']}. This is operational status, not a performance verdict."]
         if report.get("error"):
             lines += ["", report["error"]]
         (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     @staticmethod
+    def floor_text(row):
+        if row["floor"] is None:
+            return "uncalibrated (diagnostic only)" if row["floor_status"] == "diagnostic_only" else "missing"
+        return f"{row['floor']:.6%} (advisory)"
+
+    @staticmethod
     def collect(args, worker=None):
         args.output_dir = args.output_dir.resolve()
         args.output_dir.mkdir(parents=True, exist_ok=False)
         worker = AaWorker(args) if worker is None else worker
-        report = {"schema_version": 1, "kind": "cuda_aa_sampling_diagnostics", "advisory": True,
-                  "gates_pass_fail": False, "status": "running", "prewarm": [], "repetitions": [],
-                  "warning": "PROVISIONAL AND ADVISORY. No performance gates or threshold calibration. "
+        report = {"schema_version": 2, "kind": "cuda_aa_sampling_diagnostics", "advisory": True,
+                  "active": False, "gates_pass_fail": False, "status": "running", "prewarm": [], "repetitions": [],
+                  "warning": "PROVISIONAL AND ADVISORY. Supplied floors are descriptive only, with no performance gates. "
                              "Fast/slow boundaries and batch count are diagnostic policy choices, not validated tolerances.",
                   "configuration": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
                   "host": {"platform": platform.platform(), "python": platform.python_version()},
                   "pair_order": "ab, ba, ab, ...", "started_utc": AaWorker.utc()}
         try:
+            report["advisory_floors"] = AaComparisons.load(args.advisory_floors)
             cases = worker.catalog()
             report["selected_cases"] = cases
             # Both independent driver caches finish prewarming before A1 starts.
@@ -464,6 +609,8 @@ class AaRunner:
         parser.add_argument("--fast-max-us", type=float, default=8.0, help="observed fast-state upper edge, provisional")
         parser.add_argument("--slow-min-us", type=float, default=27.0, help="observed slow-state lower edge, provisional")
         parser.add_argument("--cpu-core", type=int, help="optional single core index; no affinity pin by default")
+        parser.add_argument("--advisory-floors", type=Path, default=AaComparisons.source().OUTPUT,
+                            help="validated inactive advisory floor document; never gates performance")
         args = parser.parse_args(argv)
         args.schedules = args.schedules.split(",")
         if not args.schedules or len(set(args.schedules)) != len(args.schedules) or set(args.schedules) - set(AaArtifacts.POLICIES):

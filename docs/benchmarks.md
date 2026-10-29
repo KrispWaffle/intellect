@@ -91,8 +91,8 @@ Cross-metric or cross-executable independence is not needed by the union bound.
 
 ### Configuration and caps
 
-Every numerical default remains provisional. The CUDA A/A observations recorded
-below are advisory and possibly too loose; they do not calibrate the adaptive
+Every adaptive runtime default remains provisional. The measured A/A floors
+below are advisory; they do not calibrate the adaptive
 stopping policy. The fixed-checkpoint A/A pilot described below still needs to
 run on lyrica. Copy `benchmarks/adaptive-defaults.json`, choose values before measuring,
 and pass `--config FILE`. Do not retune checkpoints or thresholds after looking
@@ -158,70 +158,84 @@ and reaped at its deadline. Cleanup and report writing can finish after that
 deadline, but no further repetition starts. The driver never adds an unplanned
 statistical look when a time cap interrupts a checkpoint interval.
 
-### Provisional CUDA A/A advisory data
+### Measured A/A advisory floors
 
-The supplied CUDA A/A summary is committed in
-[`2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv`](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv).
-Its generated
-[advisory JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
-records each case's GPU-event and wall observations separately.
-[`examples/cuda_noise_advisory.py`](../examples/cuda_noise_advisory.py) generates
-that artifact without running a benchmark.
+The current [floor file](../benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json)
+replaces the first-run CUDA advisory and the residency/CPU-schedule placeholders.
+It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
+90 CPU-schedule wall-time-per-call rows named `call_ms`, and 128 residency metric
+rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
+`active: false`, and `gates_pass_fail: false`.
+
+[`examples/aa_noise_advisory.py`](../examples/aa_noise_advisory.py) generates the
+file from the [supplied rounded values](../benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt).
+It validates complete coverage and pins the input's UTF-8/LF SHA256. Loading also
+checks every floor and provenance field against that source, rejecting invented
+medians or changed values under the historical identity. These commands only
+import/check data; they do not launch a benchmark:
 
 ```sh
-python examples/cuda_noise_advisory.py
-python examples/cuda_noise_advisory.py --check
+python examples/aa_noise_advisory.py
+python examples/aa_noise_advisory.py --check
 ```
 
-The generator pins the supplied CSV's SHA256 after UTF-8/LF normalization and
-validates the complete workload/path/mode/metric matrix. Changing the data
-requires a provenance review; `--check` detects a stale JSON without rewriting it.
+Each threshold is exactly the supplied `ci_frac`: the full width of the pooled
+A+B median bootstrap 95% CI divided by the pooled median of per-process medians.
+The bootstrap used 10,000 resamples and seed 20261029. There is no `|A-B|` term,
+multiplier, clipping, or conversion to a half-width. These are descriptive floors,
+not repeated-look confidence intervals or certified regression tolerances.
+Floors above 5% are retained with `above_5_percent_band: true`; they do not cause
+an exclusion or performance verdict. The adaptive stopping rule, caps, error
+allocation, and its separate placeholder eligibility policy remain unchanged.
 
-Every recorded threshold is **provisional and possibly too loose**. The artifact
-is advisory data, not an adaptive runner config. The runner does not load it for
-pass/fail decisions, change its 5% band, or import its unresolvable entries into
-the active exclusion policy. These thresholds must remain inactive until the
-unexplained A/B bias is understood. The existing stopping rule, error budget,
-caps, and placeholder timing floor remain unchanged.
+Provenance in the file records:
 
-For each row, the advisory floor is `max(ci_frac, abs(pct_diff) / 100)`.
-`ci_frac` is the **full width** of a pooled A+B bootstrap 95% confidence interval
-for the median of per-process medians, divided by the pooled median. It is not
-a half-width or an interval for the A/B difference. The bootstrap used 10,000
-resamples and seed 20261029. `pct_diff` is
-`100 * (median_b - median_a) / median_a`. This descriptive floor partly reflects
-an observed side difference; it is not an anytime-valid stopping interval or a
-validated regression tolerance.
+- Second A/A run on lyrica, October 29, 2026, in
+  `C:\junk\intellect-perf\2026-10-29-aa2-ef53906c`, at commit
+  `ef53906c6974c9e743a897910ea49fd79ca39c1e`.
+- Eight balanced AB/BA pairs, original pairs 1-6 plus two recovery pairs.
+  Original B7 stalled, so both B7 and its partner A7 were excluded. Each rep was
+  a separate process pinned to core 2, with 15 samples, 3 warmups, and 100 launches
+  for the batched measurement.
+- Residency and CPU-schedule came from a short rerun with four AB/BA pairs per
+  suite, also pinned to core 2. **Both families are flagged noisy.** The launcher
+  pinned its `nvidia-smi` logger to that same core. Its log had 132 nonzero `0x4`
+  throttle-mask samples, all aligned to CPU-schedule processes. Alignment alone
+  does not establish a cause.
 
-Rows whose advisory floor exceeds 0.05 are marked `unresolvable` with no derived
-threshold. The same applies to both metrics for `elementwise-256/*/reuse` and
-`matmul-7x13x11/*/reuse`, across `baseline`, `default`, `scalar32-reduction`,
-`staged32-reduction`, and `tile16`. In those ten case/path combinations, side A
-GPU medians were about 2.1 to 2.5 times side B. The cause is unknown. Their raw
-observations remain in the data, but they cannot supply a threshold. Advisory
-`unresolvable` labels do not change the runner's exit code or classification.
+The ten tiny `elementwise-256/*/reuse` and `matmul-7x13x11/*/reuse` cases are
+measurable in this artifact and have no `unresolvable` exclusion. Their batched
+floors come only from the supplied `B:` rows. Their normal pinned single-call
+floors come only from the normal rows. Reports show and check both forms under
+distinct labels, so flat batched results cannot hide a single-call launch-overhead
+change. Batching still applies to those two explicit workloads; no size cutoff
+or default-metric switch was added. Late copies remain diagnostic only and have
+no supplied floor.
 
-The JSON records this provenance alongside the row data:
+The supplied headline says 16 GPU and 3 wall floors exceed 5%. The supplied normal
+rows instead contain 51 and 21. The generator preserves the per-case values and
+records both the headline and the discrepancy. The GPU median is 0.01655; the
+rounded wall rows give 0.0183, versus the headline's 0.01832. The original
+`per-case.csv` and `short-per-case.csv` remain on lyrica. This import cannot
+recompute their bootstrap or reconcile the headline. Missing wall/residency
+medians and other omitted columns are left absent or null, not inferred from
+the GPU median column.
 
-- Source on lyrica: `C:\junk\intellect-perf\2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv`.
-- Source analysis script: `2026-10-29-aa-cffc13cc54-provisional-analysis-v1.py`.
-- Same source SHA `cffc13c` on both sides, with clean repetitions A1 through A8
-  and B1 through B7. Each repetition was a separate process with 15 samples per
-  case. Coverage is 420 case/path/mode combinations with both `gpu_ms` and
-  `wall_ms`, for 840 rows.
-- Collection window: October 29, 2026, 11:21 to 11:33 AM PT,
-  `America/Los_Angeles`. Reported light background load was 0.3 to 0.7 cores.
-
-Residency, CPU-schedule, and PyTorch defaults remain placeholders pending perf
-scout's rerun. This CUDA summary supplies no thresholds for those families.
+PyTorch floors remain placeholders: torch was not installed
+(`ModuleNotFoundError`), so no PyTorch A/A data exists. The first-run
+[CSV](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv)
+and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
+are retained as historical evidence, explicitly superseded by this file.
+Their old tiny-case exclusions and possibly-too-loose thresholds are not current
+policy. `examples/cuda_noise_advisory.py --check` still reproduces that archive.
 
 ### A/A sampling diagnostics
 
 The subsequent lyrica diagnosis found that both labels visit fast and slow
 states in the ten tiny reuse cases. Their samples split between roughly 7-8 us
 and 27-32 us. Clocks did not explain the split; host/driver launch timing is the
-current hypothesis. The underlying cause remains unconfirmed, so the recorded
-thresholds stay provisional, possibly too loose, and advisory.
+current hypothesis. The second pinned run supplies the advisory floors above;
+the launch-timing hypothesis remains unconfirmed.
 
 [`benchmarks/aa/run.py`](../benchmarks/aa/run.py) collects this diagnosis without
 performance gates. It accepts one existing `--exe` path and never builds a
@@ -253,7 +267,9 @@ and `matmul-7x13x11` workloads in the same process, writing `late-samples.csv`
 and `late-summary.csv`. The normal and late positions remain separate in the
 report. Both retain the existing numerical, plan, source, and sample checks.
 For each tiny reuse case/path/position, the diagnostic report gives per-rep
-fast, intermediate, and slow sample counts instead of one blended median.
+fast, intermediate, and slow sample counts. It also keeps separately labelled
+single-call process medians for advisory A/B comparison; those medians do not
+replace the occupancy report.
 `--fast-max-us` defaults to 8 and `--slow-min-us` to 27, using the reported state
 edges as provisional classification choices. Samples at or below the first
 edge are fast, at or above the second are slow, and the gap is intermediate.
@@ -263,13 +279,22 @@ thresholds. The original summary medians remain available in the raw artifacts.
 
 After both single-call positions, `batch-samples.csv` records a supplementary
 `after_late` measurement for the tiny reuse cases. `--batch-launches` defaults
-to 100, an explicit diagnostic policy choice that has not been calibrated.
+to 100, matching the second A/A run's batched measurement.
 One batch uploads once, repeats the complete direct launch sequence inside one
 CUDA-event pair without synchronizing between repetitions, and downloads once.
 Each batch's output is checked. Total GPU-event and wall times and their values
 per repetition are recorded separately. This measurement never replaces the
 existing single-call metric or uses its fast/slow classification. The backend
 rejects graphs, per-stage timing, and autotuning for this diagnostic API.
+
+The report uses `--advisory-floors` to select a validated copy of the floor file,
+defaulting to the second-run artifact above. A new calibration requires updating
+the importer's pinned source and provenance. Single-call and batched per-launch A/B comparisons
+have independent GPU and wall floors. A descriptive `exceeds_floor` flag compares
+the absolute relative change in process medians with that row's floor. It never
+changes exit status or asserts statistical significance. Reports record whether
+core, sample count, warmups, and batch size match the calibration settings; a
+mismatch is explicit. Late rows and missing floor identities remain uncalibrated.
 
 `--cpu-core N` optionally pins the worker process and launch thread to one plain
 core index. It is off by default. Windows uses `SetProcessAffinityMask` and
@@ -323,7 +348,7 @@ Incomplete or noisy cases remain explicitly unresolved. Use the emitted config
 for a **fresh independent run**; selecting defaults with the pilot does not turn
 that same pilot into confirmatory evidence. No GPU timing or fixed-checkpoint
 A/A pilot ran on rita for this change. The advisory JSON above only transforms
-the supplied lyrica CSV.
+the supplied lyrica summaries.
 
 ### Caches and output
 

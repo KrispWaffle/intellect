@@ -633,9 +633,9 @@ void schedule_self_test(std::string_view inject) {
   expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
   expect(vector, "tile16", 1, 0, 0, "tile16 not legal: vector operand");
   expect(suffix, "default", 1, 0, 0, "strict sequential sum");
-  auto small = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
+  auto scalar = expect(suffix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
   auto staged = expect(suffix, "staged32-reduction", 1, 0, 0, "forced strict 32x32 staged", 1);
-  const auto &l = small.g.launches[0], &s = staged.g.launches[0];
+  const auto &l = scalar.g.launches[0], &s = staged.g.launches[0];
   if (l.block_x != 32 || l.grid_x != 2 || l.shared_bytes || s.block_x != 256 || s.grid_x != 2 ||
       s.shared_bytes != 4224 || staged.g.plan.stages[0].schedule.reduction_chunk != 32)
     throw std::runtime_error("schedule self-test: reduction launch geometry");

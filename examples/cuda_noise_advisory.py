@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the supplied lyrica CUDA A/A summary as inactive advisory data.
+"""Reproduce the archived first lyrica CUDA A/A advisory data.
 
 This converts a fixed historical CSV, not raw observations. It neither reruns
 the bootstrap nor supplies a confidence interval for adaptive stopping.
@@ -111,6 +111,8 @@ class CudaNoiseAdvisory:
         return {
             "schema_version": 1,
             "kind": "cuda_noise_advisory",
+            "historical_only": True,
+            "superseded_by": "2026-10-29-aa2-ef53906c-noise-floors.json",
             "status": "provisional_possibly_too_loose",
             "active": False,
             "gates_pass_fail": False,

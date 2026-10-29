@@ -103,6 +103,31 @@ class MemoryWorker:
         return {"label": label, "rep": rep, "phase": "prewarm" if prewarm else "measurement", "status": "completed"}
 
 
+class ComparisonWorker(MemoryWorker):
+    def __init__(self, args):
+        super().__init__()
+        self.args = args
+
+    def catalog(self):
+        return list(aa.AaArtifacts.TINY)
+
+    def run(self, label, rep, directory, cases, *, prewarm=False):
+        record = super().run(label, rep, directory, cases, prewarm=prewarm)
+        # A/B process medians differ fourfold while batched GPU time stays flat.
+        gpu = 50 if prewarm else (.01, .02, 1)[rep - 1] * (4 if label == "b" else 1)
+        raw = [{"case": case, "path": "default", "mode": "reuse", "gpu_ms": gpu, "wall_ms": 10}
+               for case in cases for _ in range(self.args.samples)]
+        late = [{**row, "gpu_ms": 5, "wall_ms": 20} for row in raw]
+        record["single_call"] = (aa.AaArtifacts.summary(raw, "normal", self.args) +
+                                 aa.AaArtifacts.summary(late, "late", self.args))
+        record["batched_launch"] = [{"case": case, "path": "default", "mode": "reuse", "position": "after_late",
+                                      "sample": index, "launch_repetitions": self.args.batch_launches,
+                                      "gpu_per_launch_ms": value,
+                                      "wall_per_launch_ms": .005 * (2 if label == "b" else 1)}
+                                     for case in cases for index, value in enumerate((.002, .003, .008))]
+        return record
+
+
 class AaRunnerTests(unittest.TestCase):
     @staticmethod
     def args(directory, *extra):
@@ -117,6 +142,7 @@ class AaRunnerTests(unittest.TestCase):
             self.assertIsNone(args.cpu_core)
             self.assertEqual((args.fast_max_us, args.slow_min_us), (8, 27))
             self.assertEqual(args.batch_launches, 100)
+            self.assertEqual(args.advisory_floors, aa.AaComparisons.source().OUTPUT)
             self.assertFalse(hasattr(args, "baseline_exe"))
 
     def test_prewarms_both_labels_then_strictly_alternates_pairs(self):
@@ -141,16 +167,166 @@ class AaRunnerTests(unittest.TestCase):
             self.assertEqual(report["status"], "failed")
             self.assertIn("synthetic worker failure", report["error"])
 
-    def test_counts_states_instead_of_a_blended_tiny_median(self):
+    def test_counts_states_alongside_original_tiny_medians(self):
         rows = [{"case": "elementwise-256", "path": "default", "mode": "reuse", "gpu_ms": value,
                  "wall_ms": .1} for value in (.007, .008, .012, .027, .032)]
         with tempfile.TemporaryDirectory() as directory:
             result = aa.AaArtifacts.summary(rows, "late", self.args(directory))[0]
         self.assertEqual(result["summary_kind"], "state_counts")
         self.assertEqual(result["states"]["counts"], {"fast": 2, "intermediate": 1, "slow": 2})
-        self.assertNotIn("medians_ms", result)
+        self.assertEqual(result["medians_ms"], {"gpu_ms": .012, "wall_ms": .1})
         self.assertAlmostEqual(result["states"]["state_medians_ms"]["fast"]["gpu_ms"], .0075)
         self.assertEqual(result["position"], "late")
+
+    def test_single_call_and_batch_floors_are_independent_and_never_gate_collection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.args(directory, "--cpu-core", "2", "--samples", "15", "--warmups", "3")
+            worker = ComparisonWorker(args)
+            self.assertEqual(aa.AaRunner.collect(args, worker), 0)
+            report = json.loads((args.output_dir / "report.json").read_text())
+            markdown = (args.output_dir / "report.md").read_text()
+        self.assertEqual(report["schema_version"], 2)
+        self.assertEqual(report["status"], "completed")
+        self.assertFalse(report["active"])
+        self.assertFalse(report["gates_pass_fail"])
+        self.assertEqual(len(worker.calls), 8)
+        self.assertEqual(len(report["process_medians"]), 36)
+        self.assertEqual(len(report["advisory_comparisons"]), 12)
+        expected = {"elementwise-256": (.0174, .0062, .0273, .0193),
+                    "matmul-7x13x11": (.0349, .0070, .0208, .0343)}
+        for case, floors in expected.items():
+            comparisons = {(row["measurement"], row["position"], row["metric"]): row
+                           for row in report["advisory_comparisons"] if row["case"] == case}
+            single = comparisons["single_call", "normal", "gpu_ms"]
+            batch = comparisons["batched_per_launch", "after_late", "gpu_ms"]
+            wall_single = comparisons["single_call", "normal", "wall_ms"]
+            wall_batch = comparisons["batched_per_launch", "after_late", "wall_ms"]
+            self.assertEqual((single["median_a"], single["median_b"]), (.02, .08))
+            self.assertEqual((single["n_a"], single["n_b"]), (3, 3))
+            self.assertEqual(single["relative_change"], 3)
+            self.assertTrue(single["exceeds_floor"])
+            self.assertEqual((batch["median_a"], batch["median_b"]), (.003, .003))
+            self.assertEqual(batch["relative_change"], 0)
+            self.assertFalse(batch["exceeds_floor"])
+            self.assertFalse(wall_single["exceeds_floor"])
+            self.assertTrue(wall_batch["exceeds_floor"])
+            self.assertEqual(tuple(row["floor"] for row in (single, wall_single, batch, wall_batch)), floors)
+            for row in (single, wall_single, batch, wall_batch):
+                self.assertEqual(row["floor"], row["threshold"]["ci_frac"])
+                self.assertEqual(row["applicability"]["status"], "settings_match_only")
+                self.assertFalse(row["active"])
+                self.assertFalse(row["gates_pass_fail"])
+            for metric in ("gpu_ms", "wall_ms"):
+                late = comparisons["single_call", "late", metric]
+                self.assertIsNone(late["floor"])
+                self.assertIsNone(late["exceeds_floor"])
+                self.assertEqual(late["floor_status"], "diagnostic_only")
+                self.assertEqual(late["applicability"]["status"], "uncalibrated")
+        self.assertIn("## Normal single-call", markdown)
+        self.assertIn("## Batched per-launch", markdown)
+        self.assertIn("## Late single-call diagnostics only (uncalibrated)", markdown)
+        self.assertIn("| 2 | b | elementwise-256/default/reuse | normal | 1 | 0.08 | 10 |", markdown)
+        self.assertIn("| 2 | b | elementwise-256/default/reuse | after_late | 100 | 0.003 | 0.01 |", markdown)
+        self.assertIn("| elementwise-256/default/reuse | gpu_ms | 3/3 | 0.02 | 0.08 | +300.000000% | 1.740000% (advisory) | true |", markdown)
+        self.assertIn("| elementwise-256/default/reuse | gpu_ms | 3/3 | 0.003 | 0.003 | +0.000000% | 2.730000% (advisory) | false |", markdown)
+        self.assertIn("| 2 | b | elementwise-256 | default | normal | 0 | 0 | 15 |", markdown)
+        self.assertIn("no pass/fail or exit effect", markdown)
+
+    def comparison_report(self, directory, *extra):
+        args = self.args(directory, *extra)
+        worker = ComparisonWorker(args)
+        return {"warning": "Synthetic advisory data", "status": "completed", "configuration": vars(args),
+                "advisory_floors": aa.AaComparisons.load(args.advisory_floors),
+                "repetitions": [worker.run(label, rep, None, worker.catalog())
+                                for rep in range(1, 4) for label in aa.AaRunner.pair_order(rep)]}
+
+    def test_settings_differences_and_provenance_remain_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.comparison_report(directory, "--batch-launches", "17")
+            aa.AaComparisons.refresh(report)
+        self.assertEqual(report["advisory_floors"]["document"], aa.AaComparisons.source().load())
+        self.assertEqual(report["advisory_floors"]["calibration_settings"],
+                         {"cpu_core": 2, "samples": 15, "warmups": 3, "batch_launches": 100})
+        for row in report["advisory_comparisons"]:
+            if row["position"] == "late":
+                continue
+            self.assertIsNotNone(row["floor"])
+            self.assertEqual(row["applicability"]["status"], "settings_differ")
+            differences = row["applicability"]["differences"]
+            self.assertEqual(differences["cpu_core"], {"calibration": 2, "collected": None})
+            self.assertEqual(differences["samples"], {"calibration": 15, "collected": 3})
+            self.assertEqual(differences["warmups"], {"calibration": 3, "collected": 1})
+            if row["measurement"] == "batched_per_launch":
+                self.assertEqual(differences["batch_launches"], {"calibration": 100, "collected": 17})
+            else:
+                self.assertNotIn("batch_launches", differences)
+
+    def test_missing_floor_does_not_fall_back_to_other_metric_or_measurement(self):
+        source = aa.AaComparisons.source()
+        lookup = source.lookup
+        def missing(document, family, case, metric, measurement="single_call"):
+            if metric == "gpu_ms" and measurement == "single_call":
+                return None
+            return lookup(document, family, case, metric, measurement)
+        with tempfile.TemporaryDirectory() as directory, patch.object(source, "lookup", side_effect=missing):
+            report = self.comparison_report(directory)
+            aa.AaComparisons.refresh(report)
+        for row in report["advisory_comparisons"]:
+            if row["position"] == "normal" and row["metric"] == "gpu_ms":
+                self.assertIsNone(row["floor"])
+                self.assertIsNone(row["exceeds_floor"])
+                self.assertEqual(row["floor_status"], "missing")
+                self.assertEqual(aa.AaRunner.floor_text(row), "missing")
+                self.assertEqual(row["relative_change"], 3)
+            elif row["position"] != "late":
+                self.assertIsNotNone(row["floor"])
+
+    def test_partial_collection_and_zero_baseline_are_descriptive_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.comparison_report(directory)
+        report["repetitions"] = report["repetitions"][:1]
+        aa.AaComparisons.refresh(report)
+        self.assertTrue(all(row["median_b"] is None and row["relative_change"] is None and
+                            row["exceeds_floor"] is None for row in report["advisory_comparisons"]))
+        second = copy.deepcopy(report["repetitions"][0])
+        second["label"] = "b"
+        report["repetitions"].append(second)
+        for row in report["repetitions"][0]["single_call"]:
+            row["medians_ms"]["gpu_ms"] = 0
+        aa.AaComparisons.refresh(report)
+        for row in report["advisory_comparisons"]:
+            if row["measurement"] == "single_call" and row["metric"] == "gpu_ms":
+                self.assertEqual(row["median_a"], 0)
+                self.assertIsNone(row["relative_change"])
+                self.assertIsNone(row["exceeds_floor"])
+
+    def test_custom_advisory_path_and_invalid_metadata(self):
+        original = aa.AaComparisons.source().load()
+        for mutation in (None, "schema_version", "active", "gates_pass_fail", "floor", "settings"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                document = copy.deepcopy(original)
+                if mutation == "schema_version":
+                    document["schema_version"] = 100
+                elif mutation in ("active", "gates_pass_fail"):
+                    document[mutation] = True
+                elif mutation == "floor":
+                    document["thresholds"][0]["threshold_fraction"] = -1
+                elif mutation == "settings":
+                    document["provenance"]["cuda"]["samples"] = "15"
+                path = Path(directory) / "custom-floors.json"
+                path.write_text(json.dumps(document), encoding="utf-8")
+                args = self.args(directory, "--advisory-floors", str(path))
+                worker = MemoryWorker()
+                self.assertEqual(args.advisory_floors, path)
+                self.assertEqual(aa.AaRunner.collect(args, worker), 0 if mutation is None else 1)
+                report = json.loads((args.output_dir / "report.json").read_text())
+                if mutation is None:
+                    self.assertEqual(report["advisory_floors"]["document"], original)
+                    self.assertEqual(report["advisory_floors"]["path"], str(path.resolve()))
+                    self.assertEqual(report["advisory_floors"]["sha256"], aa.AaArtifacts.digest(path))
+                else:
+                    self.assertEqual(report["status"], "failed")
+                    self.assertEqual(worker.calls, [])
 
     def test_single_call_allocations_retain_original_metric(self):
         row = {"case": "elementwise-256", "path": "default", "mode": "allocate", "gpu_ms": .007, "wall_ms": .1}

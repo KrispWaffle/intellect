@@ -1,6 +1,8 @@
 {
   "schema_version": 1,
   "kind": "cuda_noise_advisory",
+  "historical_only": true,
+  "superseded_by": "2026-10-29-aa2-ef53906c-noise-floors.json",
   "status": "provisional_possibly_too_loose",
   "active": false,
   "gates_pass_fail": false,

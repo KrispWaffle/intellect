@@ -1,16 +1,17 @@
 {
-  "description": "PROVISIONAL. Budget policy informed by lyrica cffc13c vs 05829a9 (3090.8 s), not calibrated. The fixed-checkpoint A/A pilot has not run. The recorded CUDA bootstrap A/A thresholds are provisional, possibly too loose, and advisory only.",
+  "description": "PROVISIONAL runtime budget and stopping policy from lyrica cffc13c vs 05829a9 (3090.8 s). The fixed-checkpoint A/A pilot has not run. Measured second-run CUDA, residency and CPU-schedule floors are separate, inactive advisory data; they do not calibrate or gate adaptive inference.",
   "provenance": {
-    "cuda_noise_advisory": {
-      "file": "benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json",
-      "status": "provisional_possibly_too_loose",
+    "aa_noise_advisory": {
+      "file": "benchmarks/calibration/2026-10-29-aa2-ef53906c-noise-floors.json",
+      "status": "measured_advisory",
       "active": false,
       "gates_pass_fail": false
     },
-    "other_family_defaults": {
-      "cuda_residency": "placeholder_pending_perf_scout_rerun",
-      "cpu_schedule": "placeholder_pending_perf_scout_rerun",
-      "pytorch": "placeholder_pending_perf_scout_rerun"
+    "family_floor_status": {
+      "cuda": "measured_advisory",
+      "cuda_residency": "measured_noisy_advisory_shared_logging_core",
+      "cpu_schedule": "measured_noisy_advisory_shared_logging_core",
+      "pytorch": "placeholder_no_torch_installed_no_aa_data"
     }
   },
   "stopping": {
