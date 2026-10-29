@@ -117,11 +117,13 @@ static void reduction_sources() {
         input_qualifiers(g);
         size_t expected = chunk ? c.cuda_shared : c.cuda_reductions;
         // The independent corpus inventory describes Baseline. Default/Fast
-        // can fuse a reduction epilogue, which these explicit schedules reject.
-        for (auto stage : base.plan.stages)
-          if (stage.compute && stage.compute->op == Op::REDUCE && stage.value != stage.compute) {
+        // can fuse a reduction prologue/epilogue, which these schedules reject.
+        for (const auto &actual : base.plan.stages)
+          if (actual.compute && actual.compute->op == Op::REDUCE) {
+            auto stage = actual;
             stage.value = stage.compute;
-            if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk))) {
+            if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk)) &&
+                !strict_schedule_legal(actual, genType::CUDA, cuda_reduction_schedule(chunk), &base.plan)) {
               check(expected > 0, name + " fused reduction is in the Baseline inventory");
               --expected;
             }

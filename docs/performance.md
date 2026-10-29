@@ -1,6 +1,6 @@
 # Performance schedules and benchmarks
 
-This guide covers stage plans, matmul bias and reduction epilogue fusion, strict 16x16x16
+This guide covers stage plans, matmul bias and reduction fusion, strict 16x16x16
 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
@@ -34,8 +34,8 @@ setting makes host input values resident. The schedule modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
-- `Default`: fuses a direct matmul bias epilogue and same-shape reduction
-  epilogues on every backend. On CUDA only,
+- `Default`: fuses a direct matmul bias epilogue, single-consumer elementwise
+  reduction inputs, and same-shape reduction epilogues on every backend. On CUDA only,
   it also selects the strict tile for large ordinary 2D matmuls and exact tree
   reductions for min/max. C, LLVM and assembly stay scalar. Results match
   `Baseline` bit for bit.
@@ -116,7 +116,8 @@ why a stage is scalar:
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
 
-A `; fused matmul bias` or `; fused reduction epilogue` suffix marks a fused stage.
+A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
+suffix marks a fused stage.
 
 Empty stages stay in the plan but emit no code or launch. CUDA launches match
 the nonempty stages one to one, in order. Scalar launches have zero tile
@@ -140,6 +141,34 @@ then performs one rounded add in the original operand order. Chained matmul
 epilogues and bias expressions that would need recomputing are not fused.
 Non-leaf matmul operands remain materialized. A
 fused stage removes one launch and one scratch buffer.
+
+## Reduction prologues
+
+`Default` and `Fast` can evaluate a single-consumer elementwise reduction input
+inside the reduction loop, using the input's shape and ordinary broadcast
+indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
+`sum(exp(shifted), {-1}, true)` no longer materialize the multiply or exponential.
+Each removes one launch and one full-size scratch buffer. Shared producers and
+returned program outputs stay materialized.
+
+On CUDA, `Default` asks `select_reduction` for the same layout that
+`select_schedule` will assign. It fuses only tree layouts or scalar layouts with
+more than 1,024 outputs, reusing the reduction policy's parallel-output cutoff.
+`CudaReduction` layouts require a materialized input and do not fuse prologues.
+Otherwise a strict sum/mean would move parallel producer work into too few serial
+loops, so its producer keeps its own launch. Exact min/max trees and coalesced
+column reductions with enough outputs still fuse. `Fast` and CPU backends retain
+prologue fusion without this CUDA Default cost guard.
+
+Reduction, matmul, reshape, and permute boundaries remain separate. If the input
+is a reduction epilogue, only its elementwise suffix moves into the consuming
+loop; the earlier reduction stays materialized. Existing matmul bias fusion is
+retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;
+explicit CPU output blocks and CUDA reduction-block schedules require materialized
+inputs. Baseline is unchanged. Default preserves the rounded operations and strict
+sum order; min/max retain their NaN and tie selection. Arithmetic NaNs follow the
+existing [floating-point contract](operations.md#floating-point-behavior), which
+does not specify their payload bits.
 
 ## Reduction epilogues
 

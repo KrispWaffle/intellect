@@ -166,6 +166,32 @@ HostTensor strict_matmul(const HostTensor &a, const HostTensor &b) {
   return out;
 }
 
+class ReductionPrologueCases {
+public:
+  static NumericCase mse(HostRandom &rng, int count) {
+    return {"mse-" + std::to_string(count) + "-all",
+            {host_random(rng, {count}), host_random(rng, {count})},
+            [](const Tensors &t) {
+              auto difference = t[0] - t[1];
+              return mean(difference * difference);
+            },
+            [](const Hosts &h) {
+              auto difference = host_binary('-', h[0], h[1]);
+              return host_reduce_all(host_binary('*', difference, difference), ReduceKind::Mean);
+            }};
+  }
+
+  static NumericCase row_product(HostRandom &rng, int rows, int columns) {
+    const std::vector<int> shape{rows, columns};
+    return {"product-sum-" + std::to_string(rows) + "x" + std::to_string(columns) + "-axis1",
+            {host_random(rng, shape), host_random(rng, shape)},
+            [](const Tensors &t) { return sum(t[0] * t[1], {1}); },
+            [](const Hosts &h) {
+              return host_reduce(host_binary('*', h[0], h[1]), ReduceKind::Sum, {1}, false);
+            }};
+  }
+};
+
 // inject names one deliberately wrong expectation, proving that a failing
 // self-test reports its diagnostic and exits nonzero.
 void self_test(std::string_view inject) {
@@ -194,6 +220,12 @@ void self_test(std::string_view inject) {
   HostTensor fa{{2, 2}, {-1.0f, up, -1.0f, up}}, fb{{2, 2}, {1.0f, 1.0f, down, down}};
   check(strict_matmul(fa, fb).values, {0.0f, 0.0f, 0.0f, 0.0f}, "strict reference no-FMA");
   check(host_matmul(fa, fb).values, {0.0f, 0.0f, 0.0f, 0.0f}, "host reference no-FMA");
+  auto mse = ReductionPrologueCases::mse(rng, 4);
+  mse.inputs = {{{4}, {1, 2, 4, 8}}, {{4}, {0, 0, 0, 0}}};
+  check(mse.ref(mse.inputs).values, {21.25f}, "MSE reference");
+  auto product = ReductionPrologueCases::row_product(rng, 2, 3);
+  product.inputs = {{{2, 3}, {1, 2, 3, 4, 5, 6}}, {{2, 3}, {2, -3, 4, 5, -6, 7}}};
+  check(product.ref(product.inputs).values, {8, 32}, "row product reference");
   std::cout << "CUDA benchmark checker self-test passed\n";
 }
 
@@ -355,6 +387,15 @@ std::vector<Workload> workloads(const Options &o) {
   reduce_case("large", "min(a,axis=0)", "min-2048x512-axis0", {2048, 512}, ReduceKind::Min, {0});
   reduce_case("large", "mean(a,axis=1)", "mean-1024x1024-axis1", {1024, 1024}, ReduceKind::Mean, {1});
   reduce_case("large", "max(a,axis=1)", "max-1024x1024-axis1", {1024, 1024}, ReduceKind::Max, {1});
+  // Keep these few-output reductions in the nightly representative suite:
+  // serializing their elementwise inputs in Default can double GPU time.
+  // Append new cases so all existing workload seeds remain stable.
+  add("reduction", "large", "mean((p-t)*(p-t))", [](auto &r) {
+    return ReductionPrologueCases::mse(r, 4194304);
+  });
+  add("reduction", "large", "sum(r*r2,axis=1)", [](auto &r) {
+    return ReductionPrologueCases::row_product(r, 64, 65536);
+  });
   return cases;
 }
 
@@ -447,35 +488,45 @@ bool suffix_reduction(const IOp &r) {
 // Default plan with every legal REDUCE stage forced to an explicit CUDA
 // reduction schedule. Declared layouts fall back with a reason; a planner or
 // renderer rejection of any other stage is a contract disagreement, not a skip.
-size_t force_reduction(GeneratedKernel &g, const std::string &policy) {
-  const int chunk = policy == "staged32-reduction" ? 32 : 0;
-  size_t forced = 0;
-  for (auto &stage : g.plan.stages) {
+class ReductionPolicy {
+public:
+  static bool prologue(const KernelPlan &plan, const StagePlan &stage) {
     const auto &r = stage.compute;
-    if (!r || r->op != Op::REDUCE) continue;
-    const char *illegal = fused(stage) ? "fused stage"
-                          : checked_numel(r->shape) == 0 ? "empty output"
-                          : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
-                          : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
-    if (illegal) {
-      stage.reason += "; " + policy + " not legal: " + illegal;
-      continue;
+    return r && r->op == Op::REDUCE && r->src[0]->op != Op::CONST &&
+        std::none_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                     [&](const auto &buffer) { return buffer.source == r->src[0]; });
+  }
+  static size_t force(GeneratedKernel &g, const std::string &policy) {
+    const int chunk = policy == "staged32-reduction" ? 32 : 0;
+    size_t forced = 0;
+    for (auto &stage : g.plan.stages) {
+      const auto &r = stage.compute;
+      if (!r || r->op != Op::REDUCE) continue;
+      const char *illegal = fused(stage) ? "fused stage"
+                            : prologue(g.plan, stage) ? "fused prologue"
+                            : checked_numel(r->shape) == 0 ? "empty output"
+                            : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
+                            : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
+      if (illegal) {
+        stage.reason += "; " + policy + " not legal: " + illegal;
+        continue;
+      }
+      stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
+      stage.reason = chunk ? "forced strict 32x32 staged suffix reduction"
+                           : "forced strict 32-thread reduction";
+      ++forced;
     }
-    stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
-    stage.reason = chunk ? "forced strict 32x32 staged suffix reduction"
-                         : "forced strict 32-thread reduction";
-    ++forced;
+    try {
+      validate_plan(g.plan, genType::CUDA);
+      auto code = generate_cuda(g.plan, g.kernel_name);
+      g.source = std::move(code.source);
+      g.launches = std::move(code.launches);
+    } catch (const std::invalid_argument &e) {
+      throw std::runtime_error(policy + " was rejected for a contract-legal stage: " + e.what());
+    }
+    return forced;
   }
-  try {
-    validate_plan(g.plan, genType::CUDA);
-    auto code = generate_cuda(g.plan, g.kernel_name);
-    g.source = std::move(code.source);
-    g.launches = std::move(code.launches);
-  } catch (const std::invalid_argument &e) {
-    throw std::runtime_error(policy + " was rejected for a contract-legal stage: " + e.what());
-  }
-  return forced;
-}
+};
 // Launches must carry exactly the schedules the plan reports, so a tile or
 // reduction label cannot survive a silent scalar fallback.
 void launched_stages(Variant &v, const std::string &name) {
@@ -517,7 +568,7 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   auto start = Clock::now();
   v.g = generate(output, options);
   if (policy == "tile16") v.forced = force_tile16(v.g);
-  else if (policy.ends_with("-reduction")) v.forced = force_reduction(v.g, policy);
+  else if (policy.ends_with("-reduction")) v.forced = ReductionPolicy::force(v.g, policy);
   v.codegen_ms = elapsed(start);
   if (output->shape != expected.shape || v.g.bindings.back().shape != expected.shape)
     throw std::runtime_error(c.name + ": reference shape mismatch");
@@ -570,6 +621,26 @@ void schedule_self_test(std::string_view inject) {
   expect(empty, "scalar32-reduction", 0, 0, 0, "scalar32-reduction not legal: empty output");
   // Matmul fusion and partition stay those of the default plan.
   expect(composed, "staged32-reduction", 2, 0, 1, "forced strict 32x32 staged", 1, 1);
+  auto prologue = ReductionPrologueCases::row_product(rng, 1025, 37);
+  expect(prologue, "default", 1, 0, 0, "fused reduction prologue");
+  for (const auto &policy : {"scalar32-reduction", "staged32-reduction"})
+    expect(prologue, policy, 1, 0, 0, std::string(policy) + " not legal: fused prologue");
+  // Check the actual representative inventory, not just detached fixture builders.
+  auto representative = workloads(Options{});
+  for (const auto &name : {"mse-4194304-all", "product-sum-64x65536-axis1"}) {
+    auto found = std::find_if(representative.begin(), representative.end(), [&](const auto &c) {
+      return c.numeric.name == name;
+    });
+    if (found == representative.end())
+      throw std::runtime_error(std::string("schedule self-test: missing reduction regression case ") + name);
+    const auto &c = found->numeric;
+    const std::vector<int> shape = std::string_view(name) == "mse-4194304-all"
+                                      ? std::vector<int>{4194304} : std::vector<int>{64, 65536};
+    if (c.inputs.size() != 2 || c.inputs[0].shape != shape || c.inputs[1].shape != shape)
+      throw std::runtime_error(std::string("schedule self-test: wrong regression input shape ") + name);
+    expect(c, "baseline", 2, 0, 0, "baseline scalar");
+    expect(c, "default", 2, 0, 0, "strict sequential sum", 0, 1);
+  }
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
 
@@ -632,6 +703,7 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
           << ",\"rhs_shape\":" << shape_text(m->src[1]->shape);
     if (m && m->op == Op::REDUCE)
       out << ",\"reduce_kind\":" << int(m->reduction.kind)
+          << ",\"prologue\":" << (ReductionPolicy::prologue(g.plan, s) ? "true" : "false")
           << ",\"input_shape\":" << shape_text(m->src[0]->shape)
           << ",\"axes\":" << shape_text(m->reduction.axes);
     out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))

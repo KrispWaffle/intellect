@@ -257,11 +257,13 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, int
   size_t forced = force_test_schedule(generated, cuda_reduction_schedule(chunk));
   size_t expected = chunk ? test.cuda_shared : test.cuda_reductions;
   // Preserve the independent Baseline inventory while excluding fused
-  // epilogues from the explicit, unfused reduction schedules.
-  for (auto stage : generated.plan.stages)
-    if (stage.compute && stage.compute->op == Op::REDUCE && stage.value != stage.compute) {
+  // prologues/epilogues from the explicit, unfused reduction schedules.
+  for (const auto &actual : generated.plan.stages)
+    if (actual.compute && actual.compute->op == Op::REDUCE) {
+      auto stage = actual;
       stage.value = stage.compute;
-      if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk))) {
+      if (strict_schedule_legal(stage, genType::CUDA, cuda_reduction_schedule(chunk)) &&
+          !strict_schedule_legal(actual, genType::CUDA, cuda_reduction_schedule(chunk), &generated.plan)) {
         check(expected > 0, c.name + " fused reduction is in the Baseline inventory");
         --expected;
       }
@@ -439,7 +441,7 @@ static std::string tree_label(const StageSchedule &s) {
 static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, bool exact_only) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages) {
-    if (!strict_schedule_legal(stage, generated.backend, s)) continue;
+    if (!strict_schedule_legal(stage, generated.backend, s, &generated.plan)) continue;
     auto kind = stage.compute->reduction.kind;
     if (exact_only && kind != ReduceKind::Min && kind != ReduceKind::Max) continue;
     stage.schedule = s;
@@ -620,9 +622,9 @@ static void tree_epilogues(bool reuse) {
 static void tree_metadata() {
   HostRandom rng(9);
   auto x = host_random(rng, {64, 4096}), y = host_random(rng, {40, 33});
-  // Keep an elementwise producer so scalar metadata mutations remain exercised
-  // after the final ADD becomes a reduction epilogue.
-  auto graph = sum(std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f)) +
+  // Keep a movement boundary so scalar metadata mutations remain exercised
+  // even when elementwise producers and the final ADD fuse into reductions.
+  auto graph = sum(reshape(std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f), {4096, 64})) +
                sum((max)(std::make_shared<Tensor>(y.shape, y.values), {1}));
   GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
   auto generated = generate(graph, fast);
