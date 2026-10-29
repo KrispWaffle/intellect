@@ -104,6 +104,7 @@ void StepState::prepare(bool resident) {
   pending_ = true;
   pending_resident_ = resident;
   try {
+    refresh_inputs();
     on_prepare();
   } catch (...) {
     rollback();
@@ -157,6 +158,24 @@ void StepState::release_resident() noexcept {
   resident_ = false;
   host_current_ = true;
 }
+
+class LearningRateState : public StepState {
+public:
+  LearningRateState(std::weak_ptr<void> lifetime, const float &lr)
+      : learning_rate(scalar_array(lr)), lifetime(std::move(lifetime)), source(&lr) {}
+  std::vector<TensorPtr> step_inputs() const override { return {learning_rate}; }
+  void refresh_inputs() noexcept override {
+    // Compiled steps retain the last rate after their optimizer is destroyed.
+    if (!lifetime.expired())
+      *value = *source;
+  }
+  TensorPtr learning_rate;
+
+private:
+  std::weak_ptr<void> lifetime;
+  const float *source;
+  float *value = learning_rate->values().data();
+};
 } // namespace detail
 
 namespace {
@@ -250,7 +269,10 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
     // Built-in subclasses may override before_update(), so only exact built-in
     // types bypass the legacy virtual hook. No callback owns a dangling owner.
     recipe.state = std::make_shared<LegacyStepState>(optimizer.lifetime,
-        [&optimizer] { optimizer.before_update(); });
+        [&optimizer] {
+          optimizer.before_update();
+          optimizer.execution_state->refresh_inputs();
+        });
   }
   recipe.gradients = gradients(loss, recipe.parameters);
   for (size_t i = 0; i < recipe.parameters.size(); ++i) {
@@ -296,14 +318,19 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr)
-    : Optimizer(std::move(parameters)), lr(lr) {}
+    : Optimizer(std::move(parameters)), lr(lr),
+      state(std::make_shared<detail::LearningRateState>(lifetime, this->lr)) {
+  execution_state = state;
+}
+
+SGD::~SGD() { state->refresh_inputs(); }
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
                                                     const TensorPtr &gradient) {
-  return {{parameter, parameter - gradient * tensor(lr)}};
+  return {{parameter, parameter - gradient * state->learning_rate}};
 }
 
-struct Adam::State : detail::StepState {
+struct Adam::State : detail::LearningRateState {
   float b1, b2;
   int t = 0, candidate = 0, checkpoint_t = 0;
   // 1 / (1 - b^t), scalar inputs so steps never recompile.
@@ -313,13 +340,17 @@ struct Adam::State : detail::StepState {
   float *c1 = correction1->values().data(), *c2 = correction2->values().data();
   bool saved = false;
 
-  State(const std::vector<TensorPtr> &parameters, float b1, float b2) : b1(b1), b2(b2) {
+  State(const std::vector<TensorPtr> &parameters, float b1, float b2,
+        std::weak_ptr<void> lifetime, const float &lr)
+      : LearningRateState(std::move(lifetime), lr), b1(b1), b2(b2) {
     for (const auto &p : parameters) {
       m.push_back(zeros(p->shape));
       v.push_back(zeros(p->shape));
     }
   }
-  std::vector<TensorPtr> step_inputs() const override { return {correction1, correction2}; }
+  std::vector<TensorPtr> step_inputs() const override {
+    return {correction1, correction2, learning_rate};
+  }
   void on_prepare() override {
     if (t == std::numeric_limits<int>::max())
       throw std::overflow_error("Adam: step count overflow");
@@ -344,9 +375,11 @@ struct Adam::State : detail::StepState {
 Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
            float eps)
     : Optimizer(std::move(parameters)), lr(lr), b1(b1), b2(b2), eps(eps),
-      state(std::make_shared<State>(this->parameters(), b1, b2)) {
+      state(std::make_shared<State>(this->parameters(), b1, b2, lifetime, this->lr)) {
   execution_state = state;
 }
+
+Adam::~Adam() { state->refresh_inputs(); }
 
 int Adam::steps() const { return state->t; }
 
@@ -356,7 +389,7 @@ Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
   size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
   auto next_m = state->m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
   auto next_v = state->v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
-  auto next_p = parameter - tensor(lr) * (next_m * state->correction1) /
+  auto next_p = parameter - state->learning_rate * (next_m * state->correction1) /
                                 (sqrt(next_v * state->correction2) + tensor(eps));
   return {{state->m[i], next_m}, {state->v[i], next_v}, {parameter, next_p}};
 }

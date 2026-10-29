@@ -55,6 +55,7 @@ public:
   void release_resident() noexcept;
   bool host_current() const noexcept { return host_current_; }
   virtual std::vector<TensorPtr> step_inputs() const { return {}; }
+  virtual void refresh_inputs() {}
 
 protected:
   virtual void check_owner() const {}
@@ -69,6 +70,8 @@ private:
   bool pending_ = false, pending_resident_ = false;
   void prepare(bool resident);
 };
+
+class LearningRateState;
 
 struct TrainingRecipe {
   TensorPtr loss;
@@ -126,6 +129,7 @@ protected:
 
 private:
   friend class TrainStep;
+  friend class SGD;
   friend class Adam;
   friend detail::TrainingRecipe detail::prepare_recipe(Optimizer &, const TensorPtr &, bool);
   std::vector<TensorPtr> params;
@@ -136,19 +140,25 @@ private:
 class SGD : public Optimizer {
 public:
   explicit SGD(std::vector<TensorPtr> parameters, float lr = 0.001f);
+  ~SGD() override;
+  // Read on every host or resident step; changing it does not recompile.
+  float lr;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
 
 private:
-  float lr;
+  std::shared_ptr<detail::LearningRateState> state;
 };
 
 class Adam : public Optimizer {
 public:
   explicit Adam(std::vector<TensorPtr> parameters, float lr = 0.001f,
                 float b1 = 0.9f, float b2 = 0.999f, float eps = 1e-8f);
+  ~Adam() override;
+  // Read on every host or resident step; changing it does not recompile.
+  float lr;
   int steps() const;
 
 protected:
@@ -157,7 +167,7 @@ protected:
   void before_update() override;
 
 private:
-  float lr, b1, b2, eps;
+  float b1, b2, eps;
   struct State;
   std::shared_ptr<State> state;
 };
