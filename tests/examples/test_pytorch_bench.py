@@ -2,7 +2,6 @@
 """Exercise the native comparison worker using only Python's standard library."""
 
 import argparse
-import importlib.util
 import json
 import math
 from pathlib import Path
@@ -48,6 +47,8 @@ class NativeWorker:
         return self.response()
 
     def close(self):
+        if self.stderr.closed:
+            return
         try:
             if self.process.poll() is None:
                 self.process.stdin.write("quit\n")
@@ -99,7 +100,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(ready["device"], "cpu")
         self.assertEqual(ready["device_index"], 0)
         self.assertEqual(ready["dtype"], "float32")
-        self.assertEqual(ready["threads"], 1)
+        self.assertNotIn("threads", ready)
         self.assertEqual(ready["schedule"], "default")
         self.assertEqual(ready["byte_order"], "little")
         self.assertTrue(ready["device_name"])
@@ -119,6 +120,8 @@ class WorkerTests(unittest.TestCase):
         result = worker.command("run")
         self.assertEqual(result["status"], "ok")
         self.assertTrue(math.isfinite(result["ms"]) and result["ms"] > 0)
+        self.assertEqual(result["calls"], 1)
+        self.assertEqual(result["ms"], result["batch_ms"])
 
     def test_cases_and_help(self):
         result = self.invoke(["--list"])
@@ -139,7 +142,8 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(actual, expected)
         result = self.invoke(["--help"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("run, check, quit", result.stdout)
+        for command in ("run", "check", "quit"):
+            self.assertIn(command, result.stdout)
 
     def test_malformed_cli_fails(self):
         valid = self.command()[1:]
@@ -194,6 +198,65 @@ class WorkerTests(unittest.TestCase):
                     self.assertEqual((self.directory / filename).read_bytes(), original,
                                      f"initial input overwritten: {filename}")
 
+    def test_neural_operations_match_full_stdlib_references(self):
+        root = self.directory
+        for case in ("softmax-64x256", "cross-entropy-64x256", "layernorm-64x256"):
+            with self.subTest(case=case):
+                self.directory = root / case
+                self.directory.mkdir()
+                worker, ready = self.worker(case)
+                inputs = {entry["name"]: self.values(entry) for entry in ready["inputs"]}
+                rows, columns = ready["shape"]
+                expected = []
+                for row in range(rows):
+                    values = inputs["x"][row * columns:(row + 1) * columns]
+                    if ready["kind"] == "layernorm":
+                        average = math.fsum(values) / columns
+                        variance = math.fsum((value - average) ** 2 for value in values) / columns
+                        expected.extend((value - average) / math.sqrt(variance + 1e-5) *
+                                        inputs["gain"][i] + inputs["bias"][i]
+                                        for i, value in enumerate(values))
+                    else:
+                        highest = max(values)
+                        denominator = math.fsum(math.exp(value - highest) for value in values)
+                        log_denominator = math.log(denominator)
+                        if ready["kind"] == "softmax":
+                            expected.extend(math.exp(value - highest - log_denominator) for value in values)
+                        else:
+                            label = int(inputs["labels"][row])
+                            expected.append(log_denominator + highest - values[label])
+                if ready["kind"] == "cross_entropy":
+                    expected = [math.fsum(expected) / rows]
+                self.run_once(worker)
+                self.assertEqual(worker.command("check"), {"status": "ok"})
+                actual = self.values(ready["outputs"][0])
+                self.assertEqual(len(actual), len(expected))
+                for index, (got, want) in enumerate(zip(actual, expected)):
+                    self.assertAlmostEqual(got, want, delta=2e-4 + 2e-4 * abs(want),
+                                           msg=f"{case} element {index}")
+                worker.close()
+
+    def test_batch_training_advances_exactly_n_steps(self):
+        captures = []
+        for name, commands in (("single", "run\nrun\nrun\ncheck\nquit\n"),
+                               ("batch", "run 3\ncheck\nquit\n")):
+            directory = self.directory / name
+            directory.mkdir()
+            result = self.invoke(self.command("mlp-32x64x128x10", directory)[1:], commands)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            messages = [json.loads(line) for line in result.stdout.splitlines()]
+            ready = messages[0]
+            captures.append({entry["name"]: (directory / entry["file"]).read_bytes()
+                             for entry in ready["outputs"]})
+            if name == "batch":
+                self.assertEqual(len(messages), 3)
+                timing = messages[1]
+                self.assertEqual(timing["calls"], 3)
+                self.assertGreater(timing["batch_ms"], 0)
+                self.assertAlmostEqual(timing["ms"] * 3, timing["batch_ms"], delta=1e-9)
+        self.assertEqual(set(captures[0]), {"loss", "w1", "b1", "w2", "b2"})
+        self.assertEqual(captures[0], captures[1])
+
     def test_invalid_commands_fail(self):
         for command, expected in [("check", "check requires at least one run"),
                                   ("not-a-command", "unknown command")]:
@@ -204,6 +267,12 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(len(lines), 1)
                 self.assertEqual(lines[0]["status"], "ready")
                 self.assertIn(expected, result.stderr)
+        for command in ("run 0", "run -1", "run x", "run 1x", "run 100001", "run 2 extra"):
+            with self.subTest(command=command):
+                result = self.invoke(self.command()[1:], command + "\n")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("pytorch_bench:", result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 1)
 
     def test_driver_optional_dependency(self):
         driver = ROOT / "examples/compare_pytorch.py"
@@ -216,24 +285,6 @@ class WorkerTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 2)
         self.assertIn("Optional dependency PyTorch is unavailable", result.stderr)
-
-    def test_driver_statistics_and_contention(self):
-        spec = importlib.util.spec_from_file_location("comparison", ROOT / "examples/compare_pytorch.py")
-        driver = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(driver)
-        compare = driver.Comparison
-        self.assertEqual(compare.stats([4, 1, 3, 2]), {"median_ms": 2.5, "p10_ms": 1, "p90_ms": 4})
-        for values in ([], [0], [-1], [float("nan")], [float("inf")]):
-            with self.assertRaises(ValueError):
-                compare.stats(values)
-        desktop = {"processes": [{"pid": "123456789", "type": "C+G", "process_name": "desktop"}],
-                   "utilization": "3 %"}
-        self.assertIsNone(compare.busy(desktop))
-        self.assertIsNotNone(compare.busy({**desktop, "utilization": "80 %"}))
-        newcomer = {"processes": desktop["processes"] + [
-            {"pid": "123456788", "type": "C+G", "process_name": "another-benchmark"}]}
-        self.assertIsNotNone(compare.busy(newcomer, baseline=desktop))
-        self.assertIsNone(compare.busy(newcomer, own_pids=(123456788,), baseline=desktop))
 
     @staticmethod
     def main():

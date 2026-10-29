@@ -281,7 +281,7 @@ class PytorchBenchmark {
     std::cout << ",\"device\":" << quoted(state.options.device)
               << ",\"device_index\":" << state.options.device_index
               << ",\"device_name\":" << quoted(state.device_name)
-              << ",\"schedule\":\"default\",\"dtype\":\"float32\",\"threads\":1"
+              << ",\"schedule\":\"default\",\"dtype\":\"float32\""
               << ",\"byte_order\":\"little\",\"inputs\":[";
     for (size_t i = 0; i < state.inputs.size(); ++i) {
       if (i) std::cout << ',';
@@ -301,6 +301,14 @@ class PytorchBenchmark {
     if (state.training) state.loss = (*state.training)();
     else if (state.context) state.kernel->cuda().run_device(state.device_inputs, *state.device_output);
     else state.kernel->run_into(state.result);
+  }
+
+  static int batch_calls(const std::string &text) {
+    int count = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), count);
+    if (error != std::errc{} || end != text.data() + text.size() || count < 1 || count > 100000)
+      throw std::invalid_argument("run count must be an integer between 1 and 100000");
+    return count;
   }
 
   static void finite(std::span<const float> values, const std::string &name) {
@@ -334,7 +342,8 @@ public:
       std::cout << "usage: pytorch_bench --list\n"
                 << "       pytorch_bench --case NAME --device cpu|cuda --work-dir DIRECTORY\n"
                 << "                     [--device-index N] [--compiler FILE]\n"
-                << "Persistent worker for examples/compare_pytorch.py; stdin: run, check, quit.\n"
+                << "Persistent worker for examples/compare_pytorch.py; stdin: run [N], check, quit.\n"
+                << "run times N back-to-back calls (default 1, maximum 100000) and reports their mean.\n"
                 << "All data is float32, CPU execution has one thread, CUDA uses resident buffers.\n";
       return 0;
     }
@@ -370,12 +379,14 @@ public:
     while (std::getline(std::cin, command)) {
       if (!command.empty() && command.back() == '\r') command.pop_back();
       if (command == "quit") return 0;
-      if (command == "run") {
+      if (command == "run" || command.starts_with("run ")) {
+        const int count = command == "run" ? 1 : batch_calls(command.substr(4));
         const auto start = Clock::now();
-        run(state);
-        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        for (int i = 0; i < count; ++i) run(state);
+        const double batch_ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         state.ran = true;
-        std::cout << "{\"status\":\"ok\",\"ms\":" << std::setprecision(17) << ms << '}' << std::endl;
+        std::cout << "{\"status\":\"ok\",\"ms\":" << std::setprecision(17) << batch_ms / count
+                  << ",\"calls\":" << count << ",\"batch_ms\":" << batch_ms << '}' << std::endl;
       } else if (command == "check") {
         check(state);
         std::cout << "{\"status\":\"ok\"}" << std::endl;
