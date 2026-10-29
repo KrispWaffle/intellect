@@ -4,6 +4,7 @@
 #include "kernel.hpp"
 #include "backends/cuda/device.hpp"
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -49,6 +50,9 @@ struct CudaJitOptions {
   // launch's GPU time. The extra events add a little overhead per launch.
   // Requires direct launches, so it cannot be combined with graphs.
   bool stage_timing = false;
+  // Empty disables disk caching. Shared across independent processes; the
+  // CUDA driver keeps its own PTX-to-device-code cache via CUDA_CACHE_PATH.
+  std::filesystem::path compile_cache_directory;
 };
 // Graph activity since compile. Direct launches leave every count at zero.
 struct CudaGraphInfo {
@@ -77,6 +81,7 @@ struct CudaTimings {
   // Each spans the previous event to this launch's end, so it includes any
   // idle gap while the host was still issuing the launch.
   std::vector<double> stage_ms;
+  bool nvrtc_cache_hit = false;
 };
 
 // Borrowed spans must remain valid until reset/rebind or the last run.

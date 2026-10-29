@@ -3,6 +3,7 @@
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/tune_cache.hpp"
+#include "backends/cuda/nvrtc_cache.hpp"
 #include "backends/cuda/tune_test.hpp"
 #include "backends/cuda/render.hpp"
 #include "cuda_tune_build.hpp"
@@ -416,29 +417,48 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
 #endif
   }
   Program program;
+  std::string cache_key;
+  std::optional<std::vector<char>> cached;
+  if (!options.compile_cache_directory.empty()) {
+    int major = 0, minor = 0;
+    rtc(nvrtcVersion(&major, &minor), "nvrtcVersion");
+    cache_key = cuda_detail::NvrtcCache::identity(e.kernel.source, compiler_options,
+                                                  major, minor, cuda_tune_host_build);
+    cached = cuda_detail::NvrtcCache::load(options.compile_cache_directory, cache_key);
+  }
+  if (initial) {
+    initial->nvrtc_cache_hit = cached.has_value();
+    initial->nvrtc_ms = 0;
+  }
+  std::vector<char> ptx;
   auto t = Clock::now();
-  rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
-      "nvrtcCreateProgram");
-  point(true);
-  std::vector<const char *> opts;
-  for (const auto &s : compiler_options) opts.push_back(s.c_str());
-  point(false);
+  if (cached) {
+    ptx = std::move(*cached);
+  } else {
+    rtc(nvrtcCreateProgram(&program.value, e.kernel.source.c_str(), "kernel.cu", 0, nullptr, nullptr),
+        "nvrtcCreateProgram");
+    point(true);
+    std::vector<const char *> opts;
+    for (const auto &s : compiler_options) opts.push_back(s.c_str());
+    point(false);
 #ifdef INTELLECT_CUDA_TEST_HOOKS
-  cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
+    cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
 #endif
-  auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
-  point(true);
-  size_t log_size = 0;
-  point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
-  std::string log(log_size, '\0');
-  point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
-  if (result != NVRTC_SUCCESS)
-    fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
-  size_t size = 0;
-  point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
-  std::vector<char> ptx(size);
-  point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
-  if (initial) initial->nvrtc_ms = elapsed(t);
+    auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
+    point(true);
+    size_t log_size = 0;
+    point(false); rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize"); point(true);
+    std::string log(log_size, '\0');
+    point(false); rtc(nvrtcGetProgramLog(program.value, log.data()), "nvrtcGetProgramLog"); point(true);
+    if (result != NVRTC_SUCCESS)
+      fail(std::string("nvrtcCompileProgram: ") + nvrtcGetErrorString(result) + "\n" + log);
+    size_t size = 0;
+    point(false); rtc(nvrtcGetPTXSize(program.value, &size), "nvrtcGetPTXSize"); point(true);
+    ptx.resize(size);
+    point(false); rtc(nvrtcGetPTX(program.value, ptx.data()), "nvrtcGetPTX"); point(true);
+    if (initial) initial->nvrtc_ms = elapsed(t);
+    cuda_detail::NvrtcCache::store(options.compile_cache_directory, cache_key, ptx);
+  }
   t = Clock::now();
   char error_log[8192]{};
   CUjit_option jit_opts[] = {CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES};
@@ -474,7 +494,9 @@ void CudaJitKernel::Impl::compile_executable(ContextOperation &op, Executable &e
     e.functions.push_back(fn);
   }
   if (initial) initial->module_load_ms = elapsed(t);
-  point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+  if (program.value) {
+    point(false); rtc(nvrtcDestroyProgram(&program.value), "nvrtcDestroyProgram"); point(true);
+  }
   if (budget) TUNE_POINT(*budget, AfterCompile);
 }
 // Captures e's launches when it has no graph or args point elsewhere than at

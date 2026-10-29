@@ -22,10 +22,20 @@ using Clock = std::chrono::steady_clock;
 struct Options {
   int device = 0, warmups = 3, samples = 15;
   uint32_t seed = 20261017;
-  bool required = false, corpus = false, smoke = false;
+  bool required = false, corpus = false, smoke = false, list = false;
   std::string mode = "both", selected;
   std::vector<std::string> schedules{"baseline"};
-  std::filesystem::path directory;
+  std::filesystem::path directory, cache_directory;
+};
+class BenchmarkOptions {
+public:
+  static CudaJitOptions jit(const Options &options, bool reuse) {
+    CudaJitOptions result;
+    result.device = options.device;
+    result.reuse_device_buffers = reuse;
+    result.compile_cache_directory = options.cache_directory;
+    return result;
+  }
 };
 struct Workload {
   NumericCase numeric;
@@ -282,84 +292,94 @@ NumericCase strict_product(std::string name, HostRandom &rng, std::vector<int> a
 }
 std::vector<Workload> workloads(const Options &o) {
   std::vector<Workload> cases;
-  auto add = [&](std::string kind, std::string size, std::string expression, auto make,
+  uint32_t ordinal = 0;
+  auto add = [&](std::string name, std::string kind, std::string size, std::string expression, auto make,
                  std::string reference = "host") {
-    uint32_t seed = o.seed + static_cast<uint32_t>(cases.size());
+    uint32_t seed = o.seed + ordinal++;
+    if (!o.selected.empty() && name != o.selected) return;
     HostRandom rng(seed);
-    cases.push_back({make(rng), std::move(kind), std::move(size), std::move(expression),
+    // Enumeration and one-case repetitions do not allocate unrelated inputs.
+    auto numeric = o.list ? NumericCase{name, {}, {}, {}} : make(rng, name);
+    if (numeric.name != name) throw std::logic_error("workload catalog name differs from generated case");
+    cases.push_back({std::move(numeric), std::move(kind), std::move(size), std::move(expression),
                      std::move(reference), seed});
   };
   auto strict = [&](std::string kind, std::string size, std::string name, std::vector<int> a,
                     std::vector<int> b, std::vector<int> bias = {}) {
     std::string expression = bias.empty() ? "matmul(a,b)" : "matmul(a,b)+bias";
-    add(std::move(kind), std::move(size), std::move(expression), [&](auto &r) {
-      return strict_product(name, r, a, b, bias);
+    add(std::move(name), std::move(kind), std::move(size), std::move(expression), [&](auto &r, const auto &label) {
+      return strict_product(label, r, a, b, bias);
     }, "strict_matmul");
   };
-  add("elementwise", "small", "a*b+a", [](auto &r) { return elementwise("elementwise-256", r, 256); });
-  add("matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-7x13x11", r, {7, 13}, {13, 11});
+  add("elementwise-256", "elementwise", "small", "a*b+a", [](auto &r, const auto &name) {
+    return elementwise(name, r, 256);
   });
-  add("batched_matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("batched-2x5x7x3", r, {2, 5, 7}, {2, 7, 3});
+  add("matmul-7x13x11", "matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {7, 13}, {13, 11});
   });
-  add("broadcast_matmul", "small", "matmul(a,b)", [](auto &r) {
-    return matrix("batch-broadcast-2x3x5x7x3", r, {2, 1, 5, 7}, {1, 3, 7, 3});
+  add("batched-2x5x7x3", "batched_matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 5, 7}, {2, 7, 3});
   });
-  add("composed", "small", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r) {
-    return matrix("matmul-bias-sum-7x13x11", r, {7, 13}, {13, 11}, 2);
+  add("batch-broadcast-2x3x5x7x3", "broadcast_matmul", "small", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 1, 5, 7}, {1, 3, 7, 3});
   });
-  add("broadcast", "small", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-31x47", r, {31, 1}, {1, 47}, {47});
+  add("matmul-bias-sum-7x13x11", "composed", "small", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r, const auto &name) {
+    return matrix(name, r, {7, 13}, {13, 11}, 2);
+  });
+  add("broadcast-31x47", "broadcast", "small", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {31, 1}, {1, 47}, {47});
   });
   for (int axis : {0, 1})
-    add("reduction", "small", "sum(a,axis=" + std::to_string(axis) + ")", [axis](auto &r) {
-      return reduction("sum-17x31-axis" + std::to_string(axis), r, {17, 31}, ReduceKind::Sum, {axis});
+    add("sum-17x31-axis" + std::to_string(axis), "reduction", "small", "sum(a,axis=" + std::to_string(axis) + ")",
+        [axis](auto &r, const auto &name) {
+      return reduction(name, r, {17, 31}, ReduceKind::Sum, {axis});
     });
-  if (o.smoke) return cases;
+  // Smoke changes the sampling budget in the adaptive driver, never coverage.
   for (int n : {65537, 1048576})
-    add("elementwise", n == 65537 ? "medium" : "large", "a*b+a", [n](auto &r) {
-      return elementwise("elementwise-" + std::to_string(n), r, n);
+    add("elementwise-" + std::to_string(n), "elementwise", n == 65537 ? "medium" : "large", "a*b+a",
+        [n](auto &r, const auto &name) {
+      return elementwise(name, r, n);
     });
-  add("matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-63x127x95", r, {63, 127}, {127, 95});
+  add("matmul-63x127x95", "matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {63, 127}, {127, 95});
   });
-  add("matmul", "large", "matmul(a,b)", [](auto &r) {
-    return matrix("matmul-192x257x160", r, {192, 257}, {257, 160});
+  add("matmul-192x257x160", "matmul", "large", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {192, 257}, {257, 160});
   });
-  add("batched_matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("batched-4x31x47x29", r, {4, 31, 47}, {4, 47, 29});
+  add("batched-4x31x47x29", "batched_matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {4, 31, 47}, {4, 47, 29});
   });
-  add("broadcast_matmul", "medium", "matmul(a,b)", [](auto &r) {
-    return matrix("batch-broadcast-2x3x23x37x19", r, {2, 1, 23, 37}, {1, 3, 37, 19});
+  add("batch-broadcast-2x3x23x37x19", "broadcast_matmul", "medium", "matmul(a,b)", [](auto &r, const auto &name) {
+    return matrix(name, r, {2, 1, 23, 37}, {1, 3, 37, 19});
   });
-  add("matmul_bias", "medium", "matmul(a,b)+bias", [](auto &r) {
-    return matrix("matmul-bias-65x97x81", r, {65, 97}, {97, 81}, 1);
+  add("matmul-bias-65x97x81", "matmul_bias", "medium", "matmul(a,b)+bias", [](auto &r, const auto &name) {
+    return matrix(name, r, {65, 97}, {97, 81}, 1);
   });
-  add("composed", "medium", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r) {
-    return matrix("matmul-bias-sum-67x43x59", r, {67, 43}, {43, 59}, 2);
+  add("matmul-bias-sum-67x43x59", "composed", "medium", "sum(matmul(a,b)+bias,axis=-1)", [](auto &r, const auto &name) {
+    return matrix(name, r, {67, 43}, {43, 59}, 2);
   });
-  add("broadcast", "medium", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-17x13x257", r, {17, 1, 257}, {1, 13, 1}, {257});
+  add("broadcast-17x13x257", "broadcast", "medium", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {17, 1, 257}, {1, 13, 1}, {257});
   });
-  add("broadcast", "large", "a*b+bias", [](auto &r) {
-    return broadcast("broadcast-513x1025", r, {513, 1}, {1, 1025}, {1025});
+  add("broadcast-513x1025", "broadcast", "large", "a*b+bias", [](auto &r, const auto &name) {
+    return broadcast(name, r, {513, 1}, {1, 1025}, {1025});
   });
   for (int axis : {0, 1})
-    add("reduction", "medium", "sum(a,axis=" + std::to_string(axis) + ")", [axis](auto &r) {
-      return reduction("sum-257x513-axis" + std::to_string(axis), r, {257, 513}, ReduceKind::Sum, {axis});
+    add("sum-257x513-axis" + std::to_string(axis), "reduction", "medium", "sum(a,axis=" + std::to_string(axis) + ")",
+        [axis](auto &r, const auto &name) {
+      return reduction(name, r, {257, 513}, ReduceKind::Sum, {axis});
     });
-  add("reduction", "medium", "mean(a,axis=1,keepdims=true)", [](auto &r) {
-    return reduction("mean-31x37x41-axis1", r, {31, 37, 41}, ReduceKind::Mean, {1}, true);
+  add("mean-31x37x41-axis1", "reduction", "medium", "mean(a,axis=1,keepdims=true)", [](auto &r, const auto &name) {
+    return reduction(name, r, {31, 37, 41}, ReduceKind::Mean, {1}, true);
   });
-  add("reduction", "medium", "max(a,axes=[0,2])", [](auto &r) {
-    return reduction("max-33x65x17-axes02", r, {33, 65, 17}, ReduceKind::Max, {0, 2});
+  add("max-33x65x17-axes02", "reduction", "medium", "max(a,axes=[0,2])", [](auto &r, const auto &name) {
+    return reduction(name, r, {33, 65, 17}, ReduceKind::Max, {0, 2});
   });
-  add("reduction", "large", "sum(a,axis=1)", [](auto &r) {
-    return reduction("sum-1024x1024-axis1", r, {1024, 1024}, ReduceKind::Sum, {1});
+  add("sum-1024x1024-axis1", "reduction", "large", "sum(a,axis=1)", [](auto &r, const auto &name) {
+    return reduction(name, r, {1024, 1024}, ReduceKind::Sum, {1});
   });
-  add("reduction", "large", "sum(a,axes=[0,1])", [](auto &r) {
-    return reduction("sum-1023x1025-all", r, {1023, 1025}, ReduceKind::Sum, {0, 1});
+  add("sum-1023x1025-all", "reduction", "large", "sum(a,axes=[0,1])", [](auto &r, const auto &name) {
+    return reduction(name, r, {1023, 1025}, ReduceKind::Sum, {0, 1});
   });
   // Appended so the earlier workloads keep their seeds.
   strict("matmul", "medium", "matmul-127x129x65", {127, 129}, {129, 65});
@@ -376,8 +396,8 @@ std::vector<Workload> workloads(const Options &o) {
   // Step 5 reduction layouts: suffix (staging target), prefix and middle.
   const auto reduce_case = [&](std::string size, std::string expression, std::string name,
                                std::vector<int> shape, ReduceKind kind, std::vector<int> axes) {
-    add("reduction", std::move(size), std::move(expression), [&](auto &r) {
-      return reduction(name, r, shape, kind, axes);
+    add(std::move(name), "reduction", std::move(size), std::move(expression), [&](auto &r, const auto &label) {
+      return reduction(label, r, shape, kind, axes);
     });
   };
   reduce_case("large", "sum(a,axis=1)", "sum-64x8192-axis1", {64, 8192}, ReduceKind::Sum, {1});
@@ -390,10 +410,10 @@ std::vector<Workload> workloads(const Options &o) {
   // Keep these few-output reductions in the nightly representative suite:
   // serializing their elementwise inputs in Default can double GPU time.
   // Append new cases so all existing workload seeds remain stable.
-  add("reduction", "large", "mean((p-t)*(p-t))", [](auto &r) {
+  add("mse-4194304-all", "reduction", "large", "mean((p-t)*(p-t))", [](auto &r, const auto &) {
     return ReductionPrologueCases::mse(r, 4194304);
   });
-  add("reduction", "large", "sum(r*r2,axis=1)", [](auto &r) {
+  add("product-sum-64x65536-axis1", "reduction", "large", "sum(r*r2,axis=1)", [](auto &r, const auto &) {
     return ReductionPrologueCases::row_product(r, 64, 65536);
   });
   return cases;
@@ -754,7 +774,7 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
   std::vector<CudaTimings> compile;
   for (const auto &v : variants) {
     auto start = Clock::now();
-    kernels.push_back(CudaJitKernel::compile(v.g, {o.device, reuse}));
+    kernels.push_back(CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse)));
     compile_ms.push_back(elapsed(start));
     compile.push_back(kernels.back().timings());
   }
@@ -793,7 +813,7 @@ void measure(const Workload &c, const std::vector<Variant> &variants, const Host
     row << ',';
     timing_csv(row, medians(samples[k]));
     row << ",passed," << csv_string(stage_schedules(v.g.plan)) << ',' << v.tiled << ',' << v.fused
-        << ',' << v.reduced << '\n';
+        << ',' << v.reduced << ',' << (compile[k].nvrtc_cache_hit ? 1 : 0) << '\n';
     summary << row.str();
     if (&summary != &std::cout) std::cout << row.str();
   }
@@ -809,7 +829,7 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         auto v = variant(c, policy, optimize, expected);
         forced[p] += v.forced;
         for (bool reuse : modes(o)) {
-          auto kernel = CudaJitKernel::compile(v.g, {o.device, reuse});
+          auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
           for (int i = 0; i < 2; ++i)
             check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy);
           if (report)
@@ -857,7 +877,8 @@ int main(int argc, char **argv) {
                      "                  [--seed N] [--mode both|allocate|reuse] [--suite representative|smoke]\n"
                      "                  [--schedule baseline|default|tile16|scalar32-reduction|\n"
                      "                              staged32-reduction|all|reductions|LIST]\n"
-                     "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR]\n"
+                     "                  [--case NAME] [--verify-corpus] [--output-dir NEW_DIR] [--cache-dir DIR]\n"
+                     "       cuda_bench --list [--suite representative|smoke] [--case NAME]\n"
                      "       cuda_bench --self-test [--inject-failure checker|schedule]\n"
                      "Finite by default: representative suite, seed 20261017, 3 warmups, 15 samples, both modes,\n"
                      "baseline schedule. LIST is comma-separated; schedules are measured in rotating paired order.\n"
@@ -873,14 +894,18 @@ int main(int argc, char **argv) {
                      "CSV medians in ms; compilation and first-call costs are separate.\n"
                      "Artifacts: config.json, generated .cu sources, summary.csv, samples.csv, optional corpus.csv.\n"
                      "Corpus verification is untimed and separate from performance rows.\n"
+                     "--list emits the workload catalog as JSON without initializing CUDA.\n"
+                     "Smoke retains every workload. Use --warmups and --samples to reduce its budget.\n"
+                     "--cache-dir reuses NVRTC PTX across processes; CUDA_CACHE_PATH controls the driver cache.\n"
                      "Unavailable CUDA exits 77, or 1 with --require.\n";
         return 0;
       }
       if (option == "--require") { o.required = true; continue; }
       if (option == "--verify-corpus") { o.corpus = true; continue; }
+      if (option == "--list") { o.list = true; continue; }
       if (option != "--device" && option != "--warmups" && option != "--samples" &&
           option != "--seed" && option != "--mode" && option != "--suite" &&
-          option != "--case" && option != "--output-dir" && option != "--schedule")
+          option != "--case" && option != "--output-dir" && option != "--schedule" && option != "--cache-dir")
         throw std::invalid_argument("unknown option: " + std::string(option));
       if (++i == argc) throw std::invalid_argument("missing value for " + std::string(option));
       const std::string value = argv[i];
@@ -898,6 +923,10 @@ int main(int argc, char **argv) {
         o.smoke = value == "smoke";
       } else if (option == "--schedule") o.schedules = schedule_list(value);
       else if (option == "--case") o.selected = value;
+      else if (option == "--cache-dir") {
+        if (value.empty()) throw std::invalid_argument("cache directory must not be empty");
+        o.cache_directory = std::filesystem::absolute(value);
+      }
       else o.directory = value;
     }
   } catch (const std::invalid_argument &e) {
@@ -910,6 +939,17 @@ int main(int argc, char **argv) {
       std::erase_if(cases, [&](const auto &c) { return c.numeric.name != o.selected; });
       if (cases.empty()) throw std::invalid_argument("unknown case: " + o.selected);
     }
+    if (o.list) {
+      std::cout << '[';
+      for (size_t i = 0; i < cases.size(); ++i) {
+        const auto &c = cases[i];
+        std::cout << (i ? "," : "") << "{\"name\":" << json_string(c.numeric.name)
+                  << ",\"kind\":" << json_string(c.kind) << ",\"size_class\":" << json_string(c.size)
+                  << ",\"seed\":" << c.seed << '}';
+      }
+      std::cout << "]\n";
+      return 0;
+    }
     if (!o.directory.empty() && std::filesystem::exists(o.directory) &&
         !std::filesystem::is_empty(o.directory))
       throw std::invalid_argument("output directory must be new or empty");
@@ -918,7 +958,7 @@ int main(int argc, char **argv) {
       std::cerr << "CUDA unavailable: " << available.reason << '\n';
       return o.required ? 1 : 77;
     }
-    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,reduction_stages\n";
+    const char *header = "case,kind,size_class,path,mode,seed,input_shapes,output_shape,warmups,samples,output_elements,launch_count,logical_scratch_bytes,source_bytes,reference_ms,codegen_ms,compile_wall_ms,nvrtc_ms,module_load_ms,first_allocation_ms,first_upload_ms,first_gpu_ms,first_download_ms,first_wall_ms,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,correctness,stage_schedules,tiled_stages,fused_stages,reduction_stages,nvrtc_cache_hit\n";
     std::ofstream summary, raw, config, corpus;
     if (!o.directory.empty()) {
       std::filesystem::create_directories(o.directory);
@@ -951,6 +991,7 @@ int main(int argc, char **argv) {
                 "\"first_call_before_warmups\":true,\"device\":" << o.device << ",\"seed\":" << o.seed
              << ",\"warmups\":" << o.warmups << ",\"samples\":" << o.samples
              << ",\"suite\":\"" << (o.smoke ? "smoke" : "representative") << "\",\"mode\":" << json_string(o.mode)
+             << ",\"compile_cache_directory\":" << json_string(o.cache_directory.string())
              << ",\"verify_corpus\":" << (o.corpus ? "true" : "false") << ",\"cases\":[";
       if (o.corpus) {
         corpus = file(o.directory / "corpus.csv");

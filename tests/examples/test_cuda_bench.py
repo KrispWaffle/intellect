@@ -51,8 +51,8 @@ def read_csv(path):
     return rows
 
 
-def invoke(exe, *args):
-    return subprocess.run([str(exe), *args], text=True, capture_output=True, timeout=100)
+def invoke(exe, *args, timeout=100):
+    return subprocess.run([str(exe), *args], text=True, capture_output=True, timeout=timeout)
 
 
 SCHEDULES = ('baseline', 'default', 'tile16')
@@ -283,6 +283,11 @@ def validate(directory, *, require_manifest=False):
         assert source_path.is_relative_to(directory.resolve()), 'source outside artifact directory'
         assert len(source_path.read_bytes()) == int(row['source_bytes'])
         values = timings(row, SUMMARY_TIMINGS)
+        if 'compile_cache_directory' in config:
+            assert isinstance(config['compile_cache_directory'], str), 'invalid NVRTC cache directory'
+            assert row.get('nvrtc_cache_hit') in ('0', '1'), 'invalid NVRTC cache hit flag'
+            if row['nvrtc_cache_hit'] == '1':
+                assert config['compile_cache_directory'] and values['nvrtc_ms'] == 0, 'inconsistent NVRTC cache hit'
         assert values['nvrtc_ms'] + values['module_load_ms'] <= values['compile_wall_ms'] + 2e-9
         assert sum(values['first_' + k] for k in ('allocation_ms', 'upload_ms', 'download_ms')) <= values['first_wall_ms'] + 2e-9
         assert values['first_gpu_ms'] <= values['first_wall_ms'] + 2e-9
@@ -869,6 +874,20 @@ class ArtifactTests(unittest.TestCase):
                 self.check(lambda c, s, r: s[0].__setitem__(key, value))
         with self.assertRaises(AssertionError):
             self.check(lambda c, s, r: r[0].__setitem__('wall_ms', '0'))
+
+    def test_nvrtc_cache_metadata(self):
+        def cached(config, summary, raw):
+            config['compile_cache_directory'] = 'shared-cache'
+            for row in summary:
+                row.update(nvrtc_cache_hit='1', nvrtc_ms='0')
+        self.check(cached)
+        for flag, elapsed, directory in (('2', '0', 'cache'), ('1', '1', 'cache'), ('1', '0', '')):
+            def invalid(config, summary, raw):
+                cached(config, summary, raw)
+                config['compile_cache_directory'] = directory
+                summary[0].update(nvrtc_cache_hit=flag, nvrtc_ms=elapsed)
+            with self.subTest(flag=flag, elapsed=elapsed, directory=directory), self.assertRaises(AssertionError):
+                self.check(invalid)
 
 
 def schedule_plan(name, policy, a, b, bias=None):
@@ -1728,7 +1747,11 @@ def main():
     parser.add_argument('--work-dir', type=Path)
     parser.add_argument('--cli-only', action='store_true')
     parser.add_argument('--require', action='store_true')
+    parser.add_argument('--gpu-timeout', type=int, default=1800,
+                        help='seconds for the full-coverage GPU smoke artifact check')
     args = parser.parse_args()
+    if args.gpu_timeout < 1:
+        parser.error('--gpu-timeout must be positive')
     if args.unit_tests:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ArtifactTests)
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ScheduleArtifactTests))
@@ -1751,6 +1774,14 @@ def main():
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:
         assert invoke(exe, '--help').returncode == 0
+        catalog = json.loads(invoke(exe, '--list').stdout)
+        smoke_catalog = json.loads(invoke(exe, '--list', '--suite', 'smoke').stdout)
+        assert catalog == smoke_catalog, 'smoke silently dropped or changed workloads'
+        names = [case['name'] for case in catalog]
+        assert len(names) == len(set(names)) and len(names) > 8, 'incomplete or duplicate workload catalog'
+        assert {'matmul-1024x1024x1024', 'mse-4194304-all', 'product-sum-64x65536-axis1'} <= set(names)
+        selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
+        assert selected == [catalog[-1]], 'selection changed case metadata or seed'
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
         # A failing self-test must exit 1 with its own diagnostic, not terminate or look like a usage error.
@@ -1764,6 +1795,7 @@ def main():
                         ('--warmups', '101'), ('--warmups', '-1'), ('--samples',),
                         ('--mode', 'other'), ('--suite', 'other'), ('--seed', '4294967296'),
                         ('--device', '-1'), ('--unknown',), ('--schedule',), ('--schedule', 'fast'),
+                        ('--cache-dir',), ('--cache-dir', ''),
                         ('--schedule', 'tile16,tile16'), ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),
                         ('--self-test', '--inject-failure', 'other'), ('--self-test', '--verbose'),
@@ -1780,7 +1812,7 @@ def main():
                    '--output-dir', str(directory)]
         if args.require:
             command.append('--require')
-        result = invoke(exe, *command)
+        result = invoke(exe, *command, timeout=args.gpu_timeout)
         if result.returncode == 77 and not args.require:
             print(result.stderr)
             return 77
@@ -1793,7 +1825,16 @@ def main():
         assert not config['verify_corpus'] and (rows, samples) == (len(config['cases']) * 10, len(config['cases']) * 20)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
-        plans = {policy: [c['plans'][policy] for c in config['cases']] for policy in POLICIES}
+        catalog = json.loads(invoke(exe, '--list', '--suite', 'representative').stdout)
+        assert {c['name'] for c in config['cases']} == {c['name'] for c in catalog}, 'smoke coverage differs'
+        # Preserve every assertion for the original eight smoke cases while
+        # the artifact validator checks the complete representative catalog.
+        original_smoke = {'elementwise-256', 'matmul-7x13x11', 'batched-2x5x7x3',
+                          'batch-broadcast-2x3x5x7x3', 'matmul-bias-sum-7x13x11',
+                          'broadcast-31x47', 'sum-17x31-axis0', 'sum-17x31-axis1'}
+        assert original_smoke <= {c['name'] for c in config['cases']}
+        plans = {policy: [c['plans'][policy] for c in config['cases'] if c['name'] in original_smoke]
+                 for policy in POLICIES}
         assert any(len(p['launches']) > 1 for p in plans['baseline'])
         assert any(b['role'] == 'scratch' for p in plans['baseline'] for b in p['bindings'])
         # Small and batched matmuls stay scalar by default but launch the forced tile.
