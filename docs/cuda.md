@@ -611,6 +611,11 @@ dynamic shapes or other dtypes.
   constant bits. NVRTC runs with `--fmad=false --ftz=false --prec-div=true`, with
   no reassociation or relaxed math.
 - Sum starts at positive zero; mean divides by the float32 reduction count.
+- Constant division, including mean's final division, uses `__fmul_rn` only
+  for a signed power-of-two divisor whose exact reciprocal is a normal float32
+  value. This preserves the division's rounding, including subnormal results.
+  Powers with magnitudes from `2^-127` through `2^126` qualify; other constants
+  retain `__fdiv_rn`, including `3`, `10`, zero, infinities and NaNs.
 - Empty sum is positive zero, empty mean is NaN, and empty min/max is an error.
 - Min/max propagate NaNs and pick the right operand on signed-zero ties.
 - Buffer reuse and the `Baseline` and `Default` schedules never change arithmetic

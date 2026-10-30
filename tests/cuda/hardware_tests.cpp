@@ -1,5 +1,6 @@
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
+#include "support/cuda_division_cases.hpp"
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
@@ -11,6 +12,51 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+
+class ConstantDivisionHardwareTests {
+  static void exact(const std::vector<float> &actual, const std::vector<float> &expected,
+                    const std::string &name) {
+    check(actual.size() == expected.size(), name + " size");
+    for (size_t i = 0; i < actual.size(); ++i)
+      // Deliberately compare NaN bits too. Both sides execute on the same GPU;
+      // the independent runtime-divisor kernel is the scalar reference.
+      check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]),
+            name + " exact bits at " + std::to_string(i));
+  }
+public:
+  static void run() {
+    for (bool optimize : {false, true}) {
+      for (const auto &divisor : CudaDivisionCases::divisors()) {
+        auto reference = CudaDivisionCases::division(divisor, optimize, ScheduleMode::Baseline, true);
+        check(reference.source.find("__fdiv_rn(") != std::string::npos,
+              "scalar reference must execute division");
+        auto expected = CudaJitKernel::compile(std::move(reference)).run();
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          auto generated = CudaDivisionCases::division(divisor, optimize, mode);
+          exact(CudaJitKernel::compile(std::move(generated)).run(), expected, divisor.name);
+        }
+      }
+      for (int columns : {3, 10, 32, 64}) {
+        auto reference = CudaDivisionCases::mean(columns, {}, optimize, false, true);
+        check(reference.source.find("__fdiv_rn(") != std::string::npos,
+              "scalar mean reference must divide by runtime count");
+        auto expected = CudaJitKernel::compile(std::move(reference)).run();
+        for (const auto &schedule : CudaDivisionCases::schedules()) {
+          auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
+          exact(CudaJitKernel::compile(std::move(generated)).run(), expected,
+                "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+        }
+        auto fused_reference = CudaDivisionCases::mean(columns, {}, optimize, true, true);
+        auto fused_expected = CudaJitKernel::compile(std::move(fused_reference)).run();
+        for (const auto &schedule : {StageSchedule{}, tree_reduction_schedule(64)}) {
+          auto fused = CudaDivisionCases::mean(columns, schedule, optimize, true);
+          exact(CudaJitKernel::compile(std::move(fused)).run(), fused_expected,
+                "fused mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+        }
+      }
+    }
+  }
+};
 
 static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,const std::string &name) {
   check(a.size()==b.size(),name+" size");
@@ -835,6 +881,7 @@ int main(int argc,char **argv) {
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     if(context_only) return 0;
+    ConstantDivisionHardwareTests::run();
     size_t runs=0, reductions=0, trees=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     auto stricts=strict_schedule_cases();
     for(bool reuse:{false,true}) {

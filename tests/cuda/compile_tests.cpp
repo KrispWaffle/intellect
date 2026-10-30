@@ -1,5 +1,6 @@
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/cuda_division_cases.hpp"
 #include <nvrtc.h>
 #include <iostream>
 #include <stdexcept>
@@ -28,6 +29,18 @@ int main(int argc, char **argv) {
     }
     if (!compile_only) throw std::runtime_error("usage: intellect_cuda_compile_tests --compile-only [--schedule-only]");
     size_t count = 0;
+    if (!schedule_only) for (const auto &divisor : CudaDivisionCases::divisors()) {
+      compile_source(CudaDivisionCases::division(divisor, false, ScheduleMode::Baseline));
+      ++count;
+    }
+    for (int columns : {3, 10, 32, 64}) {
+      for (const auto &schedule : CudaDivisionCases::schedules()) {
+        compile_source(CudaDivisionCases::mean(columns, schedule, false));
+        ++count;
+      }
+      compile_source(CudaDivisionCases::mean(columns, tree_reduction_schedule(64), false, true));
+      ++count;
+    }
     for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
       if (!schedule_only) for (const auto &c : numeric_cases()) for (bool optimize : {false, true}) {
       Tensors inputs;

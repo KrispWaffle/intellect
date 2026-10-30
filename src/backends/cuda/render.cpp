@@ -13,6 +13,29 @@ cuda_detail::CudaSourceLimit::CudaSourceLimit()
 namespace {
 using cuda_detail::CudaText;
 
+class ConstantDivision {
+public:
+  static std::string expression(const std::string &lhs, float divisor) {
+    uint32_t bits = float_bits(divisor);
+    const uint32_t magnitude = bits & 0x7fffffffu;
+    const uint32_t exponent = magnitude >> 23;
+    const bool normal_power = !(magnitude & 0x007fffffu) && exponent > 0 && exponent < 254;
+    // 2^-127 is subnormal, but its reciprocal 2^127 is still normal.
+    const bool half_min_normal = magnitude == 0x00400000u;
+    const char *intrinsic = "__fdiv_rn";
+    if (normal_power || half_min_normal) {
+      // Scaling by an exact normal reciprocal has the same single rounding as
+      // division, including underflow. Construct its bits without host arithmetic.
+      bits = (bits & 0x80000000u) |
+             (half_min_normal ? 0x7f000000u : (254u - exponent) << 23);
+      intrinsic = "__fmul_rn";
+    }
+    char literal[32];
+    std::snprintf(literal, sizeof(literal), "__uint_as_float(0x%08xu)", bits);
+    return std::string(intrinsic) + "(" + lhs + ", " + literal + ")";
+  }
+};
+
 void parameters(const KernelInfo &info, CudaText &out) {
   // The kernel ABI keeps inputs disjoint from writable storage. Read-only
   // inputs may alias each other; scratch slots may be reused across stages.
@@ -310,6 +333,12 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::SUB:
     case Op::MUL:
     case Op::DIV: {
+      if (u->op == Op::DIV && u->src[1]->op == Op::CONST) {
+        emit("float ", name, " = ", ConstantDivision::expression(
+             val(u->src[0]), std::get<float>(u->src[1]->arg)), ";");
+        val_map[u->id] = name;
+        break;
+      }
       const char *intrinsic = u->op == Op::ADD ? "__fadd_rn"
                               : u->op == Op::SUB ? "__fsub_rn"
                               : u->op == Op::MUL ? "__fmul_rn" : "__fdiv_rn";
@@ -479,12 +508,8 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
       << "    __syncthreads();\n"
       << "  }\n";
   std::string value = "acc";
-  if (kind == ReduceKind::Mean) {
-    char bits[48];
-    std::snprintf(bits, sizeof(bits), "__fdiv_rn(acc, __uint_as_float(0x%08xu))",
-                  float_bits(static_cast<float>(count)));
-    value = bits;
-  }
+  if (kind == ReduceKind::Mean)
+    value = ConstantDivision::expression("acc", static_cast<float>(count));
   out << "  if (owner)\n"
       << "    " << param_name(info, stage.destination_buffer) << "[first + t] = "
       << value << ";\n}\n";

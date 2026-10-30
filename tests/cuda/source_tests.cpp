@@ -3,10 +3,53 @@
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/render.hpp"
 #include "support/check.hpp"
+#include "support/cuda_division_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include <climits>
 #include <iostream>
 #include <stdexcept>
+
+class ConstantDivisionSourceTests {
+  static void arithmetic(const std::string &source, bool multiply, const std::string &name) {
+    check((source.find("__fmul_rn(") != std::string::npos) == multiply,
+          name + " eligible constant uses rounded multiplication");
+    check((source.find("__fdiv_rn(") != std::string::npos) == !multiply,
+          name + " other constants retain rounded division");
+  }
+public:
+  static void run() {
+    for (bool optimize : {false, true}) {
+      for (const auto &divisor : CudaDivisionCases::divisors()) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          auto generated = CudaDivisionCases::division(divisor, optimize, mode);
+          arithmetic(generated.source, divisor.multiply, divisor.name);
+          // The low-level emitter must use the same rule as plan-aware generation.
+          Linearizer lin;
+          lin.linearize(generated.plan);
+          arithmetic(CodegenCUDA().generate(lin), divisor.multiply,
+                     std::string(divisor.name) + " legacy");
+        }
+        auto reference = CudaDivisionCases::division(divisor, optimize, ScheduleMode::Baseline, true);
+        arithmetic(reference.source, false, std::string(divisor.name) + " scalar reference");
+      }
+      for (int columns : {3, 10, 32, 64}) {
+        for (const auto &schedule : CudaDivisionCases::schedules()) {
+          auto generated = CudaDivisionCases::mean(columns, schedule, optimize);
+          arithmetic(generated.source, columns == 32 || columns == 64,
+                     "mean " + std::to_string(columns) + " " + schedule_name(schedule.kind));
+        }
+        auto fused = CudaDivisionCases::mean(columns, tree_reduction_schedule(64), optimize, true);
+        check(fused.plan.stages.size() == 1 &&
+              fused.plan.stages[0].value != fused.plan.stages[0].compute,
+              "constant division remains in fused mean epilogue");
+        check(fused.source.find("__fmul_rn(") != std::string::npos,
+              "fused division by two uses multiplication");
+        check((fused.source.find("__fdiv_rn(") != std::string::npos) == (columns == 3 || columns == 10),
+              "fused mean retains non-power-of-two division");
+      }
+    }
+  }
+};
 
 static Linearizer stages() {
   auto x = tensor({2, 3}, {1,2,3,4,5,6});
@@ -169,6 +212,7 @@ static void reduction_sources() {
 }
 int main() {
   try {
+    ConstantDivisionSourceTests::run();
     auto lin = stages();
     validate_stages(lin, "test");
     check(lin.stage_specs.size() >= 3, "dependent stages");
