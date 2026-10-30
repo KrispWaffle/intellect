@@ -145,9 +145,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     if (u->dtype == Dtype::FLOAT) {
       char bits[16];
       std::snprintf(bits, sizeof(bits), "0x%08xu", float_bits(std::get<float>(u->arg)));
-      std::string name = "v" + std::to_string(u->id);
-      emit("float ", name, " = __uint_as_float(", bits, ");");
-      val_map[u->id] = name;
+      val_map[u->id] = "__uint_as_float(" + std::string(bits) + ")";
     } else {
       val_map[u->id] = int_literal(std::get<int>(u->arg));
     }

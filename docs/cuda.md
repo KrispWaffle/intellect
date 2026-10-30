@@ -623,6 +623,8 @@ dynamic shapes or other dtypes.
   reassociate.
 
 Tests compare non-NaN results bit for bit and accept any NaN against NaN.
+Constant-division tests also compare NaN bits against runtime division on the
+same GPU, with optimization on and off under all three schedule modes.
 
 ## Tree reductions
 

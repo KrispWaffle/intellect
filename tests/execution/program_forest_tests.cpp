@@ -102,7 +102,7 @@ void observer_order() {
   auto x = tensor({2}, {1.0f, 2.0f});
   std::vector<IOpPtr> roots{
       lower((x * tensor(1.0f)) + (x * tensor(2.0f))),
-      lower((x / tensor(1.0f)) - tensor(0.0f))};
+      lower((x + tensor(-0.0f)) - tensor(0.0f))};
   using Event = std::pair<std::string, int>;
   std::vector<Event> single_events, forest_events;
   ComputationGraph graph;

@@ -20,7 +20,7 @@ public:
   static void run() {
     for (bool optimize : {false, true}) {
       for (const auto &divisor : CudaDivisionCases::divisors()) {
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           arithmetic(generated.source, divisor.multiply, divisor.name);
           // The low-level emitter must use the same rule as plan-aware generation.

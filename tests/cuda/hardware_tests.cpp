@@ -31,9 +31,11 @@ public:
         check(reference.source.find("__fdiv_rn(") != std::string::npos,
               "scalar reference must execute division");
         auto expected = CudaJitKernel::compile(std::move(reference)).run();
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
-          exact(CudaJitKernel::compile(std::move(generated)).run(), expected, divisor.name);
+          exact(CudaJitKernel::compile(std::move(generated)).run(), expected,
+                std::string(divisor.name) + (optimize ? " optimized" : " unoptimized") +
+                " schedule " + std::to_string(static_cast<int>(mode)));
         }
       }
       for (int columns : {3, 10, 32, 64}) {
