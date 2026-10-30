@@ -258,6 +258,12 @@ come from the existing fixed integer PRNG, so each seed can be rerun alone.
 The first operation cycles through the eight families across consecutive
 seeds; later operations and operands are randomized.
 
+One extra case multiplies `[9,65]` by `[65,33]` with inputs seeded by `--seed`
+to exercise automatic CPU output blocking. It keeps the small random walks
+unchanged and writes its trace, sources and plans to
+`blocked-matmul-seed-<seed>/` under the same work root. The largest input has
+2145 elements. The printed `--seed S --cases 1` command also reruns this case.
+
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Results are compared with
 the independent host reference and with the first backend's result, using

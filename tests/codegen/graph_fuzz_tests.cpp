@@ -37,9 +37,10 @@ struct Graph {
   HostRandom random;
   std::vector<Value> values;
   std::ostream &trace;
+  size_t max_elements = 64;
 
   Value add(TensorPtr tensor, HostTensor host, const std::string &operation) {
-    check(host.values.size() <= 64, "fuzzer exceeded 64 elements");
+    check(host.values.size() <= max_elements, "fuzzer exceeded its element budget");
     check(tensor->shape == host.shape, operation + ": reference shape mismatch");
     Value value{std::move(tensor), std::move(host), values.size()};
     trace << 'v' << value.id << " = " << operation << " shape=[";
@@ -76,6 +77,13 @@ struct Graph {
     auto host = a.host;
     host.shape = shape;
     return add(reshape(a.tensor, shape), std::move(host), "reshape " + name(a));
+  }
+
+  Value blocked_matmul() {
+    max_elements = 65 * 33;
+    const auto a = input({9, 65}), b = input({65, 33});
+    return add(matmul(a.tensor, b.tensor), host_matmul(a.host, b.host),
+               "matmul " + name(a) + "," + name(b));
   }
 
   Value build(uint64_t seed, int steps) {
@@ -187,15 +195,17 @@ int main(int argc, char **argv) {
     rejects([&] { compare({2}, {1}, "negative control"); }, "wrong value detected");
     rejects([&] { compare({std::numeric_limits<float>::quiet_NaN()}, {0}, "negative control"); }, "NaN detected");
     size_t runs = 0;
-    for (uint64_t index = 0; index < cases; ++index) {
-      const uint64_t case_seed = seed + index;
-      auto directory = root / ("seed-" + std::to_string(case_seed));
+    for (uint64_t index = 0; index <= cases; ++index) {
+      const bool blocked = index == cases;
+      const uint64_t case_seed = blocked ? seed : seed + index;
+      const std::string case_name = (blocked ? "blocked-matmul-seed-" : "seed-") + std::to_string(case_seed);
+      auto directory = root / case_name;
       fs::create_directories(directory);
-      std::cout << "Graph seed=" << case_seed << " steps=" << steps << " artifacts=" << directory.string() << std::endl;
+      std::cout << "Graph " << case_name << " steps=" << steps << " artifacts=" << directory.string() << std::endl;
       std::ofstream trace(directory / "graph.txt");
       trace << std::setprecision(9) << "--seed " << case_seed << " --cases 1 --steps " << steps << '\n';
       Graph graph{HostRandom(case_seed), {}, trace};
-      const auto output = graph.build(case_seed, static_cast<int>(steps));
+      const auto output = blocked ? graph.blocked_matmul() : graph.build(case_seed, static_cast<int>(steps));
       check(static_cast<bool>(trace), "could not write graph trace");
       std::vector<float> first;
       bool have_first = false;
@@ -206,12 +216,20 @@ int main(int argc, char **argv) {
             std::string name = backend == genType::C ? "c" : backend == genType::ASM ? "asm" : "llvm";
             name += schedule == ScheduleMode::Baseline ? "-baseline" : "-default";
             name += optimize ? "-optimized" : "-unoptimized";
-            const std::string context = "seed=" + std::to_string(case_seed) + " " + name;
+            const std::string context = case_name + " " + name;
             // Flush before generation or native execution, including failures that abort the process.
             std::cout << context << std::endl;
             GenerateOptions go;
             go.backend = backend; go.schedule = schedule; go.optimize = optimize;
             auto generated = generate(output.tensor, go);
+            if (blocked) {
+              check(generated.plan.stages.size() == 1, context + " one matmul stage");
+              const auto &stage = generated.plan.stages[0];
+              const int width = schedule == ScheduleMode::Default && backend != genType::ASM ? 4 : 0;
+              check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                        stage.schedule.output_block == width,
+                    context + " automatic matmul block");
+            }
             write(directory / (name + ".source.txt"), generated.source);
             write(directory / (name + ".plan.txt"), pretty_print_plan(generated.plan));
             JitOptions jit;
@@ -229,7 +247,8 @@ int main(int argc, char **argv) {
       }
     }
     if (clang.empty()) std::cout << "LLVM variants not run: no --clang supplied\n";
-    std::cout << "Graph fuzz: " << cases << " graphs, " << runs << " native executions, " << checks << " checks\n";
+    std::cout << "Graph fuzz: " << cases << " small graphs + 1 blocked matmul, " << runs
+              << " native executions, " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "Graph fuzz failure: " << e.what() << '\n';

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 static size_t scratch_count(const KernelPlan &plan) {
@@ -669,29 +670,39 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
     for (auto backend : {genType::C, genType::LLVM}) {
       const auto &compiler = backend == genType::C ? cc : clang;
       if (compiler.compiler.empty()) continue;
+      auto inputs = host_inputs(c);
+      auto output = c.build(inputs);
+      GenerateOptions reference{backend};
+      reference.schedule = ScheduleMode::Baseline;
+      auto baseline = JitKernel::compile(generate(output, reference), compiler);
+      std::set<std::string> compiled_sources;
       for (bool optimize : {false, true})
         for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-          auto inputs = host_inputs(c);
           GenerateOptions options{backend};
           options.optimize = optimize;
           options.schedule = mode;
-          auto generated = generate(c.build(inputs), options);
+          auto generated = generate(output, options);
           std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt") +
                             (mode == ScheduleMode::Default ? " Default" : " Fast");
           check(generated.plan.stages.size() == 1 &&
                 generated.plan.stages[0].schedule.kind ==
                     (s.width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
                 generated.plan.stages[0].schedule.output_block == s.width, tag + " automatic schedule");
+          if (!compiled_sources.insert(generated.source).second) continue;
+          for (size_t j = 0; j < inputs.size(); ++j)
+            std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
           auto kernel = JitKernel::compile(std::move(generated), compiler);
+          equal_bits(kernel.run(), baseline.run(), tag + " compiled baseline");
           exercise_inputs(kernel, c, inputs, equal_bits, check);
           for (size_t j = 0; j < inputs.size(); ++j)
             std::copy(specials[j].values.begin(), specials[j].values.end(), inputs[j]->values().begin());
           equal_bits(kernel.run(), expected_specials, tag + " strict specials");
+          equal_bits(kernel.run(), baseline.run(), tag + " compiled baseline strict specials");
           ++runs;
         }
     }
   }
-  std::cout << "Native automatic matmul: " << runs << " kernels\n";
+  std::cout << "Native automatic matmul: " << runs << " distinct kernels plus compiled baseline oracles\n";
 }
 static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
   HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
