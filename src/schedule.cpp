@@ -436,6 +436,15 @@ public:
   }
 };
 
+struct CpuMatmulBlockThreshold {
+  int width, min_m, min_k, min_n;
+};
+// PROVISIONAL, unmeasured thresholds pending the lyrica sweep. Try wider blocks first.
+constexpr CpuMatmulBlockThreshold cpu_matmul_block_thresholds[] = {
+    {8, 32, 128, 64},
+    {4, 8, 64, 32},
+};
+
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
                                ScheduleMode mode, std::string &reason) {
   if (mode == ScheduleMode::Baseline) {
@@ -448,7 +457,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "scalar elementwise or reduction stage";
     return {};
   }
-  if (backend != genType::CUDA) {
+  if (backend == genType::ASM) {
     reason = "scalar backend";
     return {};
   }
@@ -463,7 +472,23 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     return {};
   }
   if (a.size() != 2 || b.size() != 2) {
-    reason = "batched matmul awaits measured tile crossover";
+    reason = backend == genType::CUDA
+                 ? "batched matmul awaits measured tile crossover"
+                 : "CPU output blocks require ordinary 2D matmul";
+    return {};
+  }
+  if (backend == genType::C || backend == genType::LLVM) {
+    if (stage.compute != stage.value) {
+      reason = "fused CPU matmul uses scalar schedule";
+      return {};
+    }
+    for (const auto &threshold : cpu_matmul_block_thresholds)
+      if (a[0] >= threshold.min_m && a[1] >= threshold.min_k &&
+          b[1] >= threshold.min_n) {
+        reason = "provisional CPU matmul block threshold";
+        return {ScheduleKind::CpuOutputBlock, 0, 0, 0, threshold.width};
+      }
+    reason = "matmul below provisional CPU block thresholds";
     return {};
   }
   std::uint64_t products = std::uint64_t(a[a.size() - 2]) *

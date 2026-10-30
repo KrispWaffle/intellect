@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "support/numeric_cases.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <charconv>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -28,6 +30,7 @@ struct Options {
   std::vector<genType> backends{genType::C, genType::LLVM};
   std::filesystem::path cc, clang, work_root, directory;
   std::string selected;
+  std::optional<std::array<int, 3>> matmul;
 };
 struct Workload {
   NumericCase numeric;
@@ -51,6 +54,20 @@ uint32_t number(std::string_view text, uint32_t minimum, uint32_t maximum) {
       value < minimum || value > maximum)
     throw std::invalid_argument("invalid numeric argument: " + std::string(text));
   return value;
+}
+std::array<int, 3> matmul_shape(std::string_view text) {
+  std::array<int, 3> shape;
+  for (size_t i = 0; i < shape.size(); ++i) {
+    auto end = text.find('x');
+    if ((i < 2) != (end != std::string_view::npos))
+      throw std::invalid_argument("--matmul needs MxKxN");
+    shape[i] = static_cast<int>(number(text.substr(0, end), 1, std::numeric_limits<int>::max()));
+    if (i < 2) text.remove_prefix(end + 1);
+  }
+  for (auto [a, b] : {std::pair{0, 1}, {1, 2}, {0, 2}})
+    if (int64_t(shape[a]) * shape[b] > std::numeric_limits<int>::max())
+      throw std::invalid_argument("--matmul input or output exceeds INT_MAX elements");
+  return shape;
 }
 std::string backend_name(genType backend) { return backend == genType::C ? "c" : "llvm"; }
 std::string shape_text(const std::vector<int> &shape) {
@@ -256,6 +273,11 @@ std::vector<Workload> workloads(const Options &o) {
     add("reduction", std::move(size), op + "(a,axes=[" + list + "])",
         [&](auto &r) { return reduction(name, r, shape, kind, axes); });
   };
+  if (o.matmul) {
+    const auto [m, k, n] = *o.matmul;
+    mm("custom", {m, k}, {k, n});
+    return cases;
+  }
   if (o.smoke) {
     mm("small", {9, 21}, {21, 13});
     mm("small", {16, 8}, {8, 24});
@@ -433,6 +455,18 @@ void self_test(std::string_view inject) {
   expect(apart, genType::LLVM, "block8", 0, "block8 not legal: nonadjacent reduction axes");
   expect(empty, genType::C, "block4", 0, "block4 not legal: empty output");
   expect(zero_k, genType::LLVM, "block4", 0, "block4 not legal: zero K");
+  Options custom;
+  custom.matmul = matmul_shape("9x21x13");
+  auto cases = workloads(custom);
+  if (cases.size() != 1 || cases[0].numeric.name != "matmul-9x21x13" ||
+      cases[0].numeric.inputs[0].shape != std::vector<int>{9, 21} ||
+      cases[0].numeric.inputs[1].shape != std::vector<int>{21, 13})
+    throw std::runtime_error("custom matmul shape differs from MxKxN");
+  for (auto backend : {genType::C, genType::LLVM}) {
+    expect(cases[0].numeric, backend, "scalar", 0, "baseline scalar");
+    expect(cases[0].numeric, backend, "block4", 1, "forced strict 4-output block");
+    expect(cases[0].numeric, backend, "block8", 1, "forced strict 8-output block");
+  }
   std::cout << "CPU schedule benchmark schedule self-test passed\n";
 }
 
@@ -583,11 +617,15 @@ int main(int argc, char **argv) {
         std::cout << "usage: cpu_schedule_bench [--backend c|llvm|both] [--cc FILE] [--clang FILE]\n"
                      "                          [--warmups N] [--samples N] [--seed N] [--batch-ms N]\n"
                      "                          [--suite representative|smoke] [--case NAME] [--verify-corpus]\n"
+                     "                          [--matmul MxKxN]\n"
                      "                          [--work-root DIR] [--output-dir NEW_DIR]\n"
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
                      "native JitKernel. block4/block8 force every legal stage (2D matmul or adjacent-axis REDUCE,\n"
                      "nonempty, positive K/R) to CpuOutputBlock 4/8; other stages stay scalar with a reason.\n"
+                     "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
+                     "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
+                     "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"
                      "Finite by default: representative suite, both backends, seed 20261018, 3 warmups,\n"
                      "15 samples, schedules rotated in paired order. Each sample times a batch of public\n"
                      "run_into calls sized from the scalar schedule (about N ms, at most 4096 calls); results are\n"
@@ -602,7 +640,7 @@ int main(int argc, char **argv) {
       if (option == "--verify-corpus") { o.corpus = true; continue; }
       if (option != "--backend" && option != "--cc" && option != "--clang" && option != "--warmups" &&
           option != "--samples" && option != "--seed" && option != "--batch-ms" && option != "--suite" &&
-          option != "--case" && option != "--work-root" && option != "--output-dir")
+          option != "--case" && option != "--matmul" && option != "--work-root" && option != "--output-dir")
         throw std::invalid_argument("unknown option: " + std::string(option));
       if (++i == argc) throw std::invalid_argument("missing value for " + std::string(option));
       const std::string value = argv[i];
@@ -621,9 +659,12 @@ int main(int argc, char **argv) {
           throw std::invalid_argument("invalid suite: " + value);
         o.smoke = value == "smoke";
       } else if (option == "--case") o.selected = value;
+      else if (option == "--matmul") o.matmul = matmul_shape(value);
       else if (option == "--work-root") o.work_root = value;
       else o.directory = value;
     }
+    if (o.matmul && !o.selected.empty())
+      throw std::invalid_argument("--matmul cannot be combined with --case");
   } catch (const std::invalid_argument &e) {
     std::cerr << "cpu_schedule_bench: " << e.what() << " (see --help)\n";
     return 2;

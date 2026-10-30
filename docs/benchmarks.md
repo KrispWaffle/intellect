@@ -781,7 +781,8 @@ above. It compares `scalar`, `block4` and `block8` for both C and LLVM across
 15 representative matmul/reduction workloads. The block policies start from
 `Baseline` and force `CpuOutputBlock` only on legal unfused ordinary 2D matmul
 or adjacent-axis reduction stages. Other shapes stay scalar with a reason.
-ASM and fused CPU blocks are unsupported. Automatic policies are unchanged.
+ASM and fused CPU blocks are unsupported. These forced policies bypass the
+provisional automatic CPU matmul thresholds.
 
 ```sh
 cmake --build build/ninja-gcc --target example_cpu_schedule_bench --parallel 4
@@ -794,6 +795,21 @@ add `Release/` for multi-configuration builds, and omit `.exe` off Windows.
 backend. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
 workloads; `--verify-corpus` adds untimed applicable shared cases. No CUDA toolkit
 or GPU is needed.
+
+Use `--matmul MxKxN` to replace the measured workloads with an arbitrary positive
+2D shape. The command forces **all three variants**, regardless of the automatic
+thresholds. `scalar` is unblocked, `block4` forces four outputs, and `block8`
+forces eight outputs. Each variant gets its own CSV rows and generated source:
+
+```sh
+build/release/examples/Release/cpu_schedule_bench.exe --matmul 64x256x512 --backend both --output-dir build/cpu-matmul-64x256x512
+```
+
+Use `--cc FILE` and `--clang FILE` to select the native compilers. Single-config
+builds omit `Release/`. `--matmul` cannot be combined with `--case`; `--suite`
+still chooses the untimed special-value checks. This is a local experiment,
+separate from the official nightly benchmark. Final automatic thresholds are
+pending perf scout's lyrica sweep.
 
 Defaults are three warmups, fifteen rotating paired samples and a scalar-calibrated
 batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per public

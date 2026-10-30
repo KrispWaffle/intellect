@@ -6,8 +6,9 @@ schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
 reductions. Everything except tree sum/mean keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-The CPU-block and staged reduction schedules remain explicit only. `Default`
-selects exact min/max tree reductions on CUDA; only the opt-in `Fast` mode
+`Default` selects CPU matmul output blocks using provisional shape thresholds.
+CPU reduction blocks and staged CUDA reductions remain explicit only. `Default`
+also selects exact min/max tree reductions on CUDA; only the opt-in `Fast` mode
 selects reassociated tree sums.
 
 Tuning stays disabled by default and is separate from source generation and
@@ -37,8 +38,8 @@ setting makes host input values resident. The schedule modes are:
 - `Default`: fuses a direct matmul bias epilogue, single-consumer elementwise
   reduction inputs, and same-shape reduction epilogues on every backend. On CUDA only,
   it also selects the strict tile for large ordinary 2D matmuls and exact tree
-  reductions for min/max. C, LLVM and assembly stay scalar. Results match
-  `Baseline` bit for bit.
+  reductions for min/max. On C and LLVM it selects output blocks for eligible
+  2D matmuls. Assembly stays scalar. Results match `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. On C, LLVM and assembly it equals `Default`.
@@ -109,12 +110,16 @@ why a stage is scalar:
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
 | `scalar elementwise or reduction stage` | not a matmul stage |
-| `scalar backend` | C, LLVM or assembly |
+| `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
 | `batched matmul awaits measured tile crossover` | rank > 2 operands |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
+| `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
+| `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
+| `matmul below provisional CPU block thresholds` | CPU shape misses both provisional entries |
+| `provisional CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 
 A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -236,6 +241,28 @@ added. The arithmetic order is the scalar schedule's, so results match it
 bit for bit. The CUDA hardware tests compare forced-tile and fused plans
 bitwise against the same host references as the scalar schedule.
 
+## CPU matmul selection
+
+For `[M,K] * [K,N]`, `Default` and `Fast` select the first matching entry in
+`cpu_matmul_block_thresholds` in `src/schedule.cpp`. All three minimum dimensions
+in an entry must match. The entries are ordered from block8 to block4:
+
+| Schedule | Minimum M | Minimum K | Minimum N |
+|---|---:|---:|---:|
+| block8 | 32 | 128 | 64 |
+| block4 | 8 | 64 | 32 |
+| scalar | otherwise | otherwise | otherwise |
+
+These values are **provisional and unmeasured**. Final thresholds are pending
+perf scout's lyrica sweep. No speedup is claimed for this policy. Tune the one
+table after measuring the crossovers, then update the boundary tests and this
+table together.
+
+Only C and LLVM use this rule, and only for unfused, nonempty ordinary 2D
+matmuls with positive K. Vector and batched matmuls, fused bias stages, and CPU
+reductions keep their existing scalar schedules. `Baseline` remains the public
+default and stays scalar. CUDA selection is unchanged.
+
 ## Explicit CPU output blocks
 
 `ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
@@ -290,6 +317,11 @@ For LLVM, generate with `genType::LLVM` and call `generate_llvm` instead of
 `render/cstyle.hpp` and `render/llvm.hpp`, also included by `intellect.hpp`.
 The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
 alone does not. Set `JitOptions::compiler` for an explicit executable path.
+
+To force block4, set `output_block` to 4 in the example. To force unblocked
+execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
+before regenerating the source. Explicit plan choices bypass the automatic
+thresholds and still undergo schedule validation.
 
 ## Explicit CUDA reduction schedules
 
@@ -547,6 +579,9 @@ executable name; non-Windows builds omit `.exe`.
 - The representative suite has 15 workloads covering wide, tall, odd, tiny and
   batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
   `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.
+- `--matmul MxKxN` replaces the measured workloads with one positive 2D shape
+  and forces all three variants. It bypasses automatic thresholds. It cannot
+  be combined with `--case`; `--suite` still selects the untimed special checks.
 - Defaults are 3 warmups, 15 rotating samples and `--batch-ms 10`. Calibration
   chooses a common batch size from scalar timing, capped at 4096 calls, for all
   schedules of the case/backend. Each sample reports milliseconds per public
@@ -955,8 +990,10 @@ workload/backend/schedule rows. CUDA forward compile wall ranged from 51.24 to
 repeated compile benchmarks or measured per-policy compile improvements.
 Reference, codegen, first-call and warm timings remain separate in the CSVs.
 
-Keep the new schedules explicit. Pinned-clock crossover thresholds, native
-Linux performance and kernel-only CPU latency remain unestablished. Step 6
+Those measurements did not establish automatic crossover thresholds. The
+[provisional CPU matmul policy](#cpu-matmul-selection) still awaits calibration.
+Pinned-clock crossovers, native Linux performance and kernel-only CPU latency
+remain unestablished. Step 6
 provides explicit synchronous [device residency](cuda.md#device-resident-execution)
 and opt-in [verified scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention).
 Step 7 adds [optional tuning](cuda.md#optional-autotuning) of strict scalar and

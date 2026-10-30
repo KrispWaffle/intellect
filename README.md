@@ -118,7 +118,8 @@ CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
 `ScheduleMode::Default` folds the bias add into the matmul kernel, computes
-same-shape reduction epilogues once per output, and, on CUDA,
+same-shape reduction epilogues once per output, selects shape-based CPU matmul
+blocks on C and LLVM, and, on CUDA,
 tiles large 2D matmuls and gives min/max reductions parallel tree kernels.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
