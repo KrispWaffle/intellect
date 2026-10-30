@@ -623,8 +623,10 @@ dynamic shapes or other dtypes.
   reassociate.
 
 Tests compare non-NaN results bit for bit and accept any NaN against NaN.
-Constant-division tests also compare NaN bits against runtime division on the
+Constant-division tests use raw-bit equality against runtime division on the
 same GPU, with optimization on and off under all three schedule modes.
+Optimized division by positive one is an identity and accepts any NaN against
+NaN. All other constant-division cases retain raw-bit equality.
 
 ## Tree reductions
 

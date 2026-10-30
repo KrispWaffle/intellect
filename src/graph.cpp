@@ -621,6 +621,14 @@ OptimizationRule mul_one = {
       return rhs_one ? n->src[0] : n->src[1];
     }};
 
+OptimizationRule div_one = {
+    "div_one",
+    [](IOpPtr n) {
+      return is_binary(n, Op::DIV) && is_float_const(n->src[1], 1.0f) &&
+             same_shape(n, n->src[0]);
+    },
+    [](IOpPtr n) { return n->src[0]; }};
+
 // x + (-0) == x for every x; x + (+0) turns -0 into +0.
 OptimizationRule add_zero = {
     "add_zero",
@@ -660,7 +668,7 @@ OptimizationRule times_two = {
     }};
 
 std::vector<OptimizationRule> optimization_rules = {
-    const_fold, mul_one, add_zero, sub_zero, times_two,
+    const_fold, mul_one, div_one, add_zero, sub_zero, times_two,
 };
 void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)

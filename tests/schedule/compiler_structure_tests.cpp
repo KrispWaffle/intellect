@@ -74,6 +74,23 @@ int main() {
         }
       }
     }
+    for (auto backend : {genType::C, genType::ASM, genType::LLVM, genType::CUDA}) {
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        GenerateOptions options{backend};
+        options.schedule = schedule;
+        const std::string context = "division by one backend=" +
+            std::to_string(static_cast<int>(backend)) + " schedule=" +
+            std::to_string(static_cast<int>(schedule));
+        within_budget(generate(matmul(input({2, 4}), input({4, 3})) / tensor(1.0f), options),
+                      {1, 0}, context);
+        auto x = input({3, 1}), weights = input({3});
+        auto mean_gradient = gradients(sum(mean(x, {1}) * weights), {x})[0];
+        auto sum_gradient = gradients(sum(sum(x, {1}) * weights), {x})[0];
+        check(generate(mean_gradient, options).plan.stages.size() ==
+                  generate(sum_gradient, options).plan.stages.size(),
+              context + ": singleton mean gradient adds no division stage");
+      }
+    }
     // Check that the budgets actually reject both kinds of regression.
     auto kernel = generate(cases[2].build());
     auto extra_stage = kernel;
