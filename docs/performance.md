@@ -168,14 +168,21 @@ indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
 Each removes one launch and one full-size scratch buffer. Shared producers and
 returned program outputs stay materialized.
 
-On CUDA, `Default` asks `select_reduction` for the same layout that
-`select_schedule` will assign. It fuses only tree layouts or scalar layouts with
-more than 1,024 outputs, controlled by `cuda_scalar_prologue_output_cutoff`.
-`CudaReduction` layouts require a materialized input and do not fuse prologues.
-Otherwise a strict sum/mean would move parallel producer work into too few serial
-loops, so its producer keeps its own launch. Exact min/max trees and coalesced
-column reductions with enough outputs still fuse. `Fast` and CPU backends retain
-prologue fusion without this CUDA Default cost guard.
+On CUDA, `Default` keeps strict sum/mean producers materialized when the reduction
+is a contiguous suffix with at least 256 terms and at most 4,096 outputs.
+Eligible producers fuse above 4,096 outputs, for shorter reductions and for
+strided reductions. The named constants `cuda_scalar_prologue_min_terms` and
+`cuda_scalar_prologue_output_cutoff` keep this decision separate from launch
+selection. The rule adopts the sweep's broad regions; tiny-output fusion wins
+and the unmeasured lengths between sampled shapes do not establish exact
+crossovers for arbitrary producer expressions.
+
+Materialized strict reductions can use scalar32. Fused strict prologues use
+the measured scalar256 path because `CudaReduction` layouts require a
+materialized input. Raising scalar32's output limit therefore does not prevent
+profitable fusion. Exact min/max retains its previous tree and scalar fusion
+policy, including the separate 1,024-output scalar cutoff.
+`Fast` and CPU backends retain prologue fusion without this CUDA Default cost guard.
 
 Reduction, matmul, reshape, and permute boundaries remain separate. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming
@@ -359,25 +366,34 @@ thresholds and still undergo schedule validation.
 
 ## CUDA reduction launch selection
 
-CUDA `Default` selects 32-thread scalar blocks for strict sum and mean when
-the reduction domain and output are nonempty and there are at most 1,024
-outputs. The rule applies to every axis layout, including prefix, middle,
-suffix and nonadjacent axes. Larger outputs retain 256-thread scalar blocks.
-Empty outputs emit no launch, and empty domains retain scalar constant lowering.
+CUDA `Default` selects 32-thread scalar blocks for strict sum and mean with
+materialized inputs, nonempty outputs and nonempty reduction domains.
+The output limit depends on the reduction's layout and term count.
 
-Three independent constants in `src/schedule.cpp` remain at the provisional
-value 1,024: `cuda_scalar32_output_limit` controls the small-block launch,
-`cuda_strided_tree_output_limit` controls strided tree selection, and
-`cuda_scalar_prologue_output_cutoff` controls scalar prologue fusion.
-The thresholds are pending perf scout's sweep on lyrica. Shared staging
-remains an explicit candidate; no staging crossover is assumed for odd shapes
-such as 257x513.
+| Reduction | Maximum outputs for scalar32 |
+|---|---:|
+| Contiguous suffix, at least 64 terms | 65,536 |
+| Strided, at least 64 terms | 4,096 |
+| Fewer than 64 terms, any axis layout | 1,024 |
+
+Contiguous reductions have adjacent reduction axes and only singleton dimensions
+after the last axis. Prefix, middle and nonadjacent axes use the strided rule
+otherwise. Larger outputs retain 256-thread scalar blocks. Empty outputs emit
+no launch, and empty domains retain scalar constant lowering.
+
+The named constants in `src/schedule.cpp` come from perf scout's 2026-10-29
+sweep on lyrica at `d6b268b`. The contiguous limit of 65,536 is a **LOWER BOUND**
+on the crossover, the edge of the tested range, not a measured crossover.
+32-thread blocks still won there. The 1,024 short-reduction limit remains
+conservative. `cuda_strided_tree_output_limit` also stays at 1,024; strided
+min-tree results became mixed beyond that, and Fast sum/mean trees were not
+measured. Shared staging remains an explicit candidate.
 
 The 32-thread variant changes launch geometry only. It uses the same scalar
 source, accumulation order and mean division, including fused reduction
-epilogues. Few-output elementwise producers remain materialized under the
-existing prologue cost guard. `Baseline`, CPU schedules and the min/max and
-`Fast` tree policies keep their previous behavior.
+epilogues. Producer fusion is selected separately as described under
+[Reduction prologues](#reduction-prologues). `Baseline`, CPU schedules and the
+min/max and `Fast` tree selection policies keep their previous behavior.
 
 ## Explicit CUDA reduction schedules
 
@@ -1012,6 +1028,23 @@ also replaces Default's min/max trees with sequential scalar256 reductions.
 | sum [4096,256], axis 1 | 0.045056 / 0.025600 / 0.016384 | 1.500x | 1.562x |
 | sum [257,513], axis 1 | 0.027648 / 0.014336 / 0.018432 | 0.778x | 0.778x |
 | sum [1023,1025], all axes | 14.910464 / 14.726144 / 22.094849 | 0.669x | 0.666x |
+
+The 2026-10-29 sweep on lyrica at `d6b268b` reproduced the direction of the
+historical `[4096,256]` axis-1 sum result, not its absolute timings. Across seven
+fresh processes, warm single-launch GPU-event medians were **0.02646 ms** for
+scalar256 and **0.01213 ms** for scalar32. Their 95% bootstrap intervals were
+[0.026432, 0.026592] ms and [0.012128, 0.012224] ms. The historical row above is
+retained as an observation from its original run.
+
+The sweep covered 684 CUDA cases with five warmups and 35 rotating-variant
+samples per broad case. Broad event times amortized 2 to 100 repeated launch
+sequences; those values are distinct from the single-launch reproduction.
+Outputs were checked against strict host references. Warm public-call medians
+for the single-launch control were 0.3321 ms and 0.3178 ms, so the GPU-event
+gain is not an application speedup. Host work and transfers dominate that call.
+Hardware limiters were not isolated for every shape, and identical-code controls
+showed residual timing effects. These cutoffs are measured policy candidates,
+not exact crossovers or a fresh benchmark of the updated policy.
 
 Most of the 1024-square reduction gain comes from the smaller 32-thread block,
 not shared staging: paired `Default`/Scalar32 event ratios are about 3.4-4.1x.

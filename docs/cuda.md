@@ -579,9 +579,10 @@ bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
 them automatically for batches.
 
-Strict `Default` sums and means use 32-thread blocks for nonempty reductions
-with at most 1,024 outputs on any axis. Larger outputs keep 256-thread blocks.
-The provisional cutoff is pending perf scout's sweep on lyrica; see
+Strict `Default` sums and means choose 32-thread blocks for nonempty reductions
+with materialized inputs when the output count fits the layout and term-count
+limits. Fused strict prologues use 256-thread blocks. The measured candidates
+and their tested bounds are documented under
 [launch selection](performance.md#cuda-reduction-launch-selection).
 
 ### Explicit reduction plans

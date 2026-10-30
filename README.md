@@ -311,9 +311,10 @@ reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
 inputs, with bit-identical results. It also fuses same-shape reduction epilogues
 such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
-On CUDA, strict sums and means with at most 1,024 outputs use 32-thread
-blocks on any reduction axis. This provisional cutoff awaits perf scout's
-shape sweep. It runs min/max reductions as
+On CUDA, strict sums and means choose 32- or 256-thread blocks by reduction
+length, output count and axis layout. The measured launch and producer-fusion
+policies are described in [launch selection](docs/performance.md#cuda-reduction-launch-selection).
+It runs min/max reductions as
 warp-shuffle trees that keep the sequential result bit for bit. The opt-in
 `ScheduleMode::Fast` adds tree sums and means, splitting large full reductions
 across blocks; these reassociate additions. Explicit plans can also request strict

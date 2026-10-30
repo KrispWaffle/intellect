@@ -932,9 +932,11 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 
 Explicit tile16 still covers legal batched and broadcast matmul; only automatic
 `Default` batch tiling remains deferred. CPU blocks and shared staging remain
-explicit plan choices. `Default` now selects scalar32 for strict sum/mean with
-few outputs on any axis. The thresholds are pending perf scout's sweep on
-lyrica; see [launch selection](performance.md#cuda-reduction-launch-selection).
+explicit plan choices. `Default` selects scalar32 for materialized strict
+sum/mean using layout, output count and reduction length. The policy adopts
+candidates from perf scout's completed sweep on lyrica; see
+[launch selection](performance.md#cuda-reduction-launch-selection) for the
+thresholds and evidence limits.
 
 For an isolated launch comparison, use `--schedule reductions`. `baseline`
 also changes fusion, so it is not an isolated scalar launch control. The saved

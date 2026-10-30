@@ -970,6 +970,13 @@ static void reduction_launch_policy() {
     {{257, 513}, {1}, true}, {{257, 513}, {0}, true},
     {{1023, 3}, {1}, true}, {{1024, 3}, {1}, true}, {{1025, 3}, {1}, false},
     {{3, 1023}, {0}, true}, {{3, 1024}, {0}, true}, {{3, 1025}, {0}, false},
+    {{4095, 64}, {1}, true}, {{4096, 64}, {1}, true}, {{4097, 64}, {1}, true},
+    {{64, 4095}, {0}, true}, {{64, 4096}, {0}, true}, {{64, 4097}, {0}, false},
+    {{65535, 64}, {1}, true}, {{65536, 64}, {1}, true}, {{65537, 64}, {1}, false},
+    {{4096, 63}, {1}, false}, {{63, 4096}, {0}, false},
+    {{4096, 65}, {1}, true}, {{65, 4096}, {0}, true},
+    {{65536, 8, 8, 1}, {1, 2}, true}, {{64, 4096, 1}, {0}, true},
+    {{8, 4096, 8}, {0, 2}, true}, {{8, 4097, 8}, {0, 2}, false},
     {{3, 5, 33}, {1}, true}, {{3, 33, 5}, {0, 2}, true},
     {{33, 65, 1}, {1}, true}, {{65}, {0}, true},
     {{33, 1}, {1}, true}, {{1, 33}, {0}, true},
@@ -1029,16 +1036,18 @@ static void reduction_launch_policy() {
     rejects([&] { generate_cuda(generated.plan, generated.kernel_name); },
             "shared-staged reduction still rejects fused epilogues");
   }
-  for (int outputs : {1024, 1025}) for (int axis : {0, 1}) {
-    const std::vector<int> shape = axis == 0 ? std::vector<int>{16, outputs}
-                                           : std::vector<int>{outputs, 16};
+  for (int axis : {0, 1}) for (int delta : {0, 1}) {
+    const int limit = axis == 0 ? 4096 : 65536;
+    const int outputs = limit + delta;
+    const std::vector<int> shape = axis == 0 ? std::vector<int>{64, outputs}
+                                           : std::vector<int>{outputs, 64};
     auto values = tensor(shape, std::vector<float>(checked_numel(shape), 1.0f));
     GenerateOptions options{genType::CUDA};
     options.schedule = ScheduleMode::Default;
     auto generated = generate(sqrt(mean(values, {axis}, true) + tensor(0.25f)), options);
     const auto &stage = generated.plan.stages.at(0);
     const auto &launch = generated.launches.at(0);
-    const bool scalar32 = outputs == 1024;
+    const bool scalar32 = delta == 0;
     const unsigned threads = scalar32 ? 32 : 256;
     check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
           stage.compute != stage.value && stage.compute->op == Op::REDUCE,
@@ -1046,7 +1055,7 @@ static void reduction_launch_policy() {
     check(stage.schedule.kind == (scalar32 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar) &&
           launch.block_x == threads && launch.grid_x == (outputs + threads - 1) / threads &&
           launch.shared_bytes == 0,
-          "fused epilogue selects scalar32 at 1024 outputs and scalar256 at 1025 on either axis");
+          "fused epilogue selects scalar32 through each layout's output limit and scalar256 above it");
   }
   for (int axis : {0, 1}) {
     auto producer = input * input;
