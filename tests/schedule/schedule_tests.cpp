@@ -1,6 +1,7 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
 #include "jit.hpp"
+#include "program_plan.hpp"
 #include "render/cstyle.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1028,6 +1029,41 @@ static void reduction_launch_policy() {
     rejects([&] { generate_cuda(generated.plan, generated.kernel_name); },
             "shared-staged reduction still rejects fused epilogues");
   }
+  for (int outputs : {1024, 1025}) for (int axis : {0, 1}) {
+    const std::vector<int> shape = axis == 0 ? std::vector<int>{16, outputs}
+                                           : std::vector<int>{outputs, 16};
+    auto values = tensor(shape, std::vector<float>(checked_numel(shape), 1.0f));
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Default;
+    auto generated = generate(sqrt(mean(values, {axis}, true) + tensor(0.25f)), options);
+    const auto &stage = generated.plan.stages.at(0);
+    const auto &launch = generated.launches.at(0);
+    const bool scalar32 = outputs == 1024;
+    const unsigned threads = scalar32 ? 32 : 256;
+    check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
+          stage.compute != stage.value && stage.compute->op == Op::REDUCE,
+          "epilogue remains fused across the scalar32 output boundary");
+    check(stage.schedule.kind == (scalar32 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar) &&
+          launch.block_x == threads && launch.grid_x == (outputs + threads - 1) / threads &&
+          launch.shared_bytes == 0,
+          "fused epilogue selects scalar32 at 1024 outputs and scalar256 at 1025 on either axis");
+  }
+  for (int axis : {0, 1}) {
+    auto producer = input * input;
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Default;
+    auto forest = program_detail::plan_program({sum(producer, {axis}), producer}, options);
+    program_detail::validate_program(forest);
+    check(forest.stages.size() == 2 && forest.results[0] != forest.results[1],
+          "multi-root reduction retains the returned producer");
+    const auto &stage = forest.stages.back();
+    const auto &launch = stage.kernel.launches.at(0);
+    check(stage.binding_values.front() == forest.results[1] &&
+          stage.binding_values.back() == forest.results[0] &&
+          stage.kernel.plan.stages.at(0).schedule.kind == ScheduleKind::CudaReduction &&
+          launch.block_x == 32 && launch.schedule.reduction_chunk == 0 && launch.shared_bytes == 0,
+          "few-output multi-root reduction selects scalar32 on either axis");
+  }
 }
 
 // Automatic tree reductions: exact min/max from Default, reassociated sums only in Fast, CUDA only.
@@ -1072,6 +1108,16 @@ static void tree_policy() {
   const auto &short_rows = only(plan(sum(t({4096, 31}), {1}), genType::CUDA, M::Fast));
   check(short_rows.schedule.kind == ScheduleKind::Scalar && short_rows.reason == "reduction below tree threshold",
         "31-term rows stay scalar");
+  auto short_input = t({64, 16});
+  for (auto kind : {ReduceKind::Sum, ReduceKind::Mean, ReduceKind::Min, ReduceKind::Max}) {
+    auto mode = kind == ReduceKind::Sum || kind == ReduceKind::Mean ? M::Fast : M::Default;
+    auto short_plan = plan(reduce(short_input, kind, std::vector<int>{1}), genType::CUDA, mode);
+    const auto &stage = only(short_plan);
+    const auto launch = generate_cuda(short_plan, "short_reduction").launches.at(0);
+    check(stage.schedule.kind == ScheduleKind::Scalar && launch.block_x == 256 &&
+          launch.grid_x == 1 && launch.shared_bytes == 0,
+          "Fast sum/mean and Default min/max below 32 terms retain scalar256 with few outputs");
+  }
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Fast));
   check(strided.schedule.kind == ScheduleKind::Scalar &&
         strided.reason == "strided reduction keeps coalesced scalar loads", "wide prefix sum stays scalar");

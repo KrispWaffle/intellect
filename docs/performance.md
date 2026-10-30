@@ -45,7 +45,9 @@ setting makes host input values resident. The schedule modes are:
   `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
-  so repeated calls agree bit for bit. On C, LLVM and assembly it equals `Default`.
+  so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
+  256-thread scalar path, including a `[64,16]` axis-1 sum; it does not inherit
+  Default's scalar32 launch for that shape. On C, LLVM and assembly it equals `Default`.
 
 ```cpp
 GenerateOptions options{genType::CUDA};
@@ -168,7 +170,7 @@ returned program outputs stay materialized.
 
 On CUDA, `Default` asks `select_reduction` for the same layout that
 `select_schedule` will assign. It fuses only tree layouts or scalar layouts with
-more than 1,024 outputs, reusing the reduction policy's parallel-output cutoff.
+more than 1,024 outputs, controlled by `cuda_scalar_prologue_output_cutoff`.
 `CudaReduction` layouts require a materialized input and do not fuse prologues.
 Otherwise a strict sum/mean would move parallel producer work into too few serial
 loops, so its producer keeps its own launch. Exact min/max trees and coalesced
@@ -363,9 +365,11 @@ outputs. The rule applies to every axis layout, including prefix, middle,
 suffix and nonadjacent axes. Larger outputs retain 256-thread scalar blocks.
 Empty outputs emit no launch, and empty domains retain scalar constant lowering.
 
-`cuda_reduction_small_output_limit` in `src/schedule.cpp` owns this provisional
-cutoff and the existing few-output decisions for tree selection and prologue
-fusion. The thresholds are pending perf scout's sweep on lyrica. Shared staging
+Three independent constants in `src/schedule.cpp` remain at the provisional
+value 1,024: `cuda_scalar32_output_limit` controls the small-block launch,
+`cuda_strided_tree_output_limit` controls strided tree selection, and
+`cuda_scalar_prologue_output_cutoff` controls scalar prologue fusion.
+The thresholds are pending perf scout's sweep on lyrica. Shared staging
 remains an explicit candidate; no staging crossover is assumed for odd shapes
 such as 257x513.
 
@@ -996,7 +1000,8 @@ milliseconds. The ratio columns are medians of paired Scalar32/staged32 ratios
 from forward and reversed kernel-creation order separately. In these historical
 captures, `Default` was the scalar256 reduction control. Current `Default`
 selects scalar32 for strict sums and means with few outputs; use
-`scalar-reduction` to force the old launch geometry in new captures.
+`scalar-reduction` to force the old launch geometry in new captures. This policy
+also replaces Default's min/max trees with sequential scalar256 reductions.
 
 | Reduction | Default / Scalar32 / staged32 GPU ms | Paired Scalar32/staged32, forward | Paired Scalar32/staged32, reverse |
 |---|---:|---:|---:|

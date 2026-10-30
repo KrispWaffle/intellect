@@ -170,8 +170,10 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
-// Provisional launch crossover, pending perf scout's shape sweep on lyrica.
-constexpr std::uint64_t cuda_reduction_small_output_limit = 1024;
+// Independent provisional cutoffs, pending perf scout's shape sweep on lyrica.
+constexpr std::uint64_t cuda_scalar32_output_limit = 1024;
+constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
+constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 1024;
 
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
@@ -339,7 +341,7 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   std::uint64_t outputs = checked_numel(stage.value->shape);
   std::uint64_t count = reduction_size(shape, axes);
   if (!exact && mode != ScheduleMode::Fast) {
-    if (outputs && count && outputs <= cuda_reduction_small_output_limit) {
+    if (outputs && count && outputs <= cuda_scalar32_output_limit) {
       reason = "strict sequential sum with 32-thread blocks";
       return {ScheduleKind::CudaReduction, 0, 0, 0, 32, 0};
     }
@@ -356,7 +358,7 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
     suffix = suffix && axes[q] == axes[q - 1] + 1;
   for (size_t d = axes.back() + 1; d < shape.size(); d++)
     suffix = suffix && shape[d] == 1;
-  if (!suffix && outputs > cuda_reduction_small_output_limit) {
+  if (!suffix && outputs > cuda_strided_tree_output_limit) {
     reason = "strided reduction keeps coalesced scalar loads";
     return {};
   }
@@ -422,7 +424,7 @@ class ReductionPrologue {
     const auto layout = select_reduction(stage, mode, reason);
     return layout.kind == ScheduleKind::CudaTreeReduction ||
            (layout.kind == ScheduleKind::Scalar &&
-            checked_numel(node->shape) > cuda_reduction_small_output_limit);
+            checked_numel(node->shape) > cuda_scalar_prologue_output_cutoff);
   }
 
 public:
