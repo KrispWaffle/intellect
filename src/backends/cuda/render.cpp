@@ -568,7 +568,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       launch.shared_bytes = 2048;
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;
-      if (!reduce || reduce->op != Op::REDUCE || stage.value != reduce ||
+      if (!reduce || reduce->op != Op::REDUCE || (s.reduction_chunk && stage.value != reduce) ||
           s.tile_m || s.tile_n || s.tile_k || s.output_block != 32 ||
           (s.reduction_chunk != 0 && s.reduction_chunk != 32))
         throw std::invalid_argument("CUDA: unsupported reduction schedule");

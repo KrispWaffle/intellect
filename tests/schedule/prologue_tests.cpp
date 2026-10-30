@@ -240,7 +240,9 @@ public:
         check(baseline.plan.stages.size() == 2 && selected.plan.stages.size() == 2,
               "large few-output Default reduction retains its producer stage");
         const auto &stage = selected.plan.stages.back();
-        check(stage.schedule.kind == ScheduleKind::Scalar &&
+        check(stage.schedule.kind == ScheduleKind::CudaReduction &&
+              stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0 &&
+              selected.launches.back().block_x == 32 &&
               materialized(selected.plan, stage.compute->src[0]),
               "large few-output Default reduction reads the parallel producer");
         check(selected.source == baseline.source,

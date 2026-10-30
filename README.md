@@ -122,7 +122,8 @@ and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
 separate C and LLVM shape rules. Qualifying CPU blocks take priority over bias
 fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
 bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls,
-and gives min/max reductions parallel tree kernels.
+gives min/max reductions parallel tree kernels, and
+uses 32-thread blocks for strict sums and means with few outputs on any axis.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
 results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
@@ -310,12 +311,14 @@ reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
 inputs, with bit-identical results. It also fuses same-shape reduction epilogues
 such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
-On CUDA it runs min/max reductions as
+On CUDA, strict sums and means with at most 1,024 outputs use 32-thread
+blocks on any reduction axis. This provisional cutoff awaits perf scout's
+shape sweep. It runs min/max reductions as
 warp-shuffle trees that keep the sequential result bit for bit. The opt-in
 `ScheduleMode::Fast` adds tree sums and means, splitting large full reductions
 across blocks; these reassociate additions. Explicit plans can also request strict
 4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
-reductions. These do not change `Baseline` or automatic `Default` selection.
+reductions. `Baseline` stays unchanged, and shared staging remains explicit.
 See the [performance guide](docs/performance.md) for plan mutation, legality and
 finite CPU/CUDA schedule benchmarks. CUDA also supports explicit synchronous
 [device-resident execution](docs/cuda.md#device-resident-execution), opt-in

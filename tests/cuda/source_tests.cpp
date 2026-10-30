@@ -155,14 +155,14 @@ static void reduction_sources() {
       options.optimize = optimize; options.schedule = mode; options.kernel_name = "r";
       auto base = generate(c.numeric.build(inputs), options);
       // The comparisons below are against scalar reduction source.
-      scalar_tree_reductions(base);
+      scalar_reductions(base);
       for (int chunk : {0, 32}) {
         auto g = base;
         size_t forced = force_test_schedule(g, cuda_reduction_schedule(chunk));
         input_qualifiers(g);
         size_t expected = chunk ? c.cuda_shared : c.cuda_reductions;
         // The independent corpus inventory describes Baseline. Default/Fast
-        // can fuse a reduction prologue/epilogue, which these schedules reject.
+        // can fuse prologues, or epilogues that only scalar32 supports.
         for (const auto &actual : base.plan.stages)
           if (actual.compute && actual.compute->op == Op::REDUCE) {
             auto stage = actual;

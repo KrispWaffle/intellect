@@ -9,8 +9,8 @@ contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
 calibrated on one machine. Eligible CPU blocks take priority over bias fusion.
 CPU reduction blocks and staged CUDA reductions remain explicit only. `Default`
-also selects exact min/max tree reductions on CUDA; only the opt-in `Fast` mode
-selects reassociated tree sums.
+also selects exact min/max tree reductions and small scalar blocks for strict
+sum/mean on CUDA; only the opt-in `Fast` mode selects reassociated tree sums.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls still upload current inputs and download their
@@ -40,7 +40,8 @@ setting makes host input values resident. The schedule modes are:
   elementwise reduction inputs, and same-shape reduction epilogues. On C and LLVM,
   eligible 2D matmul output blocks take priority over bias fusion, leaving the
   add separate. On CUDA, it selects the strict tile for large ordinary 2D matmuls
-  and exact tree reductions for min/max. Assembly stays scalar. Results match
+  and exact tree reductions for min/max. Nonempty strict sums and means with few
+  outputs use 32-thread blocks on any reduction axis. Assembly stays scalar. Results match
   `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
@@ -354,11 +355,33 @@ execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
 
+## CUDA reduction launch selection
+
+CUDA `Default` selects 32-thread scalar blocks for strict sum and mean when
+the reduction domain and output are nonempty and there are at most 1,024
+outputs. The rule applies to every axis layout, including prefix, middle,
+suffix and nonadjacent axes. Larger outputs retain 256-thread scalar blocks.
+Empty outputs emit no launch, and empty domains retain scalar constant lowering.
+
+`cuda_reduction_small_output_limit` in `src/schedule.cpp` owns this provisional
+cutoff and the existing few-output decisions for tree selection and prologue
+fusion. The thresholds are pending perf scout's sweep on lyrica. Shared staging
+remains an explicit candidate; no staging crossover is assumed for odd shapes
+such as 257x513.
+
+The 32-thread variant changes launch geometry only. It uses the same scalar
+source, accumulation order and mean division, including fused reduction
+epilogues. Few-output elementwise producers remain materialized under the
+existing prologue cost guard. `Baseline`, CPU schedules and the min/max and
+`Fast` tree policies keep their previous behavior.
+
 ## Explicit CUDA reduction schedules
 
 Both variants use `ScheduleKind::CudaReduction` with zero tile fields and
-`output_block = 32`. They require an unfused REDUCE stage, a nonempty output
-and a positive reduction count. All four reduction kinds are supported.
+`output_block = 32`. They require a nonempty output, a positive reduction count
+and a materialized reduction input. All four reduction kinds are supported.
+Chunk0 supports same-shape reduction epilogues; chunk32 requires an unfused
+REDUCE stage.
 
 | `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
 |---|---|---:|---:|---|
@@ -643,19 +666,20 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --outpu
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
 ```
 
-- `--schedule baseline|default|tile16|scalar32-reduction|staged32-reduction|all|reductions|LIST`
+- `--schedule baseline|default|tile16|scalar-reduction|scalar32-reduction|staged32-reduction|all|reductions|LIST`
   defaults to `baseline`, so an unqualified run measures the scalar schedule.
   `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
   `all` still means only `baseline,default,tile16`; use `reductions` for
-  `default,scalar32-reduction,staged32-reduction`.
+  `default,scalar-reduction,scalar32-reduction,staged32-reduction`.
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false`; `reuse` is the API default.
 - `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
   plan and forces 16x16x16 on every legal matmul stage. Illegal stages stay
   scalar and their reason gains `; tile16 not legal: ...`.
-- `scalar32-reduction` and `staged32-reduction` start from `Default`, leaving
-  matmul choices unchanged. They force every legal reduction stage to chunk0
-  or chunk32 respectively. Unsupported stages stay scalar with a recorded
+- `scalar-reduction`, `scalar32-reduction` and `staged32-reduction` start from
+  `Default`, leaving partitioning and matmul choices unchanged. They force
+  scalar256, chunk0 or chunk32 respectively. Scalar256 also supports fused
+  prologues and empty domains. Unsupported chunk0/chunk32 stages use scalar256 with a recorded
   `<policy> not legal: ...` reason; an unexpected renderer rejection fails the
   benchmark instead of silently relabelling a fallback.
 - The representative suite has 40 workloads: the earlier 33 elementwise,
@@ -969,9 +993,10 @@ estimator; neither supports a robust win for that case.
 
 These rows use allocation reuse. Times are forward-order median GPU-event
 milliseconds. The ratio columns are medians of paired Scalar32/staged32 ratios
-from forward and reversed kernel-creation order separately. `Default` is the
-unchanged scalar256 reduction control; Scalar32 and staged32 are the explicit
-benchmark policies, not automatic choices.
+from forward and reversed kernel-creation order separately. In these historical
+captures, `Default` was the scalar256 reduction control. Current `Default`
+selects scalar32 for strict sums and means with few outputs; use
+`scalar-reduction` to force the old launch geometry in new captures.
 
 | Reduction | Default / Scalar32 / staged32 GPU ms | Paired Scalar32/staged32, forward | Paired Scalar32/staged32, reverse |
 |---|---:|---:|---:|

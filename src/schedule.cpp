@@ -170,7 +170,8 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
-constexpr std::uint64_t reduction_output_cutoff = 1024;
+// Provisional launch crossover, pending perf scout's shape sweep on lyrica.
+constexpr std::uint64_t cuda_reduction_small_output_limit = 1024;
 
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
@@ -328,32 +329,34 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
   return result;
 }
 
-// In suffix reductions adjacent lanes load adjacent elements. Other layouts stride
-// lanes across rows, losing the scalar schedule's coalesced loads, so they only
-// pay off when there are too few outputs to occupy the GPU.
 StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
                                 std::string &reason) {
   const auto &reduce = *stage.compute;
   ReduceKind kind = reduce.reduction.kind;
   bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
-  if (!exact && mode != ScheduleMode::Fast) {
-    reason = "strict sequential sum";
-    return {};
-  }
   const auto &shape = reduce.src[0]->shape;
   const auto &axes = reduce.reduction.axes;
   std::uint64_t outputs = checked_numel(stage.value->shape);
   std::uint64_t count = reduction_size(shape, axes);
+  if (!exact && mode != ScheduleMode::Fast) {
+    if (outputs && count && outputs <= cuda_reduction_small_output_limit) {
+      reason = "strict sequential sum with 32-thread blocks";
+      return {ScheduleKind::CudaReduction, 0, 0, 0, 32, 0};
+    }
+    reason = "strict sequential sum";
+    return {};
+  }
   if (!outputs || count < 32) {
     reason = "reduction below tree threshold";
     return {};
   }
+  // Non-suffix trees stride lanes across rows, losing scalar coalescing.
   bool suffix = true;
   for (size_t q = 1; q < axes.size(); q++)
     suffix = suffix && axes[q] == axes[q - 1] + 1;
   for (size_t d = axes.back() + 1; d < shape.size(); d++)
     suffix = suffix && shape[d] == 1;
-  if (!suffix && outputs > reduction_output_cutoff) {
+  if (!suffix && outputs > cuda_reduction_small_output_limit) {
     reason = "strided reduction keeps coalesced scalar loads";
     return {};
   }
@@ -419,7 +422,7 @@ class ReductionPrologue {
     const auto layout = select_reduction(stage, mode, reason);
     return layout.kind == ScheduleKind::CudaTreeReduction ||
            (layout.kind == ScheduleKind::Scalar &&
-            checked_numel(node->shape) > reduction_output_cutoff);
+            checked_numel(node->shape) > cuda_reduction_small_output_limit);
   }
 
 public:
@@ -556,7 +559,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
     if (s.output_block != 32 || (s.reduction_chunk != 0 && s.reduction_chunk != 32))
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction");
+    validate_blocked(stage, "CUDA reduction", s.reduction_chunk == 0);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
     if (s.reduction_chunk && contiguous_layout(*stage.compute).inner != 1)
