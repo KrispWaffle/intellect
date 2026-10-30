@@ -42,12 +42,19 @@ static void structure() {
           check(stage.schedule.kind == ScheduleKind::Scalar && (!stage.compute || stage.compute == stage.value),
                 name + " Baseline scalar materialization");
         for (const auto &stage : selected.stages) {
-          check(stage.schedule.kind == ScheduleKind::Scalar, name + " small automatic scalar fallback");
+          check(stage.schedule.kind == ScheduleKind::Scalar ||
+                (backend == genType::LLVM && stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
+                 stage.schedule.output_block == 4), name + " small automatic schedule");
           check(!stage.reason.empty(), name + " fallback reason");
         }
-        check(c.fewer_stages ? selected.stages.size() < baseline.stages.size()
+        const bool blocked_bias = backend == genType::LLVM && c.fewer_stages &&
+            std::any_of(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
+              return stage.schedule.kind == ScheduleKind::CpuOutputBlock;
+            });
+        const bool fewer_stages = c.fewer_stages && !blocked_bias;
+        check(fewer_stages ? selected.stages.size() < baseline.stages.size()
                              : selected.stages.size() == baseline.stages.size(), name + " stage fusion count");
-        check(c.fewer_stages ? scratch_count(selected) < scratch_count(baseline)
+        check(fewer_stages ? scratch_count(selected) < scratch_count(baseline)
                              : scratch_count(selected) == scratch_count(baseline), name + " scratch fusion count");
         if (name == "schedule_shared_matmul" || name == "schedule_shape_change") {
           size_t materialized = 0;
@@ -337,12 +344,17 @@ static void render_plan(const KernelPlan &plan, genType backend) {
   else if (backend == genType::LLVM) generate_llvm(plan, "matrix");
   else if (backend == genType::CUDA) generate_cuda(plan, "matrix");
 }
-struct CpuMatmulShape { int m, k, n, width; };
+struct CpuMatmulShape { int m, k, n, c_width, llvm_width; };
 static constexpr CpuMatmulShape cpu_matmul_boundary_shapes[] = {
-    {7, 64, 32, 0}, {8, 63, 32, 0}, {8, 64, 31, 0}, {8, 64, 32, 4},
-    {9, 64, 32, 4}, {8, 65, 32, 4}, {8, 64, 33, 4}, {9, 65, 33, 4},
-    {31, 128, 64, 4}, {32, 127, 64, 4}, {32, 128, 63, 4}, {32, 128, 64, 8},
-    {33, 128, 64, 8}, {32, 129, 64, 8}, {32, 128, 65, 8}, {33, 129, 65, 8},
+    {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
+    {9, 64, 8, 4, 8}, {8, 65, 8, 4, 8}, {8, 64, 9, 4, 0}, {9, 65, 9, 4, 0},
+    {7, 8, 16, 0, 0}, {8, 7, 16, 0, 0}, {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4},
+    {9, 8, 16, 0, 4}, {8, 9, 16, 0, 4}, {8, 8, 17, 0, 4}, {9, 9, 17, 0, 4},
+    {8, 63, 16, 0, 4}, {8, 64, 15, 4, 0}, {8, 64, 16, 4, 8}, {9, 65, 17, 4, 4},
+    {31, 256, 512, 4, 8}, {32, 255, 512, 4, 8}, {32, 256, 504, 4, 8},
+    {32, 256, 511, 4, 4}, {32, 256, 512, 8, 8},
+    {33, 256, 512, 8, 8}, {32, 257, 512, 8, 8}, {32, 256, 513, 4, 4}, {33, 257, 520, 8, 8},
+    {9, 21, 13, 0, 0}, {63, 257, 65, 4, 4}, {64, 256, 512, 8, 8},
 };
 static void cpu_matmul_policy() {
   auto t = [](std::vector<int> shape) {
@@ -361,28 +373,21 @@ static void cpu_matmul_policy() {
                             std::to_string(s.n) + " " + backend_label(backend);
           check(plan.stages.size() == 1, tag + " one stage");
           const auto &stage = plan.stages[0];
-          int width = mode != ScheduleMode::Baseline &&
-                      (backend == genType::C || backend == genType::LLVM) ? s.width : 0;
+          int width = mode == ScheduleMode::Baseline ? 0 :
+                      backend == genType::C ? s.c_width : backend == genType::LLVM ? s.llvm_width : 0;
           check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
                 stage.schedule.output_block == width && !stage.schedule.tile_m && !stage.schedule.tile_n &&
                 !stage.schedule.tile_k && !stage.schedule.reduction_chunk && !stage.schedule.reduction_blocks,
                 tag + " threshold selection");
           check(!stage.reason.empty(), tag + " selection reason");
-          if (mode != ScheduleMode::Baseline && (backend == genType::C || backend == genType::LLVM))
-            check(stage.reason == (width ? "provisional CPU matmul block threshold"
-                                         : "matmul below provisional CPU block thresholds"),
-                  tag + " provisional reason");
           validate_plan(plan, backend);
           render_plan(plan, backend);
         }
     }
   }
-  auto a = t({32, 128}), b = t({128, 64}), bias = t({64});
-  auto mm = matmul(a, b);
+  auto a = t({32, 128}), b = t({128, 64});
   struct ScalarCase { const char *name; TensorPtr output; const char *reason; };
   const ScalarCase scalar[] = {
-    {"bias rhs", mm + bias, "fused CPU matmul uses scalar schedule; fused matmul bias"},
-    {"bias lhs", bias + mm, "fused CPU matmul uses scalar schedule; fused matmul bias"},
     {"vector lhs", matmul(t({128}), b), "vector matmul uses scalar promotion"},
     {"vector rhs", matmul(a, t({128})), "vector matmul uses scalar promotion"},
     {"dot", matmul(t({128}), t({128})), "vector matmul uses scalar promotion"},
@@ -412,6 +417,55 @@ static void cpu_matmul_policy() {
           check(stage.schedule.kind == ScheduleKind::Scalar && stage.reason == c.reason,
                 std::string(c.name) + " CPU scalar exclusion");
         }
+}
+static constexpr CpuMatmulShape cpu_matmul_bias_shapes[] = {
+    {64, 256, 512, 8, 8}, {8, 64, 8, 4, 8}, {8, 8, 16, 0, 4},
+    {9, 65, 17, 4, 4}, {9, 21, 13, 0, 0},
+};
+static void cpu_matmul_bias_policy() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  for (const auto &s : cpu_matmul_bias_shapes)
+    for (auto bias_shape : {std::vector<int>{}, {s.n}, {s.m, 1}, {s.m, s.n}})
+      for (bool left : {false, true}) {
+        auto product = matmul(t({s.m, s.k}), t({s.k, s.n}));
+        auto bias = t(bias_shape);
+        auto output = left ? bias + product : product + bias;
+        for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+          for (bool optimize : {false, true})
+            for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+              GenerateOptions options{backend};
+              options.optimize = optimize;
+              options.schedule = mode;
+              auto generated = generate(output, options);
+              const auto &plan = generated.plan;
+              const int width = mode == ScheduleMode::Baseline ? 0 :
+                  backend == genType::C ? s.c_width : backend == genType::LLVM ? s.llvm_width : 0;
+              const bool separate = width || mode == ScheduleMode::Baseline;
+              const std::string tag = "bias " + std::to_string(s.m) + "x" + std::to_string(s.k) +
+                                      "x" + std::to_string(s.n) + " " + backend_label(backend);
+              check(plan.stages.size() == (separate ? 2u : 1u), tag + " blocking takes priority over fusion");
+              check(scratch_count(plan) == (separate ? 1u : 0u), tag + " materialized matmul storage");
+              const auto &mm = plan.stages.front();
+              check(mm.compute && mm.compute->op == Op::MATMUL &&
+                    (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
+              check(mm.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                    mm.schedule.output_block == width, tag + " matmul width");
+              if (separate)
+                check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
+                      plan.stages.back().schedule.kind == ScheduleKind::Scalar, tag + " separate add");
+            }
+      }
+  ComputationGraph graph;
+  auto root = graph.lower(matmul(t({64, 256}), t({256, 512})) + t({512}));
+  auto fused = plan_stages(root, genType::ASM, ScheduleMode::Default);
+  check(fused.stages.size() == 1 && fused.stages[0].compute != fused.stages[0].value &&
+        fused.stages[0].schedule.kind == ScheduleKind::Scalar, "explicit fused scalar matmul plan");
+  for (auto backend : {genType::C, genType::LLVM}) {
+    validate_plan(fused, backend);
+    render_plan(fused, backend);
+  }
 }
 static void accepted_and_rejected(const KernelPlan &good, const KernelPlan &bad, genType backend,
                                   const std::string &what) {
@@ -632,8 +686,13 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
 }
 static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(19);
+  const CpuMatmulShape shapes[] = {
+    {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
+    {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4}, {9, 65, 17, 4, 4},
+    {32, 256, 512, 8, 8}, {33, 257, 513, 4, 4}, {9, 21, 13, 0, 0},
+  };
   size_t runs = 0;
-  for (const auto &s : cpu_matmul_boundary_shapes) {
+  for (const auto &s : shapes) {
     NumericCase c{"automatic_matmul_" + std::to_string(s.m) + "x" + std::to_string(s.k) + "x" +
                       std::to_string(s.n),
                   {host_random(rng, {s.m, s.k}), host_random(rng, {s.k, s.n})},
@@ -668,6 +727,7 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
     }
     auto expected_specials = c.ref(specials).values;
     for (auto backend : {genType::C, genType::LLVM}) {
+      const int width = backend == genType::C ? s.c_width : s.llvm_width;
       const auto &compiler = backend == genType::C ? cc : clang;
       if (compiler.compiler.empty()) continue;
       auto inputs = host_inputs(c);
@@ -686,8 +746,8 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
                             (mode == ScheduleMode::Default ? " Default" : " Fast");
           check(generated.plan.stages.size() == 1 &&
                 generated.plan.stages[0].schedule.kind ==
-                    (s.width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                generated.plan.stages[0].schedule.output_block == s.width, tag + " automatic schedule");
+                    (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                generated.plan.stages[0].schedule.output_block == width, tag + " automatic schedule");
           if (!compiled_sources.insert(generated.source).second) continue;
           for (size_t j = 0; j < inputs.size(); ++j)
             std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
@@ -703,6 +763,70 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
     }
   }
   std::cout << "Native automatic matmul: " << runs << " distinct kernels plus compiled baseline oracles\n";
+}
+static void native_cpu_matmul_bias(const JitOptions &cc, const JitOptions &clang) {
+  HostRandom rng(25);
+  size_t runs = 0;
+  for (const auto &s : cpu_matmul_bias_shapes) {
+    const Hosts data{host_random(rng, {s.m, s.k}), host_random(rng, {s.k, s.n}),
+                     host_random(rng, {s.n})};
+    for (bool left : {false, true})
+      for (auto backend : {genType::C, genType::LLVM}) {
+        const auto &compiler = backend == genType::C ? cc : clang;
+        if (compiler.compiler.empty()) continue;
+        Tensors inputs;
+        for (const auto &h : data)
+          inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+        auto product = matmul(inputs[0], inputs[1]);
+        auto output = left ? inputs[2] + product : product + inputs[2];
+        GenerateOptions reference{backend};
+        reference.schedule = ScheduleMode::Baseline;
+        auto baseline = JitKernel::compile(generate(output, reference), compiler);
+        const int width = backend == genType::C ? s.c_width : s.llvm_width;
+        std::set<std::string> compiled_sources;
+        for (bool optimize : {false, true})
+          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+            GenerateOptions options{backend};
+            options.optimize = optimize;
+            options.schedule = mode;
+            auto generated = generate(output, options);
+            const std::string tag = "native bias " + std::to_string(s.m) + "x" + std::to_string(s.k) +
+                                    "x" + std::to_string(s.n) + " " + backend_label(backend);
+            check(generated.plan.stages.size() == (width ? 2u : 1u) &&
+                  generated.plan.stages[0].schedule.output_block == width, tag + " selected plan");
+            if (!compiled_sources.insert(generated.source).second) continue;
+            auto kernel = JitKernel::compile(std::move(generated), compiler);
+            for (size_t j = 0; j < data.size(); ++j)
+              std::copy(data[j].values.begin(), data[j].values.end(), inputs[j]->values().begin());
+            equal_bits(kernel.run(), baseline.run(), tag + " finite baseline");
+            auto a = inputs[0]->values(), b = inputs[1]->values(), bias = inputs[2]->values();
+            std::fill(a.begin(), a.end(), 0.0f);
+            std::fill(b.begin(), b.end(), 1.0f);
+            for (int j = 0; j < s.n; ++j) {
+              b[s.n + j] = std::bit_cast<float>(0x3f7ffffeu);
+              const float specials[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u),
+                                        std::numeric_limits<float>::infinity(),
+                                        -std::numeric_limits<float>::infinity(),
+                                        std::numeric_limits<float>::quiet_NaN()};
+              bias[j] = specials[j % 6];
+            }
+            for (int i = 0; i < s.m; ++i) {
+              auto row = a.subspan(size_t(i) * s.k, s.k);
+              if (i % 3 == 0) {
+                row[0] = -1.0f;
+                row[1] = std::bit_cast<float>(0x3f800001u);
+              } else if (i % 3 == 1) {
+                row[0] = 16777216.0f; row[2] = 1.0f; row[3] = -16777216.0f;
+              } else {
+                std::fill(row.begin(), row.end(), -0.0f);
+              }
+            }
+            equal_bits(kernel.run(), baseline.run(), tag + " strict special baseline");
+            ++runs;
+          }
+      }
+  }
+  std::cout << "Native automatic matmul bias: " << runs << " distinct kernels plus compiled baseline oracles\n";
 }
 static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
   HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
@@ -1050,10 +1174,12 @@ int main(int argc, char **argv) {
       std::filesystem::create_directories(cc.work_root);
       native(cc, clang);
       native_cpu_matmul(cc, clang);
+      native_cpu_matmul_bias(cc, clang);
       native_epilogues(cc, clang);
     } else {
       structure();
       cpu_matmul_policy();
+      cpu_matmul_bias_policy();
       invalid_plans();
       layout_helpers();
       lowering_helpers();

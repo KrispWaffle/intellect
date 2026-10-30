@@ -117,10 +117,12 @@ This needs a build with `-DINTELLECT_ENABLE_CUDA=ON`; see
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
-`ScheduleMode::Default` folds the bias add into the matmul kernel, computes
-same-shape reduction epilogues once per output, selects shape-based CPU matmul
-blocks on C and LLVM, and, on CUDA,
-tiles large 2D matmuls and gives min/max reductions parallel tree kernels.
+`ScheduleMode::Default` computes same-shape reduction epilogues once per output
+and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
+separate C and LLVM shape rules. Qualifying CPU blocks take priority over bias
+fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
+bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls,
+and gives min/max reductions parallel tree kernels.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
 results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on

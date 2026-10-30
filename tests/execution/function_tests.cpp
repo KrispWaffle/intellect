@@ -145,19 +145,19 @@ void matmul_selection_boundary() {
   };
   auto f = jit(expression, selected), baseline = jit(expression, reference);
   int iteration = 0;
-  for (int m : {7, 8, 7, 8}) {
-    auto a = zeros({m, 64}), b = zeros({64, 32});
+  for (int n : {7, 8, 7, 8}) {
+    auto a = zeros({8, 64}), b = zeros({64, n});
     for (size_t i = 0; i < a->values().size(); ++i)
       a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
     for (size_t i = 0; i < b->values().size(); ++i)
       b->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 13) - 6) / 11.0f;
     equal_bits(values(f({a, b}).at(0)), values(baseline({a, b}).at(0)),
                "matmul boundary replay " + std::to_string(iteration));
-    const auto *kernels = f.kernels({{m, 64}, {64, 32}});
+    const auto *kernels = f.kernels({{8, 64}, {64, n}});
     check(kernels && kernels->size() == 1, "matmul specialization has one kernel");
     const auto &plan = kernels->front().generated().plan;
     check(plan.stages.size() == 1, "matmul specialization has one stage");
-    const int width = m == 7 ? 0 : 4;
+    const int width = n == 7 ? 0 : 4;
     check(plan.stages[0].schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
               plan.stages[0].schedule.output_block == width,
           "matmul specialization crosses the automatic block boundary");

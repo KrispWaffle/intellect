@@ -121,30 +121,32 @@ void constant_transcendental_root() {
 void shared_blocked_matmul() {
   auto a = zeros({9, 65}), b = zeros({65, 33}), bias = zeros({33});
   auto product = matmul(a, b);
-  differential({product + bias, product}, [&](int iteration) {
-    for (size_t i = 0; i < a->values().size(); ++i)
-      a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
-    for (size_t i = 0; i < b->values().size(); ++i)
-      b->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 13) - 6) / 11.0f;
-    for (size_t i = 0; i < bias->values().size(); ++i)
-      bias->values()[i] = static_cast<float>(static_cast<int>(i) - iteration) / 3.0f;
-  }, "shared blocked matmul", [](const ProgramPlan &plan, ScheduleMode mode) {
-    check(plan.stages.size() == 2, "shared matmul and bias each execute once");
-    size_t matmuls = 0;
-    for (const auto &program_stage : plan.stages) {
-      check(program_stage.kernel.backend == genType::C, "shared matmul uses C");
-      for (const auto &stage : program_stage.kernel.plan.stages) {
-        if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
-        ++matmuls;
-        check(stage.value == stage.compute, "shared matmul remains unfused");
-        const int width = mode == ScheduleMode::Baseline ? 0 : 4;
-        check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                  stage.schedule.output_block == width,
-              "shared matmul selects the automatic block");
+  for (const auto &roots : {Tensors{product + bias}, Tensors{product + bias, product}})
+    differential(roots, [&](int iteration) {
+      for (size_t i = 0; i < a->values().size(); ++i)
+        a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
+      for (size_t i = 0; i < b->values().size(); ++i)
+        b->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 13) - 6) / 11.0f;
+      for (size_t i = 0; i < bias->values().size(); ++i)
+        bias->values()[i] = static_cast<float>(static_cast<int>(i) - iteration) / 3.0f;
+    }, roots.size() == 2 ? "shared blocked matmul" : "blocked matmul bias",
+    [](const ProgramPlan &plan, ScheduleMode mode) {
+      check(plan.stages.size() == 2, "matmul and bias each execute once");
+      size_t matmuls = 0;
+      for (const auto &program_stage : plan.stages) {
+        check(program_stage.kernel.backend == genType::C, "shared matmul uses C");
+        for (const auto &stage : program_stage.kernel.plan.stages) {
+          if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
+          ++matmuls;
+          check(stage.value == stage.compute, "shared matmul remains unfused");
+          const int width = mode == ScheduleMode::Baseline ? 0 : 4;
+          check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                    stage.schedule.output_block == width,
+                "shared matmul selects the automatic block");
+        }
       }
-    }
-    check(matmuls == 1, "both roots share one matmul");
-  });
+      check(matmuls == 1, "matmul executes once");
+    });
 }
 } // namespace
 

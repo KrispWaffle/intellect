@@ -6,7 +6,8 @@ schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
 reductions. Everything except tree sum/mean keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-`Default` selects CPU matmul output blocks using provisional shape thresholds.
+`Default` selects CPU matmul output blocks using separate C and LLVM shape rules
+calibrated on one machine. Eligible CPU blocks take priority over bias fusion.
 CPU reduction blocks and staged CUDA reductions remain explicit only. `Default`
 also selects exact min/max tree reductions on CUDA; only the opt-in `Fast` mode
 selects reassociated tree sums.
@@ -35,11 +36,12 @@ setting makes host input values resident. The schedule modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
-- `Default`: fuses a direct matmul bias epilogue, single-consumer elementwise
-  reduction inputs, and same-shape reduction epilogues on every backend. On CUDA only,
-  it also selects the strict tile for large ordinary 2D matmuls and exact tree
-  reductions for min/max. On C and LLVM it selects output blocks for eligible
-  2D matmuls. Assembly stays scalar. Results match `Baseline` bit for bit.
+- `Default`: fuses eligible direct matmul bias epilogues, single-consumer
+  elementwise reduction inputs, and same-shape reduction epilogues. On C and LLVM,
+  eligible 2D matmul output blocks take priority over bias fusion, leaving the
+  add separate. On CUDA, it selects the strict tile for large ordinary 2D matmuls
+  and exact tree reductions for min/max. Assembly stays scalar. Results match
+  `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. On C, LLVM and assembly it equals `Default`.
@@ -118,8 +120,8 @@ why a stage is scalar:
 | `strict 16x16x16 matmul` | tiled automatically |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
-| `matmul below provisional CPU block thresholds` | CPU shape misses both provisional entries |
-| `provisional CPU matmul block threshold` | CPU block4 or block8 selected automatically |
+| `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
+| `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 
 A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -139,7 +141,14 @@ following hold:
 - the ADD has the matmul's output shape, so the bias broadcasts into it;
 - the matmul has no other consumer in the graph;
 - the bias is a leaf (input or scalar constant) or a value the `Baseline` plan
-  already materializes.
+  already materializes;
+- on C or LLVM, the matmul does not qualify for automatic
+  [CPU output blocking](#cpu-matmul-selection).
+
+Qualifying CPU matmuls keep a blocked matmul stage and a separate add. Smaller
+or ineligible matmuls retain fusion when the other conditions hold. CUDA and
+assembly bias fusion are unchanged. Explicit legal fused scalar plans remain
+accepted even at shapes where automatic selection prefers blocking.
 
 The fused stage computes the complete matmul (seeded with +0, ascending K),
 then performs one rounded add in the original operand order. Chained matmul
@@ -167,7 +176,7 @@ prologue fusion without this CUDA Default cost guard.
 
 Reduction, matmul, reshape, and permute boundaries remain separate. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming
-loop; the earlier reduction stays materialized. Existing matmul bias fusion is
+loop; the earlier reduction stays materialized. Eligible matmul bias fusion is
 retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;
 explicit CPU output blocks and CUDA reduction-block schedules require materialized
 inputs. Baseline is unchanged. Default preserves the rounded operations and strict
@@ -244,24 +253,45 @@ bitwise against the same host references as the scalar schedule.
 ## CPU matmul selection
 
 For `[M,K] * [K,N]`, `Default` and `Fast` select the first matching entry in
-`cpu_matmul_block_thresholds` in `src/schedule.cpp`. All three minimum dimensions
-in an entry must match. The entries are ordered from block8 to block4:
+the backend's table in [src/schedule.cpp](../src/schedule.cpp). Every condition
+in an entry must match. Both tables try block8 before block4, then use scalar.
 
-| Schedule | Minimum M | Minimum K | Minimum N |
-|---|---:|---:|---:|
-| block8 | 32 | 128 | 64 |
-| block4 | 8 | 64 | 32 |
-| scalar | otherwise | otherwise | otherwise |
+The C table is `c_matmul_block_thresholds`:
 
-These values are **provisional and unmeasured**. Final thresholds are pending
-perf scout's lyrica sweep. No speedup is claimed for this policy. Tune the one
-table after measuring the crossovers, then update the boundary tests and this
-table together.
+| Schedule | Minimum M | Minimum K | Minimum N | N alignment |
+|---|---:|---:|---:|---|
+| block8 | 32 | 256 | 512 | `N % 8 == 0` |
+| block4 | 8 | 64 | 8 | Any |
+| scalar | otherwise | otherwise | otherwise | Any |
 
-Only C and LLVM use this rule, and only for unfused, nonempty ordinary 2D
-matmuls with positive K. Vector and batched matmuls, fused bias stages, and CPU
-reductions keep their existing scalar schedules. `Baseline` remains the public
-default and stays scalar. CUDA selection is unchanged.
+The LLVM table is `llvm_matmul_block_thresholds`:
+
+| Schedule | Minimum M | Minimum K | Minimum N | N alignment |
+|---|---:|---:|---:|---|
+| block8 | 8 | 64 | 8 | `N % 8 == 0` |
+| block4 | 8 | 8 | 16 | Any |
+| scalar | otherwise | otherwise | otherwise | Any |
+
+Automatic block8 selection requires N to be divisible by eight. An unaligned N
+falls through to block4 if its conditions hold, then scalar. This alignment
+rule controls selection only. Explicit block8 plans still support scalar tails.
+The `9x21x13` matmul stays scalar on both backends.
+
+Only nonempty ordinary 2D matmuls with positive K qualify. Fusion selection and
+stage selection use the same internal CPU policy. A qualifying matmul stays
+blocked when followed by a bias add, with the add in a separate stage. Smaller
+or ineligible matmuls remain eligible for [direct bias fusion](#direct-bias-fusion).
+Fused CPU matmul stages themselves stay scalar. Vector and batched matmuls and
+CPU reductions retain their existing automatic scalar schedules. `Baseline`
+remains the public default and stays scalar. CUDA selection is unchanged.
+
+The tables use recommendations from the October 29 and 30, 2026 lyrica sweep.
+Calibration covered one Windows Ryzen 7 7800X3D host with clang 23.1.4 for both
+generated backends.
+The sweep compared forced schedules on an earlier PR head. It did not time
+this automatic policy implementation or establish exact crossover boundaries
+on other machines. See the [CPU calibration evidence](benchmarks.md#cpu-matmul-calibration-on-lyrica)
+for the measured scope, bias comparisons, and noise limits.
 
 ## Explicit CPU output blocks
 
@@ -286,9 +316,10 @@ Full blocks use the requested width; remaining outputs use the scalar tail.
 An output smaller than the block is legal and can render exactly the scalar
 source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
 batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
-does not accept CPU blocks. Fused CPU blocks are unsupported. For matmul plus
-bias, start from `Baseline` to block the separate matmul stage rather than the
-`Default` fused ADD stage.
+does not accept CPU blocks. Fused CPU blocks are unsupported. To force blocking
+for matmul plus bias, start from `Baseline`, which keeps the matmul and add
+separate even where `Default` would fuse them. Automatic `Default` already keeps
+these stages separate at shapes that qualify for CPU blocking.
 
 This complete example requests block8 on a known legal C matmul:
 
@@ -990,8 +1021,9 @@ workload/backend/schedule rows. CUDA forward compile wall ranged from 51.24 to
 repeated compile benchmarks or measured per-policy compile improvements.
 Reference, codegen, first-call and warm timings remain separate in the CSVs.
 
-Those measurements did not establish automatic crossover thresholds. The
-[provisional CPU matmul policy](#cpu-matmul-selection) still awaits calibration.
+Those measurements did not establish automatic crossover thresholds. The later
+[lyrica CPU sweep](benchmarks.md#cpu-matmul-calibration-on-lyrica) informed the
+current [CPU matmul policy](#cpu-matmul-selection) on one Windows machine.
 Pinned-clock crossovers, native Linux performance and kernel-only CPU latency
 remain unestablished. Step 6
 provides explicit synchronous [device residency](cuda.md#device-resident-execution)

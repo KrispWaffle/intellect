@@ -80,8 +80,8 @@ struct Graph {
   }
 
   Value blocked_matmul() {
-    max_elements = 65 * 33;
-    const auto a = input({9, 65}), b = input({65, 33});
+    max_elements = 9 * 65;
+    const auto a = input({9, 65}), b = input({65, 8});
     return add(matmul(a.tensor, b.tensor), host_matmul(a.host, b.host),
                "matmul " + name(a) + "," + name(b));
   }
@@ -225,7 +225,8 @@ int main(int argc, char **argv) {
             if (blocked) {
               check(generated.plan.stages.size() == 1, context + " one matmul stage");
               const auto &stage = generated.plan.stages[0];
-              const int width = schedule == ScheduleMode::Default && backend != genType::ASM ? 4 : 0;
+              const int width = schedule == ScheduleMode::Baseline ? 0 :
+                  backend == genType::C ? 4 : backend == genType::LLVM ? 8 : 0;
               check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
                         stage.schedule.output_block == width,
                     context + " automatic matmul block");
