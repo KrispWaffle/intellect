@@ -25,8 +25,8 @@ Compile and run C++ programs, inspect kernels, and run benchmarks.
 
 Commands:
   run TARGET       execute a kernel or program (also: intellect TARGET)
-  emit TARGET      generate source from a kernel graph
-  bench TARGET     time a kernel or run an existing benchmark
+  emit TARGET      emit a graph or capture a program's kernel source
+  bench TARGET     time kernel calls or run an existing benchmark
   list             list built-in kernels, examples, and benchmarks
 
 Examples:
@@ -75,24 +75,37 @@ For built-in kernels and files defining TensorPtr intellect_kernel() only:
   } else if (command == "emit") {
     std::cout << R"(Usage: intellect emit [options] <kernel>
 
-Generate source from a built-in kernel or a C++ file defining
-TensorPtr intellect_kernel(). Programs with main() run themselves;
-use their C++ API calls to generate source.
+For main() programs, run the program and capture the kernels it compiles.
+The program chooses its backend and device. Its output goes to stderr.
+Program arguments go after the filename. This executes program side effects
+and requires the program's runtime compiler and device.
+
+For built-in kernels and TensorPtr intellect_kernel() files, generate source
+without running the kernel.
 
 Source options:
   --output FILE    write source to a file (default: stdout)
+
+For graph-only targets (not main() programs):
 )";
   } else if (command == "bench") {
     std::cout << R"(Usage: intellect bench [options] <kernel>
        intellect bench <benchmark> [benchmark arguments...]
 
-Time a built-in kernel or a C++ file defining TensorPtr intellect_kernel(),
-or run a named benchmark. Use 'intellect list' to find benchmark names.
+For main() programs, repeat each main-thread run()/run_into() call with its
+actual device and bound inputs. Print one CSV row per call. The program runs
+normally, including side effects; its output goes to stderr.
+Program arguments go after the filename. Compilation and printing are untimed.
+
+Also supports built-in kernels, TensorPtr intellect_kernel() files, and named
+benchmarks. Use 'intellect list' to find benchmark names.
 Named benchmarks own their options: intellect bench cpu_schedule --help
 
-For kernel graphs only:
+Sampling options for programs and kernel graphs:
   --warmups N      untimed calls before sampling (default 3)
   --samples N      timed calls (default 15)
+
+For graph-only targets (not main() programs):
 )";
   }
   if (command == "run" || command == "bench") {
@@ -225,6 +238,7 @@ int main(int argc, char **argv) try {
       std::find(kernel_args.begin(), kernel_args.end(), "--run") != kernel_args.end())
     return usage_error("--example and --run belong to the legacy interface; use a command and target");
   const bool has_kernel_options = !kernel_args.empty();
+  const auto program_options = kernel_args;
   for (size_t n = 0; n + 1 < kernel_args.size(); ++n) {
     if (kernel_args[n] != "--device") continue;
     const auto device = kernel_args[n + 1];
@@ -262,6 +276,7 @@ int main(int argc, char **argv) try {
                                  "--config", INTELLECT_RUNNER_CONFIG};
     args.insert(args.end(), runner_args.begin(), runner_args.end());
     args.insert(args.end(), {"--command", command});
+    for (const auto &arg : program_options) args.push_back("--program-arg=" + arg);
     for (const auto &arg : kernel_args) args.push_back("--kernel-arg=" + arg);
     args.insert(args.end(), {"--source", fs::absolute(path).string(), "--"});
     args.insert(args.end(), tail.begin(), tail.end());

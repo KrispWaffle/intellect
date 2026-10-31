@@ -48,7 +48,7 @@ if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     endif()
 endif()
 
-set(runner_links "$<TARGET_FILE:intellect_kernel_driver>" "$<TARGET_FILE:intellect_cli_kernel>"
+set(runner_links "$<TARGET_FILE:intellect_source_capture>" "$<TARGET_FILE:intellect_kernel_driver>" "$<TARGET_FILE:intellect_cli_kernel>"
     "$<TARGET_FILE:intellect_core>")
 set(runner_libraries ${runner_links})
 if(WIN32)

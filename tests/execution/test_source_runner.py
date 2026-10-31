@@ -1,5 +1,7 @@
 """Run real C++ programs and kernels, including dependency cache invalidation."""
 import argparse
+import csv
+import io
 import os
 from pathlib import Path
 import subprocess
@@ -68,7 +70,62 @@ def main():
         result = run(program, *tail, code=23, error="cache miss")
         assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
         run("run", program, *tail, code=23, error="cache hit")
-        run("emit", program, code=2, error="main() programs accept run")
+        run("emit", program, code=23)
+        program.write_text('int main() {}\n')
+        run("emit", program, code=1, error="no kernels captured")
+        run("bench", program, code=1, error="no kernels captured")
+
+        program.write_text('#include "intellect.hpp"\n#include <iostream>\n'
+                           'int main(int argc, char **argv) {\n'
+                           'auto a = tensor({3}, {1,2,3});\n'
+                           'auto b = tensor({3}, {10,20,30});\n'
+                           'auto kernel = JitKernel::compile(a + b);\n'
+                           'for (auto v : kernel.run()) std::cout << v << " ";\n'
+                           'std::cout << "\\n";\n'
+                           'if (argc > 1) {\n'
+                           'auto next = Kernel::compile(a * b);\n'
+                           'std::vector<float> result(3); next.run_into(result);\n'
+                           'std::vector<float> replacement{4,5,6};\n'
+                           'for (auto &binding : next.generated().bindings)\n'
+                           'if (binding.input == a) next.bind_input(binding.argument_index, replacement);\n'
+                           'next.run_into(result);\n'
+                           'for (auto v : result) std::cout << v << " ";\n'
+                           '}\n}\n')
+        run(program, output="11 22 33")
+        emitted = run("emit", program, output="void kernel(", error="11 22 33")
+        assert "11 22 33" not in emitted.stdout
+        saved = root / "saved.c"
+        assert not run("emit", "--output", saved, program).stdout
+        assert saved.read_text() == emitted.stdout
+        rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "0",
+                                                 program, error="11 22 33").stdout)))
+        assert len(rows) == 1 and rows[0]["samples"] == "2" and rows[0]["output_elements"] == "3", rows
+        rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "1",
+                                                 program, "multi", error="40 100 180").stdout)))
+        assert [r["call"] for r in rows] == ["1", "2", "3"], rows
+        assert run("emit", program, "multi").stdout.count("// Captured kernel") == 2
+        run("bench", "--device", "cuda", program, code=2, error="choose the device and backend")
+        run("bench", "--device", "cpu", program, code=2, error="choose the device and backend")
+        run("emit", "--emit", "llvm", program, code=2, error="choose the device and backend")
+        run("bench", "--samples", "0", program, code=2, error="out of range")
+        original = program.read_text()
+        program.write_text(original.replace('std::cout << "\\n";',
+                           'try { std::vector<float> bad(1); kernel.run_into(bad); } catch (...) {}'))
+        run("bench", "--samples", "1", program, output="1,kernel,c,1,3,")
+        program.write_text(original.replace('std::cout << "\\n";', 'std::exit(0);'))
+        run("bench", "--samples", "1", program, output="1,kernel,c,1,3,")
+        program.write_text(original)
+        program.write_text(program.read_text().replace('std::cout << "\\n";', 'return 17;'))
+        assert not run("emit", program, code=17).stdout
+        assert not run("bench", program, code=17).stdout
+        program.write_text('struct Op {}; int main() { Op op; }\n')
+        run(program)
+        program.write_text('#include "jit_internal.hpp"\nint main() {\n'
+                           'jit_detail::ProgramModule module({}, {}); }\n')
+        run("emit", program, code=1, error="does not support Program execution")
+        run("bench", program, code=1, error="does not support Program execution")
+        program.write_text(program.read_text().replace('; }', '; return 23; }'))
+        run("bench", program, code=23, error="does not support Program execution")
         bad_config = root / "bad.toml"
         text = args.config.read_text()
         lines = [line if not line.startswith("compiler_version =") else 'compiler_version = "not-installed"'

@@ -1,4 +1,5 @@
 #include "jit.hpp"
+#include "source_capture.hpp"
 #include "jit_internal.hpp"
 #include "render/codegen.hpp"
 #include <algorithm>
@@ -772,6 +773,7 @@ struct jit_detail::ProgramModule::Impl {
 jit_detail::ProgramModule::ProgramModule(
     std::span<const GeneratedKernel *const> kernels, const JitOptions &options)
     : impl(std::make_unique<Impl>()) {
+  if (source_capture::on_unsupported) source_capture::on_unsupported("Program execution");
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   if (kernels.empty())
@@ -923,6 +925,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) 
   impl->module.load(module);
   impl->entry = impl->module.symbol(entry);
   impl->replacements.resize(kernel.bindings.size());
+  if (source_capture::on_compile) source_capture::on_compile(kernel);
   impl->kernel = std::move(kernel);
   return JitKernel(std::move(impl));
 }
@@ -970,6 +973,12 @@ void JitKernel::reset_inputs() {
 }
 
 void JitKernel::run_into(std::span<float> output) const {
+  if (source_capture::on_run) {
+    source_capture::on_run(generated(), this, [](const void *object, std::span<float> values) {
+      static_cast<const JitKernel *>(object)->run_into(values);
+    }, output);
+    return;
+  }
   const Impl &k = checked();
   const auto &bindings = k.kernel.bindings;
   const BufferBinding &out = bindings.back();

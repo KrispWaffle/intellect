@@ -43,7 +43,40 @@ runs the existing throughput benchmark. Its `--reports` option bounds the run.
 A file with `main()` compiles and runs as an ordinary program. Its arguments,
 standard streams, and exit status pass through. The program chooses its own
 device and execution settings through the C++ API. Use `run` or the shorthand.
-`emit` and `bench` require a kernel file or a matching built-in target.
+`emit` and `bench` also accept ordinary programs. No exported kernel hook is needed:
+
+```sh
+intellect examples/program_kernel.cpp
+intellect emit --output kernel.c examples/program_kernel.cpp
+intellect bench --warmups 5 --samples 30 examples/program_kernel.cpp
+```
+
+For a program with `main()`, both commands **execute the program**, including
+file writes and other side effects. `emit` captures source from each successful
+kernel compilation. Unlike graph-only emission, this needs the program's runtime
+compiler and, for CUDA programs, its GPU. Device and backend remain choices in
+the program; graph override flags such as `--device` and `--emit` are rejected.
+Program arguments go after the filename. Program stdout is redirected to stderr;
+only captured source or benchmark CSV goes to stdout, after a successful exit.
+Nonzero exit codes pass through without publishing partial results.
+
+`bench` intercepts each main-thread `run()` or `run_into()` call through
+`JitKernel`, `CudaJitKernel`, or `Kernel`. It runs the call once for a reference,
+then performs the requested warmups and timed samples with the actual input
+bindings and device. It checks repeat results outside timing and returns those
+results to the program. CSV contains one row per intercepted call, so two calls
+with different bindings produce two rows. Compilation, program printing, and
+capture file writes are outside timing. CUDA timings include synchronous host
+transfers. Repeats can change diagnostic counters such as CUDA graph statistics.
+Long-running loops are multiplied by the warmup and sample counts.
+
+Capture is currently limited to the main thread. Worker-thread kernels are not
+recorded. Program/resident execution is unsupported. Benchmarking CUDA device-buffer
+or batched execution is also unsupported; the command reports an error after
+the program exits instead of publishing partial results. No captured kernels is an error. Multiple
+emitted kernels are separated by comments and may reuse symbol names; treat them
+as separate source units. CUDA capture records the artifact at compilation,
+before any first-run autotuning changes. Ordinary `run` does not enable capture.
 
 A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
 
@@ -64,8 +97,8 @@ calls. CUDA calls include synchronous transfers. Repeated-output checks do
 not provide an independent numerical reference for a user-supplied kernel.
 Use the existing benchmark targets for controlled performance comparisons.
 
-The runner force-includes `kernel_entry.hpp` so an incompatible hook signature
-fails to compile. It inspects the compiled object's symbols to select the
+The runner force-includes a capture bootstrap and `kernel_entry.hpp`, so an
+incompatible hook signature fails to compile. It inspects object symbols to select the
 program or kernel path. A file defining both uses `main()`.
 
 `--device cpu`, `--device cuda`, and `--device cuda:N` select execution.

@@ -249,6 +249,8 @@ intellect run matmul
 intellect run basic
 intellect bench cpu_schedule --help
 intellect examples/user_kernel.cpp
+intellect emit examples/program_kernel.cpp
+intellect bench --samples 30 examples/program_kernel.cpp
 intellect --emit cuda emit examples/user_kernel.cpp
 ```
 

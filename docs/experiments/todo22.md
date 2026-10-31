@@ -3,7 +3,8 @@
 The goal is to explore Intellect as one command for examples, benchmark workers,
 ordinary C++ programs, and user-defined kernels. This branch implements the five
 core parts of TODO item 22. It is an experiment, not a merge proposal. Optional
-`.ix` text graphs and capture are outside this prototype.
+`.ix` text graphs are outside this prototype. The follow-up adds automatic
+kernel capture for ordinary C++ programs, described below.
 
 ```powershell
 build/debug/Debug/intellect.exe list
@@ -37,7 +38,8 @@ The existing CLI harness now accepts a positional kernel target. README and
 the CLI, build, and benchmark guides describe the experiment.
 
 The `/how` pass traced the old CLI into `generate()` and `Kernel::compile()`.
-The tensor compiler and execution implementations did not need changes.
+The tensor compiler's numerical behavior is unchanged. The capture follow-up
+adds optional callbacks at native/CUDA compilation and host execution boundaries.
 The native dispatcher calls embedded tasks directly, once per process.
 Standalone examples remain available because existing capture scripts expect
 executable paths. `matmul_bench_aot` is unchanged apart from its shared source's
@@ -176,3 +178,74 @@ two explanatory comments; no application behavior was changed for comment style.
 Grok exploration and the bundled `deslop` and `control-cli` helpers were unavailable.
 Local code tracing, direct CLI execution, and the independent review supplied
 the corresponding evidence for this prototype.
+
+## Ordinary program capture follow-up
+
+`intellect emit examples/program_kernel.cpp` and
+`intellect bench --samples 30 examples/program_kernel.cpp` now work on an
+ordinary `main()` using `JitKernel::compile`, without an exported hook. The
+example prints `11 22 33` in normal execution. `Kernel` and `CudaJitKernel`
+host execution are covered too.
+
+The runner force-includes a small startup declaration rather than renaming
+`main`. This preserves implicit successful returns, argv, and `std::exit`.
+Private environment values activate capture only in the child process and are
+cleared there before it can spawn children. Compile callbacks collect source;
+run callbacks repeat the actual call while its input bindings and output buffer
+remain alive. Normal execution leaves the thread-local callbacks unset.
+Each benchmark call performs a reference execution, warmups, and timed samples.
+The reference preserves ordinary exception handling; repeat failures are capture
+errors. Reporting, comparisons, and program printing are outside the timed calls.
+
+Both commands execute the program and its side effects. The parent redirects
+program stdout to stderr, then publishes the capture only after successful exit.
+Nonzero exit codes are preserved. These commands respect the program's device
+and backend instead of applying graph-only overrides. Main-thread capture is the
+current scope; optimized Program execution is unsupported, as are device-buffer
+and batched CUDA calls under `bench`. Unsupported paths produce a diagnostic
+instead of a partial successful report. See the CLI guide for detailed limits.
+
+The focused tests exercise multiple kernels and calls, rebound inputs, implicit
+return, `std::exit`, ordinary caught errors, unsupported execution, output files,
+argument forwarding, no-kernel programs, and failed programs. Independent review
+caught unnecessary headers in the forced include and incorrect handling of
+ordinary caught exceptions; both were corrected.
+
+Final verification passed 83 Debug tests with five CUDA-disabled skips, plus
+all three Clang Release CLI suites. The latest CUDA Release executable captured
+source and benchmark rows for ordinary CPU and GPU programs returning
+`11 22 33`. An intermediate test run was invalidated by edits while it ran;
+the full final run after rebuilding passed in 232.53 seconds.
+
+Disabled capture overhead was checked against the saved main build using the
+same MSVC Release/Clang C worker configuration above. Five alternating processes
+per side ran each shape, with two warmups, nine samples, and 3 ms target batches.
+All 540 sample batches passed reference checks; generated C was byte-identical.
+The observed ranges overlap in every schedule. These measurements resolve no
+regression; they do not prove equivalence.
+
+| Shape and schedule | Main median (range), microseconds | Capture-capable median (range), microseconds |
+| --- | --- | --- |
+| 1x1x1 scalar | 0.268213 (0.261987-0.277490) | 0.264087 (0.263159-0.276196) |
+| 1x1x1 block4 | 0.269629 (0.262695-0.276953) | 0.267749 (0.263184-0.278613) |
+| 1x1x1 block8 | 0.267529 (0.261572-0.276245) | 0.263477 (0.263208-0.275513) |
+| 64x64x64 scalar | 108.281 (107.807-108.482) | 109.811 (108.164-110.800) |
+| 64x64x64 block4 | 105.925 (105.175-106.526) | 105.475 (104.989-105.579) |
+| 64x64x64 block8 | 105.904 (105.611-107.726) | 105.304 (104.796-105.710) |
+
+Whole-process medians were 3048/3046 ms for main/prototype on the tiny shape
+and 3091/3108 ms on the larger shape. Ranges also overlap: 3019-3197/3037-3080
+ms and 3087-3116/3103-3134 ms. Those paths include compilation and validation.
+Initial machine load was 34% after our builds/tests ended; alternating order
+limits drift bias but does not remove external noise. A separate tiny-workload
+CPU profile observed a median 0.928 busy cores during active intervals,
+consistent with the sequential host call loop. The one-element case stresses
+allocation and call overhead rather than useful arithmetic; the larger case
+uses the same compute-bound kernel as the initial comparison. No causal speed
+claim is made from these samples. The overlay remained enabled.
+
+Local raw CSV, emitted source, and summaries are in
+`build/todo22/capture-perf-1x1x1` and `capture-perf-64x64x64`; the runner is
+`build/todo22/measure_capture.py`. The separate profile and validation logs
+use the `capture-` prefix in that directory. `/benchmark-checklist` was applied
+before capture and reporting.

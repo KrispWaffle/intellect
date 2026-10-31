@@ -129,7 +129,7 @@ def build(source, config_path, config, cache, env, identity, verbose):
         command = [config["cxx"], *config["flags"]]
         command += [("/I" if msvc else "-I") + p for p in config["includes"]]
         command += [("/D" if msvc else "-D") + p for p in config["definitions"]]
-        command += (["/FIkernel_entry.hpp"] if msvc else ["-include", "kernel_entry.hpp"])
+        command += (["/FIsource_capture_entry.hpp"] if msvc else ["-include", "source_capture_entry.hpp"])
         if msvc:
             command += ["/nologo", "/c", str(source), "/Fo" + str(obj), "/sourceDependencies", str(deps)]
         else:
@@ -174,12 +174,51 @@ def build(source, config_path, config, cache, env, identity, verbose):
             shutil.rmtree(temporary)
 
 
+def capture_program(executable, command, options, tail, env):
+    values = {"--warmups": "3", "--samples": "15"}
+    allowed = {"--output"} if command == "emit" else {"--warmups", "--samples"}
+    iterator = iter(options)
+    for option in iterator:
+        if option not in allowed:
+            raise UsageError(f"{option} does not apply to main() programs; choose the device and backend in your code")
+        value = next(iterator, None)
+        if value is None:
+            raise UsageError(f"{option} needs a value")
+        if option in ("--warmups", "--samples"):
+            minimum = 0 if option == "--warmups" else 1
+            if not value.isascii() or not value.isdecimal() or not minimum <= int(value) <= 10000:
+                raise UsageError(f"{option} is out of range")
+        values[option] = value
+    with tempfile.TemporaryDirectory(prefix="intellect-capture-") as directory:
+        report = Path(directory) / "report"
+        env.update(INTELLECT_CAPTURE_MODE=command, INTELLECT_CAPTURE_REPORT=str(report),
+                   INTELLECT_CAPTURE_WARMUPS=values["--warmups"],
+                   INTELLECT_CAPTURE_SAMPLES=values["--samples"])
+        result = subprocess.run([str(executable), *tail], env=env, stdout=sys.stderr)
+        error = report.with_suffix(".error")
+        if result.returncode:
+            if error.exists():
+                print("intellect: " + error.read_text(), file=sys.stderr)
+            return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        if error.exists():
+            raise RuntimeError(error.read_text())
+        if not report.exists() or not report.stat().st_size:
+            raise RuntimeError("no kernels captured on the main thread; emit needs compile(), bench needs run() or run_into()")
+        if "--output" in values:
+            shutil.copyfile(report, values["--output"])
+        else:
+            sys.stdout.flush()
+            sys.stdout.buffer.write(report.read_bytes())
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--cache-dir", type=Path)
     parser.add_argument("--command", choices=["run", "emit", "bench"], required=True)
     parser.add_argument("--kernel-arg", action="append", default=[])
+    parser.add_argument("--program-arg", action="append", default=[])
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("args", nargs=argparse.REMAINDER)
@@ -188,12 +227,17 @@ def main():
     config_path = args.config.resolve(strict=True)
     config = load_generated_manifest(config_path)
     env = compiler_environment(config)
+    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES"):
+        env.pop("INTELLECT_CAPTURE_" + name, None)
     identity = compiler_identity(config, env)
     cache = (args.cache_dir or config_path.parent / "source-cache").resolve()
     executable, kind = build(source, config_path, config, cache, env, identity, args.verbose)
-    if kind == "program" and (args.command != "run" or args.kernel_arg != ["--run"]):
-        raise UsageError("main() programs accept run and trailing program arguments; kernel options require intellect_kernel()")
     tail = args.args[1:] if args.args[:1] == ["--"] else args.args
+    if kind == "program":
+        if args.command != "run":
+            return capture_program(executable, args.command, args.program_arg, tail, env)
+        if args.program_arg:
+            raise UsageError("kernel options do not apply to main() programs; choose execution settings in your code")
     if kind == "kernel" and tail:
         raise UsageError("kernel targets take no arguments after the target; put kernel options before it")
     kernel_args = args.kernel_arg if kind == "kernel" else []
