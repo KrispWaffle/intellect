@@ -72,6 +72,7 @@ int main(int argc, char **argv) try {
       std::cout << "Speedup (Baseline / Default): " << baseline_ms / ms << "x\n";
   }
   std::cout << "Both schedules passed\n";
+  return 0;
 } catch (const std::exception &e) {
   std::cerr << "schedule: " << e.what() << "\n";
   return 1;

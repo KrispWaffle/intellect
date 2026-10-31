@@ -1,0 +1,61 @@
+"""Exercise the command boundary, embedded tasks, and source-only kernels."""
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True)
+    parser.add_argument("--cc", required=True)
+    parser.add_argument("--scratch", required=True, type=Path)
+    args = parser.parse_args()
+    args.scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
+        def run(*argv, code=0, output=None, error=None):
+            result = subprocess.run([args.cli, *map(str, argv)], cwd=directory,
+                                    capture_output=True, text=True, timeout=60)
+            assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
+            if output is not None:
+                assert output in result.stdout, (argv, result.stdout)
+            if error is not None:
+                assert error in result.stderr, (argv, result.stderr)
+            return result
+
+        listing = run("list", output="cpu_schedule").stdout
+        for name in ("simple", "mnist", "viz", "pytorch", "matmul"):
+            assert name in listing
+        run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
+        run("--compiler", args.cc, "reduction", output="6 15")
+        run("--emit", "cuda", "emit", "matmul", output="__global__")
+        run("--device", "cuda:2", "emit", "matmul", output="__global__")
+        run("--device", "cpu", "--emit", "cuda", "run", "matmul", code=2, error="conflicts")
+        run("--device", "cuda", "--emit", "c", "emit", "matmul", code=2, error="conflicts")
+        run("--device", "cuda:-1", "emit", "matmul", code=2, error="nonnegative")
+        run("emit", "--name", "demo", "neuron", output="void demo(")
+        run("run", "basic", output="arg3: out")
+        run("basic", "unexpected", code=2, error="takes no arguments")
+        run("run", "execution", "--help", output="usage:")
+        run("bench", "cpu_schedule", "--self-test", output="passed")
+        run("bench", "cpu_schedule", "--self-test", "--inject-failure", "checker", code=1)
+        run("bench", "--compiler", args.cc, "--samples", "2", "--warmups", "0", "reduction",
+            output="samples,output_elements,median_ms")
+        run("emit", "simple", code=2, error="requires a kernel")
+        run("run", code=2, error="missing target")
+        run("list", "extra", code=2)
+        run("--unknown", "basic", code=2)
+        run("absent-task", code=2, error="unknown target")
+        run("run", "matmul", "--example", "neuron", code=2, error="after the target")
+        run("--samples", "2", "run", "matmul", code=2, error="require bench")
+        Path(directory, "list").write_text("unsupported extensions do not shadow commands")
+        run("list", output="cpu_schedule")
+        Path(directory, "basic").write_text("unsupported extensions do not shadow tasks")
+        run("basic", output="arg3: out")
+        Path(directory, "unknown.txt").write_text("unsupported")
+        run("unknown.txt", code=2, error="unsupported file extension")
+    print("task CLI checks passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -11,4 +11,5 @@ int main() {
   for (float value : result)
     std::cout << value << ' ';
   std::cout << '\n';
+  return 0;
 }

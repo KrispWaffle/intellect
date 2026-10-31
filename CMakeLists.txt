@@ -112,8 +112,17 @@ foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
     endif()
 endforeach()
 
+add_library(intellect_cli_kernel STATIC src/cli_kernel.cpp)
+target_link_libraries(intellect_cli_kernel PUBLIC intellect::intellect)
+add_library(intellect_kernel_driver STATIC src/kernel_driver.cpp)
+target_link_libraries(intellect_kernel_driver PUBLIC intellect_cli_kernel)
+
 add_executable(intellect src/main.cpp)
 target_link_libraries(intellect PRIVATE intellect::intellect)
+target_link_libraries(intellect PRIVATE intellect_cli_kernel)
+add_dependencies(intellect intellect_kernel_driver)
+include(cmake/Tasks.cmake)
+include(cmake/SourceRunner.cmake)
 intellect_configure_cuda_target(intellect)
 set_target_properties(intellect PROPERTIES CXX_EXTENSIONS OFF)
 

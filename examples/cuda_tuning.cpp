@@ -193,4 +193,5 @@ int main(int argc, char **argv) {
     std::cerr << "cuda_tuning: " << e.what() << '\n';
     return 1;
   }
+  return 0;
 }

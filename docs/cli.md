@@ -1,5 +1,100 @@
 # Command line
 
+## Unified CLI prototype
+
+The experimental task runner accepts a C++ file or a built-in target:
+
+```sh
+intellect list
+intellect run matmul
+intellect --emit llvm emit matmul
+intellect run basic
+intellect bench cpu_schedule --backend c --matmul 64x64x64
+intellect examples/user_kernel.cpp
+intellect --device cuda run examples/user_kernel.cpp
+intellect --device cuda emit examples/user_kernel.cpp
+intellect --samples 20 bench examples/user_kernel.cpp
+```
+
+These commands assume the build's `intellect` executable is on PATH.
+`intellect TARGET` is shorthand for `intellect run TARGET`. C++ files with a
+supported extension take precedence over commands and tasks. `.cpp`, `.cc`, and
+`.cxx` are supported. Other file extensions have no handler. `run`, `emit`, `bench`, and `list`
+are recognized before built-in task names.
+
+Intellect options go before the target, either before or after the command.
+Every argument after a program or benchmark target passes to it unchanged. For example,
+`intellect run execution --help` shows the execution example's help.
+Use `intellect --help` for Intellect's options.
+Kernel factories take no arguments. Kernel targets reject trailing arguments;
+their options must precede the target.
+
+`list` groups built-in kernels, examples, and benchmarks. Examples keep their
+source-file names without `.cpp`. Benchmarks use `matmul`, `cpu_schedule`,
+`cuda`, `cuda_matmul`, `cuda_residency`, and `pytorch` after `bench`.
+For example, `run matmul` runs the small built-in graph, while `bench matmul`
+runs the existing throughput benchmark. Its `--reports` option bounds the run.
+`bench cpu_schedule --help` describes the finite CPU schedule benchmark.
+
+### C++ files
+
+A file with `main()` compiles and runs as an ordinary program. Its arguments,
+standard streams, and exit status pass through. Use `run` or the shorthand.
+`emit` and `bench` require a kernel file or a matching built-in target.
+
+A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
+
+```cpp
+#include "intellect.hpp"
+#include "kernel_entry.hpp"
+
+TensorPtr intellect_kernel() {
+    return tensor({3}, {1, 2, 3}) * tensor(2.0f);
+}
+```
+
+`intellect kernel.cpp` prints `2 4 6`. `emit` prints its generated source.
+`bench` compiles the kernel once, checks repeated outputs, and prints CSV with
+the median, minimum, and maximum whole-call latency in milliseconds.
+Generation, compilation, warmups, and output checking are outside the timed
+calls. CUDA calls include synchronous transfers. Repeated-output checks do
+not provide an independent numerical reference for a user-supplied kernel.
+Use the existing benchmark targets for controlled performance comparisons.
+
+The runner force-includes `kernel_entry.hpp` so an incompatible hook signature
+fails to compile. It inspects the compiled object's symbols to select the
+program or kernel path. A file defining both uses `main()`.
+
+`--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
+CUDA selects CUDA source generation as well. `emit --device cuda` works without
+a GPU or CUDA-enabled build. The legacy numeric device spelling remains valid.
+
+CMake writes `build/<preset>/<configuration>/intellect.toml`. It records the
+C++ compiler identity, flags, headers, link inputs, CUDA runtime directories,
+and JIT compiler defaults. File execution uses that exact build's library.
+It requires Python 3.9+, the recorded toolchain, and the build tree.
+Built-in commands do not need Python. GCC and Clang use `-MMD` dependencies.
+MSVC uses `/sourceDependencies` and the recorded `vcvarsall.bat` to prepare its
+Developer Prompt environment.
+
+`--config FILE` selects a different generated manifest. `--cache-dir DIR`
+overrides the default `source-cache` directory next to that manifest.
+`--verbose` reports cache hits and compiler commands on stderr. Cache keys
+include source contents, manifest, compiler identity, runner implementation,
+linked libraries, and dependency contents. Header changes invalidate a hit
+even if their size and timestamp stay unchanged. Published executables are
+immutable, so concurrent invocations do not overwrite a running program.
+There is no automatic cache eviction in this prototype.
+
+The manifest accepts the flat, JSON-compatible TOML values emitted by CMake.
+It is a build artifact, not a general-purpose project configuration format.
+Windows arguments outside the current system code page, installed relocatable
+packages, multiple user translation units, AppleClang, clang-cl, and `.ix`
+capture are not covered. AppleClang and clang-cl file runs fail with an explicit
+unsupported-toolchain error; built-in commands remain available.
+
+## Legacy kernel commands
+
 `build/debug/intellect` prints the kernel for a built-in example by default.
 Add `--run` to compile and execute it. With Visual Studio Debug builds, use
 `build/debug/Debug/intellect.exe` instead.

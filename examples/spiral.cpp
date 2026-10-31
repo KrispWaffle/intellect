@@ -134,4 +134,5 @@ int main() {
     std::cerr << "spiral: " << e.what() << '\n';
     return 1;
   }
+  return 0;
 }

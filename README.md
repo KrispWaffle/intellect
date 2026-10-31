@@ -241,6 +241,24 @@ same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
 
+This experimental branch also exposes examples and benchmarks through one CLI:
+
+```sh
+intellect list
+intellect run matmul
+intellect run basic
+intellect bench cpu_schedule --help
+intellect examples/user_kernel.cpp
+intellect --emit cuda emit examples/user_kernel.cpp
+```
+
+Use the executable in your build directory, or add it to PATH. C++ file
+execution uses the build-generated `intellect.toml` and needs Python 3.9+.
+The [CLI guide](docs/cli.md#unified-cli-prototype) describes kernel files,
+argument forwarding, caching, and the prototype's limits.
+The [experiment report](docs/experiments/todo22.md) records design choices,
+verification, measurements, and remaining work.
+
 Run these commands from this repository's root:
 
 ```sh

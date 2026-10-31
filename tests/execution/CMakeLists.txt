@@ -41,6 +41,15 @@ intellect_add_test(execution.program_numerical TIMEOUT 300 LABELS execution jit
     COMMAND intellect_program_numerical_tests --work-root "${program_numerical_work}" --cc "${INTELLECT_TEST_CC}")
 
 set(cli_args)
+intellect_test_work_dir(task_cli_work task-cli)
+intellect_add_test(execution.tasks TIMEOUT 180 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_task_cli.py"
+        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${task_cli_work}")
+intellect_test_work_dir(source_runner_work source-runner)
+intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
+        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}")
 if(INTELLECT_JIT_CC)
     list(APPEND cli_args --default-cc)
 endif()
