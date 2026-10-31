@@ -23,6 +23,22 @@ def main():
                 assert error in result.stderr, (argv, result.stderr)
             return result
 
+        overview = run(output="Usage: intellect")
+        assert not overview.stderr
+        assert "void kernel(" not in overview.stdout
+        assert "--device" not in overview.stdout
+        assert "--warmups" not in overview.stdout
+        for flag in ("--help", "-h"):
+            assert run(flag).stdout == overview.stdout
+        for command in ("run", "emit", "bench", "list"):
+            detail = run(command, "--help", output=f"Usage: intellect {command}")
+            assert not detail.stderr
+            assert run(command, "-h").stdout == detail.stdout
+        run("run", "--help", output="Programs with main() choose their own device")
+        emit_help = run("emit", "--help", output="--output FILE").stdout
+        assert "--warmups" not in emit_help
+        run("bench", "--help", output="--warmups N")
+
         listing = run("list", output="cpu_schedule").stdout
         for name in ("simple", "mnist", "viz", "pytorch", "matmul"):
             assert name in listing
