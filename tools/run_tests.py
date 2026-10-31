@@ -267,7 +267,7 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
         return r
 
     expect("--help", ["--help"], 0, stdout_has="Usage: intellect")
-    expect("-h with other options", ["--emit", "asm", "-h"], 0, stdout_has="Usage: intellect")
+    expect("-h with other options", ["--emit", "asm", "-h"], 0, stdout_has="Commands:")
     expect("default shows help", [], 0, stdout_has="Usage: intellect")
     expect("--emit llvm", ["--emit", "llvm", "--name", "fwd"], 0,
            stdout_has="define void @fwd(")

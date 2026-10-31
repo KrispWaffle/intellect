@@ -18,38 +18,92 @@
 namespace fs = std::filesystem;
 namespace {
 constexpr std::string_view kernels[]{"neuron", "mul-add", "matmul", "reduction", "broadcast"};
-constexpr const char *help = R"(Usage: intellect [options] [run|emit|bench] <target> [target arguments...]
-       intellect list
+constexpr const char *help = R"(Usage: intellect <command> [options] <target> [arguments...]
+       intellect <file.cpp> [arguments...]
 
-Targets are C++ files, built-in kernels, examples, or benchmark names.
-Supported C++ files take precedence over commands and tasks.
-Options belong before the target. Arguments after it pass through unchanged.
+Compile and run C++ programs, inspect kernels, and run benchmarks.
 
+Commands:
   run TARGET       execute a kernel or program (also: intellect TARGET)
-  emit TARGET      generate kernel source
+  emit TARGET      generate source from a kernel graph
   bench TARGET     time a kernel or run an existing benchmark
   list             list built-in kernels, examples, and benchmarks
 
-Kernel options:
-  --emit KIND      c (default), llvm, asm, cuda
-  --device DEVICE  cpu, cuda, cuda:N, or a CUDA device index
-  --compiler FILE  native JIT compiler
-  --work-root DIR  native JIT work directory
-  --name SYMBOL    generated function name
-  --output FILE    emitted source destination
-  --abi ABI        native, sysv, windows (assembly only)
-  --no-opt         disable graph optimization
-  --bindings       print argument bindings
-  --warmups N      kernel bench warmups (default 3)
-  --samples N      kernel bench samples (default 15)
+Examples:
+  intellect program.cpp
+  intellect run matmul
+  intellect emit matmul
+  intellect bench cpu_schedule
 
-C++ source runner options:
+Use 'intellect <command> --help' for command options.
+Intellect options go before the target; program arguments go after it.
+)";
+
+constexpr const char *source_options = R"(
+C++ file options:
   --config FILE    build-generated intellect.toml
   --cache-dir DIR  compiled program cache
   --verbose        show compilation commands and cache hits
-
-The legacy --example NAME [--run] interface remains available.
 )";
+
+constexpr const char *graph_options = R"(  --emit KIND      c (default), llvm, asm, cuda
+  --name SYMBOL    generated function name
+  --abi ABI        native, sysv, windows (assembly only)
+  --no-opt         disable graph optimization
+  --bindings       print argument bindings
+)";
+
+void print_help(std::string_view command) {
+  if (command.empty()) {
+    std::cout << help;
+    return;
+  }
+  if (command == "list") {
+    std::cout << "Usage: intellect list\n\nList built-in kernels, examples, and benchmarks.\n";
+    return;
+  }
+  if (command == "run") {
+    std::cout << R"(Usage: intellect run [options] <target> [program arguments...]
+       intellect <file.cpp> [program arguments...]
+
+Compile and run a C++ file, or run a built-in kernel or example.
+Programs with main() choose their own device and execution settings.
+Arguments after the target go to the program, including --help.
+
+For built-in kernels and files defining TensorPtr intellect_kernel() only:
+)";
+  } else if (command == "emit") {
+    std::cout << R"(Usage: intellect emit [options] <kernel>
+
+Generate source from a built-in kernel or a C++ file defining
+TensorPtr intellect_kernel(). Programs with main() run themselves;
+use their C++ API calls to generate source.
+
+Source options:
+  --output FILE    write source to a file (default: stdout)
+)";
+  } else if (command == "bench") {
+    std::cout << R"(Usage: intellect bench [options] <kernel>
+       intellect bench <benchmark> [benchmark arguments...]
+
+Time a built-in kernel or a C++ file defining TensorPtr intellect_kernel(),
+or run a named benchmark. Use 'intellect list' to find benchmark names.
+Named benchmarks own their options: intellect bench cpu_schedule --help
+
+For kernel graphs only:
+  --warmups N      untimed calls before sampling (default 3)
+  --samples N      timed calls (default 15)
+)";
+  }
+  if (command == "run" || command == "bench") {
+    std::cout << R"(  --device DEVICE  cpu (default), cuda, cuda:N, or a CUDA device index
+  --compiler FILE  native JIT compiler
+  --work-root DIR  native JIT work directory
+)";
+  }
+  std::cout << graph_options << source_options
+            << "\nPut Intellect options before the target. Use --help or -h to show this help.\n";
+}
 
 int usage_error(const std::string &message) {
   std::cerr << "intellect: " << message << "\nTry 'intellect --help'.\n";
@@ -113,6 +167,10 @@ bool takes_value(std::string_view arg) {
 } // namespace
 
 int main(int argc, char **argv) try {
+  if (argc == 1) {
+    print_help({});
+    return 0;
+  }
   std::string command, target;
   std::vector<std::string> kernel_args, runner_args, tail;
   int i = 1;
@@ -124,7 +182,7 @@ int main(int argc, char **argv) try {
       break;
     }
     if (arg == "--help" || arg == "-h") {
-      std::cout << help;
+      print_help(command);
       return 0;
     }
     if (arg == "--config" || arg == "--cache-dir") {

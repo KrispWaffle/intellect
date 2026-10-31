@@ -30,6 +30,7 @@ def main():
         assert "--warmups" not in overview.stdout
         for flag in ("--help", "-h"):
             assert run(flag).stdout == overview.stdout
+        assert run("--emit", "asm", "-h").stdout == overview.stdout
         for command in ("run", "emit", "bench", "list"):
             detail = run(command, "--help", output=f"Usage: intellect {command}")
             assert not detail.stderr

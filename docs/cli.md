@@ -17,6 +17,9 @@ intellect --samples 20 bench examples/user_kernel.cpp
 ```
 
 These commands assume the build's `intellect` executable is on PATH.
+Running `intellect` without arguments shows the command overview, just like
+`intellect --help`. Use `intellect run --help`, `intellect emit --help`, or
+`intellect bench --help` for options specific to that command.
 `intellect TARGET` is shorthand for `intellect run TARGET`. C++ files with a
 supported extension take precedence over commands and tasks. `.cpp`, `.cc`, and
 `.cxx` are supported. Other file extensions have no handler. `run`, `emit`, `bench`, and `list`
@@ -25,7 +28,6 @@ are recognized before built-in task names.
 Intellect options go before the target, either before or after the command.
 Every argument after a program or benchmark target passes to it unchanged. For example,
 `intellect run execution --help` shows the execution example's help.
-Use `intellect --help` for Intellect's options.
 Kernel factories take no arguments. Kernel targets reject trailing arguments;
 their options must precede the target.
 
@@ -39,7 +41,8 @@ runs the existing throughput benchmark. Its `--reports` option bounds the run.
 ### C++ files
 
 A file with `main()` compiles and runs as an ordinary program. Its arguments,
-standard streams, and exit status pass through. Use `run` or the shorthand.
+standard streams, and exit status pass through. The program chooses its own
+device and execution settings through the C++ API. Use `run` or the shorthand.
 `emit` and `bench` require a kernel file or a matching built-in target.
 
 A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
@@ -95,9 +98,9 @@ unsupported-toolchain error; built-in commands remain available.
 
 ## Legacy kernel commands
 
-`build/debug/intellect` prints the kernel for a built-in example by default.
-Add `--run` to compile and execute it. With Visual Studio Debug builds, use
-`build/debug/Debug/intellect.exe` instead.
+The old flag-only interface remains available when options are supplied.
+For example, `intellect --example neuron` emits C source, and adding `--run`
+compiles and executes it. Bare `intellect` shows help instead.
 
 ```text
 intellect [--example neuron|mul-add|matmul|reduction|broadcast] [--emit c|llvm|asm|cuda] [--name SYMBOL]
