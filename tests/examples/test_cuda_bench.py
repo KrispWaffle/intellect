@@ -1711,6 +1711,11 @@ def run_cpu(args):
         assert result.returncode == 1 and message in result.stderr, (inject, result.returncode, result.stderr)
     for options in [('--samples', '0'), ('--warmups', '101'), ('--batch-ms', '0'), ('--batch-ms', '1001'),
                     ('--backend', 'asm'), ('--suite', 'other'), ('--seed', '-1'), ('--unknown',), ('--cc',),
+                    ('--matmul',), ('--matmul', '1x2'), ('--matmul', '1x2x3x4'),
+                    ('--matmul', '0x2x3'), ('--matmul', '-1x2x3'), ('--matmul', '1x2x3junk'),
+                    ('--matmul', '50000x50000x1'), ('--matmul', '1x50000x50000'),
+                    ('--matmul', '50000x1x50000'), ('--matmul', '2147483648x1x1'),
+                    ('--matmul', '3x5x7', '--case', 'matmul-3x5x7'),
                     ('--self-test', '--inject-failure', 'other'), ('--require',)]:
         result = invoke(exe, *options)
         assert result.returncode == 2, (options, result.returncode, result.stderr)
@@ -1734,6 +1739,25 @@ def run_cpu(args):
         assert reasons == {'batched or vector matmul', 'nonadjacent reduction axes'}, reasons
         assert invoke(exe, *command).returncode != 0, 'existing artifacts were overwritten'
         print(f'CPU schedule benchmark smoke passed: {rows} summaries, {samples} samples')
+        custom_directory = Path(temporary) / 'custom'
+        custom_command = command.copy()
+        custom_command[custom_command.index('--output-dir') + 1] = str(custom_directory)
+        custom_command += ['--matmul', '3x5x7']
+        result = subprocess.run([str(exe), *custom_command], text=True, capture_output=True, timeout=500)
+        assert result.returncode == 0, result.stderr
+        assert validate_cpu(custom_directory) == (3 * backends, 6 * backends)
+        custom = json.loads((custom_directory / 'config.json').read_text())
+        assert len(custom['cases']) == 1
+        case = custom['cases'][0]
+        assert case['name'] == 'matmul-3x5x7'
+        assert case['inputs'] == [[3, 5], [5, 7]] and case['output'] == [3, 7]
+        for plans in case['plans'].values():
+            assert plans['scalar']['blocked_stages'] == 0
+            for width in (4, 8):
+                plan = plans[f'block{width}']
+                assert plan['blocked_stages'] == 1
+                assert plan['stages'][0]['output_block'] == width
+        print('CPU custom shape passed all three forced schedules')
     return 0
 
 

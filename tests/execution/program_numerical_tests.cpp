@@ -30,7 +30,8 @@ void same(const std::vector<float> &actual, const std::vector<float> &expected,
 // Compare each exported root against the unchanged single-output compiler,
 // including new data on the same compiled program and live captured ARRAYs.
 void differential(const Tensors &roots, const std::function<void(int)> &update,
-                  const std::string &name) {
+                  const std::string &name,
+                  const std::function<void(const ProgramPlan &, ScheduleMode)> &inspect = {}) {
   for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
   for (bool optimize : {false, true}) {
     update(0);
@@ -39,6 +40,7 @@ void differential(const Tensors &roots, const std::function<void(int)> &update,
     selected.graph->optimize = optimize;
     selected.graph->schedule = schedule;
     ProgramExecutor program(plan_program(roots, generate_options(selected)), selected);
+    if (inspect) inspect(program.plan(), schedule);
     std::vector<Kernel> baseline;
     auto reference = selected;
     reference.graph->schedule = ScheduleMode::Baseline;
@@ -115,6 +117,37 @@ void constant_transcendental_root() {
     x->values()[2] = 2.0f;
   }, "constant transcendental materialization");
 }
+
+void shared_blocked_matmul() {
+  auto a = zeros({9, 65}), b = zeros({65, 33}), bias = zeros({33});
+  auto product = matmul(a, b);
+  for (const auto &roots : {Tensors{product + bias}, Tensors{product + bias, product}})
+    differential(roots, [&](int iteration) {
+      for (size_t i = 0; i < a->values().size(); ++i)
+        a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
+      for (size_t i = 0; i < b->values().size(); ++i)
+        b->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 13) - 6) / 11.0f;
+      for (size_t i = 0; i < bias->values().size(); ++i)
+        bias->values()[i] = static_cast<float>(static_cast<int>(i) - iteration) / 3.0f;
+    }, roots.size() == 2 ? "shared blocked matmul" : "blocked matmul bias",
+    [](const ProgramPlan &plan, ScheduleMode mode) {
+      check(plan.stages.size() == 2, "matmul and bias each execute once");
+      size_t matmuls = 0;
+      for (const auto &program_stage : plan.stages) {
+        check(program_stage.kernel.backend == genType::C, "shared matmul uses C");
+        for (const auto &stage : program_stage.kernel.plan.stages) {
+          if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
+          ++matmuls;
+          check(stage.value == stage.compute, "shared matmul remains unfused");
+          const int width = mode == ScheduleMode::Baseline ? 0 : 4;
+          check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                    stage.schedule.output_block == width,
+                "shared matmul selects the automatic block");
+        }
+      }
+      check(matmuls == 1, "matmul executes once");
+    });
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -131,6 +164,7 @@ int main(int argc, char **argv) {
     minmax_and_partial_reductions();
     nonlinear_branches();
     constant_transcendental_root();
+    shared_blocked_matmul();
     check(fs::is_empty(options.native.work_root), "numerical program artifacts cleaned up");
     std::cout << "Program numerical: " << checks << " checks passed\n";
     return 0;

@@ -369,6 +369,33 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   return tree_reduction_schedule(threads, blocks);
 }
 
+struct CpuMatmulBlockThreshold {
+  int width, min_m, min_k, min_n, n_multiple;
+};
+constexpr CpuMatmulBlockThreshold c_matmul_block_thresholds[] = {
+    {8, 32, 256, 512, 8},
+    {4, 8, 64, 8, 1},
+};
+constexpr CpuMatmulBlockThreshold llvm_matmul_block_thresholds[] = {
+    {8, 8, 64, 8, 8},
+    {4, 8, 8, 16, 1},
+};
+
+int cpu_matmul_block_width(const IOp &compute, genType backend) {
+  if ((backend != genType::C && backend != genType::LLVM) || compute.op != Op::MATMUL)
+    return 0;
+  const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
+  if (a.size() != 2 || b.size() != 2 || !a[0] || !a[1] || !b[1])
+    return 0;
+  const auto &thresholds = backend == genType::C ? c_matmul_block_thresholds
+                                                : llvm_matmul_block_thresholds;
+  for (const auto &threshold : thresholds)
+    if (a[0] >= threshold.min_m && a[1] >= threshold.min_k &&
+        b[1] >= threshold.min_n && b[1] % threshold.n_multiple == 0)
+      return threshold.width;
+  return 0;
+}
+
 class ReductionPrologue {
   static bool eligible(const IOp &node, const GraphInfo &graph) {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
@@ -406,6 +433,9 @@ public:
     if (mode == ScheduleMode::Baseline)
       return {};
     Selection result{select_fusions(graph, baseline), {}};
+    std::erase_if(result.epilogues, [backend](const auto &fusion) {
+      return cpu_matmul_block_width(*fusion.second, backend) != 0;
+    });
     for (const auto &node : graph.order) {
       if (!eligible(*node, graph) || !profitable(node, backend, mode))
         continue;
@@ -448,7 +478,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "scalar elementwise or reduction stage";
     return {};
   }
-  if (backend != genType::CUDA) {
+  if (backend == genType::ASM) {
     reason = "scalar backend";
     return {};
   }
@@ -463,7 +493,21 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     return {};
   }
   if (a.size() != 2 || b.size() != 2) {
-    reason = "batched matmul awaits measured tile crossover";
+    reason = backend == genType::CUDA
+                 ? "batched matmul awaits measured tile crossover"
+                 : "CPU output blocks require ordinary 2D matmul";
+    return {};
+  }
+  if (backend == genType::C || backend == genType::LLVM) {
+    if (stage.compute != stage.value) {
+      reason = "fused CPU matmul uses scalar schedule";
+      return {};
+    }
+    if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
+      reason = "CPU matmul block threshold";
+      return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width};
+    }
+    reason = "matmul below CPU block thresholds";
     return {};
   }
   std::uint64_t products = std::uint64_t(a[a.size() - 2]) *

@@ -101,7 +101,7 @@ intellect_add_test(example.pytorch_driver TIMEOUT 60 LABELS examples
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_driver.py")
 
 # CUDA benchmark and tuning command lines, without a GPU.
-intellect_add_test(example.cuda_bench_cli TIMEOUT 30 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
+intellect_add_test(example.cuda_bench_cli TIMEOUT 60 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
         --exe "$<TARGET_FILE:example_cuda_bench>" --cli-only)
 intellect_add_test(example.cuda_residency_bench_cli TIMEOUT 60 LABELS examples cuda source

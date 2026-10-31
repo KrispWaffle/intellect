@@ -781,7 +781,8 @@ above. It compares `scalar`, `block4` and `block8` for both C and LLVM across
 15 representative matmul/reduction workloads. The block policies start from
 `Baseline` and force `CpuOutputBlock` only on legal unfused ordinary 2D matmul
 or adjacent-axis reduction stages. Other shapes stay scalar with a reason.
-ASM and fused CPU blocks are unsupported. Automatic policies are unchanged.
+ASM and fused CPU blocks are unsupported. These forced policies bypass the
+automatic CPU matmul thresholds.
 
 ```sh
 cmake --build build/ninja-gcc --target example_cpu_schedule_bench --parallel 4
@@ -794,6 +795,22 @@ add `Release/` for multi-configuration builds, and omit `.exe` off Windows.
 backend. There is no CPU `--schedule` flag. `--suite smoke` runs 7 smaller
 workloads; `--verify-corpus` adds untimed applicable shared cases. No CUDA toolkit
 or GPU is needed.
+
+Use `--matmul MxKxN` to replace the measured workloads with an arbitrary positive
+2D shape. The command forces **all three variants**, regardless of the automatic
+thresholds. `scalar` is unblocked, `block4` forces four outputs, and `block8`
+forces eight outputs. Each variant gets its own CSV rows and generated source:
+
+```sh
+build/release/examples/Release/cpu_schedule_bench.exe --matmul 64x256x512 --backend both --output-dir build/cpu-matmul-64x256x512
+```
+
+Use `--cc FILE` and `--clang FILE` to select the native compilers. Single-config
+builds omit `Release/`. `--matmul` cannot be combined with `--case`; `--suite`
+still chooses the untimed special-value checks. This is a local experiment,
+separate from the official nightly benchmark. The
+[automatic CPU policy](performance.md#cpu-matmul-selection) uses separate C and
+LLVM tables informed by the calibration below.
 
 Defaults are three warmups, fifteen rotating paired samples and a scalar-calibrated
 batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per public
@@ -809,6 +826,82 @@ regressions, see the [performance guide](performance.md#step-5-measurements).
 Those recorded measurements predate the final helper guards. Fresh confirmation
 captures used identical generated source and preserved the reported performance
 directions. Final CPU and CUDA code checks passed.
+
+### CPU matmul calibration on lyrica
+
+The October 29 and 30, 2026 sweep informed `c_matmul_block_thresholds` and
+`llvm_matmul_block_thresholds` in `src/schedule.cpp`. It compared forced scalar,
+block4, and block8 plans with `Default` at PR25 head
+`3cb8440b7c13cc2920f0db98e8485e4b4cd21b2f`. These are calibration measurements
+of that revision. The new automatic policy implementation was not timed.
+
+The host was lyrica, a Windows Ryzen 7 7800X3D with 8 cores and 16 logical
+processors. The driver used MSVC 19.44.35229 Release with `/O2 /fp:strict`.
+Both generated C and LLVM used clang 23.1.4 with `-O2 -fno-fast-math
+-ffp-contract=off`. Process and thread affinity selected logical core 2.
+The power plan was Balanced, NVIDIA Overlay remained active, and clocks were
+not pinned. Builds and timing were serialized, and the backends ran separately.
+
+CPU coverage was 111 cases per backend, comprising 102 plain matmul shapes and
+nine bias shapes. The 222 backend cases produced 888 variant rows and 31,080
+measured batches. Coverage included the old threshold boundaries, square shapes
+through 512, skinny dimensions through 2048, and small-N and small-K controls.
+An interrupted extra `1024x1024x1024` exploration was excluded. All required
+cases completed. Shapes here use MxKxN for `[M,K] * [K,N]`.
+
+Each case used five warmups and 35 rotating samples. Scalar calibration targeted
+5 ms per batch, capped at 4096 calls. Eighteen CPU cases have seven process runs
+each, comprising the original and six fresh repeats. Warm latency covers public
+`JitKernel::run_into`, including validation, scratch allocation, native execution,
+and the separate add where present. Compilation and output checks are outside
+the timed region. This is not kernel-only latency or a whole-model benchmark.
+
+The following bias results are medians of seven process medians, in milliseconds
+per public call. Brackets contain pointwise 95% bootstrap confidence intervals
+from 10,000 resamples. The old `Default` fused scalar matmul and bias. Forced
+block8 used a blocked matmul plus a separate add, including its scratch cost.
+
+| Backend | MxKxN with bias | Old fused `Default` ms [95% CI] | Forced block8 plus add ms [95% CI] |
+|---|---|---|---|
+| C | 32x128x64 | 0.126942 [0.126767, 0.128142] | 0.109222 [0.109142, 0.109866] |
+| LLVM | 32x128x64 | 0.111646 [0.111539, 0.111783] | 0.027233 [0.026987, 0.028543] |
+| C | 64x256x512 | 14.264900 [14.145200, 14.631000] | 3.463900 [3.462700, 3.464300] |
+| LLVM | 64x256x512 | 14.208000 [13.958700, 14.312100] | 1.087400 [1.086200, 1.093700] |
+
+The C policy selects block4 at `32x128x64`. Its repeated forced-block4 median
+with the separate add was 0.109589 ms [0.109513, 0.109817]. These measurements
+support giving eligible blocks priority over scalar bias fusion. They do not
+show that fusion is slower at every shape.
+
+Every variant passed exact host-reference and scalar-bit checks before timing,
+and the output was checked after every timed batch. The driver also asserted
+that `9x21x13` stayed scalar on both backends. The checker self-test passed,
+and an injected wrong result exited with code 1. Inputs were random finite
+values, so these checks do not replace NaN and signed-zero conformance tests.
+
+Broad-sweep intervals use 4,000 bootstrap resamples of seven contiguous
+five-sample blocks. Both analyses use seed 20261029 and pointwise 95% intervals,
+without familywise correction. Overlapping intervals count as inconclusive.
+Among CPU results, 37 variant rows had a maximum/minimum ratio above 1.5,
+and 70 identical-source pairs had non-overlapping intervals. Such differences
+are noise or code-placement effects, not evidence for a schedule improvement.
+
+Separate CPU profiles reached about one logical core of process activity, but
+included compilation, reference computation, and verification. They did not
+isolate the warm kernel's dependency, cache, or register bottleneck. Hardware
+limiter and cross-machine conclusions remain inconclusive. Applying the
+candidate rules to the measured forced modes found no median regression above
+5% on the 102 plain shapes per backend. That is an in-sample comparison, not
+held-out validation or a timing result for this implementation.
+
+The local evidence bundle is
+`C:/junk/intellect-perf/2026-10-29-sweep-pr25-pr26/`. It contains `summary.md`,
+`sweep-manifest.json`, raw samples and plans under `A/`, `sweep-analysis.json`,
+`replicate-analysis.json` with process medians and ranges, `profiles/`, and
+the external `drivers/`. These artifacts are not checked into this repository.
+The bundle's `crossover-map.md` covers CUDA only and is outside PR25's CPU scope.
+The CPU policy leaves `Baseline`, CUDA selection, and explicit plan legality
+unchanged.
 
 ## CUDA schedules and buffer reuse
 

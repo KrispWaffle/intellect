@@ -1285,7 +1285,10 @@ static void test_cpu_schedules() {
                                             : CodegenLLVM().generate(lin, "blk");
         auto scalar = k;
         render_test_plan(scalar);
-        check(k.source == legacy && scalar.source == legacy, tag + ": scalar plan keeps legacy source");
+        check(scalar.source == k.source, tag + ": selected plan renders consistently");
+        for (auto &stage : scalar.plan.stages) stage.schedule = {};
+        render_test_plan(scalar);
+        check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
         for (int width : {4, 8}) {
           auto forced = k;
           size_t n = force_test_schedule(forced, cpu_block_schedule(width));

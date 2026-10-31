@@ -258,6 +258,12 @@ come from the existing fixed integer PRNG, so each seed can be rerun alone.
 The first operation cycles through the eight families across consecutive
 seeds; later operations and operands are randomized.
 
+One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
+to exercise automatic block4 on C and block8 on LLVM. It keeps the small random
+walks unchanged and writes its trace, sources and plans to
+`blocked-matmul-seed-<seed>/` under the same work root. The largest input has
+585 elements. The printed `--seed S --cases 1` command also reruns this case.
+
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Results are compared with
 the independent host reference and with the first backend's result, using
@@ -284,6 +290,11 @@ Set `-DINTELLECT_FUZZ_CASES=N` and `-DINTELLECT_FUZZ_STEPS=N` when configuring
 to adjust the CTest budget. The executable also accepts these as `--cases`
 and `--steps`; the bounds are 1..128 cases and 1..16 steps. CTest limits the
 run to 600 seconds, and each JIT compilation has a 20-second timeout.
+
+`execution.function` replays `[8,64] * [64,N]` at N=7 and N=8 to cross the C
+scalar/block4 boundary and revisit both cached specializations.
+`execution.program_numerical` checks both a single matmul-plus-bias root and a
+shared matmul exported as a second root. Qualifying matmuls keep the add separate.
 
 `schedule.structure` checks explicit stage and scratch-byte budgets for
 elementwise chains, matmul+bias, shared matmul and shared reduction. It also
