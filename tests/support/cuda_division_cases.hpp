@@ -16,6 +16,7 @@ public:
 
   static std::vector<Divisor> divisors() {
     return {
+      {"one", 0x3f800000u, true}, {"minus_one", 0xbf800000u, true},
       {"two", 0x40000000u, true}, {"minus_two", 0xc0000000u, true},
       {"half", 0x3f000000u, true}, {"minus_half", 0xbf000000u, true},
       {"eight", 0x41000000u, true},
@@ -34,7 +35,10 @@ public:
       {"below_two", 0x3fffffffu, false},
       {"zero", 0x00000000u, false}, {"minus_zero", 0x80000000u, false},
       {"infinity", 0x7f800000u, false}, {"minus_infinity", 0xff800000u, false},
-      {"nan", 0x7fc12345u, false}
+      {"nan", 0x7fc12345u, false},
+      {"canonical_nan", 0x7fc00000u, false},
+      {"payload_nan", 0x7fc54321u, false},
+      {"negative_nan", 0xffc12345u, false}
     };
   }
 

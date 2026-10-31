@@ -236,8 +236,7 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
   if (tid >= 6ull) return;
   int i3 = (int)tid;
   float v4 = buf0[i3];
-  float v5 = __uint_as_float(0x80000000u);
-  float v6 = __fadd_rn(v4, v5);
+  float v6 = __fadd_rn(v4, __uint_as_float(0x80000000u));
   output[i3] = v6;
 }
 )CUDA",
@@ -273,9 +272,9 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
     auto g = kernel(i == 0 ? a + tensor(-0.0f) : matmul(a,b));
     if (i) g.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0};
     auto code = generate_cuda(g.plan,"golden");
-    check(code.source == expected[i], "exact uncapped source before bounded emitter change");
+    check(code.source == expected[i], "exact uncapped source");
     check(generate_cuda(g.plan,"golden",expected[i].size()).source == expected[i],
-          "exact capped source before bounded emitter change");
+          "exact capped source");
   }
 }
 static void limits() {

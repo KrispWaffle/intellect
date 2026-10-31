@@ -272,6 +272,12 @@ std::vector<NumericCase> numeric_cases() {
           [](float x) { return one * x; });
   special("ident_div_one", [](auto &a) { return a / tensor(1.0f); },
           [](float x) { return x / one; });
+  add({"div_one_nan", {5},
+       {{bits_to_float(0x7fc00000u), bits_to_float(0x7fc12345u),
+         bits_to_float(0xffc12345u), bits_to_float(0x7f812345u),
+         bits_to_float(0xff812345u)}},
+       [](const Tensors &t) { return t[0] / tensor(1.0f); },
+       [nan](const float *) { return nan; }});
   special("ident_one_div", [](auto &a) { return tensor(1.0f) / a; },
           [](float x) { return one / x; });
   special("ident_mul_two", [](auto &a) { return a * tensor(2.0f); },
