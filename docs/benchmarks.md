@@ -918,8 +918,10 @@ elementwise work into reductions with few outputs. It measures two independent a
   `default,scalar-reduction,scalar32-reduction,staged32-reduction`. `LIST` is comma-separated.
   The reduction policies keep `Default` partitioning and matmul choices, then
   force the 256-thread scalar block, the 32-thread scalar block or the 32x32
-  shared-staged suffix reduction. Unsupported shapes use scalar256 with a reason. Every output still updates
-  sequentially; staging does not mean reassociation.
+  shared-staged suffix reduction. When staging is unsupported, staged32 retains
+  an existing `Default` min/max tree. Other unsupported stages use scalar256.
+  Each fallback records its reason. Scalar and staged updates stay sequential;
+  the min/max tree fallback is exact.
 - `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
   with the default true mode. Both modes upload current host inputs on every
   run. Default reuse retains each instance's device allocations until

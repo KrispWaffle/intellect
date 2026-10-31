@@ -699,9 +699,10 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 - `scalar-reduction`, `scalar32-reduction` and `staged32-reduction` start from
   `Default`, leaving partitioning and matmul choices unchanged. They force
   scalar256, chunk0 or chunk32 respectively. Scalar256 also supports fused
-  prologues and empty domains. Unsupported chunk0/chunk32 stages use scalar256 with a recorded
-  `<policy> not legal: ...` reason; an unexpected renderer rejection fails the
-  benchmark instead of silently relabelling a fallback.
+  prologues and empty domains. When chunk32 is unsupported, it retains an existing
+  `Default` min/max tree. Other unsupported chunk0/chunk32 stages use scalar256.
+  Each fallback records a `<policy> not legal: ...` reason. An unexpected renderer
+  rejection fails the benchmark instead of silently relabelling a fallback.
 - The representative suite has 40 workloads: the earlier 33 elementwise,
   broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
   long rows, many outputs, prefix/middle layouts, min, mean and max. Matmul
@@ -1051,7 +1052,8 @@ not shared staging: paired `Default`/Scalar32 event ratios are about 3.4-4.1x.
 All 40 Default/Scalar32 source pairs are byte-identical; launch geometry changes.
 Production staging adds little or nothing to square sum/mean, helps max and the
 long-row/many-output sums, and loses on the odd count 513 and single-output
-cases. Non-suffix staged-policy rows are declared scalar256 fallbacks. Do not
+cases. In these historical captures, non-suffix staged-policy rows used scalar256.
+Current staged32 retains an existing `Default` min/max tree on fallback. Do not
 interpret them as shared-staging measurements or infer a general sum/mean-only
 staging rule.
 

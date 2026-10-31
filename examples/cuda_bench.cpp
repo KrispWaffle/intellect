@@ -527,9 +527,8 @@ public:
     for (auto &stage : g.plan.stages) {
       const auto &r = stage.compute;
       if (!r || r->op != Op::REDUCE) continue;
-      // An illegal override must not retain an automatic scalar32 or tree launch.
-      stage.schedule = {};
       if (scalar) {
+        stage.schedule = {};
         stage.reason = "forced strict 256-thread scalar reduction";
         forced += launched(stage);
         continue;
@@ -540,7 +539,12 @@ public:
                             : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
                             : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
       if (illegal) {
-        stage.reason = policy + " not legal: " + illegal + "; using scalar reduction";
+        if (chunk && stage.schedule.kind == ScheduleKind::CudaTreeReduction) {
+          stage.reason += "; " + policy + " not legal: " + illegal;
+        } else {
+          stage.schedule = {};
+          stage.reason = policy + " not legal: " + illegal + "; using scalar reduction";
+        }
         continue;
       }
       stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
@@ -656,6 +660,22 @@ void schedule_self_test(std::string_view inject) {
                                stage_schedules(v.g.plan) + " (" + stage.reason + ")");
     return v;
   };
+  const auto expect_tree_fallback = [](const NumericCase &c, const std::string &reason) {
+    const auto expected = c.ref(c.inputs);
+    for (bool optimize : {false, true}) {
+      auto automatic = variant(c, "default", optimize, expected);
+      auto fallback = variant(c, "staged32-reduction", optimize, expected);
+      if (automatic.g.launches.size() != 1 || fallback.g.launches.size() != 1)
+        throw std::runtime_error("schedule self-test: " + c.name + " min/max fallback launch count");
+      const auto &tree = automatic.g.launches[0], &actual = fallback.g.launches[0];
+      if (tree.schedule.kind != ScheduleKind::CudaTreeReduction || !same(actual.schedule, tree.schedule) ||
+          actual.block_x != tree.block_x || actual.grid_x != tree.grid_x ||
+          actual.shared_bytes != tree.shared_bytes || fallback.g.source != automatic.g.source ||
+          fallback.forced || fallback.reduced ||
+          fallback.g.plan.stages[0].reason.find("staged32-reduction not legal: " + reason) == std::string::npos)
+        throw std::runtime_error("schedule self-test: " + c.name + " staged32 fallback differs from Default tree");
+    }
+  };
   expect(biased, "baseline", 2, 0, 0, "baseline scalar");
   expect(biased, "default", 1, 0, 1, "below measured");
   expect(biased, "tile16", 1, inject == "schedule" ? 0 : 1, 1, "forced strict 16x16x16");
@@ -671,13 +691,14 @@ void schedule_self_test(std::string_view inject) {
     throw std::runtime_error("schedule self-test: reduction launch geometry");
   expect(prefix, "default", 1, 0, 0, "strict sequential sum with 32-thread blocks", 1);
   expect(prefix, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
-  expect(prefix, "staged32-reduction", 1, 0, 0, "staged32-reduction not legal: not a contiguous suffix");
+  auto scalar_fallback = expect(prefix, "staged32-reduction", 1, 0, 0,
+                                "staged32-reduction not legal: not a contiguous suffix");
+  if (scalar_fallback.g.launches[0].schedule.kind != ScheduleKind::Scalar ||
+      scalar_fallback.g.launches[0].block_x != 256)
+    throw std::runtime_error("schedule self-test: illegal staged sum did not fall back to scalar256");
   expect(extrema, "scalar-reduction", 1, 0, 0, "forced strict 256-thread");
   expect(extrema, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
-  auto fallback = expect(extrema, "staged32-reduction", 1, 0, 0,
-                         "staged32-reduction not legal: not a contiguous suffix");
-  if (fallback.g.launches[0].schedule.kind != ScheduleKind::Scalar || fallback.g.launches[0].block_x != 256)
-    throw std::runtime_error("schedule self-test: illegal staged request did not fall back to scalar256");
+  expect_tree_fallback(extrema, "not a contiguous suffix");
   expect(middle, "default", 1, 0, 0, "strict sequential sum with 32-thread blocks", 1);
   expect(middle, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
   expect(middle, "staged32-reduction", 1, 0, 0, "staged32-reduction not legal: not a contiguous suffix");
@@ -694,6 +715,19 @@ void schedule_self_test(std::string_view inject) {
   expect(epilogue, "scalar-reduction", 1, 0, 1, "forced strict 256-thread");
   expect(epilogue, "scalar32-reduction", 1, 0, 1, "forced strict 32-thread", 1);
   expect(epilogue, "staged32-reduction", 1, 0, 1, "staged32-reduction not legal: fused stage");
+  NumericCase max_epilogue{"max-epilogue", epilogue.inputs,
+      [](const Tensors &t) { return max(t[0], {1}) + t[1]; },
+      [](const Hosts &h) { return host_binary('+', host_reduce(h[0], ReduceKind::Max, {1}, false), h[1]); }};
+  NumericCase min_prologue{"min-prologue", suffix.inputs,
+      [](const Tensors &t) { return min(t[0] + t[0], {1}); },
+      [](const Hosts &h) { return host_reduce(host_binary('+', h[0], h[0]), ReduceKind::Min, {1}, false); }};
+  expect_tree_fallback(max_epilogue, "fused stage");
+  expect_tree_fallback(min_prologue, "fused prologue");
+  auto scalar32_fallback = expect(min_prologue, "scalar32-reduction", 1, 0, 0,
+                                  "scalar32-reduction not legal: fused prologue");
+  if (scalar32_fallback.g.launches[0].schedule.kind != ScheduleKind::Scalar ||
+      scalar32_fallback.g.launches[0].block_x != 256)
+    throw std::runtime_error("schedule self-test: illegal scalar32 min/max did not fall back to scalar256");
   // Matmul fusion and partition stay those of the default plan.
   expect(composed, "scalar-reduction", 2, 0, 1, "forced strict 256-thread", 0, 1);
   expect(composed, "staged32-reduction", 2, 0, 1, "forced strict 32x32 staged", 1, 1);
@@ -704,6 +738,15 @@ void schedule_self_test(std::string_view inject) {
     expect(prologue, policy, 1, 0, 0, std::string(policy) + " not legal: fused prologue");
   // Check the actual representative inventory, not just detached fixture builders.
   auto representative = workloads(Options{});
+  for (const auto &name : {"min-2048x512-axis0", "max-33x65x17-axes02"}) {
+    auto found = std::find_if(representative.begin(), representative.end(), [&](const auto &c) {
+      return c.numeric.name == name;
+    });
+    if (found == representative.end())
+      throw std::runtime_error(std::string("schedule self-test: missing min/max fallback case ") + name);
+    expect_tree_fallback(found->numeric, "not a contiguous suffix");
+    expect(found->numeric, "scalar32-reduction", 1, 0, 0, "forced strict 32-thread", 1);
+  }
   for (const auto &name : {"mse-4194304-all", "product-sum-64x65536-axis1"}) {
     auto found = std::find_if(representative.begin(), representative.end(), [&](const auto &c) {
       return c.numeric.name == name;
@@ -1003,7 +1046,8 @@ int main(int argc, char **argv) {
                      "scalar32-reduction / staged32-reduction: default plan with every legal REDUCE stage forced to\n"
                      "the strict 32-thread CTA or the 32x32 shared-staged suffix schedule; matmul choices unchanged.\n"
                      "scalar32 permits epilogues; staged32 requires unfused suffixes. Both reject prologues and empty\n"
-                     "outputs/domains, falling back to scalar256 with a reason. Scalar permits all shapes and fusion.\n"
+                     "outputs/domains. On fallback, staged32 retains an existing Default min/max tree; other unsupported\n"
+                     "stages use scalar256 with a reason. Scalar permits all shapes and fusion.\n"
                      "all = baseline,default,tile16; reductions = default,scalar-reduction,scalar32-reduction,staged32-reduction.\n"
                      "--inject-failure makes one self-test expectation wrong to prove failures exit 1.\n"
                      "Graph optimization stays on for timed rows; corpus checks both settings for every schedule.\n"
@@ -1139,7 +1183,7 @@ int main(int argc, char **argv) {
                 "prologues, empty-output and empty-reduction stages use scalar256 with a recorded reason\","
                 "\"staged32-reduction\":\"Default plan with every legal contiguous-suffix REDUCE stage forced to "
                 "strict cuda_reduction 32x32: 256 loader threads, 32 owners, 4224 shared bytes; other REDUCE "
-                "stages, including fused prologues and epilogues, use scalar256 with a recorded reason\"},"
+                "stages retain an existing Default min/max tree or use scalar256, with a recorded reason\"},"
                 "\"pairing\":\"per case and mode: compile each schedule, one checked first call each, then "
                 "warmups and samples rotate so sample i runs schedule (i+p)%S at position p\","
                 "\"references\":{\"host\":\"shared HostTensor reference\",\"strict_matmul\":"
