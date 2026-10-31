@@ -160,9 +160,11 @@ static void semantics() {
   check(key(neg).bytes != key(nodims).bytes,"reduction keepdims");
   auto axis = fixture(sum(data,{1},true));
   check(key(neg).bytes != key(axis).bytes,"reduction axes");
-  auto chunk0 = neg, chunk32 = neg;
+  auto scalar256 = neg, chunk0 = neg, chunk32 = neg;
+  scalar256.plan.stages[0].schedule = {};
   chunk0.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0};
   chunk32.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32};
+  check(key(scalar256).bytes != key(chunk0).bytes,"scalar256 and scalar32 reduction launch keys differ");
   check(key(chunk0).bytes != key(chunk32).bytes,"fixed reduction chunk schedule");
   auto empty = fixture(tensor({0},{}));
   check(!key(empty).bytes.empty(),"zero output semantics");

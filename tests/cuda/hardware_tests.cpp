@@ -304,8 +304,8 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, int
   auto generated = generate(c.build(inputs), go);
   size_t forced = force_test_schedule(generated, cuda_reduction_schedule(chunk));
   size_t expected = chunk ? test.cuda_shared : test.cuda_reductions;
-  // Preserve the independent Baseline inventory while excluding fused
-  // prologues/epilogues from the explicit, unfused reduction schedules.
+  // Subtract fused stages from the Baseline inventory only when the requested
+  // explicit schedule cannot execute their prologue or epilogue.
   for (const auto &actual : generated.plan.stages)
     if (actual.compute && actual.compute->op == Op::REDUCE) {
       auto stage = actual;
@@ -326,6 +326,116 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, int
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
   exercise_inputs(kernel, c, inputs, equal_bits, check);
   return forced;
+}
+static void automatic_reduction_case(const NumericCase &c, bool reuse, bool scalar32,
+                                     bool rebind = false) {
+  auto inputs = host_inputs(c);
+  auto root = c.build(inputs);
+  auto expected = c.ref(c.inputs);
+  CudaJitOptions runtime; runtime.reuse_device_buffers = reuse;
+  GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Baseline;
+  auto baseline = CudaJitKernel::compile(root, options, runtime);
+  for (const auto &launch : baseline.generated().launches)
+    check(launch.schedule.kind == ScheduleKind::Scalar && launch.block_x == 256 &&
+          launch.shared_bytes == 0, c.name + " Baseline scalar256 dispatch");
+  auto baseline_values = baseline.run();
+  equal_bits(baseline_values, expected.values, c.name + " Baseline host reference");
+
+  options.schedule = ScheduleMode::Default;
+  auto kernel = CudaJitKernel::compile(root, options, runtime);
+  const auto &generated = kernel.generated();
+  check(generated.plan.stages.size() == 1 && generated.launches.size() == 1,
+        c.name + " Default one reduction launch including epilogue");
+  const auto &stage = generated.plan.stages[0];
+  const auto &launch = generated.launches[0];
+  auto kind = scalar32 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar;
+  unsigned threads = scalar32 ? 32u : 256u;
+  check(stage.compute && stage.compute->op == Op::REDUCE &&
+        stage.value->shape == expected.shape && launch.output_numel == expected.values.size(),
+        c.name + " reduction output shape");
+  check(stage.schedule.kind == kind && launch.schedule.kind == kind &&
+        launch.schedule.output_block == (scalar32 ? 32 : 0) &&
+        launch.schedule.reduction_chunk == 0 && launch.schedule.reduction_blocks == 0,
+        c.name + " Default strict schedule");
+  check(launch.block_x == threads && launch.shared_bytes == 0 &&
+        launch.grid_x == (expected.values.size() + threads - 1) / threads,
+        c.name + " Default actual dispatch");
+  auto first = kernel.run();
+  equal_bits(first, baseline_values, c.name + " Default versus Baseline");
+  equal_bits(first, expected.values, c.name + " Default host reference");
+  if (rebind) {
+    exercise_inputs(baseline, c, inputs, equal_bits, check);
+    exercise_inputs(kernel, c, inputs, equal_bits, check);
+  } else {
+    equal_bits(kernel.run(), first, c.name + " Default repeat");
+  }
+}
+static size_t automatic_reductions(bool reuse) {
+  HostRandom rng(20261029);
+  struct ReductionCase {
+    const char *name;
+    std::vector<int> shape;
+    ReduceKind kind;
+    std::vector<int> axes;
+    bool keepdims, scalar32;
+  };
+  using K = ReduceKind;
+  const ReductionCase cases[] = {
+    {"odd column sum", {257, 513}, K::Sum, {0}, false, true},
+    {"odd column mean keepdims", {257, 513}, K::Mean, {0}, true, true},
+    {"odd row sum keepdims", {257, 513}, K::Sum, {1}, true, true},
+    {"odd row mean", {257, 513}, K::Mean, {1}, false, true},
+    {"square column sum", {1024, 1024}, K::Sum, {0}, false, true},
+    {"square row sum", {1024, 1024}, K::Sum, {1}, false, true},
+    {"square row mean", {1024, 1024}, K::Mean, {1}, true, true},
+    {"short column mean below cutoff", {33, 1023}, K::Mean, {0}, true, true},
+    {"short column sum above cutoff", {33, 1025}, K::Sum, {0}, false, false},
+    {"short row sum below cutoff", {1023, 33}, K::Sum, {1}, false, true},
+    {"short row mean above cutoff", {1025, 33}, K::Mean, {1}, true, false},
+    {"column sum at measured limit", {64, 4096}, K::Sum, {0}, false, true},
+    {"column mean above measured limit", {64, 4097}, K::Mean, {0}, true, false},
+    {"row sum at tested lower bound", {65536, 64}, K::Sum, {1}, false, true},
+    {"row mean above tested lower bound", {65537, 64}, K::Mean, {1}, true, false},
+    {"nonadjacent mean keepdims", {3, 33, 5}, K::Mean, {0, 2}, true, true},
+  };
+  size_t runs = 0;
+  for (const auto &c : cases) {
+    NumericCase numeric{c.name, {host_random(rng, c.shape)},
+      [=](const Tensors &t) { return reduce(t[0], c.kind, c.axes, c.keepdims); },
+      [=](const Hosts &h) { return host_reduce(h[0], c.kind, c.axes, c.keepdims); }};
+    automatic_reduction_case(numeric, reuse, c.scalar32);
+    ++runs;
+  }
+
+  auto columns = host_random(rng, {37, 33});
+  auto bias = host_random(rng, {1, 33});
+  auto specials = strict_special_rows();
+  for (size_t o = 0; o < specials.size(); ++o) {
+    bias.values[o] = -0.0f;
+    for (size_t r = 0; r < specials[o].size(); ++r)
+      columns.values[r * 33 + o] = specials[o][r];
+  }
+  NumericCase column_epilogue{"column sum noncommutative epilogue",
+    {std::move(columns), std::move(bias)},
+    [](const Tensors &t) { return tensor(3.0f) / (t[1] - sum(t[0], {0}, true)); },
+    [](const Hosts &h) {
+      return host_binary('/', host_scalar(3.0f),
+                         host_binary('-', h[1], host_reduce(h[0], K::Sum, {0}, true)));
+    }};
+  automatic_reduction_case(column_epilogue, reuse, true, true);
+  ++runs;
+
+  auto positive = host_random(rng, {33, 65});
+  for (float &v : positive.values) v = std::fabs(v) + 0.25f;
+  NumericCase row_epilogue{"row mean sqrt epilogue", {std::move(positive)},
+    [](const Tensors &t) { return sqrt(mean(t[0], {1}, true) + tensor(0.25f)); },
+    [](const Hosts &h) {
+      auto result = host_reduce(h[0], K::Mean, {1}, true);
+      for (float &v : result.values) v = std::sqrt(v + 0.25f);
+      return result;
+    }};
+  automatic_reduction_case(row_epilogue, reuse, true, true);
+  return runs + 1;
 }
 // Corpus special values (NaN rows, signed-zero columns, empty domains) under forced reductions.
 static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reuse) {
@@ -911,9 +1021,17 @@ int main(int argc,char **argv) {
         ++runs;
       }
       if (!schedule_only) runs += corpus_reductions(cases, reuse);
+      runs += automatic_reductions(reuse);
       // Default picks exact min/max trees on 32 or more terms, such as the special rows, unforced.
-      size_t automatic_trees = 0;
+      size_t automatic_trees = 0, automatic_specials = 0;
       for (const auto &c : stricts) {
+        if (c.numeric.name.starts_with("strict_sum_specials_") ||
+            c.numeric.name.starts_with("strict_mean_specials_")) {
+          automatic_reduction_case(c.numeric, reuse, true, true);
+          ++automatic_specials;
+          ++runs;
+          continue;
+        }
         auto inputs = host_inputs(c.numeric);
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
@@ -930,6 +1048,7 @@ int main(int argc,char **argv) {
         ++runs;
       }
       check(automatic_trees >= 6, "Default selects exact trees on the special rows");
+      check(automatic_specials == 6, "Default scalar32 sum/mean special rows on three layouts");
       trees += tree_exact(reuse) + tree_sums(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);

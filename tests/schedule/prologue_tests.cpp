@@ -131,7 +131,7 @@ class PrologueTests {
 
 public:
   static void structure() {
-    // CUDA Default needs enough independent outputs to pay for a scalar prologue.
+    // Short suffix reductions fuse their producers regardless of output count.
     auto x = input({1025, 65}), bias = input({65});
     const Tensors roots{sum(x * x, {1}), sum(exp(x - bias), {1}),
       sum(expand(input({1025, 1}), {1025, 65}) * bias, {1}),
@@ -158,15 +158,12 @@ public:
           auto baseline = plan(c.root, backend, ScheduleMode::Baseline, optimize);
           for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
             auto fused = plan(c.root, backend, mode, optimize);
-            const bool prologue = backend != genType::CUDA || mode == ScheduleMode::Fast;
-            check(prologue ? fused.stages.size() < baseline.stages.size()
-                           : fused.stages.size() <= baseline.stages.size(), c.name + " stage budget");
-            check(prologue ? scratch_bytes(fused) < scratch_bytes(baseline)
-                           : scratch_bytes(fused) <= scratch_bytes(baseline), c.name + " scratch budget");
+            check(fused.stages.size() < baseline.stages.size(), c.name + " stage budget");
+            check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch budget");
             check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
                     return stage.compute && stage.compute->op == Op::REDUCE &&
                            !materialized(fused, stage.compute->src[0]);
-                  }) == prologue, c.name + " scalar few-output prologue policy");
+                  }), c.name + " short reduction prologue policy");
           }
         }
       }
@@ -240,7 +237,9 @@ public:
         check(baseline.plan.stages.size() == 2 && selected.plan.stages.size() == 2,
               "large few-output Default reduction retains its producer stage");
         const auto &stage = selected.plan.stages.back();
-        check(stage.schedule.kind == ScheduleKind::Scalar &&
+        check(stage.schedule.kind == ScheduleKind::CudaReduction &&
+              stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0 &&
+              selected.launches.back().block_x == 32 &&
               materialized(selected.plan, stage.compute->src[0]),
               "large few-output Default reduction reads the parallel producer");
         check(selected.source == baseline.source,
@@ -260,11 +259,32 @@ public:
       check(tree.plan.stages.size() == 1 && tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
             "Default keeps exact min/max tree prologues with few outputs");
     }
-    for (int outputs : {1024, 1025}) {
-      auto value = input({outputs, 33});
-      auto selected = plan(sum(value * value, {1}), genType::CUDA, ScheduleMode::Default, false);
-      check(selected.stages.size() == (outputs == 1024 ? 2u : 1u),
-            "Default scalar prologue respects the output-count cutoff");
+    for (int axis : {0, 1}) for (int terms : {64, 255, 256, 257})
+      for (int outputs : {4095, 4096, 4097, 8192}) for (auto kind : {ReduceKind::Sum, ReduceKind::Mean}) {
+        const auto shape = axis == 0 ? std::vector<int>{terms, outputs}
+                                     : std::vector<int>{outputs, terms};
+        auto value = input(shape);
+        auto root = sqrt(reduce(value * value, kind, std::vector<int>{axis}, true) + tensor(0.25f));
+        auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, false));
+        const bool keep = axis == 1 && terms >= 256 && outputs <= 4096;
+        const auto &stage = selected.plan.stages.back();
+        check(selected.plan.stages.size() == (keep ? 2u : 1u) &&
+              materialized(selected.plan, stage.compute->src[0]) == keep && stage.compute != stage.value,
+              "Default materializes only long suffix producers through 4096 outputs, retaining the epilogue");
+        check(stage.schedule.kind == (keep ? ScheduleKind::CudaReduction : ScheduleKind::Scalar) &&
+              selected.launches.back().block_x == (keep ? 32u : 256u) &&
+              selected.launches.back().shared_bytes == 0,
+              "materialized producers use scalar32 and fused producers use scalar256");
+        check(scratch_bytes(selected.plan) == (keep ? checked_numel(shape) * sizeof(float) : 0),
+              "fusion policy removes exactly the producer scratch buffer");
+      }
+    for (int outputs : {1024, 1025}) for (auto kind : {ReduceKind::Min, ReduceKind::Max}) {
+      auto value = input({outputs, 16});
+      auto selected = generate(reduce(value * value, kind, std::vector<int>{1}),
+                               options(genType::CUDA, ScheduleMode::Default));
+      check(selected.plan.stages.size() == (outputs == 1024 ? 2u : 1u) &&
+            selected.launches.back().block_x == 256,
+            "short min/max retains its separate scalar prologue cutoff");
     }
   }
 
@@ -327,6 +347,35 @@ public:
     if (!available.available) {
       std::cout << available.reason << '\n';
       return required ? 1 : 77;
+    }
+    struct FusionCase { int outputs, terms, axis; bool keep; };
+    const FusionCase boundaries[] = {
+      {4096, 256, 1, true}, {4097, 256, 1, false}, {8192, 256, 1, false},
+      {4096, 255, 1, false}, {4096, 64, 1, false}, {4096, 256, 0, false},
+    };
+    HostRandom rng(20261030);
+    for (const auto &c : boundaries) for (auto kind : {ReduceKind::Sum, ReduceKind::Mean}) {
+      const auto shape = c.axis == 0 ? std::vector<int>{c.terms, c.outputs}
+                                     : std::vector<int>{c.outputs, c.terms};
+      auto values = host_random(rng, shape);
+      auto x = tensor(values.shape, values.values);
+      const std::vector<int> axes{c.axis};
+      auto root = reduce(x + x, kind, axes, true) + tensor(0.25f);
+      auto expected = host_binary('+', host_reduce(host_binary('+', values, values), kind, axes, true),
+                                  host_scalar(0.25f));
+      const auto name = "fusion boundary " + std::to_string(c.outputs) + "/" +
+                        std::to_string(c.terms) + "/axis" + std::to_string(c.axis);
+      auto baseline = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline)).run();
+      same(baseline, expected.values, name + " Baseline host reference");
+      auto kernel = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Default));
+      const auto &generated = kernel.generated();
+      check(generated.plan.stages.size() == (c.keep ? 2u : 1u) &&
+            generated.launches.back().block_x == (c.keep ? 32u : 256u),
+            name + " actual producer and reduction launches");
+      auto first = kernel.run();
+      same(first, baseline, name + " Default baseline bits");
+      same(first, expected.values, name + " Default host reference");
+      same(kernel.run(), first, name + " Default repeat bits");
     }
     auto cases = edge_cases();
     auto training = workloads(true);

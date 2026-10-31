@@ -912,14 +912,16 @@ matmuls and reduction cases. The nightly representative suite includes
 `product-sum-64x65536-axis1` (`sum(r*r2,{1})`) to track the cost of moving
 elementwise work into reductions with few outputs. It measures two independent axes:
 
-- `--schedule baseline|default|tile16|scalar32-reduction|staged32-reduction|all|reductions|LIST`
+- `--schedule baseline|default|tile16|scalar-reduction|scalar32-reduction|staged32-reduction|all|reductions|LIST`
   selects plans. `baseline` remains the default. `all` still means only
   `baseline,default,tile16`; `reductions` means
-  `default,scalar32-reduction,staged32-reduction`. `LIST` is comma-separated.
-  The reduction policies keep `Default` matmul choices, then request the
-  smaller 32-thread scalar block or 32x32 shared-staged suffix reduction.
-  Unsupported shapes stay scalar with a reason. Every output still updates
-  sequentially; staging does not mean reassociation.
+  `default,scalar-reduction,scalar32-reduction,staged32-reduction`. `LIST` is comma-separated.
+  The reduction policies keep `Default` partitioning and matmul choices, then
+  force the 256-thread scalar block, the 32-thread scalar block or the 32x32
+  shared-staged suffix reduction. When staging is unsupported, staged32 retains
+  an existing `Default` min/max tree. Other unsupported stages use scalar256.
+  Each fallback records its reason. Scalar and staged updates stay sequential;
+  the min/max tree fallback is exact.
 - `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
   with the default true mode. Both modes upload current host inputs on every
   run. Default reuse retains each instance's device allocations until
@@ -931,8 +933,19 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 ```
 
 Explicit tile16 still covers legal batched and broadcast matmul; only automatic
-`Default` batch tiling remains deferred. All new CPU/reduction schedules are
-explicit plan choices, not new `GenerateOptions` settings.
+`Default` batch tiling remains deferred. CPU reduction blocks and shared staging
+remain explicit plan choices. `Default` selects scalar32 for materialized strict
+sum/mean using layout, output count and reduction length. The policy adopts
+candidates from perf scout's completed sweep on lyrica; see
+[launch selection](performance.md#cuda-reduction-launch-selection) for the
+thresholds and evidence limits.
+
+For an isolated launch comparison, use `--schedule reductions`. `baseline`
+also changes fusion, so it is not an isolated scalar launch control. The saved
+plan records which stages use each variant and why a forced layout is illegal.
+To force a tree in a custom scout, assign
+`tree_reduction_schedule(threads, blocks)` to the stage and regenerate with
+`generate_cuda`; tree sums and means require the existing relaxed tolerances.
 
 Every schedule keeps strict float32 arithmetic, and every result is checked
 bit-for-bit against an independent host reference outside the timed call.

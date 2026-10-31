@@ -170,7 +170,16 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
-constexpr std::uint64_t reduction_output_cutoff = 1024;
+// LOWER BOUND, not a measured crossover: 32-thread blocks still won at 64K
+// outputs, the largest size tested by the 2026-10-29 sweep on lyrica.
+constexpr std::uint64_t cuda_scalar32_contiguous_output_limit = 65536;
+constexpr std::uint64_t cuda_scalar32_strided_output_limit = 4096;
+constexpr std::uint64_t cuda_scalar32_short_output_limit = 1024;
+constexpr std::uint64_t cuda_scalar32_min_terms = 64;
+constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
+constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
+constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
+constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
@@ -328,32 +337,44 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
   return result;
 }
 
-// In suffix reductions adjacent lanes load adjacent elements. Other layouts stride
-// lanes across rows, losing the scalar schedule's coalesced loads, so they only
-// pay off when there are too few outputs to occupy the GPU.
+bool contiguous_reduction(const IOp &reduce) {
+  const auto &shape = reduce.src[0]->shape;
+  const auto &axes = reduce.reduction.axes;
+  if (axes.empty()) return false;
+  for (size_t q = 1; q < axes.size(); q++)
+    if (axes[q] != axes[q - 1] + 1) return false;
+  for (size_t d = axes.back() + 1; d < shape.size(); d++)
+    if (shape[d] != 1) return false;
+  return true;
+}
+
 StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
                                 std::string &reason) {
   const auto &reduce = *stage.compute;
   ReduceKind kind = reduce.reduction.kind;
   bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
-  if (!exact && mode != ScheduleMode::Fast) {
-    reason = "strict sequential sum";
-    return {};
-  }
   const auto &shape = reduce.src[0]->shape;
   const auto &axes = reduce.reduction.axes;
   std::uint64_t outputs = checked_numel(stage.value->shape);
   std::uint64_t count = reduction_size(shape, axes);
+  const bool contiguous = contiguous_reduction(reduce);
+  if (!exact && mode != ScheduleMode::Fast) {
+    const auto limit = count < cuda_scalar32_min_terms ? cuda_scalar32_short_output_limit
+                     : contiguous ? cuda_scalar32_contiguous_output_limit
+                                  : cuda_scalar32_strided_output_limit;
+    if (outputs && count && outputs <= limit) {
+      reason = "strict sequential sum with 32-thread blocks";
+      return {ScheduleKind::CudaReduction, 0, 0, 0, 32, 0};
+    }
+    reason = "strict sequential sum";
+    return {};
+  }
   if (!outputs || count < 32) {
     reason = "reduction below tree threshold";
     return {};
   }
-  bool suffix = true;
-  for (size_t q = 1; q < axes.size(); q++)
-    suffix = suffix && axes[q] == axes[q - 1] + 1;
-  for (size_t d = axes.back() + 1; d < shape.size(); d++)
-    suffix = suffix && shape[d] == 1;
-  if (!suffix && outputs > reduction_output_cutoff) {
+  // Non-suffix trees stride lanes across rows, losing scalar coalescing.
+  if (!contiguous && outputs > cuda_strided_tree_output_limit) {
     reason = "strided reduction keeps coalesced scalar loads";
     return {};
   }
@@ -410,16 +431,19 @@ class ReductionPrologue {
   static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode) {
     if (backend != genType::CUDA || mode != ScheduleMode::Default)
       return true;
-    // Use the same layout decision as select_schedule, including for large
-    // outputs. CudaReduction layouts require a materialized operand; only
-    // scalar loops with enough outputs or selected trees can fuse profitably.
+    const auto outputs = checked_numel(node->shape);
+    if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
+      return !contiguous_reduction(*node) ||
+             reduction_size(node->src[0]->shape, node->reduction.axes) < cuda_scalar_prologue_min_terms ||
+             outputs > cuda_scalar_prologue_output_cutoff;
+    // The fusion sweep covered strict sums. Preserve the existing min/max policy.
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
     const auto layout = select_reduction(stage, mode, reason);
     return layout.kind == ScheduleKind::CudaTreeReduction ||
            (layout.kind == ScheduleKind::Scalar &&
-            checked_numel(node->shape) > reduction_output_cutoff);
+            outputs > cuda_minmax_scalar_prologue_output_cutoff);
   }
 
 public:
@@ -556,7 +580,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
     if (s.output_block != 32 || (s.reduction_chunk != 0 && s.reduction_chunk != 32))
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction");
+    validate_blocked(stage, "CUDA reduction", s.reduction_chunk == 0);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
     if (s.reduction_chunk && contiguous_layout(*stage.compute).inner != 1)
@@ -697,6 +721,12 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
       stage.compute = fused->second;
     stage.destination_buffer = plan.buffer_specs.size();
     stage.schedule = select_schedule(stage, backend, mode, stage.reason);
+    if (fusions.prologues.count(stage.compute.get()) &&
+        stage.schedule.kind == ScheduleKind::CudaReduction) {
+      // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
+      stage.schedule = {};
+      stage.reason = "strict sequential sum";
+    }
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul bias";

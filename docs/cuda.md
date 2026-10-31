@@ -579,6 +579,12 @@ bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
 them automatically for batches.
 
+Strict `Default` sums and means choose 32-thread blocks for nonempty reductions
+with materialized inputs when the output count fits the layout and term-count
+limits. Fused strict prologues use 256-thread blocks. The measured candidates
+and their tested bounds are documented under
+[launch selection](performance.md#cuda-reduction-launch-selection).
+
 ### Explicit reduction plans
 
 `ScheduleKind::CudaReduction` has two strict variants. Both use
@@ -587,8 +593,8 @@ and neither reassociates:
 
 | `reduction_chunk` | Accepts | Threads per block | Shared memory |
 |---|---|---|---|
-| `0` | Any nonempty unfused reduction with a positive count, including nonadjacent axes. Same scalar code as `Scalar`. | 32 (`Scalar` uses 256) | None |
-| `32` | Adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | 256 | 4224 bytes, a padded `float tile[32][33]` |
+| `0` | Any nonempty reduction with a positive count and materialized input, including nonadjacent axes and same-shape epilogues. Same scalar code as `Scalar`. | 32 (`Scalar` uses 256) | None |
+| `32` | Unfused reductions over adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | 256 | 4224 bytes, a padded `float tile[32][33]` |
 
 With chunk 32, up to 32 owners consume the loaded terms sequentially in ascending
 order, skipping padding.
@@ -695,7 +701,7 @@ needed.
 | Option | Values |
 |---|---|
 | `--mode` | `allocate` (`reuse_device_buffers=false`), `reuse` (API default), or `both` (default) |
-| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar32-reduction,staged32-reduction`; or a comma-separated list |
+| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar-reduction,scalar32-reduction,staged32-reduction`; or a comma-separated list |
 
 These benchmark policies do not change automatic scheduling. Multiple schedules
 run in rotating paired order. Independent host references are computed first, and

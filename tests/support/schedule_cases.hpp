@@ -374,7 +374,8 @@ inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
 inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
                                   const KernelPlan *plan = nullptr) {
   const auto &c = stage.compute;
-  if (!c || c != stage.value || checked_numel(c->shape) == 0) return false;
+  const bool scalar32 = s.kind == ScheduleKind::CudaReduction && s.reduction_chunk == 0;
+  if (!c || (c != stage.value && !scalar32) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
@@ -436,23 +437,23 @@ inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedul
   return forced;
 }
 
-// Automatic tree reductions: CUDA only, never in Baseline, and sums only in Fast, which allows
-// reassociation. Min/max trees are exact, so Default may pick them.
-inline bool automatic_tree_allowed(const StagePlan &stage, genType backend, ScheduleMode mode) {
+inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend, ScheduleMode mode) {
   const auto &c = stage.compute;
-  if (stage.schedule.kind != ScheduleKind::CudaTreeReduction || backend != genType::CUDA ||
-      mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
+  if (backend != genType::CUDA || mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
     return false;
   auto kind = c->reduction.kind;
-  return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
+  if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)
+    return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
+  return stage.schedule.kind == ScheduleKind::CudaReduction && mode == ScheduleMode::Default &&
+         (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
+         stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0;
 }
 
-// Puts automatic tree reductions back on the scalar schedule, for checks that compare a
-// forced schedule against scalar source.
-inline void scalar_tree_reductions(GeneratedKernel &generated) {
+inline void scalar_reductions(GeneratedKernel &generated) {
   bool changed = false;
   for (auto &stage : generated.plan.stages)
-    if (stage.schedule.kind == ScheduleKind::CudaTreeReduction) {
+    if (stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
+        stage.schedule.kind == ScheduleKind::CudaReduction) {
       stage.schedule = {};
       changed = true;
     }

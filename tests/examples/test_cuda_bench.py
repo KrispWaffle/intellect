@@ -56,8 +56,8 @@ def invoke(exe, *args, timeout=100):
 
 
 SCHEDULES = ('baseline', 'default', 'tile16')
-# Schema 3 policies that force REDUCE stages of the default plan; value is reduction_chunk.
-REDUCTION_POLICIES = {'scalar32-reduction': 0, 'staged32-reduction': 32}
+# Schema 3 overrides of Default REDUCE stages; None selects ordinary scalar.
+REDUCTION_POLICIES = {'scalar-reduction': None, 'scalar32-reduction': 0, 'staged32-reduction': 32}
 POLICIES = SCHEDULES + tuple(REDUCTION_POLICIES)
 
 
@@ -71,24 +71,30 @@ def stage_text(stage):
 
 
 def reduce_count(stage):
-    shape, axes = stage['input_shape'], stage['axes']
-    assert axes and axes == sorted(set(axes)) and all(0 <= a < len(shape) for a in axes), 'invalid reduction axes'
+    shape, axes = stage.get('input_shape'), stage.get('axes')
+    elements(shape)
+    assert isinstance(axes, list) and axes and all(type(a) is int and 0 <= a < len(shape) for a in axes) and \
+        axes == sorted(set(axes)), 'invalid reduction axes'
     kept = [d for i, d in enumerate(shape) if i not in axes]
     assert stage['output_shape'] in (kept, [1 if i in axes else d for i, d in enumerate(shape)]), \
         'reduction output does not match its operand'
     return math.prod(shape[a] for a in axes)
 
 
-def must_reduce(stage, policy):
-    """Whether a reduction policy has to schedule this stage, mirroring the staged renderer's layout rule."""
-    if policy not in REDUCTION_POLICIES or stage['compute_op'] != 'REDUCE' or stage['fused'] or \
-            stage.get('prologue', False):
+def reduction_legal(stage, chunk):
+    """Renderer legality, independent of automatic scheduling cost thresholds."""
+    if stage['compute_op'] != 'REDUCE' or stage.get('prologue', False) or (chunk and stage['fused']):
         return False
     if elements(stage['output_shape']) == 0 or reduce_count(stage) == 0:
         return False
     axes, shape = stage['axes'], stage['input_shape']
     suffix = all(b == a + 1 for a, b in zip(axes, axes[1:])) and all(d == 1 for d in shape[axes[-1] + 1:])
-    return not REDUCTION_POLICIES[policy] or suffix
+    return not chunk or suffix
+
+
+def must_reduce(stage, policy):
+    chunk = REDUCTION_POLICIES.get(policy)
+    return chunk is not None and reduction_legal(stage, chunk)
 
 
 def must_tile(stage, policy):
@@ -119,6 +125,7 @@ def validate_plan(plan, policy, version=2):
         assert stage['launched'] == (elements(stage['output_shape']) > 0), 'empty stage launch flag'
         assert stage['reads'] == sorted(set(stage['reads'])) and all(r < destination for r in stage['reads'])
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
+        assert type(stage['fused']) is bool, 'invalid fused flag'
         tiled, reduced = stage['schedule'] == 'cuda_matmul', stage['schedule'] == 'cuda_reduction'
         tree = stage['schedule'] == 'cuda_tree_reduction'
         prologue = stage.get('prologue', False)  # Older schema 3 captures have no prologues.
@@ -129,36 +136,65 @@ def validate_plan(plan, policy, version=2):
             else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
         assert stage['tile'] == ([16, 16, 16] if tiled else [0, 0, 0]), 'tile does not match schedule'
+        if version >= 3:
+            assert all(type(stage.get(k)) is int for k in ('output_block', 'reduction_chunk')) and \
+                type(stage.get('reduction_blocks', 0)) is int, \
+                'invalid reduction fields'
+            if stage['compute_op'] == 'REDUCE':
+                assert type(stage.get('reduce_kind')) is int and stage['reduce_kind'] in (0, 1, 2, 3), \
+                    'invalid reduction kind'
+                reduce_count(stage)
+        legacy_tree_fallback = tree and policy in ('scalar32-reduction', 'staged32-reduction') and \
+            not must_reduce(stage, policy)
         if tree:
             # Default selects only exact min/max trees; the benchmark never runs Fast.
             lanes, blocks = stage['reduction_chunk'], stage['reduction_blocks']
-            assert policy != 'baseline' and stage['compute_op'] == 'REDUCE' and not stage['fused'] and \
+            assert (policy in ('default', 'tile16') or legacy_tree_fallback) and stage['compute_op'] == 'REDUCE' and \
                 stage['reduce_kind'] in (2, 3), 'tree reduction outside an exact Default min/max stage'
+            assert elements(stage['output_shape']) and reduce_count(stage), 'empty tree reduction'
             assert lanes in (32, 64, 128, 256, 512, 1024) and \
                 stage['output_block'] == (8 if lanes == 32 else 1) and \
                 blocks in (1, 2, 4, 8, 16, 32) and (blocks == 1 or lanes > 32), 'tree reduction fields'
         elif version >= 3:
-            assert [stage['output_block'], stage['reduction_chunk']] == \
-                ([32, REDUCTION_POLICIES.get(policy)] if reduced else [0, 0]), 'reduction fields do not match schedule'
+            assert (stage['output_block'] == 32 and stage['reduction_chunk'] in (0, 32)) if reduced else \
+                (stage['output_block'] == stage['reduction_chunk'] == 0), 'reduction fields do not match schedule'
             assert stage.get('reduction_blocks', 0) == 0, 'reduction blocks outside a tree'
         if version >= 3:
-            if stage['compute_op'] == 'REDUCE':
-                reduce_count(stage)
-            assert reduced == must_reduce(stage, policy), 'stage reduction does not match its policy'
-            if policy in REDUCTION_POLICIES and stage['compute_op'] == 'REDUCE' and not reduced:
-                assert policy + ' not legal' in stage['reason'], 'reduction fallback without a recorded reason'
+            if policy in REDUCTION_POLICIES:
+                assert reduced == must_reduce(stage, policy), 'stage reduction does not match its policy'
+                if reduced:
+                    assert stage['reduction_chunk'] == REDUCTION_POLICIES[policy], \
+                        'reduction fields do not match policy'
+                elif stage['compute_op'] == 'REDUCE':
+                    assert stage['schedule'] == 'scalar' or legacy_tree_fallback, 'reduction fallback is not scalar'
+                    if REDUCTION_POLICIES[policy] is not None:
+                        assert policy + ' not legal' in stage['reason'], 'reduction fallback without a recorded reason'
+            elif reduced:
+                # Old schema 3 captures may keep these stages scalar. Validate a
+                # recorded automatic launch without duplicating today's cost policy.
+                assert policy in ('default', 'tile16') and stage['reduction_chunk'] == 0 and \
+                    stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, 0), \
+                    'stage reduction does not match its policy'
         if stage['compute_op'] == 'MATMUL':
             a, b, out = stage['lhs_shape'], stage['rhs_shape'], stage['output_shape']
             assert a[-1] == b[0 if len(b) == 1 else -2], 'matmul operands do not agree'
             assert len(a) < 2 or len(b) < 2 or out[-2:] == [a[-2], b[-1]], 'matmul output does not match operands'
         if stage['fused']:
-            assert stage['value_op'] == 'ADD' and stage['compute_op'] == 'MATMUL', 'invalid fused stage'
+            if version >= 3 and stage['compute_op'] == 'REDUCE':
+                assert stage['value_op'] in ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM',
+                                              'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT'), 'invalid fused reduction epilogue'
+            else:
+                assert stage['value_op'] == 'ADD' and stage['compute_op'] == 'MATMUL', 'invalid fused stage'
             assert policy != 'baseline', 'baseline schedule reports fusion'
         assert tiled == must_tile(stage, policy), 'stage schedule does not match its policy'
         if policy == 'tile16' and stage['compute_op'] == 'MATMUL' and not tiled:
             assert 'tile16 not legal' in stage['reason'], 'scalar fallback without a recorded reason'
     keys = ('destination', 'reads', 'schedule', 'tile') + (('output_block', 'reduction_chunk') if version >= 3 else ())
     for stage, launch in zip(launched, launches):
+        if version >= 3:
+            assert all(type(launch.get(k)) is int for k in ('output_block', 'reduction_chunk',
+                'output_numel', 'block_x', 'grid_x', 'shared_bytes', 'lhs', 'rhs')) and \
+                type(launch.get('reduction_blocks', 0)) is int, 'invalid launch fields'
         assert [launch[k] for k in keys] == [stage[k] for k in keys], 'launch differs from stage'
         assert launch.get('reduction_blocks', 0) == stage.get('reduction_blocks', 0), 'launch differs from stage'
         n = launch['output_numel']
@@ -325,8 +361,10 @@ def validate(directory, *, require_manifest=False):
                 assert row['reduction_stages'].isdigit(), 'invalid corpus reduction count'
                 reduced[row['schedule']] += int(row['reduction_stages'])
             for policy, count in reduced.items():
-                assert count > 0 if policy in REDUCTION_POLICIES else count == 0, \
-                    f'{policy} corpus reduction count: {count}'
+                if policy in ('baseline', 'scalar-reduction'):
+                    assert count == 0, f'{policy} corpus reduction count: {count}'
+                elif policy in REDUCTION_POLICIES:
+                    assert count > 0, f'{policy} corpus reduction count: {count}'
     else:
         assert config['corpus_configurations'] == 0
     return len(summary), len(raw)
@@ -928,19 +966,28 @@ def schedule_plan(name, policy, a, b, bias=None):
             'bindings': bindings, 'stages': stages, 'launches': launches}
 
 
-def reduction_plan(name, policy, shape, axes):
+def reduction_plan(name, policy, shape, axes, *, automatic=False, kind=0, epilogue=None, prologue=False, keep=False):
     """Schema 3 plan metadata in the shape cuda_bench writes for sum(a, axes)."""
-    out = [d for i, d in enumerate(shape) if i not in axes]
+    out = [1 if i in axes else d for i, d in enumerate(shape)] if keep else \
+        [d for i, d in enumerate(shape) if i not in axes]
     count = math.prod(shape[a] for a in axes)
-    stage = {'value_op': 'REDUCE', 'output_shape': out, 'compute_op': 'REDUCE', 'fused': False,
-             'reduce_kind': 0, 'input_shape': shape, 'axes': axes, 'tile': [0, 0, 0], 'destination': 1,
+    stage = {'value_op': epilogue or 'REDUCE', 'output_shape': out, 'compute_op': 'REDUCE', 'fused': epilogue is not None,
+             'reduce_kind': kind, 'input_shape': shape, 'axes': axes, 'tile': [0, 0, 0], 'destination': 1,
              'reads': [0] if elements(out) and count else [], 'launched': elements(out) > 0}
-    reduced, chunk = must_reduce(stage, policy), REDUCTION_POLICIES.get(policy, 0)
+    if prologue:
+        stage['prologue'] = True
+    reduced, chunk = automatic or must_reduce(stage, policy), REDUCTION_POLICIES.get(policy) or 0
     reason = 'baseline scalar schedule' if policy == 'baseline' else 'scalar elementwise or reduction stage'
-    if reduced:
+    if automatic:
+        reason = 'strict sequential sum with 32-thread blocks'
+    elif reduced:
         reason = 'forced strict 32x32 staged suffix reduction' if chunk else 'forced strict 32-thread reduction'
+    elif policy == 'scalar-reduction':
+        reason = 'forced strict 256-thread scalar reduction'
     elif policy in REDUCTION_POLICIES:
-        reason += f'; {policy} not legal: ' + ('empty output' if not elements(out) else 'not a contiguous suffix')
+        illegal = 'fused stage' if chunk and epilogue else 'fused prologue' if prologue else \
+            'empty output' if not elements(out) else 'empty reduction' if not count else 'not a contiguous suffix'
+        reason = f'{policy} not legal: {illegal}; using scalar reduction'
     stage.update(schedule='cuda_reduction' if reduced else 'scalar', output_block=32 if reduced else 0,
                  reduction_chunk=chunk if reduced else 0, reason=reason)
     n = elements(out)
@@ -952,7 +999,7 @@ def reduction_plan(name, policy, shape, axes):
     bindings = [{'argument': 0, 'role': 'input', 'shape': shape, 'bytes': elements(shape) * 4},
                 {'argument': 1, 'role': 'output', 'shape': out, 'bytes': n * 4}]
     return {'source_file': f'{name}.{policy}.cu', 'launch_count': len(launches), 'logical_scratch_bytes': 0,
-            'tiled_stages': 0, 'fused_stages': 0, 'reduction_stages': int(reduced and n > 0),
+            'tiled_stages': 0, 'fused_stages': int(epilogue is not None), 'reduction_stages': int(reduced and n > 0),
             'stage_schedules': stage_text(stage), 'bindings': bindings, 'stages': [stage], 'launches': launches}
 
 
@@ -1126,40 +1173,91 @@ class ScheduleArtifactTests(ArtifactTests):
 
 
 class ReductionArtifactTests(ScheduleArtifactTests):
-    """Schema 3: explicit CUDA reduction policies on top of the default plan."""
+    """Schema 3: automatic and forced strict reductions, including legacy scalar Default plans."""
     version, policies = 3, POLICIES
     shapes = {**ScheduleArtifactTests.shapes, 'suffix': ('reduce', [33, 70], [1]),
               'prefix': ('reduce', [70, 33], [0]), 'empty': ('reduce', [0, 3], [1])}
 
     def test_valid_artifacts_and_schedule_labels(self):
-        self.assertEqual(self.check(), (70, 140))
+        self.assertEqual(self.check(), (84, 168))
         labels = {(name, policy): self.plan(self.config, name, policy)['stage_schedules']
                   for name in ('suffix', 'prefix', 'empty') for policy in REDUCTION_POLICIES}
-        self.assertEqual(labels, {('suffix', 'scalar32-reduction'): 'cuda_reduction32x0',
+        self.assertEqual(labels, {('suffix', 'scalar-reduction'): 'scalar',
+                                  ('suffix', 'scalar32-reduction'): 'cuda_reduction32x0',
                                   ('suffix', 'staged32-reduction'): 'cuda_reduction32x32',
+                                  ('prefix', 'scalar-reduction'): 'scalar',
                                   ('prefix', 'scalar32-reduction'): 'cuda_reduction32x0',
                                   ('prefix', 'staged32-reduction'): 'scalar',
+                                  ('empty', 'scalar-reduction'): 'scalar(empty)',
                                   ('empty', 'scalar32-reduction'): 'scalar(empty)',
                                   ('empty', 'staged32-reduction'): 'scalar(empty)'})
-        self.assertEqual(self.plan(self.config, 'large', 'staged32-reduction')['tiled_stages'], 1)
+        for policy in REDUCTION_POLICIES:
+            self.assertEqual(self.plan(self.config, 'large', policy)['tiled_stages'], 1)
 
     def force(self, name, policy, chunk):
         """Rewrites one plan's stage and launch to scalar (None) or a reduction chunk."""
         def change(c, s, r, k):
             plan = self.plan(c, name, policy)
-            n = plan['launches'][0]['output_numel']
+            n = elements(plan['stages'][0]['output_shape'])
             fields = {'schedule': 'scalar', 'output_block': 0, 'reduction_chunk': 0} if chunk is None else \
                 {'schedule': 'cuda_reduction', 'output_block': 32, 'reduction_chunk': chunk}
             plan['stages'][0].update(fields)
-            plan['launches'][0].update(fields, block_x=256 if chunk is None or chunk else 32,
-                                       grid_x=-(-n // (256 if chunk is None else 32)),
-                                       shared_bytes=4224 if chunk else 0)
+            for launch in plan['launches']:
+                launch.update(fields, block_x=256 if chunk is None or chunk else 32,
+                              grid_x=-(-n // (256 if chunk is None else 32)), shared_bytes=4224 if chunk else 0)
+            plan['reduction_stages'] = int(chunk is not None and n > 0)
+            plan['stage_schedules'] = stage_text(plan['stages'][0])
+            for row in s:
+                if row['case'] == name and row['path'] == policy:
+                    row.update(reduction_stages=str(plan['reduction_stages']), stage_schedules=plan['stage_schedules'])
+            for row in k:
+                if row['case'] == name and row['schedule'] == policy:
+                    row['reduction_stages'] = str(plan['reduction_stages'])
         return change
+
+    def test_legacy_schema3_scalar_default(self):
+        def legacy(c, s, r, k):
+            c['schedules'].remove('scalar-reduction')
+            c['schedule'] = ','.join(c['schedules'])
+            for case in c['cases']:
+                del case['plans']['scalar-reduction']
+            s[:] = [row for row in s if row['path'] != 'scalar-reduction']
+            r[:] = [row for row in r if row['path'] != 'scalar-reduction']
+            k[:] = [row for row in k if row['schedule'] != 'scalar-reduction']
+            for row in r:
+                row['order'] = str((c['schedules'].index(row['path']) - int(row['sample'])) % len(c['schedules']))
+            c['corpus_configurations'] = len(k)
+        self.assertEqual(self.check(legacy), (70, 140))
+
+    def test_automatic_scalar32_artifacts(self):
+        def automatic(c, s, r, k):
+            for policy in ('default', 'tile16'):
+                for name in ('suffix', 'prefix'):
+                    self.force(name, policy, 0)(c, s, r, k)
+        self.assertEqual(self.check(automatic), (84, 168))
+
+    def test_automatic_scalar32_legality_without_cost_thresholds(self):
+        for shape, axes, keep in (([70, 33], [0], False), ([3, 70, 11], [1], True),
+                                  ([7, 33, 10], [0, 2], False), ([4096, 37], [1], False)):
+            for kind in (0, 1):
+                for policy in ('default', 'tile16'):
+                    with self.subTest(shape=shape, axes=axes, kind=kind, policy=policy):
+                        plan = reduction_plan('automatic', policy, shape, axes, automatic=True, kind=kind, keep=keep)
+                        validate_plan(plan, policy, 3)
+        for shape, axes, options in (([0, 70], [1], {}), ([33, 0], [1], {}),
+                                     ([33, 70], [1], {'prologue': True}),
+                                     ([33, 70], [1], {'kind': 2}), ([33, 70], [1], {'kind': 3})):
+            with self.subTest(shape=shape, options=options):
+                plan = reduction_plan('illegal', 'default', shape, axes, automatic=True, **options)
+                with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+                    validate_plan(plan, 'default', 3)
 
     def test_reduction_policy_requires_actual_schedule(self):
         for name, policy, chunk in (('suffix', 'scalar32-reduction', None), ('suffix', 'staged32-reduction', None),
                                     ('prefix', 'scalar32-reduction', None), ('prefix', 'staged32-reduction', 32),
-                                    ('suffix', 'default', 0), ('suffix', 'baseline', 32), ('suffix', 'tile16', 0)):
+                                    ('prefix', 'staged32-reduction', 0), ('suffix', 'scalar-reduction', 0),
+                                    ('suffix', 'scalar-reduction', 32), ('suffix', 'default', 32),
+                                    ('suffix', 'baseline', 0), ('suffix', 'baseline', 32), ('suffix', 'tile16', 32)):
             with self.subTest(name=name, policy=policy):
                 self.rejects('reduction does not match|reduction fields', self.force(name, policy, chunk))
 
@@ -1173,10 +1271,75 @@ class ReductionArtifactTests(ScheduleArtifactTests):
         self.rejects('reduction output', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
                      ['stages'][0].__setitem__('axes', [0]))
 
+    def test_invalid_reduction_fields(self):
+        for key, values, message in (
+                ('output_block', (0, 16, 256, None, True, 32.0), 'reduction fields'),
+                ('reduction_chunk', (-1, 16, None, False, 0.0), 'reduction fields'),
+                ('reduction_blocks', (1, None, False), 'reduction blocks|reduction fields'),
+                ('reduce_kind', (-1, 4, None, False, 0.0), 'reduction kind'),
+                ('axes', ([], [True], [1.0], [-1], [2], [1, 1]), 'reduction axes'),
+                ('input_shape', ([-1, 70], [33.0, 70]), 'invalid shape')):
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    self.rejects(message, lambda c, s, r, k: self.plan(c, 'suffix', 'scalar32-reduction')
+                                 ['stages'][0].__setitem__(key, value))
+        for key, message in (('output_block', 'reduction fields'), ('reduction_chunk', 'reduction fields'),
+                              ('reduce_kind', 'reduction kind'), ('input_shape', 'invalid shape'),
+                              ('axes', 'reduction axes')):
+            with self.subTest(missing=key):
+                self.rejects(message, lambda c, s, r, k: self.plan(c, 'suffix', 'scalar32-reduction')['stages'][0].pop(key))
+
+    def test_forced_scalar_all_shapes_and_fusion(self):
+        for shape, options in (([33, 70], {}), ([0, 70], {}), ([33, 0], {}),
+                                ([33, 70], {'epilogue': 'SQRT'}), ([1025, 37], {'prologue': True}),
+                                ([33, 70], {'epilogue': 'ADD', 'prologue': True})):
+            with self.subTest(shape=shape, options=options):
+                plan = reduction_plan('scalar', 'scalar-reduction', shape, [1], **options)
+                validate_plan(plan, 'scalar-reduction', 3)
+                self.assertEqual(plan['reduction_stages'], 0)
+                self.assertTrue(all(launch['block_x'] == 256 for launch in plan['launches']))
+
+    def test_reduction_epilogues(self):
+        for policy in ('default', 'tile16', *REDUCTION_POLICIES):
+            with self.subTest(policy=policy):
+                plan = reduction_plan('epilogue', policy, [33, 70], [1], epilogue='SQRT',
+                                      automatic=policy in ('default', 'tile16'))
+                validate_plan(plan, policy, 3)
+                expected = 'scalar+bias' if policy in ('scalar-reduction', 'staged32-reduction') else 'cuda_reduction32x0+bias'
+                self.assertEqual(plan['stage_schedules'], expected)
+        for value_op in ('MATMUL', 'REDUCE', 'RESHAPE', 'WHERE'):
+            plan = reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op, automatic=True)
+            with self.subTest(value_op=value_op), self.assertRaisesRegex(AssertionError, 'invalid fused reduction epilogue'):
+                validate_plan(plan, 'default', 3)
+        plan = reduction_plan('epilogue', 'staged32-reduction', [33, 70], [1])
+        plan['stages'][0].update(fused=True, value_op='ADD')
+        with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+            validate_plan(plan, 'staged32-reduction', 3)
+
+    def test_exact_tree_and_legacy_forcing_fallback(self):
+        plan = reduction_plan('max', 'default', [33, 70], [1], kind=3, epilogue='SQRT')
+        for item in plan['stages'] + plan['launches']:
+            item.update(schedule='cuda_tree_reduction', output_block=8, reduction_chunk=32, reduction_blocks=1)
+        plan['launches'][0].update(block_x=256, grid_x=5)
+        plan['stage_schedules'] = stage_text(plan['stages'][0])
+        validate_plan(plan, 'default', 3)
+        for policy in ('scalar-reduction', 'scalar32-reduction'):
+            with self.subTest(policy=policy), self.assertRaisesRegex(AssertionError, 'tree reduction outside'):
+                validate_plan(plan, policy, 3)
+        with self.assertRaisesRegex(AssertionError, 'fallback without a recorded reason'):
+            validate_plan(plan, 'staged32-reduction', 3)
+        plan['stages'][0]['reason'] = 'exact tree min/max; staged32-reduction not legal: fused stage'
+        validate_plan(plan, 'staged32-reduction', 3)
+        plan['stages'][0].update(prologue=True, reason='exact tree min/max; scalar32-reduction not legal: fused prologue')
+        validate_plan(plan, 'scalar32-reduction', 3)
+        plan['stages'][0]['reduce_kind'] = 0
+        with self.assertRaisesRegex(AssertionError, 'tree reduction outside'):
+            validate_plan(plan, 'default', 3)
+
     def test_prologue_requires_materialized_schedule_fallback(self):
         # sum(a*a, {1}) has the same binding shapes as sum(a, {1}), but its
         # unbuffered input cannot use either explicitly forced reduction path.
-        for policy in REDUCTION_POLICIES:
+        for policy in ('scalar32-reduction', 'staged32-reduction'):
             plan = reduction_plan('prologue', 'default', [1025, 37], [1])
             stage = plan['stages'][0]
             stage.update(prologue=True, reason=f'{policy} not legal: fused prologue')
@@ -1206,10 +1369,20 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                              self.plan(c, name, policy)['launches'][0].__setitem__(key, value))
         self.rejects('launch differs', lambda c, s, r, k: self.plan(c, 'suffix', 'staged32-reduction')
                      ['launches'][0].__setitem__('reduction_chunk', 0))
-        for key, value in (('grid_x', 99), ('block_x', 32)):
-            with self.subTest(scalar=key):
-                self.rejects('not canonical', lambda c, s, r, k:
-                             self.plan(c, 'suffix', 'baseline')['launches'][0].__setitem__(key, value))
+        for policy in ('baseline', 'scalar-reduction'):
+            for key, value in (('grid_x', 99), ('block_x', 32)):
+                with self.subTest(policy=policy, scalar=key):
+                    self.rejects('not canonical', lambda c, s, r, k:
+                                 self.plan(c, 'suffix', policy)['launches'][0].__setitem__(key, value))
+        for key, value in (('block_x', 256), ('grid_x', 1), ('shared_bytes', 4224)):
+            plan = reduction_plan('automatic', 'default', [33, 70], [1], automatic=True)
+            plan['launches'][0][key] = value
+            with self.subTest(automatic=key), self.assertRaisesRegex(AssertionError, 'reduction launch geometry'):
+                validate_plan(plan, 'default', 3)
+        for key, value in (('output_block', 32.0), ('reduction_chunk', False), ('block_x', 32.0), ('grid_x', None)):
+            with self.subTest(field=key):
+                self.rejects('invalid launch fields', lambda c, s, r, k:
+                             self.plan(c, 'suffix', 'scalar32-reduction')['launches'][0].__setitem__(key, value))
 
     def test_reduction_counts(self):
         self.rejects('reduction stage count', lambda c, s, r, k:
@@ -1221,8 +1394,9 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 if row['schedule'] == 'staged32-reduction':
                     row['reduction_stages'] = '0'
         self.rejects('staged32-reduction corpus reduction count', unreduced)
-        default = next(i for i, x in enumerate(self.corpus) if x['schedule'] == 'default')
-        self.rejects('default corpus reduction count', lambda c, s, r, k: k[default].__setitem__('reduction_stages', '1'))
+        for policy in ('baseline', 'scalar-reduction'):
+            row = next(i for i, x in enumerate(self.corpus) if x['schedule'] == policy)
+            self.rejects(f'{policy} corpus reduction count', lambda c, s, r, k: k[row].__setitem__('reduction_stages', '1'))
 
     def test_reduction_policy_keeps_default_matmul_plan(self):
         def unfused(c, s, r, k):
@@ -1849,6 +2023,9 @@ def main():
         assert {'matmul-1024x1024x1024', 'mse-4194304-all', 'product-sum-64x65536-axis1'} <= set(names)
         selected = json.loads(invoke(exe, '--list', '--suite', 'smoke', '--case', names[-1]).stdout)
         assert selected == [catalog[-1]], 'selection changed case metadata or seed'
+        for policy in (*POLICIES, 'all', 'reductions', ','.join(POLICIES)):
+            result = invoke(exe, '--list', '--case', names[0], '--schedule', policy)
+            assert result.returncode == 0 and json.loads(result.stdout) == [catalog[0]], (policy, result.stderr)
         DiagnosticsCliTests.run(exe)
         result = invoke(exe, '--self-test')
         assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
@@ -1868,7 +2045,8 @@ def main():
                         ('--aa-diagnostics', '--list', '--output-dir', 'unused'),
                         ('--cpu-core', '0'), ('--cpu-core', '-1'), ('--cpu-core', '1024'),
                         ('--batch-launches', '0'), ('--batch-launches', '1000001'), ('--batch-launches', '10'),
-                        ('--schedule', 'tile16,tile16'), ('--schedule', 'baseline,'),
+                        ('--schedule', 'tile16,tile16'), ('--schedule', 'scalar-reduction,scalar-reduction'),
+                        ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),
                         ('--self-test', '--inject-failure', 'other'), ('--self-test', '--verbose'),
                         ('--require', '--self-test')]:
@@ -1894,7 +2072,8 @@ def main():
         assert config['warmups'] == 0 and config['samples'] == 2
         assert config['suite'] == 'smoke' and config['mode'] == 'both'
         assert config['schema_version'] == 3 and config['schedules'] == list(POLICIES)
-        assert not config['verify_corpus'] and (rows, samples) == (len(config['cases']) * 10, len(config['cases']) * 20)
+        expected_rows = len(config['cases']) * len(POLICIES) * 2
+        assert not config['verify_corpus'] and (rows, samples) == (expected_rows, expected_rows * 2)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
             'broadcast_matmul', 'composed', 'broadcast', 'reduction'}
         catalog = json.loads(invoke(exe, '--list', '--suite', 'representative').stdout)
@@ -1914,11 +2093,12 @@ def main():
         assert sum(p['tiled_stages'] for p in plans['tile16']) >= 4
         assert any(p['fused_stages'] for p in plans['default'])
         # Smoke reductions: suffix and prefix sums, plus the composed suffix sum after a fused matmul.
-        assert sum(p['reduction_stages'] for p in plans['scalar32-reduction']) == 3
+        for policy in ('default', 'tile16', 'scalar32-reduction'):
+            assert sum(p['reduction_stages'] for p in plans[policy]) == 3
         assert sum(p['reduction_stages'] for p in plans['staged32-reduction']) == 2
         assert any('staged32-reduction not legal' in s['reason'] for p in plans['staged32-reduction']
                    for s in p['stages'])
-        assert not any(p['reduction_stages'] for policy in SCHEDULES for p in plans[policy])
+        assert not any(p['reduction_stages'] for policy in ('baseline', 'scalar-reduction') for p in plans[policy])
         assert invoke(exe, *command).returncode != 0, 'existing artifacts were overwritten'
         print(f'CUDA benchmark smoke passed: {rows} summaries, {samples} samples')
     return 0
