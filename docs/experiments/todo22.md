@@ -249,3 +249,27 @@ Local raw CSV, emitted source, and summaries are in
 `build/todo22/measure_capture.py`. The separate profile and validation logs
 use the `capture-` prefix in that directory. `/benchmark-checklist` was applied
 before capture and reporting.
+
+## Automatic build setup follow-up
+
+Fresh configurations find GCC/Clang on PATH and LLVM in the standard Windows
+installation directories. Compiler overrides remain available, but ordinary
+Windows users no longer need to supply two absolute LLVM paths. Test compiler
+discovery uses the same search locations.
+
+CUDA defaults to `AUTO`. It enables the runtime when the toolkit, development
+libraries, matching NVRTC DLLs on Windows, and a real NVIDIA driver runtime
+are present. Missing prerequisites produce a CPU-only build with a reason in
+the configure output. Explicit `ON` remains strict about toolkit prerequisites
+and permits toolkit-only deployment builds; `OFF` always disables support.
+Programs still choose their execution device explicitly. The resolved build
+capability is recorded separately from the policy for benchmark tooling.
+
+Validation used a new Release build with Clang removed from PATH and no JIT or
+CUDA options. CMake found LLVM and CUDA 13.3, and both ordinary CPU and GPU
+programs returned `11 22 33`. A fresh configure with toolkit discovery disabled
+selected CPU-only operation and still found both test compilers. Nine affected
+CTest suites passed. Focused configure fixtures cover missing/partial toolkits,
+missing driver runtimes, Unix driver stubs, missing NVRTC DLLs, AUTO reconfigure,
+explicit overrides, and standard-directory compiler discovery. Existing cached
+choices remain intact; old build directories can opt into AUTO explicitly.

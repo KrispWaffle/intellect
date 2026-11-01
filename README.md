@@ -17,7 +17,8 @@ of contents on each page. The Markdown sources remain readable here on GitHub.
 ## Add to your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
-you also need GCC or clang on PATH, even if you build your application with MSVC.
+you also need GCC or Clang, even if you build your application with MSVC.
+CMake searches PATH and standard Windows LLVM installations automatically.
 Generating source alone does not need a runtime compiler or LLVM libraries.
 
 Place this repository at `external/intellect` in your project. Add this to
@@ -112,7 +113,8 @@ int main() {
 }
 ```
 
-This needs a build with `-DINTELLECT_ENABLE_CUDA=ON`; see
+This needs a CUDA-enabled build (automatically detected, or required with
+`-DINTELLECT_ENABLE_CUDA=ON`); see
 [Optional CUDA execution](#optional-cuda-execution). `Device::cuda(0)` requests
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
@@ -319,7 +321,8 @@ CUDA source generation works in every build, without a toolkit or GPU:
 build/debug/intellect --emit cuda --example matmul --name forward_pass
 ```
 
-Enable `-DINTELLECT_ENABLE_CUDA=ON` to run with NVRTC and the CUDA Driver API.
+CUDA support is detected automatically. Use `-DINTELLECT_ENABLE_CUDA=ON` to
+require NVRTC and the CUDA Driver API, or `OFF` to disable them.
 Then `intellect --emit cuda --run --device 0` compiles and executes on the GPU.
 No `nvcc` or native JIT compiler is used. By default, each `CudaJitKernel` retains
 its device buffers between calls, but uploads current host inputs on every run.

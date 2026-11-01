@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 # Generated assembly drivers use GNU inline assembly and ABI attributes.
 # This compiler is independent of the C++ compiler, which can also be MSVC.
 find_program(INTELLECT_TEST_CC NAMES gcc clang
+    HINTS ${intellect_llvm_paths}
     DOC "GCC-compatible C compiler for generated C and assembly tests")
 if(NOT INTELLECT_TEST_CC)
     message(FATAL_ERROR
@@ -16,7 +17,7 @@ endif()
 
 option(INTELLECT_REQUIRE_LLVM "Fail configuration if LLVM tests cannot find clang" OFF)
 find_program(INTELLECT_CLANG NAMES clang
-    HINTS "$ENV{LOCALAPPDATA}/Programs/LLVM/bin" "$ENV{ProgramFiles}/LLVM/bin"
+    HINTS ${intellect_llvm_paths}
     DOC "Clang 15+ executable for compiling generated LLVM IR")
 if(INTELLECT_REQUIRE_LLVM AND NOT INTELLECT_CLANG)
     message(FATAL_ERROR

@@ -16,15 +16,14 @@ endforeach()
 
 project(intellect LANGUAGES CXX)
 
-option(INTELLECT_ENABLE_CUDA "Enable the NVRTC and CUDA Driver runtime" OFF)
+set(INTELLECT_ENABLE_CUDA AUTO CACHE STRING "CUDA runtime support: AUTO, ON, or OFF")
+set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY TYPE STRING)
+set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY STRINGS AUTO ON OFF)
 option(INTELLECT_REQUIRE_CUDA_TESTS "Fail CUDA hardware tests when prerequisites are unavailable" OFF)
-if(INTELLECT_REQUIRE_CUDA_TESTS AND NOT INTELLECT_ENABLE_CUDA)
-    message(FATAL_ERROR "INTELLECT_REQUIRE_CUDA_TESTS requires INTELLECT_ENABLE_CUDA")
-endif()
-if(INTELLECT_ENABLE_CUDA)
-    find_package(CUDAToolkit REQUIRED)
-endif()
 include(cmake/CUDA.cmake)
+if(INTELLECT_REQUIRE_CUDA_TESTS AND NOT INTELLECT_ENABLE_CUDA)
+    message(FATAL_ERROR "INTELLECT_REQUIRE_CUDA_TESTS requires CUDA support: ${intellect_cuda_reason}")
+endif()
 
 # Otherwise MinGW executables load whichever libstdc++-6.dll comes first on
 # PATH, and the copy shipped with Git for Windows is incompatible.
@@ -96,11 +95,7 @@ intellect_enable_sanitizers(intellect_core)
 # Default compilers for JitKernel when JitOptions::compiler is empty. They are
 # baked into the library, independent of BUILD_TESTING. Set one to OFF to
 # leave it unconfigured, so the JIT searches PATH at run time instead.
-find_program(INTELLECT_JIT_CC NAMES gcc clang cc
-    DOC "Default GCC-compatible compiler for JIT C and assembly kernels")
-find_program(INTELLECT_JIT_CLANG NAMES clang
-    HINTS "$ENV{LOCALAPPDATA}/Programs/LLVM/bin" "$ENV{ProgramFiles}/LLVM/bin"
-    DOC "Default clang for JIT LLVM IR kernels")
+include(cmake/Compilers.cmake)
 foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
     if(${variable})
         file(TO_CMAKE_PATH "${${variable}}" jit_compiler)

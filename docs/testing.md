@@ -199,7 +199,7 @@ that the helpers reject bad registrations and set the documented properties.
   in-place updates and capture failures, and the function JIT with graphs.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
-  With `INTELLECT_ENABLE_CUDA=ON`, `cuda.compile` and `cuda.schedule.compile`
+  In CUDA-enabled builds, `cuda.compile` and `cuda.schedule.compile`
   need NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the
   driver; `cuda.hardware`, `cuda.schedule.hardware`, `cuda.residency` and
   `cuda.tuning` test the runtime and numerical behavior on a device.

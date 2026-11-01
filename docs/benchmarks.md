@@ -448,7 +448,7 @@ Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
 Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
 The executable is `build/comparison/examples/pytorch_bench` for single-configuration
 generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.
-For a CPU-only build, omit `INTELLECT_ENABLE_CUDA` and run with `--devices cpu`.
+For a CPU-only build, set `-DINTELLECT_ENABLE_CUDA=OFF` and run with `--devices cpu`.
 
 PyTorch is an **optional Python dependency**. Install a wheel appropriate for
 your Python version and device using the [PyTorch installer](https://pytorch.org/get-started/locally/),

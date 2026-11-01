@@ -349,7 +349,7 @@ def main():
     cache = read_cache(build)
     cpu = args.target == 'cpu_schedule_bench'
     # Match if(INTELLECT_ENABLE_CUDA), including TRUE written by JSON presets.
-    cuda = cache.get('INTELLECT_ENABLE_CUDA', '').upper()
+    cuda = cache.get('INTELLECT_CUDA_ENABLED', cache.get('INTELLECT_ENABLE_CUDA', '')).upper()
     if not cpu and (cuda in ('', '0', 'OFF', 'NO', 'FALSE', 'N', 'IGNORE', 'NOTFOUND') or cuda.endswith('-NOTFOUND')):
         parser.error('capture needs a CUDA-enabled build')
     exe = build / 'examples' / (args.target + ('.exe' if os.name == 'nt' else ''))
@@ -395,7 +395,8 @@ def main():
         'timing_note': 'Public JitKernel::run_into latency per call, from batched calls; includes input validation and per-call scratch allocation, not kernel-only.' if cpu else 'Compile wall includes validation, context setup, NVRTC and module load. GPU events include ordered stages, not copies. Whole-call wall includes allocation cleanup and runtime overhead. Component medians are independent and need not sum to wall.',
         'jit': jit,
         'cmake_cache': {k: v for k, v in cache.items() if k.startswith(('CMAKE_CXX_', 'CMAKE_GENERATOR',
-            'CUDAToolkit', 'INTELLECT_ENABLE_CUDA', 'INTELLECT_REQUIRE_CUDA', 'INTELLECT_CUDA_RUNTIME_DIR'))}}
+            'CUDAToolkit', 'INTELLECT_ENABLE_CUDA', 'INTELLECT_CUDA_ENABLED',
+            'INTELLECT_REQUIRE_CUDA', 'INTELLECT_CUDA_RUNTIME_DIR'))}}
     for path in [build / 'CMakeCache.txt', build / 'build.ninja',
                  build / f'examples/example_{args.target}.vcxproj', build / 'intellect_core.vcxproj',
                  *build.glob('CMakeFiles/*/CMakeCXXCompiler.cmake')]:
