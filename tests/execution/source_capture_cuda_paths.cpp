@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/program.hpp"
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -9,9 +10,23 @@ int main(int argc, char **argv) {
   if (argc != 2) return 2;
   const std::string_view mode(argv[1]);
   auto input = tensor({2}, {1, 2});
-  auto kernel = CudaJitKernel::compile(input * tensor(2.0f));
+  CudaJitOptions options;
+  options.graphs = mode == "batched-invalid-options";
+  auto kernel = CudaJitKernel::compile(input * tensor(2.0f), {genType::CUDA}, options);
   std::vector<float> output(2, std::numeric_limits<float>::quiet_NaN());
   if (mode == "batched") {
+    kernel.run_batched_into(output, 2);
+  } else if (mode == "batched-rejected" || mode == "batched-recovered" ||
+             mode == "batched-over-limit" || mode == "batched-invalid-options") {
+    const size_t repetitions = mode == "batched-over-limit" ? 1000001 :
+        mode == "batched-invalid-options" ? 2 : 0;
+    bool rejected = false;
+    try { kernel.run_batched_into(output, repetitions); }
+    catch (const std::invalid_argument &) { rejected = true; }
+    if (!rejected || !std::isnan(output[0]) || !std::isnan(output[1]))
+      throw std::runtime_error("invalid CUDA batch must fail without writing output");
+    std::cout << "batch rejection verified\n";
+    if (mode != "batched-recovered") return 0;
     kernel.run_batched_into(output, 2);
   } else if (mode == "device") {
     auto context = kernel.context();

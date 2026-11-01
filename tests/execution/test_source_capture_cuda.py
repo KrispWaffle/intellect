@@ -72,6 +72,22 @@ def main():
         assert "CUDA replays 5" in measured.stderr, measured.stderr
 
         paths = fixture / "source_capture_cuda_paths.cpp"
+        for mode in ("batched-rejected", "batched-recovered", "batched-over-limit",
+                     "batched-invalid-options"):
+            profiled = run("profile", paths, mode)
+            profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+            assert "batch rejection verified" in profiled.stderr, profiled.stderr
+            assert len(profile) == 1, profile
+            row = profile[0]
+            assert row["kind"] == "kernel" and row["kernel_id"] == "1", row
+            assert row["backend"] == "cuda" and row["failures"] == "1", row
+            recovered = mode == "batched-recovered"
+            assert row["calls"] == ("1" if recovered else "0"), row
+            if recovered:
+                assert mode + " output verified" in profiled.stderr, profiled.stderr
+                assert all(float(row[key]) >= 0 for key in ("total_ms", "mean_ms", "min_ms", "max_ms")), row
+            else:
+                assert all(row[key] == "" for key in ("total_ms", "mean_ms", "min_ms", "max_ms")), row
         for mode, diagnostic in (("batched", "run_batched_into()"),
                                  ("device", "run_device()"),
                                  ("empty", "CUDA Program execution")):
@@ -82,7 +98,7 @@ def main():
             profiled = run("profile", paths, mode)
             profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
             assert verified in profiled.stderr and len(profile) == 1, (profile, profiled.stderr)
-            assert profile[0]["kind"] == "kernel" and profile[0]["calls"] == "1", profile
+            assert profile[0]["kind"] == "kernel" and profile[0]["calls"] == "1" and profile[0]["failures"] == "0", profile
             refused = run("bench", "--warmups", "0", "--samples", "1", paths, mode, code=1)
             assert "does not support " + diagnostic in refused.stderr and not refused.stdout
     print("CUDA source capture checks passed")
