@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -31,12 +32,15 @@ Commands:
 
 Examples:
   intellect program.cpp
+  intellect program.cpp --VIZ=1
   intellect run matmul
   intellect emit matmul
   intellect bench cpu_schedule
 
 Use 'intellect <command> --help' for command options.
-Intellect options go before the target; program arguments go after it.
+Intellect options go before the target; --VIZ=0|1 also works after it.
+Other --VIZ forms are errors. Other arguments after the target go to the program.
+To pass a literal --VIZ argument to a program, put -- before it.
 )";
 
 constexpr const char *source_options = R"(
@@ -68,7 +72,7 @@ void print_help(std::string_view command) {
 
 Compile and run a C++ file, or run a built-in kernel or example.
 Programs with main() choose their own device and execution settings.
-Arguments after the target go to the program, including --help.
+Arguments after the target go to the program, except the reserved --VIZ option.
 
 For built-in kernels and files defining TensorPtr intellect_kernel() only:
 )";
@@ -115,7 +119,16 @@ For graph-only targets (not main() programs):
 )";
   }
   std::cout << graph_options << source_options
-            << "\nPut Intellect options before the target. Use --help or -h to show this help.\n";
+            << R"(
+Visualization:
+  --VIZ=0|1       override VIZ for this run; allowed before or after the target
+                  1 records kernels; 0 disables environment tracing
+                  at exit, open the viewer or write to VIZ_PATH if set
+Other --VIZ forms are errors. For programs, -- and all later arguments pass through.
+Use --help or -h for help.
+)";
+  if (command == "emit" || command == "bench")
+    std::cout << "--VIZ=1 requires VIZ_PATH so the program can exit and publish its output.\n";
 }
 
 int usage_error(const std::string &message) {
@@ -186,14 +199,26 @@ int main(int argc, char **argv) try {
   }
   std::string command, target;
   std::vector<std::string> kernel_args, runner_args, tail;
+  const char *viz = nullptr;
+  auto take_viz = [&viz](std::string_view arg) {
+    if (arg == "--VIZ=0") viz = "0";
+    else if (arg == "--VIZ=1") viz = "1";
+    else return false;
+    return true;
+  };
+  bool literal_arguments = false;
   int i = 1;
   for (; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "--") {
       if (++i == argc) return usage_error("-- needs a target");
       target = argv[i++];
+      literal_arguments = true;
       break;
     }
+    if (take_viz(arg)) continue;
+    if (arg == "--VIZ" || arg.starts_with("--VIZ="))
+      return usage_error("--VIZ must be --VIZ=0 or --VIZ=1");
     if (arg == "--help" || arg == "-h") {
       print_help(command);
       return 0;
@@ -220,18 +245,45 @@ int main(int argc, char **argv) try {
       break;
     }
   }
-  for (; i < argc; ++i) tail.emplace_back(argv[i]);
+  for (; i < argc; ++i) {
+    std::string_view arg = argv[i];
+    if (arg == "--") literal_arguments = true;
+    if (!literal_arguments) {
+      if (take_viz(arg)) continue;
+      if (arg == "--VIZ" || arg.starts_with("--VIZ="))
+        return usage_error("--VIZ must be --VIZ=0 or --VIZ=1");
+    }
+    tail.emplace_back(arg);
+  }
   if (command == "list") {
-    if (!target.empty() || !kernel_args.empty() || !runner_args.empty())
+    if (!target.empty() || !kernel_args.empty() || !runner_args.empty() || viz)
       return usage_error("list takes no arguments");
     for (auto name : kernels) std::cout << "kernel     " << name << '\n';
     for (const auto &task : intellect_tasks())
       std::cout << (task.kind == TaskKind::Benchmark ? "benchmark  " : "example    ") << task.name << '\n';
     return 0;
   }
+  if (target.empty() && (!command.empty() || !runner_args.empty() || (viz && kernel_args.empty())))
+    return usage_error("missing target");
+  if (viz && *viz == '1' && (command == "emit" || command == "bench")) {
+    const char *path = std::getenv("VIZ_PATH");
+    if (!path || !*path)
+      return usage_error("--VIZ=1 with emit or bench requires VIZ_PATH; use run for the interactive viewer");
+  }
+  if (viz) {
+#ifdef _WIN32
+    if (_putenv_s("VIZ", viz) != 0)
+#else
+    if (setenv("VIZ", viz, 1) != 0)
+#endif
+      throw std::runtime_error("cannot set VIZ for this invocation");
+  }
   if (target.empty()) {
-    if (!command.empty() || !runner_args.empty()) return usage_error("missing target");
-    return intellect_kernel_command(argc, argv);
+    std::vector<std::string> args{argv[0]};
+    args.insert(args.end(), kernel_args.begin(), kernel_args.end());
+    return with_arguments(std::move(args), [](int count, char **values) {
+      return intellect_kernel_command(count, values);
+    });
   }
   if (command.empty()) command = "run";
   if (std::find(kernel_args.begin(), kernel_args.end(), "--example") != kernel_args.end() ||

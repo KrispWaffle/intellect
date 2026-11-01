@@ -1,5 +1,7 @@
 """Exercise the command boundary, embedded tasks, and source-only kernels."""
 import argparse
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,8 +15,12 @@ def main():
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
-        def run(*argv, code=0, output=None, error=None):
+        trace_path = Path(directory, "trace.json")
+        environment = dict(os.environ, VIZ="0", VIZ_PATH=str(trace_path))
+
+        def run(*argv, code=0, output=None, error=None, env=None):
             result = subprocess.run([args.cli, *map(str, argv)], cwd=directory,
+                                    env={**environment, **(env or {})},
                                     capture_output=True, text=True, timeout=60)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
             if output is not None:
@@ -39,12 +45,40 @@ def main():
         emit_help = run("emit", "--help", output="--output FILE").stdout
         assert "--warmups" not in emit_help
         run("bench", "--help", output="--warmups N")
+        for command in ("run", "emit", "bench"):
+            run(command, "--help", output="--VIZ=0|1")
 
         listing = run("list", output="cpu_schedule").stdout
         for name in ("simple", "mnist", "viz", "pytorch", "matmul"):
             assert name in listing
         run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
         run("--compiler", args.cc, "reduction", output="6 15")
+        for argv in (("--VIZ=1", "run", "matmul"),
+                     ("run", "matmul", "--VIZ=1"),
+                     ("--example", "matmul", "--run", "--VIZ=1")):
+            result = run("--compiler", args.cc, *argv, output="22 28 49 64")
+            trace = json.loads(trace_path.read_text())
+            assert len(trace["kernels"]) == 1, trace
+            assert {event["cat"] for event in trace["events"]} >= {"codegen", "compile", "run"}
+            assert result.stderr.count("viz: wrote") == 1, result.stderr
+            trace_path.unlink()
+        run("--VIZ=1", "emit", "matmul", "--VIZ=0", env={"VIZ": "1"}, output="void kernel(")
+        assert not trace_path.exists()
+        run("run", "basic", "--VIZ=1", output="arg3: out")
+        assert json.loads(trace_path.read_text())["kernels"]
+        trace_path.unlink()
+        run("emit", "--output", "--VIZ=1", "neuron")
+        assert "void kernel(" in Path(directory, "--VIZ=1").read_text()
+        assert not trace_path.exists()
+        for flag in ("--VIZ", "--VIZ=", "--VIZ=2", "--VIZ=true"):
+            run(flag, "emit", "matmul", code=2, error="--VIZ must be")
+            run("emit", "matmul", flag, code=2, error="--VIZ must be")
+        for command in ("emit", "bench"):
+            run(command, "matmul", "--VIZ=1", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
+        run("--VIZ=1", code=2, error="missing target")
+        run("list", "--VIZ=1", code=2, error="list takes no arguments")
+        run("emit", "matmul", "--", "--VIZ=1", code=2, error="after the target")
+        assert not trace_path.exists()
         run("--emit", "cuda", "emit", "matmul", output="__global__")
         run("--device", "cuda:2", "emit", "matmul", output="__global__")
         run("--device", "cpu", "--emit", "cuda", "run", "matmul", code=2, error="conflicts")

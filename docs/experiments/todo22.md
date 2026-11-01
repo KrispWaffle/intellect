@@ -273,3 +273,22 @@ CTest suites passed. Focused configure fixtures cover missing/partial toolkits,
 missing driver runtimes, Unix driver stubs, missing NVRTC DLLs, AUTO reconfigure,
 explicit overrides, and standard-directory compiler discovery. Existing cached
 choices remain intact; old build directories can opt into AUTO explicitly.
+
+## Direct visualization option
+
+`intellect program.cpp --VIZ=1` now enables the existing viewer without shell
+environment setup. The option also works before the target, with built-in
+kernels and examples, and with the legacy CLI. `--VIZ=0` overrides an inherited
+enabled value. Parsing stops at `--`; a separator after the target still reaches
+the program. The CLI sets its own environment before dispatch, so compiled
+source programs inherit the setting without changes to the runner or viewer.
+With `emit` or `bench`, the flag requires `VIZ_PATH` so the viewer cannot block
+program exit and prevent the runner from publishing its capture.
+
+Six affected MSVC Debug tests passed, including the source runner, CLI suites,
+visualization suite, and the required unit fixture. All three Clang Release CLI
+suites passed. The rebuilt CUDA Release executable produced a trace from an
+ordinary C++ program and served a built-in kernel's viewer and JSON over HTTP.
+Regression checks cover argument forwarding, option-value collisions, invalid
+values, repeated flags, environment overrides, and the literal argument boundary.
+This changes command parsing only; no new performance comparison was needed.

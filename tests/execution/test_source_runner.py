@@ -2,6 +2,7 @@
 import argparse
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -20,9 +21,12 @@ def main():
         root = Path(directory)
         cache = root / "cache with spaces"
         prefix = [args.cli, "--config", str(args.config), "--cache-dir", str(cache), "--verbose"]
+        trace_path = root / "trace.json"
+        environment = dict(os.environ, VIZ="0", VIZ_PATH=str(trace_path))
 
-        def run(*argv, code=0, output=None, error=None):
+        def run(*argv, code=0, output=None, error=None, env=None):
             result = subprocess.run([*prefix, *map(str, argv)], cwd=root,
+                                    env={**environment, **(env or {})},
                                     capture_output=True, text=True, timeout=180)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
             if output is not None:
@@ -38,7 +42,7 @@ def main():
                           '// int main() is deliberately only a comment.\n'
                           'TensorPtr intellect_kernel() { return tensor({3}, {1,2,3}) * tensor(factor); }\n')
         native = ["--compiler", args.cc]
-        workers = [subprocess.Popen([*prefix, *native, str(kernel)], cwd=root,
+        workers = [subprocess.Popen([*prefix, *native, str(kernel)], cwd=root, env=environment,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                    for _ in range(2)]
         for worker in workers:
@@ -46,6 +50,9 @@ def main():
             assert worker.returncode == 0, (worker.returncode, stdout, stderr)
             assert stdout.strip() == "2 4 6", stdout
         run(*native, kernel, output="2 4 6", error="cache hit")
+        run(*native, kernel, "--VIZ=1", output="2 4 6")
+        assert len(json.loads(trace_path.read_text())["kernels"]) == 1
+        trace_path.unlink()
         timestamp = header.stat().st_mtime_ns
         header.write_text("constexpr float factor = 3;\n")
         os.utime(header, ns=(timestamp, timestamp))
@@ -70,6 +77,14 @@ def main():
         result = run(program, *tail, code=23, error="cache miss")
         assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
         run("run", program, *tail, code=23, error="cache hit")
+        result = run(program, "--VIZ=1", *tail, code=23, error="cache hit")
+        assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
+        run(program, "--VIZ=true", code=2, error="--VIZ must be")
+        run(program, "--", "--VIZ=true", code=23, output="[--]\n[--VIZ=true]")
+        for argv in ((program, "--", "--VIZ=1"), ("--", program, "--VIZ=1")):
+            expected = ["[--]", "[--VIZ=1]"] if argv[0] == program else ["[--VIZ=1]"]
+            assert run(*argv, code=23).stdout.splitlines() == expected
+        assert not trace_path.exists()
         run("emit", program, code=23)
         program.write_text('int main() {}\n')
         run("emit", program, code=1, error="no kernels captured")
@@ -92,14 +107,33 @@ def main():
                            'for (auto v : result) std::cout << v << " ";\n'
                            '}\n}\n')
         run(program, output="11 22 33")
-        emitted = run("emit", program, output="void kernel(", error="11 22 33")
+        for argv in ((program, "--VIZ=1"), ("--VIZ=1", "run", program),
+                     ("--VIZ=0", program, "--VIZ=1")):
+            result = run(*argv, output="11 22 33", error="cache hit")
+            trace = json.loads(trace_path.read_text())
+            assert len(trace["kernels"]) == 1, trace
+            assert trace["kernels"][0]["backend"] == "C"
+            assert any(step["kind"] == "code" for step in trace["kernels"][0]["steps"])
+            assert result.stderr.count("viz: wrote") == 1, result.stderr
+            trace_path.unlink()
+        run(program, "--VIZ=0", env={"VIZ": "1"}, output="11 22 33")
+        assert not trace_path.exists()
+        for command in ("emit", "bench"):
+            run(command, program, "--VIZ=1", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
+        emitted = run("emit", program, "--VIZ=1", output="void kernel(", error="11 22 33")
+        assert len(json.loads(trace_path.read_text())["kernels"]) == 1
+        trace_path.unlink()
+        run("emit", program, "--VIZ=0", env={"VIZ": "1"}, output="void kernel(")
+        assert not trace_path.exists()
         assert "11 22 33" not in emitted.stdout
         saved = root / "saved.c"
         assert not run("emit", "--output", saved, program).stdout
         assert saved.read_text() == emitted.stdout
         rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "0",
-                                                 program, error="11 22 33").stdout)))
+                                                 program, "--VIZ=1", error="11 22 33").stdout)))
         assert len(rows) == 1 and rows[0]["samples"] == "2" and rows[0]["output_elements"] == "3", rows
+        assert len(json.loads(trace_path.read_text())["kernels"]) == 1
+        trace_path.unlink()
         rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "1",
                                                  program, "multi", error="40 100 180").stdout)))
         assert [r["call"] for r in rows] == ["1", "2", "3"], rows
