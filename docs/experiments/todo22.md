@@ -540,3 +540,46 @@ observations with per-call instrumentation overhead. Program stage ranges rely
 on their current consecutive compilation order. CUDA Program stage times and
 empty Programs are not reported individually. These limits are explicit in the
 [CLI guide](../cli.md).
+
+## Hotspots and source locations follow-up
+
+`intellect profile program.cpp --viz` now prints the profile and then serves
+the viewer on a **Hotspots** tab, which ranks each profile section by total
+time and links each row to the kernel's graph and generated code. Reports
+name the line that compiled each kernel.
+
+Choices:
+
+- **Source locations use `std::source_location`.** The public compile
+  functions take a defaulted final parameter. A thread-local guard keeps the
+  outermost public call, so `Optimizer::compile`, resident training, and
+  `jit()` report the user's line rather than library code. Walking the stack
+  would have needed debug information and per-platform symbolization. The
+  parameter changes those functions' types, so taking their address with
+  `&Kernel::compile` now needs the new signature.
+- **The CSV gains a final `source` column** for `inspect`, `profile`, and
+  `bench`. Readers that select columns by name keep working; readers that
+  compare whole headers or count columns need the new column.
+- **The profile travels inside the viz trace.** The capture library writes the
+  trace at exit with its aggregate rows, keyed by kernel ID, in microseconds.
+  The viewer maps rows to entries through `compiled_ids`. The ranking therefore
+  covers every call, independent of the 250,000-event timeline limit.
+- **The CLI serves after the report.** A program serving at exit would block
+  before the runner printed its output, which is why `--viz` previously
+  required `VIZ_PATH` for these commands. The CLI now collects the trace in a
+  temporary file, deletes it, then serves it from memory. Built-in targets
+  already printed before their exit-time server; they now flush first.
+- **The terminal profile is sorted slowest first** within each section; CSV
+  keeps ID order for scripts.
+
+Verification: on the Windows MSVC debug build, `ctest -L "cli|viz"` passed all
+10 tests, including the new `viz.profile` Node.js check of row mapping and
+ranking. `execution.cli_tools` checks source columns against fixture line
+numbers, nested public calls, slowest-first ordering, and the trace profile
+against the CSV. It also fetches the served viewer and checks that its
+temporary trace was removed. Headless Edge rendered a 64x64 demo trace with the
+Hotspots tab selected and a kernel card showing its source and profile rows.
+Compilation performs one extra thread-local store and, under the CLI, one
+working-directory lookup. Each call of a `jit()` function also checks and sets
+that thread-local; other execution paths are unchanged. No performance
+measurement was taken for this follow-up.

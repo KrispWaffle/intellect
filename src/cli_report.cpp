@@ -75,13 +75,19 @@ std::string shapes(std::string_view value) {
   return result;
 }
 
-std::string milliseconds(const std::string &text) {
-  if (text.empty()) return "-";
+// A nonnegative finite duration; empty means no successful calls.
+double duration(const std::string &text) {
   double value = 0;
   const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
   if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() ||
       !std::isfinite(value) || value < 0)
     throw std::invalid_argument("invalid kernel report timing");
+  return value;
+}
+
+std::string milliseconds(const std::string &text) {
+  if (text.empty()) return "-";
+  const double value = duration(text);
   if (value > 0 && value < 0.0001) return "<0.0001";
   std::ostringstream out;
   out.imbue(std::locale::classic());
@@ -125,33 +131,46 @@ bool table_output(std::string_view format) {
   return isatty(fileno(stdout)) != 0;
 #endif
 }
-
 std::string table(std::string_view command, std::string_view csv, int warmups) {
   const std::string_view header = command == "inspect" ?
-      "kernel_id,kernel,backend,inputs,output" : command == "profile" ?
-      "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms" :
-      command == "bench" ? "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms" : "";
+      "kernel_id,kernel,backend,inputs,output,source" : command == "profile" ?
+      "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source" :
+      command == "bench" ?
+      "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms,source" : "";
   if (header.empty()) throw std::invalid_argument("unknown kernel report command");
   if (csv.empty()) return {};
   const auto rows = read_rows(csv, header);
   std::ostringstream out;
   out.imbue(std::locale::classic());
+  // Source is the third display column. Built-in graphs have no source, so
+  // their reports drop it.
+  const bool sourced = std::any_of(rows.begin(), rows.end(),
+                                   [](const Row &row) { return !row.back().empty(); });
+  auto write = [&](Row head, std::vector<Row> display, size_t numeric_start) {
+    if (!sourced) {
+      head.erase(head.begin() + 2);
+      for (auto &row : display) row.erase(row.begin() + 2);
+      --numeric_start;
+    }
+    write_table(out, head, display, numeric_start);
+  };
   if (command == "inspect") {
     out << "Kernel inspection\nKernels: " << rows.size() << "\n\n";
     std::vector<Row> display;
     for (const auto &row : rows)
-      display.push_back({row[0], row[1], backend_label(row[2]), shapes(row[3]), shapes(row[4])});
-    write_table(out, {"ID", "Kernel", "Backend", "Inputs", "Output"}, display, 5);
+      display.push_back({row[0], row[1], row[5], backend_label(row[2]), shapes(row[3]),
+                         shapes(row[4])});
+    write({"ID", "Kernel", "Source", "Backend", "Inputs", "Output"}, display, 6);
     out << "\nShapes are float32. A scalar is one value.\n"
            "Use --kernel ID with emit or bench to select a kernel.\n";
   } else if (command == "bench") {
     out << "Kernel benchmark\nWarmups: " << warmups << "\n\n";
     std::vector<Row> display;
     for (const auto &row : rows)
-      display.push_back({row[0], row[1], backend_label(row[2]), row[3], row[4],
+      display.push_back({row[0], row[1], row[8], backend_label(row[2]), row[3], row[4],
                          milliseconds(row[5]), milliseconds(row[6]), milliseconds(row[7])});
-    write_table(out, {"ID", "Kernel", "Backend", "Samples", "Output values", "Median (ms)",
-                      "Min (ms)", "Max (ms)"}, display, 3);
+    write({"ID", "Kernel", "Source", "Backend", "Samples", "Output values", "Median (ms)",
+           "Min (ms)", "Max (ms)"}, display, 4);
     out << "\nRepeated calls after warmup. Compilation and output checks excluded.\n"
            "Times include synchronous CUDA transfers.\n";
   } else {
@@ -163,18 +182,25 @@ std::string table(std::string_view command, std::string_view csv, int warmups) {
         throw std::invalid_argument("unknown kernel report row kind");
     bool nested = false;
     for (size_t kind = 0; kind < 4; ++kind) {
-      std::vector<Row> display;
+      std::vector<std::pair<double, Row>> ranked;
       for (const auto &row : rows)
-        if (row[0] == kinds[kind])
-          display.push_back({row[1], row[2], backend_label(row[3]), row[4], row[5],
-                             milliseconds(row[6]), milliseconds(row[7])});
-      if (display.empty()) continue;
+        if (row[0] == kinds[kind]) {
+          // Rows with only failures have no total; they sort last.
+          ranked.push_back({row[6].empty() ? -1 : duration(row[6]),
+                            {row[1], row[2], row[10], backend_label(row[3]), row[4], row[5],
+                             milliseconds(row[6]), milliseconds(row[7])}});
+        }
+      if (ranked.empty()) continue;
+      std::stable_sort(ranked.begin(), ranked.end(),
+                       [](const auto &a, const auto &b) { return a.first > b.first; });
+      std::vector<Row> display;
+      for (auto &entry : ranked) display.push_back(std::move(entry.second));
       nested |= kind != 0;
       out << '\n' << titles[kind] << '\n';
-      write_table(out, {"ID", "Kernel", "Backend", "Calls", "Failed", "Total (ms)", "Mean (ms)"},
-                  display, 3);
+      write({"ID", "Kernel", "Source", "Backend", "Calls", "Failed", "Total (ms)", "Mean (ms)"},
+            display, 4);
     }
-    out << "\nActual calls; no repeats. Initial compilation excluded.\n"
+    out << "\nActual calls; no repeats. Initial compilation excluded. Slowest first.\n"
            "Includes first-call setup and transfers; bench measures warmed calls.\n";
     if (std::any_of(rows.begin(), rows.end(), [](const Row &row) { return row[5] != "0"; }))
       out << "Failed calls have no timings.\n";

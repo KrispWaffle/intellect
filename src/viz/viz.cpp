@@ -231,6 +231,7 @@ struct KernelRecord {
   std::vector<Step> steps;
   size_t snapshot_nodes = 0;
   std::vector<std::uint64_t> compiled_ids;
+  std::vector<std::string> compiled_sources; // parallel to compiled_ids
 
   int intern(Node node, const std::string &key) {
     auto [it, added] = index.emplace(key, static_cast<int>(nodes.size()));
@@ -644,6 +645,14 @@ struct KernelRecord {
     out += std::to_string(stages);
     put_key(out, "compiled_ids");
     put_ints(out, compiled_ids);
+    put_key(out, "compiled_sources");
+    out += '[';
+    for (size_t i = 0; i < compiled_sources.size(); i++) {
+      if (i)
+        out += ',';
+      put_string(out, compiled_sources[i]);
+    }
+    out += ']';
     put_key(out, "nodes");
     out += '[';
     for (size_t i = 0; i < nodes.size(); i++) {
@@ -696,6 +705,24 @@ struct KernelRecord {
 
 namespace {
 
+int port_setting() {
+  const char *text = std::getenv("VIZ_PORT");
+  if (!text || !*text)
+    return 8000;
+  char *end = nullptr;
+  long value = std::strtol(text, &end, 10);
+  if (*end || value < 0 || value > 65535) {
+    std::cerr << "viz: ignoring VIZ_PORT=" << text << "; using 8000\n";
+    return 8000;
+  }
+  return static_cast<int>(value);
+}
+
+bool browser_setting() {
+  const char *text = std::getenv("VIZ_BROWSER");
+  return !text || std::strcmp(text, "0") != 0;
+}
+
 struct State {
   std::atomic<bool> on{false};
   std::atomic<std::uint64_t> next_kernel{1};
@@ -704,6 +731,7 @@ struct State {
   std::mutex mutex;
   std::vector<std::unique_ptr<KernelRecord>> kernels;
   std::vector<Event> events;
+  std::vector<ProfileRow> profile;
   size_t dropped_kernels = 0, dropped_events = 0;
   // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
   bool at_exit = false;
@@ -719,16 +747,8 @@ struct State {
     at_exit = true;
     if (const char *path = std::getenv("VIZ_PATH"); path && *path)
       exit_path = path;
-    if (const char *text = std::getenv("VIZ_PORT"); text && *text) {
-      char *end = nullptr;
-      long value = std::strtol(text, &end, 10);
-      if (*end || value < 0 || value > 65535)
-        std::cerr << "viz: ignoring VIZ_PORT=" << text << "; using 8000\n";
-      else
-        port = static_cast<int>(value);
-    }
-    if (const char *text = std::getenv("VIZ_BROWSER"))
-      browser = std::strcmp(text, "0") != 0;
+    port = port_setting();
+    browser = browser_setting();
   }
   ~State();
 
@@ -781,6 +801,37 @@ std::string trace_json(State &s) {
     s.kernels[i]->write(out);
   }
   out += ']';
+  if (!s.profile.empty()) {
+    put_key(out, "profile");
+    out += '[';
+    for (size_t i = 0; i < s.profile.size(); i++) {
+      const ProfileRow &row = s.profile[i];
+      out += i ? ",{\"kind\":" : "{\"kind\":";
+      put_string(out, row.kind);
+      put_key(out, "id");
+      out += std::to_string(row.id);
+      put_key(out, "last");
+      out += std::to_string(row.last);
+      put_key(out, "kernel");
+      put_string(out, row.kernel);
+      put_key(out, "backend");
+      put_string(out, row.backend);
+      put_key(out, "source");
+      put_string(out, row.source);
+      put_key(out, "calls");
+      out += std::to_string(row.calls);
+      put_key(out, "failures");
+      out += std::to_string(row.failures);
+      put_key(out, "total");
+      put_number(out, row.total_us);
+      put_key(out, "min");
+      put_number(out, row.min_us);
+      put_key(out, "max");
+      put_number(out, row.max_us);
+      out += '}';
+    }
+    out += ']';
+  }
   put_key(out, "events");
   out += '[';
   for (size_t i = 0; i < s.events.size(); i++) {
@@ -912,6 +963,7 @@ void clear() {
   std::lock_guard lock(s.mutex);
   s.kernels.clear();
   s.events.clear();
+  s.profile.clear();
   s.dropped_kernels = s.dropped_events = 0;
 }
 
@@ -1062,7 +1114,8 @@ void KernelTrace::finish(GeneratedKernel &kernel) {
   record.reset();
 }
 
-void compiled(const GeneratedKernel &kernel, std::uint64_t id) {
+void compiled(const GeneratedKernel &kernel, std::uint64_t id,
+              std::string_view source) {
   if (!enabled())
     return;
   try {
@@ -1072,6 +1125,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id) {
       for (auto it = s.kernels.rbegin(); it != s.kernels.rend(); ++it)
         if ((*it)->id == kernel.viz_id) {
           (*it)->compiled_ids.push_back(id);
+          (*it)->compiled_sources.emplace_back(source);
           return;
         }
       return; // dropped or cleared
@@ -1087,6 +1141,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id) {
     record->start_us = now_us();
     record->error = "compiled without a generate() trace; only its source was recorded";
     record->compiled_ids.push_back(id);
+    record->compiled_sources.emplace_back(source);
     record->add_source(kernel);
     std::lock_guard lock(s.mutex);
     if (s.kernels.size() < max_kernels)
@@ -1095,6 +1150,17 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id) {
       s.dropped_kernels++;
   } catch (...) {
   }
+}
+
+void profiled(std::vector<ProfileRow> rows) {
+  State &s = state();
+  std::lock_guard lock(s.mutex);
+  s.profile = std::move(rows);
+}
+
+void serve_saved(const std::string &json) {
+  serve_http(page_of(json), json, port_setting(), browser_setting(),
+             "the trace");
 }
 
 Span::Span(std::string_view category, std::uint64_t kernel,

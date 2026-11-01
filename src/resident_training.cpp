@@ -241,7 +241,8 @@ const CudaGraphInfo &ResidentTrainStep::cuda_graphs() const {
 }
 
 ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
-                                   const CompileOptions &options) {
+                                   const CompileOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   const auto generate = program_detail::generate_options(options);
   auto recipe = detail::prepare_recipe(optimizer, loss, false);
   if (!recipe.owns_optimizer_state)

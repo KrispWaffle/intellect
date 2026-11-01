@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <vector>
 
@@ -26,10 +27,13 @@ struct JitOptions {
 // Each run allocates scratch. Do not run or rebind one kernel concurrently.
 class JitKernel {
 public:
-  static JitKernel compile(GeneratedKernel kernel, const JitOptions & = {});
+  // where names the caller in `intellect inspect`, `profile`, and `bench`.
+  static JitKernel compile(GeneratedKernel kernel, const JitOptions & = {},
+                           std::source_location where = std::source_location::current());
   static JitKernel compile(const std::shared_ptr<Tensor> &output,
                            const GenerateOptions & = {},
-                           const JitOptions & = {});
+                           const JitOptions & = {},
+                           std::source_location where = std::source_location::current());
   ~JitKernel() noexcept;
   JitKernel(JitKernel &&) noexcept;
   JitKernel &operator=(JitKernel &&) noexcept;

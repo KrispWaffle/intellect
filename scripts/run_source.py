@@ -48,7 +48,7 @@ def execution_environment(config):
     env = {k.upper() if os.name == "nt" else k: v for k, v in os.environ.items()}
     paths = [str(Path(config["cxx"]).parent), *config["runtime_dirs"], env.get("PATH", "")]
     env["PATH"] = os.pathsep.join(paths)
-    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES", "KERNEL"):
+    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES", "KERNEL", "TRACE"):
         env.pop("INTELLECT_CAPTURE_" + name, None)
     return env
 
@@ -254,6 +254,10 @@ def capture_program(executable, command, options, tail, env):
                    INTELLECT_CAPTURE_SAMPLES=values["--samples"])
         if "--kernel" in values:
             env["INTELLECT_CAPTURE_KERNEL"] = values["--kernel"]
+        if command == "profile" and env.get("VIZ", "") not in ("", "0") and env.get("VIZ_PATH"):
+            # The capture library writes the trace with the profile attached;
+            # VIZ=1 would also make the program serve or rewrite it at exit.
+            env.update(VIZ="0", INTELLECT_CAPTURE_TRACE=os.path.abspath(env["VIZ_PATH"]))
         if table:
             print("Program output\n--------------", file=sys.stderr, flush=True)
         result = subprocess.run([str(executable), *tail], env=env, stdout=sys.stderr)

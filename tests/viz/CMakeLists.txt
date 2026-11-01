@@ -11,4 +11,6 @@ intellect_add_test(viz TIMEOUT 300 LABELS viz jit
 if(INTELLECT_TEST_NODE)
     intellect_add_test(viz.layout TIMEOUT 60 LABELS viz unit
         COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_layout.cjs")
+    intellect_add_test(viz.profile TIMEOUT 60 LABELS viz unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_profile.cjs")
 endif()

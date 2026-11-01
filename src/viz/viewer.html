@@ -97,7 +97,7 @@ header {
 
 main { min-height: 0; }
 #kernels-view { display: grid; grid-template-columns: 290px minmax(0, 1fr) 380px; }
-#kernels-view[hidden], #profiler-view[hidden] { display: none; }
+#kernels-view[hidden], #profiler-view[hidden], #hotspots-view[hidden] { display: none; }
 
 /* sidebar */
 #sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface-1); }
@@ -237,6 +237,18 @@ th.sortable { cursor: pointer; }
 th.sortable:hover { color: var(--text-1); }
 #prof-details { overflow-y: auto; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); padding: 10px 12px; }
 
+/* hotspots */
+#hotspots-view { overflow: auto; min-height: 0; }
+.hot-wrap { max-width: 1280px; margin: 0 auto; padding: 12px 14px 30px; }
+.hot-wrap > .para { margin: 0 0 10px; }
+.hot-section { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px; overflow-x: auto; }
+.hot-section h3 { margin: 10px 10px 4px; }
+.hot-section td.src { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
+.share { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.share .bar { width: 72px; height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; flex: none; }
+.share .bar span { display: block; height: 100%; background: var(--s2); }
+.pill.time { border-color: transparent; background: var(--surface-3); color: var(--text-1); font-variant-numeric: tabular-nums; }
+
 #tooltip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface-1); color: var(--text-1); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 10px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 420px; font-size: 12px; }
 #tooltip .big { font-weight: 650; font-size: 13px; }
 #tooltip .muted { color: var(--text-2); }
@@ -254,6 +266,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
     <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
+    <button role="tab" id="tab-hotspots" aria-selected="false" hidden>Hotspots</button>
   </div>
   <div id="summary"></div>
   <div class="actions">
@@ -291,6 +304,10 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   </div>
 </main>
 
+<main id="hotspots-view" hidden>
+  <div class="hot-wrap" id="hotspots"></div>
+</main>
+
 <div id="tooltip" hidden></div>
 <div id="overlay" hidden>
   <div class="panel" role="dialog" aria-label="Keyboard shortcuts">
@@ -301,7 +318,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
       <dt><kbd>f</kbd></dt><dd>Fit the graph to the view</dd>
       <dt><kbd>/</kbd></dt><dd>Filter kernels</dd>
       <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
-      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Kernels / Profiler tab</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Kernels / Profiler / Hotspots tab</dd>
       <dt><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></dt><dd>Zoom and pan the profiler timeline</dd>
       <dt><kbd>?</kbd></dt><dd>Show this help</dd>
     </dl>
@@ -425,11 +442,25 @@ function prepare(trace) {
       : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
     k.path = parts.slice(0, -1).join(' / ');
     k.compiled_ids = k.compiled_ids || [];
-    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status,
+    k.compiled_sources = k.compiled_sources || [];
+    k.where = [...new Set(k.compiled_sources.filter(Boolean))].join(', ');
+    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status, k.where,
       ...k.compiled_ids.map(id => `kernel ${id}`)].join(' ').toLowerCase();
+    k.profile = []; k.profileTotal = null;
     k.runs = []; k.compiles = []; k.codegens = [];
     k.layouts = new Map();
     trace.byId.set(k.id, k);
+  }
+  // Profile rows name compiled instances, so map them back to viewer entries.
+  trace.profile = trace.profile || [];
+  const byCompiled = new Map();
+  for (const k of trace.kernels) for (const id of k.compiled_ids) byCompiled.set(id, k);
+  for (const r of trace.profile) {
+    r.k = byCompiled.get(r.id) || null;
+    if (!r.k) continue;
+    r.k.profile.push(r);
+    // Program and resident rows span several stages and overlap stage rows.
+    if (r.calls && (r.kind === 'kernel' || r.kind === 'stage')) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
   }
   for (const e of trace.events) {
     const k = trace.byId.get(e.kernel);
@@ -477,7 +508,9 @@ const step = () => kernel() && kernel().steps[S.step];
 
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
-  if (p.get('tab') === 'profiler') S.tab = 'profiler';
+  const tab = p.get('tab');
+  if (tab === 'kernels' || tab === 'profiler' || (tab === 'hotspots' && T.profile.length)) S.tab = tab;
+  else if (!tab && T.profile.length) S.tab = 'hotspots';
   const k = T.byId.get(Number(p.get('k')));
   if (k) {
     S.kernel = k.index;
@@ -488,7 +521,7 @@ function readHash() {
 function writeHash() {
   const k = kernel();
   const p = new URLSearchParams();
-  if (S.tab === 'profiler') p.set('tab', 'profiler');
+  if (S.tab !== 'kernels' || T.profile.length) p.set('tab', S.tab);
   if (k) { p.set('k', k.id); p.set('s', S.step); }
   history.replaceState(null, '', '#' + p);
 }
@@ -561,8 +594,10 @@ function renderSidebar() {
       h('div', { class: 'kline' },
         h('span', { class: 'kid', text: '#' + k.id }),
         h('span', { class: 'ktitle', text: k.title }),
-        k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null),
+        k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null,
+        k.profileTotal != null ? h('span', { class: 'pill time', title: 'Profiled time', text: fmtUs(k.profileTotal) }) : null),
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
+      k.where ? h('div', { class: 'ksub mono', text: k.where }) : null,
       h('div', { class: 'ksub', text: sub.join(' · ') })));
     if (active) {
       const steps = h('div', { class: 'steps' });
@@ -1330,6 +1365,7 @@ function kernelCard(k) {
     ['Schedule', `${k.schedule}${k.optimize ? '' : ', unoptimized'}`],
     ['Kernel name', k.name],
     ['Kernel IDs', k.compiled_ids.join(', ')],
+    ['Source', k.where],
     ['Stages', k.stages ? String(k.stages) : null],
     ['Rewrites', String(k.rewrites)],
     ['Codegen', fmtUs(k.dur)],
@@ -1341,6 +1377,13 @@ function kernelCard(k) {
   }
   if (k.error) pairs.push(['Note', k.error]);
   box.append(kv(pairs));
+  if (k.profile.length) {
+    box.append(h('h3', { text: 'Profile' }));
+    box.append(table(['Rows', { label: 'Calls', num: true }, { label: 'Total', num: true }, { label: 'Mean', num: true }],
+      k.profile.map(r => h('tr', {}, h('td', { text: profileLabel(r) }), h('td', { class: 'num', text: r.calls.toLocaleString() + (r.failures ? ` (+${r.failures} failed)` : '') }),
+        h('td', { class: 'num', text: r.calls ? fmtUs(r.total) : '–' }), h('td', { class: 'num', text: r.calls ? fmtUs(r.total / r.calls) : '–' })))));
+    box.append(h('p', {}, h('button', { class: 'link', text: 'Back to hotspots', onclick: () => switchTab('hotspots') })));
+  }
   if (k.runs.length || k.compiles.length)
     box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; switchTab('profiler'); } })));
   return box;
@@ -1842,11 +1885,63 @@ function renderProfDetails() {
   if (k) box.append(h('p', {}, h('button', { class: 'link', text: `Open kernel #${k.id} ${k.title}`, onclick: () => openKernel(k) })));
 }
 
-function openKernel(k) {
+function openKernel(k, kind = 'schedule') {
   switchTab('kernels');
   if (S.filter && !k.search.includes(S.filter.toLowerCase())) { S.filter = ''; $('#filter').value = ''; }
-  const code = k.steps.findIndex(x => x.kind === 'schedule');
-  selectKernel(k.index, code >= 0 ? code : 0);
+  const at = k.steps.findIndex(x => x.kind === kind);
+  selectKernel(k.index, at >= 0 ? at : 0);
+}
+
+// ---------------------------------------------------------------- hotspots
+const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps' };
+function profileLabel(r) {
+  const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step' }[r.kind] || r.kind;
+  return r.kind === 'program' || r.kind === 'resident' ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
+}
+
+// One kind's rows, slowest first; rows with only failures go last. share is
+// the row's fraction of the kind's measured time.
+function rankedProfile(profile, kind) {
+  const rows = profile.filter(r => r.kind === kind)
+    .sort((a, b) => (b.calls ? b.total : -1) - (a.calls ? a.total : -1) || a.id - b.id);
+  const sum = rows.reduce((a, r) => a + (r.calls ? r.total : 0), 0);
+  return rows.map(r => ({ row: r, share: sum && r.calls ? r.total / sum : 0 }));
+}
+
+function renderHotspots() {
+  const box = $('#hotspots');
+  box.replaceChildren();
+  const kinds = Object.keys(KIND_TITLES).filter(kind => T.profile.some(r => r.kind === kind));
+  box.append(h('p', { class: 'para', text: 'Measured by intellect profile: the calls this run made, slowest first. ' +
+    'Compilation is excluded; first-call setup and transfers are included. Click a kernel to see its graph and shapes, or its generated code.' }));
+  if (kinds.length > 1) box.append(h('p', { class: 'para', text: 'Sections overlap: programs include their stages. Do not add times across sections.' }));
+  for (const kind of kinds) {
+    const body = rankedProfile(T.profile, kind).map(({ row: r, share }, i) => {
+      const k = r.k;
+      const name = kind === 'program' || kind === 'resident' ? r.kernel : k ? k.title : r.kernel;
+      const tr = h('tr', { class: k ? 'clickable' : null, title: k ? 'Open its graph' : 'Not in this trace' },
+        h('td', { class: 'num', text: i + 1 }),
+        h('td', { class: 'num', text: r.id }),
+        h('td', {}, k ? h('button', { class: 'link', text: name, onclick: ev => { ev.stopPropagation(); openKernel(k); } }) : name,
+          k && k.steps.some(x => x.kind === 'code') ? h('span', {}, '  ', h('button', { class: 'link muted', text: 'code', title: 'Open the generated source',
+            onclick: ev => { ev.stopPropagation(); openKernel(k, 'code'); } })) : null),
+        h('td', { class: 'src', text: r.source || '–' }),
+        h('td', { text: r.backend }),
+        h('td', { class: 'num', text: r.calls.toLocaleString() }),
+        h('td', { class: 'num', text: r.failures ? r.failures.toLocaleString() : '' }),
+        h('td', { class: 'num', text: r.calls ? fmtUs(r.total) : '–' }),
+        h('td', { class: 'num', text: r.calls ? fmtUs(r.total / r.calls) : '–' }),
+        h('td', { class: 'num', text: r.calls ? fmtUs(r.min) : '–' }),
+        h('td', { class: 'num', text: r.calls ? fmtUs(r.max) : '–' }),
+        h('td', { class: 'num' }, r.calls ? h('div', { class: 'share' }, (share * 100).toFixed(1) + '%',
+          h('span', { class: 'bar' }, h('span', { style: `width:${(share * 100).toFixed(1)}%` }))) : '–'));
+      if (k) tr.addEventListener('click', () => openKernel(k));
+      return tr;
+    });
+    box.append(h('section', { class: 'hot-section' }, h('h3', { text: KIND_TITLES[kind] }),
+      table([{ label: '#', num: true }, { label: 'ID', num: true }, 'Kernel', 'Source', 'Backend', { label: 'Calls', num: true }, { label: 'Failed', num: true },
+        { label: 'Total', num: true }, { label: 'Mean', num: true }, { label: 'Min', num: true }, { label: 'Max', num: true }, { label: 'Share', num: true }], body)));
+  }
 }
 
 // ---------------------------------------------------------------- shell
@@ -1854,10 +1949,13 @@ function switchTab(tab) {
   S.tab = tab;
   $('#tab-kernels').setAttribute('aria-selected', tab === 'kernels');
   $('#tab-profiler').setAttribute('aria-selected', tab === 'profiler');
+  $('#tab-hotspots').setAttribute('aria-selected', tab === 'hotspots');
   $('#kernels-view').hidden = tab !== 'kernels';
   $('#profiler-view').hidden = tab !== 'profiler';
+  $('#hotspots-view').hidden = tab !== 'hotspots';
   hideTip();
   if (tab === 'profiler') renderProfiler();
+  else if (tab === 'hotspots') renderHotspots();
   else if (graph.needsFit && graph.ctx && graph.ctx.svg.isConnected) requestAnimationFrame(() => graph.fit(true));
   writeHash();
 }
@@ -1885,7 +1983,9 @@ function load(trace) {
   T = prepare(trace);
   S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null;
   prof.ready = false; prof.selected = prof.hover = null; prof.focusKernel = null;
+  if (S.tab === 'hotspots' && !T.profile.length) S.tab = 'kernels';
   readHash();
+  $('#tab-hotspots').hidden = !T.profile.length;
   $('#summary').textContent = summaryText();
   if (!T.kernels.length && T.events.length) S.tab = 'profiler';
   switchTab(S.tab);
@@ -1899,6 +1999,7 @@ function openFile(file) {
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
 $('#tab-profiler').addEventListener('click', () => switchTab('profiler'));
+$('#tab-hotspots').addEventListener('click', () => switchTab('hotspots'));
 $('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
 $('#file').addEventListener('change', e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
 $('#theme').addEventListener('click', () => {
@@ -1930,6 +2031,8 @@ addEventListener('keydown', e => {
   if (k === '?') { overlay.hidden = false; return; }
   if (k === '1') return switchTab('kernels');
   if (k === '2') return switchTab('profiler');
+  if (k === '3' && T.profile.length) return switchTab('hotspots');
+  if (S.tab === 'hotspots') return;
   if (S.tab === 'profiler') {
     const width = $('#timeline').clientWidth;
     if (k === 'w' || k === 'W') zoomTimeline(1 / 1.4, GUTTER + (width - GUTTER) / 2);

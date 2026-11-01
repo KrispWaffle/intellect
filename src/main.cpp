@@ -2,13 +2,17 @@
 #include "jit_internal.hpp"
 #include "source_capture.hpp"
 #include "tasks.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -43,6 +47,7 @@ Examples:
   intellect inspect program.cpp
   intellect emit --kernel 2 program.cpp
   intellect profile program.cpp
+  intellect profile program.cpp --viz
   intellect doctor
   intellect bench cpu_schedule
 
@@ -149,9 +154,10 @@ For graph-only targets (not main() programs):
   } else if (command == "profile") {
     std::cout << R"(Usage: intellect profile [options] <target> [program arguments...]
 
-Run normally and summarize observed calls and elapsed time.
+Run normally and summarize observed calls and elapsed time, slowest first.
 Calls are never repeated for profiling. Resident training is supported.
 Program output goes to stderr. Compilation is outside execution timing.
+With --viz, it then opens the viewer with kernels ranked by total time.
 
 For graph-only targets (not main() programs):
 )";
@@ -179,7 +185,16 @@ For programs, -- and all later arguments pass through unchanged.
 Use --help or -h for help.
 )";
   if (command == "emit" || command == "bench" || command == "inspect" || command == "profile")
-    std::cout << "--viz requires VIZ_PATH so the program can exit and publish its output.\n";
+    std::cout << "This command shows the viewer after its output; VIZ_PATH writes it instead.\n";
+}
+
+void set_environment(const char *name, const std::string &value) {
+#ifdef _WIN32
+  if (_putenv_s(name, value.c_str()) != 0)
+#else
+  if (setenv(name, value.c_str(), 1) != 0)
+#endif
+    throw std::runtime_error(std::string("cannot set ") + name + " for this invocation");
 }
 
 int usage_error(const std::string &message) {
@@ -378,20 +393,7 @@ int main(int argc, char **argv) try {
   }
   if (target.empty() && (!command.empty() || !runner_args.empty() || (viz && kernel_args.empty())))
     return usage_error("missing target");
-  if (viz && *viz == '1' && (command == "emit" || command == "bench" ||
-                           command == "inspect" || command == "profile")) {
-    const char *path = std::getenv("VIZ_PATH");
-    if (!path || !*path)
-      return usage_error("--viz with emit, bench, inspect, or profile requires VIZ_PATH; use run for the interactive viewer");
-  }
-  if (viz) {
-#ifdef _WIN32
-    if (_putenv_s("VIZ", viz) != 0)
-#else
-    if (setenv("VIZ", viz, 1) != 0)
-#endif
-      throw std::runtime_error("cannot set VIZ for this invocation");
-  }
+  if (viz) set_environment("VIZ", viz);
   source_capture::assign_ids();
   if (target.empty()) {
     std::vector<std::string> args{argv[0]};
@@ -453,7 +455,29 @@ int main(int argc, char **argv) try {
     for (const auto &arg : kernel_args) args.push_back("--kernel-arg=" + arg);
     args.insert(args.end(), {"--source", fs::absolute(path).string(), "--"});
     args.insert(args.end(), tail.begin(), tail.end());
-    return spawn(args);
+    // A program would serve its trace at exit, before the runner could print
+    // the command's output. Collect the trace and serve it here afterwards.
+    const char *tracing = std::getenv("VIZ");
+    const char *trace_path = std::getenv("VIZ_PATH");
+    if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
+        (trace_path && *trace_path))
+      return spawn(args);
+#ifdef _WIN32
+    const auto pid = _getpid();
+#else
+    const auto pid = getpid();
+#endif
+    const auto trace = fs::temp_directory_path() / ("intellect-viz-" + std::to_string(pid) + ".json");
+    set_environment("VIZ_PATH", trace.string());
+    const auto status = spawn(args);
+    std::string json;
+    if (std::ifstream file{trace, std::ios::binary})
+      json.assign(std::istreambuf_iterator<char>(file), {});
+    std::error_code ignored;
+    fs::remove(trace, ignored);
+    if (status || json.empty()) return status;
+    viz::serve_saved(json);
+    return 0;
 #else
     throw std::runtime_error("C++ source runner requires Python 3.9+ at CMake configure time");
 #endif

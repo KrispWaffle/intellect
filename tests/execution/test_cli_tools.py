@@ -8,6 +8,8 @@ import re
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import urllib.request
 
 
 def main():
@@ -42,6 +44,41 @@ def main():
             parsed = list(csv.DictReader(io.StringIO(result.stdout)))
             assert parsed, result.stdout
             return parsed
+
+        def site(path, text):
+            """The file:line a report shows for the line of path containing text."""
+            lines = [n for n, line in enumerate(path.read_text().splitlines(), 1) if text in line]
+            assert len(lines) == 1, (path, text, lines)
+            shown = path.resolve()
+            if shown.is_relative_to(root.resolve()):
+                shown = shown.relative_to(root.resolve())
+            return f"{shown.as_posix()}:{lines[0]}"
+
+        def served(*tail):
+            """Runs a --viz command until its viewer is up; returns its page and output."""
+            process = subprocess.Popen(
+                [args.cli, "--config", args.config, "--cache-dir", cache, *map(str, tail), "--viz"],
+                cwd=root, env={**environment, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                announced = []
+                def watch():
+                    for line in process.stderr:
+                        announced.append(line)
+                        if "viz: serving" in line:
+                            return
+                reader = threading.Thread(target=watch, daemon=True)
+                reader.start()
+                reader.join(180)
+                url = re.search(r"http://127\.0\.0\.1:\d+/", "".join(announced))
+                assert url, (process.poll(), announced)
+                page = urllib.request.urlopen(url[0], timeout=10).read().decode("utf-8")
+                trace = json.loads(urllib.request.urlopen(url[0] + "trace.json", timeout=10).read())
+                assert process.poll() is None, "the viewer serves until stopped"
+            finally:
+                process.kill()
+                stdout, _ = process.communicate()
+            return page, trace, stdout, process.pid
 
         def native_calls(result, count):
             assert result.stderr.splitlines().count("first call") + result.stderr.splitlines().count("second call") == count, result.stderr
@@ -80,9 +117,15 @@ def main():
         assert [(r["kernel_id"], r["kernel"], r["backend"]) for r in inventory] == [
             ("1", "first", "c"), ("2", "unused", "c"), ("3", "second", "c"), ("4", "second", "c")], inventory
         assert all(r["inputs"] == "[2]" and r["output"] == "[2]" for r in inventory), inventory
+        sites = {"1": site(program, "auto first = "), "2": site(program, "auto unused = "),
+                 "3": site(program, "auto second = "), "4": site(program, "auto duplicate = ")}
+        assert {r["kernel_id"]: r["source"] for r in inventory} == sites, inventory
+        assert Path(sites["1"].rpartition(":")[0]).is_absolute(), sites
         trace = json.loads(trace_path.read_text())
         compiled = {str(i): kernel["name"] for kernel in trace["kernels"] for i in kernel.get("compiled_ids", [])}
         assert compiled == {r["kernel_id"]: r["kernel"] for r in inventory}, trace
+        assert {str(i): where for kernel in trace["kernels"]
+                for i, where in zip(kernel["compiled_ids"], kernel["compiled_sources"])} == sites, trace
         trace_path.unlink()
         source(program, "--viz")
         trace = json.loads(trace_path.read_text())
@@ -93,6 +136,7 @@ def main():
             native_calls(emitted, 5)
             assert emitted.stdout.count("// Captured kernel") == 1, emitted.stdout
             assert f"// Captured kernel {kernel_id}:" in emitted.stdout
+            assert f" ({sites[kernel_id]})\n" in emitted.stdout, emitted.stdout
         for command in ("emit", "bench"):
             result = source(command, "--kernel", "99", program, code=1)
             assert not result.stdout and "kernel" in result.stderr.lower()
@@ -103,10 +147,12 @@ def main():
         sampled = source("bench", "--warmups", "0", "--samples", "1", program)
         native_calls(sampled, 8)
         assert [r["kernel_id"] for r in rows(sampled)] == ["3", "1", "4"]
+        assert all(r["source"] == sites[r["kernel_id"]] for r in rows(sampled)), sampled.stdout
         profiled = source("profile", program)
         native_calls(profiled, 5)
         profile = {r["kernel_id"]: r for r in rows(profiled) if r["kind"] == "kernel"}
         assert set(profile) == {"1", "3", "4"}, profile
+        assert all(r["source"] == sites[k] for k, r in profile.items()), profile
         assert {k: int(r["calls"]) for k, r in profile.items()} == {"1": 2, "3": 2, "4": 1}, profile
         assert int(profile["1"]["failures"]) == 1, profile
         for row in profile.values():
@@ -131,7 +177,21 @@ def main():
             source("emit", "--kernel", value, program, code=2)
         for command in ("inspect", "profile"):
             source(command, "--warmups", "0", program, code=2)
-            source(command, program, "--viz", env={"VIZ_PATH": ""}, code=2)
+        traced = rows(source("profile", program, "--viz"))
+        trace = json.loads(trace_path.read_text())
+        trace_path.unlink()
+        assert [(r["kind"], r["id"], r["calls"], r["failures"], r["source"]) for r in trace["profile"]] == [
+            (r["kind"], int(r["kernel_id"]), int(r["calls"]), int(r["failures"]), r["source"]) for r in traced], trace["profile"]
+        for measured, reported in zip(trace["profile"], traced):
+            if measured["calls"]:
+                assert abs(measured["total"] / 1000 - float(reported["total_ms"])) < 1e-5, (measured, reported)
+        page, trace, stdout, pid = served("profile", program)
+        assert '"profile":[{' in page, page[-2000:]
+        assert [str(r["id"]) for r in trace["profile"]] == [r["kernel_id"] for r in csv.DictReader(io.StringIO(stdout))], stdout
+        assert not (Path(tempfile.gettempdir()) / f"intellect-viz-{pid}.json").exists()
+        page, trace, stdout, _ = served("inspect", program)
+        assert "profile" not in trace and len(list(csv.DictReader(io.StringIO(stdout)))) == 4, stdout
+        assert {s for kernel in trace["kernels"] for s in kernel["compiled_sources"]} == set(sites.values()), trace
         saved = root / "must remain.c"
         saved.write_text("unchanged")
         source("emit", "--kernel", "99", "--output", saved, program, code=1)
@@ -142,6 +202,8 @@ def main():
         inventory = rows(inspected)
         planned = int(re.search(r"planned stages (\d+)", inspected.stderr)[1])
         assert len(inventory) == planned and planned > 0
+        training = site(resident, "nn::compile_resident(")
+        assert {r["source"] for r in inventory} == {training}, inventory
         trace = json.loads(trace_path.read_text())
         assert {str(i) for kernel in trace["kernels"] for i in kernel.get("compiled_ids", [])} == {r["kernel_id"] for r in inventory}, trace
         trace_path.unlink()
@@ -157,6 +219,7 @@ def main():
         stages = [r for r in profile if r["kind"] == "stage"]
         assert {r["kernel_id"] for r in stages} == {r["kernel_id"] for r in inventory}, profile
         assert all(r["calls"] == "3" and r["failures"] == "0" for r in stages), stages
+        assert {r["source"] for r in profile} == {training}, profile
         selected_stage = source("emit", "--kernel", inventory[-1]["kernel_id"], resident)
         assert selected_stage.stdout.count("// Captured kernel") == 1, selected_stage.stdout
         assert f"// Captured kernel {inventory[-1]['kernel_id']}: {inventory[-1]['kernel']}" in selected_stage.stdout
@@ -172,6 +235,7 @@ def main():
             assert len(regional) == 1 and regional[0]["kernel_id"] == "2", mixed_profile
             assert regional[0]["kernel"] == f"stages 2-{mixed_inventory[-1]['kernel_id']}", mixed_profile
         assert [r["kernel_id"] for r in mixed_profile if r["kind"] == "kernel"] == ["1"], mixed_profile
+        assert [r["source"] for r in mixed_inventory[:2]] == [site(resident, "JitKernel::compile("), training]
 
         many = source("profile", fixture / "source_profile_many.cpp")
         assert "250007 executions verified" in many.stderr, many.stderr
@@ -204,6 +268,32 @@ int main() {
             assert not source(command, "--format", "table", *options, program, "fail", code=23).stdout
             run(command, "--format", "json", root / "missing.cpp", code=2)
         assert "scalar" in source("inspect", "--format", "table", readable).stdout
+        assert rows(source("inspect", readable))[0]["source"] == "readable.cpp:6"
+        assert "readable.cpp:6" in source("inspect", "--format", "table", readable).stdout
+        # Public compile functions that compile through other public functions
+        # report the user's call, not a library line.
+        located = root / "sites.cpp"
+        located.write_text('''#include "intellect.hpp"
+#include <iostream>
+int main() {
+  auto w = tensor({2}, {1, 2});
+  auto x = tensor({2}, {3, 4});
+  auto direct = Kernel::compile(sum(w * x));
+  nn::SGD optimizer({w}, 0.1f);
+  auto step = optimizer.compile(sum(w * w * x));
+  auto twice = jit([](const TensorList &in) { return TensorList{in[0] * tensor(2.f)}; });
+  auto doubled = twice({x});
+  float total = 0;
+  for (int i = 0; i < 2000; ++i) total += direct.run()[0];
+  std::cout << total << ' ' << step() << ' ' << doubled[0]->values()[0] << '\\n';
+}
+''')
+        located_rows = [r["source"] for r in rows(source("inspect", located))]
+        assert len(located_rows) > 3 and located_rows[0] == "sites.cpp:6", located_rows
+        assert set(located_rows[1:-1]) == {"sites.cpp:8"} and located_rows[-1] == "sites.cpp:10", located_rows
+        ranked = source("profile", "--format", "table", located).stdout
+        kernels = ranked.split("\nKernels\n", 1)[1].splitlines()
+        assert "Slowest first" in ranked and "sites.cpp:6" in kernels[2], ranked
         failed_table = source("profile", "--format", "table", program, "fail-only").stdout
         assert "Failed" in failed_table and re.search(r"\b0\s+1\s+-\s+-", failed_table), failed_table
         nested = source("profile", "--format", "table", resident).stdout
@@ -223,6 +313,7 @@ int main() {
 
         graph = rows(run("inspect", "matmul"))
         assert len(graph) == 1 and graph[0]["kernel_id"] == "1" and graph[0]["output"] == "[2,2]", graph
+        assert graph[0]["source"] == "" and "Source" not in graph_table, graph
         cuda_graph = rows(run("inspect", "--device", "cuda", "matmul"))
         assert cuda_graph[0]["backend"] == "cuda", cuda_graph
         assert "void kernel(" in run("emit", "--kernel", "1", "neuron").stdout
@@ -240,6 +331,7 @@ int main() {
         trace = json.loads(trace_path.read_text())
         assert len(trace["kernels"]) == 1, trace
         assert len([e for e in trace["events"] if e["cat"] == "run" and e["kernel"] == trace["kernels"][0]["id"]]) == 1, trace
+        assert [(r["kind"], r["id"], r["calls"]) for r in trace["profile"]] == [("kernel", 1, 1)], trace
     print("CLI tools checks passed")
 
 

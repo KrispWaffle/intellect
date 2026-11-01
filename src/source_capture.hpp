@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <exception>
 #include <iosfwd>
+#include <source_location>
 #include <span>
 
 // The optional capture library installs these on the main thread. Null hooks
@@ -29,6 +30,29 @@ inline thread_local void (*on_run)(Token &, const void *, Run, std::span<float>)
 inline thread_local void (*on_unsupported)(const char *) = nullptr;
 inline thread_local void (*on_profile)(Kind, std::uint64_t first, std::uint64_t last,
                                        double ms, bool failed) noexcept = nullptr;
+
+// The user's call into the outermost public compile function on this thread.
+// Library functions that compile through other public functions keep it, so a
+// kernel compiled by Optimizer::compile reports the caller's line, not nn.cpp.
+inline thread_local std::source_location site;
+inline thread_local bool has_site = false;
+
+class Site {
+public:
+  explicit Site(const std::source_location &where) noexcept : outer(!has_site) {
+    if (!outer) return;
+    site = where;
+    has_site = true;
+  }
+  ~Site() {
+    if (outer) has_site = false;
+  }
+  Site(const Site &) = delete;
+  Site &operator=(const Site &) = delete;
+
+private:
+  bool outer;
+};
 
 // Call after compilation can no longer fail.
 inline std::uint64_t compiled(const GeneratedKernel &kernel) {
@@ -65,7 +89,11 @@ private:
 
 void assign_ids();
 void initialize();
-inline constexpr const char *inspect_header = "kernel_id,kernel,backend,inputs,output\n";
+inline constexpr const char *inspect_header = "kernel_id,kernel,backend,inputs,output,source\n";
+inline constexpr const char *profile_header =
+    "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source\n";
+inline constexpr const char *bench_header =
+    "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms,source\n";
 void write_inspection(std::ostream &, std::uint64_t id, const GeneratedKernel &);
 }
 

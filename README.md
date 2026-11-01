@@ -258,6 +258,7 @@ intellect bench --samples 30 examples/program_kernel.cpp
 intellect inspect examples/program_kernel.cpp
 intellect emit --kernel 1 examples/program_kernel.cpp
 intellect profile examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp --viz
 intellect doctor
 intellect --emit cuda emit examples/user_kernel.cpp
 ```
@@ -267,7 +268,9 @@ execution uses the build-generated `intellect.toml` and needs Python 3.9+.
 The [CLI guide](docs/cli.md#unified-cli-prototype) describes kernel files,
 argument forwarding, caching, and the prototype's limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
-normal calls without replaying them, including resident training. `doctor`
+normal calls without replaying them, including resident training; with `--viz`
+it opens the viewer with kernels ranked by time. Reports name the source line
+that compiled each kernel, such as `train.cpp:12`. `doctor`
 checks the recorded local setup without compiling a probe.
 Inspection, profiling, and kernel benchmarks show readable tables in a terminal
 and CSV when piped. Use `--format table` or `--format csv` before the target to choose.

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 
 
 def main():
@@ -76,8 +77,21 @@ def main():
         for flag in ("--viz=", "--viz=1", "--viz=true", "--no-viz=0"):
             run(flag, "emit", "matmul", code=2, error="take no value")
             run("emit", "matmul", flag, code=2, error="take no value")
-        for command in ("emit", "bench", "inspect", "profile"):
-            run(command, "matmul", "--viz", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
+        # Without VIZ_PATH, commands publish their output, then serve the viewer.
+        viewer = subprocess.Popen([args.cli, "inspect", "matmul", "--viz"], cwd=directory,
+                                  env={**environment, "VIZ_PATH": "", "VIZ_PORT": "0", "VIZ_BROWSER": "0"},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            lines = []
+            reader = threading.Thread(target=lambda: lines.extend([viewer.stdout.readline(), viewer.stderr.readline()]),
+                                      daemon=True)
+            reader.start()
+            reader.join(60)
+            assert len(lines) == 2 and lines[0].startswith("kernel_id,") and "viz: serving" in lines[1], lines
+            assert viewer.poll() is None
+        finally:
+            viewer.kill()
+            viewer.communicate()
         run("--viz", code=2, error="missing target")
         run("list", "--viz", code=2, error="list takes no arguments")
         run("emit", "matmul", "--", "--viz", code=2, error="after the target")

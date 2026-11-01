@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <string>
 #include <vector>
@@ -94,10 +95,12 @@ struct CudaTimings {
 class CudaJitKernel {
 public:
   static CudaAvailability availability(int device = 0);
-  static CudaJitKernel compile(GeneratedKernel, const CudaJitOptions & = {});
+  static CudaJitKernel compile(GeneratedKernel, const CudaJitOptions & = {},
+                              std::source_location = std::source_location::current());
   static CudaJitKernel compile(const std::shared_ptr<Tensor> &,
                               const GenerateOptions & = {genType::CUDA},
-                              const CudaJitOptions & = {});
+                              const CudaJitOptions & = {},
+                              std::source_location = std::source_location::current());
   ~CudaJitKernel() noexcept;
   CudaJitKernel(CudaJitKernel &&) noexcept;
   CudaJitKernel &operator=(CudaJitKernel &&) noexcept;

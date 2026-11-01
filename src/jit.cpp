@@ -879,11 +879,14 @@ const JitKernel::Impl &JitKernel::checked() const {
 
 JitKernel JitKernel::compile(const std::shared_ptr<Tensor> &output,
                              const GenerateOptions &generate_options,
-                             const JitOptions &options) {
+                             const JitOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   return compile(generate(output, generate_options), options);
 }
 
-JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) {
+JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
+                             std::source_location where) {
+  source_capture::Site site(where);
   validate_kernel(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");

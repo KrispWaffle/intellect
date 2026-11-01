@@ -630,10 +630,14 @@ CudaAvailability CudaJitKernel::availability(int device) {
 #endif
 }
 CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
-                                    const GenerateOptions &g, const CudaJitOptions &o) {
+                                    const GenerateOptions &g, const CudaJitOptions &o,
+                                    std::source_location where) {
+  source_capture::Site site(where);
   return compile(generate(output, g), o);
 }
-CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
+CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options,
+                                    std::source_location where) {
+  source_capture::Site site(where);
   auto result = compile_impl(std::move(kernel), options, true);
   result.impl->capture.id = source_capture::compiled(result.generated());
   return result;

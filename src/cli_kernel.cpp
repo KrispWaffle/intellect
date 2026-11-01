@@ -1,6 +1,7 @@
 #include "cli_kernel.hpp"
 #include "cli_report.hpp"
 #include "source_capture.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -212,6 +213,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   const bool table_output = cli_report::table_output(report_format);
   auto print_report = [&](std::string_view command, const std::ostringstream &report) {
     std::cout << (table_output ? cli_report::table(command, report.str(), warmups) : report.str());
+    // With --viz, the viewer blocks at exit; show the report first.
+    std::cout.flush();
     return std::cout ? 0 : 1;
   };
   if (selected_kernel && (inspect || (run && !benchmark)))
@@ -314,9 +317,13 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         const auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
         std::ostringstream report;
-        report << "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n"
-                  << "kernel,1," << executable.generated().kernel_name << ',' << emit << ",1,0,"
-                  << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ',' << elapsed << '\n';
+        const auto &name = executable.generated().kernel_name;
+        report << source_capture::profile_header << "kernel,1," << name << ',' << emit << ",1,0,"
+               << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ','
+               << elapsed << ",\"\"\n";
+        if (viz::enabled())
+          viz::profiled({{"kernel", name, emit, "", 1, 1, 1, 0, elapsed * 1000, elapsed * 1000,
+                          elapsed * 1000}});
         return print_report("profile", report);
       }
       if (benchmark) {
@@ -349,10 +356,9 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         std::sort(times.begin(), times.end());
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
         std::ostringstream report;
-        report << "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n"
-                  << "1," << options.kernel_name << ',' << emit << ','
-                  << samples << ',' << output.size() << ',' << std::setprecision(9)
-                  << median << ',' << times.front() << ',' << times.back() << '\n';
+        report << source_capture::bench_header << "1," << options.kernel_name << ',' << emit << ','
+               << samples << ',' << output.size() << ',' << std::setprecision(9)
+               << median << ',' << times.front() << ',' << times.back() << ",\"\"\n";
         return print_report("bench", report);
       }
       auto values = executable.run();

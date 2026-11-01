@@ -33,12 +33,14 @@ struct Compiled {
   genType backend = genType::C;
   std::vector<std::vector<int>> inputs;
   std::vector<int> output;
+  std::string source; // file:line of the compile call, or empty
   std::array<Stats, kind_names.size()> stats;
 };
 
 struct Session {
   Mode mode = Mode::None;
   std::string path;
+  std::string trace; // profile only: viz trace with the profile attached
   int warmups = 3, samples = 15;
   std::uint64_t selected = 0;
   std::uint64_t count = 0;
@@ -81,8 +83,19 @@ template <class F> void record(F body) {
   }
 }
 
-Compiled describe(const GeneratedKernel &kernel) {
-  Compiled entry{kernel.kernel_name, kernel.backend, {}, {}, {}};
+// Relative to the working directory when the file is below it, so a program
+// in the current directory reads as "train.cpp:12".
+std::string call_site() {
+  if (!has_site) return {};
+  const std::filesystem::path file(site.file_name());
+  std::error_code error;
+  const auto relative = file.lexically_relative(std::filesystem::current_path(error));
+  const bool inside = !error && !relative.empty() && *relative.begin() != "..";
+  return (inside ? relative : file).generic_string() + ':' + std::to_string(site.line());
+}
+
+Compiled describe(const GeneratedKernel &kernel, std::string source = {}) {
+  Compiled entry{kernel.kernel_name, kernel.backend, {}, {}, std::move(source), {}};
   for (const auto &binding : kernel.bindings)
     if (binding.role == BufferRole::Input) entry.inputs.push_back(binding.shape);
   if (!kernel.bindings.empty()) entry.output = kernel.bindings.back().shape;
@@ -95,6 +108,12 @@ void put_shape(std::ostream &out, const std::vector<int> &shape) {
   out << ']';
 }
 
+void put_quoted(std::ostream &out, std::string_view text) {
+  out << '"';
+  for (const char c : text) out << (c == '"' ? "\"\"" : std::string(1, c));
+  out << '"';
+}
+
 void write_row(std::ostream &out, std::uint64_t id, const Compiled &entry) {
   out << id << ',' << entry.name << ',' << backend_name(entry.backend) << ",\"";
   for (size_t i = 0; i < entry.inputs.size(); ++i) {
@@ -103,24 +122,28 @@ void write_row(std::ostream &out, std::uint64_t id, const Compiled &entry) {
   }
   out << "\",\"";
   put_shape(out, entry.output);
-  out << "\"\n";
+  out << "\",";
+  put_quoted(out, entry.source);
+  out << '\n';
 }
 
 std::uint64_t compile(const GeneratedKernel &kernel) {
   auto &state = session();
   if (state.mode == Mode::None) {
-    viz::compiled(kernel, ++state.count);
+    viz::compiled(kernel, ++state.count, call_site());
     return state.count;
   }
   record([&] {
-    state.kernels.push_back(describe(kernel));
+    state.kernels.push_back(describe(kernel, call_site()));
     const auto id = ++state.count;
-    viz::compiled(kernel, id);
+    viz::compiled(kernel, id, state.kernels.back().source);
     if (state.mode == Mode::Emit && (!state.selected || state.selected == id)) {
       const auto prefix = kernel.backend == genType::LLVM ? "; " :
           kernel.backend == genType::ASM ? "# " : "// ";
+      const auto &source = state.kernels.back().source;
       append(std::string(prefix) + "Captured kernel " + std::to_string(id) + ": " +
-             kernel.kernel_name + "\n" + kernel.source + "\n");
+             kernel.kernel_name + (source.empty() ? "" : " (" + source + ")") + "\n" +
+             kernel.source + "\n");
     }
   });
   return state.count;
@@ -177,14 +200,16 @@ void bench(Token &token, const void *object, Run run, std::span<float> output) {
     }
     std::sort(times.begin(), times.end());
     if (!state.bench_header)
-      append("kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n");
+      append(bench_header);
     state.bench_header = true;
     const auto &entry = state.kernels[token.id - 1];
     std::ostringstream row;
     row << token.id << ',' << entry.name << ',' << backend_name(entry.backend) << ','
         << state.samples << ',' << output.size() << ',' << std::setprecision(9)
         << (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2 << ','
-        << times.front() << ',' << times.back() << '\n';
+        << times.front() << ',' << times.back() << ',';
+    put_quoted(row, entry.source);
+    row << '\n';
     append(row.str());
   });
   if (state.selected) state.sampled_selected = true;
@@ -206,35 +231,54 @@ void profile(Kind kind, std::uint64_t first, std::uint64_t last, double ms,
   ++stats.calls;
 }
 
+// Calls f(kind, id, entry, stats) for each kind and first ID that has calls or
+// failures, in report order.
+template <class F> void each_profiled(const std::vector<Compiled> &kernels, F f) {
+  for (size_t kind = 0; kind < kind_names.size(); ++kind)
+    for (size_t index = 0; index < kernels.size(); ++index) {
+      const auto &stats = kernels[index].stats[kind];
+      if (stats.calls || stats.failures) f(kind, index + 1, kernels[index], stats);
+    }
+}
+
+std::string profile_label(size_t kind, std::uint64_t id, const Compiled &entry,
+                          const Stats &stats) {
+  if (kind != static_cast<size_t>(Kind::Program) && kind != static_cast<size_t>(Kind::Resident))
+    return entry.name;
+  return stats.last == id ? "stage " + std::to_string(id)
+                          : "stages " + std::to_string(id) + "-" + std::to_string(stats.last);
+}
+
 std::string profile_report(const std::vector<Compiled> &kernels) {
   std::ostringstream out;
   out << std::setprecision(9);
-  for (size_t kind = 0; kind < kind_names.size(); ++kind)
-    for (size_t index = 0; index < kernels.size(); ++index) {
-      const auto &entry = kernels[index];
-      const auto &stats = entry.stats[kind];
-      if (!stats.calls && !stats.failures) continue;
-      const auto id = index + 1;
-      out << kind_names[kind] << ',' << id << ',';
-      if (kind == static_cast<size_t>(Kind::Program) ||
-          kind == static_cast<size_t>(Kind::Resident))
-        out << (stats.last == id ? "stage " + std::to_string(id)
-                                 : "stages " + std::to_string(id) + "-" +
-                                       std::to_string(stats.last));
-      else
-        out << entry.name;
-      out << ',' << backend_name(entry.backend) << ',' << stats.calls << ','
-          << stats.failures << ',';
-      if (stats.calls)
-        out << stats.total << ',' << stats.total / static_cast<double>(stats.calls)
-            << ',' << stats.min << ',' << stats.max;
-      else
-        out << ",,,";
-      out << '\n';
-    }
+  each_profiled(kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
+                             const Stats &stats) {
+    out << kind_names[kind] << ',' << id << ',' << profile_label(kind, id, entry, stats) << ','
+        << backend_name(entry.backend) << ',' << stats.calls << ',' << stats.failures << ',';
+    if (stats.calls)
+      out << stats.total << ',' << stats.total / static_cast<double>(stats.calls)
+          << ',' << stats.min << ',' << stats.max;
+    else
+      out << ",,,";
+    out << ',';
+    put_quoted(out, entry.source);
+    out << '\n';
+  });
   const auto rows = out.str();
-  return rows.empty() ? rows :
-      "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n" + rows;
+  return rows.empty() ? rows : profile_header + rows;
+}
+
+void save_trace(const Session &state) {
+  std::vector<viz::ProfileRow> rows;
+  each_profiled(state.kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
+                                   const Stats &stats) {
+    rows.push_back({kind_names[kind], profile_label(kind, id, entry, stats),
+                    backend_name(entry.backend), entry.source, id, stats.last, stats.calls,
+                    stats.failures, stats.total * 1000, stats.min * 1000, stats.max * 1000});
+  });
+  viz::profiled(std::move(rows));
+  viz::save(state.trace);
 }
 
 void finish() {
@@ -257,6 +301,7 @@ void finish() {
     }
     if (state.mode == Mode::Profile)
       if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
+    if (!state.trace.empty()) save_trace(state);
     if (!state.failed && state.table &&
         (state.mode == Mode::Bench || state.mode == Mode::Inspect || state.mode == Mode::Profile) &&
         std::filesystem::exists(state.path)) {
@@ -329,12 +374,19 @@ void initialize() {
     on_run = bench;
     on_unsupported = unsupported;
   }
-  if (state.mode == Mode::Profile) on_profile = profile;
+  if (state.mode == Mode::Profile) {
+    on_profile = profile;
+    if (const auto trace = std::getenv("INTELLECT_CAPTURE_TRACE"); trace && *trace) {
+      state.trace = trace;
+      viz::enable();
+    }
+  }
   if (state.mode != Mode::None) std::atexit(finish);
   // Child processes must not append to this process's capture report.
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT"}) {
+                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT",
+                               "INTELLECT_CAPTURE_TRACE"}) {
 #ifdef _WIN32
     _putenv_s(variable, "");
 #else

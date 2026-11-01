@@ -40,9 +40,24 @@ private:
   IOpPtr lowered_root;
 };
 
-// Notes that kernel compiled as capture instance id. A kernel generate() did
-// not trace (a program stage) gets an entry with its source. No-op when off.
-void compiled(const GeneratedKernel &kernel, std::uint64_t id);
+// Notes that kernel compiled as capture instance id, called from source
+// ("file:line", or empty). A kernel generate() did not trace (a program stage)
+// gets an entry with its source. No-op when off.
+void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
+
+// One row of `intellect profile`: calls of one kind attributed to capture IDs
+// id..last. Times are in microseconds, like the rest of the trace.
+struct ProfileRow {
+  std::string kind, kernel, backend, source;
+  std::uint64_t id = 0, last = 0, calls = 0, failures = 0;
+  double total_us = 0, min_us = 0, max_us = 0;
+};
+// Replaces the trace's profile, which the viewer's Hotspots tab ranks.
+void profiled(std::vector<ProfileRow> rows);
+
+// Serves a trace saved as JSON, using VIZ_PORT and VIZ_BROWSER like the
+// exit-time server. Blocks until the process is stopped.
+void serve_saved(const std::string &json);
 
 // One compile or run on the profiler timeline, from construction to
 // destruction. Inactive (and free) when tracing is off.

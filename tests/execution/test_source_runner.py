@@ -124,8 +124,6 @@ def main():
             trace_path.unlink()
         run(program, "--no-viz", env={"VIZ": "1"}, output="11 22 33")
         assert not trace_path.exists()
-        for command in ("emit", "bench"):
-            run(command, program, "--viz", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
         emitted = run("emit", program, "--viz", output="void kernel(", error="11 22 33")
         assert len(json.loads(trace_path.read_text())["kernels"]) == 1
         trace_path.unlink()

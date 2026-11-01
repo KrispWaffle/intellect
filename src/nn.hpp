@@ -5,6 +5,7 @@
 #include "tensor.hpp"
 #include <cstdint>
 #include <memory>
+#include <source_location>
 #include <string>
 #include <vector>
 
@@ -118,7 +119,8 @@ public:
   Optimizer &operator=(const Optimizer &) = delete;
 
   TrainStep compile(const TensorPtr &loss,
-                    const CompileOptions &options = Device::cpu());
+                    const CompileOptions &options = Device::cpu(),
+                    std::source_location where = std::source_location::current());
   const std::vector<TensorPtr> &parameters() const { return params; }
 
 protected:

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <source_location>
 #include <span>
 #include <string>
 #include <vector>
@@ -62,10 +63,13 @@ struct CompileOptions {
 
 class Kernel {
 public:
+  // where names the caller in `intellect inspect`, `profile`, and `bench`.
   static Kernel compile(const std::shared_ptr<Tensor> &output,
-                        const CompileOptions & = {});
+                        const CompileOptions & = {},
+                        std::source_location where = std::source_location::current());
   static Kernel compile(GeneratedKernel kernel,
-                        const CompileOptions & = {});
+                        const CompileOptions & = {},
+                        std::source_location where = std::source_location::current());
   ~Kernel() noexcept;
   Kernel(Kernel &&) noexcept;
   Kernel &operator=(Kernel &&) noexcept;

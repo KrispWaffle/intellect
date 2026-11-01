@@ -15,6 +15,7 @@ intellect examples/program_kernel.cpp --viz
 intellect inspect examples/program_kernel.cpp
 intellect emit --kernel 1 examples/program_kernel.cpp
 intellect profile examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp --viz
 intellect doctor
 intellect --device cuda run examples/user_kernel.cpp
 intellect --device cuda emit examples/user_kernel.cpp
@@ -47,10 +48,11 @@ such as `intellect run matmul --viz`. Press Ctrl+C to stop the viewer.
 The flag overrides the inherited `VIZ` environment variable for this invocation;
 `--no-viz` disables environment-driven tracing, and the last flag wins if repeated.
 `VIZ_PATH`, `VIZ_PORT`, and `VIZ_BROWSER` retain their existing behavior.
-With `emit`, `bench`, `inspect`, or `profile`, `--viz` requires a nonempty
-`VIZ_PATH` to save the trace.
-Those commands must finish execution before they publish a program's captured
-output. Use `run` for the interactive viewer.
+With `emit`, `bench`, `inspect`, or `profile`, `--viz` first prints the
+command's output, then serves the viewer until Ctrl+C. A nonzero program exit
+serves nothing. Set `VIZ_PATH` to write the trace instead.
+`intellect profile program.cpp --viz` opens the viewer on its **Hotspots** tab;
+see [finding slow kernels](#finding-slow-kernels).
 See [visualizing compilation](viz.md) for trace contents and limitations.
 
 `list` groups built-in kernels, examples, and benchmarks. Examples keep their
@@ -100,10 +102,17 @@ intellect inspect --format table simple.cpp > inspection.txt
 
 Inspection displays a scalar shape as `scalar` and an empty input list as `none`.
 The profile table shows successful calls, failures, total time, and average time
-in milliseconds. CSV also includes minimum and maximum times. Failed calls do
-not contribute to durations; a row with only failures displays dashes.
+in milliseconds, slowest first within each section. CSV keeps ID order and also
+includes minimum and maximum times. Failed calls do not contribute to durations;
+a row with only failures displays dashes and sorts last.
 Program, resident, and stage timings appear in separate sections because their
 durations overlap.
+
+Tables for C++ files show each kernel's source location, such as
+`train.cpp:12`, and CSV adds it as a final `source` column. See
+[source locations](#source-locations). Built-in graphs and `intellect_kernel()`
+files have no source location; their tables omit the column and their CSV
+leaves it empty.
 
 The benchmark table shows warmup and sample counts with median, minimum, and
 maximum times in milliseconds. A profile's first call can include setup and
@@ -128,7 +137,7 @@ Only the first successful call incurs warmups and samples.
 
 `intellect inspect program.cpp` executes the program and lists its compiled
 kernels. Its CSV output has columns
-`kernel_id,kernel,backend,inputs,output`. Shapes use bracket notation, such as
+`kernel_id,kernel,backend,inputs,output,source`. Shapes use bracket notation, such as
 `[2,3]`; multiple inputs are separated by semicolons. Scalars use `[]`.
 Scratch arguments are omitted from the input shapes. Every successful compilation
 gets an ID, including unused kernels and separate compilations of identical source.
@@ -148,6 +157,30 @@ Selecting a compiled kernel that never runs is also an error for `bench`.
 IDs agree between commands when the program follows the same compilation order.
 They are not persistent identifiers across source changes or different branches
 of execution. `--kernel` is accepted only by `emit` and `bench`, before the target.
+Each emitted kernel's header comment ends with its source location, as in
+`// Captured kernel 2: kernel (train.cpp:12)`.
+
+### Source locations
+
+Reports name the line that called the public compile function:
+`Kernel::compile`, `JitKernel::compile`, `CudaJitKernel::compile`,
+`Optimizer::compile`, `nn::compile_resident`, or the call of a `jit()` function
+that traced. Kernels compiled inside those functions report the same line.
+For example, every loss, gradient, and update kernel of
+`optimizer.compile(loss)` reports that line, and so do all stages of a resident
+training step. A file below the working directory appears relative to it, with
+`/` separators; other files use their absolute path.
+
+Each of these functions takes a final `std::source_location` that defaults to
+its caller. A helper that compiles on behalf of its callers can take one too and
+pass it on, so its callers' lines appear instead of the helper's:
+
+```cpp
+Kernel compile_layer(const TensorPtr &out,
+                     std::source_location where = std::source_location::current()) {
+  return Kernel::compile(out, Device::cpu(), where);
+}
+```
 
 Built-in graphs and `intellect_kernel()` factories have one kernel, ID 1.
 Their `inspect` command generates the graph without compiling or executing its
@@ -174,7 +207,7 @@ inside the calls that perform them. These are observations of the current run,
 not controlled benchmark samples. `--warmups`, `--samples`, and `--kernel`
 do not apply to `profile`.
 
-CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms`.
+CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
 stages. `program` rows time the executor, and `resident` rows include uploads,
 execution, loss readback, and state commit. The latter two use their first stage's
@@ -188,6 +221,23 @@ own count; a row with only failures has empty time fields.
 Clock reads and counter updates add per-call overhead, which matters most for
 tiny kernels. Use `bench` or the existing benchmark targets for controlled
 performance comparisons.
+
+### Finding slow kernels
+
+```sh
+intellect profile train.cpp --viz
+```
+
+This prints the profile, then opens the viewer on its **Hotspots** tab. Each
+section of the profile becomes a table ranked by total time, with each row's
+source location and share of that section's time. Click a kernel to see its
+graph and shapes, or **code** for its generated source. The kernel details list
+the same timings. The ranking uses the profile's aggregate counts, so it covers
+every call even when the viewer's own event timeline reaches its limit.
+With `VIZ_PATH`, the trace is written there instead, including the profile.
+Recording the trace adds graph tracing to compilation, which profile timings
+exclude. Program and resident rows also include recording each stage's
+timeline event; kernel and stage rows do not.
 
 Capture is currently limited to the main thread. Worker-thread kernels are not
 recorded. `emit` includes the compiled stages of Program and resident training

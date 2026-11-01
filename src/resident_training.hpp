@@ -4,6 +4,7 @@
 #include "nn.hpp"
 #include <cstddef>
 #include <memory>
+#include <source_location>
 
 namespace nn {
 struct ResidentProgramInfo {
@@ -52,7 +53,7 @@ public:
 
 private:
   friend ResidentTrainStep compile_resident(Optimizer &, const TensorPtr &,
-                                            const CompileOptions &);
+                                            const CompileOptions &, std::source_location);
   struct Impl;
   std::unique_ptr<Impl> impl;
   explicit ResidentTrainStep(std::unique_ptr<Impl>);
@@ -62,7 +63,8 @@ private:
 
 ResidentTrainStep compile_resident(
     Optimizer &, const TensorPtr &loss,
-    const CompileOptions &options = Device::cpu());
+    const CompileOptions &options = Device::cpu(),
+    std::source_location where = std::source_location::current());
 } // namespace nn
 
 #endif
