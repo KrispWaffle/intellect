@@ -230,6 +230,7 @@ struct KernelRecord {
   std::unordered_map<std::string, int> index; // content key -> node
   std::vector<Step> steps;
   size_t snapshot_nodes = 0;
+  std::vector<std::uint64_t> compiled_ids;
 
   int intern(Node node, const std::string &key) {
     auto [it, added] = index.emplace(key, static_cast<int>(nodes.size()));
@@ -641,6 +642,8 @@ struct KernelRecord {
     out += std::to_string(rewrites);
     put_key(out, "stages");
     out += std::to_string(stages);
+    put_key(out, "compiled_ids");
+    put_ints(out, compiled_ids);
     put_key(out, "nodes");
     out += '[';
     for (size_t i = 0; i < nodes.size(); i++) {
@@ -1057,6 +1060,41 @@ void KernelTrace::finish(GeneratedKernel &kernel) {
   } catch (...) {
   }
   record.reset();
+}
+
+void compiled(const GeneratedKernel &kernel, std::uint64_t id) {
+  if (!enabled())
+    return;
+  try {
+    State &s = state();
+    if (kernel.viz_id) {
+      std::lock_guard lock(s.mutex);
+      for (auto it = s.kernels.rbegin(); it != s.kernels.rend(); ++it)
+        if ((*it)->id == kernel.viz_id) {
+          (*it)->compiled_ids.push_back(id);
+          return;
+        }
+      return; // dropped or cleared
+    }
+    auto record = std::make_unique<KernelRecord>();
+    record->id = s.next_kernel++;
+    record->name = kernel.kernel_name;
+    record->scope = scope_path();
+    record->backend = backend_text(kernel.backend);
+    record->root_op = "untraced";
+    if (!kernel.bindings.empty())
+      record->shape = kernel.bindings.back().shape;
+    record->start_us = now_us();
+    record->error = "compiled without a generate() trace; only its source was recorded";
+    record->compiled_ids.push_back(id);
+    record->add_source(kernel);
+    std::lock_guard lock(s.mutex);
+    if (s.kernels.size() < max_kernels)
+      s.kernels.push_back(std::move(record));
+    else
+      s.dropped_kernels++;
+  } catch (...) {
+  }
 }
 
 Span::Span(std::string_view category, std::uint64_t kernel,

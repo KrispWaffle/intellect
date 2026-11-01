@@ -328,7 +328,7 @@ std::vector<void *> arguments(std::vector<CUdeviceptr> &pointers) {
 }
 
 struct CudaJitKernel::Impl {
-  mutable bool capture_benchmarked = false;
+  mutable source_capture::Token capture;
   CudaJitOptions options;
   std::shared_ptr<CudaContext::Impl> owner;
   std::vector<BufferBinding> bindings;
@@ -635,7 +635,7 @@ CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
 }
 CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
   auto result = compile_impl(std::move(kernel), options, true);
-  if (source_capture::on_compile) source_capture::on_compile(result.generated());
+  result.impl->capture.id = source_capture::compiled(result.generated());
   return result;
 }
 CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitOptions &options,
@@ -758,7 +758,7 @@ CudaJitKernel ProgramAccess::compile_stage(GeneratedKernel kernel, const CudaJit
   if (options.tune.enabled || options.graphs || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
   auto result = CudaJitKernel::compile_impl(std::move(kernel), options, false);
-  if (source_capture::on_compile) source_capture::on_compile(result.generated());
+  result.impl->capture.id = source_capture::compiled(result.generated());
   return result;
 }
 std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
@@ -1180,8 +1180,9 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #endif
 
 void CudaJitKernel::run_into(std::span<float> output) const {
-  if (source_capture::on_run && !checked().capture_benchmarked) {
-    source_capture::on_run(generated(), checked().capture_benchmarked, this, [](const void *object, std::span<float> values) {
+  const auto &p = checked();
+  if (source_capture::on_run && !p.capture.sampled) {
+    source_capture::on_run(p.capture, this, [](const void *object, std::span<float> values) {
       static_cast<const CudaJitKernel *>(object)->run_into(values);
     }, output);
     return;
@@ -1200,6 +1201,7 @@ void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions
 }
 void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
   const auto &p = checked();
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
   std::vector<const float *> inputs(p.bindings.size());
@@ -1258,6 +1260,7 @@ void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDevi
   if (source_capture::on_unsupported)
     source_capture::on_unsupported("run_device()");
   const auto &p = checked(); const auto &out = output.checked();
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());
   for (const auto &input : inputs) {
     input_binding(p.bindings, input.argument_index);

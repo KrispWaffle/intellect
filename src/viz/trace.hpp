@@ -40,6 +40,10 @@ private:
   IOpPtr lowered_root;
 };
 
+// Notes that kernel compiled as capture instance id. A kernel generate() did
+// not trace (a program stage) gets an entry with its source. No-op when off.
+void compiled(const GeneratedKernel &kernel, std::uint64_t id);
+
 // One compile or run on the profiler timeline, from construction to
 // destruction. Inactive (and free) when tracing is off.
 class Span {

@@ -255,6 +255,10 @@ intellect bench cpu_schedule --help
 intellect examples/user_kernel.cpp
 intellect emit examples/program_kernel.cpp
 intellect bench --samples 30 examples/program_kernel.cpp
+intellect inspect examples/program_kernel.cpp
+intellect emit --kernel 1 examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp
+intellect doctor
 intellect --emit cuda emit examples/user_kernel.cpp
 ```
 
@@ -262,6 +266,9 @@ Use the executable in your build directory, or add it to PATH. C++ file
 execution uses the build-generated `intellect.toml` and needs Python 3.9+.
 The [CLI guide](docs/cli.md#unified-cli-prototype) describes kernel files,
 argument forwarding, caching, and the prototype's limits.
+`inspect` lists compiled kernels for selection with `--kernel`. `profile` times
+normal calls without replaying them, including resident training. `doctor`
+checks the recorded local setup without compiling a probe.
 The [experiment report](docs/experiments/todo22.md) records design choices,
 verification, measurements, and remaining work.
 

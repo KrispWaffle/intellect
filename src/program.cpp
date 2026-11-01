@@ -1,6 +1,7 @@
 #include "program.hpp"
 #include "backends/cuda/program.hpp"
 #include "jit_internal.hpp"
+#include "source_capture.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -167,6 +168,7 @@ struct ProgramExecutor::Impl {
   ProgramPlan plan;
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
+  std::uint64_t first_id = 0, last_id = 0;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
                                std::vector<std::pair<ValueId, ValueId>> swaps)
@@ -176,6 +178,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     if (stage.kernel.backend != generated.backend)
       reject("stage backend differs from selected device");
   impl->plan = std::move(plan);
+  const auto before = source_capture::last_id;
   if (generated.backend == genType::C) {
     validate_program(impl->plan);
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps));
@@ -191,6 +194,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(
         impl->plan, cuda, std::move(swaps));
   }
+  impl->first_id = before + 1;
+  impl->last_id = source_capture::last_id;
 }
 ProgramExecutor::~ProgramExecutor() noexcept = default;
 ProgramExecutor::ProgramExecutor(ProgramExecutor &&) noexcept = default;
@@ -232,6 +237,7 @@ void ProgramExecutor::download(ValueId id, std::span<float> data) const {
 }
 void ProgramExecutor::run() {
   auto &self = checked();
+  source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   if (self.native) self.native->run();
   else self.cuda->run();
 }

@@ -35,6 +35,12 @@ target, which builds every test program and runs CTest. Test-only hooks in the
 library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
 stay next to the code they expose.
 
+`execution.cli_tools` exercises inspection IDs, kernel selection, passive
+profiling, and `doctor` through the real executable and compiled C++ fixtures.
+It checks caught failures, unused and moved kernels, duplicate compilations,
+resident state, and more calls than the visualization event limit. CUDA capture
+and profiling are covered by `execution.source_capture_cuda` when enabled.
+
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
 files go to per-configuration directories at the top of the build tree, such

@@ -1,4 +1,6 @@
 #include "cli_kernel.hpp"
+#include "jit_internal.hpp"
+#include "source_capture.hpp"
 #include "tasks.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -28,6 +30,9 @@ Commands:
   run TARGET       execute a kernel or program (also: intellect TARGET)
   emit TARGET      emit a graph or capture a program's kernel source
   bench TARGET     time kernel calls or run an existing benchmark
+  inspect TARGET   list kernel IDs, backends, and argument shapes
+  profile TARGET   summarize actual execution without repeating calls
+  doctor           check the local compiler, runtime, and source runner
   list             list built-in kernels, examples, and benchmarks
 
 Examples:
@@ -35,6 +40,10 @@ Examples:
   intellect program.cpp --viz
   intellect run matmul
   intellect emit matmul
+  intellect inspect program.cpp
+  intellect emit --kernel 2 program.cpp
+  intellect profile program.cpp
+  intellect doctor
   intellect bench cpu_schedule
 
 Use 'intellect <command> --help' for command options.
@@ -66,6 +75,18 @@ void print_help(std::string_view command) {
     std::cout << "Usage: intellect list\n\nList built-in kernels, examples, and benchmarks.\n";
     return;
   }
+  if (command == "doctor") {
+    std::cout << R"(Usage: intellect doctor [options]
+
+Check the recorded toolchain, native JIT compiler, CUDA, and source cache.
+This command does not compile a program or create cache entries.
+
+Options:
+  --config FILE    build-generated intellect.toml
+  --cache-dir DIR  report this cache location
+)";
+    return;
+  }
   if (command == "run") {
     std::cout << R"(Usage: intellect run [options] <target> [program arguments...]
        intellect <file.cpp> [program arguments...]
@@ -89,6 +110,7 @@ without running the kernel.
 
 Source options:
   --output FILE    write source to a file (default: stdout)
+  --kernel ID      emit only this kernel from inspect
 
 For graph-only targets (not main() programs):
 )";
@@ -109,11 +131,32 @@ Named benchmarks own their options: intellect bench cpu_schedule --help
 Sampling options for programs and kernel graphs:
   --warmups N      untimed calls before sampling (default 3)
   --samples N      timed calls (default 15)
+  --kernel ID      sample only this kernel from inspect
+
+For graph-only targets (not main() programs):
+)";
+  } else if (command == "inspect") {
+    std::cout << R"(Usage: intellect inspect [options] <target> [program arguments...]
+
+List kernel IDs, names, backends, and argument shapes as CSV.
+For main() programs, execute the program and record successful compilations.
+The program chooses its device and backend; its output goes to stderr.
+IDs follow compilation order, including kernels that are never called.
+For graph-only targets, inspect generated arguments without compiling a kernel.
+
+For graph-only targets (not main() programs):
+)";
+  } else if (command == "profile") {
+    std::cout << R"(Usage: intellect profile [options] <target> [program arguments...]
+
+Run normally and summarize observed calls and elapsed time as CSV.
+Calls are never repeated for profiling. Resident training is supported.
+Program output goes to stderr. Compilation is outside execution timing.
 
 For graph-only targets (not main() programs):
 )";
   }
-  if (command == "run" || command == "bench") {
+  if (command == "run" || command == "bench" || command == "profile") {
     std::cout << R"(  --device DEVICE  cpu (default), cuda, cuda:N, or a CUDA device index
   --compiler FILE  native JIT compiler
   --work-root DIR  native JIT work directory
@@ -128,7 +171,7 @@ These flags work before or after the target and take no value.
 For programs, -- and all later arguments pass through unchanged.
 Use --help or -h for help.
 )";
-  if (command == "emit" || command == "bench")
+  if (command == "emit" || command == "bench" || command == "inspect" || command == "profile")
     std::cout << "--viz requires VIZ_PATH so the program can exit and publish its output.\n";
 }
 
@@ -188,8 +231,46 @@ int spawn(const std::vector<std::string> &args) {
 
 bool takes_value(std::string_view arg) {
   constexpr std::string_view options[]{"--emit", "--device", "--compiler", "--work-root",
-      "--name", "--output", "--abi", "--warmups", "--samples", "--example"};
+      "--name", "--output", "--abi", "--warmups", "--samples", "--example", "--kernel"};
   return std::find(std::begin(options), std::end(options), arg) != std::end(options);
+}
+
+int doctor(const std::vector<std::string> &runner_args) {
+  bool native_ready = true;
+  for (auto backend : {genType::C, genType::LLVM}) {
+    const auto label = backend == genType::C ? "Native C JIT" : "LLVM JIT (optional)";
+    try {
+      const auto compiler = jit_detail::compiler_path({}, backend);
+      std::cout << label << ": " << compiler.string() << '\n';
+    } catch (const std::exception &error) {
+      std::cout << label << ": " << error.what() << '\n';
+      if (backend == genType::C) native_ready = false;
+    }
+  }
+  try {
+    const auto cuda = CudaJitKernel::availability();
+    std::cout << "CUDA (this executable, optional): "
+              << (cuda.available ? "available" : cuda.reason) << '\n';
+  } catch (const std::exception &error) {
+    std::cout << "CUDA (this executable, optional): " << error.what() << '\n';
+  }
+  std::cout.flush();
+#ifdef INTELLECT_RUNNER_PYTHON
+  for (const char *path : {INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER}) {
+    if (!fs::is_regular_file(path)) {
+      std::cout << "Source runner: missing " << path << "; reconfigure and rebuild Intellect\n";
+      return 1;
+    }
+  }
+  std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
+                                "--config", INTELLECT_RUNNER_CONFIG, "--command", "doctor"};
+  args.insert(args.end(), runner_args.begin(), runner_args.end());
+  const auto status = spawn(args);
+  return status ? status : native_ready ? 0 : 1;
+#else
+  std::cout << "Source runner: unavailable; configure with Python 3.9+ and rebuild\n";
+  return 1;
+#endif
 }
 } // namespace
 
@@ -208,6 +289,8 @@ int main(int argc, char **argv) try {
     return true;
   };
   bool literal_arguments = false;
+  bool verbose_option = false;
+  bool kernel_selection = false;
   int i = 1;
   for (; i < argc; ++i) {
     std::string arg = argv[i];
@@ -229,16 +312,26 @@ int main(int argc, char **argv) try {
       runner_args.insert(runner_args.end(), {arg, argv[i]});
     } else if (arg == "--verbose") {
       runner_args.push_back(arg);
+      verbose_option = true;
     } else if (!arg.empty() && arg[0] == '-') {
       kernel_args.push_back(arg);
       if (takes_value(arg)) {
         if (++i == argc) return usage_error(arg + " needs a value");
         kernel_args.emplace_back(argv[i]);
+        if (arg == "--kernel") {
+          kernel_selection = true;
+          const auto &value = kernel_args.back();
+          int id = 0;
+          const auto parsed = std::from_chars(value.data(), value.data() + value.size(), id);
+          if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || id < 1)
+            return usage_error("--kernel is out of range");
+        }
       } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt") {
         return usage_error("unknown argument '" + arg + "'");
       }
     } else if (command.empty() &&
-               (arg == "run" || arg == "emit" || arg == "bench" || arg == "list")) {
+               (arg == "run" || arg == "emit" || arg == "bench" || arg == "list" ||
+                arg == "inspect" || arg == "profile" || arg == "doctor")) {
       command = arg;
     } else {
       target = std::move(arg);
@@ -264,12 +357,18 @@ int main(int argc, char **argv) try {
       std::cout << (task.kind == TaskKind::Benchmark ? "benchmark  " : "example    ") << task.name << '\n';
     return 0;
   }
+  if (command == "doctor") {
+    if (!target.empty() || !kernel_args.empty() || viz || !tail.empty() || verbose_option)
+      return usage_error("doctor accepts only --config and --cache-dir");
+    return doctor(runner_args);
+  }
   if (target.empty() && (!command.empty() || !runner_args.empty() || (viz && kernel_args.empty())))
     return usage_error("missing target");
-  if (viz && *viz == '1' && (command == "emit" || command == "bench")) {
+  if (viz && *viz == '1' && (command == "emit" || command == "bench" ||
+                           command == "inspect" || command == "profile")) {
     const char *path = std::getenv("VIZ_PATH");
     if (!path || !*path)
-      return usage_error("--viz with emit or bench requires VIZ_PATH; use run for the interactive viewer");
+      return usage_error("--viz with emit, bench, inspect, or profile requires VIZ_PATH; use run for the interactive viewer");
   }
   if (viz) {
 #ifdef _WIN32
@@ -279,6 +378,7 @@ int main(int argc, char **argv) try {
 #endif
       throw std::runtime_error("cannot set VIZ for this invocation");
   }
+  source_capture::assign_ids();
   if (target.empty()) {
     std::vector<std::string> args{argv[0]};
     args.insert(args.end(), kernel_args.begin(), kernel_args.end());
@@ -287,6 +387,8 @@ int main(int argc, char **argv) try {
     });
   }
   if (command.empty()) command = "run";
+  if (kernel_selection && command != "emit" && command != "bench")
+    return usage_error("--kernel requires emit or bench");
   if (std::find(kernel_args.begin(), kernel_args.end(), "--example") != kernel_args.end() ||
       std::find(kernel_args.begin(), kernel_args.end(), "--run") != kernel_args.end())
     return usage_error("--example and --run belong to the legacy interface; use a command and target");
@@ -311,7 +413,7 @@ int main(int argc, char **argv) try {
       const auto parsed = std::from_chars(text.data(), text.data() + text.size(), ordinal);
       if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || ordinal < 0)
         return usage_error("--device must be cpu, cuda, cuda:N, or a nonnegative integer");
-      if (command == "emit")
+      if (command == "emit" || command == "inspect")
         kernel_args.erase(kernel_args.begin() + n, kernel_args.begin() + n + 2);
       if (std::find(kernel_args.begin(), kernel_args.end(), "--emit") == kernel_args.end())
         kernel_args.insert(kernel_args.end(), {"--emit", "cuda"});
@@ -320,6 +422,8 @@ int main(int argc, char **argv) try {
   }
   if (command == "run") kernel_args.push_back("--run");
   if (command == "bench") kernel_args.push_back("--benchmark");
+  if (command == "inspect") kernel_args.push_back("--inspect");
+  if (command == "profile") kernel_args.push_back("--profile");
 
   fs::path path(target);
   const auto ext = path.extension().string();
@@ -341,7 +445,8 @@ int main(int argc, char **argv) try {
   if (!runner_args.empty()) return usage_error("source runner options require a C++ file");
   for (const auto &task : intellect_tasks()) {
     if (task.name != target || (task.kind == TaskKind::Benchmark) != (command == "bench")) continue;
-    if (command == "emit") return usage_error("emit requires a kernel target");
+    if (command != "run" && command != "bench")
+      return usage_error(command + " requires a kernel target or C++ file");
     if (has_kernel_options) return usage_error("put this program's options after its target name");
     std::vector<std::string> args{target};
     args.insert(args.end(), tail.begin(), tail.end());

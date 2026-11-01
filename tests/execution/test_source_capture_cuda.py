@@ -41,11 +41,29 @@ def main():
         captured = re.findall(r"// Captured kernel \d+: (\w+)", emitted.stdout)
         assert planned > 0 and captured == [f"kernel_stage_{i}" for i in range(planned)], emitted.stdout
         assert "__global__" in emitted.stdout
+        inspected = run("inspect", resident, "cuda")
+        inventory = list(csv.DictReader(io.StringIO(inspected.stdout)))
+        assert [r["kernel"] for r in inventory] == captured, inventory
+        assert "resident CUDA replays 3" in inspected.stderr, inspected.stderr
+        profiled = run("profile", resident, "cuda")
+        assert "resident training ok" in profiled.stderr and "resident CUDA replays 3" in profiled.stderr, profiled.stderr
+        profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+        assert {r["kind"] for r in profile} == {"program", "resident"}, profile
+        assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile), profile
+        assert all(r["kernel_id"] == inventory[0]["kernel_id"] for r in profile), profile
         refused = run("bench", resident, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 
         tuned = fixture / "source_capture_cuda.cpp"
         assert "CUDA replays 2" in run(tuned).stdout
+        inspected = list(csv.DictReader(io.StringIO(run("inspect", tuned).stdout)))
+        assert len(inspected) == 1 and inspected[0]["kernel_id"] == "1", inspected
+        profiled = run("profile", tuned)
+        assert "CUDA replays 2" in profiled.stderr, profiled.stderr
+        profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+        assert len(profile) == 1 and profile[0]["calls"] == "2" and profile[0]["kernel_id"] == "1", profile
+        assert profile[0]["kernel"] == inspected[0]["kernel"], profile
+        assert run("emit", "--kernel", "1", tuned).stdout.count("// Captured kernel") == 1
         measured = run("bench", "--warmups", "1", "--samples", "2", tuned)
         rows = list(csv.DictReader(io.StringIO(measured.stdout)))
         assert len(rows) == 1, rows
@@ -61,6 +79,10 @@ def main():
             assert verified in run(paths, mode).stdout
             emitted = run("emit", paths, mode)
             assert verified in emitted.stderr and emitted.stdout.count("// Captured kernel") == 1
+            profiled = run("profile", paths, mode)
+            profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+            assert verified in profiled.stderr and len(profile) == 1, (profile, profiled.stderr)
+            assert profile[0]["kind"] == "kernel" and profile[0]["calls"] == "1", profile
             refused = run("bench", "--warmups", "0", "--samples", "1", paths, mode, code=1)
             assert "does not support " + diagnostic in refused.stderr and not refused.stdout
     print("CUDA source capture checks passed")

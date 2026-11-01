@@ -37,7 +37,7 @@ def main():
         for flag in ("--help", "-h"):
             assert run(flag).stdout == overview.stdout
         assert run("--emit", "asm", "-h").stdout == overview.stdout
-        for command in ("run", "emit", "bench", "list"):
+        for command in ("run", "emit", "bench", "inspect", "profile", "doctor", "list"):
             detail = run(command, "--help", output=f"Usage: intellect {command}")
             assert not detail.stderr
             assert run(command, "-h").stdout == detail.stdout
@@ -45,7 +45,7 @@ def main():
         emit_help = run("emit", "--help", output="--output FILE").stdout
         assert "--warmups" not in emit_help
         run("bench", "--help", output="--warmups N")
-        for command in ("run", "emit", "bench"):
+        for command in ("run", "emit", "bench", "inspect", "profile"):
             run(command, "--help", output="--viz")
             run(command, "--help", output="--no-viz")
 
@@ -74,7 +74,7 @@ def main():
         for flag in ("--viz=", "--viz=1", "--viz=true", "--no-viz=0"):
             run(flag, "emit", "matmul", code=2, error="take no value")
             run("emit", "matmul", flag, code=2, error="take no value")
-        for command in ("emit", "bench"):
+        for command in ("emit", "bench", "inspect", "profile"):
             run(command, "matmul", "--viz", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
         run("--viz", code=2, error="missing target")
         run("list", "--viz", code=2, error="list takes no arguments")

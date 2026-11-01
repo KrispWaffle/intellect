@@ -80,6 +80,13 @@ a kernel to see its steps:
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
 
+When run through the CLI, entries also show **Kernel IDs** from `intellect inspect`.
+Those IDs identify compiled instances. A generated graph compiled twice lists
+both IDs. They can be searched as `kernel 2` and used with `emit --kernel 2` or
+`bench --kernel 2` when the program follows the same compilation order.
+Graph IDs prefixed with `#` still identify viewer entries. Program stages that
+bypass `generate()` have source-only entries with their compilation IDs.
+
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
 (reshape, permute, expand); everything else is gray. Click a node for its
@@ -108,6 +115,9 @@ step, so reloading keeps your place.
   step shows the final graph.
 - At most 2,000 kernels and 250,000 profiler events are kept; the page reports
   how many were dropped.
+- `intellect profile FILE` is a separate aggregate report of actual execution.
+  It does not enable the viewer or use its event log, so these event limits do
+  not truncate its call counts. See [CLI profiling](cli.md#profiling-normal-execution).
 - Graphs with more than 2,500 nodes ask before laying out, which can take a few
   seconds in the browser.
 - Runs are timed through `Kernel::run` and `Kernel::run_into` on the calling

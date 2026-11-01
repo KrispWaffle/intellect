@@ -394,3 +394,149 @@ Local evidence is under `build/todo22/capture-fixes`. `measure_startup.py` takes
 profiles. `linear-after-*.csv` and `linear-after-output.txt` retain the training
 checks. The cache still needs eviction, stronger snapshots against concurrent
 edits, and packaging and platform work before this prototype is mergeable.
+
+## Inspect, profile, and doctor follow-up
+
+The approved follow-up makes ordinary C++ programs easier to inspect, profile,
+and diagnose. It adds these commands and keeps separate emitted files outside
+the scope:
+
+```sh
+intellect inspect examples/linear_regression.cpp
+intellect emit --kernel 2 --output selected.c examples/linear_regression.cpp
+intellect bench --kernel 3 examples/linear_regression.cpp
+intellect profile examples/linear_regression.cpp
+intellect doctor
+```
+
+Model the Domain led to one ID per successful compiled instance. Generating one
+artifact and compiling it twice produces two IDs. Moving or rebinding keeps the
+ID. IDs are assigned in compilation order, including unused kernels, and shared
+by inspection, emission, benchmarking, profiling, and viewer metadata. Graph IDs
+remain separate. This preserves the existing once-per-instance benchmark
+contract. A generated-artifact ID would have merged distinct compilations.
+
+Profiling adds counters and wall-clock durations at existing execution boundaries.
+It never repeats or poisons a call. Standalone kernels, native Program stages,
+Program executors, and resident training steps have distinct row kinds. The
+durations are inclusive; summing different kinds would count nested work twice.
+CUDA Program timing stays aggregate so profiling preserves graph replay and
+stage-timing settings. Memory grows with compilations, not calls, and the viewer's
+event cap does not truncate profile totals.
+
+The Laziness Protocol kept the generated-manifest checks in the Python runner
+and reused the native JIT's actual compiler resolver for `doctor`. The diagnostic
+queries the recorded source compiler's version, checks build inputs, and reports
+CUDA availability and cache location. It does not compile a probe, prepare
+`vcvarsall`, create the cache, or launch the viewer. Optional CUDA and LLVM
+failures do not fail a usable native C setup.
+
+The changes are concentrated in `src/main.cpp`, `src/cli_kernel.cpp`,
+`scripts/run_source.py`, `src/source_capture.*`, native/CUDA JIT entry points,
+Program/resident execution boundaries, and the viewer's compilation-ID metadata.
+The source runner and built-in graph CLI share inspection formatting.
+`tests/execution/test_cli_tools.py` and its fixtures cover the new boundaries;
+the CUDA capture suite adds passive profiling checks. README, CLI, viewer, and
+testing documentation describe the same contracts.
+
+The full MSVC Debug suite completed with 86 passes and five CUDA-disabled skips
+out of 91 tests. After the final review fixes, the affected suites passed again:
+five Debug tests, four Clang Release tests, and five CUDA Release tests including
+their fixture. Earlier broader runs also covered native JIT, CUDA execution,
+Program execution, and resident training. The strict documentation build passed.
+The CUDA linker retains its existing `LNK4098` warning. The full GPU suite and
+GCC/Linux/macOS were not run for this follow-up.
+
+The installed PATH command was exercised from a normal shell. Inspection found
+four compiled kernels in `examples/linear_regression.cpp`; profiling reported
+300, 300, 11, and 1 successful calls, totaling 612. Its program output exactly
+matched ordinary execution. Selecting kernel 2 emitted C that passed Clang's
+syntax check. The regression fixtures also verify caught failures, failed
+compilation without an ID, duplicate compilations, moves, rebinding, mixed
+resident/standalone selection, and worker-thread exclusions. A 250,007-call
+fixture checks every result and proves profiling neither replays calls nor stops
+counting at the viewer's event limit. CUDA cases preserve graph replay counts,
+first-run tuning, device-buffer calls, and batched execution.
+
+### Disabled-profile performance
+
+`/benchmark-checklist` was applied to these measurements. The hypothesis was that
+disabled profiling would not produce a resolved regression in native whole-call
+latency. Five processes per revision ran in alternating order, with no concurrent
+builds or tests. Each process used two warmups and nine samples per schedule,
+targeting 3 ms batches capped at 4,096 calls. The existing CPU schedule worker
+checked all three schedules against its independent host reference, with 27 timed
+samples per process and identical generated C hashes between revisions.
+
+Main was the unchanged current local `350846f31e63364aacf0cca8c14adcf5a37fc42a`,
+archived and built under this worktree's build directory. Before was the saved
+Release executable from `1c41b25148fbcd714c89b1c69b3107c14372147a`. After was this
+follow-up's rebuilt Release executable. Main lacks the custom `--matmul` option,
+so the shared `matmul-9x21x13` case compares all three revisions; the other shapes
+compare the two prototype revisions. These are MSVC 19.44.35229 Release hosts
+using Clang 23.1.4 generated C, strict float32 arithmetic, and the worker's
+Baseline scalar and forced block-4/block-8 schedules. Main was built CPU-only;
+the prototype binaries include CUDA 13.3, although these measurements use CPU.
+
+Times below are microseconds per public call: median of five process medians,
+with the minimum and maximum of those medians in parentheses. They include input
+validation, scratch allocation, and execution, but exclude code generation,
+compilation, warmups, and correctness checks. Ranges are not confidence intervals.
+
+| Matrix shape / schedule | Main, us | Before, us | After, us |
+| --- | --- | --- | --- |
+| 9x21x13 / scalar | 1.3126 (1.3097-1.3393) | 1.3105 (1.3099-1.3349) | 1.3138 (1.3122-1.3231) |
+| 9x21x13 / block4 | 1.2678 (1.2649-1.2903) | 1.2710 (1.2658-1.2854) | 1.2682 (1.2653-1.2692) |
+| 9x21x13 / block8 | 1.3334 (1.3275-1.3665) | 1.3362 (1.3311-1.3461) | 1.3337 (1.3324-1.3385) |
+| 1x1x1 / scalar | Not measured | 0.2867 (0.2696-0.2883) | 0.2813 (0.2665-0.2937) |
+| 1x1x1 / block4 | Not measured | 0.2744 (0.2727-0.2882) | 0.2906 (0.2643-0.2940) |
+| 1x1x1 / block8 | Not measured | 0.2827 (0.2664-0.2884) | 0.2827 (0.2691-0.2946) |
+| 64x64x64 / scalar | Not measured | 107.9346 (107.8148-108.3071) | 108.1333 (107.7111-108.8821) |
+| 64x64x64 / block4 | Not measured | 105.4615 (105.2345-105.4857) | 105.1607 (104.9333-105.5963) |
+| 64x64x64 / block8 | Not measured | 105.4889 (105.3115-105.8786) | 105.3759 (104.8889-105.7679) |
+
+The matrix call-time ranges overlap for every schedule. This experiment did not
+resolve a regression there; it does not establish zero overhead. Whole-process
+medians for the common case were 3,602 ms main, 3,604 ms before, and 3,653 ms after,
+with ranges of 3,594-3,638, 3,590-3,648, and 3,632-3,680 ms. Those include the
+worker's compilation and verification work, so they are not kernel latency.
+
+A second worker exercised three-stage native resident SGD, with a constant
+gradient that decrements a scalar by exactly one. Each process checked both the
+loss and downloaded state after 100 warmups and each of fifteen 10,000-step
+batches. Five alternating processes per side verified 150,000 timed updates each.
+The median was **0.2961 us on main versus 0.3136 us after**, about **5.9% slower**,
+with ranges 0.2934-0.3091 and 0.2972-0.3222 us. Whole-process medians were 132.7 and
+138.5 ms. This small workload exposes wrapper costs; the new disabled hook checks
+are on the Program, stage, and resident paths. The comparison spans other branch
+changes as well and does not isolate their individual cost. The increase remains
+a merge consideration, even though the process ranges overlap.
+
+The resident source comparison initially rejected the per-process randomized
+export names. After normalizing only that symbol prefix, generated C matched
+across every process. Raw artifacts and the rejected check remain available.
+No numerical or operation differences were normalized away.
+
+The machine was a Ryzen 7 7800X3D with eight cores and sixteen logical processors.
+CPU load was 3% before and 2% after; affinity was not pinned and user background
+processes were left running. A separate excluded process-CPU sample observed
+about 0.93 of one core during active intervals, consistent with the worker's
+synchronous call loop. Tiny kernels expose wrapper overhead; the larger matrix
+spends more time in arithmetic. These observations do not establish a hardware
+counter-level bottleneck. All work ran outside the nightly benchmark window,
+and the NVIDIA overlay was untouched.
+
+Local reproducibility artifacts are under `build/todo22/cli-tools`: `measure.py`
+accepts `9x21x13`, `1x1x1`, or `64x64x64`; `measure_resident.py` drives the separately
+built resident workers. The `perf-*` and `resident-perf-final` directories contain
+settings, generated sources, correctness results, raw samples, and summaries.
+`measurement-plan.md`, the machine snapshots, binary hashes, and the separate
+CPU sample record the setup. `performance.html` presents the comparisons.
+
+Before merging, capture still needs a decision about worker threads, stable
+identifiers across different execution paths, and packaging outside a build tree.
+Current capture is main-thread only, including compilation. Profile timings are
+observations with per-call instrumentation overhead. Program stage ranges rely
+on their current consecutive compilation order. CUDA Program stage times and
+empty Programs are not reported individually. These limits are explicit in the
+[CLI guide](../cli.md).

@@ -50,6 +50,11 @@ intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
         --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
         --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}")
+intellect_test_work_dir(cli_tools_work cli-tools)
+intellect_add_test(execution.cli_tools TIMEOUT 600 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cli_tools.py"
+        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --cc "${INTELLECT_TEST_CC}" --scratch "${cli_tools_work}")
 if(INTELLECT_JIT_CC)
     list(APPEND cli_args --default-cc)
 endif()

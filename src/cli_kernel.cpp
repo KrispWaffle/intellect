@@ -1,4 +1,5 @@
 #include "cli_kernel.hpp"
+#include "source_capture.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,9 +110,12 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   std::string emit = "c";
   std::string abi;
   std::string output_path;
+  bool has_output = false;
   bool show_bindings = false;
   bool run = false;
   bool benchmark = false;
+  bool inspect = false, profile = false;
+  int selected_kernel = 0;
   bool has_benchmark_options = false;
   int warmups = 3, samples = 15;
   bool has_device = false, has_compiler = false, has_work_root = false;
@@ -140,6 +145,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       if (!value(options.kernel_name))
         return usage_error("--name needs a value");
     } else if (arg == "--output") {
+      has_output = true;
       if (!value(output_path))
         return usage_error("--output needs a value");
     } else if (arg == "--abi") {
@@ -147,6 +153,16 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         return usage_error("--abi needs a value");
     } else if (arg == "--benchmark") {
       benchmark = run = true;
+    } else if (arg == "--inspect") {
+      inspect = true;
+    } else if (arg == "--profile") {
+      profile = run = true;
+    } else if (arg == "--kernel") {
+      std::string text;
+      if (!value(text)) return usage_error("--kernel needs a value");
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), selected_kernel);
+      if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || selected_kernel < 1)
+        return usage_error("--kernel is out of range");
     } else if (arg == "--warmups" || arg == "--samples") {
       has_benchmark_options = true;
       std::string text;
@@ -182,9 +198,17 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
 
   if (has_benchmark_options && !benchmark)
     return usage_error("--warmups and --samples require bench");
-  if (!run && (!compiler.empty() || !work_root.empty()))
+  if (selected_kernel && (inspect || (run && !benchmark)))
+    return usage_error("--kernel requires emit or bench");
+  if (inspect && has_output)
+    return usage_error("--output requires emit");
+  if (selected_kernel > 1) {
+    std::cerr << "intellect: kernel " << selected_kernel << " not found; this graph has kernel 1\n";
+    return 1;
+  }
+  if (!run && (has_compiler || has_work_root))
     return usage_error("--compiler and --work-root require --run");
-  if (run && !output_path.empty())
+  if (run && has_output)
     return usage_error("--output cannot be combined with --run or bench");
   execution_options.native.compiler = compiler;
   execution_options.native.work_root = work_root;
@@ -255,16 +279,38 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   if (show_bindings)
     print_bindings(kernel, example);
 
+  if (inspect) {
+    std::cout << source_capture::inspect_header;
+    source_capture::write_inspection(std::cout, 1, kernel);
+    return std::cout ? 0 : 1;
+  }
+
   if (run) {
     try {
       execution_options.device = options.backend == genType::CUDA
           ? Device::cuda(device_ordinal) : Device::cpu();
       auto executable = Kernel::compile(std::move(kernel), execution_options);
+      if (profile) {
+        std::vector<float> output(executable.generated().bindings.back().numel);
+        const auto start = std::chrono::steady_clock::now();
+        executable.run_into(output);
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        std::cout << "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n"
+                  << "kernel,1," << executable.generated().kernel_name << ',' << emit << ",1,0,"
+                  << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ',' << elapsed << '\n';
+        return std::cout ? 0 : 1;
+      }
       if (benchmark) {
         std::vector<float> output(executable.generated().bindings.back().numel);
         executable.run_into(output);
         const auto expected = output;
+        auto poison = [&] {
+          for (size_t i = 0; i < output.size(); ++i)
+            output[i] = std::isnan(expected[i]) ? 0 : std::numeric_limits<float>::quiet_NaN();
+        };
         auto checked_run = [&] {
+          poison();
           executable.run_into(output);
           for (size_t i = 0; i < output.size(); ++i)
             if (output[i] != expected[i] && !(std::isnan(output[i]) && std::isnan(expected[i])))
@@ -273,6 +319,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         for (int i = 0; i < warmups; ++i) checked_run();
         std::vector<double> times;
         for (int i = 0; i < samples; ++i) {
+          poison();
           auto start = std::chrono::steady_clock::now();
           executable.run_into(output);
           times.push_back(std::chrono::duration<double, std::milli>(
@@ -283,7 +330,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         }
         std::sort(times.begin(), times.end());
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
-        std::cout << "samples,output_elements,median_ms,min_ms,max_ms\n"
+        std::cout << "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n"
+                  << "1," << options.kernel_name << ',' << emit << ','
                   << samples << ',' << output.size() << ',' << std::setprecision(9)
                   << median << ',' << times.front() << ',' << times.back() << '\n';
         return std::cout ? 0 : 1;

@@ -424,8 +424,9 @@ function prepare(trace) {
       : k.name && k.name !== 'kernel' ? k.name
       : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
     k.path = parts.slice(0, -1).join(' / ');
-    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status]
-      .join(' ').toLowerCase();
+    k.compiled_ids = k.compiled_ids || [];
+    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status,
+      ...k.compiled_ids.map(id => `kernel ${id}`)].join(' ').toLowerCase();
     k.runs = []; k.compiles = []; k.codegens = [];
     k.layouts = new Map();
     trace.byId.set(k.id, k);
@@ -555,6 +556,7 @@ function renderSidebar() {
     const sub = [k.backend, `${k.root_op} ${shapeText(k.shape)}`];
     if (k.stages) sub.push(plural(k.stages, 'stage'));
     if (k.rewrites) sub.push(plural(k.rewrites, 'rewrite'));
+    if (k.compiled_ids.length) sub.push(`kernel ${k.compiled_ids.join(', ')}`);
     item.append(h('button', { class: 'kernel-head', title: k.scope || k.name, onclick: () => selectKernel(k.index, active ? S.step : 0) },
       h('div', { class: 'kline' },
         h('span', { class: 'kid', text: '#' + k.id }),
@@ -1327,6 +1329,7 @@ function kernelCard(k) {
     ['Backend', k.backend],
     ['Schedule', `${k.schedule}${k.optimize ? '' : ', unoptimized'}`],
     ['Kernel name', k.name],
+    ['Kernel IDs', k.compiled_ids.join(', ')],
     ['Stages', k.stages ? String(k.stages) : null],
     ['Rewrites', String(k.rewrites)],
     ['Codegen', fmtUs(k.dur)],

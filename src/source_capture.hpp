@@ -2,15 +2,71 @@
 #define INTELLECT_SOURCE_CAPTURE_HPP
 
 #include "kernel.hpp"
+#include <chrono>
+#include <cstdint>
+#include <exception>
+#include <iosfwd>
 #include <span>
 
+// The optional capture library installs these on the main thread. Null hooks
+// keep the core library independent of the capture library.
 namespace source_capture {
+// ID 0 means unobserved.
+struct Token {
+  std::uint64_t id = 0;
+  bool sampled = false;
+};
+enum class Kind { Kernel, Stage, Program, Resident };
 using Run = void (*)(const void *, std::span<float>);
-inline thread_local void (*on_compile)(const GeneratedKernel &) = nullptr;
-inline thread_local void (*on_run)(const GeneratedKernel &, bool &, const void *, Run,
-                                  std::span<float>) = nullptr;
+
+// Call through compiled(), which records last_id.
+inline thread_local std::uint64_t (*on_compile)(const GeneratedKernel &) = nullptr;
+// The latest ID compiled() returned on this thread. A program compiles its
+// stages back to back, so the IDs after a snapshot taken before its
+// construction name its stages.
+inline thread_local std::uint64_t last_id = 0;
+inline thread_local void (*on_run)(Token &, const void *, Run, std::span<float>) = nullptr;
 inline thread_local void (*on_unsupported)(const char *) = nullptr;
+inline thread_local void (*on_profile)(Kind, std::uint64_t first, std::uint64_t last,
+                                       double ms, bool failed) noexcept = nullptr;
+
+// Call after compilation can no longer fail.
+inline std::uint64_t compiled(const GeneratedKernel &kernel) {
+  if (!on_compile) return 0;
+  last_id = on_compile(kernel);
+  return last_id;
+}
+
+class Profile {
+public:
+  Profile(Kind kind, std::uint64_t first, std::uint64_t last)
+      : on(on_profile && first && first <= last), kind(kind), first(first), last(last) {
+    if (!on) return;
+    exceptions = std::uncaught_exceptions();
+    start = std::chrono::steady_clock::now();
+  }
+  ~Profile() {
+    if (on)
+      on_profile(kind, first, last,
+                 std::chrono::duration<double, std::milli>(
+                     std::chrono::steady_clock::now() - start).count(),
+                 std::uncaught_exceptions() > exceptions);
+  }
+  Profile(const Profile &) = delete;
+  Profile &operator=(const Profile &) = delete;
+
+private:
+  bool on;
+  Kind kind;
+  std::uint64_t first, last;
+  int exceptions = 0;
+  std::chrono::steady_clock::time_point start;
+};
+
+void assign_ids();
 void initialize();
+inline constexpr const char *inspect_header = "kernel_id,kernel,backend,inputs,output\n";
+void write_inspection(std::ostream &, std::uint64_t id, const GeneratedKernel &);
 }
 
 #endif

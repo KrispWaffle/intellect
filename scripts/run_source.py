@@ -48,7 +48,7 @@ def execution_environment(config):
     env = {k.upper() if os.name == "nt" else k: v for k, v in os.environ.items()}
     paths = [str(Path(config["cxx"]).parent), *config["runtime_dirs"], env.get("PATH", "")]
     env["PATH"] = os.pathsep.join(paths)
-    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES"):
+    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES", "KERNEL"):
         env.pop("INTELLECT_CAPTURE_" + name, None)
     return env
 
@@ -84,6 +84,45 @@ def compiler_identity(config, env):
     family = "Microsoft" if msvc else "clang" if config["compiler_id"] == "Clang" else r"g\+\+|gcc|GCC|Free Software Foundation"
     if version not in identity or not re.search(family, identity):
         raise ValueError("recorded compiler identity changed; reconfigure and rebuild Intellect")
+
+
+def doctor(config_path, cache_override):
+    config_path = config_path.resolve()
+    cache = (cache_override or config_path.parent / "source-cache").resolve()
+    print(f"Python: {sys.executable} ({sys.version.split()[0]})")
+    print(f"Config: {config_path}")
+    print(f"Source cache: {cache} ({'exists' if cache.is_dir() else 'not created'})")
+    failures = []
+    if cache.exists() and not cache.is_dir():
+        failures.append(f"cache path is not a directory: {cache}")
+    try:
+        config, _ = load_generated_manifest(config_path)
+    except (OSError, ValueError, KeyError) as error:
+        failures.append(f"cannot load generated config: {error}; reconfigure Intellect")
+    else:
+        print(f"Source compiler: {config['cxx']} ({config['compiler_id']} {config['compiler_version']})")
+        try:
+            compiler_identity(config, execution_environment(config))
+            print("Compiler identity: matches config")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            failures.append(f"source compiler unavailable: {error}")
+        for field in ("libraries", "includes"):
+            for value in config[field]:
+                valid = Path(value).is_dir() if field == "includes" else Path(value).is_file()
+                if not valid:
+                    failures.append(f"missing {'include directory' if field == 'includes' else 'library'}: {value}; rebuild Intellect")
+        for field in ("vcvarsall", "vswhere"):
+            if config[field] and not Path(config[field]).is_file():
+                failures.append(f"missing {field}: {config[field]}; reconfigure the toolchain")
+        if config["symbols"] and not Path(config["symbols"][0]).is_file():
+            failures.append(f"missing symbol tool: {config['symbols'][0]}; reconfigure the toolchain")
+        print(f"Recorded native JIT: {config['jit_cc'] or 'PATH lookup'}")
+        print(f"Recorded LLVM JIT: {config['jit_clang'] or 'PATH lookup'}")
+        if not failures:
+            print("Source runner: recorded tools and build files found (no compilation probe)")
+    for failure in failures:
+        print(f"FAIL: {failure}")
+    return 1 if failures else 0
 
 
 def dependencies(path, msvc):
@@ -185,17 +224,22 @@ def build(source, config_path, config_digest, config, cache, env, verbose):
 
 def capture_program(executable, command, options, tail, env):
     values = {"--warmups": "3", "--samples": "15"}
-    allowed = {"--output"} if command == "emit" else {"--warmups", "--samples"}
+    allowed = {"emit": {"--output", "--kernel"},
+               "bench": {"--warmups", "--samples", "--kernel"},
+               "inspect": set(), "profile": set()}[command]
     iterator = iter(options)
     for option in iterator:
         if option not in allowed:
-            raise UsageError(f"{option} does not apply to main() programs; choose the device and backend in your code")
+            if option in ("--emit", "--device", "--compiler", "--work-root", "--name", "--abi", "--no-opt", "--bindings"):
+                raise UsageError(f"{option} does not apply to main() programs; choose the device and backend in your code")
+            raise UsageError(f"{option} does not apply to {command} for main() programs")
         value = next(iterator, None)
         if value is None:
             raise UsageError(f"{option} needs a value")
-        if option in ("--warmups", "--samples"):
+        if option in ("--warmups", "--samples", "--kernel"):
             minimum = 0 if option == "--warmups" else 1
-            if not value.isascii() or not value.isdecimal() or not minimum <= int(value) <= 10000:
+            maximum = 2147483647 if option == "--kernel" else 10000
+            if not value.isascii() or not value.isdecimal() or not minimum <= int(value) <= maximum:
                 raise UsageError(f"{option} is out of range")
         values[option] = value
     with tempfile.TemporaryDirectory(prefix="intellect-capture-") as directory:
@@ -203,6 +247,8 @@ def capture_program(executable, command, options, tail, env):
         env.update(INTELLECT_CAPTURE_MODE=command, INTELLECT_CAPTURE_REPORT=str(report),
                    INTELLECT_CAPTURE_WARMUPS=values["--warmups"],
                    INTELLECT_CAPTURE_SAMPLES=values["--samples"])
+        if "--kernel" in values:
+            env["INTELLECT_CAPTURE_KERNEL"] = values["--kernel"]
         result = subprocess.run([str(executable), *tail], env=env, stdout=sys.stderr)
         error = report.with_suffix(".error")
         if result.returncode:
@@ -212,7 +258,8 @@ def capture_program(executable, command, options, tail, env):
         if error.exists():
             raise RuntimeError(error.read_text())
         if not report.exists() or not report.stat().st_size:
-            raise RuntimeError("no kernels captured on the main thread; emit needs compile(), bench needs run() or run_into()")
+            required = "compilations" if command in ("emit", "inspect") else "supported calls"
+            raise RuntimeError(f"no kernels captured on the main thread; {command} needs {required}")
         if "--output" in values:
             shutil.copyfile(report, values["--output"])
         else:
@@ -225,13 +272,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--command", choices=["run", "emit", "bench"], required=True)
+    parser.add_argument("--command", choices=["run", "emit", "bench", "inspect", "profile", "doctor"], required=True)
     parser.add_argument("--kernel-arg", action="append", default=[])
     parser.add_argument("--program-arg", action="append", default=[])
     parser.add_argument("--verbose", action="store_true")
-    parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.command == "doctor":
+        return doctor(args.config, args.cache_dir)
+    if args.source is None:
+        raise UsageError("--source is required")
     source = args.source.resolve(strict=True)
     config_path = args.config.resolve(strict=True)
     config, config_digest = load_generated_manifest(config_path)

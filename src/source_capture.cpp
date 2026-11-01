@@ -1,28 +1,65 @@
 #include "source_capture.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
+#include <array>
 #include <charconv>
-#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace source_capture {
 namespace {
+enum class Mode { None, Emit, Bench, Inspect, Profile };
+constexpr std::array kind_names{"kernel", "stage", "program", "resident"};
+static_assert(kind_names.size() == static_cast<size_t>(Kind::Resident) + 1);
+
+struct Stats {
+  std::uint64_t calls = 0, failures = 0, last = 0;
+  double total = 0, min = 0, max = 0;
+};
+
+struct Compiled {
+  std::string name;
+  genType backend = genType::C;
+  std::vector<std::vector<int>> inputs;
+  std::vector<int> output;
+  std::array<Stats, kind_names.size()> stats;
+};
+
 struct Session {
+  Mode mode = Mode::None;
   std::string path;
   int warmups = 3, samples = 15;
-  size_t kernels = 0;
+  std::uint64_t selected = 0;
+  std::uint64_t count = 0;
+  std::vector<Compiled> kernels;
+  bool bench_header = false, sampled_selected = false, failed = false;
+  std::string unsupported;
 };
 
 Session &session() {
   static Session value;
   return value;
+}
+
+const char *backend_name(genType backend) {
+  return backend == genType::C ? "c" : backend == genType::LLVM ? "llvm" :
+      backend == genType::ASM ? "asm" : "cuda";
+}
+
+void fail(const std::string &message) {
+  auto &state = session();
+  if (state.failed) return;
+  state.failed = true;
+  std::ofstream(state.path + ".error") << message;
 }
 
 void append(const std::string &text) {
@@ -36,35 +73,77 @@ template <class F> void record(F body) {
   try {
     body();
   } catch (const std::exception &error) {
-    std::ofstream(session().path + ".error") << error.what();
+    fail(error.what());
     throw;
   }
 }
 
-void emit(const GeneratedKernel &kernel) {
+Compiled describe(const GeneratedKernel &kernel) {
+  Compiled entry{kernel.kernel_name, kernel.backend, {}, {}, {}};
+  for (const auto &binding : kernel.bindings)
+    if (binding.role == BufferRole::Input) entry.inputs.push_back(binding.shape);
+  if (!kernel.bindings.empty()) entry.output = kernel.bindings.back().shape;
+  return entry;
+}
+
+void put_shape(std::ostream &out, const std::vector<int> &shape) {
+  out << '[';
+  for (size_t i = 0; i < shape.size(); ++i) out << (i ? "," : "") << shape[i];
+  out << ']';
+}
+
+void write_row(std::ostream &out, std::uint64_t id, const Compiled &entry) {
+  out << id << ',' << entry.name << ',' << backend_name(entry.backend) << ",\"";
+  for (size_t i = 0; i < entry.inputs.size(); ++i) {
+    if (i) out << ';';
+    put_shape(out, entry.inputs[i]);
+  }
+  out << "\",\"";
+  put_shape(out, entry.output);
+  out << "\"\n";
+}
+
+std::uint64_t compile(const GeneratedKernel &kernel) {
+  auto &state = session();
+  if (state.mode == Mode::None) {
+    viz::compiled(kernel, ++state.count);
+    return state.count;
+  }
   record([&] {
-    const auto prefix = kernel.backend == genType::LLVM ? "; " :
-        kernel.backend == genType::ASM ? "# " : "// ";
-    append(std::string(prefix) + "Captured kernel " + std::to_string(++session().kernels) +
-           ": " + kernel.kernel_name + "\n" + kernel.source + "\n");
+    state.kernels.push_back(describe(kernel));
+    const auto id = ++state.count;
+    viz::compiled(kernel, id);
+    if (state.mode == Mode::Emit && (!state.selected || state.selected == id)) {
+      const auto prefix = kernel.backend == genType::LLVM ? "; " :
+          kernel.backend == genType::ASM ? "# " : "// ";
+      append(std::string(prefix) + "Captured kernel " + std::to_string(id) + ": " +
+             kernel.kernel_name + "\n" + kernel.source + "\n");
+    }
   });
+  return state.count;
 }
 
 void unsupported(const char *operation) {
-  std::ofstream(session().path + ".error")
-      << "program kernel capture does not support " << operation;
+  auto &state = session();
+  if (state.selected) {
+    if (state.unsupported.empty()) state.unsupported = operation;
+    return;
+  }
+  fail(std::string("program kernel capture does not support ") + operation);
 }
 
-void bench(const GeneratedKernel &kernel, bool &sampled, const void *object, Run run,
-           std::span<float> output) {
-  // First-run CUDA tuning can replace the generated kernel during run().
-  const auto name = kernel.kernel_name;
-  const auto backend = kernel.backend;
-  sampled = true;
+void bench(Token &token, const void *object, Run run, std::span<float> output) {
+  auto &state = session();
+  const bool chosen = token.id && (!state.selected || state.selected == token.id);
+  token.sampled = true;
+  if (!chosen) {
+    run(object, output);
+    return;
+  }
   try {
     run(object, output);
   } catch (...) {
-    sampled = false;
+    token.sampled = false;
     throw;
   }
   record([&] {
@@ -78,7 +157,6 @@ void bench(const GeneratedKernel &kernel, bool &sampled, const void *object, Run
         if (output[i] != expected[i] && !(std::isnan(output[i]) && std::isnan(expected[i])))
           throw std::runtime_error("benchmark output changed between calls");
     };
-    auto &state = session();
     for (int i = 0; i < state.warmups; ++i) {
       poison();
       run(object, output);
@@ -95,52 +173,142 @@ void bench(const GeneratedKernel &kernel, bool &sampled, const void *object, Run
       check();
     }
     std::sort(times.begin(), times.end());
-    if (!state.kernels)
+    if (!state.bench_header)
       append("kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n");
-    const auto backend_name = backend == genType::C ? "c" :
-        backend == genType::LLVM ? "llvm" : backend == genType::ASM ? "asm" : "cuda";
+    state.bench_header = true;
+    const auto &entry = state.kernels[token.id - 1];
     std::ostringstream row;
-    row << ++state.kernels << ',' << name << ',' << backend_name << ','
+    row << token.id << ',' << entry.name << ',' << backend_name(entry.backend) << ','
         << state.samples << ',' << output.size() << ',' << std::setprecision(9)
         << (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2 << ','
         << times.front() << ',' << times.back() << '\n';
     append(row.str());
   });
+  if (state.selected) state.sampled_selected = true;
 }
 
-int count(const char *name, int minimum, int fallback) {
+void profile(Kind kind, std::uint64_t first, std::uint64_t last, double ms,
+             bool failed) noexcept {
+  auto &kernels = session().kernels;
+  if (first > kernels.size()) return;
+  auto &stats = kernels[first - 1].stats[static_cast<size_t>(kind)];
+  stats.last = last;
+  if (failed) {
+    ++stats.failures;
+    return;
+  }
+  stats.min = stats.calls ? std::min(stats.min, ms) : ms;
+  stats.max = std::max(stats.max, ms);
+  stats.total += ms;
+  ++stats.calls;
+}
+
+std::string profile_report(const std::vector<Compiled> &kernels) {
+  std::ostringstream out;
+  out << std::setprecision(9);
+  for (size_t kind = 0; kind < kind_names.size(); ++kind)
+    for (size_t index = 0; index < kernels.size(); ++index) {
+      const auto &entry = kernels[index];
+      const auto &stats = entry.stats[kind];
+      if (!stats.calls && !stats.failures) continue;
+      const auto id = index + 1;
+      out << kind_names[kind] << ',' << id << ',';
+      if (kind == static_cast<size_t>(Kind::Program) ||
+          kind == static_cast<size_t>(Kind::Resident))
+        out << (stats.last == id ? "stage " + std::to_string(id)
+                                 : "stages " + std::to_string(id) + "-" +
+                                       std::to_string(stats.last));
+      else
+        out << entry.name;
+      out << ',' << backend_name(entry.backend) << ',' << stats.calls << ','
+          << stats.failures << ',';
+      if (stats.calls)
+        out << stats.total << ',' << stats.total / static_cast<double>(stats.calls)
+            << ',' << stats.min << ',' << stats.max;
+      else
+        out << ",,,";
+      out << '\n';
+    }
+  const auto rows = out.str();
+  return rows.empty() ? rows :
+      "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n" + rows;
+}
+
+void finish() {
+  auto &state = session();
+  try {
+    const auto selected = std::to_string(state.selected);
+    if (state.selected > state.count)
+      throw std::runtime_error("kernel " + selected + " was not compiled; the program compiled " +
+                               std::to_string(state.count) + " kernels");
+    if (state.mode == Mode::Bench && state.selected && !state.sampled_selected)
+      throw std::runtime_error(
+          "kernel " + selected + " never ran through run() or run_into()" +
+          (state.unsupported.empty() ? std::string() :
+               "; program kernel capture does not support " + state.unsupported));
+    if (state.mode == Mode::Inspect && !state.kernels.empty()) {
+      std::ostringstream out;
+      out << inspect_header;
+      for (size_t i = 0; i < state.kernels.size(); ++i) write_row(out, i + 1, state.kernels[i]);
+      append(out.str());
+    }
+    if (state.mode == Mode::Profile)
+      if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
+  } catch (const std::exception &error) {
+    fail(error.what());
+  }
+}
+
+long long number(const char *name, long long minimum, long long maximum, long long fallback) {
   const auto text = std::getenv(name);
   if (!text) return fallback;
-  const std::string value(text);
-  int result = 0;
+  const std::string_view value(text);
+  long long result = 0;
   const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
   if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
-      result < minimum || result > 10000)
-    throw std::runtime_error("invalid source capture sample count");
+      result < minimum || result > maximum)
+    throw std::runtime_error(std::string("invalid ") + name);
   return result;
 }
 }
 
+void write_inspection(std::ostream &out, std::uint64_t id, const GeneratedKernel &kernel) {
+  write_row(out, id, describe(kernel));
+}
+
+void assign_ids() {
+  on_compile = compile;
+}
+
 void initialize() {
+  assign_ids();
   const auto mode = std::getenv("INTELLECT_CAPTURE_MODE");
   const auto path = std::getenv("INTELLECT_CAPTURE_REPORT");
   if (!mode || !path) return;
   auto &state = session();
   state.path = path;
-  state.warmups = count("INTELLECT_CAPTURE_WARMUPS", 0, 3);
-  state.samples = count("INTELLECT_CAPTURE_SAMPLES", 1, 15);
-  if (std::string_view(mode) == "emit") on_compile = emit;
-  else if (std::string_view(mode) == "bench") {
+  const std::string_view name(mode);
+  state.mode = name == "emit" ? Mode::Emit : name == "bench" ? Mode::Bench :
+      name == "inspect" ? Mode::Inspect : name == "profile" ? Mode::Profile : Mode::None;
+  if (state.mode == Mode::Emit || state.mode == Mode::Bench)
+    state.selected = static_cast<std::uint64_t>(
+        number("INTELLECT_CAPTURE_KERNEL", 1, std::numeric_limits<int>::max(), 0));
+  if (state.mode == Mode::Bench) {
+    state.warmups = static_cast<int>(number("INTELLECT_CAPTURE_WARMUPS", 0, 10000, 3));
+    state.samples = static_cast<int>(number("INTELLECT_CAPTURE_SAMPLES", 1, 10000, 15));
     on_run = bench;
     on_unsupported = unsupported;
   }
+  if (state.mode == Mode::Profile) on_profile = profile;
+  if (state.mode != Mode::None) std::atexit(finish);
   // Child processes must not append to this process's capture report.
-  for (const char *name : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
-                           "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES"}) {
+  for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
+                               "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
+                               "INTELLECT_CAPTURE_KERNEL"}) {
 #ifdef _WIN32
-    _putenv_s(name, "");
+    _putenv_s(variable, "");
 #else
-    unsetenv(name);
+    unsetenv(variable);
 #endif
   }
 }
