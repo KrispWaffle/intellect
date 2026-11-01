@@ -39,7 +39,9 @@ stay next to the code they expose.
 profiling, and `doctor` through the real executable and compiled C++ fixtures.
 It checks caught failures, unused and moved kernels, duplicate compilations,
 resident state, and more calls than the visualization event limit. CUDA capture
-and profiling are covered by `execution.source_capture_cuda` when enabled.
+and profiling are covered by `execution.source_capture_cuda` when enabled,
+including rejected batch counts, incompatible batching options, and a successful
+call after a caught failure without double counting.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated

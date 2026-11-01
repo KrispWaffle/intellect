@@ -1187,12 +1187,14 @@ void CudaJitKernel::run_into(std::span<float> output) const {
     }, output);
     return;
   }
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   run_into_impl(output, 1);
 }
 void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions) const {
   if (source_capture::on_unsupported)
     source_capture::on_unsupported("run_batched_into()");
   const auto &p = checked();
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   if (repetitions < 1 || repetitions > 1000000)
     reject("batch repetitions must be between 1 and 1000000");
   if (p.options.graphs || p.options.stage_timing || p.options.tune.enabled)
@@ -1201,7 +1203,6 @@ void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions
 }
 void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
   const auto &p = checked();
-  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
   std::vector<const float *> inputs(p.bindings.size());
