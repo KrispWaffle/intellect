@@ -1,5 +1,5 @@
 // Checks how the viewer maps `intellect profile` rows to kernels and ranks
-// them for the Hotspots tab, without a browser.
+// them for the profiler's Hotspots view, without a browser.
 // Usage: node test_viewer_profile.cjs [viewer.html]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

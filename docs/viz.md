@@ -97,16 +97,17 @@ memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
 shape, argument, input values, sources and users. Drag to pan, scroll to zoom,
 and double-click the background or press `f` to fit the whole graph.
 
-With `intellect profile program.cpp --viz`, the page opens on a **Hotspots**
-tab. It ranks the profile's kernels by total time, one table per section of
-the [profile report](cli.md#profiling-normal-execution), with each row's source
-location, calls, total, mean, minimum and maximum time, and share of its
-section. Click a row to open that kernel's graph, or **code** for its generated
-source. The kernel list then shows each profiled kernel's total, and its
-details list its profile rows. Program and resident rows open their first
-stage. Traces without a profile have no Hotspots tab.
+With `intellect profile program.cpp --viz`, the page opens on the **Profiler**
+tab's **Hotspots** view. It ranks the profile's kernels by total time, one
+table per section of the [profile report](cli.md#profiling-normal-execution),
+with each row's source location, calls, total, mean, minimum and maximum time,
+and share of its section. Click a row to open that kernel's graph, or **code**
+for its generated source. The kernel list then shows each profiled kernel's
+total, and its details list its profile rows. Program and resident rows open
+their first stage. **Timeline** switches to the timeline described next;
+traces without a profile show only the timeline.
 
-The **Profiler** tab draws a timeline with a lane per device: `host` holds
+The **Profiler** tab's timeline has a lane per device: `host` holds
 `generate()` calls and scopes, `CPU` and `CUDA device N` hold compiles and
 runs. Scroll to zoom (or `W`/`S`), drag to pan (or `A`/`D`), and click an event
 for its details. CUDA runs list their allocation, upload, execution and
@@ -114,7 +115,7 @@ download times. Below the timeline, a sortable table totals codegen, compile
 and run time per kernel, which is the quickest way to find the slowest one.
 
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
-kernel, `[`/`]` move between kernels, `/` filters the list, `1`/`2`/`3` switch
+kernel, `[`/`]` move between kernels, `/` filters the list, `1`/`2` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
 step, so reloading keeps your place.
 

@@ -97,7 +97,7 @@ header {
 
 main { min-height: 0; }
 #kernels-view { display: grid; grid-template-columns: 290px minmax(0, 1fr) 380px; }
-#kernels-view[hidden], #profiler-view[hidden], #hotspots-view[hidden] { display: none; }
+#kernels-view[hidden], #profiler-view[hidden], #prof-switch[hidden], #timeline-view[hidden], #hotspots-view[hidden] { display: none; }
 
 /* sidebar */
 #sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--surface-1); }
@@ -217,7 +217,9 @@ tr.clickable:hover td, tr.on td { background: var(--wash); }
 .link { background: none; border: 0; padding: 0; color: var(--text-1); text-decoration: underline; cursor: pointer; font: inherit; }
 
 /* profiler */
-#profiler-view { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; }
+#profiler-view { display: flex; flex-direction: column; min-height: 0; }
+#prof-switch { display: flex; padding: 10px 14px 0; }
+#timeline-view { flex: 1; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); min-height: 0; }
 .tiles { display: flex; gap: 10px; padding: 12px 14px 4px; flex-wrap: wrap; }
 .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; min-width: 120px; }
 .tile .label { color: var(--text-2); font-size: 12px; }
@@ -238,7 +240,7 @@ th.sortable:hover { color: var(--text-1); }
 #prof-details { overflow-y: auto; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-1); padding: 10px 12px; }
 
 /* hotspots */
-#hotspots-view { overflow: auto; min-height: 0; }
+#hotspots-view { flex: 1; overflow: auto; min-height: 0; }
 .hot-wrap { max-width: 1280px; margin: 0 auto; padding: 12px 14px 30px; }
 .hot-wrap > .para { margin: 0 0 10px; }
 .hot-section { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 14px; overflow-x: auto; }
@@ -266,7 +268,6 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-kernels" aria-selected="true">Kernels</button>
     <button role="tab" id="tab-profiler" aria-selected="false">Profiler</button>
-    <button role="tab" id="tab-hotspots" aria-selected="false" hidden>Hotspots</button>
   </div>
   <div id="summary"></div>
   <div class="actions">
@@ -289,6 +290,11 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 </main>
 
 <main id="profiler-view" hidden>
+  <div id="prof-switch" hidden><div class="tabs" role="tablist">
+    <button role="tab" id="view-hotspots" aria-selected="true">Hotspots</button>
+    <button role="tab" id="view-timeline" aria-selected="false">Timeline</button>
+  </div></div>
+  <div id="timeline-view">
   <div class="tiles" id="tiles"></div>
   <div class="prof-bar">
     <div class="legend-inline" id="prof-legend"></div>
@@ -302,10 +308,8 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
     <div class="prof-tables" id="prof-tables"></div>
     <aside id="prof-details"></aside>
   </div>
-</main>
-
-<main id="hotspots-view" hidden>
-  <div class="hot-wrap" id="hotspots"></div>
+  </div>
+  <div id="hotspots-view" hidden><div class="hot-wrap" id="hotspots"></div></div>
 </main>
 
 <div id="tooltip" hidden></div>
@@ -318,7 +322,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
       <dt><kbd>f</kbd></dt><dd>Fit the graph to the view</dd>
       <dt><kbd>/</kbd></dt><dd>Filter kernels</dd>
       <dt><kbd>Esc</kbd></dt><dd>Clear the selection</dd>
-      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Kernels / Profiler / Hotspots tab</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd></dt><dd>Kernels / Profiler tab</dd>
       <dt><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></dt><dd>Zoom and pan the profiler timeline</dd>
       <dt><kbd>?</kbd></dt><dd>Show this help</dd>
     </dl>
@@ -509,8 +513,9 @@ const step = () => kernel() && kernel().steps[S.step];
 function readHash() {
   const p = new URLSearchParams(location.hash.slice(1));
   const tab = p.get('tab');
-  if (tab === 'kernels' || tab === 'profiler' || (tab === 'hotspots' && T.profile.length)) S.tab = tab;
-  else if (!tab && T.profile.length) S.tab = 'hotspots';
+  if (tab === 'kernels' || tab === 'profiler') S.tab = tab;
+  else if (!tab && T.profile.length) S.tab = 'profiler';
+  if (p.get('view') === 'timeline' || !T.profile.length) prof.view = 'timeline';
   const k = T.byId.get(Number(p.get('k')));
   if (k) {
     S.kernel = k.index;
@@ -522,6 +527,7 @@ function writeHash() {
   const k = kernel();
   const p = new URLSearchParams();
   if (S.tab !== 'kernels' || T.profile.length) p.set('tab', S.tab);
+  if (S.tab === 'profiler' && T.profile.length) p.set('view', prof.view);
   if (k) { p.set('k', k.id); p.set('s', S.step); }
   history.replaceState(null, '', '#' + p);
 }
@@ -1382,10 +1388,10 @@ function kernelCard(k) {
     box.append(table(['Rows', { label: 'Calls', num: true }, { label: 'Total', num: true }, { label: 'Mean', num: true }],
       k.profile.map(r => h('tr', {}, h('td', { text: profileLabel(r) }), h('td', { class: 'num', text: r.calls.toLocaleString() + (r.failures ? ` (+${r.failures} failed)` : '') }),
         h('td', { class: 'num', text: r.calls ? fmtUs(r.total) : '–' }), h('td', { class: 'num', text: r.calls ? fmtUs(r.total / r.calls) : '–' })))));
-    box.append(h('p', {}, h('button', { class: 'link', text: 'Back to hotspots', onclick: () => switchTab('hotspots') })));
+    box.append(h('p', {}, h('button', { class: 'link', text: 'Back to hotspots', onclick: () => { prof.view = 'hotspots'; switchTab('profiler'); } })));
   }
   if (k.runs.length || k.compiles.length)
-    box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; switchTab('profiler'); } })));
+    box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; prof.view = 'timeline'; switchTab('profiler'); } })));
   return box;
 }
 
@@ -1547,7 +1553,7 @@ function showNodeTip(id, e) {
 
 // ---------------------------------------------------------------- profiler
 const ROW_H = 20, LANE_GAP = 14, GUTTER = 128;
-const prof = { ready: false, lanes: [], rows: [], height: 0, min: 0, max: 1, t0: 0, t1: 1, hover: null, selected: null, focusKernel: null, sort: { key: 'runTotal', dir: -1 } };
+const prof = { view: 'timeline', ready: false, lanes: [], rows: [], height: 0, min: 0, max: 1, t0: 0, t1: 1, hover: null, selected: null, focusKernel: null, sort: { key: 'runTotal', dir: -1 } };
 const CAT_VAR = { codegen: '--s1', compile: '--s2', run: '--s3' };
 const CAT_LABEL = { codegen: 'Codegen: generate()', compile: 'Compile: JIT or NVRTC', run: 'Run', scope: 'Scope' };
 
@@ -1612,7 +1618,7 @@ function drawTimeline() {
   requestAnimationFrame(() => { drawPending = false; paintTimeline(); });
 }
 function paintTimeline() {
-  if (S.tab !== 'profiler') return;
+  if (S.tab !== 'profiler' || prof.view !== 'timeline') return;
   const canvas = $('#timeline'), axis = $('#axis');
   const width = canvas.clientWidth || 800, dpr = devicePixelRatio || 1;
   canvas.width = width * dpr; canvas.height = prof.height * dpr; canvas.style.height = prof.height + 'px';
@@ -1787,6 +1793,13 @@ function setupTimeline() {
 }
 
 function renderProfiler() {
+  const hot = prof.view === 'hotspots';
+  $('#prof-switch').hidden = !T.profile.length;
+  $('#view-hotspots').setAttribute('aria-selected', hot);
+  $('#view-timeline').setAttribute('aria-selected', !hot);
+  $('#timeline-view').hidden = hot;
+  $('#hotspots-view').hidden = !hot;
+  if (hot) return renderHotspots();
   if (!prof.ready) prepareProfiler();
   const tiles = $('#tiles');
   tiles.replaceChildren();
@@ -1949,13 +1962,10 @@ function switchTab(tab) {
   S.tab = tab;
   $('#tab-kernels').setAttribute('aria-selected', tab === 'kernels');
   $('#tab-profiler').setAttribute('aria-selected', tab === 'profiler');
-  $('#tab-hotspots').setAttribute('aria-selected', tab === 'hotspots');
   $('#kernels-view').hidden = tab !== 'kernels';
   $('#profiler-view').hidden = tab !== 'profiler';
-  $('#hotspots-view').hidden = tab !== 'hotspots';
   hideTip();
   if (tab === 'profiler') renderProfiler();
-  else if (tab === 'hotspots') renderHotspots();
   else if (graph.needsFit && graph.ctx && graph.ctx.svg.isConnected) requestAnimationFrame(() => graph.fit(true));
   writeHash();
 }
@@ -1983,9 +1993,8 @@ function load(trace) {
   T = prepare(trace);
   S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null;
   prof.ready = false; prof.selected = prof.hover = null; prof.focusKernel = null;
-  if (S.tab === 'hotspots' && !T.profile.length) S.tab = 'kernels';
+  prof.view = T.profile.length ? 'hotspots' : 'timeline';
   readHash();
-  $('#tab-hotspots').hidden = !T.profile.length;
   $('#summary').textContent = summaryText();
   if (!T.kernels.length && T.events.length) S.tab = 'profiler';
   switchTab(S.tab);
@@ -1999,7 +2008,8 @@ function openFile(file) {
 
 $('#tab-kernels').addEventListener('click', () => switchTab('kernels'));
 $('#tab-profiler').addEventListener('click', () => switchTab('profiler'));
-$('#tab-hotspots').addEventListener('click', () => switchTab('hotspots'));
+for (const view of ['hotspots', 'timeline'])
+  $('#view-' + view).addEventListener('click', () => { prof.view = view; hideTip(); renderProfiler(); writeHash(); });
 $('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
 $('#file').addEventListener('change', e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
 $('#theme').addEventListener('click', () => {
@@ -2031,9 +2041,8 @@ addEventListener('keydown', e => {
   if (k === '?') { overlay.hidden = false; return; }
   if (k === '1') return switchTab('kernels');
   if (k === '2') return switchTab('profiler');
-  if (k === '3' && T.profile.length) return switchTab('hotspots');
-  if (S.tab === 'hotspots') return;
   if (S.tab === 'profiler') {
+    if (prof.view !== 'timeline') return;
     const width = $('#timeline').clientWidth;
     if (k === 'w' || k === 'W') zoomTimeline(1 / 1.4, GUTTER + (width - GUTTER) / 2);
     else if (k === 's' || k === 'S') zoomTimeline(1.4, GUTTER + (width - GUTTER) / 2);

@@ -544,7 +544,7 @@ empty Programs are not reported individually. These limits are explicit in the
 ## Hotspots and source locations follow-up
 
 `intellect profile program.cpp --viz` now prints the profile and then serves
-the viewer on a **Hotspots** tab, which ranks each profile section by total
+the viewer's **Profiler** tab on a **Hotspots** view, which ranks each profile section by total
 time and links each row to the kernel's graph and generated code. Reports
 name the line that compiled each kernel.
 
@@ -578,7 +578,7 @@ ranking. `execution.cli_tools` checks source columns against fixture line
 numbers, nested public calls, slowest-first ordering, and the trace profile
 against the CSV. It also fetches the served viewer and checks that its
 temporary trace was removed. Headless Edge rendered a 64x64 demo trace with the
-Hotspots tab selected and a kernel card showing its source and profile rows.
+Hotspots view selected and a kernel card showing its source and profile rows.
 Compilation performs one extra thread-local store and, under the CLI, one
 working-directory lookup. Each call of a `jit()` function also checks and sets
 that thread-local; other execution paths are unchanged. No performance
