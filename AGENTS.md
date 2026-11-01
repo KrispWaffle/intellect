@@ -105,9 +105,26 @@ ctest --preset debug --parallel 4
 - When intentionally changing a public contract, update its documentation and
   affected examples/tests together.
 
+## Rules and what enforces them
+
+Each row is a mistake that has happened at least twice. "Review only" means
+nothing fails when the rule is skipped.
+
+| Rule | Enforced by | Past mistakes |
+| --- | --- | --- |
+| Graph rewrites must be exact for NaN, infinities and signed zero; never rewrite `x*0`, `x-x`, `x+0` or `1/x`, and keep `x/1 -> x` ([operations](docs/operations.md#floating-point-behavior)). | `unit` (`no_unsafe_elimination`, numeric `ident_*` cases), the `c`/`asm-*`/`llvm` groups, and `schedule.structure` (division-by-one stage budget). | `fe2432a` reverted; `9465d96` reverted by `f8a824f` |
+| A benchmark or example correctness check must fail when the path it checks is skipped or writes nothing. Count coverage against an independent inventory, not a self-reported total. Give each path its own output and poison it before each checked call. | Existing validator rules: their rejection cases in `tests/examples/test_cuda_bench.py`. New rules: review only, so add a rejection case with each one. | `25a5e55`, `78b31ea`, `a232023` |
+| Docs describe current, verified behavior and change in the same commit as the code. | Links: `zensical build --strict` on pushes to main. Content: review only. | `06ecd00`, `1d7b15a` |
+| Comments explain non-obvious constraints; they don't restate the code or describe removed code. | Review only. | `1d7b15a`, `a802c97` |
+
 ## Maintaining this file
 
 Keep instructions concrete and specific to this repository. Link to detailed
-documentation instead of copying it. Add a rule when it prevents a recurring
-mistake, and update commands and paths when the project changes. Keep task
-status, temporary experiments, and benchmark results out of this file.
+documentation instead of copying it. Update commands and paths when the project
+changes. Keep task status, temporary experiments, and benchmark results out of
+this file.
+
+When a correction repeats, add a row to the table above. If the row already
+exists and says review only, that repeat means the rule needs an enforcer: add
+a test or check in the same change, then update the row. Drop a row once its
+mistake can no longer be written.
