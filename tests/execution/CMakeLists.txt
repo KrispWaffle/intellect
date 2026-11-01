@@ -60,6 +60,16 @@ intellect_add_test(execution.cli TIMEOUT 120 LABELS execution cli
         --cuda "$<BOOL:${INTELLECT_ENABLE_CUDA}>" ${cli_args})
 
 if(INTELLECT_ENABLE_CUDA)
+    intellect_test_work_dir(capture_cuda_work source-capture-cuda)
+    set(capture_cuda_args)
+    if(INTELLECT_REQUIRE_CUDA_TESTS)
+        list(APPEND capture_cuda_args --require)
+    endif()
+    intellect_add_test(execution.source_capture_cuda GPU TIMEOUT 600 LABELS execution cuda cli
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_capture_cuda.py"
+            --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+            --scratch "${capture_cuda_work}" ${capture_cuda_args}
+        PROPERTIES FIXTURES_REQUIRED cuda_driver SKIP_RETURN_CODE 77)
     intellect_add_test_program(intellect_program_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES program_cuda_tests.cpp)
     intellect_add_cuda_test(execution.program_cuda intellect_program_cuda_tests

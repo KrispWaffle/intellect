@@ -75,19 +75,25 @@ Program arguments go after the filename. Program stdout is redirected to stderr;
 only captured source or benchmark CSV goes to stdout, after a successful exit.
 Nonzero exit codes pass through without publishing partial results.
 
-`bench` intercepts each main-thread `run()` or `run_into()` call through
-`JitKernel`, `CudaJitKernel`, or `Kernel`. It runs the call once for a reference,
-then performs the requested warmups and timed samples with the actual input
-bindings and device. It checks repeat results outside timing and returns those
-results to the program. CSV contains one row per intercepted call, so two calls
-with different bindings produce two rows. Compilation, program printing, and
+`bench` samples each compiled `JitKernel`, `CudaJitKernel`, or `Kernel` on its
+first successful main-thread `run()` or `run_into()` call. It runs that call
+once for a reference, then performs the requested warmups and timed samples
+with those inputs and device. It poisons the output before each repeat and checks
+the result afterwards, both outside timing, so an unwritten result fails validation.
+Later calls execute once with their current inputs, including after rebinding.
+CSV contains one row per sampled kernel, with a `kernel_id` assigned in sampling
+order. Moving a kernel preserves its sampled state. Separate compilations get
+separate rows even if their source and names match. Kernels that never run have
+no benchmark row. Compilation, program printing, and
 capture file writes are outside timing. CUDA timings include synchronous host
 transfers. Repeats can change diagnostic counters such as CUDA graph statistics.
-Long-running loops are multiplied by the warmup and sample counts.
+Only the first successful call incurs warmups and samples.
 
 Capture is currently limited to the main thread. Worker-thread kernels are not
-recorded. Program/resident execution is unsupported. Benchmarking CUDA device-buffer
-or batched execution is also unsupported; the command reports an error after
+recorded. `emit` includes the compiled stages of Program and resident training
+execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
+them would change the program's state. Benchmarking CUDA device-buffer or batched
+execution is also unsupported; the command reports an error after
 the program exits instead of publishing partial results. No captured kernels is an error. Multiple
 emitted kernels are separated by comments and may reuse symbol names; treat them
 as separate source units. CUDA capture records the artifact at compilation,
@@ -123,19 +129,25 @@ a GPU or CUDA-enabled build. The legacy numeric device spelling remains valid.
 CMake writes `build/<preset>/<configuration>/intellect.toml`. It records the
 C++ compiler identity, flags, headers, link inputs, CUDA runtime directories,
 and JIT compiler defaults. File execution uses that exact build's library.
-It requires Python 3.9+, the recorded toolchain, and the build tree.
+It requires Python 3.9+ and the build tree. Cache misses also require the recorded toolchain.
 Built-in commands do not need Python. GCC and Clang use `-MMD` dependencies.
-MSVC uses `/sourceDependencies` and the recorded `vcvarsall.bat` to prepare its
-Developer Prompt environment.
+MSVC uses `/sourceDependencies` and prepares its recorded Developer Prompt
+environment only when compiling. Programs run in the inherited environment with
+the recorded compiler directory and CUDA runtime directories added to PATH.
 
 `--config FILE` selects a different generated manifest. `--cache-dir DIR`
 overrides the default `source-cache` directory next to that manifest.
 `--verbose` reports cache hits and compiler commands on stderr. Cache keys
-include source contents, manifest, compiler identity, runner implementation,
-linked libraries, and dependency contents. Header changes invalidate a hit
+include source contents, manifest, runner implementation, and linked libraries.
+The manifest records the compiler identity. Cached entries also validate every
+recorded dependency's contents. Hits launch the cached executable without compiler
+setup or identity probing; misses prepare the toolchain and verify its identity.
+Header changes invalidate a hit
 even if their size and timestamp stay unchanged. Published executables are
 immutable, so concurrent invocations do not overwrite a running program.
 There is no automatic cache eviction in this prototype.
+Reconfigure when changing the toolchain or include search paths. Cache hits
+validate the recorded dependencies, rather than resolving includes again.
 
 The manifest accepts the flat, JSON-compatible TOML values emitted by CMake.
 It is a build artifact, not a general-purpose project configuration format.

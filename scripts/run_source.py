@@ -25,8 +25,9 @@ def digest_file(path):
 
 
 def load_generated_manifest(path):
+    contents = path.read_bytes()
     config = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in contents.decode("utf-8").splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, value = line.split("=", 1)
@@ -40,11 +41,20 @@ def load_generated_manifest(path):
         raise ValueError("source runner prototype supports GCC, GNU-style Clang, and MSVC")
     if config["compiler_id"] == "Clang" and config["compiler_frontend"] == "MSVC":
         raise ValueError("clang-cl is not supported by the source runner prototype")
-    return config
+    return config, hashlib.sha256(contents).hexdigest()
 
 
-def compiler_environment(config):
+def execution_environment(config):
     env = {k.upper() if os.name == "nt" else k: v for k, v in os.environ.items()}
+    paths = [str(Path(config["cxx"]).parent), *config["runtime_dirs"], env.get("PATH", "")]
+    env["PATH"] = os.pathsep.join(paths)
+    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES"):
+        env.pop("INTELLECT_CAPTURE_" + name, None)
+    return env
+
+
+def compiler_environment(config, execution_env):
+    env = execution_env.copy()
     if config["vcvarsall"]:
         bat = config["vcvarsall"]
         if any(c in bat for c in '"%\r\n&|<>^'):
@@ -60,9 +70,6 @@ def compiler_environment(config):
             key, sep, value = line.partition("=")
             if sep and key:
                 env[key.upper()] = value
-    paths = [str(Path(config["cxx"]).parent), *config["runtime_dirs"]]
-    paths.append(env.get("PATH", env.get("Path", "")))
-    env["PATH"] = os.pathsep.join(paths)
     return env
 
 
@@ -77,7 +84,6 @@ def compiler_identity(config, env):
     family = "Microsoft" if msvc else "clang" if config["compiler_id"] == "Clang" else r"g\+\+|gcc|GCC|Free Software Foundation"
     if version not in identity or not re.search(family, identity):
         raise ValueError("recorded compiler identity changed; reconfigure and rebuild Intellect")
-    return identity
 
 
 def dependencies(path, msvc):
@@ -100,10 +106,11 @@ def run_compiler(args, env, cwd, verbose):
     return result.stdout
 
 
-def build(source, config_path, config, cache, env, identity, verbose):
-    inputs = [source, config_path, Path(__file__), *map(Path, config["libraries"])]
+def build(source, config_path, config_digest, config, cache, env, verbose):
+    inputs = [source, Path(__file__), *map(Path, config["libraries"])]
     fingerprints = {str(p): digest_file(p) for p in inputs}
-    key = hashlib.sha256(json.dumps([fingerprints, identity], sort_keys=True).encode()).hexdigest()
+    fingerprints[str(config_path)] = config_digest
+    key = hashlib.sha256(json.dumps(fingerprints, sort_keys=True).encode()).hexdigest()
     root = cache
     root.mkdir(parents=True, exist_ok=True)
     index = root / (key + ".json")
@@ -119,6 +126,8 @@ def build(source, config_path, config, cache, env, identity, verbose):
         pass
     if verbose:
         print(f"intellect: cache miss {source}", file=sys.stderr)
+    env = compiler_environment(config, env)
+    compiler_identity(config, env)
     temporary = Path(tempfile.mkdtemp(prefix="compile-", dir=root))
     try:
         started = time.time_ns()
@@ -225,13 +234,10 @@ def main():
     args = parser.parse_args()
     source = args.source.resolve(strict=True)
     config_path = args.config.resolve(strict=True)
-    config = load_generated_manifest(config_path)
-    env = compiler_environment(config)
-    for name in ("MODE", "REPORT", "WARMUPS", "SAMPLES"):
-        env.pop("INTELLECT_CAPTURE_" + name, None)
-    identity = compiler_identity(config, env)
+    config, config_digest = load_generated_manifest(config_path)
+    env = execution_environment(config)
     cache = (args.cache_dir or config_path.parent / "source-cache").resolve()
-    executable, kind = build(source, config_path, config, cache, env, identity, args.verbose)
+    executable, kind = build(source, config_path, config_digest, config, cache, env, args.verbose)
     tail = args.args[1:] if args.args[:1] == ["--"] else args.args
     if kind == "program":
         if args.command != "run":

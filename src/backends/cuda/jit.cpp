@@ -328,6 +328,7 @@ std::vector<void *> arguments(std::vector<CUdeviceptr> &pointers) {
 }
 
 struct CudaJitKernel::Impl {
+  mutable bool capture_benchmarked = false;
   CudaJitOptions options;
   std::shared_ptr<CudaContext::Impl> owner;
   std::vector<BufferBinding> bindings;
@@ -754,10 +755,11 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
 }
 namespace cuda_detail {
 CudaJitKernel ProgramAccess::compile_stage(GeneratedKernel kernel, const CudaJitOptions &options) {
-  if (source_capture::on_unsupported) source_capture::on_unsupported("CUDA Program execution");
   if (options.tune.enabled || options.graphs || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
-  return CudaJitKernel::compile_impl(std::move(kernel), options, false);
+  auto result = CudaJitKernel::compile_impl(std::move(kernel), options, false);
+  if (source_capture::on_compile) source_capture::on_compile(result.generated());
+  return result;
 }
 std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
   if (!context.impl) throw std::logic_error("cuda program: context was moved from");
@@ -1178,8 +1180,8 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #endif
 
 void CudaJitKernel::run_into(std::span<float> output) const {
-  if (source_capture::on_run) {
-    source_capture::on_run(generated(), this, [](const void *object, std::span<float> values) {
+  if (source_capture::on_run && !checked().capture_benchmarked) {
+    source_capture::on_run(generated(), checked().capture_benchmarked, this, [](const void *object, std::span<float> values) {
       static_cast<const CudaJitKernel *>(object)->run_into(values);
     }, output);
     return;
@@ -1187,7 +1189,7 @@ void CudaJitKernel::run_into(std::span<float> output) const {
   run_into_impl(output, 1);
 }
 void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions) const {
-  if (source_capture::on_run && source_capture::on_unsupported)
+  if (source_capture::on_unsupported)
     source_capture::on_unsupported("run_batched_into()");
   const auto &p = checked();
   if (repetitions < 1 || repetitions > 1000000)
@@ -1253,7 +1255,7 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
 #endif
 }
 void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDeviceBuffer &output) const {
-  if (source_capture::on_run && source_capture::on_unsupported)
+  if (source_capture::on_unsupported)
     source_capture::on_unsupported("run_device()");
   const auto &p = checked(); const auto &out = output.checked();
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());

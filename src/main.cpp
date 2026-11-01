@@ -96,9 +96,10 @@ For graph-only targets (not main() programs):
     std::cout << R"(Usage: intellect bench [options] <kernel>
        intellect bench <benchmark> [benchmark arguments...]
 
-For main() programs, repeat each main-thread run()/run_into() call with its
-actual device and bound inputs. Print one CSV row per call. The program runs
-normally, including side effects; its output goes to stderr.
+For main() programs, benchmark each compiled kernel on its first successful
+main-thread run()/run_into() call. Print one CSV row per sampled kernel. Later calls run
+once with their current inputs. The program runs normally, including side
+effects; its output goes to stderr. Stateful Program/resident steps are unsupported.
 Program arguments go after the filename. Compilation and printing are untimed.
 
 Also supports built-in kernels, TensorPtr intellect_kernel() files, and named

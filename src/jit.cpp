@@ -830,6 +830,8 @@ jit_detail::ProgramModule::ProgramModule(
   impl->module.load(module);
   for (const auto &entry : entries)
     impl->entries.push_back(impl->module.symbol(entry));
+  if (source_capture::on_compile)
+    for (const auto *kernel : kernels) source_capture::on_compile(*kernel);
 }
 
 jit_detail::ProgramModule::~ProgramModule() noexcept = default;
@@ -843,6 +845,7 @@ struct JitKernel::Impl {
   NativeModule module;
   GeneratedKernel kernel;
   Entry entry = nullptr;
+  mutable bool capture_benchmarked = false;
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
@@ -973,8 +976,8 @@ void JitKernel::reset_inputs() {
 }
 
 void JitKernel::run_into(std::span<float> output) const {
-  if (source_capture::on_run) {
-    source_capture::on_run(generated(), this, [](const void *object, std::span<float> values) {
+  if (source_capture::on_run && !checked().capture_benchmarked) {
+    source_capture::on_run(generated(), checked().capture_benchmarked, this, [](const void *object, std::span<float> values) {
       static_cast<const JitKernel *>(object)->run_into(values);
     }, output);
     return;

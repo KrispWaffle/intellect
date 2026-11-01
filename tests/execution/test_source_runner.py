@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import tempfile
 
@@ -23,6 +25,10 @@ def main():
         prefix = [args.cli, "--config", str(args.config), "--cache-dir", str(cache), "--verbose"]
         trace_path = root / "trace.json"
         environment = dict(os.environ, VIZ="0", VIZ_PATH=str(trace_path))
+        if os.name == "nt":
+            environment = {key: value for key, value in environment.items()
+                           if key.upper() not in ("INCLUDE", "LIB", "LIBPATH")
+                           and not key.upper().startswith("VSCMD_")}
 
         def run(*argv, code=0, output=None, error=None, env=None):
             result = subprocess.run([*prefix, *map(str, argv)], cwd=root,
@@ -136,7 +142,7 @@ def main():
         trace_path.unlink()
         rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "1",
                                                  program, "multi", error="40 100 180").stdout)))
-        assert [r["call"] for r in rows] == ["1", "2", "3"], rows
+        assert [r["kernel_id"] for r in rows] == ["1", "2"], rows
         assert run("emit", program, "multi").stdout.count("// Captured kernel") == 2
         run("bench", "--device", "cuda", program, code=2, error="choose the device and backend")
         run("bench", "--device", "cpu", program, code=2, error="choose the device and backend")
@@ -156,7 +162,7 @@ def main():
         run(program)
         program.write_text('#include "jit_internal.hpp"\nint main() {\n'
                            'jit_detail::ProgramModule module({}, {}); }\n')
-        run("emit", program, code=1, error="does not support Program execution")
+        run("emit", program, code=1, error="no kernels captured")
         run("bench", program, code=1, error="does not support Program execution")
         program.write_text(program.read_text().replace('; }', '; return 23; }'))
         run("bench", program, code=23, error="does not support Program execution")
@@ -168,6 +174,81 @@ def main():
         run("--config", bad_config, program, code=1, error="compiler identity changed")
         program.write_text('int intellect_kernel() { return 0; }\n')
         run(program, code=1, error="compiler failed")
+
+        fixture = Path(__file__).resolve().parent
+        lifecycle = fixture / "source_capture_lifecycle.cpp"
+        ordinary = run(lifecycle, output="capture lifecycle ok", error="cache miss")
+        assert ordinary.stderr.splitlines().count("native-call") == 7, ordinary.stderr
+        assert run(lifecycle, error="cache hit").stdout == ordinary.stdout
+        sampled = run("bench", "--warmups", "1", "--samples", "2", lifecycle,
+                      error="capture lifecycle ok")
+        rows = list(csv.DictReader(io.StringIO(sampled.stdout)))
+        assert [r["kernel_id"] for r in rows] == ["1", "2", "3"], rows
+        assert all(r["samples"] == "2" and r["output_elements"] == "1" for r in rows), rows
+        assert sampled.stderr.splitlines().count("native-call") == 16, sampled.stderr
+        assert run("emit", lifecycle).stdout.count("// Captured kernel") == 4
+
+        no_write = fixture / "source_capture_no_write.cpp"
+        for tail in ((), ("nan",)):
+            run(no_write, *tail, output="first write verified")
+            for warmups in ("0", "1"):
+                assert not run("bench", "--warmups", warmups, "--samples", "1", no_write, *tail,
+                               code=1, error="benchmark output changed between calls").stdout
+        run("bench", "--warmups", "1", "--samples", "2", no_write, "nan", "write",
+            output="1,kernel,c,2,1,", error="first write verified")
+
+        resident = fixture / "source_capture_resident.cpp"
+        run(resident, output="resident training ok")
+        emitted = run("emit", resident, error="resident training ok")
+        planned = int(re.search(r"planned stages (\d+)", emitted.stderr)[1])
+        captured = re.findall(r"// Captured kernel \d+: (\w+)", emitted.stdout)
+        assert planned > 0 and captured == [f"kernel_stage_{i}" for i in range(planned)], emitted.stdout
+        assert not run("bench", resident, code=1, error="does not support Program execution").stdout
+
+        manifest = {key.strip(): json.loads(value) for key, value in
+                    (line.split("=", 1) for line in args.config.read_text().splitlines()
+                     if line.strip() and not line.lstrip().startswith("#"))}
+        def shim(name, executable):
+            path = root / (name + (".cmd" if os.name == "nt" else ".sh"))
+            if os.name == "nt":
+                path.write_text(f'@call "{executable}" %*\n@exit /b %errorlevel%\n')
+            else:
+                path.write_text(f'#!/bin/sh\nexec {shlex.quote(executable)} "$@"\n')
+                path.chmod(0o755)
+            return path
+
+        compiler = shim("compiler", manifest["cxx"])
+        manifest["cxx"] = str(compiler)
+        vcvars = shim("vcvars", manifest["vcvarsall"]) if manifest["vcvarsall"] else None
+        if vcvars:
+            manifest["vcvarsall"] = str(vcvars)
+        extra_library = root / "library-input"
+        extra_library.write_text("one")
+        manifest["libraries"].append(str(extra_library))
+        runtime_dir = root / "runtime dir"
+        runtime_dir.mkdir()
+        manifest["runtime_dirs"].append(str(runtime_dir))
+        cached_config = root / "cached.toml"
+        cached_config.write_text("\n".join(f"{key} = {json.dumps(value)}" for key, value in manifest.items()))
+        cached = root / "cached.cpp"
+        cached.write_text('#include <cstdlib>\n#include <iostream>\nint main() {\n'
+                          'auto env = [](const char *name) { auto v = std::getenv(name); return v ? v : "-"; };\n'
+                          'std::cout << env("PATH") << "\\n" << env("INTELLECT_CAPTURE_MODE") << "\\n"\n'
+                          '<< env("SOURCE_RUNNER_INHERITED") << "\\n"; }\n')
+        inherited = {"SOURCE_RUNNER_INHERITED": "yes", "INTELLECT_CAPTURE_MODE": "emit"}
+        first = run("--config", cached_config, cached, env=inherited, error="cache miss")
+        assert str(runtime_dir) in first.stdout and first.stdout.endswith("\n-\nyes\n"), first.stdout
+        assert run("--config", cached_config, cached, env=inherited, error="cache hit").stdout == first.stdout
+        extra_library.write_text("two")
+        run("--config", cached_config, cached, env=inherited, error="cache miss")
+        cached_config.write_text(cached_config.read_text() + "\n# changed\n")
+        run("--config", cached_config, cached, env=inherited, error="cache miss")
+        compiler.unlink()
+        if vcvars:
+            vcvars.unlink()
+        assert run("--config", cached_config, cached, env=inherited, error="cache hit").stdout == first.stdout
+        cached.write_text(cached.read_text() + "\n// changed\n")
+        run("--config", cached_config, cached, env=inherited, code=1, error="cache miss")
     print("source runner checks passed")
 
 

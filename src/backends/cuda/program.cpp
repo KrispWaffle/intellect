@@ -1,6 +1,7 @@
 #include "backends/cuda/program.hpp"
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/program_storage.hpp"
+#include "source_capture.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -160,6 +161,7 @@ struct ProgramExecutor::Impl {
 
 ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOptions options,
     std::vector<std::pair<ValueId, ValueId>> swaps) : impl(std::make_unique<Impl>()) {
+  if (source_capture::on_unsupported) source_capture::on_unsupported("CUDA Program execution");
   program_detail::validate_program(plan);
   if (options.device < 0) reject("device index must be nonnegative");
   if (options.context && options.context->device() != options.device)

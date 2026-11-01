@@ -62,12 +62,13 @@ benchmark processes, and profiling outside the reported samples.
 The compiler's object symbols identify programs and kernels. Source text is
 never searched for `main`. Programs receive their trailing arguments unchanged.
 Kernel factories have no arguments, so kernel targets reject a trailing tail.
-Compiler identity is checked on every file invocation. The generated manifest
-preserves MSVC runtime selection and prepares its recorded Developer Prompt.
+Compiler identity is checked on cache misses. The generated manifest preserves
+MSVC runtime selection and prepares its recorded Developer Prompt for compilation.
 GCC and GNU-style Clang use `-MMD`; MSVC uses `/sourceDependencies`.
 
-Cache identity includes source, configuration, compiler identity, runner code,
-linked libraries, and dependency contents. The tests change a header while
+Cache keys include source, configuration with recorded compiler identity,
+runner code, and linked libraries. Hits also validate dependency contents.
+The tests change a header while
 preserving its size and timestamp. Publication uses immutable directories and
 an atomic index replacement. Ordinary concurrent input edits are rejected
 before publication. An edit that also restores a header's timestamp during
@@ -138,7 +139,8 @@ output bytes. Median process time was 4.04 ms on main and 4.48 ms in the prototy
 with ranges 3.79–6.99 ms and 4.13–5.15 ms. This capture does not establish a
 startup regression. The executable did grow from 943,616 to 2,124,288 bytes.
 
-A warm cached source-file run took a median **859 ms**, range 852–887 ms over
+Before the cache follow-up below, a warm cached source-file run took a median
+**859 ms**, range 852–887 ms over
 five runs. Every run reported a cache hit and returned the expected values.
 A separate warm-cache profile spent 0.638 of 0.843 seconds in
 `compiler_environment`, mostly waiting for `vcvarsall`; hashing took 0.072 seconds.
@@ -160,8 +162,7 @@ before measurement and reporting. No GPU speed claim is made.
 
 - Decide how to distribute the source runner. Its Python executable, helper,
   manifest, and libraries currently use absolute build-tree paths.
-- Cache the MSVC environment safely to reduce warm-run overhead. Add cache
-  eviction, stronger input snapshots, and broader interruption coverage.
+- Add cache eviction, stronger input snapshots, and broader interruption coverage.
 - Add GCC/Linux CI and decide whether to implement AppleClang and clang-cl.
   The prototype rejects those two file-runner toolchains explicitly.
 - Handle Windows Unicode arguments and longer paths beyond the tested cases.
@@ -173,7 +174,7 @@ before measurement and reporting. No GPU speed claim is made.
 
 The independent Claude Opus 5.5 review found the portability and argument-boundary
 issues fixed in this branch. Its remaining concerns are the packaging, cache,
-startup, and platform-coverage limits listed above. The comment audit removed
+and platform-coverage limits listed above. The comment audit removed
 two explanatory comments; no application behavior was changed for comment style.
 Grok exploration and the bundled `deslop` and `control-cli` helpers were unavailable.
 Local code tracing, direct CLI execution, and the independent review supplied
@@ -193,7 +194,8 @@ Private environment values activate capture only in the child process and are
 cleared there before it can spawn children. Compile callbacks collect source;
 run callbacks repeat the actual call while its input bindings and output buffer
 remain alive. Normal execution leaves the thread-local callbacks unset.
-Each benchmark call performs a reference execution, warmups, and timed samples.
+Each compiled kernel's first successful call performs a reference execution,
+warmups, and timed samples. Later calls execute once with their current inputs.
 The reference preserves ordinary exception handling; repeat failures are capture
 errors. Reporting, comparisons, and program printing are outside the timed calls.
 
@@ -201,8 +203,9 @@ Both commands execute the program and its side effects. The parent redirects
 program stdout to stderr, then publishes the capture only after successful exit.
 Nonzero exit codes are preserved. These commands respect the program's device
 and backend instead of applying graph-only overrides. Main-thread capture is the
-current scope; optimized Program execution is unsupported, as are device-buffer
-and batched CUDA calls under `bench`. Unsupported paths produce a diagnostic
+current scope. `emit` includes native and CUDA Program stages, including resident
+training. `bench` rejects Program execution, device-buffer calls, and batched
+CUDA calls. Unsupported paths produce a diagnostic
 instead of a partial successful report. See the CLI guide for detailed limits.
 
 The focused tests exercise multiple kernels and calls, rebound inputs, implicit
@@ -294,3 +297,100 @@ values, repeated flags, environment overrides, and the literal argument boundary
 This changes command parsing only; no new performance comparison was needed.
 The final `--viz` and `--no-viz` spellings passed the three MSVC Debug CLI suites
 and the CUDA Release viewer and C++ program checks again.
+
+## Resident capture and cached startup follow-up
+
+This follow-up makes `emit` work with resident training, limits `bench` to one
+row per compiled kernel, and removes compiler setup from valid cached launches.
+
+Native `ProgramModule` reports its generated stages after successful module
+loading. CUDA `ProgramAccess::compile_stage` reports each compiled stage too.
+The unsupported callback is active only in benchmark mode, where repeating
+resident steps would mutate training state.
+
+Model the Domain keeps the sampled flag in each native or CUDA kernel's owned
+implementation. Moves preserve it; a new compilation starts unsampled. The
+first successful call supplies the reference, warmups, and samples. An ordinary
+first-call exception leaves the kernel eligible for a later call. Sampling
+copies the name and backend before execution because CUDA tuning can replace
+the generated kernel on that first call.
+
+Independent review found that repeats could pass without writing output left
+by the reference call. Each warmup and sample now starts with a value different
+from its expected element, including when that element is NaN. Poisoning stays
+outside timing. Rejection fixtures cover unwritten finite and NaN outputs.
+The CUDA Program rejection now lives at Program construction, so an empty stage
+list cannot bypass it. Tests also cover device-buffer and batched calls under
+both capture modes. Windows source tests remove Developer Prompt header and
+library variables before testing both misses and hits.
+
+The runner hashes source, manifest, libraries, its own implementation, and cached
+dependencies before invoking the compiler. A miss prepares MSVC and verifies
+the recorded compiler identity. Both paths launch the executable with the same
+inherited environment plus compiler and CUDA runtime directories on PATH.
+Changing the toolchain or include search paths still requires reconfiguration.
+
+The new fixtures in `tests/execution/source_capture_*.cpp` exercise resident
+stage capture, ownership changes, rebinding, failed first calls, unused kernels,
+and first-run CUDA tuning. Stage coverage is checked against the execution plan.
+Native invocation markers and CUDA replay counts detect extra calls. Native
+and CUDA kernel output buffers are poisoned before checked calls. Cache tests
+remove the compiler and MSVC setup script after publication, then verify that
+hits run and misses fail.
+
+`examples/linear_regression.cpp` produced 612 CSV rows before this change with
+`--warmups 0 --samples 1`. It now produces four rows under both those options
+and the defaults. Both benchmark runs matched ordinary execution's complete
+printed output and recovered the expected weights.
+
+Validation passed the full MSVC Debug suite with 85 passes and five CUDA-disabled
+skips. Clang Release passed all three CLI suites and the native JIT suite.
+Its first JIT run lacked the sleeper test executable; building that prerequisite
+and rerunning the suite passed. Seven CUDA Release tests passed, including source
+capture, Program execution, device-first execution, and resident training with
+direct launches, graphs, and stage timing. No NVIDIA overlay or running viewer
+was closed. The Release build retains the existing LNK4098 runtime-library warning.
+After the review fixes, the three CLI suites passed again under both MSVC Debug
+and Clang Release, and all seven affected CUDA tests passed again.
+
+### Cached startup measurement
+
+Warm cached launches are faster. Ten alternating processes per side compared
+the runner saved from `458dc38` with this runner, using the same Release manifest,
+libraries, sources, and Python executable. Both caches were warmed and every
+timed process reported a cache hit, exited successfully, and printed the exact
+expected output. The JIT program also checked all three sums against `11 22 33`.
+There were zero failures across the 40 paired samples and 20 current-CLI samples.
+
+| Program and invocation | Before median and range, ms | After median and range, ms |
+| --- | --- | --- |
+| Minimal program, Python runner process | 794.54, 787.81-807.11 | 97.31, 96.48-100.02 |
+| Three-element addition with native JIT, Python runner process | 899.52, 885.51-916.66 | 204.16, 199.73-206.87 |
+| Minimal program, complete current CLI process | Not measured | 108.62, 107.07-110.68 |
+| Addition program, complete current CLI process | Not measured | 217.49, 211.39-223.29 |
+
+The paired times include Python startup, cache hashing, and program execution.
+They exclude the native CLI dispatcher. The last two rows measure that complete
+current command separately, also over ten runs. This isolates the runner change
+against the preceding PR revision; main does not provide this source runner.
+
+Separate profiles, excluded from timing, put 676 ms in MSVC environment setup
+before the change. The minimal program's runner profile fell from 750 to 61 ms,
+with 54 ms still spent reading and hashing build inputs and dependencies. For
+the addition program, the new profile spent 79 ms hashing and 91 ms executing
+the program, which performs its own native JIT work. The roughly 700 ms saved
+per launch agrees with removing environment setup and compiler probing.
+Explain the Number kept those profiles separate from the timed samples.
+
+The machine was a Ryzen 7 7800X3D with 16 logical processors. Initial CPU load
+was 11%; alternating sides limits drift but does not eliminate background noise.
+The toolchain was MSVC 19.44.35229, Python 3.15.2, and Clang 23.1.4 for native JIT.
+CUDA support was enabled with toolkit 13.3. All work ran outside the nightly
+benchmark window. `/benchmark-checklist` was applied before reporting.
+
+Local evidence is under `build/todo22/capture-fixes`. `measure_startup.py` takes
+`--before`, `--after`, `--config`, `--source`, `--cli`, `--out`, and `--runs`.
+`startup-final` and `kernel-startup-final` contain all samples and separate
+profiles. `linear-after-*.csv` and `linear-after-output.txt` retain the training
+checks. The cache still needs eviction, stronger snapshots against concurrent
+edits, and packaging and platform work before this prototype is mergeable.
