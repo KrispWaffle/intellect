@@ -46,38 +46,39 @@ def main():
         assert "--warmups" not in emit_help
         run("bench", "--help", output="--warmups N")
         for command in ("run", "emit", "bench"):
-            run(command, "--help", output="--VIZ=0|1")
+            run(command, "--help", output="--viz")
+            run(command, "--help", output="--no-viz")
 
         listing = run("list", output="cpu_schedule").stdout
         for name in ("simple", "mnist", "viz", "pytorch", "matmul"):
             assert name in listing
         run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
         run("--compiler", args.cc, "reduction", output="6 15")
-        for argv in (("--VIZ=1", "run", "matmul"),
-                     ("run", "matmul", "--VIZ=1"),
-                     ("--example", "matmul", "--run", "--VIZ=1")):
+        for argv in (("--viz", "run", "matmul"),
+                     ("run", "matmul", "--viz"),
+                     ("--example", "matmul", "--run", "--viz")):
             result = run("--compiler", args.cc, *argv, output="22 28 49 64")
             trace = json.loads(trace_path.read_text())
             assert len(trace["kernels"]) == 1, trace
             assert {event["cat"] for event in trace["events"]} >= {"codegen", "compile", "run"}
             assert result.stderr.count("viz: wrote") == 1, result.stderr
             trace_path.unlink()
-        run("--VIZ=1", "emit", "matmul", "--VIZ=0", env={"VIZ": "1"}, output="void kernel(")
+        run("--viz", "emit", "matmul", "--no-viz", env={"VIZ": "1"}, output="void kernel(")
         assert not trace_path.exists()
-        run("run", "basic", "--VIZ=1", output="arg3: out")
+        run("run", "basic", "--viz", output="arg3: out")
         assert json.loads(trace_path.read_text())["kernels"]
         trace_path.unlink()
-        run("emit", "--output", "--VIZ=1", "neuron")
-        assert "void kernel(" in Path(directory, "--VIZ=1").read_text()
+        run("emit", "--output", "--viz", "neuron")
+        assert "void kernel(" in Path(directory, "--viz").read_text()
         assert not trace_path.exists()
-        for flag in ("--VIZ", "--VIZ=", "--VIZ=2", "--VIZ=true"):
-            run(flag, "emit", "matmul", code=2, error="--VIZ must be")
-            run("emit", "matmul", flag, code=2, error="--VIZ must be")
+        for flag in ("--viz=", "--viz=1", "--viz=true", "--no-viz=0"):
+            run(flag, "emit", "matmul", code=2, error="take no value")
+            run("emit", "matmul", flag, code=2, error="take no value")
         for command in ("emit", "bench"):
-            run(command, "matmul", "--VIZ=1", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
-        run("--VIZ=1", code=2, error="missing target")
-        run("list", "--VIZ=1", code=2, error="list takes no arguments")
-        run("emit", "matmul", "--", "--VIZ=1", code=2, error="after the target")
+            run(command, "matmul", "--viz", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
+        run("--viz", code=2, error="missing target")
+        run("list", "--viz", code=2, error="list takes no arguments")
+        run("emit", "matmul", "--", "--viz", code=2, error="after the target")
         assert not trace_path.exists()
         run("--emit", "cuda", "emit", "matmul", output="__global__")
         run("--device", "cuda:2", "emit", "matmul", output="__global__")

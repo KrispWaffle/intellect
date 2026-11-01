@@ -50,7 +50,7 @@ def main():
             assert worker.returncode == 0, (worker.returncode, stdout, stderr)
             assert stdout.strip() == "2 4 6", stdout
         run(*native, kernel, output="2 4 6", error="cache hit")
-        run(*native, kernel, "--VIZ=1", output="2 4 6")
+        run(*native, kernel, "--viz", output="2 4 6")
         assert len(json.loads(trace_path.read_text())["kernels"]) == 1
         trace_path.unlink()
         timestamp = header.stat().st_mtime_ns
@@ -77,12 +77,12 @@ def main():
         result = run(program, *tail, code=23, error="cache miss")
         assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
         run("run", program, *tail, code=23, error="cache hit")
-        result = run(program, "--VIZ=1", *tail, code=23, error="cache hit")
+        result = run(program, "--viz", *tail, code=23, error="cache hit")
         assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
-        run(program, "--VIZ=true", code=2, error="--VIZ must be")
-        run(program, "--", "--VIZ=true", code=23, output="[--]\n[--VIZ=true]")
-        for argv in ((program, "--", "--VIZ=1"), ("--", program, "--VIZ=1")):
-            expected = ["[--]", "[--VIZ=1]"] if argv[0] == program else ["[--VIZ=1]"]
+        run(program, "--viz=true", code=2, error="take no value")
+        run(program, "--", "--viz=true", code=23, output="[--]\n[--viz=true]")
+        for argv in ((program, "--", "--viz"), ("--", program, "--viz")):
+            expected = ["[--]", "[--viz]"] if argv[0] == program else ["[--viz]"]
             assert run(*argv, code=23).stdout.splitlines() == expected
         assert not trace_path.exists()
         run("emit", program, code=23)
@@ -107,8 +107,8 @@ def main():
                            'for (auto v : result) std::cout << v << " ";\n'
                            '}\n}\n')
         run(program, output="11 22 33")
-        for argv in ((program, "--VIZ=1"), ("--VIZ=1", "run", program),
-                     ("--VIZ=0", program, "--VIZ=1")):
+        for argv in ((program, "--viz"), ("--viz", "run", program),
+                     ("--no-viz", program, "--viz")):
             result = run(*argv, output="11 22 33", error="cache hit")
             trace = json.loads(trace_path.read_text())
             assert len(trace["kernels"]) == 1, trace
@@ -116,21 +116,21 @@ def main():
             assert any(step["kind"] == "code" for step in trace["kernels"][0]["steps"])
             assert result.stderr.count("viz: wrote") == 1, result.stderr
             trace_path.unlink()
-        run(program, "--VIZ=0", env={"VIZ": "1"}, output="11 22 33")
+        run(program, "--no-viz", env={"VIZ": "1"}, output="11 22 33")
         assert not trace_path.exists()
         for command in ("emit", "bench"):
-            run(command, program, "--VIZ=1", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
-        emitted = run("emit", program, "--VIZ=1", output="void kernel(", error="11 22 33")
+            run(command, program, "--viz", env={"VIZ_PATH": ""}, code=2, error="requires VIZ_PATH")
+        emitted = run("emit", program, "--viz", output="void kernel(", error="11 22 33")
         assert len(json.loads(trace_path.read_text())["kernels"]) == 1
         trace_path.unlink()
-        run("emit", program, "--VIZ=0", env={"VIZ": "1"}, output="void kernel(")
+        run("emit", program, "--no-viz", env={"VIZ": "1"}, output="void kernel(")
         assert not trace_path.exists()
         assert "11 22 33" not in emitted.stdout
         saved = root / "saved.c"
         assert not run("emit", "--output", saved, program).stdout
         assert saved.read_text() == emitted.stdout
         rows = list(csv.DictReader(io.StringIO(run("bench", "--samples", "2", "--warmups", "0",
-                                                 program, "--VIZ=1", error="11 22 33").stdout)))
+                                                 program, "--viz", error="11 22 33").stdout)))
         assert len(rows) == 1 and rows[0]["samples"] == "2" and rows[0]["output_elements"] == "3", rows
         assert len(json.loads(trace_path.read_text())["kernels"]) == 1
         trace_path.unlink()

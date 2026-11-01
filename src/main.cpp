@@ -32,15 +32,15 @@ Commands:
 
 Examples:
   intellect program.cpp
-  intellect program.cpp --VIZ=1
+  intellect program.cpp --viz
   intellect run matmul
   intellect emit matmul
   intellect bench cpu_schedule
 
 Use 'intellect <command> --help' for command options.
-Intellect options go before the target; --VIZ=0|1 also works after it.
-Other --VIZ forms are errors. Other arguments after the target go to the program.
-To pass a literal --VIZ argument to a program, put -- before it.
+Intellect options go before the target; --viz and --no-viz also work after it.
+Other arguments after the target go to the program.
+To pass a literal --viz or --no-viz to a program, put -- before it.
 )";
 
 constexpr const char *source_options = R"(
@@ -72,7 +72,7 @@ void print_help(std::string_view command) {
 
 Compile and run a C++ file, or run a built-in kernel or example.
 Programs with main() choose their own device and execution settings.
-Arguments after the target go to the program, except the reserved --VIZ option.
+Arguments after the target go to the program, except --viz and --no-viz.
 
 For built-in kernels and files defining TensorPtr intellect_kernel() only:
 )";
@@ -121,14 +121,14 @@ For graph-only targets (not main() programs):
   std::cout << graph_options << source_options
             << R"(
 Visualization:
-  --VIZ=0|1       override VIZ for this run; allowed before or after the target
-                  1 records kernels; 0 disables environment tracing
-                  at exit, open the viewer or write to VIZ_PATH if set
-Other --VIZ forms are errors. For programs, -- and all later arguments pass through.
+  --viz           record kernels and open the viewer at exit, or write VIZ_PATH
+  --no-viz        disable environment-driven tracing for this invocation
+These flags work before or after the target and take no value.
+For programs, -- and all later arguments pass through unchanged.
 Use --help or -h for help.
 )";
   if (command == "emit" || command == "bench")
-    std::cout << "--VIZ=1 requires VIZ_PATH so the program can exit and publish its output.\n";
+    std::cout << "--viz requires VIZ_PATH so the program can exit and publish its output.\n";
 }
 
 int usage_error(const std::string &message) {
@@ -201,8 +201,8 @@ int main(int argc, char **argv) try {
   std::vector<std::string> kernel_args, runner_args, tail;
   const char *viz = nullptr;
   auto take_viz = [&viz](std::string_view arg) {
-    if (arg == "--VIZ=0") viz = "0";
-    else if (arg == "--VIZ=1") viz = "1";
+    if (arg == "--no-viz") viz = "0";
+    else if (arg == "--viz") viz = "1";
     else return false;
     return true;
   };
@@ -217,8 +217,8 @@ int main(int argc, char **argv) try {
       break;
     }
     if (take_viz(arg)) continue;
-    if (arg == "--VIZ" || arg.starts_with("--VIZ="))
-      return usage_error("--VIZ must be --VIZ=0 or --VIZ=1");
+    if (arg.starts_with("--viz=") || arg.starts_with("--no-viz="))
+      return usage_error("--viz and --no-viz take no value");
     if (arg == "--help" || arg == "-h") {
       print_help(command);
       return 0;
@@ -250,8 +250,8 @@ int main(int argc, char **argv) try {
     if (arg == "--") literal_arguments = true;
     if (!literal_arguments) {
       if (take_viz(arg)) continue;
-      if (arg == "--VIZ" || arg.starts_with("--VIZ="))
-        return usage_error("--VIZ must be --VIZ=0 or --VIZ=1");
+      if (arg.starts_with("--viz=") || arg.starts_with("--no-viz="))
+        return usage_error("--viz and --no-viz take no value");
     }
     tail.emplace_back(arg);
   }
@@ -268,7 +268,7 @@ int main(int argc, char **argv) try {
   if (viz && *viz == '1' && (command == "emit" || command == "bench")) {
     const char *path = std::getenv("VIZ_PATH");
     if (!path || !*path)
-      return usage_error("--VIZ=1 with emit or bench requires VIZ_PATH; use run for the interactive viewer");
+      return usage_error("--viz with emit or bench requires VIZ_PATH; use run for the interactive viewer");
   }
   if (viz) {
 #ifdef _WIN32

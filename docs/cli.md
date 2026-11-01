@@ -11,7 +11,7 @@ intellect --emit llvm emit matmul
 intellect run basic
 intellect bench cpu_schedule --backend c --matmul 64x64x64
 intellect examples/user_kernel.cpp
-intellect examples/program_kernel.cpp --VIZ=1
+intellect examples/program_kernel.cpp --viz
 intellect --device cuda run examples/user_kernel.cpp
 intellect --device cuda emit examples/user_kernel.cpp
 intellect --samples 20 bench examples/user_kernel.cpp
@@ -27,22 +27,21 @@ supported extension take precedence over commands and tasks. `.cpp`, `.cc`, and
 are recognized before built-in task names.
 
 Intellect options go before the target, either before or after the command.
-`--VIZ=0` and `--VIZ=1` also work after the target. Other `--VIZ` or `--VIZ=...`
-forms are errors. Other arguments after a
-program or benchmark target pass to it unchanged. For example,
+`--viz` and `--no-viz` also work after the target. They take no value.
+Other arguments after a program or benchmark target pass to it unchanged. For example,
 `intellect run execution --help` shows the execution example's help.
-For programs, arguments after `--` pass through unchanged, including literal `--VIZ=1`.
+For programs, arguments after `--` pass through unchanged, including literal `--viz`.
 The separator itself also passes through when it follows the target.
 Kernel factories take no arguments. Kernel targets reject other trailing arguments;
 their options must precede the target.
 
-`intellect program.cpp --VIZ=1` records the program's kernels and opens the
+`intellect program.cpp --viz` records the program's kernels and opens the
 viewer when the program exits. The same flag works with built-in targets,
-such as `intellect run matmul --VIZ=1`. Press Ctrl+C to stop the viewer.
+such as `intellect run matmul --viz`. Press Ctrl+C to stop the viewer.
 The flag overrides the inherited `VIZ` environment variable for this invocation;
-`--VIZ=0` disables environment-driven tracing, and the last flag wins if repeated.
+`--no-viz` disables environment-driven tracing, and the last flag wins if repeated.
 `VIZ_PATH`, `VIZ_PORT`, and `VIZ_BROWSER` retain their existing behavior.
-With `emit` or `bench`, `--VIZ=1` requires a nonempty `VIZ_PATH` to save the trace.
+With `emit` or `bench`, `--viz` requires a nonempty `VIZ_PATH` to save the trace.
 Those commands must finish execution before they publish a program's captured
 output. Use `run` for the interactive viewer.
 See [visualizing compilation](viz.md) for trace contents and limitations.

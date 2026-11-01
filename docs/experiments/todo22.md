@@ -276,9 +276,9 @@ choices remain intact; old build directories can opt into AUTO explicitly.
 
 ## Direct visualization option
 
-`intellect program.cpp --VIZ=1` now enables the existing viewer without shell
+`intellect program.cpp --viz` now enables the existing viewer without shell
 environment setup. The option also works before the target, with built-in
-kernels and examples, and with the legacy CLI. `--VIZ=0` overrides an inherited
+kernels and examples, and with the legacy CLI. `--no-viz` overrides an inherited
 enabled value. Parsing stops at `--`; a separator after the target still reaches
 the program. The CLI sets its own environment before dispatch, so compiled
 source programs inherit the setting without changes to the runner or viewer.
@@ -292,3 +292,5 @@ ordinary C++ program and served a built-in kernel's viewer and JSON over HTTP.
 Regression checks cover argument forwarding, option-value collisions, invalid
 values, repeated flags, environment overrides, and the literal argument boundary.
 This changes command parsing only; no new performance comparison was needed.
+The final `--viz` and `--no-viz` spellings passed the three MSVC Debug CLI suites
+and the CUDA Release viewer and C++ program checks again.

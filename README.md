@@ -236,7 +236,7 @@ a profiler timeline of compiles and runs:
 VIZ=1 ./build/debug/examples/spiral
 # viz: serving 26 kernels and 24080 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 
-intellect examples/program_kernel.cpp --VIZ=1
+intellect examples/program_kernel.cpp --viz
 ```
 
 Press Ctrl+C to stop it. Set `VIZ_PATH=out.html` to write the page to a file

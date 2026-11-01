@@ -6,20 +6,20 @@ The page is self-contained, so it also works offline as a saved file.
 
 ## Record a program
 
-With the Intellect CLI, add `--VIZ=1` to your C++ file or built-in target:
+With the Intellect CLI, add `--viz` to your C++ file or built-in target:
 
 ```sh
-intellect program.cpp --VIZ=1
-intellect run matmul --VIZ=1
+intellect program.cpp --viz
+intellect run matmul --viz
 ```
 
 No source changes or shell environment setup are needed. The option works
 before or after the target and overrides the inherited `VIZ` value for that
-invocation. Use `--VIZ=0` to disable environment-driven tracing. Other `--VIZ`
-or `--VIZ=...` forms are errors. To pass these arguments to your program, put
+invocation. Use `--no-viz` to disable environment-driven tracing. Both flags
+take no value. To pass these arguments to your program, put
 them after `--`. The separator also passes through if it follows the target.
 With `emit` or `bench`, set `VIZ_PATH` to save the trace and let the program
-finish. The CLI rejects `--VIZ=1` for those commands without a trace path.
+finish. The CLI rejects `--viz` for those commands without a trace path.
 
 Set `VIZ=1` when you run any program that uses intellect. When the program
 exits normally, it serves the viewer on a local port and opens your browser:
