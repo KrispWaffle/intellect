@@ -269,6 +269,8 @@ argument forwarding, caching, and the prototype's limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
 normal calls without replaying them, including resident training. `doctor`
 checks the recorded local setup without compiling a probe.
+Inspection, profiling, and kernel benchmarks show readable tables in a terminal
+and CSV when piped. Use `--format table` or `--format csv` before the target to choose.
 The [experiment report](docs/experiments/todo22.md) records design choices,
 verification, measurements, and remaining work.
 

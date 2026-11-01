@@ -178,6 +178,49 @@ def main():
         assert len(rows(many)) == 1 and rows(many)[0]["calls"] == "250007", many.stdout
         assert not trace_path.exists()
 
+        readable = root / "readable.cpp"
+        readable.write_text('''#include "intellect.hpp"
+#include <iostream>
+int main() {
+  auto a = tensor({3}, {1, 2, 3});
+  auto b = tensor({3}, {10, 20, 30});
+  auto kernel = JitKernel::compile(sum(a * b));
+  std::cout << kernel.run()[0] << '\\n';
+}
+''')
+        for command, title in (("inspect", "Kernel inspection"),
+                               ("profile", "Execution profile"),
+                               ("bench", "Kernel benchmark")):
+            options = ["--warmups", "0", "--samples", "1"] if command == "bench" else []
+            table = source(command, "--format", "table", *options, readable)
+            assert title in table.stdout and "CPU (C)" in table.stdout, table.stdout
+            assert "kernel_id," not in table.stdout and "\n140\n" not in table.stdout, table.stdout
+            assert table.stderr == "Program output\n--------------\n140\n\n", table.stderr
+            explicit = source(command, "--format", "csv", *options, readable)
+            automatic = source(command, "--format", "auto", *options, readable)
+            assert explicit.stderr == automatic.stderr == "140\n"
+            assert list(rows(explicit)[0]) == list(rows(automatic)[0])
+            assert rows(explicit)[0]["kernel_id"] == rows(automatic)[0]["kernel_id"] == "1"
+            assert not source(command, "--format", "table", *options, program, "fail", code=23).stdout
+            run(command, "--format", "json", root / "missing.cpp", code=2)
+        assert "scalar" in source("inspect", "--format", "table", readable).stdout
+        failed_table = source("profile", "--format", "table", program, "fail-only").stdout
+        assert "Failed" in failed_table and re.search(r"\b0\s+1\s+-\s+-", failed_table), failed_table
+        nested = source("profile", "--format", "table", resident).stdout
+        assert all(label in nested for label in ("Native stages", "Programs", "Resident steps")), nested
+        assert "Do not sum" in nested, nested
+        graph_table = run("inspect", "--format", "table", "matmul").stdout
+        assert "[2,3]" in graph_table and "[3,2]" in graph_table and "[2,2]" in graph_table, graph_table
+        for command, title in (("profile", "Execution profile"), ("bench", "Kernel benchmark")):
+            assert title in run(command, "--format", "table", "--compiler", args.cc, "reduction").stdout
+        factory = root / "scalar.cpp"
+        factory.write_text('#include "intellect.hpp"\nTensorPtr intellect_kernel() { return tensor(2.0f); }\n')
+        factory_table = source("inspect", "--format", "table", factory).stdout
+        assert "scalar" in factory_table and "none" in factory_table, factory_table
+        assert "Program output" not in source("inspect", "--format", "table", factory).stderr
+        for command in ("run", "emit", "doctor", "list"):
+            run(command, "--format", "table", code=2)
+
         graph = rows(run("inspect", "matmul"))
         assert len(graph) == 1 and graph[0]["kernel_id"] == "1" and graph[0]["output"] == "[2,2]", graph
         cuda_graph = rows(run("inspect", "--device", "cuda", "matmul"))

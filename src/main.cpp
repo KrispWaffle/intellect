@@ -119,7 +119,7 @@ For graph-only targets (not main() programs):
        intellect bench <benchmark> [benchmark arguments...]
 
 For main() programs, benchmark each compiled kernel on its first successful
-main-thread run()/run_into() call. Print one CSV row per sampled kernel. Later calls run
+main-thread run()/run_into() call. Report each sampled kernel once. Later calls run
 once with their current inputs. The program runs normally, including side
 effects; its output goes to stderr. Stateful Program/resident steps are unsupported.
 Program arguments go after the filename. Compilation and printing are untimed.
@@ -138,7 +138,7 @@ For graph-only targets (not main() programs):
   } else if (command == "inspect") {
     std::cout << R"(Usage: intellect inspect [options] <target> [program arguments...]
 
-List kernel IDs, names, backends, and argument shapes as CSV.
+List kernel IDs, names, backends, and argument shapes.
 For main() programs, execute the program and record successful compilations.
 The program chooses its device and backend; its output goes to stderr.
 IDs follow compilation order, including kernels that are never called.
@@ -149,7 +149,7 @@ For graph-only targets (not main() programs):
   } else if (command == "profile") {
     std::cout << R"(Usage: intellect profile [options] <target> [program arguments...]
 
-Run normally and summarize observed calls and elapsed time as CSV.
+Run normally and summarize observed calls and elapsed time.
 Calls are never repeated for profiling. Resident training is supported.
 Program output goes to stderr. Compilation is outside execution timing.
 
@@ -162,8 +162,15 @@ For graph-only targets (not main() programs):
   --work-root DIR  native JIT work directory
 )";
   }
-  std::cout << graph_options << source_options
-            << R"(
+  std::cout << graph_options << source_options;
+  if (command == "bench" || command == "inspect" || command == "profile")
+    std::cout << R"(
+Report output:
+  --format FORMAT  auto (default), table, or csv
+Auto shows a readable table in a terminal and CSV when redirected or piped.
+Named benchmark tasks have their own output options.
+)";
+  std::cout << R"(
 Visualization:
   --viz           record kernels and open the viewer at exit, or write VIZ_PATH
   --no-viz        disable environment-driven tracing for this invocation
@@ -231,7 +238,7 @@ int spawn(const std::vector<std::string> &args) {
 
 bool takes_value(std::string_view arg) {
   constexpr std::string_view options[]{"--emit", "--device", "--compiler", "--work-root",
-      "--name", "--output", "--abi", "--warmups", "--samples", "--example", "--kernel"};
+      "--name", "--output", "--abi", "--warmups", "--samples", "--example", "--kernel", "--format"};
   return std::find(std::begin(options), std::end(options), arg) != std::end(options);
 }
 
@@ -291,6 +298,7 @@ int main(int argc, char **argv) try {
   bool literal_arguments = false;
   bool verbose_option = false;
   bool kernel_selection = false;
+  bool report_format = false;
   int i = 1;
   for (; i < argc; ++i) {
     std::string arg = argv[i];
@@ -318,6 +326,12 @@ int main(int argc, char **argv) try {
       if (takes_value(arg)) {
         if (++i == argc) return usage_error(arg + " needs a value");
         kernel_args.emplace_back(argv[i]);
+        if (arg == "--format") {
+          report_format = true;
+          const auto &value = kernel_args.back();
+          if (value != "auto" && value != "table" && value != "csv")
+            return usage_error("--format must be auto, table, or csv");
+        }
         if (arg == "--kernel") {
           kernel_selection = true;
           const auto &value = kernel_args.back();
@@ -387,6 +401,8 @@ int main(int argc, char **argv) try {
     });
   }
   if (command.empty()) command = "run";
+  if (report_format && command != "inspect" && command != "profile" && command != "bench")
+    return usage_error("--format requires inspect, profile, or bench");
   if (kernel_selection && command != "emit" && command != "bench")
     return usage_error("--kernel requires emit or bench");
   if (std::find(kernel_args.begin(), kernel_args.end(), "--example") != kernel_args.end() ||

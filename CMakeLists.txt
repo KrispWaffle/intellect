@@ -111,7 +111,7 @@ add_library(intellect_cli_kernel STATIC src/cli_kernel.cpp)
 target_link_libraries(intellect_cli_kernel PUBLIC intellect::intellect)
 add_library(intellect_kernel_driver STATIC src/kernel_driver.cpp)
 target_link_libraries(intellect_kernel_driver PUBLIC intellect_cli_kernel)
-add_library(intellect_source_capture STATIC src/source_capture.cpp)
+add_library(intellect_source_capture STATIC src/source_capture.cpp src/cli_report.cpp)
 target_link_libraries(intellect_source_capture PUBLIC intellect::intellect)
 target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 

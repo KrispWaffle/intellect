@@ -45,6 +45,8 @@ def main():
         emit_help = run("emit", "--help", output="--output FILE").stdout
         assert "--warmups" not in emit_help
         run("bench", "--help", output="--warmups N")
+        for command in ("inspect", "profile", "bench"):
+            run(command, "--help", output="--format FORMAT")
         for command in ("run", "emit", "bench", "inspect", "profile"):
             run(command, "--help", output="--viz")
             run(command, "--help", output="--no-viz")

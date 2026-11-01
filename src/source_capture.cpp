@@ -1,10 +1,12 @@
 #include "source_capture.hpp"
+#include "cli_report.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -41,6 +43,7 @@ struct Session {
   std::uint64_t selected = 0;
   std::uint64_t count = 0;
   std::vector<Compiled> kernels;
+  bool table = false;
   bool bench_header = false, sampled_selected = false, failed = false;
   std::string unsupported;
 };
@@ -254,6 +257,27 @@ void finish() {
     }
     if (state.mode == Mode::Profile)
       if (const auto report = profile_report(state.kernels); !report.empty()) append(report);
+    if (!state.failed && state.table &&
+        (state.mode == Mode::Bench || state.mode == Mode::Inspect || state.mode == Mode::Profile) &&
+        std::filesystem::exists(state.path)) {
+      std::ifstream input(state.path, std::ios::binary);
+      if (!input) throw std::runtime_error("cannot read kernel capture report");
+      std::string csv, line;
+      while (std::getline(input, line)) csv += line + '\n';
+      if (input.bad() || !input.eof())
+        throw std::runtime_error("cannot read kernel capture report");
+      input.clear();
+      input.close();
+      if (!input) throw std::runtime_error("cannot close kernel capture report");
+      if (csv.empty()) return;
+      const auto command = state.mode == Mode::Bench ? "bench" :
+          state.mode == Mode::Inspect ? "inspect" : "profile";
+      const auto report = cli_report::table(command, csv, state.warmups);
+      std::ofstream output(state.path, std::ios::binary);
+      output << report;
+      output.close();
+      if (!output) throw std::runtime_error("cannot write kernel capture report");
+    }
   } catch (const std::exception &error) {
     fail(error.what());
   }
@@ -287,6 +311,12 @@ void initialize() {
   if (!mode || !path) return;
   auto &state = session();
   state.path = path;
+  if (const auto format = std::getenv("INTELLECT_CAPTURE_FORMAT")) {
+    const std::string_view value(format);
+    if (value != "table" && value != "csv")
+      throw std::runtime_error("invalid INTELLECT_CAPTURE_FORMAT (expected table or csv)");
+    state.table = value == "table";
+  }
   const std::string_view name(mode);
   state.mode = name == "emit" ? Mode::Emit : name == "bench" ? Mode::Bench :
       name == "inspect" ? Mode::Inspect : name == "profile" ? Mode::Profile : Mode::None;
@@ -304,7 +334,7 @@ void initialize() {
   // Child processes must not append to this process's capture report.
   for (const char *variable : {"INTELLECT_CAPTURE_MODE", "INTELLECT_CAPTURE_REPORT",
                                "INTELLECT_CAPTURE_WARMUPS", "INTELLECT_CAPTURE_SAMPLES",
-                               "INTELLECT_CAPTURE_KERNEL"}) {
+                               "INTELLECT_CAPTURE_KERNEL", "INTELLECT_CAPTURE_FORMAT"}) {
 #ifdef _WIN32
     _putenv_s(variable, "");
 #else

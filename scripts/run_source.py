@@ -223,10 +223,10 @@ def build(source, config_path, config_digest, config, cache, env, verbose):
 
 
 def capture_program(executable, command, options, tail, env):
-    values = {"--warmups": "3", "--samples": "15"}
+    values = {"--warmups": "3", "--samples": "15", "--format": "auto"}
     allowed = {"emit": {"--output", "--kernel"},
-               "bench": {"--warmups", "--samples", "--kernel"},
-               "inspect": set(), "profile": set()}[command]
+               "bench": {"--warmups", "--samples", "--kernel", "--format"},
+               "inspect": {"--format"}, "profile": {"--format"}}[command]
     iterator = iter(options)
     for option in iterator:
         if option not in allowed:
@@ -236,20 +236,29 @@ def capture_program(executable, command, options, tail, env):
         value = next(iterator, None)
         if value is None:
             raise UsageError(f"{option} needs a value")
+        if option == "--format" and value not in ("auto", "table", "csv"):
+            raise UsageError("--format must be auto, table, or csv")
         if option in ("--warmups", "--samples", "--kernel"):
             minimum = 0 if option == "--warmups" else 1
             maximum = 2147483647 if option == "--kernel" else 10000
             if not value.isascii() or not value.isdecimal() or not minimum <= int(value) <= maximum:
                 raise UsageError(f"{option} is out of range")
         values[option] = value
+    table = command != "emit" and (values["--format"] == "table" or
+                                   (values["--format"] == "auto" and sys.stdout.isatty()))
     with tempfile.TemporaryDirectory(prefix="intellect-capture-") as directory:
         report = Path(directory) / "report"
         env.update(INTELLECT_CAPTURE_MODE=command, INTELLECT_CAPTURE_REPORT=str(report),
+                   INTELLECT_CAPTURE_FORMAT="table" if table else "csv",
                    INTELLECT_CAPTURE_WARMUPS=values["--warmups"],
                    INTELLECT_CAPTURE_SAMPLES=values["--samples"])
         if "--kernel" in values:
             env["INTELLECT_CAPTURE_KERNEL"] = values["--kernel"]
+        if table:
+            print("Program output\n--------------", file=sys.stderr, flush=True)
         result = subprocess.run([str(executable), *tail], env=env, stdout=sys.stderr)
+        if table:
+            print(file=sys.stderr, flush=True)
         error = report.with_suffix(".error")
         if result.returncode:
             if error.exists():

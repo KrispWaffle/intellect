@@ -79,8 +79,36 @@ kernel compilation. Unlike graph-only emission, this needs the program's runtime
 compiler and, for CUDA programs, its GPU. Device and backend remain choices in
 the program; graph override flags such as `--device` and `--emit` are rejected.
 Program arguments go after the filename. Program stdout is redirected to stderr;
-only captured source or benchmark CSV goes to stdout, after a successful exit.
+only captured source or the command's report goes to stdout, after a successful exit.
 Nonzero exit codes pass through without publishing partial results.
+
+### Reading reports
+
+`inspect`, `profile`, and kernel `bench` show aligned tables when stdout is a
+terminal. Program output has a separate label on stderr. Redirecting or piping
+stdout produces the existing CSV format, without headings or explanatory text.
+Choose explicitly with `--format table`, `--format csv`, or `--format auto`
+before the target. Named benchmark tasks retain their own output options.
+
+```sh
+intellect inspect simple.cpp
+intellect profile simple.cpp
+intellect bench simple.cpp
+intellect profile --format csv simple.cpp > profile.csv
+intellect inspect --format table simple.cpp > inspection.txt
+```
+
+Inspection displays a scalar shape as `scalar` and an empty input list as `none`.
+The profile table shows successful calls, failures, total time, and average time
+in milliseconds. CSV also includes minimum and maximum times. Failed calls do
+not contribute to durations; a row with only failures displays dashes.
+Program, resident, and stage timings appear in separate sections because their
+durations overlap.
+
+The benchmark table shows warmup and sample counts with median, minimum, and
+maximum times in milliseconds. A profile's first call can include setup and
+tuning, while the benchmark measures repeated calls after warmup. Both include
+synchronous CUDA transfers. They answer different questions and need not agree.
 
 `bench` samples each compiled `JitKernel`, `CudaJitKernel`, or `Kernel` on its
 first successful main-thread `run()` or `run_into()` call. It runs that call
@@ -98,7 +126,8 @@ Only the first successful call incurs warmups and samples.
 
 ### Inspection and kernel selection
 
-`intellect inspect program.cpp` executes the program and prints CSV with
+`intellect inspect program.cpp` executes the program and lists its compiled
+kernels. Its CSV output has columns
 `kernel_id,kernel,backend,inputs,output`. Shapes use bracket notation, such as
 `[2,3]`; multiple inputs are separated by semicolons. Scalars use `[]`.
 Scratch arguments are omitted from the input shapes. Every successful compilation
@@ -137,7 +166,7 @@ intellect profile --compiler clang examples/user_kernel.cpp
 does not poison outputs, and supports stateful Program and resident training
 execution. It accumulates call counts and durations instead of retaining an event
 for each call. Full graph tracing remains off unless enabled separately.
-Program stdout goes to stderr. CSV is published only after a successful exit.
+Program stdout goes to stderr. The report is published only after a successful exit.
 
 Profile times are host wall-clock durations in milliseconds. Compilation is
 outside execution timing; first-run tuning and synchronous transfers remain

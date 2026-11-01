@@ -1,4 +1,5 @@
 #include "cli_kernel.hpp"
+#include "cli_report.hpp"
 #include "source_capture.hpp"
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -115,6 +117,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
   bool run = false;
   bool benchmark = false;
   bool inspect = false, profile = false;
+  std::string report_format = "auto";
+  bool has_format = false;
   int selected_kernel = 0;
   bool has_benchmark_options = false;
   int warmups = 3, samples = 15;
@@ -157,6 +161,11 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
       inspect = true;
     } else if (arg == "--profile") {
       profile = run = true;
+    } else if (arg == "--format") {
+      has_format = true;
+      if (!value(report_format)) return usage_error("--format needs a value");
+      if (report_format != "auto" && report_format != "table" && report_format != "csv")
+        return usage_error("--format must be auto, table, or csv");
     } else if (arg == "--kernel") {
       std::string text;
       if (!value(text)) return usage_error("--kernel needs a value");
@@ -198,6 +207,13 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
 
   if (has_benchmark_options && !benchmark)
     return usage_error("--warmups and --samples require bench");
+  if (has_format && !inspect && !profile && !benchmark)
+    return usage_error("--format requires inspect, profile, or bench");
+  const bool table_output = cli_report::table_output(report_format);
+  auto print_report = [&](std::string_view command, const std::ostringstream &report) {
+    std::cout << (table_output ? cli_report::table(command, report.str(), warmups) : report.str());
+    return std::cout ? 0 : 1;
+  };
   if (selected_kernel && (inspect || (run && !benchmark)))
     return usage_error("--kernel requires emit or bench");
   if (inspect && has_output)
@@ -280,9 +296,10 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
     print_bindings(kernel, example);
 
   if (inspect) {
-    std::cout << source_capture::inspect_header;
-    source_capture::write_inspection(std::cout, 1, kernel);
-    return std::cout ? 0 : 1;
+    std::ostringstream report;
+    report << source_capture::inspect_header;
+    source_capture::write_inspection(report, 1, kernel);
+    return print_report("inspect", report);
   }
 
   if (run) {
@@ -296,10 +313,11 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         executable.run_into(output);
         const auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
-        std::cout << "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n"
+        std::ostringstream report;
+        report << "kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms\n"
                   << "kernel,1," << executable.generated().kernel_name << ',' << emit << ",1,0,"
                   << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ',' << elapsed << '\n';
-        return std::cout ? 0 : 1;
+        return print_report("profile", report);
       }
       if (benchmark) {
         std::vector<float> output(executable.generated().bindings.back().numel);
@@ -330,11 +348,12 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         }
         std::sort(times.begin(), times.end());
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
-        std::cout << "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n"
+        std::ostringstream report;
+        report << "kernel_id,kernel,backend,samples,output_elements,median_ms,min_ms,max_ms\n"
                   << "1," << options.kernel_name << ',' << emit << ','
                   << samples << ',' << output.size() << ',' << std::setprecision(9)
                   << median << ',' << times.front() << ',' << times.back() << '\n';
-        return std::cout ? 0 : 1;
+        return print_report("bench", report);
       }
       auto values = executable.run();
       for (size_t i = 0; i < values.size(); ++i)

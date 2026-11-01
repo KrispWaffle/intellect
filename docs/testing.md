@@ -42,6 +42,8 @@ resident state, and more calls than the visualization event limit. CUDA capture
 and profiling are covered by `execution.source_capture_cuda` when enabled,
 including rejected batch counts, incompatible batching options, and a successful
 call after a caught failure without double counting.
+`execution.cli_tools` also checks readable reports, explicit CSV, redirected
+output, scalar shapes, nested profile sections, and failed-only timing fields.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
