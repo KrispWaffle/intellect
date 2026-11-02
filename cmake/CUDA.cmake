@@ -64,6 +64,12 @@ if(INTELLECT_ENABLE_CUDA)
         endif()
     endif()
 endif()
+if(INTELLECT_ENABLE_CUDA AND MSVC)
+    # cuda.lib requests the static release C runtime, LIBCMT, which conflicts
+    # with every other runtime a target selects (LNK4098).
+    set_property(TARGET CUDA::cuda_driver APPEND PROPERTY INTERFACE_LINK_OPTIONS
+        "$<$<NOT:$<STREQUAL:$<TARGET_PROPERTY:MSVC_RUNTIME_LIBRARY>,MultiThreaded>>:/NODEFAULTLIB:LIBCMT>")
+endif()
 if(INTELLECT_ENABLE_CUDA)
     # Keep CUDAToolkit_BIN_DIR unchanged: it also identifies headers/tooling.
     set(INTELLECT_CUDA_RUNTIME_DIR "${cuda_runtime_dir}" CACHE INTERNAL "CUDA runtime directory" FORCE)
@@ -78,11 +84,19 @@ else()
 endif()
 set(INTELLECT_CUDA_ENABLED "${INTELLECT_ENABLE_CUDA}" CACHE INTERNAL "Resolved CUDA build support" FORCE)
 
+# Copies the NVRTC DLLs beside the target's executable. Targets sharing an
+# output directory share one copy step: parallel copies of the same file fail.
 function(intellect_configure_cuda_target target)
     if(INTELLECT_ENABLE_CUDA AND WIN32)
-        add_custom_command(TARGET ${target} POST_BUILD
-            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${cuda_runtime_dlls}
-                "$<TARGET_FILE_DIR:${target}>"
-            COMMAND_EXPAND_LISTS VERBATIM)
+        get_target_property(directory ${target} BINARY_DIR)
+        string(MAKE_C_IDENTIFIER "intellect_cuda_dlls_${directory}" copy)
+        if(NOT TARGET ${copy})
+            add_custom_target(${copy}
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${cuda_runtime_dlls}
+                    "$<TARGET_FILE_DIR:${target}>"
+                COMMAND_EXPAND_LISTS VERBATIM)
+        endif()
+        add_dependencies(${target} ${copy})
     endif()
 endfunction()
