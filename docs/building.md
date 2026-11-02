@@ -5,6 +5,20 @@ need Python 3.9+ and a GCC-compatible C compiler (`gcc` or `clang`) for the
 generated C and assembly drivers. Clang 15+ enables the LLVM execution tests.
 The project emits LLVM text and does not link against LLVM libraries.
 
+For the CLI, a fresh checkout needs only:
+
+```sh
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release --target intellect --parallel
+```
+
+Install Python 3.9+ to run C++ source files through the CLI. Native kernel
+execution needs GCC or Clang. CMake searches PATH and standard Windows LLVM
+installations; it prints the selected JIT compiler paths during configuration.
+The generated `intellect.toml` records those paths automatically.
+On Visual Studio builds, run `build/release/Release/intellect.exe`.
+CUDA support is enabled automatically when its toolkit and runtime are found.
+
 ```sh
 cmake --preset debug
 cmake --build --preset debug --parallel
@@ -42,8 +56,8 @@ cmake --build build/custom --config Release --target check
 
 ## Configure options
 
-- `-DBUILD_TESTING=OFF` disables tests and skips Python and test compiler
-  discovery. Examples have a separate option below.
+- `-DBUILD_TESTING=OFF` disables tests and skips test compiler discovery.
+  Python is still discovered for the C++ source runner. Examples have a separate option below.
 - `-DINTELLECT_TEST_CC=/path/to/gcc` selects the GCC-compatible compiler for
   generated C and assembly. It is independent of `CMAKE_CXX_COMPILER`, so the
   generator itself can be built with MSVC while these tests use GCC or Clang.
@@ -55,6 +69,7 @@ cmake --build build/custom --config Release --target check
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the programs in `examples/`.
+  The CLI's embedded task entry points still build.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.
@@ -92,11 +107,21 @@ while keeping the configuration. In-source builds are rejected.
 
 ## Optional CUDA
 
-`INTELLECT_ENABLE_CUDA` defaults to `OFF`. CUDA source emission and `cuda.source`
-tests still work without any CUDA headers, libraries, compiler or GPU.
-With `ON`, CMake uses `find_package(CUDAToolkit REQUIRED)` and links NVRTC and
-the CUDA Driver API. It does not enable the CUDA language or invoke nvcc.
+`INTELLECT_ENABLE_CUDA` defaults to `AUTO`. CMake enables CUDA when it finds
+the toolkit, NVRTC, driver development libraries, and the installed NVIDIA driver
+runtime, plus the matching NVRTC DLLs on Windows. Toolkit-only driver stubs do
+not count as a runtime. Otherwise it builds without CUDA and prints the reason.
+Use `ON` to require CUDA and fail if prerequisites are missing, or `OFF` to
+disable CUDA explicitly. Source generation works in either build. CMake does
+not enable the CUDA language or invoke nvcc. A GPU is not required to build;
+programs still explicitly select CUDA execution at runtime. Explicit `ON` allows
+toolkit-only builds for deployment to another machine with the driver installed.
 Set `CUDAToolkit_ROOT` if CMake cannot find an installed toolkit.
+
+Existing build directories keep their cached choices. Use
+`-DINTELLECT_ENABLE_CUDA=AUTO` to opt an older build into automatic detection.
+Compiler paths supplied explicitly also remain cached; `-U INTELLECT_JIT_CC`
+and `-U INTELLECT_JIT_CLANG` clear those overrides for discovery on reconfigure.
 
 ```sh
 cmake -S . -B build/cuda -DINTELLECT_ENABLE_CUDA=ON

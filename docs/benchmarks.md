@@ -1,5 +1,30 @@
 # Benchmarks
 
+## Unified CLI prototype
+
+The existing benchmark workers are also embedded in `intellect`:
+
+```sh
+intellect bench cpu_schedule --backend c --matmul 64x64x64 --samples 15
+intellect bench cuda --help
+intellect bench cuda_residency --help
+intellect bench cuda_matmul --size 256 --reports 3
+intellect bench matmul --size 256 --reports 3
+intellect bench pytorch --help
+```
+
+Worker arguments go after the benchmark name and retain their existing meaning.
+Their strict floating-point options and numeric reference code are preserved.
+`bench` with a user kernel file reports synchronous whole-call latency after
+compilation and warmup. It checks repeatability against the first result,
+not against an independent host reference.
+
+Standalone `example_*` targets remain available because capture and comparison
+scripts currently accept an executable path, not a command prefix.
+`matmul_bench_aot` remains standalone and keeps its build-time C generation.
+The task table builds even when `INTELLECT_BUILD_EXAMPLES=OFF`, which now skips
+the standalone programs. Existing commands below continue to work.
+
 ## Adaptive CUDA comparisons
 
 `examples/adaptive_cuda_bench.py` compares a candidate with a baseline using
@@ -423,7 +448,7 @@ Use a GCC-compatible compiler on PATH for the CPU C JIT, or configure
 Visual Studio generator and CUDA configuration described in [testing](testing.md#local-gpu-runner).
 The executable is `build/comparison/examples/pytorch_bench` for single-configuration
 generators, or `build/comparison/examples/Release/pytorch_bench.exe` for Visual Studio.
-For a CPU-only build, omit `INTELLECT_ENABLE_CUDA` and run with `--devices cpu`.
+For a CPU-only build, set `-DINTELLECT_ENABLE_CUDA=OFF` and run with `--devices cpu`.
 
 PyTorch is an **optional Python dependency**. Install a wheel appropriate for
 your Python version and device using the [PyTorch installer](https://pytorch.org/get-started/locally/),

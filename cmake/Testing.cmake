@@ -124,7 +124,6 @@ function(intellect_add_cuda_test name target)
     if(cuda_WORKING_DIRECTORY)
         set(directory WORKING_DIRECTORY "${cuda_WORKING_DIRECTORY}")
     endif()
-    # Without INTELLECT_ENABLE_CUDA there is no toolkit directory to search.
     set(bin_dir "${INTELLECT_CUDA_RUNTIME_DIR}")
     if(NOT bin_dir)
         set(bin_dir "${CUDAToolkit_BIN_DIR}")

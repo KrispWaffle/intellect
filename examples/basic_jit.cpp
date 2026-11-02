@@ -14,4 +14,5 @@ int main() {
       std::cout << value << ' ';
     std::cout << '\n';
   }
+  return 0;
 }

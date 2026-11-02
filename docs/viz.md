@@ -6,6 +6,22 @@ The page is self-contained, so it also works offline as a saved file.
 
 ## Record a program
 
+With the Intellect CLI, add `--viz` to your C++ file or built-in target:
+
+```sh
+intellect program.cpp --viz
+intellect run matmul --viz
+intellect profile program.cpp --viz
+```
+
+No source changes or shell environment setup are needed. The option works
+before or after the target and overrides the inherited `VIZ` value for that
+invocation. Use `--no-viz` to disable environment-driven tracing. Both flags
+take no value. To pass these arguments to your program, put
+them after `--`. The separator also passes through if it follows the target.
+With `emit`, `bench`, `inspect`, or `profile`, the CLI prints the command's
+output first and then serves the viewer; set `VIZ_PATH` to save it instead.
+
 Set `VIZ=1` when you run any program that uses intellect. When the program
 exits normally, it serves the viewer on a local port and opens your browser:
 
@@ -25,6 +41,12 @@ press Ctrl+C. The server only listens on 127.0.0.1. These variables adjust it:
 
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
 `/trace.json` with the raw trace.
+
+Click **Download** in the viewer to save the loaded trace and viewer together
+as `intellect-viz.html`. Open that file in your browser later to inspect the run
+without rerunning the program or keeping the server running. The file works
+offline and includes the profile when recorded. If you load a different run
+with **Open trace** or drag and drop, **Download** saves that run.
 
 To control recording from code instead:
 
@@ -65,13 +87,33 @@ a kernel to see its steps:
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
 
+When run through the CLI, entries also show **Kernel IDs** from `intellect inspect`
+and the **Source** line that compiled them, such as `train.cpp:12`; the kernel
+list shows it under each title, and the filter matches it. See
+[source locations](cli.md#source-locations).
+Those IDs identify compiled instances. A generated graph compiled twice lists
+both IDs. They can be searched as `kernel 2` and used with `emit --kernel 2` or
+`bench --kernel 2` when the program follows the same compilation order.
+Graph IDs prefixed with `#` still identify viewer entries. Program stages that
+bypass `generate()` have source-only entries with their compilation IDs.
+
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
 (reshape, permute, expand); everything else is gray. Click a node for its
 shape, argument, input values, sources and users. Drag to pan, scroll to zoom,
 and double-click the background or press `f` to fit the whole graph.
 
-The **Profiler** tab draws a timeline with a lane per device: `host` holds
+With `intellect profile program.cpp --viz`, the page opens on the **Profiler**
+tab's **Timeline** view. Switch to **Hotspots** to rank the profile's kernels
+by total time, one table per section of the [profile report](cli.md#profiling-normal-execution),
+with each row's source location, calls, total, mean, minimum and maximum time,
+and share of its section. Click a row to open that kernel's graph, or **code**
+for its generated source. The kernel list then shows each profiled kernel's
+total, and its details list its profile rows. Program and resident rows open
+their first stage. **Timeline** returns to the timeline described next;
+traces without a profile show only the timeline.
+
+The **Profiler** tab's timeline has a lane per device: `host` holds
 `generate()` calls and scopes, `CPU` and `CUDA device N` hold compiles and
 runs. Scroll to zoom (or `W`/`S`), drag to pan (or `A`/`D`), and click an event
 for its details. CUDA runs list their allocation, upload, execution and
@@ -93,6 +135,10 @@ step, so reloading keeps your place.
   step shows the final graph.
 - At most 2,000 kernels and 250,000 profiler events are kept; the page reports
   how many were dropped.
+- `intellect profile FILE` is a separate aggregate report of actual execution.
+  It does not use the viewer's event log, so these event limits do not
+  truncate its call counts or the Hotspots ranking. See
+  [CLI profiling](cli.md#profiling-normal-execution).
 - Graphs with more than 2,500 nodes ask before laying out, which can take a few
   seconds in the browser.
 - Runs are timed through `Kernel::run` and `Kernel::run_into` on the calling

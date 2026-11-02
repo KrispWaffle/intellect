@@ -22,7 +22,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts | `jit` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
-| `tests/viz/` | VIZ traces, the exit-time server and the viewer layout | `viz`, `viz.layout` |
+| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout and profile ranking | `viz`, `viz.layout`, `viz.profile` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
@@ -34,6 +34,21 @@ finds the test compilers, lists the areas and labels, and defines the `check`
 target, which builds every test program and runs CTest. Test-only hooks in the
 library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
 stay next to the code they expose.
+
+`execution.cli_tools` exercises inspection IDs, kernel selection, passive
+profiling, and `doctor` through the real executable and compiled C++ fixtures.
+It checks caught failures, unused and moved kernels, duplicate compilations,
+resident state, and more calls than the visualization event limit. CUDA capture
+and profiling are covered by `execution.source_capture_cuda` when enabled,
+including rejected batch counts, incompatible batching options, and a successful
+call after a caught failure without double counting.
+`execution.cli_tools` also checks readable reports, explicit CSV, redirected
+output, scalar shapes, nested profile sections, and failed-only timing fields.
+`execution.list_files` checks read-only cache inspection, invalidation, malformed
+metadata recovery, and JSON/HTML trace inspection without execution.
+`execution.list_devices` checks device discovery, report formats, and optional
+compile-and-run probes. Capture regressions also cover
+custom numeric locales, signed-zero repeat checking, and rejected CUDA outputs.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated
@@ -187,7 +202,9 @@ that the helpers reject bad registrations and set the documented properties.
   HTML: graph and stage structure, the rewrite sequence (the last snapshot must
   equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
   server over HTTP. `viz.layout` runs the viewer's layout code under Node.js
-  when it is installed. `example.viz` writes the viewer page.
+  when it is installed, and `viz.profile` its mapping and ranking of profile
+  rows. `viz.download` checks downloaded trace round trips, script escaping and
+  the default profiler view. `example.viz` writes the viewer page.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
   through the native JIT with input rebinding and source mutants.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
@@ -199,7 +216,7 @@ that the helpers reject bad registrations and set the documented properties.
   in-place updates and capture failures, and the function JIT with graphs.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
-  With `INTELLECT_ENABLE_CUDA=ON`, `cuda.compile` and `cuda.schedule.compile`
+  In CUDA-enabled builds, `cuda.compile` and `cuda.schedule.compile`
   need NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the
   driver; `cuda.hardware`, `cuda.schedule.hardware`, `cuda.residency` and
   `cuda.tuning` test the runtime and numerical behavior on a device.
@@ -351,7 +368,7 @@ show the Run workflow button.
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
 groups cannot skip, and turn examples off. Each job runs the whole registered
-suite, including `deep.*`, the CUDA source checks and `viz.layout` (the job
+suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
 fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.

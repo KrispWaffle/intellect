@@ -56,7 +56,9 @@ GeneratedKernel k = generate(matmul(a, b) + bias, options);
 std::cout << pretty_print_plan(k.plan);
 ```
 
-The `intellect` command line has no schedule option and always uses `Baseline`.
+The `intellect` command line has no schedule option. Built-in graphs and
+`intellect_kernel()` files use `Baseline`; ordinary programs choose schedules
+through the C++ API.
 There is no new `GenerateOptions` setting for output blocks or reduction chunks.
 To request them, edit `GeneratedKernel::plan` and regenerate with `generate_c`,
 `generate_llvm` or `generate_cuda`. Source generation still needs no compiler,

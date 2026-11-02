@@ -20,7 +20,7 @@ build\gcc-release\examples\kernel_analysis.exe --cuda --out build\kernel-analysi
 The `gcc-release` preset is machine-local. With another build directory, use
 `cmake --build YOUR_BUILD --config Release --target example_kernel_analysis`.
 Visual Studio puts the executable in `YOUR_BUILD/examples/Release/`; Ninja
-uses `YOUR_BUILD/examples/`. CUDA needs an `INTELLECT_ENABLE_CUDA=ON` build.
+uses `YOUR_BUILD/examples/`. CUDA needs a CUDA-enabled build (`AUTO` or `ON`).
 The example target copies the required NVRTC DLLs beside the executable on
 Windows. Omit `--cuda` to use the CPU C backend.
 

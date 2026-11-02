@@ -1,6 +1,7 @@
 #include "nn.hpp"
 #include "autograd.hpp"
 #include "graph.hpp"
+#include "source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
@@ -296,7 +297,8 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
 }
 
 TrainStep Optimizer::compile(const TensorPtr &loss,
-                             const CompileOptions &options) {
+                             const CompileOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
   auto compile = [&](const TensorPtr &output, const std::string &label) {
     viz::Scope scope(label);

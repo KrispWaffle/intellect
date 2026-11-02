@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <source_location>
 #include <utility>
 #include <vector>
 
@@ -53,10 +54,13 @@ public:
   CompiledFunction &operator=(const CompiledFunction &) = delete;
 
   // Inputs are contiguous ARRAY tensors. Returns a new ARRAY tensor per output.
-  TensorList operator()(const TensorList &inputs);
+  // A call that traces reports where as its kernels' source location.
+  TensorList operator()(const TensorList &inputs,
+                        std::source_location where = std::source_location::current());
   // Writes into existing ARRAY tensors with the output shapes. Outputs must not
   // share storage with each other or with any tensor the plan reads.
-  void call_into(const TensorList &inputs, const TensorList &outputs);
+  void call_into(const TensorList &inputs, const TensorList &outputs,
+                 std::source_location where = std::source_location::current());
 
   size_t traces() const; // calls of fn so far
   size_t specializations() const;

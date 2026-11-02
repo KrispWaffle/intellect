@@ -23,11 +23,14 @@ flowchart LR
 
 ## Build and deployment
 
-`INTELLECT_ENABLE_CUDA` is `OFF` by default and needs no CUDA SDK. In that build
+`INTELLECT_ENABLE_CUDA` defaults to `AUTO`: CMake enables the runtime when the
+CUDA toolkit, required libraries, and NVIDIA driver runtime are installed. It otherwise configures a
+CPU-only build. Set `OFF` to explicitly build without the CUDA SDK. In that build
 `generate(expression, {genType::CUDA})` still returns CUDA source and launch
 metadata; generation never compiles or executes code.
 
-To execute, configure with `-DINTELLECT_ENABLE_CUDA=ON`. You need:
+Use `-DINTELLECT_ENABLE_CUDA=ON` to require CUDA support rather than detect it.
+To execute on CUDA, you need:
 
 - A CUDA 12.x or 13.x toolkit with NVRTC and development libraries. CMake finds
   `CUDA::nvrtc` and `CUDA::cuda_driver` through FindCUDAToolkit; pass

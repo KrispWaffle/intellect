@@ -1,8 +1,406 @@
 # Command line
 
-`build/debug/intellect` prints the kernel for a built-in example by default.
-Add `--run` to compile and execute it. With Visual Studio Debug builds, use
-`build/debug/Debug/intellect.exe` instead.
+## Run programs
+
+Use `intellect program.cpp` to compile and run a C++ program. The CLI also
+supports kernel inspection, profiling, visualization, and built-in examples:
+
+```sh
+intellect list devices
+intellect run matmul
+intellect --emit llvm emit matmul
+intellect run basic
+intellect bench cpu_schedule --backend c --matmul 64x64x64
+intellect examples/user_kernel.cpp
+intellect examples/program_kernel.cpp --viz
+intellect inspect examples/program_kernel.cpp
+intellect emit --kernel 1 examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp --viz
+intellect doctor
+intellect --device cuda run examples/user_kernel.cpp
+intellect --device cuda emit examples/user_kernel.cpp
+intellect --samples 20 bench examples/user_kernel.cpp
+```
+
+These commands assume the build's `intellect` executable is on PATH.
+Running `intellect` without arguments shows the command overview, just like
+`intellect --help`. Use `intellect run --help`, `intellect emit --help`, or
+`intellect bench --help` for options specific to that command. `inspect`,
+`profile`, and `doctor` also have command help.
+`intellect TARGET` is shorthand for `intellect run TARGET`. C++ files with a
+supported extension take precedence over commands and tasks. `.cpp`, `.cc`, and
+`.cxx` are supported. Other file extensions have no handler. `run`, `emit`, `bench`,
+`inspect`, `profile`, `doctor`, and `list`
+are recognized before built-in task names.
+
+Intellect options go before the target, either before or after the command.
+`--viz` and `--no-viz` also work after the target. They take no value.
+Other arguments after a program or benchmark target pass to it unchanged. For example,
+`intellect run execution --help` shows the execution example's help.
+For programs, arguments after `--` pass through unchanged, including literal `--viz`.
+The separator itself also passes through when it follows the target.
+Kernel factories take no arguments. Kernel targets reject other trailing arguments;
+their options must precede the target.
+
+`intellect program.cpp --viz` records the program's kernels and opens the
+viewer when the program exits. The same flag works with built-in targets,
+such as `intellect run matmul --viz`. Press Ctrl+C to stop the viewer.
+The flag overrides the inherited `VIZ` environment variable for this invocation;
+`--no-viz` disables environment-driven tracing, and the last flag wins if repeated.
+`VIZ_PATH`, `VIZ_PORT`, and `VIZ_BROWSER` retain their existing behavior.
+With `emit`, `bench`, `inspect`, or `profile`, `--viz` first prints the
+command's output, then serves the viewer until Ctrl+C. A nonzero program exit
+serves nothing. Set `VIZ_PATH` to write the trace instead.
+`intellect profile program.cpp --viz` opens the viewer's **Profiler** tab on its
+**Timeline** view;
+see [finding slow kernels](#finding-slow-kernels).
+See [visualizing compilation](viz.md) for trace contents and limitations.
+
+Built-in examples keep their
+source-file names without `.cpp`. Benchmarks use `matmul`, `cpu_schedule`,
+`cuda`, `cuda_matmul`, `cuda_residency`, and `pytorch` after `bench`.
+For example, `run matmul` runs the small built-in graph, while `bench matmul`
+runs the existing throughput benchmark. Its `--reports` option bounds the run.
+`bench cpu_schedule --help` describes the finite CPU schedule benchmark.
+
+### Discover devices and saved runs
+
+`intellect list` shows the available subjects. It no longer lists bundled
+examples or benchmarks. Use these commands to inspect information owned by
+Intellect without compiling or executing a user program:
+
+```sh
+intellect list cache
+intellect list cache --cache-dir build/program-cache
+intellect list devices
+intellect list devices --probe
+intellect list trace capture.html
+intellect list trace capture.json --format csv
+```
+
+| Subject | Information |
+| --- | --- |
+| `cache` | Artifact directory, source, compiler, manifest, compiler flags, recorded-input validity, and disk usage in bytes. |
+| `devices` | CPU backends and compiler discovery; CUDA device indices, names, total memory in bytes, and driver/NVRTC information when this build supports CUDA. |
+| `trace FILE` | Recorded graph IDs, compiled kernel IDs, names, backends, output shapes, source locations, schedule modes, and stage schedules. |
+
+Options may precede or follow the subject. `--format auto|table|csv` works for
+every subject; auto selects tables in a terminal and CSV when piped. Put `--`
+before a trace filename beginning with a dash. `--config FILE` and
+`--cache-dir DIR` apply only to `list cache`.
+
+Cache inspection reads existing artifacts without creating or deleting them.
+The terminal view groups entries by source file, with shortened IDs, readable
+sizes, status counts, and a summary of the listed size. Paths below the current
+directory are shown relatively. Reasons for stale or damaged entries appear
+below their rows; the explanation for older metadata appears once. Use
+`--format csv` for the complete IDs, paths, compiler configuration, and flags.
+`valid` means recorded source, dependency, manifest, runner, and library hashes
+still match; it does not probe the compiler or execute the cached program.
+Changed inputs are `stale`, absent executables are `missing`, and damaged indexes
+are `invalid`. Older entries without complete build metadata are `unknown`.
+An artifact whose inputs match but which no index selects is `unindexed`.
+Entries from earlier builds remain visible, and an absent cache is an empty list.
+
+By default, device discovery does not compile a probe: `compiler found` and
+`device found` describe discovered prerequisites. Use `doctor` for diagnostics.
+
+Add `--probe` (or `--p`) to compile and run `x * 2 + 1` on a three-element input
+with each discovered CPU backend and CUDA device, then check the output.
+Rows show `probe passed` or `probe failed`; unavailable prerequisites stay
+`unavailable`. The exit status is 1 if any attempted probe fails or no probe
+passes, otherwise 0. An unavailable optional backend alone does not fail the
+command. Both flags work before or after `devices` and apply only to this subject.
+Native probes use files in the system temporary directory and remove them after
+the check. CUDA probes may populate the driver cache.
+
+Trace inspection accepts raw JSON or the self-contained HTML saved with
+**Download** or `VIZ_PATH`. It needs neither the original source nor a working
+compiler, GPU, or build manifest. It reports only what the trace recorded;
+`inspect program.cpp` still executes the program to capture a new inventory.
+`list cache` and `list trace` need Python 3.9+; `list devices` does not.
+
+See [operations and backend restrictions](operations.md),
+[gradients and training](api.md#gradients-and-training), and
+[performance schedules](performance.md) for reference information.
+
+### C++ files
+
+A file with `main()` compiles and runs as an ordinary program. Its arguments,
+standard streams, and exit status pass through. The program chooses its own
+device and execution settings through the C++ API. Use `run` or the shorthand.
+`emit` and `bench` also accept ordinary programs. No exported kernel hook is needed:
+
+```sh
+intellect examples/program_kernel.cpp
+intellect emit --output kernel.c examples/program_kernel.cpp
+intellect bench --warmups 5 --samples 30 examples/program_kernel.cpp
+```
+
+For a program with `main()`, both commands **execute the program**, including
+file writes and other side effects. `emit` captures source from each successful
+kernel compilation. Unlike graph-only emission, this needs the program's runtime
+compiler and, for CUDA programs, its GPU. Device and backend remain choices in
+the program; graph override flags such as `--device` and `--emit` are rejected.
+Program arguments go after the filename. Program stdout is redirected to stderr;
+only captured source or the command's report goes to stdout, after a successful exit.
+Nonzero exit codes pass through without publishing partial results.
+
+### Reading reports
+
+`inspect`, `profile`, and kernel `bench` show aligned tables when stdout is a
+terminal. Program output has a separate label on stderr. Redirecting or piping
+stdout produces the existing CSV format, without headings or explanatory text.
+Choose explicitly with `--format table`, `--format csv`, or `--format auto`
+before the target. Named benchmark tasks retain their own output options.
+
+```sh
+intellect inspect simple.cpp
+intellect profile simple.cpp
+intellect bench simple.cpp
+intellect profile --format csv simple.cpp > profile.csv
+intellect inspect --format table simple.cpp > inspection.txt
+```
+
+Inspection displays a scalar shape as `scalar` and an empty input list as `none`.
+The profile table shows successful calls, failures, total time, and average time
+in milliseconds, slowest first within each section. CSV keeps ID order and also
+includes minimum and maximum times. Failed calls do not contribute to durations;
+a row with only failures displays dashes and sorts last.
+Program, resident, and stage timings appear in separate sections because their
+durations overlap.
+
+Tables for C++ files show each kernel's source location, such as
+`train.cpp:12`, and CSV adds it as a final `source` column. See
+[source locations](#source-locations). Built-in graphs and `intellect_kernel()`
+files have no source location; their tables omit the column and their CSV
+leaves it empty.
+
+The benchmark table shows warmup and sample counts with median, minimum, and
+maximum times in milliseconds. A profile's first call can include setup and
+tuning, while the benchmark measures repeated calls after warmup. Both include
+synchronous CUDA transfers. They answer different questions and need not agree.
+
+`bench` samples each compiled `JitKernel`, `CudaJitKernel`, or `Kernel` on its
+first successful main-thread `run()` or `run_into()` call. It runs that call
+once for a reference, then performs the requested warmups and timed samples
+with those inputs and device. It poisons the output before each repeat and checks
+the result afterwards, both outside timing, so an unwritten result fails validation.
+Later calls execute once with their current inputs, including after rebinding.
+CSV contains one row per sampled kernel, with a `kernel_id` assigned in successful
+compilation order. Moving a kernel preserves its ID and sampled state. Separate compilations get
+separate rows even if their source and names match. Kernels that never run have
+no benchmark row. Compilation, program printing, and
+capture file writes are outside timing. CUDA timings include synchronous host
+transfers. Repeats can change diagnostic counters such as CUDA graph statistics.
+Only the first successful call incurs warmups and samples.
+
+### Inspection and kernel selection
+
+`intellect inspect program.cpp` executes the program and lists its compiled
+kernels. Its CSV output has columns
+`kernel_id,kernel,backend,inputs,output,source`. Shapes use bracket notation, such as
+`[2,3]`; multiple inputs are separated by semicolons. Scalars use `[]`.
+Scratch arguments are omitted from the input shapes. Every successful compilation
+gets an ID, including unused kernels and separate compilations of identical source.
+Calls, moves, and input rebinding do not change it.
+
+Use the ID to select one kernel:
+
+```sh
+intellect inspect train.cpp
+intellect emit --kernel 2 --output selected.c train.cpp
+intellect bench --kernel 2 --warmups 3 --samples 15 train.cpp
+```
+
+Selection still executes the whole program. Other kernels run normally;
+only the selected kernel is emitted or sampled. An unknown ID is an error.
+Selecting a compiled kernel that never runs is also an error for `bench`.
+IDs agree between commands when the program follows the same compilation order.
+They are not persistent identifiers across source changes or different branches
+of execution. `--kernel` is accepted only by `emit` and `bench`, before the target.
+Each emitted kernel's header comment ends with its source location, as in
+`// Captured kernel 2: kernel (train.cpp:12)`.
+
+### Source locations
+
+Reports name the line that called the public compile function:
+`Kernel::compile`, `JitKernel::compile`, `CudaJitKernel::compile`,
+`Optimizer::compile`, `nn::compile_resident`, or the call of a `jit()` function
+that traced. Kernels compiled inside those functions report the same line.
+For example, every loss, gradient, and update kernel of
+`optimizer.compile(loss)` reports that line, and so do all stages of a resident
+training step. A file below the working directory appears relative to it, with
+`/` separators; other files use their absolute path.
+
+Each of these functions takes a final `std::source_location` that defaults to
+its caller. A helper that compiles on behalf of its callers can take one too and
+pass it on, so its callers' lines appear instead of the helper's:
+
+```cpp
+Kernel compile_layer(const TensorPtr &out,
+                     std::source_location where = std::source_location::current()) {
+  return Kernel::compile(out, Device::cpu(), where);
+}
+```
+
+Built-in graphs and `intellect_kernel()` factories have one kernel, ID 1.
+Their `inspect` command generates the graph without compiling or executing its
+kernel, including when inspecting CUDA source on a CPU-only build.
+The new commands accept these graphs and C++ files; embedded example tasks
+should be invoked through their source file for inspection or profiling.
+
+### Profiling normal execution
+
+```sh
+intellect profile train.cpp
+intellect profile --compiler clang examples/user_kernel.cpp
+```
+
+`profile` observes the calls the program makes. It performs no warmups or repeats,
+does not poison outputs, and supports stateful Program and resident training
+execution. It accumulates call counts and durations instead of retaining an event
+for each call. Full graph tracing remains off unless enabled separately.
+Program stdout goes to stderr. The report is published only after a successful exit.
+
+Profile times are host wall-clock durations in milliseconds. Compilation is
+outside execution timing; first-run tuning and synchronous transfers remain
+inside the calls that perform them. These are observations of the current run,
+not controlled benchmark samples. `--warmups`, `--samples`, and `--kernel`
+do not apply to `profile`.
+
+CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
+`kernel` rows summarize standalone calls; `stage` rows summarize native Program
+stages. `program` rows time the executor, and `resident` rows include uploads,
+execution, loss readback, and state commit. The latter two use their first stage's
+ID and label the stage range. These durations are inclusive and overlap.
+**Do not sum different kinds.** CUDA Programs report aggregate executor time;
+profiling does not change graph replay or enable per-stage CUDA timing.
+One `run_batched_into()` invocation counts as one host call, regardless of its
+number of launches.
+Successful calls contribute to the time statistics. Caught failures have their
+own count; a row with only failures has empty time fields.
+Clock reads and counter updates add per-call overhead, which matters most for
+tiny kernels. Use `bench` or the existing benchmark targets for controlled
+performance comparisons.
+
+### Finding slow kernels
+
+```sh
+intellect profile train.cpp --viz
+```
+
+This prints the profile, then opens the viewer's **Profiler** tab on its
+**Timeline** view. Switch to **Hotspots** for the ranking. Each section of the
+profile becomes a table ranked by total time, with each row's
+source location and share of that section's time. Click a kernel to see its
+graph and shapes, or **code** for its generated source. The kernel details list
+the same timings. The ranking uses the profile's aggregate counts, so it covers
+every call even when the viewer's own event timeline reaches its limit.
+With `VIZ_PATH`, the trace is written there instead, including the profile.
+Recording the trace adds graph tracing to compilation, which profile timings
+exclude. Program and resident rows also include recording each stage's
+timeline event; kernel and stage rows do not.
+
+Capture is currently limited to the main thread. Worker-thread kernels are not
+recorded. `emit` includes the compiled stages of Program and resident training
+execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
+them would change the program's state. Benchmarking CUDA device-buffer or batched
+execution is also unsupported; the command reports an error after
+the program exits instead of publishing partial results. No captured kernels is an error. Multiple
+emitted kernels are separated by comments and may reuse symbol names; treat them
+as separate source units. CUDA capture records the artifact at compilation,
+before any first-run autotuning changes. Ordinary `run` does not enable capture.
+With `bench --kernel ID`, unrelated unsupported paths run normally; the selected
+ID still needs a successful supported host call. Kernels compiled on worker
+threads have no capture ID, even if later called on the main thread.
+
+### Graph factories and source builds
+
+A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
+
+```cpp
+#include "intellect.hpp"
+#include "kernel_entry.hpp"
+
+TensorPtr intellect_kernel() {
+    return tensor({3}, {1, 2, 3}) * tensor(2.0f);
+}
+```
+
+`intellect kernel.cpp` prints `2 4 6`. `emit` prints its generated source.
+`bench` compiles the kernel once, checks repeated outputs, and prints a report with
+the median, minimum, and maximum whole-call latency in milliseconds.
+Generation, compilation, warmups, and output checking are outside the timed
+calls. CUDA calls include synchronous transfers. Repeated-output checks do
+not provide an independent numerical reference for a user-supplied kernel.
+Use the existing benchmark targets for controlled performance comparisons.
+
+The runner force-includes a capture bootstrap and `kernel_entry.hpp`, so an
+incompatible hook signature fails to compile. It inspects object symbols to select the
+program or kernel path. A file defining both uses `main()`.
+
+`--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
+CUDA selects CUDA source generation as well. `emit --device cuda` works without
+a GPU or CUDA-enabled build. The legacy numeric device spelling remains valid.
+
+CMake writes `build/<preset>/<configuration>/intellect.toml`. It records the
+C++ compiler identity, flags, headers, link inputs, CUDA runtime directories,
+and JIT compiler defaults. File execution uses that exact build's library.
+It requires Python 3.9+ and the build tree. Cache misses also require the recorded toolchain.
+Built-in targets do not need Python. `doctor` uses Python for source-runner
+diagnostics after its native checks. GCC and Clang use `-MMD` dependencies.
+MSVC uses `/sourceDependencies` and prepares its recorded Developer Prompt
+environment only when compiling. Programs run in the inherited environment with
+the recorded compiler directory and CUDA runtime directories added to PATH.
+
+`--config FILE` selects a different generated manifest. `--cache-dir DIR`
+overrides the default `source-cache` directory next to that manifest.
+`--verbose` reports cache hits and compiler commands on stderr. Cache keys
+include source contents, manifest, runner implementation, and linked libraries.
+The manifest records the compiler identity. Cached entries also validate every
+recorded dependency's contents. Hits launch the cached executable without compiler
+setup or identity probing; misses prepare the toolchain and verify its identity.
+Header changes invalidate a hit
+even if their size and timestamp stay unchanged. Published executables are
+immutable, so concurrent invocations do not overwrite a running program.
+There is no automatic cache eviction.
+Reconfigure when changing the toolchain or include search paths. Cache hits
+validate the recorded dependencies, rather than resolving includes again.
+
+### Checking the setup
+
+```sh
+intellect doctor
+intellect doctor --config build/debug/Debug/intellect.toml --cache-dir build/program-cache
+```
+
+`doctor` reports the executable's native JIT compiler selection and CUDA runtime
+availability, then checks the selected manifest's source compiler identity, symbol
+tool, recorded MSVC setup tools, libraries, and include directories. It prints the
+manifest and resolved cache paths. Missing optional CUDA or LLVM support does not
+fail a working native C setup. Missing required tools or build files return exit
+code 1, with the failed check and a repair hint.
+
+The diagnostic reads files and asks the source compiler for its version. It does
+not compile a probe, run `vcvarsall`, create the cache, or launch the viewer.
+Finding the recorded prerequisites does not prove that a complete source build
+will succeed. The config override selects the source runner's build; native JIT
+and CUDA runtime diagnostics describe the `intellect` executable being invoked.
+
+The manifest accepts the flat, JSON-compatible TOML values emitted by CMake.
+It is a build artifact, not a general-purpose project configuration format.
+Windows arguments outside the current system code page, installed relocatable
+packages, multiple user translation units, AppleClang, clang-cl, and `.ix`
+capture are not covered. AppleClang and clang-cl file runs fail with an explicit
+unsupported-toolchain error; built-in commands remain available.
+
+## Legacy kernel commands
+
+The old flag-only interface remains available when options are supplied.
+For example, `intellect --example neuron` emits C source, and adding `--run`
+compiles and executes it. Bare `intellect` shows help instead.
 
 ```text
 intellect [--example neuron|mul-add|matmul|reduction|broadcast] [--emit c|llvm|asm|cuda] [--name SYMBOL]

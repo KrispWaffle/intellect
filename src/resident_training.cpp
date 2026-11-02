@@ -1,5 +1,6 @@
 #include "resident_training.hpp"
 #include "program.hpp"
+#include "source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -62,6 +63,7 @@ struct ResidentTrainStep::Impl {
   Device selected_device;
   ResidentProgramInfo summary;
   bool initialized = false;
+  std::uint64_t first_id = 0, last_id = 0;
 
   Impl(detail::TrainingRecipe prepared, const CompileOptions &options,
        const GenerateOptions &generate)
@@ -117,8 +119,11 @@ struct ResidentTrainStep::Impl {
     // Only loss is read after execution. Swap destinations retain their own
     // storage; gradients can be recycled after their final update consumer.
     plan.results.resize(1);
+    const auto before = source_capture::last_id;
     executor = std::make_unique<program_detail::ProgramExecutor>(
         std::move(plan), options, std::move(swaps));
+    first_id = before + 1;
+    last_id = source_capture::last_id;
     upload_state();
   }
 
@@ -179,6 +184,7 @@ struct ResidentTrainStep::Impl {
   }
 
   float run() {
+    source_capture::Profile profile(source_capture::Kind::Resident, first_id, last_id);
     require_initialized();
     const auto spans = host_storage();
     viz::Scope scope("resident train step");
@@ -235,7 +241,8 @@ const CudaGraphInfo &ResidentTrainStep::cuda_graphs() const {
 }
 
 ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
-                                   const CompileOptions &options) {
+                                   const CompileOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   const auto generate = program_detail::generate_options(options);
   auto recipe = detail::prepare_recipe(optimizer, loss, false);
   if (!recipe.owns_optimizer_state)

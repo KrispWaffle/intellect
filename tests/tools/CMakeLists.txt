@@ -13,6 +13,9 @@ endforeach()
 intellect_add_test(tools.cmake_helpers TIMEOUT 120 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cmake_helpers.py"
         --cmake "${CMAKE_COMMAND}" --ctest "${CMAKE_CTEST_COMMAND}" "${scratch}/cmake_helpers")
+intellect_add_test(tools.build_detection TIMEOUT 120 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_build_detection.py"
+        --cmake "${CMAKE_COMMAND}" "${scratch}/build_detection")
 
 string(REPLACE ";" "," suites "${INTELLECT_TEST_SUITES}")
 intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools

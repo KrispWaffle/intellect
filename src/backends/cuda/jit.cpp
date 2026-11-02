@@ -1,4 +1,5 @@
 #include "backends/cuda/jit.hpp"
+#include "source_capture.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include "backends/cuda/program_internal.hpp"
@@ -327,6 +328,7 @@ std::vector<void *> arguments(std::vector<CUdeviceptr> &pointers) {
 }
 
 struct CudaJitKernel::Impl {
+  mutable source_capture::Token capture;
   CudaJitOptions options;
   std::shared_ptr<CudaContext::Impl> owner;
   std::vector<BufferBinding> bindings;
@@ -628,11 +630,17 @@ CudaAvailability CudaJitKernel::availability(int device) {
 #endif
 }
 CudaJitKernel CudaJitKernel::compile(const std::shared_ptr<Tensor> &output,
-                                    const GenerateOptions &g, const CudaJitOptions &o) {
+                                    const GenerateOptions &g, const CudaJitOptions &o,
+                                    std::source_location where) {
+  source_capture::Site site(where);
   return compile(generate(output, g), o);
 }
-CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options) {
-  return compile_impl(std::move(kernel), options, true);
+CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOptions &options,
+                                    std::source_location where) {
+  source_capture::Site site(where);
+  auto result = compile_impl(std::move(kernel), options, true);
+  result.impl->capture.id = source_capture::compiled(result.generated());
+  return result;
 }
 CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitOptions &options,
                                         bool standalone_resources) {
@@ -753,7 +761,9 @@ namespace cuda_detail {
 CudaJitKernel ProgramAccess::compile_stage(GeneratedKernel kernel, const CudaJitOptions &options) {
   if (options.tune.enabled || options.graphs || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
-  return CudaJitKernel::compile_impl(std::move(kernel), options, false);
+  auto result = CudaJitKernel::compile_impl(std::move(kernel), options, false);
+  result.impl->capture.id = source_capture::compiled(result.generated());
+  return result;
 }
 std::shared_ptr<ContextState> ProgramAccess::state(const CudaContext &context) {
   if (!context.impl) throw std::logic_error("cuda program: context was moved from");
@@ -1174,10 +1184,21 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
 #endif
 
 void CudaJitKernel::run_into(std::span<float> output) const {
+  const auto &p = checked();
+  if (source_capture::on_run && !p.capture.sampled) {
+    source_capture::on_run(p.capture, this, [](const void *object, std::span<float> values) {
+      static_cast<const CudaJitKernel *>(object)->run_into(values);
+    }, output);
+    return;
+  }
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   run_into_impl(output, 1);
 }
 void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions) const {
+  if (source_capture::on_unsupported)
+    source_capture::on_unsupported("run_batched_into()");
   const auto &p = checked();
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   if (repetitions < 1 || repetitions > 1000000)
     reject("batch repetitions must be between 1 and 1000000");
   if (p.options.graphs || p.options.stage_timing || p.options.tune.enabled)
@@ -1241,7 +1262,11 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
 #endif
 }
 void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDeviceBuffer &output) const {
-  const auto &p = checked(); const auto &out = output.checked();
+  if (source_capture::on_unsupported)
+    source_capture::on_unsupported("run_device()");
+  const auto &p = checked();
+  source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
+  const auto &out = output.checked();
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());
   for (const auto &input : inputs) {
     input_binding(p.bindings, input.argument_index);

@@ -150,6 +150,27 @@ class HistoryTests(unittest.TestCase):
 
 
 class CapturePresetTests(unittest.TestCase):
+    def test_auto_cuda_uses_resolved_build_support(self):
+        capture_tool = report.checks._capture
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            arguments = ["capture", "--build-dir", str(root), "--output-dir", str(root / "output")]
+            for enabled in (False, True):
+                (root / "CMakeCache.txt").write_text(
+                    "INTELLECT_ENABLE_CUDA:STRING=AUTO\nINTELLECT_CUDA_ENABLED:INTERNAL=" +
+                    ("ON" if enabled else "OFF") + "\n")
+                with patch.object(capture_tool, "ROOT", root), patch.object(sys, "argv", arguments), \
+                     patch.object(capture_tool, "source_paths", return_value=[]), \
+                     patch.object(capture_tool, "build_provenance", side_effect=RuntimeError("past CUDA gate")), \
+                     redirect_stderr(io.StringIO()):
+                    if enabled:
+                        with self.assertRaisesRegex(RuntimeError, "past CUDA gate"):
+                            capture_tool.main()
+                    else:
+                        with self.assertRaises(SystemExit) as caught:
+                            capture_tool.main()
+                        self.assertEqual(caught.exception.code, 2)
+
     def test_nvrtc_metadata_covers_the_current_runtime_flags(self):
         runtime = (ROOT / "src/backends/cuda/jit.cpp").read_text()
         options = report.checks._capture.nvrtc_options

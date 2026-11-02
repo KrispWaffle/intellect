@@ -267,8 +267,8 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
         return r
 
     expect("--help", ["--help"], 0, stdout_has="Usage: intellect")
-    expect("-h with other options", ["--emit", "asm", "-h"], 0, stdout_has="--emit KIND")
-    expect("default emits C", [], 0, stdout_has="void kernel(")
+    expect("-h with other options", ["--emit", "asm", "-h"], 0, stdout_has="Commands:")
+    expect("default shows help", [], 0, stdout_has="Usage: intellect")
     expect("--emit llvm", ["--emit", "llvm", "--name", "fwd"], 0,
            stdout_has="define void @fwd(")
     for abi in ["native", "sysv", "windows"]:
@@ -276,7 +276,7 @@ def cli_tests(report, cli, scratch, cc, target, clang=None):
                0, stdout_has="fwd")
     expect("--no-opt", ["--no-opt", "--example", "mul-add"], 0, stdout_has="void kernel(")
     expect("unknown option", ["--bogus"], 2, stderr_has="unknown argument")
-    expect("positional argument", ["neuron"], 2, stderr_has="unknown argument")
+    expect("positional kernel", ["emit", "neuron"], 0, stdout_has="void kernel(")
     expect("bad --emit", ["--emit", "wasm"], 2, stderr_has="unknown --emit")
     expect("missing --emit value", ["--emit"], 2, stderr_has="needs a value")
     expect("missing --output value", ["--output"], 2, stderr_has="needs a value")

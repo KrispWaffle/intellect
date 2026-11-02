@@ -1,4 +1,5 @@
 #include "jit.hpp"
+#include "source_capture.hpp"
 #include "jit_internal.hpp"
 #include "render/codegen.hpp"
 #include <algorithm>
@@ -263,7 +264,7 @@ static std::optional<fs::path> find_on_path(const fs::path &name) {
   return std::nullopt;
 }
 
-static fs::path resolve_compiler(const JitOptions &options, genType backend) {
+fs::path jit_detail::compiler_path(const JitOptions &options, genType backend) {
   if (!options.compiler.empty()) {
     const fs::path &c = options.compiler;
     if (!c.has_parent_path()) {
@@ -767,11 +768,13 @@ struct jit_detail::ProgramModule::Impl {
   WorkDir dir; // Remove artifacts only after unloading the shared module.
   NativeModule module;
   std::vector<Entry> entries;
+  std::vector<std::uint64_t> capture_ids;
 };
 
 jit_detail::ProgramModule::ProgramModule(
     std::span<const GeneratedKernel *const> kernels, const JitOptions &options)
     : impl(std::make_unique<Impl>()) {
+  if (source_capture::on_unsupported) source_capture::on_unsupported("Program execution");
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   if (kernels.empty())
@@ -782,7 +785,7 @@ jit_detail::ProgramModule::ProgramModule(
       reject("program stages require nonempty C source");
     symbols.insert(kernel->kernel_name);
   }
-  const auto compiler = resolve_compiler(options, genType::C);
+  const auto compiler = compiler_path(options, genType::C);
   auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
                                        : fs::absolute(options.work_root);
   root.make_preferred();
@@ -828,12 +831,17 @@ jit_detail::ProgramModule::ProgramModule(
   impl->module.load(module);
   for (const auto &entry : entries)
     impl->entries.push_back(impl->module.symbol(entry));
+  for (const auto *kernel : kernels)
+    impl->capture_ids.push_back(source_capture::compiled(*kernel));
 }
 
 jit_detail::ProgramModule::~ProgramModule() noexcept = default;
 
 void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
-  impl->entries.at(stage)(arguments);
+  const auto entry = impl->entries.at(stage);
+  const auto id = impl->capture_ids[stage];
+  source_capture::Profile profile(source_capture::Kind::Stage, id, id);
+  entry(arguments);
 }
 
 struct JitKernel::Impl {
@@ -841,6 +849,7 @@ struct JitKernel::Impl {
   NativeModule module;
   GeneratedKernel kernel;
   Entry entry = nullptr;
+  mutable source_capture::Token capture;
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
@@ -870,15 +879,18 @@ const JitKernel::Impl &JitKernel::checked() const {
 
 JitKernel JitKernel::compile(const std::shared_ptr<Tensor> &output,
                              const GenerateOptions &generate_options,
-                             const JitOptions &options) {
+                             const JitOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   return compile(generate(output, generate_options), options);
 }
 
-JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) {
+JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
+                             std::source_location where) {
+  source_capture::Site site(where);
   validate_kernel(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
-  fs::path compiler = resolve_compiler(options, kernel.backend);
+  fs::path compiler = jit_detail::compiler_path(options, kernel.backend);
   fs::path root = options.work_root.empty()
                       ? fs::current_path() / ".intellect-jit"
                       : fs::absolute(options.work_root);
@@ -923,6 +935,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options) 
   impl->module.load(module);
   impl->entry = impl->module.symbol(entry);
   impl->replacements.resize(kernel.bindings.size());
+  impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);
   return JitKernel(std::move(impl));
 }
@@ -971,6 +984,13 @@ void JitKernel::reset_inputs() {
 
 void JitKernel::run_into(std::span<float> output) const {
   const Impl &k = checked();
+  if (source_capture::on_run && !k.capture.sampled) {
+    source_capture::on_run(k.capture, this, [](const void *object, std::span<float> values) {
+      static_cast<const JitKernel *>(object)->run_into(values);
+    }, output);
+    return;
+  }
+  source_capture::Profile profile(source_capture::Kind::Kernel, k.capture.id, k.capture.id);
   const auto &bindings = k.kernel.bindings;
   const BufferBinding &out = bindings.back();
   if (output.size() != out.numel)

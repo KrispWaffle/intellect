@@ -1,4 +1,5 @@
 #include "function.hpp"
+#include "source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -245,7 +246,9 @@ CompiledFunction::Impl &CompiledFunction::checked() const {
   return *impl;
 }
 
-TensorList CompiledFunction::operator()(const TensorList &inputs) {
+TensorList CompiledFunction::operator()(const TensorList &inputs,
+                                        std::source_location where) {
+  source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
   Plan &plan = self.plan_for(inputs);
@@ -257,7 +260,8 @@ TensorList CompiledFunction::operator()(const TensorList &inputs) {
 }
 
 void CompiledFunction::call_into(const TensorList &inputs,
-                                 const TensorList &outputs) {
+                                 const TensorList &outputs, std::source_location where) {
+  source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
   self.run(self.plan_for(inputs), inputs, outputs);

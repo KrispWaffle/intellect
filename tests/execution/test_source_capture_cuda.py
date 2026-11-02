@@ -1,0 +1,109 @@
+"""Capture resident CUDA stages and benchmark a tuned kernel only once."""
+import argparse
+import csv
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--scratch", required=True, type=Path)
+    parser.add_argument("--require", action="store_true")
+    args = parser.parse_args()
+    args.scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
+        root = Path(directory)
+        fixture = Path(__file__).resolve().parent
+        prefix = [args.cli, "--config", args.config, "--cache-dir", str(root / "cache")]
+
+        def run(*tail, code=0):
+            result = subprocess.run([*prefix, *map(str, tail)], cwd=root,
+                                    env=dict(os.environ, VIZ="0"), capture_output=True,
+                                    text=True, timeout=180)
+            if result.returncode == 77 and not args.require:
+                print(result.stderr, file=sys.stderr)
+                sys.exit(77)
+            assert result.returncode == code, (tail, result.returncode, result.stdout, result.stderr)
+            return result
+
+        resident = fixture / "source_capture_resident.cpp"
+        assert "resident training ok" in run(resident, "cuda").stdout
+        emitted = run("emit", resident, "cuda")
+        assert "resident training ok" in emitted.stderr, emitted.stderr
+        planned = int(re.search(r"planned stages (\d+)", emitted.stderr)[1])
+        captured = re.findall(r"// Captured kernel \d+: (\w+)", emitted.stdout)
+        assert planned > 0 and captured == [f"kernel_stage_{i}" for i in range(planned)], emitted.stdout
+        assert "__global__" in emitted.stdout
+        inspected = run("inspect", resident, "cuda")
+        inventory = list(csv.DictReader(io.StringIO(inspected.stdout)))
+        assert [r["kernel"] for r in inventory] == captured, inventory
+        assert "resident CUDA replays 3" in inspected.stderr, inspected.stderr
+        profiled = run("profile", resident, "cuda")
+        assert "resident training ok" in profiled.stderr and "resident CUDA replays 3" in profiled.stderr, profiled.stderr
+        profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+        assert {r["kind"] for r in profile} == {"program", "resident"}, profile
+        assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile), profile
+        assert all(r["kernel_id"] == inventory[0]["kernel_id"] for r in profile), profile
+        refused = run("bench", resident, "cuda", code=1)
+        assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
+
+        tuned = fixture / "source_capture_cuda.cpp"
+        assert "CUDA replays 2" in run(tuned).stdout
+        inspected = list(csv.DictReader(io.StringIO(run("inspect", tuned).stdout)))
+        assert len(inspected) == 1 and inspected[0]["kernel_id"] == "1", inspected
+        profiled = run("profile", tuned)
+        assert "CUDA replays 2" in profiled.stderr, profiled.stderr
+        profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+        assert len(profile) == 1 and profile[0]["calls"] == "2" and profile[0]["kernel_id"] == "1", profile
+        assert profile[0]["kernel"] == inspected[0]["kernel"], profile
+        assert run("emit", "--kernel", "1", tuned).stdout.count("// Captured kernel") == 1
+        measured = run("bench", "--warmups", "1", "--samples", "2", tuned)
+        rows = list(csv.DictReader(io.StringIO(measured.stdout)))
+        assert len(rows) == 1, rows
+        assert rows[0]["kernel"] == "tuned_capture" and rows[0]["backend"] == "cuda", rows
+        assert rows[0]["samples"] == "2", rows
+        assert "CUDA replays 5" in measured.stderr, measured.stderr
+
+        paths = fixture / "source_capture_cuda_paths.cpp"
+        for mode in ("batched-rejected", "batched-recovered", "batched-over-limit",
+                     "batched-invalid-options", "device-rejected", "device-recovered"):
+            profiled = run("profile", paths, mode)
+            profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+            rejection = "device output rejection verified" if mode.startswith("device-") else "batch rejection verified"
+            assert rejection in profiled.stderr, profiled.stderr
+            assert len(profile) == 1, profile
+            row = profile[0]
+            assert row["kind"] == "kernel" and row["kernel_id"] == "1", row
+            assert row["backend"] == "cuda" and row["failures"] == "1", row
+            recovered = mode.endswith("recovered")
+            assert row["calls"] == ("1" if recovered else "0"), row
+            if recovered:
+                assert mode + " output verified" in profiled.stderr, profiled.stderr
+                assert all(float(row[key]) >= 0 for key in ("total_ms", "mean_ms", "min_ms", "max_ms")), row
+            else:
+                assert all(row[key] == "" for key in ("total_ms", "mean_ms", "min_ms", "max_ms")), row
+        for mode, diagnostic in (("batched", "run_batched_into()"),
+                                 ("device", "run_device()"),
+                                 ("empty", "CUDA Program execution")):
+            verified = mode + " output verified"
+            assert verified in run(paths, mode).stdout
+            emitted = run("emit", paths, mode)
+            assert verified in emitted.stderr and emitted.stdout.count("// Captured kernel") == 1
+            profiled = run("profile", paths, mode)
+            profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
+            assert verified in profiled.stderr and len(profile) == 1, (profile, profiled.stderr)
+            assert profile[0]["kind"] == "kernel" and profile[0]["calls"] == "1" and profile[0]["failures"] == "0", profile
+            refused = run("bench", "--warmups", "0", "--samples", "1", paths, mode, code=1)
+            assert "does not support " + diagnostic in refused.stderr and not refused.stdout
+    print("CUDA source capture checks passed")
+
+
+if __name__ == "__main__":
+    main()

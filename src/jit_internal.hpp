@@ -4,6 +4,8 @@
 #include "jit.hpp"
 
 namespace jit_detail {
+std::filesystem::path compiler_path(const JitOptions &, genType);
+
 // Internal C program compiler. The caller validates the program and supplies
 // every binding from its owned buffers; input Tensor storage is never used.
 // All stages share one translation unit, compiler process and loaded module.

@@ -613,4 +613,5 @@ int main(int argc, char **argv) {
     std::cerr << "cuda_residency_bench: " << e.what() << '\n';
     return 1;
   }
+  return 0;
 }

@@ -1,0 +1,95 @@
+"""Check read-only device discovery and opt-in compilation/execution probes."""
+import argparse
+import csv
+import io
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", required=True, type=Path)
+    parser.add_argument("--scratch", required=True, type=Path)
+    args = parser.parse_args()
+    cli = str(args.cli.resolve())
+    args.scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
+        # Discovery must not compile or execute a program, even with tracing enabled.
+        env = dict(os.environ, PATH="", VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")))
+
+        def run(subject, format="csv", before=(), after=(), environment=env, code=0):
+            argv = [cli, "list", "--format", format, *before, subject, *after]
+            result = subprocess.run(argv, cwd=directory, env=environment,
+                                    capture_output=True, text=True, timeout=120)
+            assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
+            assert not result.stderr, (argv, result.stderr)
+            return result.stdout
+
+        devices = list(csv.DictReader(io.StringIO(run("devices"))))
+        cpu = [row for row in devices if row["device"] == "cpu"]
+        assert {row["backend"] for row in cpu} == {"c", "llvm", "asm"}
+        cuda = [row for row in devices if row["backend"] == "cuda"]
+        assert cuda, "disabled or unavailable CUDA must be reported explicitly"
+        for row in devices:
+            assert row["status"] in {"compiler found", "device found", "unavailable"}
+            assert row["details"]
+            if row["status"] != "unavailable":
+                assert "execution not probed" in row["details"]
+            if row["status"] == "device found":
+                assert re.fullmatch(r"cuda:\d+", row["device"])
+                assert row["name"] and int(row["memory_bytes"]) > 0
+        assert "Execution devices" in run("devices", "table")
+        assert run("devices", "auto") == run("devices", "csv")
+        assert not list(Path(directory).iterdir()), "listing must not create traces or artifacts"
+
+        # Derive the expected coverage independently, with the PATH used by probes.
+        # Explicit temporary roots let us verify JIT cleanup without inspecting
+        # unrelated processes' files in the machine's shared temporary directory.
+        temporary = Path(directory, "probe-temp")
+        temporary.mkdir()
+        normal = dict(os.environ, VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")),
+                      TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary))
+        inventory = list(csv.DictReader(io.StringIO(run("devices", environment=normal))))
+        expected = {(row["device"], row["backend"]): row for row in inventory}
+        available = {key for key, row in expected.items() if row["status"] != "unavailable"}
+        native = {key for key in available if key[0] == "cpu"}
+        assert native, "the test toolchain must provide at least one discoverable native backend"
+
+        def probe_rows(before=(), after=(), environment=normal, code=0):
+            rows = list(csv.DictReader(io.StringIO(run("devices", before=before, after=after,
+                                                      environment=environment, code=code))))
+            keyed = {(row["device"], row["backend"]): row for row in rows}
+            assert len(keyed) == len(rows) and keyed.keys() == expected.keys(), (inventory, rows)
+            for key, row in keyed.items():
+                assert row["details"], row
+                if key not in available:
+                    assert row == expected[key], "unavailable optional backends remain unavailable"
+                else:
+                    assert row["status"] in {"probe passed", "probe failed"}, row
+                    assert "execution not probed" not in row["details"], row
+            assert not list(temporary.iterdir()), "probes must remove their temporary native artifacts"
+            assert not Path(directory, "unexpected.html").exists(), "probes must suppress inherited tracing"
+            return keyed
+
+        for before, after in ((("--probe",), ()), ((), ("--probe",)),
+                              (("--p",), ()), ((), ("--p",))):
+            probed = probe_rows(before, after)
+            assert all(probed[key]["status"] == "probe passed" for key in available), probed
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp"}, "probes must not write to cwd"
+
+        blocked = Path(directory, "not-a-directory")
+        blocked.write_text("unchanged", encoding="utf-8")
+        failing = dict(normal, TMP=str(blocked), TEMP=str(blocked), TMPDIR=str(blocked))
+        failed = probe_rows(after=("--probe",), environment=failing, code=1)
+        assert all(failed[key]["status"] == "probe failed" for key in native), failed
+        assert all(re.search("temp|directory", failed[key]["details"], re.IGNORECASE) for key in native), failed
+        assert blocked.read_text(encoding="utf-8") == "unchanged"
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "not-a-directory"}
+    print("device discovery and execution probe checks passed")
+
+
+if __name__ == "__main__":
+    main()

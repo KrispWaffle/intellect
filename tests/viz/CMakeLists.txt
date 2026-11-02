@@ -7,8 +7,12 @@ intellect_add_test(viz TIMEOUT 300 LABELS viz jit
         --exe "$<TARGET_FILE:intellect_viz_tests>" --out "${out}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES ENVIRONMENT "VIZ=0")
 
-# The viewer page's layout code, when Node.js is available.
+# The viewer page's JavaScript, when Node.js is available.
 if(INTELLECT_TEST_NODE)
     intellect_add_test(viz.layout TIMEOUT 60 LABELS viz unit
         COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_layout.cjs")
+    intellect_add_test(viz.profile TIMEOUT 60 LABELS viz unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_profile.cjs")
+    intellect_add_test(viz.download TIMEOUT 60 LABELS viz unit
+        COMMAND "${INTELLECT_TEST_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_viewer_download.cjs")
 endif()

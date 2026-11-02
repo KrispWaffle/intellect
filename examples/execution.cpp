@@ -112,4 +112,5 @@ int main(int argc, char **argv) {
     std::cerr << "execution: " << e.what() << '\n';
     return 1;
   }
+  return 0;
 }

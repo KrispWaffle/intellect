@@ -1,4 +1,5 @@
 #include "execution.hpp"
+#include "source_capture.hpp"
 #include "viz/trace.hpp"
 #include <cstdint>
 #include <memory>
@@ -185,7 +186,8 @@ const Kernel::Impl &Kernel::checked() const {
 }
 
 Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
-                       const CompileOptions &options) {
+                       const CompileOptions &options, std::source_location where) {
+  source_capture::Site site(where);
   Device device = options.device.value_or(Device::cpu());
   Backend backend = options.backend.value_or(
       device.kind() == Device::Kind::CPU ? Backend::C : Backend::CUDA);
@@ -205,7 +207,9 @@ Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
       Impl::create(device, generate(output, generate_options), options));
 }
 
-Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options) {
+Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options,
+                       std::source_location where) {
+  source_capture::Site site(where);
   check_known(kernel.backend, "GeneratedKernel::backend");
   if (options.backend) {
     check_known(*options.backend, "options.backend");

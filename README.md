@@ -14,10 +14,33 @@ Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
 The documentation site uses Zensical, with search, topic navigation, and a table
 of contents on each page. The Markdown sources remain readable here on GitHub.
 
-## Add to your project
+## Run a C++ program
+
+Build the CLI once, then use it to compile and run your programs:
+
+```sh
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release --target intellect --parallel
+./build/release/intellect examples/simple.cpp
+# Output: 11 22 33
+```
+
+With Visual Studio, the executable is `build/release/Release/intellect.exe`.
+Add its directory to PATH to use `intellect program.cpp` from any directory.
+C++ file execution needs Python 3.9+ and the configured C++ toolchain. Keep the
+checkout and build directory: the CLI uses their headers, libraries, and generated
+`intellect.toml`. Unchanged programs reuse their cached executable.
+
+Use `intellect profile program.cpp --viz` to inspect actual execution, and
+`intellect list devices` to discover execution choices. A saved viewer can be
+inspected later with `intellect list trace capture.html` without running the
+program again. See the [CLI guide](docs/cli.md).
+
+## Embed in your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
-you also need GCC or clang on PATH, even if you build your application with MSVC.
+you also need GCC or Clang, even if you build your application with MSVC.
+CMake searches PATH and standard Windows LLVM installations automatically.
 Generating source alone does not need a runtime compiler or LLVM libraries.
 
 Place this repository at `external/intellect` in your project. Add this to
@@ -112,7 +135,8 @@ int main() {
 }
 ```
 
-This needs a build with `-DINTELLECT_ENABLE_CUDA=ON`; see
+This needs a CUDA-enabled build (automatically detected, or required with
+`-DINTELLECT_ENABLE_CUDA=ON`); see
 [Optional CUDA execution](#optional-cuda-execution). `Device::cuda(0)` requests
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
@@ -233,26 +257,62 @@ a profiler timeline of compiles and runs:
 ```sh
 VIZ=1 ./build/debug/examples/spiral
 # viz: serving 26 kernels and 24080 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
+
+intellect examples/program_kernel.cpp --viz
 ```
 
-Press Ctrl+C to stop it. Set `VIZ_PATH=out.html` to write the page to a file
+Click **Download** to save the viewer and trace for later, or press Ctrl+C to
+stop the server. Set `VIZ_PATH=out.html` to write the page to a file
 instead. `viz::enable()`, `viz::Scope`, `viz::serve()` and `viz::save()` do the
 same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
+
+The same CLI runs examples and benchmarks:
+
+```sh
+intellect list devices
+intellect run matmul
+intellect run basic
+intellect bench cpu_schedule --help
+intellect examples/user_kernel.cpp
+intellect emit examples/program_kernel.cpp
+intellect bench --samples 30 examples/program_kernel.cpp
+intellect inspect examples/program_kernel.cpp
+intellect emit --kernel 1 examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp
+intellect profile examples/program_kernel.cpp --viz
+intellect doctor
+intellect --emit cuda emit examples/user_kernel.cpp
+```
+
+Use the executable in your build directory, or add it to PATH. C++ file
+execution uses the build-generated `intellect.toml` and needs Python 3.9+.
+The [CLI guide](docs/cli.md#run-programs) describes kernel files,
+argument forwarding, caching, and current limits.
+`inspect` lists compiled kernels for selection with `--kernel`. `profile` times
+normal calls without replaying them, including resident training; with `--viz`
+it opens the viewer's profiler timeline, with a Hotspots view ranking kernels
+by time. Reports name the source line that compiled each kernel, such as
+`train.cpp:12`. `doctor`
+checks the recorded local setup without compiling a probe.
+Inspection, profiling, and kernel benchmarks show readable tables in a terminal
+and CSV when piped. Use `--format table` or `--format csv` before the target to choose.
+The [experiment report](docs/experiments/todo22.md) records design choices,
+verification, measurements, and remaining work.
 
 Run these commands from this repository's root:
 
 ```sh
 cmake --preset debug -DBUILD_TESTING=OFF
 cmake --build --preset debug --parallel
-./build/debug/intellect --example matmul --run --work-root build/jit-work
+./build/debug/intellect run --work-root build/jit-work matmul
 # Output: 22 28 49 64
 ```
 
 With Visual Studio, use `./build/debug/Debug/intellect.exe`.
-With other Windows generators, add `.exe`. Omit `--run` to print generated C
-instead. The examples also build by default and require a C compiler.
+With other Windows generators, add `.exe`. Use `intellect emit matmul` to print
+generated C instead. The examples also build by default and require a C compiler.
 
 - [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33` using
   the CPU JIT. Requires a GCC-compatible compiler on PATH or configured in CMake.
@@ -299,7 +359,8 @@ CUDA source generation works in every build, without a toolkit or GPU:
 build/debug/intellect --emit cuda --example matmul --name forward_pass
 ```
 
-Enable `-DINTELLECT_ENABLE_CUDA=ON` to run with NVRTC and the CUDA Driver API.
+CUDA support is detected automatically. Use `-DINTELLECT_ENABLE_CUDA=ON` to
+require NVRTC and the CUDA Driver API, or `OFF` to disable them.
 Then `intellect --emit cuda --run --device 0` compiles and executes on the GPU.
 No `nvcc` or native JIT compiler is used. By default, each `CudaJitKernel` retains
 its device buffers between calls, but uploads current host inputs on every run.

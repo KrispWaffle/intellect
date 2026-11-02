@@ -1,20 +1,105 @@
 # Quickstart
 
-This guide adds intellect to a C++ application and runs a tensor expression on
-the CPU. The result is a compiled kernel that you can reuse with new input values.
+This guide builds the Intellect CLI and uses it to run a C++ tensor program on
+the CPU. The program is cached for subsequent runs.
 
 ## Prerequisites
 
 - CMake 3.21 or newer.
-- A C++20 compiler to build your application and intellect.
+- A C++20 compiler: GCC, GNU-style Clang, or MSVC for the C++ file runner.
+- Python 3.9 or newer for the C++ file runner.
 - GCC or clang available to the running application, for compiling generated C.
   This is also required when you build the application with MSVC.
 
 Generating source alone does not need a runtime compiler, LLVM libraries, a
-CUDA toolkit, or a GPU. Python is needed for the repository's tests and the
-documentation site, but not for this application.
+CUDA toolkit, or a GPU. The library can also be embedded in a CMake application
+without Python; see below.
 
-## 1. Add intellect to your project
+## 1. Build the CLI
+
+From the Intellect repository root:
+
+```sh
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release --target intellect --parallel
+```
+
+Keep the repository and build tree in place: file execution uses the generated
+manifest, headers, and libraries from this build. Add the directory containing
+`intellect` to PATH to run `intellect main.cpp` from any directory. See the
+[build guide](building.md) for compiler selection.
+
+## 2. Write your first kernel
+
+Save this as `main.cpp`:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
+    auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
+    auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
+
+    auto kernel = Kernel::compile(x * w + bias, Device::cpu());
+    for (float value : kernel.run()) {
+        std::cout << value << ' ';
+    }
+    std::cout << '\n';
+}
+```
+
+The expression `x * w + bias` builds a graph. `Kernel::compile()` generates and
+compiles its code; `run()` executes that code and returns a new output vector.
+Later calls to `run()` reuse the compiled code and read the current input values.
+Changing input shapes requires a new compilation.
+
+## 3. Run the program
+
+From the repository root, with GCC or Clang:
+
+```sh
+./build/release/intellect main.cpp
+```
+
+On Windows with Visual Studio:
+
+```powershell
+./build/release/Release/intellect.exe main.cpp
+```
+
+For other Windows generators, use `./build/release/intellect.exe`. The output is:
+
+```text
+3 5 7
+```
+
+The CLI compiles the file with the recorded toolchain, links Intellect, and runs
+it. The next invocation reuses the executable if its recorded inputs still match.
+Program arguments go after the filename. To record timings and open the viewer,
+add `profile` before the file and `--viz` after it. Use **Download** in the viewer
+to save that run for later.
+
+### Set the runtime compiler
+
+If GCC or clang is not found, replace the `Kernel::compile()` line with:
+
+```cpp
+CompileOptions options{Device::cpu()};
+options.native.compiler = "/path/to/gcc"; // One executable path.
+auto kernel = Kernel::compile(x * w + bias, options);
+```
+
+Use your compiler's actual path; forward slashes also work in Windows paths
+such as `C:/toolchain/bin/gcc.exe`. You can instead select the default at CMake
+configuration time with `-DINTELLECT_JIT_CC=/path/to/gcc`.
+
+The JIT writes temporary files under `.intellect-jit` in the current working
+directory and removes them when the kernel is destroyed. Set
+`options.native.work_root` to use another writable directory.
+
+## Embed the library in CMake
 
 Place the intellect repository at `external/intellect` inside your application:
 
@@ -50,76 +135,9 @@ Linking `intellect::intellect` provides the include path and C++20 requirement.
 The options disable tests and examples for this minimal application;
 `BUILD_TESTING` applies to the whole CMake project.
 
-## 2. Write your first kernel
-
-Save this as `main.cpp`:
-
-```cpp
-#include "intellect.hpp"
-#include <iostream>
-
-int main() {
-    auto x = tensor({3}, {1.0f, 2.0f, 3.0f});
-    auto w = tensor({3}, {2.0f, 2.0f, 2.0f});
-    auto bias = tensor({3}, {1.0f, 1.0f, 1.0f});
-
-    auto kernel = Kernel::compile(x * w + bias, Device::cpu());
-    for (float value : kernel.run()) {
-        std::cout << value << ' ';
-    }
-    std::cout << '\n';
-}
-```
-
-The expression `x * w + bias` builds a graph. `Kernel::compile()` generates and
-compiles its code; `run()` executes that code and returns a new output vector.
-Later calls to `run()` reuse the compiled code and read the current input values.
-Changing input shapes requires a new compilation.
-
-## 3. Build and run
-
-Run these commands from your application's directory:
-
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-```
-
-On Linux or macOS:
-
-```sh
-./build/my_app
-```
-
-On Windows with Visual Studio:
-
-```powershell
-./build/Release/my_app.exe
-```
-
-For other Windows generators, use `./build/my_app.exe`. The output is:
-
-```text
-3 5 7
-```
-
-### Set the runtime compiler
-
-If GCC or clang is not found, replace the `Kernel::compile()` line with:
-
-```cpp
-CompileOptions options{Device::cpu()};
-options.native.compiler = "/path/to/gcc"; // One executable path.
-auto kernel = Kernel::compile(x * w + bias, options);
-```
-
-Use your compiler's actual path; forward slashes also work in Windows paths
-such as `C:/toolchain/bin/gcc.exe`. You can instead select the default at CMake
-configuration time with `-DINTELLECT_JIT_CC=/path/to/gcc`.
-
-The JIT writes temporary files under `.intellect-jit` in the current working
-directory and removes them when the kernel is destroyed. Set
-`options.native.work_root` to use another writable directory.
+Build this application with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` and
+`cmake --build build --config Release`. Run its `my_app` executable directly.
+This route uses the same C++ API and does not need the Python source runner.
 
 ## Next steps
 

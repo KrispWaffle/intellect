@@ -1,0 +1,32 @@
+find_package(Threads REQUIRED)
+target_sources(intellect PRIVATE src/tasks.cpp)
+target_link_libraries(intellect PRIVATE Threads::Threads)
+
+foreach(task simple basic basic_jit backends ir emit_program emit_matmul jit
+        matmul_bench cuda cuda_bench cuda_matmul_bench schedule cpu_schedule_bench
+        cuda_residency_bench cuda_tuning execution function_jit kernel_analysis
+        pytorch_bench linear_regression mnist spiral viz)
+    add_library(intellect_task_${task} OBJECT "${PROJECT_SOURCE_DIR}/examples/${task}.cpp")
+    target_link_libraries(intellect_task_${task} PRIVATE intellect::intellect Threads::Threads)
+    target_compile_definitions(intellect_task_${task} PRIVATE "main=intellect_task_${task}")
+    target_include_directories(intellect_task_${task} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    set_target_properties(intellect_task_${task} PROPERTIES CXX_EXTENSIONS OFF)
+    if(task MATCHES "^(cpu_schedule_bench|cuda_bench|cuda_residency_bench|cuda_tuning)$")
+        if(MSVC)
+            target_compile_options(intellect_task_${task} PRIVATE /fp:strict)
+        else()
+            target_compile_options(intellect_task_${task} PRIVATE -fno-fast-math -ffp-contract=off)
+        endif()
+    endif()
+    target_link_libraries(intellect PRIVATE intellect_task_${task})
+endforeach()
+
+add_library(intellect_task_numeric STATIC "${PROJECT_SOURCE_DIR}/tests/support/numeric_cases.cpp")
+target_include_directories(intellect_task_numeric PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+target_link_libraries(intellect_task_numeric PRIVATE intellect::intellect)
+if(MSVC)
+    target_compile_options(intellect_task_numeric PRIVATE /fp:strict)
+else()
+    target_compile_options(intellect_task_numeric PRIVATE -fno-fast-math -ffp-contract=off)
+endif()
+target_link_libraries(intellect PRIVATE intellect_task_numeric)

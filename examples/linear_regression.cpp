@@ -131,4 +131,5 @@ int main() {
     std::cerr << "linear_regression: " << e.what() << '\n';
     return 1;
   }
+  return 0;
 }
