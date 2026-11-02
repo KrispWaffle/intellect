@@ -36,23 +36,23 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 add_library(intellect_core STATIC
-    src/graph.cpp
-    src/tensor.cpp
-    src/autograd.cpp
-    src/nn.cpp
-    src/schedule.cpp
-    src/linearize.cpp
-    src/kernel.cpp
+    src/frontend/tensor.cpp
+    src/frontend/autograd.cpp
+    src/frontend/nn.cpp
+    src/frontend/resident_training.cpp
+    src/compiler/graph.cpp
+    src/compiler/schedule.cpp
+    src/compiler/linearize.cpp
+    src/compiler/kernel.cpp
+    src/compiler/program_plan.cpp
     src/render/asm.cpp
     src/render/cstyle.cpp
     src/render/llvm.cpp
     src/render/validation.cpp
-    src/jit.cpp
-    src/execution.cpp
-    src/function.cpp
-    src/program_plan.cpp
-    src/program.cpp
-    src/resident_training.cpp
+    src/runtime/jit.cpp
+    src/runtime/execution.cpp
+    src/runtime/function.cpp
+    src/runtime/program.cpp
     src/backends/cuda/device.cpp
     src/backends/cuda/access.cpp
     src/backends/cuda/scratch_plan.cpp
@@ -99,7 +99,7 @@ include(cmake/Compilers.cmake)
 foreach(variable INTELLECT_JIT_CC INTELLECT_JIT_CLANG)
     if(${variable})
         file(TO_CMAKE_PATH "${${variable}}" jit_compiler)
-        set_property(SOURCE src/jit.cpp APPEND PROPERTY
+        set_property(SOURCE src/runtime/jit.cpp APPEND PROPERTY
             COMPILE_DEFINITIONS "${variable}=\"${jit_compiler}\"")
         message(STATUS "JIT default ${variable}: ${jit_compiler}")
     else()
@@ -111,25 +111,25 @@ endforeach()
 # Projects that add intellect with add_subdirectory() get only the library.
 option(INTELLECT_BUILD_CLI "Build the intellect command-line tool" ${PROJECT_IS_TOP_LEVEL})
 if(INTELLECT_BUILD_CLI)
-    add_library(intellect_cli_kernel STATIC src/cli_kernel.cpp)
+    add_library(intellect_cli_kernel STATIC src/cli/kernel.cpp)
     target_link_libraries(intellect_cli_kernel PUBLIC intellect::intellect)
-    add_library(intellect_kernel_driver STATIC src/kernel_driver.cpp)
+    add_library(intellect_kernel_driver STATIC src/cli/kernel_driver.cpp)
     target_link_libraries(intellect_kernel_driver PUBLIC intellect_cli_kernel)
-    add_library(intellect_source_capture STATIC src/source_capture.cpp src/cli_report.cpp)
+    add_library(intellect_source_capture STATIC src/cli/source_capture.cpp src/cli/report.cpp)
     target_link_libraries(intellect_source_capture PUBLIC intellect::intellect)
     target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 
-    add_executable(intellect src/main.cpp src/cli_list.cpp src/source_runner.cpp src/cli_hash.cpp
-        src/cli_json.cpp src/cli_object.cpp src/cli_process.cpp)
+    add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp src/cli/hash.cpp
+        src/cli/json.cpp src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
     # It compiles user files against these, so building the CLI builds them.
     add_dependencies(intellect intellect_kernel_driver intellect_source_capture)
     # UTF-8 arguments and file names, and long paths where Windows enables them.
     if(MINGW)
         enable_language(RC)
-        target_sources(intellect PRIVATE src/intellect.rc)
+        target_sources(intellect PRIVATE src/cli/intellect.rc)
     elseif(WIN32)
-        target_sources(intellect PRIVATE src/intellect.manifest)
+        target_sources(intellect PRIVATE src/cli/intellect.manifest)
     endif()
     include(cmake/SourceRunner.cmake)
     intellect_configure_cuda_target(intellect)

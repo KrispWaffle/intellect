@@ -2,8 +2,8 @@
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/program_storage.hpp"
 #include "backends/cuda/runtime_test.hpp"
-#include "autograd.hpp"
-#include "resident_training.hpp"
+#include "frontend/autograd.hpp"
+#include "frontend/resident_training.hpp"
 #include "support/check.hpp"
 #include <algorithm>
 #include <bit>

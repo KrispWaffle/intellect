@@ -1,9 +1,9 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
-#include "autograd.hpp"
-#include "jit.hpp"
-#include "nn.hpp"
-#include "program_plan.hpp"
+#include "frontend/autograd.hpp"
+#include "runtime/jit.hpp"
+#include "frontend/nn.hpp"
+#include "compiler/program_plan.hpp"
 #include "backends/cuda/jit.hpp"
 #include <filesystem>
 #include <iostream>

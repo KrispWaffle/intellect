@@ -3,7 +3,7 @@
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include
-`execution.hpp` directly. CPU execution uses C by default:
+`runtime/execution.hpp` directly. CPU execution uses C by default:
 
 ```cpp
 #include "intellect.hpp"
@@ -291,7 +291,7 @@ Examples and tests put artifacts under the project build directory.
 
 ## Gradients and training
 
-`gradients(output, parameters)` (`autograd.hpp`) differentiates an expression
+`gradients(output, parameters)` (`frontend/autograd.hpp`) differentiates an expression
 with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
@@ -316,7 +316,7 @@ auto dw = gradients(loss, {w})[0];
 Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 ```
 
-`nn.hpp` builds on it, in `namespace nn`:
+`frontend/nn.hpp` builds on it, in `namespace nn`:
 
 - `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)` and
   `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a

@@ -265,7 +265,7 @@ bitwise against the same host references as the scalar schedule.
 ## CPU matmul selection
 
 For `[M,K] * [K,N]`, `Default` and `Fast` select the first matching entry in
-the backend's table in [src/schedule.cpp](../src/schedule.cpp). Every condition
+the backend's table in [src/compiler/schedule.cpp](../src/compiler/schedule.cpp). Every condition
 in an entry must match. Both tables try block8 before block4, then use scalar.
 
 The C table is `c_matmul_block_thresholds`:
@@ -383,7 +383,7 @@ after the last axis. Prefix, middle and nonadjacent axes use the strided rule
 otherwise. Larger outputs retain 256-thread scalar blocks. Empty outputs emit
 no launch, and empty domains retain scalar constant lowering.
 
-The named constants in `src/schedule.cpp` come from perf scout's 2026-10-29
+The named constants in `src/compiler/schedule.cpp` come from perf scout's 2026-10-29
 sweep on lyrica at `d6b268b`. The contiguous limit of 65,536 is a **LOWER BOUND**
 on the crossover, the edge of the tested range, not a measured crossover.
 32-thread blocks still won there. The 1,024 short-reduction limit remains
@@ -456,7 +456,7 @@ lanes, folds them with warp shuffles, and can split a wide output across up to
 32 blocks. The [CUDA guide](cuda.md#tree-reductions) has the fields, launch
 geometry, numerics and automatic policy. `Default` selects it for min/max, whose
 result stays bit-identical; `Fast` also selects it for sum and mean. Request it
-explicitly with `tree_reduction_schedule(threads, blocks)` from `schedule.hpp`:
+explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
 auto generated = generate(sum(x), {genType::CUDA});

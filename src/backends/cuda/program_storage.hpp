@@ -1,7 +1,7 @@
 #ifndef CUDA_PROGRAM_STORAGE_HPP
 #define CUDA_PROGRAM_STORAGE_HPP
 
-#include "program_plan.hpp"
+#include "compiler/program_plan.hpp"
 #include <algorithm>
 #include <functional>
 #include <limits>

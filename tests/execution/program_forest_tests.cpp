@@ -1,4 +1,4 @@
-#include "graph.hpp"
+#include "compiler/graph.hpp"
 #include "support/check.hpp"
 #include <bit>
 #include <cstdint>

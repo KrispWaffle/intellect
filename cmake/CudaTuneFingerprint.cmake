@@ -1,8 +1,7 @@
-file(GLOB tune_build_inputs CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.hpp"
-    "${PROJECT_SOURCE_DIR}/src/render/*.cpp" "${PROJECT_SOURCE_DIR}/src/render/*.hpp"
-    "${PROJECT_SOURCE_DIR}/src/backends/cuda/*.cpp" "${PROJECT_SOURCE_DIR}/src/backends/cuda/*.hpp"
-    "${PROJECT_SOURCE_DIR}/cmake/*.cmake")
+file(GLOB_RECURSE tune_build_inputs CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.hpp")
+file(GLOB tune_cmake_inputs CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/cmake/*.cmake")
+list(APPEND tune_build_inputs ${tune_cmake_inputs})
 list(APPEND tune_build_inputs "${PROJECT_SOURCE_DIR}/CMakeLists.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${tune_build_inputs} "${CMAKE_CXX_COMPILER}")

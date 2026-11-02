@@ -161,7 +161,7 @@ def main():
         assert not run("bench", program, code=17).stdout
         program.write_text('struct Op {}; int main() { Op op; }\n')
         run(program)
-        program.write_text('#include "jit_internal.hpp"\nint main() {\n'
+        program.write_text('#include "runtime/jit_internal.hpp"\nint main() {\n'
                            'jit_detail::ProgramModule module({}, {}); }\n')
         run("emit", program, code=1, error="no kernels captured")
         run("bench", program, code=1, error="does not support Program execution")

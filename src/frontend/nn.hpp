@@ -1,0 +1,178 @@
+#ifndef NN_HPP
+#define NN_HPP
+
+#include "runtime/execution.hpp"
+#include "frontend/tensor.hpp"
+#include <cstdint>
+#include <memory>
+#include <source_location>
+#include <string>
+#include <vector>
+
+namespace nn {
+using TensorPtr = std::shared_ptr<Tensor>;
+
+void manual_seed(std::uint64_t seed);
+TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f);
+TensorPtr rand(std::vector<int> shape);
+// fan_in is the product of every dimension but the last, as for x @ W.
+TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
+
+TensorPtr log_softmax(const TensorPtr &x, int axis = -1);
+// labels [N] hold class indices as floats.
+TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
+                                          const TensorPtr &labels);
+
+class Optimizer;
+
+namespace detail {
+struct Assignment {
+  TensorPtr target;
+  TensorPtr value;
+};
+
+// Shared step control for the host and resident executors. Built-in optimizers
+// retain their state; legacy subclass hooks use a checked, non-owning owner.
+// Calls using one state are not concurrent. A resident lease excludes host
+// steps until release. Its host checkpoint consists of the exported targets
+// plus optimizer metadata; releasing discards unexported device updates.
+class StepState {
+public:
+  explicit StepState(bool resident_capable = true);
+  virtual ~StepState() = default;
+  StepState(const StepState &) = delete;
+  StepState &operator=(const StepState &) = delete;
+  void check() const;
+  void prepare();
+  void prepare_resident();
+  void commit() noexcept;
+  void rollback() noexcept;
+  void acquire_resident();
+  void check_resident() const;
+  // Call only after all target readbacks have succeeded and been committed.
+  void mark_host_current() noexcept;
+  // Before uploading host edits, restore metadata matching the host targets.
+  void restore_host_checkpoint();
+  void release_resident() noexcept;
+  bool host_current() const noexcept { return host_current_; }
+  virtual std::vector<TensorPtr> step_inputs() const { return {}; }
+  virtual void refresh_inputs() {}
+
+protected:
+  virtual void check_owner() const {}
+  virtual void on_prepare() {}
+  virtual void on_commit() noexcept {}
+  virtual void on_rollback() noexcept {}
+  virtual void on_checkpoint() noexcept {}
+  virtual void on_restore_checkpoint() noexcept {}
+
+private:
+  bool resident_capable_, resident_ = false, host_current_ = true;
+  bool pending_ = false, pending_resident_ = false;
+  void prepare(bool resident);
+};
+
+class LearningRateState;
+
+struct TrainingRecipe {
+  TensorPtr loss;
+  std::vector<TensorPtr> parameters, gradients, gradient_buffers, step_inputs;
+  std::vector<Assignment> updates;
+  std::vector<std::string> update_labels;
+  std::shared_ptr<StepState> state;
+  bool owns_optimizer_state = false;
+};
+
+// Materialized gradients feed the legacy separate kernels. Symbolic gradients
+// let the program compiler share their graph with the loss and assignments.
+TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
+                              bool materialize_gradients);
+} // namespace detail
+
+// Returns the loss from before the update. Steps compiled from exact SGD/Adam
+// instances retain the optimizer state. Custom subclass hooks require a live
+// optimizer and reject expired owners before execution. Calls are not concurrent.
+class TrainStep {
+public:
+  float operator()();
+
+private:
+  friend class Optimizer;
+  struct Update {
+    TensorPtr target;
+    Kernel kernel;
+    std::vector<float> next;
+  };
+  std::shared_ptr<detail::StepState> state;
+  Kernel loss;
+  std::vector<Kernel> gradient_kernels;
+  std::vector<TensorPtr> gradient_buffers;
+  std::vector<Update> updates;
+  TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
+};
+
+class Optimizer {
+public:
+  explicit Optimizer(std::vector<TensorPtr> parameters);
+  virtual ~Optimizer() = default;
+  Optimizer(const Optimizer &) = delete;
+  Optimizer &operator=(const Optimizer &) = delete;
+
+  TrainStep compile(const TensorPtr &loss,
+                    const CompileOptions &options = Device::cpu(),
+                    std::source_location where = std::source_location::current());
+  const std::vector<TensorPtr> &parameters() const { return params; }
+
+protected:
+  using Assignment = detail::Assignment;
+  virtual std::vector<Assignment> assignments(const TensorPtr &parameter,
+                                              const TensorPtr &gradient) = 0;
+  virtual void before_update() {}
+
+private:
+  friend class TrainStep;
+  friend class SGD;
+  friend class Adam;
+  friend detail::TrainingRecipe detail::prepare_recipe(Optimizer &, const TensorPtr &, bool);
+  std::vector<TensorPtr> params;
+  std::shared_ptr<void> lifetime;
+  std::shared_ptr<detail::StepState> execution_state;
+};
+
+class SGD : public Optimizer {
+public:
+  explicit SGD(std::vector<TensorPtr> parameters, float lr = 0.001f);
+  ~SGD() override;
+  // Read on every host or resident step; changing it does not recompile.
+  float lr;
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &parameter,
+                                      const TensorPtr &gradient) override;
+
+private:
+  std::shared_ptr<detail::LearningRateState> state;
+};
+
+class Adam : public Optimizer {
+public:
+  explicit Adam(std::vector<TensorPtr> parameters, float lr = 0.001f,
+                float b1 = 0.9f, float b2 = 0.999f, float eps = 1e-8f);
+  ~Adam() override;
+  // Read on every host or resident step; changing it does not recompile.
+  float lr;
+  int steps() const;
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &parameter,
+                                      const TensorPtr &gradient) override;
+  void before_update() override;
+
+private:
+  float b1, b2, eps;
+  struct State;
+  std::shared_ptr<State> state;
+};
+} // namespace nn
+
+#endif

@@ -1,8 +1,8 @@
 #include "viz/trace.hpp"
 #include "viz/server.hpp"
-#include "graph.hpp"
-#include "linearize.hpp"
-#include "schedule.hpp"
+#include "compiler/graph.hpp"
+#include "compiler/linearize.hpp"
+#include "compiler/schedule.hpp"
 #include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
 #include <algorithm>
 #include <atomic>

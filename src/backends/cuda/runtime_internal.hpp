@@ -2,7 +2,7 @@
 #define CUDA_RUNTIME_INTERNAL_HPP
 
 #include "backends/cuda/device.hpp"
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include <cstdint>
 #include <memory>

@@ -1,7 +1,7 @@
 #ifndef SCRATCH_PLAN_HPP
 #define SCRATCH_PLAN_HPP
 
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include <optional>
 #include <span>
 #include <vector>

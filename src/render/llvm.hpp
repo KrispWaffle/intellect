@@ -1,8 +1,8 @@
 #ifndef CODEGEN_LLVM_HPP
 #define CODEGEN_LLVM_HPP
 
-#include "../linearize.hpp"
-#include "codegen.hpp"
+#include "compiler/linearize.hpp"
+#include "render/codegen.hpp"
 #include <string>
 
 // Plan-aware LLVM IR; same plan rules as generate_c.

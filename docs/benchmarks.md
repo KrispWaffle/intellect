@@ -842,7 +842,7 @@ directions. Final CPU and CUDA code checks passed.
 ### CPU matmul calibration on lyrica
 
 The October 29 and 30, 2026 sweep informed `c_matmul_block_thresholds` and
-`llvm_matmul_block_thresholds` in `src/schedule.cpp`. It compared forced scalar,
+`llvm_matmul_block_thresholds` in `src/compiler/schedule.cpp`. It compared forced scalar,
 block4, and block8 plans with `Default` at PR25 head
 `3cb8440b7c13cc2920f0db98e8485e4b4cd21b2f`. These are calibration measurements
 of that revision. The new automatic policy implementation was not timed.

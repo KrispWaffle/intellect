@@ -1,7 +1,7 @@
 #ifndef CODEGEN_HPP
 #define CODEGEN_HPP
 
-#include "../linearize.hpp"
+#include "compiler/linearize.hpp"
 #include <bit>
 #include <cstdint>
 #include <sstream>

@@ -1,7 +1,7 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
-#include "jit.hpp"
-#include "program_plan.hpp"
+#include "runtime/jit.hpp"
+#include "compiler/program_plan.hpp"
 #include "render/cstyle.hpp"
 #include <algorithm>
 #include <cmath>

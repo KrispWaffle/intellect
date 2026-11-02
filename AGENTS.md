@@ -40,16 +40,20 @@ developer's explicit instructions and preferences take precedence over them.
 
 ## Code map
 
-- `src/tensor.*`, `src/autograd.*`, `src/nn.*`: tensor operations, gradients,
-  and training helpers. `src/intellect.hpp` is the umbrella header.
-- `src/graph.*`, `src/schedule.*`, `src/linearize.*`, `src/kernel.*`: lowering,
-  optimization, stage planning, linearization, and source generation.
+- `src/intellect.hpp` is the umbrella header. Includes are relative to `src/`,
+  for example `#include "compiler/kernel.hpp"`.
+- `src/frontend/`: tensor operations, gradients (`autograd`), and training
+  helpers (`nn`, `resident_training`).
+- `src/compiler/`: graph lowering (`graph`), optimization and stage planning
+  (`schedule`, `program_plan`), linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
   CUDA rendering, runtime, device memory, and tuning.
-- `src/jit.*`, `src/execution.*`, `src/function.*`: native JIT, device-first
-  execution, and traced function replay. `src/main.cpp` owns the CLI;
-  `src/source_runner.*` compiles, caches, and runs C++ files with the toolchain
-  CMake records in `intellect.toml` (`cmake/SourceRunner.cmake`).
+- `src/runtime/`: native JIT, device-first execution, traced function replay,
+  and multi-output program execution.
+- `src/cli/`: the `intellect` command. `main.cpp` dispatches commands;
+  `source_runner.*` compiles, caches, and runs C++ files with the toolchain
+  CMake records in `intellect.toml` (`cmake/SourceRunner.cmake`);
+  `source_capture.*` holds the capture hooks the library calls.
 - `src/viz/`: tracing and the embedded viewer. Edit `viewer.html` here;
   CMake generates its embedded header in the build tree.
 - `tests/`: suites grouped by area, with shared references in `tests/support/`.

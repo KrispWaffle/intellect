@@ -119,8 +119,7 @@ def source_paths():
                    ROOT / 'tests/examples/test_cuda_bench.py',
                    ROOT / 'tests/support/numeric_cases.cpp', ROOT / 'tests/support/numeric_cases.hpp',
                    ROOT / 'tests/support/reference.hpp',
-                   *ROOT.glob('src/*.cpp'), *ROOT.glob('src/*.hpp'),
-                   *ROOT.glob('src/render/*pp'), *ROOT.glob('src/backends/cuda/*pp'),
+                   *ROOT.glob('src/**/*pp'),
                    *ROOT.glob('cmake/**/*.cmake')})
 
 
@@ -266,7 +265,7 @@ def jit_metadata(arguments):
         result = subprocess.run([str(path), '--version'], text=True, capture_output=True, timeout=30)
         compilers[name] = {'path': str(path), 'version': (result.stdout or result.stderr).splitlines()[:1],
                            **digest(path)}
-    runtime = (ROOT / 'src/jit.cpp').read_text()
+    runtime = (ROOT / 'src/runtime/jit.cpp').read_text()
     flags = re.search(r'std::vector<fs::path> args = \{(.*?)\};', runtime, re.S)
     if not flags:
         raise RuntimeError('JIT compiler flag layout changed; update benchmark capture')

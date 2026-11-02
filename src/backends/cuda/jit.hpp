@@ -1,7 +1,7 @@
 #ifndef CUDA_JIT_HPP
 #define CUDA_JIT_HPP
 
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include "backends/cuda/device.hpp"
 #include <chrono>
 #include <filesystem>

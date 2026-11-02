@@ -305,7 +305,7 @@ A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
 
 ```cpp
 #include "intellect.hpp"
-#include "kernel_entry.hpp"
+#include "cli/kernel_entry.hpp"
 
 TensorPtr intellect_kernel() {
     return tensor({3}, {1, 2, 3}) * tensor(2.0f);
@@ -320,7 +320,7 @@ calls. CUDA calls include synchronous transfers. Repeated-output checks do
 not provide an independent numerical reference for a user-supplied kernel.
 Use the existing benchmark targets for controlled performance comparisons.
 
-The CLI force-includes a capture bootstrap and `kernel_entry.hpp`, so an
+The CLI force-includes a capture bootstrap and `cli/kernel_entry.hpp`, so an
 incompatible hook signature fails to compile. It reads the compiled object's symbol
 table to select the program or kernel path. A file defining both uses `main()`.
 

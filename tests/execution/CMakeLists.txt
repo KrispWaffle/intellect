@@ -1,8 +1,8 @@
 # Device-first Kernel wrapper. The configured unit proves execution.hpp stands
 # alone and keeps CUDA SDK headers out of its interface.
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/execution_header.cpp" CONTENT [[
-#include "execution.hpp"
-#include "resident_training.hpp"
+#include "runtime/execution.hpp"
+#include "frontend/resident_training.hpp"
 #if defined(CUDA_VERSION) || defined(__cuda_cuda_h__) || defined(__NVRTC_H__)
 #error "execution.hpp must not include CUDA SDK headers"
 #endif

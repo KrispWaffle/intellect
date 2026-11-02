@@ -2,7 +2,7 @@
 #define VIZ_TRACE_HPP
 
 // Recording hooks for generate() and Kernel; not part of intellect.hpp.
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include "viz/viz.hpp"
 #include <cstdint>
 #include <memory>

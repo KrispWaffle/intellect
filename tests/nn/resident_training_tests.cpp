@@ -1,4 +1,4 @@
-#include "resident_training.hpp"
+#include "frontend/resident_training.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>

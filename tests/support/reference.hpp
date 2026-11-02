@@ -3,7 +3,7 @@
 
 // Independent numeric reference: computes shapes and indices without library helpers.
 
-#include "tensor.hpp"
+#include "frontend/tensor.hpp"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>

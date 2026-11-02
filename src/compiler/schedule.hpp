@@ -1,0 +1,74 @@
+#ifndef SCHEDULE_HPP
+#define SCHEDULE_HPP
+
+#include "compiler/graph.hpp"
+#include <string>
+#include <vector>
+
+enum class BufferRole { Input, Scratch, Output };
+
+// One kernel parameter, in DEFINE_GLOBAL order. Input source is the lowered
+// ARRAY it reads; Scratch and Output source is the node the stage computes.
+struct BufferDescriptor {
+  BufferRole role;
+  std::vector<int> shape;
+  IOpPtr source;
+};
+
+// Baseline and Default keep the scalar evaluation order bit for bit. Fast is
+// Default plus CUDA tree sum/mean reductions, which reassociate additions.
+enum class ScheduleMode { Baseline, Default, Fast };
+enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
+                          CudaTreeReduction };
+
+struct StageSchedule {
+  ScheduleKind kind = ScheduleKind::Scalar;
+  int tile_m = 0;
+  int tile_n = 0;
+  int tile_k = 0;
+  int output_block = 0;
+  int reduction_chunk = 0;
+  int reduction_blocks = 0; // CudaTreeReduction only
+};
+
+struct StagePlan {
+  IOpPtr value;
+  IOpPtr compute;
+  size_t destination_buffer;
+  std::vector<size_t> read_buffers;
+  StageSchedule schedule;
+  std::string reason;
+};
+
+struct KernelPlan {
+  IOpPtr root;
+  std::vector<BufferDescriptor> buffer_specs;
+  std::vector<StagePlan> stages;
+};
+
+// Contiguous view of an ordinary 2D MATMUL (outer M, extent K, inner N) or of
+// a REDUCE over adjacent axes, whose operand is [outer, extent, inner] with
+// output [outer, inner]. Validates the compute and immediate operand metadata;
+// throws for malformed metadata, overflowing shapes or other layouts.
+struct ContiguousLayout {
+  int outer;
+  int extent;
+  int inner;
+};
+ContiguousLayout contiguous_layout(const IOp &compute);
+
+// A CUDA tree reduction gives each output reduction_chunk threads, a power of
+// two from 32 to 1024. One-warp outputs pack output_block = 8 to a block; wider
+// outputs own their block (output_block = 1) and may split their terms across
+// reduction_blocks blocks, a power of two up to 32, whose partials the last
+// block to finish folds in a fixed order. Min/max keep the scalar result bit
+// for bit; sum/mean reassociate the additions.
+StageSchedule tree_reduction_schedule(int threads, int blocks = 1);
+
+KernelPlan plan_stages(const IOpPtr &root, genType backend,
+                       ScheduleMode mode = ScheduleMode::Baseline);
+void validate_plan(const KernelPlan &plan, genType backend);
+std::string schedule_name(ScheduleKind kind);
+std::string pretty_print_plan(const KernelPlan &plan);
+
+#endif

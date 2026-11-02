@@ -1,7 +1,7 @@
-#include "program_plan.hpp"
-#include "schedule_internal.hpp"
-#include "autograd.hpp"
-#include "jit.hpp"
+#include "compiler/program_plan.hpp"
+#include "compiler/schedule_internal.hpp"
+#include "frontend/autograd.hpp"
+#include "runtime/jit.hpp"
 #include "support/check.hpp"
 #include <algorithm>
 #include <bit>

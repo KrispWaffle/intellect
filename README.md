@@ -170,7 +170,7 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 ## Train a model
 
-`gradients()` differentiates an expression, and `nn.hpp` adds initializers,
+`gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
 losses and optimizers on top. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
 

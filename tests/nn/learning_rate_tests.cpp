@@ -1,4 +1,4 @@
-#include "resident_training.hpp"
+#include "frontend/resident_training.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "support/check.hpp"
 #include <algorithm>

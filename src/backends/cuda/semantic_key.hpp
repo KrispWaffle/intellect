@@ -1,7 +1,7 @@
 #ifndef SEMANTIC_KEY_HPP
 #define SEMANTIC_KEY_HPP
 
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include <array>
 #include <cstdint>
 #include <optional>

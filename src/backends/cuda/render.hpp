@@ -2,7 +2,7 @@
 #define CODEGEN_CUDA_HPP
 
 #include "render/codegen.hpp"
-#include "kernel.hpp"
+#include "compiler/kernel.hpp"
 #include <stdexcept>
 
 namespace cuda_detail {

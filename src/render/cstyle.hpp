@@ -1,8 +1,8 @@
 #ifndef CODEGEN_C_HPP
 #define CODEGEN_C_HPP
 
-#include "../linearize.hpp"
-#include "codegen.hpp"
+#include "compiler/linearize.hpp"
+#include "render/codegen.hpp"
 #include <string>
 
 // Plan-aware C source: validates the plan and its scalar lowering, then emits

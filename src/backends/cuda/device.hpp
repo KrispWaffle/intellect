@@ -1,7 +1,7 @@
 #ifndef CUDA_DEVICE_HPP
 #define CUDA_DEVICE_HPP
 
-#include "graph.hpp"
+#include "compiler/graph.hpp"
 #include <memory>
 #include <span>
 #include <vector>

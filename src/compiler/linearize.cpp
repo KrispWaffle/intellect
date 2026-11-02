@@ -1,0 +1,694 @@
+#include "compiler/linearize.hpp"
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <unordered_set>
+#include <utility>
+
+static bool is_binary_op(Op op) {
+  return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV ||
+         op == Op::MINIMUM || op == Op::MAXIMUM || op == Op::CMPLT ||
+         op == Op::CMPEQ;
+}
+
+static bool is_unary_op(Op op) {
+  return op == Op::EXP || op == Op::LOG || op == Op::SQRT;
+}
+
+// Fused loads already broadcast.
+static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
+
+// A REDUCE over no axes is the identity and fuses like an elementwise op.
+static bool is_identity_reduce(const IOp &node) {
+  return node.op == Op::REDUCE && node.reduction.axes.empty();
+}
+
+IOpPtr Linearizer::emit(Op op, Dtype dt,
+                        std::variant<float, std::string, int> arg) {
+  auto node = std::make_shared<IOp>();
+  node->op = op;
+  node->dtype = dt;
+  node->id = alloc_id();
+  node->arg = std::move(arg);
+  iops.push_back(node);
+  return node;
+}
+
+IOpPtr Linearizer::iconst(int value) {
+  for (auto it = int_scopes.rbegin(); it != int_scopes.rend(); ++it) {
+    auto found = it->find(value);
+    if (found != it->end())
+      return found->second;
+  }
+  auto c = emit(Op::CONST, Dtype::INT, value);
+  int_scopes.back()[value] = c;
+  return c;
+}
+
+// Index arithmetic: operands are nonnegative and every result stays below the
+// element count of the buffer it indexes, so nothing overflows an int.
+IOpPtr Linearizer::ibinary(Op op, IOpPtr lhs, IOpPtr rhs) {
+  if (!simplify_indices) {
+    auto node = emit(op, Dtype::INT);
+    node->src = {std::move(lhs), std::move(rhs)};
+    return node;
+  }
+  bool lc = lhs->op == Op::CONST, rc = rhs->op == Op::CONST;
+  int a = lc ? std::get<int>(lhs->arg) : -1;
+  int b = rc ? std::get<int>(rhs->arg) : -1;
+  if (lc && rc && a >= 0 && b >= 0) {
+    long long value = -1;
+    if (op == Op::IADD)
+      value = static_cast<long long>(a) + b;
+    else if (op == Op::IMUL)
+      value = static_cast<long long>(a) * b;
+    else if (b > 0 && op == Op::IDIV)
+      value = a / b;
+    else if (b > 0 && op == Op::IREM)
+      value = a % b;
+    if (value >= 0 && value <= std::numeric_limits<int>::max())
+      return iconst(static_cast<int>(value));
+  }
+  if ((op == Op::IADD && b == 0) ||
+      ((op == Op::IMUL || op == Op::IDIV) && b == 1))
+    return lhs;
+  if ((op == Op::IADD && a == 0) || (op == Op::IMUL && a == 1))
+    return rhs;
+  if ((op == Op::IMUL && (a == 0 || b == 0)) ||
+      (op == Op::IREM && b == 1))
+    return iconst(0);
+  auto key = std::make_tuple(op, lhs->id, rhs->id);
+  for (auto it = index_scopes.rbegin(); it != index_scopes.rend(); ++it) {
+    if (auto found = it->find(key); found != it->end())
+      return found->second;
+  }
+  auto node = emit(op, Dtype::INT);
+  node->src = {std::move(lhs), std::move(rhs)};
+  index_scopes.back()[key] = node;
+  return node;
+}
+
+IOpPtr Linearizer::add_term(IOpPtr sum, IOpPtr term) {
+  return sum ? ibinary(Op::IADD, std::move(sum), std::move(term)) : term;
+}
+
+IOpPtr Linearizer::scale(IOpPtr value, int factor) {
+  return factor == 1 ? value : ibinary(Op::IMUL, std::move(value), iconst(factor));
+}
+
+IOpPtr Linearizer::open_loop(int start, int end) {
+  auto bound = iconst(end);
+  auto loop = emit(Op::LOOP, Dtype::INT, start);
+  loop->src.push_back(bound);
+  int_scopes.emplace_back();
+  index_scopes.emplace_back();
+  return loop;
+}
+
+void Linearizer::close_loop(const IOpPtr &loop) {
+  int_scopes.pop_back();
+  index_scopes.pop_back();
+  auto end = emit(Op::ENDLOOP, Dtype::FLOAT);
+  end->src.push_back(loop);
+}
+
+// Coordinate along dim of dest_shape for the current outer loop index.
+IOpPtr Linearizer::coordinate(size_t dim) {
+  if (coords.size() != dest_shape.size())
+    coords.assign(dest_shape.size(), nullptr);
+  if (coords[dim])
+    return coords[dim];
+  if (dest_shape[dim] == 1)
+    return coords[dim] = iconst(0);
+  int inner = 1;
+  for (size_t d = dim + 1; d < dest_shape.size(); d++)
+    inner *= dest_shape[d];
+  IOpPtr c = loop_var;
+  if (inner != 1)
+    c = ibinary(Op::IDIV, c, iconst(inner));
+  // The leading coordinate is already below its extent.
+  if (dim != 0)
+    c = ibinary(Op::IREM, c, iconst(dest_shape[dim]));
+  return coords[dim] = c;
+}
+
+// Flat index into a buffer of the given shape that broadcasts (right-aligned)
+// to dest_shape, at the current outer loop index.
+IOpPtr Linearizer::broadcast_index(const std::vector<int> &shape) {
+  if (shape == dest_shape)
+    return loop_var;
+  if (auto it = index_cache.find(shape); it != index_cache.end())
+    return it->second;
+  if (shape.size() > dest_shape.size())
+    throw std::logic_error("shape " + shape_to_str(shape) +
+                           " does not broadcast to " +
+                           shape_to_str(dest_shape));
+  size_t lead = dest_shape.size() - shape.size();
+
+  // Without its leading 1s, a shape equal to the trailing destination dims is
+  // indexed by the flat index modulo its size.
+  size_t first = 0;
+  while (first < shape.size() && shape[first] == 1)
+    first++;
+  IOpPtr index;
+  if (std::equal(shape.begin() + first, shape.end(),
+                 dest_shape.begin() + lead + first)) {
+    int n = checked_numel(shape);
+    index = n == checked_numel(dest_shape) ? loop_var
+            : n == 1 ? iconst(0)
+                     : ibinary(Op::IREM, loop_var, iconst(n));
+  } else {
+    auto strides = contiguous_strides(shape);
+    for (size_t j = first; j < shape.size(); j++) {
+      if (shape[j] != 1)
+        index = add_term(index, scale(coordinate(lead + j), strides[j]));
+    }
+    if (!index)
+      index = iconst(0);
+  }
+  index_cache[shape] = index;
+  return index;
+}
+
+// Element of a leaf or of an already computed stage buffer.
+IOpPtr Linearizer::read(const IOpPtr &node, const IOpPtr &index) {
+  if (node->op == Op::CONST)
+    return emit(Op::CONST, Dtype::FLOAT, node->arg);
+  auto &globals = node->op == Op::ARRAY ? cache : stage_global;
+  auto it = globals.find(node.get());
+  if (it == globals.end())
+    throw std::logic_error(op_to_str(node->op) + " id " +
+                           std::to_string(node->id) + " has no DEFINE_GLOBAL");
+  auto load = emit(Op::LOAD, Dtype::FLOAT);
+  load->src = {it->second, index};
+  return load;
+}
+
+void Linearizer::accumulate(Op op, const IOpPtr &acc, const IOpPtr &value) {
+  auto current = emit(Op::READ_ACC, Dtype::FLOAT);
+  current->src.push_back(acc);
+  auto next = emit(op, Dtype::FLOAT);
+  next->src = {current, value};
+  auto write = emit(Op::WRITE_ACC, Dtype::FLOAT);
+  write->src = {acc, next};
+}
+
+IOpPtr Linearizer::define_acc(IOpPtr initial) {
+  auto acc = emit(Op::DEFINE_ACC, Dtype::FLOAT);
+  acc->src.push_back(std::move(initial));
+  return acc;
+}
+
+IOpPtr Linearizer::read_acc(const IOpPtr &acc) {
+  auto value = emit(Op::READ_ACC, Dtype::FLOAT);
+  value->src.push_back(acc);
+  return value;
+}
+
+// Post-order with an explicit stack: operands are emitted left to right before
+// their user, each node once per stage.
+IOpPtr Linearizer::emit_expr(IOpPtr root) {
+  struct Frame {
+    IOp *node;
+    size_t next; // operands already visited
+  };
+  std::vector<Frame> frames;
+  std::vector<IOpPtr> values;
+  auto visit = [&](const IOpPtr &node) {
+    auto it = expr_cache.find(node.get());
+    if (it != expr_cache.end()) {
+      values.push_back(it->second);
+      return;
+    }
+    IOpPtr result;
+    if (node->op == Op::CONST) {
+      result = emit(Op::CONST, Dtype::FLOAT, node->arg);
+    } else if ((node != root && stage_global.count(node.get())) ||
+               node->op == Op::ARRAY) {
+      result = read(node, broadcast_index(node->shape));
+    } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
+               node->op == Op::WHERE ||
+               is_identity_reduce(*node) || is_expand(*node)) {
+      frames.push_back({node.get(), 0});
+      return;
+    } else {
+      throw std::logic_error("cannot fuse " + op_to_str(node->op) + " id " +
+                             std::to_string(node->id));
+    }
+    expr_cache[node.get()] = result;
+    values.push_back(result);
+  };
+
+  visit(root);
+  while (!frames.empty()) {
+    IOp *node = frames.back().node;
+    if (frames.back().next < node->src.size()) {
+      visit(node->src[frames.back().next++]);
+      continue;
+    }
+    frames.pop_back();
+    IOpPtr result;
+    if (node->op == Op::REDUCE || is_expand(*node)) {
+      result = std::move(values.back());
+      values.pop_back();
+    } else if (is_unary_op(node->op)) {
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {std::move(values.back())};
+      values.pop_back();
+    } else if (node->op == Op::WHERE) {
+      IOpPtr rhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr lhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr condition = std::move(values.back());
+      values.pop_back();
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {condition, lhs, rhs};
+    } else {
+      IOpPtr rhs = std::move(values.back());
+      values.pop_back();
+      IOpPtr lhs = std::move(values.back());
+      values.pop_back();
+      result = emit(node->op, Dtype::FLOAT);
+      result->src = {lhs, rhs};
+    }
+    expr_cache[node] = result;
+    values.push_back(result);
+  }
+  return values.back();
+}
+
+// Evaluate a prologue in its input shape. Each reduction step (including a
+// min/max seed) has its own expression/index caches; the row epilogue retains
+// the outer context. Materialized operands keep the original load lowering.
+IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
+  if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
+    return read(node, index);
+  class ExpressionScope {
+    Linearizer &lin;
+    std::vector<int> shape;
+    IOpPtr index;
+    std::vector<IOpPtr> coords;
+    std::map<std::vector<int>, IOpPtr> indices;
+    std::unordered_map<IOp *, IOpPtr> exprs;
+
+    void swap() noexcept {
+      lin.dest_shape.swap(shape);
+      lin.loop_var.swap(index);
+      lin.coords.swap(coords);
+      lin.index_cache.swap(indices);
+      lin.expr_cache.swap(exprs);
+    }
+
+  public:
+    ExpressionScope(Linearizer &lin, const std::vector<int> &shape, const IOpPtr &index)
+        : lin(lin), shape(shape), index(index) {
+      // Finish allocating the new context before changing the outer one.
+      swap();
+    }
+    ExpressionScope(const ExpressionScope &) = delete;
+    ExpressionScope &operator=(const ExpressionScope &) = delete;
+    ~ExpressionScope() { swap(); }
+  } scope(*this, node->shape, index);
+  return emit_expr(node);
+}
+
+// One output element of a REDUCE, inside the outer loop over its result.
+// Inputs are combined in row-major order of the reduced coordinates.
+IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
+  const IOpPtr &x = node->src[0];
+  const auto &shape = x->shape;
+  const auto &axes = node->reduction.axes;
+  ReduceKind kind = node->reduction.kind;
+  int count = reduction_size(shape, axes);
+  auto strides = contiguous_strides(shape);
+
+  std::vector<bool> reduced(shape.size(), false);
+  for (int a : axes)
+    reduced[a] = true;
+  IOpPtr base;
+  size_t out_dim = 0;
+  for (size_t j = 0; j < shape.size(); j++) {
+    if (reduced[j] && !node->reduction.keepdims)
+      continue;
+    if (!reduced[j] && shape[j] != 1)
+      base = add_term(base, scale(coordinate(out_dim), strides[j]));
+    out_dim++;
+  }
+
+  if (count == 0) {
+    if (kind == ReduceKind::Sum)
+      return emit(Op::CONST, Dtype::FLOAT, 0.0f);
+    if (kind == ReduceKind::Mean)
+      return emit(Op::CONST, Dtype::FLOAT,
+                  std::numeric_limits<float>::quiet_NaN());
+    throw std::logic_error(op_to_str(node->op) + " id " +
+                           std::to_string(node->id) +
+                           " has an empty domain and no identity");
+  }
+
+  bool contiguous = true;
+  for (size_t q = 1; q < axes.size(); q++)
+    contiguous = contiguous && axes[q] == axes[q - 1] + 1;
+  // Index of reduction step r (an INT value) within the operand.
+  auto index_at = [&](const IOpPtr &r) {
+    IOpPtr offset;
+    if (contiguous) {
+      // A run of adjacent axes is one contiguous block per output element.
+      offset = scale(r, strides[axes.back()]);
+    } else {
+      int inner = 1;
+      for (size_t q = axes.size(); q-- > 0;) {
+        int a = axes[q];
+        if (shape[a] != 1) {
+          IOpPtr c = r;
+          if (inner != 1)
+            c = ibinary(Op::IDIV, c, iconst(inner));
+          if (q != 0)
+            c = ibinary(Op::IREM, c, iconst(shape[a]));
+          offset = add_term(offset, scale(c, strides[a]));
+        }
+        inner *= shape[a];
+      }
+      if (!offset)
+        offset = iconst(0);
+    }
+    return base ? ibinary(Op::IADD, base, offset) : offset;
+  };
+
+  IOpPtr acc;
+  if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
+    acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+    auto r = open_loop(0, count);
+    accumulate(Op::ADD, acc, emit_expr_at(x, index_at(r)));
+    close_loop(r);
+  } else {
+    // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
+    acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
+    if (count > 1) {
+      auto r = open_loop(1, count);
+      accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
+                 emit_expr_at(x, index_at(r)));
+      close_loop(r);
+    }
+  }
+  IOpPtr value = read_acc(acc);
+  if (kind == ReduceKind::Mean) {
+    auto divisor = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(count));
+    auto mean = emit(Op::DIV, Dtype::FLOAT);
+    mean->src = {value, divisor};
+    value = mean;
+  }
+  return value;
+}
+
+// One output element of a MATMUL, inside the outer loop over its result:
+// +0, then acc + a*b for k ascending, with separate multiply and add.
+IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
+  const IOpPtr &a = node->src[0];
+  const IOpPtr &b = node->src[1];
+  // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1].
+  std::vector<int> sa = a->shape, sb = b->shape;
+  if (sa.size() == 1)
+    sa.insert(sa.begin(), 1);
+  if (sb.size() == 1)
+    sb.push_back(1);
+  int m = sa[sa.size() - 2], k = sa.back(), n = sb.back();
+  std::vector<int> batch_a(sa.begin(), sa.end() - 2);
+  std::vector<int> batch_b(sb.begin(), sb.end() - 2);
+  std::vector<int> batch = broadcast_shape(batch_a, batch_b);
+  if (k == 0)
+    return emit(Op::CONST, Dtype::FLOAT, 0.0f);
+
+  // The dropped dimensions have extent 1, so the flat output index is the
+  // same over the unsqueezed [batch..., M, N] shape.
+  dest_shape = batch;
+  dest_shape.push_back(m);
+  dest_shape.push_back(n);
+  coords.clear();
+
+  auto batch_offset = [&](const std::vector<int> &dims,
+                          const std::vector<int> &full) {
+    auto strides = contiguous_strides(full);
+    size_t lead = batch.size() - dims.size();
+    IOpPtr offset;
+    for (size_t j = 0; j < dims.size(); j++) {
+      if (dims[j] != 1)
+        offset = add_term(offset, scale(coordinate(lead + j), strides[j]));
+    }
+    return offset;
+  };
+  IOpPtr base_a = batch_offset(batch_a, sa);
+  if (m != 1)
+    base_a = add_term(base_a, scale(coordinate(batch.size()), k));
+  IOpPtr base_b = batch_offset(batch_b, sb);
+  if (n != 1)
+    base_b = add_term(base_b, coordinate(batch.size() + 1));
+
+  auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+  auto r = open_loop(0, k);
+  IOpPtr index_a = base_a ? ibinary(Op::IADD, base_a, r) : r;
+  IOpPtr step_b = scale(r, n);
+  IOpPtr index_b = base_b ? ibinary(Op::IADD, base_b, step_b) : step_b;
+  IOpPtr lhs = read(a, index_a);
+  IOpPtr rhs = read(b, index_b);
+  auto product = emit(Op::MUL, Dtype::FLOAT);
+  product->src = {lhs, rhs};
+  accumulate(Op::ADD, acc, product);
+  close_loop(r);
+  return read_acc(acc);
+}
+
+// One output element of a RESHAPE or PERMUTE.
+IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
+  const IOpPtr &x = node->src[0];
+  if (node->op == Op::RESHAPE)
+    return read(x, loop_var);
+  auto strides = contiguous_strides(x->shape);
+  IOpPtr index;
+  for (size_t d = 0; d < node->shape.size(); d++) {
+    int axis = node->permutation[d];
+    if (x->shape[axis] != 1)
+      index = add_term(index, scale(coordinate(d), strides[axis]));
+  }
+  return read(x, index ? index : iconst(0));
+}
+
+// Writes every element of node's result to global; nothing for empty results.
+void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
+  const auto &node = plan.value;
+  int numel = checked_numel(node->shape);
+  if (numel == 0)
+    return;
+  simplify_indices = plan.compute != plan.value && plan.compute;
+  simplify_indices = simplify_indices ||
+                     plan.schedule.kind == ScheduleKind::CudaMatmul;
+  expr_cache.clear();
+  index_cache.clear();
+  coords.clear();
+  dest_shape = node->shape;
+  loop_var = open_loop(0, numel);
+  size_t begin = iops.size() - 1;
+
+  IOpPtr value;
+  if (plan.compute) {
+    value = plan.compute->op == Op::MATMUL   ? emit_matmul(plan.compute)
+            : plan.compute->op == Op::REDUCE ? emit_reduce(plan.compute)
+                                             : emit_movement(plan.compute);
+    if (plan.compute != node) {
+      // Vector promotion changes matmul's coordinates, not the epilogue's.
+      dest_shape = node->shape;
+      coords.clear();
+      index_cache.clear();
+      expr_cache[plan.compute.get()] = value;
+      value = emit_expr(node);
+    }
+  } else {
+    value = emit_expr(node);
+  }
+  auto store = emit(Op::STORE, Dtype::FLOAT);
+  store->src = {global, loop_var, value};
+  close_loop(loop_var);
+  StageDescriptor stage{loop_var, static_cast<size_t>(std::get<int>(global->arg)),
+                        static_cast<size_t>(numel), begin, iops.size(), {}, {}};
+  std::unordered_set<IOp *> dependencies;
+  std::unordered_set<size_t> reads;
+  // Every instruction is a root; external operands are program-scope leaves.
+  for (size_t i = begin; i < iops.size(); i++) {
+    for (const auto &s : iops[i]->src) {
+      if (s->id < loop_var->id && dependencies.insert(s.get()).second)
+        stage.external_dependencies.push_back(s);
+    }
+    if (iops[i]->op == Op::LOAD)
+      reads.insert(static_cast<size_t>(std::get<int>(iops[i]->src[0]->arg)));
+  }
+  std::sort(stage.external_dependencies.begin(), stage.external_dependencies.end(),
+            [](const IOpPtr &a, const IOpPtr &b) { return a->id < b->id; });
+  stage.read_buffers.assign(reads.begin(), reads.end());
+  std::sort(stage.read_buffers.begin(), stage.read_buffers.end());
+  stage_specs.push_back(std::move(stage));
+  loop_var = nullptr;
+}
+
+void Linearizer::linearize(IOpPtr root) {
+  linearize(plan_stages(root, genType::C));
+}
+
+void Linearizer::linearize(const KernelPlan &plan) {
+  // CPU output blocks are legal for C and LLVM alike, so C stands for both.
+  bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
+                          [](const StagePlan &stage) {
+                            return stage.schedule.kind == ScheduleKind::CudaMatmul ||
+                                   stage.schedule.kind == ScheduleKind::CudaReduction ||
+                                   stage.schedule.kind == ScheduleKind::CudaTreeReduction;
+                          });
+  validate_plan(plan, cuda ? genType::CUDA : genType::C);
+  lowered_plan = {};
+  lowered_iops.clear();
+  lowered_sources.clear();
+  iops.clear();
+  buffers.clear();
+  buffer_specs.clear();
+  stage_specs.clear();
+  cache.clear();
+  stage_global.clear();
+  expr_cache.clear();
+  index_cache.clear();
+  coords.clear();
+  dest_shape.clear();
+  int_scopes.assign(1, {});
+  index_scopes.assign(1, {});
+  simplify_indices = false;
+  loop_var = nullptr;
+  next_id = 0;
+
+  buffer_specs = plan.buffer_specs;
+  for (const auto &spec : buffer_specs)
+    if (spec.role == BufferRole::Input)
+      buffers.push_back(spec.source);
+
+  for (size_t i = 0; i < buffer_specs.size(); i++) {
+    auto g = emit(Op::DEFINE_GLOBAL, Dtype::FLOAT, static_cast<int>(i));
+    auto &spec = buffer_specs[i];
+    if (spec.role == BufferRole::Input)
+      cache[spec.source.get()] = g;
+    else
+      stage_global[spec.source.get()] = g;
+  }
+
+  for (const auto &stage : plan.stages)
+    emit_stage(stage, stage_global.at(stage.value.get()));
+
+  // IOp fields are public and mutable; pointer identity alone cannot detect staleness.
+  std::vector<IOpPtr> stack{plan.root};
+  std::unordered_set<const IOp *> seen;
+  while (!stack.empty()) {
+    auto node = std::move(stack.back());
+    stack.pop_back();
+    if (!seen.insert(node.get()).second)
+      continue;
+    lowered_sources.push_back({node, node->id, intern_key(node)});
+    for (const auto &s : node->src)
+      stack.push_back(s);
+  }
+  for (const auto &node : iops)
+    lowered_sources.push_back({node, node->id, intern_key(node)});
+  lowered_iops = iops;
+  lowered_plan = plan;
+}
+
+std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
+                                              const Linearizer &lin) {
+  const auto &original = lin.lowered_plan;
+  if (!original.root || plan.root != original.root ||
+      plan.buffer_specs.size() != original.buffer_specs.size() ||
+      lin.buffer_specs.size() != original.buffer_specs.size() ||
+      plan.stages.size() != original.stages.size() || lin.iops != lin.lowered_iops)
+    throw std::logic_error("scalar lowering has a different source plan or IR");
+  size_t inputs = 0;
+  for (size_t i = 0; i < original.buffer_specs.size(); i++) {
+    const auto &expected = original.buffer_specs[i];
+    for (const auto *actual : {&plan.buffer_specs[i], &lin.buffer_specs[i]})
+      if (actual->role != expected.role || actual->shape != expected.shape ||
+          actual->source != expected.source)
+        throw std::logic_error("scalar lowering disagrees with plan buffer contract");
+    if (expected.role == BufferRole::Input) {
+      if (inputs >= lin.buffers.size() || lin.buffers[inputs] != expected.source)
+        throw std::logic_error("scalar lowering has different input sources");
+      inputs++;
+    }
+  }
+  if (inputs != lin.buffers.size())
+    throw std::logic_error("scalar lowering has different input coverage");
+  for (const auto &[node, id, key] : lin.lowered_sources)
+    if (node->id != id || intern_key(node) != key)
+      throw std::logic_error("scalar lowering source or instruction was mutated");
+  std::vector<const StagePlan *> result;
+  for (size_t i = 0; i < plan.stages.size(); i++) {
+    const auto &stage = plan.stages[i];
+    const auto &expected = original.stages[i];
+    const auto &s = stage.schedule, &e = expected.schedule;
+    if (stage.value != expected.value || stage.compute != expected.compute ||
+        stage.destination_buffer != expected.destination_buffer ||
+        stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
+        s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
+        s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk ||
+        s.reduction_blocks != e.reduction_blocks)
+      throw std::logic_error("scalar lowering has a different stage source or schedule");
+    auto count = static_cast<size_t>(checked_numel(stage.value->shape));
+    if (!count)
+      continue;
+    if (result.size() == lin.stage_specs.size())
+      throw std::logic_error("scalar lowering lost a stage");
+    const auto &scalar = lin.stage_specs[result.size()];
+    if (scalar.destination_buffer != stage.destination_buffer ||
+        scalar.output_numel != count || scalar.read_buffers != stage.read_buffers)
+      throw std::logic_error("scalar lowering disagrees with stage plan");
+    result.push_back(&stage);
+  }
+  if (result.size() != lin.stage_specs.size())
+    throw std::logic_error("scalar lowering has an unplanned stage");
+  return result;
+}
+
+std::string Linearizer::pretty_print() const {
+  std::ostringstream oss;
+  int indent = 0;
+
+  for (auto &u : iops) {
+    if (u->op == Op::ENDLOOP) {
+      indent = std::max(0, indent - 1);
+    }
+
+    std::string pad(indent * 2, ' ');
+    oss << pad << "%" << u->id << " = " << op_to_str(u->op);
+
+    if (std::holds_alternative<int>(u->arg)) {
+      int v = std::get<int>(u->arg);
+      if (v != 0 || u->op == Op::CONST || u->op == Op::DEFINE_GLOBAL ||
+          u->op == Op::LOOP) {
+        oss << " " << v;
+      }
+    } else if (std::holds_alternative<float>(u->arg)) {
+      oss << " " << std::get<float>(u->arg);
+    }
+
+    if (!u->src.empty()) {
+      oss << " (";
+      for (size_t i = 0; i < u->src.size(); i++) {
+        if (i > 0)
+          oss << ", ";
+        oss << "%" << u->src[i]->id;
+      }
+      oss << ")";
+    }
+
+    oss << "\n";
+
+    if (u->op == Op::LOOP) {
+      indent++;
+    }
+  }
+
+  return oss.str();
+}

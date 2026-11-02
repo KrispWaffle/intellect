@@ -1,0 +1,60 @@
+#ifndef JIT_HPP
+#define JIT_HPP
+
+#include "compiler/kernel.hpp"
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <source_location>
+#include <span>
+#include <vector>
+
+struct JitOptions {
+  // Executable path or name, not a shell command. Empty uses the configured
+  // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
+  std::filesystem::path compiler;
+  std::filesystem::path work_root; // empty => current_path()/".intellect-jit"
+  std::chrono::milliseconds compile_timeout{60000};
+  bool keep_artifacts = false;
+};
+
+// Compiles and loads a native module in an owned directory below work_root.
+// Generated code runs with the host process's permissions.
+//
+// Input indices are binding argument_index values. Tensor inputs are retained;
+// borrowed spans must remain valid until reset/rebind or the last run.
+// Each run allocates scratch. Do not run or rebind one kernel concurrently.
+class JitKernel {
+public:
+  // where names the caller in `intellect inspect`, `profile`, and `bench`.
+  static JitKernel compile(GeneratedKernel kernel, const JitOptions & = {},
+                           std::source_location where = std::source_location::current());
+  static JitKernel compile(const std::shared_ptr<Tensor> &output,
+                           const GenerateOptions & = {},
+                           const JitOptions & = {},
+                           std::source_location where = std::source_location::current());
+  ~JitKernel() noexcept;
+  JitKernel(JitKernel &&) noexcept;
+  JitKernel &operator=(JitKernel &&) noexcept;
+  JitKernel(const JitKernel &) = delete;
+  JitKernel &operator=(const JitKernel &) = delete;
+
+  // Accessing bindings or executing a moved-from kernel throws std::logic_error.
+  const GeneratedKernel &generated() const;
+  void bind_input(size_t argument_index, std::span<const float> values);
+  void bind_input(size_t argument_index, std::shared_ptr<const Tensor> input);
+  void reset_inputs();
+  // output must hold exactly the output binding's numel and must not overlap
+  // any active input.
+  void run_into(std::span<float> output) const;
+  std::vector<float> run() const;
+
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit JitKernel(std::unique_ptr<Impl> impl);
+  const Impl &checked() const;
+};
+
+#endif

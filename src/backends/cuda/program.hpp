@@ -2,8 +2,8 @@
 #define CUDA_PROGRAM_HPP
 
 #include "backends/cuda/jit.hpp"
-#include "program_plan.hpp"
-#include "../../program.hpp"
+#include "compiler/program_plan.hpp"
+#include "runtime/program.hpp"
 #include <memory>
 #include <span>
 #include <utility>

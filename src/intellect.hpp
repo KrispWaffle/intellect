@@ -1,22 +1,22 @@
 #ifndef INTELLECT_HPP
 #define INTELLECT_HPP
 
-#include "tensor.hpp"
-#include "graph.hpp"
-#include "schedule.hpp"
-#include "linearize.hpp"
+#include "frontend/tensor.hpp"
+#include "compiler/graph.hpp"
+#include "compiler/schedule.hpp"
+#include "compiler/linearize.hpp"
 #include "render/asm.hpp"
 #include "render/cstyle.hpp"
 #include "render/llvm.hpp"
-#include "kernel.hpp"
-#include "jit.hpp"
+#include "compiler/kernel.hpp"
+#include "runtime/jit.hpp"
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
-#include "execution.hpp"
-#include "function.hpp"
-#include "autograd.hpp"
-#include "nn.hpp"
-#include "resident_training.hpp"
+#include "runtime/execution.hpp"
+#include "runtime/function.hpp"
+#include "frontend/autograd.hpp"
+#include "frontend/nn.hpp"
+#include "frontend/resident_training.hpp"
 #include "viz/viz.hpp"
 
 

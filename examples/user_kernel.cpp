@@ -1,5 +1,5 @@
 #include "intellect.hpp"
-#include "kernel_entry.hpp"
+#include "cli/kernel_entry.hpp"
 
 TensorPtr intellect_kernel() {
   auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});

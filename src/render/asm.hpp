@@ -1,8 +1,8 @@
 #ifndef CODEGEN_ASM_HPP
 #define CODEGEN_ASM_HPP
 
-#include "../linearize.hpp"
-#include "codegen.hpp"
+#include "compiler/linearize.hpp"
+#include "render/codegen.hpp"
 #include <string>
 #include <unordered_map>
 #include <vector>
