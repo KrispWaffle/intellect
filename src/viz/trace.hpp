@@ -52,7 +52,7 @@ struct ProfileRow {
   std::uint64_t id = 0, last = 0, calls = 0, failures = 0;
   double total_us = 0, min_us = 0, max_us = 0;
 };
-// Replaces the trace's profile, which the viewer's Hotspots tab ranks.
+// Replaces the trace's profile, which the viewer's Hotspots view ranks.
 void profiled(std::vector<ProfileRow> rows);
 
 // Serves a trace saved as JSON, using VIZ_PORT and VIZ_BROWSER like the

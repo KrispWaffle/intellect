@@ -157,7 +157,7 @@ For graph-only targets (not main() programs):
 Run normally and summarize observed calls and elapsed time, slowest first.
 Calls are never repeated for profiling. Resident training is supported.
 Program output goes to stderr. Compilation is outside execution timing.
-With --viz, it then opens the viewer with kernels ranked by total time.
+With --viz, it then opens the profiler timeline; Hotspots ranks kernels by total time.
 
 For graph-only targets (not main() programs):
 )";

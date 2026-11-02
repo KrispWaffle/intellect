@@ -544,8 +544,9 @@ empty Programs are not reported individually. These limits are explicit in the
 ## Hotspots and source locations follow-up
 
 `intellect profile program.cpp --viz` now prints the profile and then serves
-the viewer's **Profiler** tab on a **Hotspots** view, which ranks each profile section by total
-time and links each row to the kernel's graph and generated code. Reports
+the viewer's **Profiler** tab on its **Timeline** view. The **Hotspots** view
+ranks each profile section by total time and links each row to the kernel's
+graph and generated code. Reports
 name the line that compiled each kernel.
 
 Choices:

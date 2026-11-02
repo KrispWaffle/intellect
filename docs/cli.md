@@ -52,7 +52,7 @@ With `emit`, `bench`, `inspect`, or `profile`, `--viz` first prints the
 command's output, then serves the viewer until Ctrl+C. A nonzero program exit
 serves nothing. Set `VIZ_PATH` to write the trace instead.
 `intellect profile program.cpp --viz` opens the viewer's **Profiler** tab on its
-**Hotspots** view;
+**Timeline** view;
 see [finding slow kernels](#finding-slow-kernels).
 See [visualizing compilation](viz.md) for trace contents and limitations.
 
@@ -230,8 +230,8 @@ intellect profile train.cpp --viz
 ```
 
 This prints the profile, then opens the viewer's **Profiler** tab on its
-**Hotspots** view. Each
-section of the profile becomes a table ranked by total time, with each row's
+**Timeline** view. Switch to **Hotspots** for the ranking. Each section of the
+profile becomes a table ranked by total time, with each row's
 source location and share of that section's time. Click a kernel to see its
 graph and shapes, or **code** for its generated source. The kernel details list
 the same timings. The ranking uses the profile's aggregate counts, so it covers

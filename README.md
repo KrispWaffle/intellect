@@ -239,7 +239,8 @@ VIZ=1 ./build/debug/examples/spiral
 intellect examples/program_kernel.cpp --viz
 ```
 
-Press Ctrl+C to stop it. Set `VIZ_PATH=out.html` to write the page to a file
+Click **Download** to save the viewer and trace for later, or press Ctrl+C to
+stop the server. Set `VIZ_PATH=out.html` to write the page to a file
 instead. `viz::enable()`, `viz::Scope`, `viz::serve()` and `viz::save()` do the
 same from code. See [visualizing compilation](docs/viz.md).
 
@@ -269,8 +270,9 @@ The [CLI guide](docs/cli.md#unified-cli-prototype) describes kernel files,
 argument forwarding, caching, and the prototype's limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
 normal calls without replaying them, including resident training; with `--viz`
-it opens the viewer with kernels ranked by time. Reports name the source line
-that compiled each kernel, such as `train.cpp:12`. `doctor`
+it opens the viewer's profiler timeline, with a Hotspots view ranking kernels
+by time. Reports name the source line that compiled each kernel, such as
+`train.cpp:12`. `doctor`
 checks the recorded local setup without compiling a probe.
 Inspection, profiling, and kernel benchmarks show readable tables in a terminal
 and CSV when piped. Use `--format table` or `--format csv` before the target to choose.

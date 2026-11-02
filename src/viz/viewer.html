@@ -272,6 +272,7 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
   <div id="summary"></div>
   <div class="actions">
     <label class="btn" title="Open a trace .json or a saved viewer .html">Open trace<input id="file" type="file" accept=".json,.html,.htm" hidden></label>
+    <button class="btn" id="download" title="Download this viewer and trace as a self-contained HTML file" disabled>Download</button>
     <button class="btn" id="theme" title="Switch between automatic, light and dark themes">Theme: auto</button>
     <button class="btn" id="help" title="Keyboard shortcuts (?)">?</button>
   </div>
@@ -291,8 +292,8 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 
 <main id="profiler-view" hidden>
   <div id="prof-switch" hidden><div class="tabs" role="tablist">
-    <button role="tab" id="view-hotspots" aria-selected="true">Hotspots</button>
-    <button role="tab" id="view-timeline" aria-selected="false">Timeline</button>
+    <button role="tab" id="view-timeline" aria-selected="true">Timeline</button>
+    <button role="tab" id="view-hotspots" aria-selected="false">Hotspots</button>
   </div></div>
   <div id="timeline-view">
   <div class="tiles" id="tiles"></div>
@@ -335,6 +336,9 @@ body.dragging::after { content: "Drop a trace .json or viewer .html"; position: 
 <script>
 (() => {
 'use strict';
+
+// Keep the unrendered page so downloads do not include generated UI or caches.
+const savedPage = document.documentElement.cloneNode(true);
 
 // ---------------------------------------------------------------- helpers
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -515,7 +519,7 @@ function readHash() {
   const tab = p.get('tab');
   if (tab === 'kernels' || tab === 'profiler') S.tab = tab;
   else if (!tab && T.profile.length) S.tab = 'profiler';
-  if (p.get('view') === 'timeline' || !T.profile.length) prof.view = 'timeline';
+  prof.view = p.get('view') === 'hotspots' && T.profile.length ? 'hotspots' : 'timeline';
   const k = T.byId.get(Number(p.get('k')));
   if (k) {
     S.kernel = k.index;
@@ -1990,16 +1994,27 @@ function summaryText() {
 }
 
 function load(trace) {
+  // prepare() adds circular links between kernels, profile rows and events.
+  savedPage.querySelector('#trace').textContent = JSON.stringify(trace).replace(/</g, '\\u003c');
   T = prepare(trace);
   S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null;
   prof.ready = false; prof.selected = prof.hover = null; prof.focusKernel = null;
-  prof.view = T.profile.length ? 'hotspots' : 'timeline';
   readHash();
   $('#summary').textContent = summaryText();
   if (!T.kernels.length && T.events.length) S.tab = 'profiler';
   switchTab(S.tab);
   renderSidebar();
   renderStep();
+  $('#download').disabled = false;
+}
+
+function downloadViewer() {
+  const url = URL.createObjectURL(new Blob(['<!doctype html>\n', savedPage.outerHTML], { type: 'text/html;charset=utf-8' }));
+  const link = h('a', { href: url, download: 'intellect-viz.html' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function openFile(file) {
@@ -2012,6 +2027,7 @@ for (const view of ['hotspots', 'timeline'])
   $('#view-' + view).addEventListener('click', () => { prof.view = view; hideTip(); renderProfiler(); writeHash(); });
 $('#filter').addEventListener('input', e => { S.filter = e.target.value; renderSidebar(); });
 $('#file').addEventListener('change', e => { if (e.target.files[0]) openFile(e.target.files[0]); e.target.value = ''; });
+$('#download').addEventListener('click', downloadViewer);
 $('#theme').addEventListener('click', () => {
   themePref = THEMES[(THEMES.indexOf(themePref) + 1) % THEMES.length];
   try { localStorage.setItem('intellect-viz-theme', themePref); } catch {}

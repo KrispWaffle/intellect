@@ -42,6 +42,12 @@ press Ctrl+C. The server only listens on 127.0.0.1. These variables adjust it:
 `VIZ=0` or an unset `VIZ` leaves tracing off. The server also answers
 `/trace.json` with the raw trace.
 
+Click **Download** in the viewer to save the loaded trace and viewer together
+as `intellect-viz.html`. Open that file in your browser later to inspect the run
+without rerunning the program or keeping the server running. The file works
+offline and includes the profile when recorded. If you load a different run
+with **Open trace** or drag and drop, **Download** saves that run.
+
 To control recording from code instead:
 
 ```cpp
@@ -98,13 +104,13 @@ shape, argument, input values, sources and users. Drag to pan, scroll to zoom,
 and double-click the background or press `f` to fit the whole graph.
 
 With `intellect profile program.cpp --viz`, the page opens on the **Profiler**
-tab's **Hotspots** view. It ranks the profile's kernels by total time, one
-table per section of the [profile report](cli.md#profiling-normal-execution),
+tab's **Timeline** view. Switch to **Hotspots** to rank the profile's kernels
+by total time, one table per section of the [profile report](cli.md#profiling-normal-execution),
 with each row's source location, calls, total, mean, minimum and maximum time,
 and share of its section. Click a row to open that kernel's graph, or **code**
 for its generated source. The kernel list then shows each profiled kernel's
 total, and its details list its profile rows. Program and resident rows open
-their first stage. **Timeline** switches to the timeline described next;
+their first stage. **Timeline** returns to the timeline described next;
 traces without a profile show only the timeline.
 
 The **Profiler** tab's timeline has a lane per device: `host` holds

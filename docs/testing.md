@@ -198,7 +198,8 @@ that the helpers reject bad registrations and set the documented properties.
   equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
   server over HTTP. `viz.layout` runs the viewer's layout code under Node.js
   when it is installed, and `viz.profile` its mapping and ranking of profile
-  rows. `example.viz` writes the viewer page.
+  rows. `viz.download` checks downloaded trace round trips, script escaping and
+  the default profiler view. `example.viz` writes the viewer page.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
   through the native JIT with input rebinding and source mutants.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
@@ -362,7 +363,7 @@ show the Run workflow button.
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
 groups cannot skip, and turn examples off. Each job runs the whole registered
-suite, including `deep.*`, the CUDA source checks and the `viz.layout` and `viz.profile` Node.js tests (the job
+suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
 fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
