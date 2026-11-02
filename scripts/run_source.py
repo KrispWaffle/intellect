@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 
 
@@ -126,6 +127,68 @@ def cache_record(path):
     return saved
 
 
+def print_cache(root, rows):
+    width = max(40, min(100, shutil.get_terminal_size((100, 24)).columns))
+
+    def clean(value):
+        return str(value).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+
+    def line(value, indent=""):
+        print(textwrap.fill(clean(value), width, initial_indent=indent,
+                            subsequent_indent=indent, break_on_hyphens=False))
+
+    def size(value):
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if value < 1024 or unit == "TiB":
+                return f"{value:.0f} B" if unit == "B" else f"{value:.1f} {unit}"
+            value /= 1024
+
+    def source_path(value):
+        if value == "unknown":
+            return "Source unknown"
+        try:
+            return str(Path(value).relative_to(Path.cwd()))
+        except ValueError:
+            return value
+
+    states = ("valid", "stale", "missing", "invalid", "unindexed", "unknown")
+    print("Program cache\n")
+    line(f"Location: {root}")
+    if not rows:
+        print()
+        line("No cached programs. Entries appear after running a C++ file.")
+        return
+    line(f"{len(rows)} {'item' if len(rows) == 1 else 'items'}  |  "
+         f"{size(sum(row[8] for row in rows))} listed size")
+    counts = {state: sum(row[6] == state for row in rows) for state in states}
+    line("  |  ".join(f"{count} {state}" for state, count in counts.items() if count))
+
+    groups = {}
+    for row in rows:
+        groups.setdefault(str(row[1]), []).append(row)
+    legacy_reason = "legacy entry without complete build metadata"
+    for source, entries in sorted(groups.items(), key=lambda group: (group[0] == "unknown", group[0].casefold())):
+        print()
+        line(f"{source_path(source)}  ({len(entries)} {'item' if len(entries) == 1 else 'items'}, "
+             f"{size(sum(row[8] for row in entries))})")
+        print(f"  {'ID prefix':<12}  {'Status':<9}  {'Size':>9}")
+        print(f"  {'-' * 12}  {'-' * 9}  {'-' * 9}")
+        for row in sorted(entries, key=lambda row: (states.index(row[6]), row[0])):
+            entry, status, reason, bytes_used = row[0], row[6], row[7], row[8]
+            print(f"  {entry[:12]:<12}  {status.title():<9}  {size(bytes_used):>9}")
+            if reason and reason != legacy_reason:
+                if reason.startswith("changed or missing: "):
+                    reason = "Changed or missing: " + Path(reason.removeprefix("changed or missing: ")).name
+                line(reason, "    ")
+
+    print()
+    if any(row[7] == legacy_reason for row in rows):
+        line("Older entries lack complete build metadata, so their validity is unknown.")
+    if counts["stale"]:
+        line("Stale entries will be rebuilt when the program next runs.")
+    line("Use --format csv for full IDs, paths, compiler details, and flags.")
+
+
 def list_cache(config_path, cache_override, output_format):
     root = (cache_override or config_path.parent / "source-cache").resolve()
     records, damaged = {}, {}
@@ -190,7 +253,10 @@ def list_cache(config_path, cache_override, output_format):
                      record.get("config", "unknown"), json.dumps(record.get("flags", [])), status, reason, size])
     for name, reason in sorted(damaged.items()):
         rows.append([name, "unknown", "unknown", "unknown", "unknown", "[]", "invalid", reason, (root / name).stat().st_size])
-    print_listing(["entry", "source", "kind", "compiler", "config", "flags", "status", "reason", "bytes"], rows, output_format)
+    if output_format == "table" or (output_format == "auto" and sys.stdout.isatty()):
+        print_cache(root, rows)
+    else:
+        print_listing(["entry", "source", "kind", "compiler", "config", "flags", "status", "reason", "bytes"], rows, output_format)
     return 0
 
 

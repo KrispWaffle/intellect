@@ -91,6 +91,11 @@ before a trace filename beginning with a dash. `--config FILE` and
 `--cache-dir DIR` apply only to `list cache`.
 
 Cache inspection reads existing artifacts without creating or deleting them.
+The terminal view groups entries by source file, with shortened IDs, readable
+sizes, status counts, and a summary of the listed size. Paths below the current
+directory are shown relatively. Reasons for stale or damaged entries appear
+below their rows; the explanation for older metadata appears once. Use
+`--format csv` for the complete IDs, paths, compiler configuration, and flags.
 `valid` means recorded source, dependency, manifest, runner, and library hashes
 still match; it does not probe the compiler or execute the cached program.
 Changed inputs are `stale`, absent executables are `missing`, and damaged indexes
