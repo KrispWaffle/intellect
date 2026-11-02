@@ -46,8 +46,8 @@ call after a caught failure without double counting.
 output, scalar shapes, nested profile sections, and failed-only timing fields.
 `execution.list_files` checks read-only cache inspection, invalidation, malformed
 metadata recovery, and JSON/HTML trace inspection without execution.
-`execution.list_devices` checks device discovery and report formats without
-executing user programs. Capture regressions also cover
+`execution.list_devices` checks device discovery, report formats, and optional
+compile-and-run probes. Capture regressions also cover
 custom numeric locales, signed-zero repeat checking, and rejected CUDA outputs.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra

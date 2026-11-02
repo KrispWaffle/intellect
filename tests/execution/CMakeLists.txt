@@ -51,7 +51,8 @@ intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_files.py"
         --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
         --scratch "${list_work}/files")
-intellect_add_test(execution.list_devices TIMEOUT 120 LABELS execution cli
+intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
+    PROPERTIES RESOURCE_LOCK intellect_gpu
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_devices.py"
         --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices")
 intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli

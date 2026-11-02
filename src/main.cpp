@@ -92,12 +92,14 @@ Subjects:
 
 Options (before or after the subject):
   --format FORMAT   auto (table in terminals, CSV when piped), table, or csv
+  --probe, --p      compile, run, and verify a small kernel (devices only)
   --config FILE     build-generated intellect.toml (cache only)
   --cache-dir DIR   cache directory to inspect (cache only)
 
 Examples:
   intellect list cache
   intellect list devices
+  intellect list devices --probe
   intellect list trace capture.html
   intellect list devices --format csv
 )";
@@ -327,7 +329,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     return usage_error("list needs cache, devices, or trace");
   std::string format = "auto", file;
   std::vector<std::string> runner_options;
-  bool literal = false;
+  bool literal = false, probe = false;
   for (size_t i = 0; i < options.size(); ++i) {
     const auto &arg = options[i];
     if (!literal && (arg == "--help" || arg == "-h")) {
@@ -335,7 +337,10 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
       return 0;
     }
     if (!literal && arg == "--") { literal = true; continue; }
-    if (!literal && (arg == "--format" || arg == "--config" || arg == "--cache-dir")) {
+    if (!literal && (arg == "--probe" || arg == "--p")) {
+      if (subject != "devices") return usage_error(arg + " applies only to list devices");
+      probe = true;
+    } else if (!literal && (arg == "--format" || arg == "--config" || arg == "--cache-dir")) {
       if (++i == options.size()) return usage_error(arg + " needs a value");
       if (arg == "--format") {
         format = options[i];
@@ -353,7 +358,10 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     }
   }
   if (subject == "trace" && file.empty()) return usage_error("list trace needs a saved .json or .html file");
-  if (subject == "devices") return run_list_devices(format);
+  if (subject == "devices") {
+    if (probe) set_environment("VIZ", "0");
+    return run_list_devices(format, probe);
+  }
 #ifdef INTELLECT_RUNNER_PYTHON
   std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
       "--config", INTELLECT_RUNNER_CONFIG, "--command", "list", "--list-kind", subject,
@@ -426,7 +434,8 @@ int main(int argc, char **argv) try {
           if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || id < 1)
             return usage_error("--kernel is out of range");
         }
-      } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt") {
+      } else if (arg != "--run" && arg != "--bindings" && arg != "--no-opt" &&
+                 arg != "--probe" && arg != "--p") {
         return usage_error("unknown argument '" + arg + "'");
       }
     } else if (command.empty() &&

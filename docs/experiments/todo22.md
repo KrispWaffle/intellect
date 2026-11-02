@@ -598,8 +598,12 @@ this change does not create a relocatable installation.
 `list` now exposes `cache`, `devices`, and `trace FILE`.
 Trace inspection reads saved JSON or viewer HTML without rerunning the program.
 Cache inspection is read-only, reports recorded-input validity and disk usage,
-and retains metadata for superseded artifacts. Device discovery queries
-prerequisites without compiling a probe. Reference information remains in
+and retains metadata for superseded artifacts. Plain device discovery queries
+prerequisites without compiling a probe. `list devices --probe` (or `--p`)
+also compiles and checks a fixed three-element expression on each discovered
+CPU backend and CUDA device, reporting success or failure for each. Native probe
+files are removed afterwards; CUDA may populate the driver cache.
+Reference information remains in
 [operations](../operations.md), [gradients and training](../api.md#gradients-and-training),
 and [performance schedules](../performance.md).
 

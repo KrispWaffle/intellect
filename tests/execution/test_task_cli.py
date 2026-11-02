@@ -62,6 +62,18 @@ def main():
         run("list", "cache", "--cache-dir", code=2, error="needs a value")
         run("list", "devices", "--config", "missing", code=2, error="only to list cache")
         run("list", "devices", "--help", output="Usage: intellect list")
+        for flag in ("--probe", "--p"):
+            run("list", "--help", output=flag)
+            run("list", flag, code=2, error="list needs")
+            for subject, tail in (("cache", ()), ("trace", ("missing.html",))):
+                run("list", flag, subject, *tail, code=2, error="only to list devices")
+                run("list", subject, *tail, flag, code=2, error="only to list devices")
+            run("list", "devices", flag, "extra", code=2, error="unexpected argument")
+            run("list", "devices", "--", flag, code=2, error="unexpected argument")
+            run("run", flag, "matmul", code=2)
+        for flag in ("--probe=1", "--probe=true", "--p=1"):
+            run("list", flag, "devices", code=2)
+            run("list", "devices", flag, code=2)
         run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
         run("--compiler", args.cc, "reduction", output="6 15")
         for argv in (("--viz", "run", "matmul"),

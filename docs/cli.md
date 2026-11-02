@@ -74,6 +74,7 @@ Intellect without compiling or executing a user program:
 intellect list cache
 intellect list cache --cache-dir build/program-cache
 intellect list devices
+intellect list devices --probe
 intellect list trace capture.html
 intellect list trace capture.json --format csv
 ```
@@ -97,8 +98,17 @@ are `invalid`. Older entries without complete build metadata are `unknown`.
 An artifact whose inputs match but which no index selects is `unindexed`.
 Entries from earlier builds remain visible, and an absent cache is an empty list.
 
-Device discovery does not compile a probe: `compiler found` and `device found`
-describe discovered prerequisites. Use `doctor` for diagnostics.
+By default, device discovery does not compile a probe: `compiler found` and
+`device found` describe discovered prerequisites. Use `doctor` for diagnostics.
+
+Add `--probe` (or `--p`) to compile and run `x * 2 + 1` on a three-element input
+with each discovered CPU backend and CUDA device, then check the output.
+Rows show `probe passed` or `probe failed`; unavailable prerequisites stay
+`unavailable`. The exit status is 1 if any attempted probe fails or no probe
+passes, otherwise 0. An unavailable optional backend alone does not fail the
+command. Both flags work before or after `devices` and apply only to this subject.
+Native probes use files in the system temporary directory and remove them after
+the check. CUDA probes may populate the driver cache.
 
 Trace inspection accepts raw JSON or the self-contained HTML saved with
 **Download** or `VIZ_PATH`. It needs neither the original source nor a working

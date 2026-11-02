@@ -3,6 +3,6 @@
 
 #include <string_view>
 
-int run_list_devices(std::string_view format);
+int run_list_devices(std::string_view format, bool probe);
 
 #endif
