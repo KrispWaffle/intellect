@@ -1,4 +1,4 @@
-"""Exercise the command boundary, embedded tasks, and source-only kernels."""
+"""Exercise the command boundary, built-in kernels, and the cache command."""
 import argparse
 import json
 import os
@@ -38,7 +38,7 @@ def main():
         for flag in ("--help", "-h"):
             assert run(flag).stdout == overview.stdout
         assert run("--emit", "asm", "-h").stdout == overview.stdout
-        for command in ("run", "emit", "bench", "inspect", "profile", "doctor", "list"):
+        for command in ("run", "emit", "bench", "inspect", "profile", "doctor", "list", "cache"):
             detail = run(command, "--help", output=f"Usage: intellect {command}")
             assert not detail.stderr
             assert run(command, "-h").stdout == detail.stdout
@@ -87,9 +87,6 @@ def main():
             trace_path.unlink()
         run("--viz", "emit", "matmul", "--no-viz", env={"VIZ": "1"}, output="void kernel(")
         assert not trace_path.exists()
-        run("run", "basic", "--viz", output="arg3: out")
-        assert json.loads(trace_path.read_text())["kernels"]
-        trace_path.unlink()
         run("emit", "--output", "--viz", "neuron")
         assert "void kernel(" in Path(directory, "--viz").read_text()
         assert not trace_path.exists()
@@ -121,14 +118,12 @@ def main():
         run("--device", "cuda", "--emit", "c", "emit", "matmul", code=2, error="conflicts")
         run("--device", "cuda:-1", "emit", "matmul", code=2, error="nonnegative")
         run("emit", "--name", "demo", "neuron", output="void demo(")
-        run("run", "basic", output="arg3: out")
-        run("basic", "unexpected", code=2, error="takes no arguments")
-        run("run", "execution", "--help", output="usage:")
-        run("bench", "cpu_schedule", "--self-test", output="passed")
-        run("bench", "cpu_schedule", "--self-test", "--inject-failure", "checker", code=1)
+        # Examples are standalone programs; the CLI runs them from their source files.
+        for argv in (("run", "basic"), ("basic",), ("bench", "cpu_schedule")):
+            run(*argv, code=2, error="unknown target")
         run("bench", "--compiler", args.cc, "--samples", "2", "--warmups", "0", "reduction",
             output="samples,output_elements,median_ms")
-        run("emit", "simple", code=2, error="requires a kernel")
+        run("emit", "simple", code=2, error="unknown target")
         run("run", code=2, error="missing target")
         run("list", "extra", code=2)
         run("--unknown", "basic", code=2)
@@ -137,11 +132,22 @@ def main():
         run("--samples", "2", "run", "matmul", code=2, error="require bench")
         Path(directory, "list").write_text("unsupported extensions do not shadow commands")
         run("list", output="Usage: intellect list")
-        Path(directory, "basic").write_text("unsupported extensions do not shadow tasks")
-        run("basic", output="arg3: out")
+        Path(directory, "basic").write_text("files need a C++ extension")
+        run("basic", code=2, error="unsupported file extension")
         Path(directory, "unknown.txt").write_text("unsupported")
         run("unknown.txt", code=2, error="unsupported file extension")
-    print("task CLI checks passed")
+        run("cache", output="Usage: intellect cache clean")
+        run("cache", "extra", code=2, error="cache needs clean")
+        run("--config", "x.toml", "cache", "clean", code=2, error="only --cache-dir")
+        run("cache", "clean", "--config", "x.toml", code=2, error="unexpected argument")
+        run("--viz", "cache", "clean", code=2, error="only --cache-dir")
+        run("cache", "clean", "--cache-dir", code=2, error="needs a value")
+        unrelated = Path(directory, "not-a-cache")
+        unrelated.mkdir()
+        (unrelated / "keep.txt").write_text("cache clean deletes only cache entries")
+        run("cache", "clean", "--cache-dir", unrelated, output="Removed 0 cached programs")
+        assert (unrelated / "keep.txt").exists()
+    print("command-line checks passed")
 
 
 if __name__ == "__main__":

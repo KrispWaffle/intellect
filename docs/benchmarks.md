@@ -1,29 +1,16 @@
 # Benchmarks
 
-## Unified CLI prototype
+## Kernel files and programs
 
-The existing benchmark workers are also embedded in `intellect`:
+The benchmark workers in this guide are separate programs in
+`build/<preset>/examples`, built with strict floating-point options and their
+numeric references. `matmul_bench_aot` also generates its C at build time.
+`INTELLECT_BUILD_EXAMPLES=OFF` skips them.
 
-```sh
-intellect bench cpu_schedule --backend c --matmul 64x64x64 --samples 15
-intellect bench cuda --help
-intellect bench cuda_residency --help
-intellect bench cuda_matmul --size 256 --reports 3
-intellect bench matmul --size 256 --reports 3
-intellect bench pytorch --help
-```
-
-Worker arguments go after the benchmark name and retain their existing meaning.
-Their strict floating-point options and numeric reference code are preserved.
-`bench` with a user kernel file reports synchronous whole-call latency after
-compilation and warmup. It checks repeatability against the first result,
-not against an independent host reference.
-
-Standalone `example_*` targets remain available because capture and comparison
-scripts currently accept an executable path, not a command prefix.
-`matmul_bench_aot` remains standalone and keeps its build-time C generation.
-The task table builds even when `INTELLECT_BUILD_EXAMPLES=OFF`, which now skips
-the standalone programs. Existing commands below continue to work.
+`intellect bench` instead times the kernels of a C++ file. With a kernel file,
+it reports synchronous whole-call latency after compilation and warmup. It
+checks repeatability against the first result, not against an independent host
+reference.
 
 ## Adaptive CUDA comparisons
 

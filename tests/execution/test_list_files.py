@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 
@@ -17,34 +16,24 @@ def digest(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli")
+    parser.add_argument("--cli", required=True)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--scratch", type=Path, required=True)
     args = parser.parse_args()
-    if args.cli:
-        args.cli = str(Path(args.cli).resolve())
+    args.cli = str(Path(args.cli).resolve())
     args.scratch.mkdir(parents=True, exist_ok=True)
-    runner = Path(__file__).resolve().parents[2] / "scripts" / "run_source.py"
     with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
         root = Path(directory).resolve()
         missing_config = root / "missing.toml"
         env = dict(os.environ, VIZ="0", VIZ_PATH="")
 
         def run(kind, *tail, cache=None, config=missing_config, fmt="csv", code=0):
-            if args.cli:
-                argv = [args.cli, "list", "--format", fmt]
-                if kind == "cache":
-                    argv += ["--config", str(config)]
-                if cache is not None:
-                    argv += ["--cache-dir", str(cache)]
-                argv += [kind, *map(str, tail)]
-            else:
-                argv = [sys.executable, str(runner), "--command", "list", "--config", str(config),
-                        "--list-kind", kind, "--format", fmt]
-                if cache is not None:
-                    argv += ["--cache-dir", str(cache)]
-                if tail:
-                    argv += ["--source", str(tail[0]), *map(str, tail[1:])]
+            argv = [args.cli, "list", "--format", fmt]
+            if kind == "cache":
+                argv += ["--config", str(config)]
+            if cache is not None:
+                argv += ["--cache-dir", str(cache)]
+            argv += [kind, *map(str, tail)]
             result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=180)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
             assert "Traceback" not in result.stderr, result.stderr
@@ -97,10 +86,12 @@ def main():
         artifact.mkdir()
         executable = artifact / ("program.exe" if os.name == "nt" else "program")
         executable.write_bytes(b"listing must never execute this file")
-        record = {"entry": entry, "kind": "program", "source": str(source), "config": str(missing_config),
+        record = {"format": "intellect-source-cache-2", "entry": entry, "kind": "program", "source": str(source),
+                  "config": str(missing_config),
                   "compiler": {"id": "test", "version": "1", "path": "compiler-must-not-run"},
                   "flags": ["-O2"], "dependencies": {str(header): digest(header)},
-                  "inputs": {str(source): digest(source), str(library): digest(library)}}
+                  "inputs": {str(source): digest(source)},
+                  "libraries": {}}
         metadata = artifact / "metadata.json"
         metadata.write_text(json.dumps(record), encoding="utf-8")
         index = cache / (key + ".json")
@@ -119,22 +110,27 @@ def main():
         assert json.loads(rows[0]["flags"]) == ["-O2"]
         assert int(rows[0]["bytes"]) == sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file())
         assert snapshot() == before, "listing must not write to the cache"
-        library.write_bytes(b"new library")
+        # Libraries are build outputs, compared by an opaque size and time stamp.
+        for libraries, status in (({str(library): "0:0"}, "stale"), ({}, "valid")):
+            for path in (metadata, index):
+                path.write_text(json.dumps({**record, "libraries": libraries}), encoding="utf-8")
+            assert cache_rows()[0]["status"] == status
+        source.write_text("int main() { return 1; }", encoding="utf-8")
         assert cache_rows()[0]["status"] == "stale"
-        library.write_bytes(b"library")
+        source.write_text("int main() { return 0; }", encoding="utf-8")
         header.write_text("constexpr int input = 2;", encoding="utf-8")
         assert cache_rows()[0]["status"] == "stale"
         header.write_text("constexpr int input = 1;", encoding="utf-8")
         index.unlink()
         assert cache_rows()[0]["status"] == "unindexed", "superseded artifacts retain build metadata without claiming a cache hit"
         metadata.unlink()
-        assert cache_rows()[0]["status"] == "unknown", "legacy orphan entries are not reported valid"
+        assert cache_rows()[0]["status"] == "unknown", "entries without metadata are not reported valid"
         executable.unlink()
         assert cache_rows()[0]["status"] == "missing"
         index.write_text('{"entry":"../outside","dependencies":null}', encoding="utf-8")
         assert any(row["status"] == "invalid" for row in cache_rows())
 
-        if args.cli and args.config:
+        if args.config:
             real_cache = root / "real-cache"
             command = [args.cli, "--config", str(args.config.resolve()), "--cache-dir", str(real_cache),
                        "--verbose", str(source)]

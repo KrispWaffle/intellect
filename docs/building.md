@@ -12,10 +12,11 @@ cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release --target intellect --parallel
 ```
 
-Install Python 3.9+ to run C++ source files through the CLI. Native kernel
-execution needs GCC or Clang. CMake searches PATH and standard Windows LLVM
-installations; it prints the selected JIT compiler paths during configuration.
-The generated `intellect.toml` records those paths automatically.
+Native kernel execution needs GCC or Clang. CMake searches PATH and standard
+Windows LLVM installations; it prints the selected JIT compiler paths during
+configuration. The generated `intellect.toml`, beside the executable, records the
+C++ compiler and those paths. The CLI compiles C++ files with that compiler:
+GCC, Clang, AppleClang, clang-cl, or MSVC.
 On Visual Studio builds, run `build/release/Release/intellect.exe`.
 CUDA support is enabled automatically when its toolkit and runtime are found.
 
@@ -35,6 +36,7 @@ Ninja must be installed and on PATH for that command.
 The targets are `intellect_core` (a static library), `intellect` (the CLI), and
 the test programs in `tests/`. Another CMake project can use `add_subdirectory()` and link
 `intellect::intellect` to inherit the public include path and C++20 requirement.
+That builds only the library unless the project turns `INTELLECT_BUILD_CLI` on.
 
 Builds live in `build/debug` or `build/release`. Visual Studio and other
 multi-configuration generators put executables in an additional `Debug/` or
@@ -54,10 +56,27 @@ ctest --test-dir build/custom -C Release --output-on-failure
 cmake --build build/custom --config Release --target check
 ```
 
+## Install the CLI
+
+`cmake --install` copies the CLI into a directory tree that can move:
+
+```sh
+cmake --install build/release --config Release --prefix ~/intellect
+```
+
+The tree holds `bin/intellect`, its libraries and `intellect.toml` in
+`lib/intellect`, and the headers in `include/intellect`. On Windows with CUDA,
+`bin` also holds the NVRTC DLLs. Add `bin` to PATH. The manifest locates the
+libraries and headers relative to itself, so the tree still works after it is
+moved or copied to another machine. Compiling a C++ file there still needs the
+recorded C++ compiler: its path, or a compiler of that name on PATH, must
+report the same version. MSVC also needs the recorded `vcvarsall.bat`, or a
+Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
+
 ## Configure options
 
 - `-DBUILD_TESTING=OFF` disables tests and skips test compiler discovery.
-  Python is still discovered for the C++ source runner. Examples have a separate option below.
+  Examples have a separate option below. Tests also need the CLI.
 - `-DINTELLECT_TEST_CC=/path/to/gcc` selects the GCC-compatible compiler for
   generated C and assembly. It is independent of `CMAKE_CXX_COMPILER`, so the
   generator itself can be built with MSVC while these tests use GCC or Clang.
@@ -69,7 +88,9 @@ cmake --build build/custom --config Release --target check
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the programs in `examples/`.
-  The CLI's embedded task entry points still build.
+- `-DINTELLECT_BUILD_CLI=OFF` skips the `intellect` executable and the libraries
+  it links into C++ files, which also skips the tests. It defaults to on in this
+  repository and off under `add_subdirectory()`.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.
