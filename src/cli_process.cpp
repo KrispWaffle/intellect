@@ -349,6 +349,15 @@ Result run(const std::vector<std::string> &args, Output output, const Environmen
   int fd = -1;
   if (output == Output::File) {
     fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    // With a standard descriptor closed, the log could become 0, 1, or 2, and
+    // the redirections below would then replace or duplicate it.
+    if (fd >= 0 && fd < 3) {
+      const int high = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+      const int error = errno;
+      close(fd);
+      fd = high;
+      errno = error;
+    }
     if (fd < 0) throw std::system_error(errno, std::generic_category(), "cannot create " + log.string());
     posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_adddup2(&actions, fd, 1);

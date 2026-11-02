@@ -360,6 +360,45 @@ int main(int argc, char **argv) {
             run(edited, code=value, error="cache miss")
             assert len(indexes_for(edited)) == 1, indexes_for(edited)
 
+        # A header-only change keeps the cache key; its rebuild must still
+        # replace the earlier build instead of leaving it outside the budget.
+        def builds_of(source):
+            return [path for path in cache.iterdir() if (path / "metadata.json").is_file() and
+                    json.loads((path / "metadata.json").read_text(encoding="utf-8"))["source"] == str(source.resolve())]
+        budget_header = root / "budget.hpp"
+        budget = root / "budget.cpp"
+        budget.write_text('#include "budget.hpp"\nint main() { return value; }\n')
+        for value in (1, 2, 3):
+            budget_header.write_text(f"constexpr int value = {value};\n")
+            run(budget, code=value, error="cache miss")
+            assert len(builds_of(budget)) == 1, builds_of(budget)
+
+        # Make rules escape $ as $$; a header named with $$ must be tracked, not
+        # a neighbour whose name has a single $.
+        (root / "pair$.hpp").write_text("constexpr int pair = 9;\n")
+        dollars = root / "pair$$.hpp"
+        dollars.write_text("constexpr int pair = 2;\n")
+        paired = root / "paired.cpp"
+        paired.write_text('#include "pair$$.hpp"\nint main() { return pair; }\n')
+        run(paired, code=2, error="cache miss")
+        stamp = dollars.stat()
+        dollars.write_text("constexpr int pair = 3;\n")
+        os.utime(dollars, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        run(paired, code=3, error="cache miss")
+
+        # GNU-style drivers, including clang++ targeting the MSVC ABI, take no
+        # MSVC options.
+        if manifest["compiler_frontend"] == "GNU":
+            assert not [flag for flag in manifest["flags"] if flag.startswith("/")], manifest["flags"]
+
+        if os.name != "nt":
+            # With stdin closed, the compiler log must not take descriptor 0.
+            closed = root / "closed_stdin.cpp"
+            closed.write_text("int main() { return 0; }\n")
+            result = subprocess.run([*prefix, str(closed)], cwd=root, env=environment, capture_output=True,
+                                    text=True, timeout=180, preexec_fn=lambda: os.close(0))
+            assert result.returncode == 0 and "cache miss" in result.stderr, result
+
         def shim(name, executable):
             path = root / (name + (".cmd" if os.name == "nt" else ".sh"))
             if os.name == "nt":

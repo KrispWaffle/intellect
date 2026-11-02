@@ -694,3 +694,12 @@ then failed because Release programs fit under its limit; its programs now carry
 `execution.list_devices`, as it does on `main`. The full MSVC Debug suite passed
 apart from that check and benchmark freshness checks invalidated by edits during
 the run, which passed after rebuilding. Neither build reports LNK4098.
+
+Review of PR #28 found four defects, each now covered by a regression in
+`execution.source_runner`: make-rule `$$` escapes collapsed repeatedly, so a
+header named `pair$$.hpp` went untracked; Windows `clang++` received MSVC
+options because the manifest confused the MSVC ABI with MSVC syntax; a
+header-only rebuild left its replaced build outside the cache budget; and on
+POSIX, a closed stdin let the compiler log take descriptor 0. The fixed CLI
+passed the CLI suites with MSVC Debug and Release, clang-cl, and Windows
+`clang++`. The closed-stdin case runs only on Linux and macOS.

@@ -390,15 +390,17 @@ uint64_t cache_limit() {
   return limit ? limit : UINT64_MAX;
 }
 
-// Runs after publishing `kept`. Removes other builds of the same file with the
-// same manifest, interrupted builds, artifacts no index selects, and, while the
-// cache is above its limit, the least recently used entries. Files in use,
-// such as a running Windows program, stay until a later run.
-void evict(const fs::path &root, const Record &kept, uint64_t limit) {
+// Runs after publishing `kept` in place of `replaced` (the entry its index
+// selected before, if any). Removes that entry, other builds of the same file
+// with the same manifest, interrupted builds, artifacts no index selects, and,
+// while the cache is above its limit, the least recently used entries. Files in
+// use, such as a running Windows program, stay until a later run.
+void evict(const fs::path &root, const Record &kept, const std::string &replaced, uint64_t limit) {
   const auto &keep = kept.entry;
+  std::error_code error;
+  if (!replaced.empty() && replaced != keep) fs::remove_all(root / replaced, error);
   std::map<std::string, fs::path> indexed; // entry -> its index
   std::vector<fs::path> entries;
-  std::error_code error;
   for (const auto &item : fs::directory_iterator(root, error)) {
     const auto name = item.path().filename().string();
     const auto stem = item.path().stem().string();
@@ -430,12 +432,15 @@ void evict(const fs::path &root, const Record &kept, uint64_t limit) {
   for (const auto &entry : entries) {
     const auto name = entry.filename().string();
     const auto index = indexed.find(name);
-    if (index == indexed.end()) {
-      if (name != keep && older_than(entry, stale_after)) fs::remove_all(entry, error);
-      continue;
+    if (index == indexed.end() && name != keep && older_than(entry, stale_after)) {
+      fs::remove_all(entry, error);
+      if (!fs::exists(entry)) continue;
     }
+    // Unselected artifacts still occupy the budget, even while too young to
+    // remove: one may be another invocation's build awaiting its index.
     const auto size = directory_size(entry);
     total += size;
+    if (index == indexed.end()) continue;
     if (name != keep) used.push_back({fs::last_write_time(index->second, error), index->second, entry, size});
   }
   std::sort(used.begin(), used.end(), [](const Used &a, const Used &b) { return a.time < b.time; });
@@ -457,7 +462,8 @@ std::vector<std::string> make_dependencies(const fs::path &path) {
   std::string word;
   auto finish = [&] {
     if (word.empty()) return;
-    for (size_t at; (at = word.find("$$")) != word.npos;) word.replace(at, 2, "$");
+    // Make escapes each $ as $$; decode left to right, once per pair.
+    for (size_t at = 0; (at = word.find("$$", at)) != word.npos; ++at) word.erase(at, 1);
     out.push_back(word);
     word.clear();
   };
@@ -611,8 +617,10 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   const auto key = cli_hash::text(identity);
   fs::create_directories(root);
   const auto index = root / (key + ".json");
+  std::string replaced; // the entry this key's index selects now
   try {
     const auto previous = parse_record(index);
+    replaced = previous.entry;
     std::map<std::string, std::string> hashes;
     const auto executable = executable_in(root / previous.entry);
     if (!changed_input(previous, hashes) && fs::is_regular_file(executable)) {
@@ -664,7 +672,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
     fs::remove(staged, error);
     if (!fs::is_regular_file(index)) throw std::runtime_error("cannot publish " + index.string());
   } else {
-    evict(root, record, limit);
+    evict(root, record, replaced, limit);
   }
   return {executable_in(destination), kind};
 }
