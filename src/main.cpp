@@ -38,7 +38,7 @@ Commands:
   inspect TARGET   list kernel IDs, backends, and argument shapes
   profile TARGET   summarize actual execution without repeating calls
   doctor           check the local compiler, runtime, and source runner
-  list SUBJECT     discover cache entries, devices, ops, traces, or schedules
+  list SUBJECT     discover cache entries, devices, or saved traces
 
 Examples:
   intellect program.cpp
@@ -88,9 +88,7 @@ These commands do not compile or execute user programs.
 Subjects:
   cache             cached programs, build configuration, validity, and bytes
   devices           CPU backends and CUDA devices available to this build
-  ops               tensor operations, backend restrictions, and gradients
   trace FILE        kernels and schedules in a saved .json or viewer .html
-  schedules         scheduling implementations and their eligibility rules
 
 Options (before or after the subject):
   --format FORMAT   auto (table in terminals, CSV when piped), table, or csv
@@ -101,7 +99,7 @@ Examples:
   intellect list cache
   intellect list devices
   intellect list trace capture.html
-  intellect list ops --format csv
+  intellect list devices --format csv
 )";
     return;
   }
@@ -325,9 +323,8 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     print_help("list");
     return 0;
   }
-  if (subject != "cache" && subject != "devices" && subject != "ops" &&
-      subject != "trace" && subject != "schedules")
-    return usage_error("list needs cache, devices, ops, trace, or schedules");
+  if (subject != "cache" && subject != "devices" && subject != "trace")
+    return usage_error("list needs cache, devices, or trace");
   std::string format = "auto", file;
   std::vector<std::string> runner_options;
   bool literal = false;
@@ -356,7 +353,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     }
   }
   if (subject == "trace" && file.empty()) return usage_error("list trace needs a saved .json or .html file");
-  if (subject != "cache" && subject != "trace") return run_list_capabilities(subject, format);
+  if (subject == "devices") return run_list_devices(format);
 #ifdef INTELLECT_RUNNER_PYTHON
   std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
       "--config", INTELLECT_RUNNER_CONFIG, "--command", "list", "--list-kind", subject,

@@ -113,67 +113,10 @@ std::vector<Row> devices() {
   return rows;
 }
 
-std::vector<Row> operations() {
-  // Tensor operations, including aliases; scalar IR bookkeeping is not a public tensor API.
-  return {
-    {"ARRAY", "tensor / zeros", "yes", "yes", "yes", "yes", "leaf", "contiguous float32; shapes fixed at graph construction"},
-    {"CONST", "tensor(float)", "yes", "yes", "yes", "yes", "leaf", "scalar constant"},
-    {"ADD", "add / +", "yes", "yes", "yes", "yes", "yes", "broadcasts operands"},
-    {"SUB", "sub / -", "yes", "yes", "yes", "yes", "yes", "broadcasts operands"},
-    {"MUL", "mul / * / unary -", "yes", "yes", "yes", "yes", "yes", "broadcasts operands"},
-    {"DIV", "div / /", "yes", "yes", "yes", "yes", "yes", "broadcasts operands"},
-    {"MATMUL", "matmul", "yes", "yes", "yes", "yes", "yes", "rank >= 1; vector promotion and batch broadcasting"},
-    {"REDUCE", "reduce / sum / mean / min / max", "yes", "yes", "yes", "yes", "yes", "axis reductions; min/max gradients split equal extrema"},
-    {"MINIMUM", "minimum", "yes", "yes", "yes", "yes", "yes", "ties select rhs, including gradient"},
-    {"MAXIMUM", "maximum / relu", "yes", "yes", "yes", "yes", "yes", "ties select rhs, including gradient"},
-    {"EXP", "exp", "yes", "yes", "no", "yes", "yes", "target math library; results may differ between backends"},
-    {"LOG", "log", "yes", "yes", "no", "yes", "yes", "target math library; results may differ between backends"},
-    {"SQRT", "sqrt", "yes", "yes", "yes", "yes", "yes", "correctly rounded float32"},
-    {"CMPLT", "less", "yes", "yes", "yes", "yes", "zero", "float32 mask; comparisons do not propagate gradients"},
-    {"CMPEQ", "equal", "yes", "yes", "yes", "yes", "zero", "float32 mask; comparisons do not propagate gradients"},
-    {"WHERE", "where", "yes", "yes", "yes", "yes", "values only", "condition gradient is zero; both branches may be evaluated"},
-    {"RESHAPE", "reshape / flatten", "yes", "yes", "yes", "yes", "yes", "row-major order; reshape may infer one dimension"},
-    {"PERMUTE", "permute / transpose", "yes", "yes", "yes", "yes", "yes", "reorders axes; materializes changed layout"},
-    {"EXPAND", "expand", "yes", "yes", "yes", "yes", "yes", "broadcasts; backward sums broadcast dimensions"},
-    {"DETACH", "detach", "yes", "yes", "yes", "yes", "stops", "forward identity; no gradients through the operand"},
-    {"STORE", "Tensor::store", "no", "no", "no", "no", "unsupported", "generated kernels write the caller-supplied output instead"},
-  };
-}
-
-std::vector<Row> schedules() {
-  return {
-    {"mode", "Baseline", "c;llvm;asm;cuda", "strict", "default", "scalar stages; no schedule fusion"},
-    {"mode", "Default", "c;llvm;asm;cuda", "strict", "opt-in", "eligible bias and reduction fusion; CPU blocks; CUDA tiles and min/max trees"},
-    {"mode", "Fast", "c;llvm;asm;cuda", "CUDA sum/mean reassociated", "opt-in", "Default plus CUDA tree sum/mean; other backends equal Default"},
-    {"implementation", "scalar", "c;llvm;asm;cuda", "strict", "automatic fallback", "all supported shapes; ascending recurrence order"},
-    {"implementation", "cpu_output_block", "c;llvm", "strict", "Default/Fast or explicit", "nonempty ordinary 2D matmul; explicit only for unfused adjacent-axis reductions; width 4 or 8"},
-    {"selection", "cpu_block8", "c", "strict", "Default/Fast", "M>=32; K>=256; N>=512; N%8=0; before block4; qualifying bias remains separate"},
-    {"selection", "cpu_block4", "c", "strict", "Default/Fast", "M>=8; K>=64; N>=8; after block8"},
-    {"selection", "cpu_block8", "llvm", "strict", "Default/Fast", "M>=8; K>=64; N>=8; N%8=0; before block4; qualifying bias remains separate"},
-    {"selection", "cpu_block4", "llvm", "strict", "Default/Fast", "M>=8; K>=8; N>=16; after block8"},
-    {"implementation", "cuda_matmul", "cuda", "strict", "Default/Fast or explicit", "16x16x16; automatic: 2D, M>=16, N>=16, K>=128, M*N*K>=2^27; explicit: nonempty rank>=2 including batches, K>0, grid fits uint32"},
-    {"implementation", "cuda_reduction", "cuda", "strict", "Default or explicit", "32-thread sequential sum/mean; nonempty; terms<64: outputs<=1024; otherwise suffix: outputs<=65536, strided: outputs<=4096"},
-    {"selection", "cuda_staged_reduction", "cuda", "strict", "explicit only", "cuda_reduction with output_block=32, reduction_chunk=32; unfused contiguous suffix reduction"},
-    {"implementation", "cuda_tree_reduction", "cuda", "min/max strict; sum/mean reassociated", "Default(min/max); Fast(all); explicit", "automatic: terms>=32; nonempty; non-suffix outputs<=1024; power-of-two threads 32..1024 and partial blocks 1..32"},
-    {"fusion", "matmul_bias", "c;llvm;asm;cuda", "strict", "Default/Fast", "single-consumer direct add; same output shape; leaf/materialized bias; CPU block-eligible matmuls keep add separate"},
-    {"fusion", "reduction_prologue", "c;llvm;asm;cuda", "strict", "Default/Fast", "single-consumer elementwise input; Default CUDA sum/mean keeps suffix inputs materialized when terms>=256 and outputs<=4096"},
-    {"fusion", "reduction_epilogue", "c;llvm;asm;cuda", "strict", "Default/Fast", "single-consumer same-shape elementwise chain; scalar/tree schedules; before broadcasting"},
-  };
-}
 } // namespace
 
-int run_list_capabilities(std::string_view subject, std::string_view format) {
-  if (subject == "devices") {
-    report("Execution devices (discovery only; use doctor for diagnostics)",
-           {"device", "backend", "name", "memory_bytes", "status", "details"}, devices(), format);
-  } else if (subject == "ops") {
-    report("Tensor operations (source generation support; runtime availability: list devices)",
-           {"op", "api", "c", "llvm", "asm", "cuda", "gradient", "notes"}, operations(), format);
-  } else if (subject == "schedules") {
-    report("Scheduling modes and implementations (set GenerateOptions::schedule in C++)",
-           {"kind", "name", "backends", "arithmetic", "selection", "eligibility"}, schedules(), format);
-  } else {
-    throw std::invalid_argument("unknown capability list");
-  }
+int run_list_devices(std::string_view format) {
+  report("Execution devices (discovery only; use doctor for diagnostics)",
+         {"device", "backend", "name", "memory_bytes", "status", "details"}, devices(), format);
   return 0;
 }

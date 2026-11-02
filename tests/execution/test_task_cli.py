@@ -53,15 +53,15 @@ def main():
             run(command, "--help", output="--no-viz")
 
         listing = run("list", output="Usage: intellect list").stdout
-        for name in ("cache", "devices", "ops", "trace", "schedules"):
+        for name in ("cache", "devices", "trace"):
             assert name in listing
         assert "benchmark  " not in listing and "example    " not in listing
         run("list", "trace", code=2, error="needs a saved")
         run("list", "devices", "extra", code=2, error="unexpected argument")
-        run("list", "ops", "--format", "invalid", code=2, error="--format")
+        run("list", "devices", "--format", "invalid", code=2, error="--format")
         run("list", "cache", "--cache-dir", code=2, error="needs a value")
         run("list", "devices", "--config", "missing", code=2, error="only to list cache")
-        run("list", "ops", "--help", output="Usage: intellect list")
+        run("list", "devices", "--help", output="Usage: intellect list")
         run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
         run("--compiler", args.cc, "reduction", output="6 15")
         for argv in (("--viz", "run", "matmul"),

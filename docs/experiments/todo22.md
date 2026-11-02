@@ -595,12 +595,13 @@ The README and quickstart now lead with `intellect program.cpp`. File execution
 still needs Python, the recorded C++ toolchain, and the source/build tree;
 this change does not create a relocatable installation.
 
-`list` now exposes `cache`, `devices`, `ops`, `schedules`, and `trace FILE`.
+`list` now exposes `cache`, `devices`, and `trace FILE`.
 Trace inspection reads saved JSON or viewer HTML without rerunning the program.
 Cache inspection is read-only, reports recorded-input validity and disk usage,
 and retains metadata for superseded artifacts. Device discovery queries
-prerequisites without compiling a probe. Capability inventories describe source
-generation and scheduling independently of runtime availability.
+prerequisites without compiling a probe. Reference information remains in
+[operations](../operations.md), [gradients and training](../api.md#gradients-and-training),
+and [performance schedules](../performance.md).
 
 The review found and fixed five issues:
 

@@ -64,7 +64,7 @@ For example, `run matmul` runs the small built-in graph, while `bench matmul`
 runs the existing throughput benchmark. Its `--reports` option bounds the run.
 `bench cpu_schedule --help` describes the finite CPU schedule benchmark.
 
-### Discover devices, capabilities, and saved runs
+### Discover devices and saved runs
 
 `intellect list` shows the available subjects. It no longer lists bundled
 examples or benchmarks. Use these commands to inspect information owned by
@@ -74,8 +74,6 @@ Intellect without compiling or executing a user program:
 intellect list cache
 intellect list cache --cache-dir build/program-cache
 intellect list devices
-intellect list ops
-intellect list schedules
 intellect list trace capture.html
 intellect list trace capture.json --format csv
 ```
@@ -84,8 +82,6 @@ intellect list trace capture.json --format csv
 | --- | --- |
 | `cache` | Artifact directory, source, compiler, manifest, compiler flags, recorded-input validity, and disk usage in bytes. |
 | `devices` | CPU backends and compiler discovery; CUDA device indices, names, total memory in bytes, and driver/NVRTC information when this build supports CUDA. |
-| `ops` | Public tensor operations, source backend support, gradient behavior, and restrictions. |
-| `schedules` | Baseline/Default/Fast modes, scheduling implementations, selection thresholds, fusion eligibility, and arithmetic guarantees. |
 | `trace FILE` | Recorded graph IDs, compiled kernel IDs, names, backends, output shapes, source locations, schedule modes, and stage schedules. |
 
 Options may precede or follow the subject. `--format auto|table|csv` works for
@@ -102,16 +98,17 @@ An artifact whose inputs match but which no index selects is `unindexed`.
 Entries from earlier builds remain visible, and an absent cache is an empty list.
 
 Device discovery does not compile a probe: `compiler found` and `device found`
-describe discovered prerequisites. Use `doctor` for diagnostics. Operation
-support describes source generation independently of the local runtime.
-Schedules describe the installed build's rules; use the C++ options to select
-a mode and the recorded trace to inspect the stages chosen for a specific graph.
+describe discovered prerequisites. Use `doctor` for diagnostics.
 
 Trace inspection accepts raw JSON or the self-contained HTML saved with
 **Download** or `VIZ_PATH`. It needs neither the original source nor a working
 compiler, GPU, or build manifest. It reports only what the trace recorded;
 `inspect program.cpp` still executes the program to capture a new inventory.
-`list cache` and `list trace` need Python 3.9+; the other subjects do not.
+`list cache` and `list trace` need Python 3.9+; `list devices` does not.
+
+See [operations and backend restrictions](operations.md),
+[gradients and training](api.md#gradients-and-training), and
+[performance schedules](performance.md) for reference information.
 
 ### C++ files
 
