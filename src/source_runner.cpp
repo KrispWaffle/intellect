@@ -335,7 +335,8 @@ std::string library_stamp(const fs::path &path) {
   if (error) return "missing";
   const auto time = fs::last_write_time(path, error);
   if (error) return "missing";
-  return std::to_string(size) + ":" + std::to_string(time.time_since_epoch().count());
+  // libc++ counts file time in __int128, which std::to_string does not accept.
+  return std::to_string(size) + ":" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
 }
 
 // The first changed or missing recorded input, or nothing when all match.
