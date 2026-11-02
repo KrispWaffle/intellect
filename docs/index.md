@@ -4,14 +4,14 @@ A small tensor compiler in C++20. Build tensor expressions, run them as native
 code or on CUDA, and differentiate them for training. You can also generate C,
 LLVM IR, x86-64 assembly, or CUDA source without executing it.
 
-**[Get started](getting-started.md)** with a complete CMake project and your
-first CPU kernel, or jump to the [API reference](api.md).
+**[Get started](getting-started.md)** by running a kernel with the CLI, then
+using intellect in a C++ project, or jump to the [API reference](api.md).
 
 ## Start here
 
 | I want to… | Read |
 | --- | --- |
-| Add intellect to a C++ project and run a kernel | [Quickstart](getting-started.md) |
+| Run a first kernel and add intellect to a C++ project | [Quickstart](getting-started.md) |
 | Build the repository and choose a toolchain | [Building](building.md) |
 | Try the compiler from a terminal | [Command line](cli.md) |
 | Check supported operations and shape rules | [Operations and numerical behavior](operations.md) |

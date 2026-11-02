@@ -1,7 +1,7 @@
 # Quickstart
 
-This guide builds the Intellect CLI and uses it to run a C++ tensor program on
-the CPU. The program is cached for subsequent runs.
+Build the command-line tool, then use it to run a C++ tensor program on the
+CPU. The CLI caches the program for later runs.
 
 ## Prerequisites
 
@@ -17,15 +17,17 @@ without Python; see below.
 
 ## 1. Build the CLI
 
-From the Intellect repository root:
+Clone the repository and build the `intellect` executable:
 
 ```sh
+git clone https://github.com/KrispWaffle/intellect.git
+cd intellect
 cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release --target intellect --parallel
 ```
 
-Keep the repository and build tree in place: file execution uses the generated
-manifest, headers, and libraries from this build. Add the directory containing
+Keep the repository and build tree in place. The CLI uses their generated
+manifest, headers, and libraries to compile C++ files. Add the directory containing
 `intellect` to PATH to run `intellect main.cpp` from any directory. See the
 [build guide](building.md) for compiler selection.
 
