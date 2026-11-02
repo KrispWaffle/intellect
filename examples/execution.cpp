@@ -7,7 +7,8 @@
 
 static const char *usage =
     "usage: execution [--backend c|llvm|asm] [--compiler FILE] [--work-root DIR]\n"
-    "       execution --cuda [--device INDEX] [--require]\n";
+    "       execution --cuda [--device INDEX] [--require]\n"
+    "Without options, uses CUDA device 0 when available, otherwise the CPU.\n";
 
 static int usage_error(const std::string &message) {
   std::cerr << "execution: " << message << '\n' << usage;
@@ -66,6 +67,8 @@ int main(int argc, char **argv) {
     return usage_error("--device and --require need --cuda");
   if (use_cuda && (!backend.empty() || has_native))
     return usage_error("--backend, --compiler and --work-root apply only to CPU execution");
+  if (!use_cuda && backend.empty() && !has_native)
+    use_cuda = CudaJitKernel::availability().available;
 
   try {
     options.device = use_cuda ? Device::cuda(ordinal) : Device::cpu();

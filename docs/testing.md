@@ -229,7 +229,8 @@ that the helpers reject bad registrations and set the documented properties.
   examples. The last one compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
-  no dataset. `example.cpu_schedule_bench` and the CUDA benchmark tests run
+  no dataset. Examples that are not about CUDA use the GPU when it is available,
+  so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts.
 - `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake

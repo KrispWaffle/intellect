@@ -16,6 +16,9 @@ int main(int argc, char **argv) {
   std::string path = argc > 1 ? argv[1] : "";
   viz::enable();
   try {
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
+
     // (0.5 + 0.5) folds to 1, the multiply by one disappears and bias * 2
     // becomes bias + bias: one rewrite step each.
     {
@@ -25,8 +28,8 @@ int main(int argc, char **argv) {
       auto bias = tensor({2}, {10, 20});
       auto expr = sum(matmul(a, b) * (tensor(0.5f) + tensor(0.5f)) +
                           bias * tensor(2.0f),
-                      std::vector<int>{1});
-      auto kernel = Kernel::compile(expr, Device::cpu());
+                      {1});
+      auto kernel = Kernel::compile(expr, device);
       auto out = kernel.run();
       std::printf("rewrites: %g %g\n", out[0], out[1]);
     }
@@ -63,7 +66,7 @@ int main(int argc, char **argv) {
       auto l2 = nn::kaiming_uniform({16, 3});
       auto logits = matmul(relu(matmul(x, l1)), l2);
       nn::Adam optim({l1, l2}, 0.01f);
-      auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));
+      auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y), device);
       float first = step(), last = first;
       for (int i = 0; i < 20; i++)
         last = step();

@@ -35,16 +35,15 @@ int main(int argc, char **argv) {
     auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
     auto bias = tensor({2}, {10, 20});
-    auto rows = sum(matmul(a, b) + bias, std::vector<int>{-1});
-    auto context = CudaContext::create();
-    CudaJitOptions options;
-    options.context = context;
-    options.reuse_device_buffers = true;
-    auto executable = CudaJitKernel::compile(rows, {genType::CUDA}, options);
+    auto rows = sum(matmul(a, b) + bias, {-1});
+    auto context = CudaContext::create(0);
+    CompileOptions options{Device::cuda(0)};
+    options.cuda.context = context; // Both kernels share device buffers below.
+    auto executable = Kernel::compile(rows, options);
     check(executable.run(), {80, 143});
     check(executable.run(), {80, 143});
 
-    const auto argument = [](const CudaJitKernel &kernel, const auto &input) {
+    const auto argument = [](const Kernel &kernel, const auto &input) {
       for (const auto &binding : kernel.generated().bindings)
         if (binding.role == BufferRole::Input && binding.input == input)
           return binding.argument_index;
@@ -64,7 +63,7 @@ int main(int argc, char **argv) {
     check(output, {55, 118});
 
     auto row_input = tensor({2}, {0, 0});
-    auto twice = CudaJitKernel::compile(row_input * tensor(2.0f), {genType::CUDA}, options);
+    auto twice = Kernel::compile(row_input * tensor(2.0f), options);
     auto da = context.allocate(a->shape);
     auto db = context.allocate(b->shape);
     auto dbias = context.allocate(bias->shape);
@@ -77,8 +76,8 @@ int main(int argc, char **argv) {
                                      {argument(executable, b), &db}, {bias_argument, &dbias}};
     CudaDeviceInput second_inputs[] = {{argument(twice, row_input), &middle}};
     for (int i = 0; i < 2; ++i) {
-      executable.run_device(first_inputs, middle);
-      twice.run_device(second_inputs, final);
+      executable.cuda().run_device(first_inputs, middle);
+      twice.cuda().run_device(second_inputs, final);
     }
     final.download(output);
     check(output, {160, 286});

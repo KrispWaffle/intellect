@@ -15,9 +15,9 @@ int main(int argc, char **argv) try {
     return 2;
   }
   constexpr int n = 4096; // Change this to try another matrix size.
-  auto a = std::make_shared<Tensor>(std::vector<int>{n, n}, std::vector<float>(n * n, 1.0f));
-  auto b = std::make_shared<Tensor>(std::vector<int>{n, n}, std::vector<float>(n * n, 2.0f));
-  auto bias = std::make_shared<Tensor>(std::vector<int>{n}, std::vector<float>(n, 10.0f));
+  auto a = tensor({n, n}, std::vector<float>(n * n, 1.0f));
+  auto b = tensor({n, n}, std::vector<float>(n * n, 2.0f));
+  auto bias = tensor({n}, std::vector<float>(n, 10.0f));
   auto expr = matmul(a, b) + bias;
 
   // Print both plans, then execute them on the GPU.
@@ -50,8 +50,9 @@ int main(int argc, char **argv) try {
             << " runs, including transfers and allocations, excluding compilation\n"
             << std::fixed << std::setprecision(3);
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
-    options.schedule = mode;
-    auto kernel = CudaJitKernel::compile(expr, options);
+    CompileOptions execution{Device::cuda(0)};
+    execution.graph.emplace().schedule = mode;
+    auto kernel = Kernel::compile(expr, execution);
     auto result = kernel.run(); // Warm up before timing.
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < runs; ++i)

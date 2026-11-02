@@ -190,7 +190,7 @@ The function sees placeholder inputs while it is traced:
 null, for inspection such as `kernels->at(0).cuda().graphs()`. `clear()` drops
 every plan. Do not call one `CompiledFunction` concurrently.
 [examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) runs a jitted layer on
-the CPU and times graph replay on CUDA.
+the available device and, with `--cuda`, times graph replay.
 
 ## Source generation
 
@@ -253,8 +253,8 @@ auto first = compiled.run();  // {80, 143}
 auto again = compiled.run();  // Reuses the compiled module.
 ```
 
-See [examples/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/jit.cpp) for replacing inputs with spans or
-Tensors, running a kernel again, and using `run_into`.
+The same calls on `Kernel` are shown in [examples/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/jit.cpp): replacing inputs with
+spans or Tensors, running a kernel again, and using `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
 that storage alive until you reset or replace the input, or finish the last
@@ -390,9 +390,8 @@ library:
   argument.
 - `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
   repeated execution and input rebinding. Run `build/debug/examples/jit
-  build/jit-work /path/to/gcc`.
-- `linear_regression.cpp` fits a linear model with gradient descent written
-  out by hand: each update is a compiled kernel.
+  build/jit-work /path/to/gcc`; the work root and compiler apply on the CPU.
+- `linear_regression.cpp` fits a linear model with `nn::SGD`.
 - `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
   on a synthetic three-armed spiral and prints each model's accuracy and its
   decision regions as text. It needs no data.

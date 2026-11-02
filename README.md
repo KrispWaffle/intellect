@@ -162,7 +162,8 @@ and needs no runtime compiler, CUDA toolkit, or GPU.
 
 [examples/execution.cpp](examples/execution.cpp) compiles once, rebinds inputs,
 and reuses output storage on either device. Build target `example_execution`,
-then run `examples/execution` from the build directory. Add `--backend llvm`,
+then run `examples/execution` from the build directory; without options it uses
+CUDA when available and the CPU otherwise. Add `--backend llvm`,
 `--backend asm`, or `--cuda --device 0`; LLVM needs clang. Use
 `--compiler FILE --work-root DIR` for native compiler/artifact settings, and
 `--require` with `--cuda` to make missing CUDA prerequisites an error rather than
@@ -314,18 +315,19 @@ cmake --build --preset debug --parallel
 With Visual Studio, use `./build/debug/Debug/intellect.exe`.
 With other Windows generators, add `.exe`. Use `intellect emit matmul` to print
 generated C instead. The examples also build by default and require a C compiler.
+Examples that are not about CUDA run on the GPU when CUDA is available and on
+the CPU otherwise, so they need no edits for your machine.
 
-- [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33` using
-  the CPU JIT. Requires a GCC-compatible compiler on PATH or configured in CMake.
+- [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33`. On
+  the CPU, requires a GCC-compatible compiler on PATH or configured in CMake.
 - [basic.cpp](examples/basic.cpp): generate C and inspect argument bindings.
 - [basic_jit.cpp](examples/basic_jit.cpp): compile elementwise multiplication
-  once, then run it twice. Prints `10 40 90` on each run; needs a GCC-compatible compiler.
+  once, then run it twice. Prints `10 40 90` on each run.
 - [jit.cpp](examples/jit.cpp): combine matmul, broadcast bias, and row reduction;
   reuse the kernel and replace its inputs.
 - [backends.cpp](examples/backends.cpp): emit C, LLVM IR, assembly, and CUDA.
 - [linear_regression.cpp](examples/linear_regression.cpp): train a linear
-  regression model with gradient descent. Each update step is a compiled kernel
-  that reads the current weights and writes the next ones. Runs on the CPU.
+  regression model with `nn::SGD` and check that it recovers the true weights.
 - [spiral.cpp](examples/spiral.cpp): classify a three-armed spiral. Softmax
   regression with SGD stalls near 50% while an MLP with Adam reaches 99%; both
   decision regions are drawn in the terminal. Needs no data.
@@ -337,6 +339,9 @@ generated C instead. The examples also build by default and require a C compiler
   and after optimization for matmul, broadcast bias, and row reduction.
 - [viz.cpp](examples/viz.cpp): record rewrites, a tiled CUDA schedule, assembly
   and a few training steps, then serve the viewer (or write it with `viz out.html`).
+- [transformer.cpp](examples/transformer.cpp): train a small character-level
+  transformer on built-in text and generate from it. Pass `--cpu` or `--cuda`
+  to choose the device, or `--help` for model options.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the

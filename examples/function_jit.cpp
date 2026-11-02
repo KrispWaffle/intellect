@@ -1,6 +1,7 @@
 // Function-level JIT: trace a function once per input-shape signature, then
-// replay the compiled plan with new inputs. With --cuda, also compares direct
-// kernel launches against CUDA graph replay on device-resident buffers.
+// replay the compiled plan with new inputs, on the GPU when CUDA is available
+// and otherwise on the CPU. With --cuda, also compares direct kernel launches
+// against CUDA graph replay on device-resident buffers.
 #include "intellect.hpp"
 #include <charconv>
 #include <cmath>
@@ -24,18 +25,19 @@ static std::shared_ptr<Tensor> batch(std::vector<int> shape, float seed) {
   std::vector<float> v(static_cast<size_t>(checked_numel(shape)));
   for (size_t i = 0; i < v.size(); ++i)
     v[i] = std::sin(seed * static_cast<float>(i + 1));
-  return std::make_shared<Tensor>(std::move(shape), std::move(v));
+  return tensor(std::move(shape), std::move(v));
 }
 
-static void cpu() {
+static void traced(Device device) {
+  const char *name = device == Device::cpu() ? "cpu " : "cuda";
   auto gain = batch({16}, 0.25f);
-  auto f = jit([&](const TensorList &in) { return layer(in, gain); }, Device::cpu());
+  auto f = jit([&](const TensorList &in) { return layer(in, gain); }, device);
   for (float seed : {0.5f, 1.0f, 2.0f}) {
     auto out = f({batch({4, 16}, seed)});
-    std::printf("cpu  [4,16] seed %.1f: out[0] = %f\n", seed, out[0]->values()[0]);
+    std::printf("%s [4,16] seed %.1f: out[0] = %f\n", name, seed, out[0]->values()[0]);
   }
   f({batch({8, 16}, 1.0f)});
-  std::printf("cpu  traces %zu, specializations %zu\n", f.traces(), f.specializations());
+  std::printf("%s traces %zu, specializations %zu\n", name, f.traces(), f.specializations());
 }
 
 // Microseconds per resident call, direct launches versus graph replay.
@@ -96,7 +98,8 @@ int main(int argc, char **argv) {
     }
   }
   try {
-    cpu();
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    traced(CudaJitKernel::availability().available ? Device::cuda() : Device::cpu());
     if (!use_cuda)
       return 0;
     if (auto available = CudaJitKernel::availability(ordinal); !available.available) {

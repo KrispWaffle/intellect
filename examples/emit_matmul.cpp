@@ -16,9 +16,8 @@ int main(int argc, char **argv) {
     auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), size);
     if (error != std::errc{} || end != text.data() + text.size() || size < 1 || size > 46340)
       throw std::invalid_argument("SIZE must be between 1 and 46340");
-    const auto count = static_cast<size_t>(size) * size;
-    auto a = std::make_shared<Tensor>(std::vector<int>{size, size}, std::vector<float>(count));
-    auto b = std::make_shared<Tensor>(std::vector<int>{size, size}, std::vector<float>(count));
+    auto a = zeros({size, size});
+    auto b = zeros({size, size});
     GenerateOptions options;
     options.kernel_name = "matmul_aot";
     auto kernel = generate(matmul(a, b), options);

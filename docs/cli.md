@@ -126,7 +126,8 @@ For a program with `main()`, both commands execute the program, including
 file writes and other side effects. `emit` captures source from each successful
 kernel compilation. Unlike graph-only emission, this needs the program's runtime
 compiler and, for CUDA programs, its GPU. Device and backend remain choices in
-the program. The CLI rejects graph override flags such as `--device` and `--emit`.
+the program: `program_kernel.cpp` uses CUDA when it is available, so on a GPU
+machine the example above writes CUDA source. The CLI rejects graph override flags such as `--device` and `--emit`.
 Program arguments go after the filename. Program stdout is redirected to stderr;
 only captured source or the command's report goes to stdout, after a successful exit.
 Nonzero exit codes pass through without publishing partial results.

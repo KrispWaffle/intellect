@@ -57,8 +57,8 @@ int main(int argc, char **argv) {
   int reports = 0;
   int thread_count = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
 #ifndef MATMUL_BENCH_AOT_SIZE
-  JitOptions jit;
-  jit.work_root = "build/matmul-bench-jit";
+  CompileOptions jit{Device::cpu()};
+  jit.native.work_root = "build/matmul-bench-jit";
 #endif
   try {
     for (int i = 1; i < argc; ++i) {
@@ -93,9 +93,9 @@ int main(int argc, char **argv) {
         thread_count = number(argv[i], 1, 2147483647);
 #ifndef MATMUL_BENCH_AOT_SIZE
       else if (option == "--compiler")
-        jit.compiler = argv[i];
+        jit.native.compiler = argv[i];
       else
-        jit.work_root = argv[i];
+        jit.native.work_root = argv[i];
 #endif
     }
 #ifdef MATMUL_BENCH_AOT_SIZE
@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
     std::vector<AotKernel> kernels;
     std::cout << "Ahead-of-time generated C; no runtime compilation.\n";
 #else
-    std::vector<JitKernel> kernels;
+    std::vector<Kernel> kernels;
 #endif
     std::vector<std::vector<float>> outputs;
     std::cout << "Preparing " << thread_count << " workers for " << size << "x"
@@ -124,12 +124,10 @@ int main(int argc, char **argv) {
 #ifdef MATMUL_BENCH_AOT_SIZE
       kernels.emplace_back(count);
 #else
-      auto a = std::make_shared<Tensor>(std::vector<int>{size, size},
-                                      std::vector<float>(count, 0.5f));
-      auto b = std::make_shared<Tensor>(std::vector<int>{size, size},
-                                      std::vector<float>(count, 0.25f));
-      // JitKernel does not support concurrent calls on one instance.
-      kernels.push_back(JitKernel::compile(matmul(a, b), {}, jit));
+      auto a = tensor({size, size}, std::vector<float>(count, 0.5f));
+      auto b = tensor({size, size}, std::vector<float>(count, 0.25f));
+      // A Kernel does not support concurrent calls on one instance.
+      kernels.push_back(Kernel::compile(matmul(a, b), jit));
 #endif
       outputs.emplace_back(count);
       for (int i = 0; i < 3 && !stopped; ++i)

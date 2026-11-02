@@ -25,12 +25,12 @@ struct LinearNet {
   }
 };
 
-int random_batch() {
+int random_batch(Device device) {
   LinearNet model;
   nn::Adam optim({model.l1, model.l2}, 0.001f);
   auto x = nn::rand({4, 1, 28, 28});
   auto y = tensor({4}, {2, 4, 3, 7});
-  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y));
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y), device);
 
   float first = 0, last = 0;
   for (int i = 0; i < 10; i++) {
@@ -102,7 +102,7 @@ void fill(const Split &data, const std::vector<int> &order, int first,
   }
 }
 
-int train(const std::string &dir) {
+int train(const std::string &dir, Device device) {
   constexpr int batch = 128, eval_batch = 1000;
   Split train_set = load(dir, "train"), test_set = load(dir, "t10k");
 
@@ -110,7 +110,7 @@ int train(const std::string &dir) {
   nn::Adam optim({model.l1, model.l2}, 0.001f);
   auto x = zeros({batch, 1, 28, 28});
   auto y = zeros({batch});
-  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y));
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y), device);
 
   std::vector<int> order(train_set.size());
   std::iota(order.begin(), order.end(), 0);
@@ -130,7 +130,7 @@ int train(const std::string &dir) {
   std::iota(classes.begin(), classes.end(), 0.0f);
   auto one_hot = equal(reshape(test_y, {eval_batch, 1}), tensor({10}, classes));
   auto correct = sum(one_hot * equal(logits, max(logits, {1}, true)));
-  Kernel count = Kernel::compile(correct, Device::cpu());
+  Kernel count = Kernel::compile(correct, device);
 
   std::vector<int> test_order(test_set.size());
   std::iota(test_order.begin(), test_order.end(), 0);
@@ -152,7 +152,9 @@ int main(int argc, char **argv) {
       std::cerr << "usage: mnist [MNIST_DIR]\n";
       return 2;
     }
-    return argc == 2 ? train(argv[1]) : random_batch();
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
+    return argc == 2 ? train(argv[1], device) : random_batch(device);
   } catch (const std::exception &e) {
     std::cerr << "mnist: " << e.what() << '\n';
     return 1;

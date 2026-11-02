@@ -5,7 +5,8 @@ add_dependencies(check example_simple example_basic example_basic_jit example_ba
     example_emit_program example_jit example_matmul_bench example_matmul_bench_aot example_execution
     example_linear_regression example_mnist example_spiral example_viz example_cpu_schedule_bench
     example_cuda example_cuda_bench example_cuda_matmul_bench example_cuda_residency_bench
-    example_cuda_tuning example_schedule example_function_jit example_kernel_analysis example_pytorch_bench)
+    example_cuda_tuning example_schedule example_function_jit example_kernel_analysis example_pytorch_bench
+    example_transformer)
 
 # Source and IR printers.
 intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
@@ -24,7 +25,9 @@ intellect_add_test(example.emit_program TIMEOUT 60 LABELS examples WORKING_DIREC
         -P "${CMAKE_CURRENT_SOURCE_DIR}/run_emit_program.cmake"
     PROPERTIES PASS_REGULAR_EXPRESSION "^-2 -2 10 4 10\n$")
 
-# Native JIT and training.
+# Native JIT and training. These examples use CUDA when it is available, so
+# hide the GPU to keep the native JIT covered; the .cuda tests cover the GPU.
+set(cpu_only ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
 intellect_test_work_dir(execution_dir examples/execution-test)
 intellect_add_test(example.execution TIMEOUT 90 LABELS examples execution jit
     WORKING_DIRECTORY "${example_dir}"
@@ -45,26 +48,33 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
 endif()
 intellect_add_test(example.simple TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_simple PROPERTIES PASS_REGULAR_EXPRESSION "11 22 33")
+    COMMAND example_simple PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "11 22 33")
 intellect_add_test(example.basic_jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_basic_jit PROPERTIES PASS_REGULAR_EXPRESSION "10 40 90")
+    COMMAND example_basic_jit PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "10 40 90")
 intellect_add_test(example.function_jit TIMEOUT 90 LABELS examples execution jit
     WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_function_jit PROPERTIES PASS_REGULAR_EXPRESSION "cpu  traces 2, specializations 2")
+    COMMAND example_function_jit
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "cpu  traces 2, specializations 2")
 intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
     WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_linear_regression PROPERTIES PASS_REGULAR_EXPRESSION "Recovered the true weights")
+    COMMAND example_linear_regression
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Recovered the true weights")
 # Random-data mode only: training on MNIST needs the dataset.
 intellect_add_test(example.mnist TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_mnist PROPERTIES PASS_REGULAR_EXPRESSION "Loss decreased")
+    COMMAND example_mnist PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Loss decreased")
 intellect_add_test(example.spiral TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_spiral PROPERTIES PASS_REGULAR_EXPRESSION "The MLP separated the spiral")
+    COMMAND example_spiral
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "The MLP separated the spiral")
 intellect_add_test(example.viz TIMEOUT 120 LABELS examples jit viz WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_viz example-viz.html PROPERTIES PASS_REGULAR_EXPRESSION "Wrote example-viz.html")
+    COMMAND example_viz example-viz.html
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Wrote example-viz.html")
+intellect_add_test(example.transformer TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_transformer --steps 20 --layers 1
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Mean training loss")
 intellect_test_work_dir(jit_dir examples/jit-test)
 intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_jit "${jit_dir}" "${INTELLECT_TEST_CC}"
-    PROPERTIES PASS_REGULAR_EXPRESSION "55 118")
+    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "55 118")
 
 # CPU benchmarks, at smoke sizes.
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)

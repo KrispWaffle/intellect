@@ -4,9 +4,7 @@
 #include <cstdio>
 #include <iostream>
 #include <random>
-#include <span>
 #include <stdexcept>
-#include <utility>
 #include <vector>
 
 namespace {
@@ -39,23 +37,11 @@ Dataset make_dataset(int rows, std::mt19937 &rng) {
   return data;
 }
 
-std::shared_ptr<Tensor> input(std::vector<int> shape, std::vector<float> values) {
-  return std::make_shared<Tensor>(std::move(shape), std::move(values));
+std::shared_ptr<Tensor> mse(const std::shared_ptr<Tensor> &prediction,
+                            const std::shared_ptr<Tensor> &target) {
+  auto error = prediction - target;
+  return mean(error * error);
 }
-
-void bind_parameter(Kernel &kernel, const std::shared_ptr<Tensor> &parameter,
-                    std::span<const float> values) {
-  bool found = false;
-  for (const auto &binding : kernel.generated().bindings)
-    if (binding.role == BufferRole::Input && binding.input == parameter) {
-      kernel.bind_input(binding.argument_index, values);
-      found = true;
-    }
-  if (!found)
-    throw std::runtime_error("kernel has no binding for a parameter");
-}
-
-float scalar(const Kernel &kernel) { return kernel.run().at(0); }
 } // namespace
 
 int main() {
@@ -64,64 +50,42 @@ int main() {
     Dataset train = make_dataset(train_rows, rng);
     Dataset test = make_dataset(test_rows, rng);
 
-    auto w = input({features, 1}, std::vector<float>(features, 0.0f));
-    auto b = input({1}, {0.0f});
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
 
-    auto x = input({train_rows, features}, train.x);
-    auto y = input({train_rows, 1}, train.y);
-    auto residual = matmul(x, w) + b - y;
+    auto w = zeros({features, 1});
+    auto b = zeros({1});
+    auto x = tensor({train_rows, features}, train.x);
+    auto y = tensor({train_rows, 1}, train.y);
+    auto test_x = tensor({test_rows, features}, test.x);
+    auto test_y = tensor({test_rows, 1}, test.y);
 
-    auto next_w = w - matmul(transpose(x), residual) * tensor(learning_rate * 2.0f / train_rows);
-    auto next_b = b - mean(residual) * tensor(learning_rate * 2.0f);
-    auto train_mse = mean(residual * residual);
+    // Each step computes the gradients of the training loss and updates w and
+    // b in place. The test loss reads their current values on every run.
+    nn::SGD sgd({w, b}, learning_rate);
+    auto step = sgd.compile(mse(matmul(x, w) + b, y), device);
+    auto test_loss = Kernel::compile(mse(matmul(test_x, w) + b, test_y), device);
 
-    auto test_x = input({test_rows, features}, test.x);
-    auto test_y = input({test_rows, 1}, test.y);
-    auto test_error = matmul(test_x, w) + b - test_y;
-    auto test_mse = mean(test_error * test_error);
-
-    Kernel step_w = Kernel::compile(next_w, Device::cpu());
-    Kernel step_b = Kernel::compile(next_b, Device::cpu());
-    Kernel train_loss = Kernel::compile(train_mse, Device::cpu());
-    Kernel test_loss = Kernel::compile(test_mse, Device::cpu());
-
-    // A kernel's output may not overlap its inputs, so alternate two buffers.
-    std::vector<float> weights[2] = {std::vector<float>(features, 0.0f),
-                                     std::vector<float>(features)};
-    std::vector<float> bias[2] = {{0.0f}, {0.0f}};
-    int current = 0;
-    auto bind_parameters = [&](Kernel &kernel) {
-      bind_parameter(kernel, w, weights[current]);
-      bind_parameter(kernel, b, bias[current]);
-    };
-
-    std::cout << "Training on " << train_rows << " rows, " << features
-              << " features\n";
-    for (int step = 0; step <= steps; ++step) {
-      if (step % 30 == 0 || step == steps) {
-        bind_parameters(train_loss);
-        std::printf("step %4d  train mse %.6f\n", step, scalar(train_loss));
-      }
-      if (step == steps)
-        break;
-      bind_parameters(step_w);
-      bind_parameters(step_b);
-      step_w.run_into(weights[1 - current]);
-      step_b.run_into(bias[1 - current]);
-      current = 1 - current;
+    std::cout << "Training on " << train_rows << " rows, " << features << " features ("
+              << (device == Device::cpu() ? "CPU" : "CUDA") << ")\n";
+    for (int i = 0; i < steps; ++i) {
+      float loss = step(); // The loss before this step's update.
+      if (i % 30 == 0 || i == steps - 1)
+        std::printf("step %4d  train mse %.6f\n", i, loss);
     }
 
-    bind_parameters(test_loss);
-    const float held_out = scalar(test_loss);
+    const float held_out = test_loss.run().at(0);
     std::printf("test mse %.6f\n", held_out);
 
-    bool close = std::fabs(bias[current][0] - true_bias) < 0.05f;
+    const auto weights = w->values();
+    const float bias = b->values()[0];
+    bool close = std::fabs(bias - true_bias) < 0.05f;
     std::printf("%-8s %8s %8s\n", "param", "learned", "true");
     for (int j = 0; j < features; ++j) {
-      std::printf("w[%d]     %8.4f %8.4f\n", j, weights[current][j], true_weights[j]);
-      close = close && std::fabs(weights[current][j] - true_weights[j]) < 0.05f;
+      std::printf("w[%d]     %8.4f %8.4f\n", j, weights[j], true_weights[j]);
+      close = close && std::fabs(weights[j] - true_weights[j]) < 0.05f;
     }
-    std::printf("b        %8.4f %8.4f\n", bias[current][0], true_bias);
+    std::printf("b        %8.4f %8.4f\n", bias, true_bias);
     if (!close || !(held_out < 0.01f)) {
       std::cout << "Model did not converge\n";
       return 1;

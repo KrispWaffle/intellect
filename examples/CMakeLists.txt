@@ -1,5 +1,5 @@
 find_package(Threads REQUIRED)
-foreach(example simple basic basic_jit backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench cuda_matmul_bench schedule)
+foreach(example simple basic basic_jit backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench cuda_matmul_bench schedule transformer)
     add_executable(example_${example} ${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES

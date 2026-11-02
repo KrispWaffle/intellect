@@ -66,18 +66,18 @@ TensorPtr accuracy(const TensorPtr &logits, const TensorPtr &labels) {
 
 template <class Model>
 float train(const std::string &name, const Model &model, nn::Optimizer &optim,
-            const TensorPtr &x, const TensorPtr &y) {
-  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y));
+            const TensorPtr &x, const TensorPtr &y, Device device) {
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y), device);
   for (int i = 0; i < steps; i++) {
     float loss = step();
     if (i % 200 == 0 || i == steps - 1)
       std::printf("%-20s step %4d  loss %.4f\n", name.c_str(), i, loss);
   }
-  return Kernel::compile(accuracy(model(x), y), Device::cpu()).run().at(0);
+  return Kernel::compile(accuracy(model(x), y), device).run().at(0);
 }
 
 template <class Model>
-std::vector<std::string> decision_map(const Model &model) {
+std::vector<std::string> decision_map(const Model &model, Device device) {
   std::vector<float> coords;
   for (int row = 0; row < height; row++)
     for (int col = 0; col < width; col++) {
@@ -85,7 +85,7 @@ std::vector<std::string> decision_map(const Model &model) {
       coords.push_back(1.0f - 2.0f * (row + 0.5f) / height);
     }
   auto grid = tensor({width * height, 2}, coords);
-  auto logits = Kernel::compile(model(grid), Device::cpu()).run();
+  auto logits = Kernel::compile(model(grid), device).run();
 
   const char marks[classes] = {'.', '+', 'o'};
   std::vector<std::string> lines(height);
@@ -103,6 +103,8 @@ std::vector<std::string> decision_map(const Model &model) {
 
 int main() {
   try {
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
     nn::manual_seed(0);
     std::mt19937 rng(0);
     Spiral data = make_spiral(rng);
@@ -111,13 +113,13 @@ int main() {
 
     SoftmaxRegression linear;
     nn::SGD sgd(linear.parameters(), 0.5f);
-    float linear_accuracy = train("softmax regression", linear, sgd, x, y);
+    float linear_accuracy = train("softmax regression", linear, sgd, x, y, device);
 
     MLP mlp;
     nn::Adam adam(mlp.parameters(), 0.01f);
-    float mlp_accuracy = train("MLP", mlp, adam, x, y);
+    float mlp_accuracy = train("MLP", mlp, adam, x, y, device);
 
-    auto left = decision_map(linear), right = decision_map(mlp);
+    auto left = decision_map(linear, device), right = decision_map(mlp, device);
     char left_title[64];
     std::snprintf(left_title, sizeof left_title, "softmax regression: %.1f%%",
                   100 * linear_accuracy);

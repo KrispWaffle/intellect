@@ -1,4 +1,4 @@
-// Compile matmul + broadcast bias + row sum once, then reuse its native code.
+// Compile matmul + broadcast bias + row sum once, then reuse its compiled code.
 #include "intellect.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -22,12 +22,16 @@ int main(int argc, char **argv) {
     auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
     auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
     auto bias = tensor({2}, {10, 20});
-    auto rows = sum(matmul(a, b) + bias, std::vector<int>{-1});
-    JitOptions options;
-    options.work_root = argv[1];
-    if (argc == 3)
-      options.compiler = argv[2];
-    auto executable = JitKernel::compile(rows, {}, options);
+    auto rows = sum(matmul(a, b) + bias, {-1});
+    // Use the GPU when CUDA is available, otherwise the CPU.
+    CompileOptions options{CudaJitKernel::availability().available ? Device::cuda()
+                                                                   : Device::cpu()};
+    if (options.device == Device::cpu()) { // CUDA rejects native compiler settings.
+      options.native.work_root = argv[1];
+      if (argc == 3)
+        options.native.compiler = argv[2];
+    }
+    auto executable = Kernel::compile(rows, options);
     check(executable.run(), {80, 143});
     check(executable.run(), {80, 143});
 

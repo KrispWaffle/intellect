@@ -1,5 +1,5 @@
 // A small character-level transformer. No dataset download is needed.
-// transformer [--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N]
+// transformer [--cpu|--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N]
 //             [--layers N] [--inspect] [--source]
 #include "intellect.hpp"
 #include <algorithm>
@@ -192,7 +192,8 @@ int main(int argc, char **argv)
 {
   try
   {
-    bool cuda = false;
+    // Use the GPU when CUDA is available, otherwise the CPU, unless a flag picks one.
+    bool cuda = CudaJitKernel::availability().available;
     bool inspect = false, source = false;
     int steps = 2000;
     float lr = 0.002f;
@@ -211,7 +212,9 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
     {
       std::string arg = argv[i];
-      if (arg == "--cuda")
+      if (arg == "--cpu")
+        cuda = false;
+      else if (arg == "--cuda")
         cuda = true;
       else if (arg == "--inspect")
         inspect = true;
@@ -231,14 +234,15 @@ int main(int argc, char **argv)
         lr = std::stof(argv[++i]);
       else if (arg == "--help")
       {
-        std::cout << "usage: transformer [--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N] [--layers N] [--inspect] [--source]\n"
+        std::cout << "usage: transformer [--cpu|--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N] [--layers N] [--inspect] [--source]\n"
                   << "defaults: --steps 2000 --lr 0.002 --context 16 --width 32 --heads 2 --layers 2\n"
+                  << "--cpu, --cuda: choose the device; without either, CUDA when available, otherwise the CPU\n"
                   << "--inspect: report and benchmark prediction/loss kernels, then exit without training\n"
                   << "--source: also print generated source; implies --inspect\n";
         return 0;
       }
       else
-        throw std::runtime_error("usage: transformer [--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N] [--layers N] [--inspect] [--source]");
+        throw std::runtime_error("usage: transformer [--cpu|--cuda] [--steps N] [--lr X] [--context N] [--width N] [--heads N] [--layers N] [--inspect] [--source]");
     }
     if (config.width % config.heads)
       throw std::runtime_error("--width must be a multiple of --heads");
@@ -254,7 +258,7 @@ int main(int argc, char **argv)
     auto y = zeros({context});
     auto fill = [&](int start)
     {
-      std::fill(x->values().begin(), x->values().end(), 0);
+      std::fill(x->values().begin(), x->values().end(), 0.0f);
       for (int t = 0; t < context; ++t)
       {
         x->values()[t * vocab + vocabulary.find(corpus[(start + t) % corpus.size()])] = 1;
@@ -325,7 +329,7 @@ int main(int argc, char **argv)
     std::string generated = corpus.substr(0, context);
     for (int i = 0; i < 120; ++i)
     {
-      std::fill(x->values().begin(), x->values().end(), 0);
+      std::fill(x->values().begin(), x->values().end(), 0.0f);
       for (int t = 0; t < context; ++t)
         x->values()[t * vocab + vocabulary.find(generated[generated.size() - context + t])] = 1;
       auto values = predict.run();

@@ -30,7 +30,7 @@ int number(std::string_view text, int minimum, int maximum) {
 int main(int argc, char **argv) {
   int size = 256, reports = 0;
   bool required = false;
-  CudaJitOptions options;
+  int device = 0;
   try {
     for (int i = 1; i < argc; ++i) {
       const std::string_view option = argv[i];
@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
       if (option == "--size")
         size = number(argv[i], 1, 46340);
       else if (option == "--device")
-        options.device = number(argv[i], 0, std::numeric_limits<int>::max());
+        device = number(argv[i], 0, std::numeric_limits<int>::max());
       else
         reports = number(argv[i], 0, std::numeric_limits<int>::max());
     }
@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
   }
 
   try {
-    const auto available = CudaJitKernel::availability(options.device);
+    const auto available = CudaJitKernel::availability(device);
     if (!available.available) {
       std::cout << "CUDA unavailable: " << available.reason << '\n';
       return required ? 1 : 77;
@@ -70,13 +70,11 @@ int main(int argc, char **argv) {
     std::signal(SIGINT, stop);
     std::signal(SIGTERM, stop);
     const auto count = static_cast<size_t>(size) * size;
-    auto a = std::make_shared<Tensor>(std::vector<int>{size, size},
-                                    std::vector<float>(count, 0.5f));
-    auto b = std::make_shared<Tensor>(std::vector<int>{size, size},
-                                    std::vector<float>(count, 0.25f));
+    auto a = tensor({size, size}, std::vector<float>(count, 0.5f));
+    auto b = tensor({size, size}, std::vector<float>(count, 0.25f));
     std::cout << "Compiling " << size << "x" << size << " float32 matmul on CUDA device "
-              << options.device << "..." << std::endl;
-    auto kernel = CudaJitKernel::compile(matmul(a, b), {genType::CUDA}, options);
+              << device << "..." << std::endl;
+    auto kernel = Kernel::compile(matmul(a, b), Device::cuda(device));
     std::vector<float> output(count);
     const auto check_output = [&] {
       // Binary fractions accumulate exactly for every supported size.
@@ -106,7 +104,7 @@ int main(int argc, char **argv) {
       do {
         // run_into waits for GPU completion and copies the result to the host.
         kernel.run_into(output);
-        gpu_ms += kernel.timings().execution_ms;
+        gpu_ms += kernel.cuda().timings().execution_ms;
         ++iterations;
         seconds = std::chrono::duration<double>(Clock::now() - start).count();
       } while (!stopped && seconds < 1.0);
