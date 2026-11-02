@@ -47,7 +47,9 @@ developer's explicit instructions and preferences take precedence over them.
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
   CUDA rendering, runtime, device memory, and tuning.
 - `src/jit.*`, `src/execution.*`, `src/function.*`: native JIT, device-first
-  execution, and traced function replay. `src/main.cpp` owns the CLI.
+  execution, and traced function replay. `src/main.cpp` owns the CLI;
+  `src/source_runner.*` compiles, caches, and runs C++ files with the toolchain
+  CMake records in `intellect.toml` (`cmake/SourceRunner.cmake`).
 - `src/viz/`: tracing and the embedded viewer. Edit `viewer.html` here;
   CMake generates its embedded header in the build tree.
 - `tests/`: suites grouped by area, with shared references in `tests/support/`.

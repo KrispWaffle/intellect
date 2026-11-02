@@ -1,0 +1,2 @@
+// MinGW links the application manifest as a resource; MSVC uses the .manifest file.
+1 24 "intellect.manifest"

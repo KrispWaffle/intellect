@@ -7,8 +7,11 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
 
 
 def main():
@@ -206,6 +209,196 @@ def main():
         manifest = {key.strip(): json.loads(value) for key, value in
                     (line.split("=", 1) for line in args.config.read_text().splitlines()
                      if line.strip() and not line.lstrip().startswith("#"))}
+
+        def utf8_run(*argv, code=0, config=args.config, env=None):
+            result = subprocess.run([args.cli, "--config", str(config), "--cache-dir", str(cache), "--verbose",
+                                     *map(str, argv)], cwd=root, env={**environment, **(env or {})},
+                                    capture_output=True, timeout=180)
+            stdout, stderr = result.stdout.decode("utf-8"), result.stderr.decode("utf-8", "replace")
+            assert result.returncode == code, (argv, result.returncode, stdout, stderr)
+            return stdout, stderr
+
+        # Arguments and file names outside the system code page reach the
+        # compiler and the program intact.
+        unicode_dir = root / "ünïcødé ☃ 日本"
+        unicode_dir.mkdir()
+        echo = unicode_dir / "écho.cpp"
+        echo.write_text('''#include <cstdio>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#pragma comment(lib, "shell32.lib")
+#endif
+int main(int argc, char **argv) {
+#ifdef _WIN32
+  // argv uses the ANSI code page; read the arguments as the CLI passed them.
+  int count = 0;
+  wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+  for (int i = 1; i < count; ++i) {
+    char text[1024];
+    WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, text, sizeof text, nullptr, nullptr);
+    std::printf("[%s]\\n", text);
+  }
+#else
+  for (int i = 1; i < argc; ++i) std::printf("[%s]\\n", argv[i]);
+#endif
+}
+''', encoding="utf-8")
+        words = ["naïve", "日本語", "emoji 😀", 'quote"d', ""]
+        stdout, _ = utf8_run(echo, *words)
+        assert stdout.splitlines() == [f"[{word}]" for word in words], stdout
+        assert utf8_run(echo, *words)[0] == stdout
+        listed = subprocess.run([args.cli, "list", "--format", "csv", "--cache-dir", str(cache), "cache"],
+                                cwd=root, env=environment, capture_output=True, timeout=180)
+        assert str(echo) in listed.stdout.decode("utf-8"), listed
+
+        # Beyond Windows' 260-character limit, a file runs where the system
+        # enables long paths and otherwise fails with an explanation.
+        deep = str(root)
+        while len(deep) < 300:
+            deep = os.path.join(deep, "a-fairly-long-directory-name")
+            os.mkdir(("\\\\?\\" if os.name == "nt" else "") + deep)
+        long_source = os.path.join(deep, "main.cpp")
+        with open(("\\\\?\\" if os.name == "nt" else "") + long_source, "w") as stream:
+            stream.write('#include <cstdio>\nint main() { std::puts("long path ok"); }\n')
+        result = subprocess.run([*prefix, long_source], cwd=root, env=environment, capture_output=True,
+                                text=True, timeout=180)
+        assert ((result.returncode == 0 and "long path ok" in result.stdout) or
+                (os.name == "nt" and result.returncode == 1 and "260 characters" in result.stderr)), result
+        # Plain Windows paths cannot remove what they cannot reach.
+        shutil.rmtree(("\\\\?\\" if os.name == "nt" else "") + str(root / "a-fairly-long-directory-name"))
+
+        # A compiler that waits at its compile step while `gate` exists, so the
+        # test can act during compilation.
+        gate, waiting = root / "gate", root / "waiting"
+        if os.name == "nt":
+            gated = root / "gated.cmd"
+            gated.write_text(f'@echo off\necho %* | findstr /C:"deps." >nul || goto run\necho.>"{waiting}"\n'
+                             f':wait\nif exist "{gate}" ( ping -n 2 127.0.0.1 >nul & goto wait )\n'
+                             f':run\ncall "{manifest["cxx"]}" %*\nexit /b %errorlevel%\n')
+        else:
+            gated = root / "gated.sh"
+            gated.write_text(f'#!/bin/sh\ncase "$*" in *deps.*) : > {shlex.quote(str(waiting))}\n'
+                             f'  while [ -e {shlex.quote(str(gate))} ]; do sleep 0.1; done;; esac\n'
+                             f'exec {shlex.quote(manifest["cxx"])} "$@"\n')
+            gated.chmod(0o755)
+        gated_config = root / "gated.toml"
+        gated_config.write_text("\n".join(f"{key} = {json.dumps(gated if key == 'cxx' else value, default=str)}"
+                                          for key, value in manifest.items()))
+
+        def start_gated(source):
+            gate.write_text("closed")
+            waiting.unlink(missing_ok=True)
+            group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                     else {"start_new_session": True})
+            worker = subprocess.Popen([args.cli, "--config", str(gated_config), "--cache-dir", str(cache),
+                                       str(source)], cwd=root, env=environment, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, **group)
+            deadline = time.monotonic() + 120
+            while not waiting.exists():
+                assert worker.poll() is None and time.monotonic() < deadline, worker.communicate()
+                time.sleep(0.05)
+            return worker
+
+        # An edit during compilation, even one that keeps a header's size and
+        # timestamp, fails the build instead of caching a mixed result.
+        snapshot_header = root / "snapshot.hpp"
+        snapshot_header.write_text("constexpr int value = 1;\n")
+        snapshot = root / "snapshot.cpp"
+        snapshot.write_text('#include "snapshot.hpp"\n#include <cstdio>\nint main() { std::printf("%d\\n", value); }\n')
+        worker = start_gated(snapshot)
+        stamp = snapshot_header.stat()
+        snapshot_header.write_text("constexpr int value = 2;\n")
+        os.utime(snapshot_header, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        gate.unlink()
+        stdout, stderr = worker.communicate(timeout=180)
+        assert worker.returncode == 1 and "changed during compilation" in stderr, (stdout, stderr)
+        assert not list(cache.glob("compile-*")), "a rejected build leaves no scratch directory"
+        assert utf8_run(snapshot, config=gated_config)[0].splitlines() == ["2"]
+
+        # Ctrl+C during compilation stops the compiler and removes its work.
+        interrupted_source = root / "interrupted.cpp"
+        interrupted_source.write_text("int main() { return 0; }\n")
+        worker = start_gated(interrupted_source)
+        try:
+            if os.name == "nt":
+                worker.send_signal(signal.CTRL_BREAK_EVENT)
+            else:
+                os.killpg(worker.pid, signal.SIGINT)
+            stdout, stderr = worker.communicate(timeout=60)
+            assert worker.returncode == 130 and "interrupted" in stderr, (worker.returncode, stdout, stderr)
+            assert not list(cache.glob("compile-*")), "an interrupted build leaves no scratch directory"
+        except OSError as error:  # no console to deliver Ctrl+Break to
+            print(f"skipped Ctrl+Break delivery: {error}")
+            worker.kill()
+            worker.communicate()
+
+        # A killed CLI leaves its scratch directory, which a later build removes
+        # once it is old enough not to belong to a running build.
+        worker = start_gated(interrupted_source)
+        if os.name == "nt":
+            worker.kill()
+        else:
+            os.killpg(worker.pid, signal.SIGKILL)
+        worker.communicate()
+        gate.unlink()
+        leftovers = list(cache.glob("compile-*"))
+        assert leftovers, "the killed build's scratch directory remains"
+        old = time.time() - 2 * 3600
+        for leftover in leftovers:
+            os.utime(leftover, (old, old))
+        run(interrupted_source, error="cache miss")
+        assert not any(path.exists() for path in leftovers), list(cache.iterdir())
+
+        # Each new build of a file replaces the earlier builds of that file.
+        def indexes_for(source):
+            return [path for path in cache.glob("*.json")
+                    if json.loads(path.read_text(encoding="utf-8")).get("source") == str(source.resolve())]
+        edited = root / "edited.cpp"
+        for value in (1, 2, 1):
+            edited.write_text(f"int main() {{ return {value}; }}\n")
+            run(edited, code=value, error="cache miss")
+            assert len(indexes_for(edited)) == 1, indexes_for(edited)
+
+        # A header-only change keeps the cache key; its rebuild must still
+        # replace the earlier build instead of leaving it outside the budget.
+        def builds_of(source):
+            return [path for path in cache.iterdir() if (path / "metadata.json").is_file() and
+                    json.loads((path / "metadata.json").read_text(encoding="utf-8"))["source"] == str(source.resolve())]
+        budget_header = root / "budget.hpp"
+        budget = root / "budget.cpp"
+        budget.write_text('#include "budget.hpp"\nint main() { return value; }\n')
+        for value in (1, 2, 3):
+            budget_header.write_text(f"constexpr int value = {value};\n")
+            run(budget, code=value, error="cache miss")
+            assert len(builds_of(budget)) == 1, builds_of(budget)
+
+        # Make rules escape $ as $$; a header named with $$ must be tracked, not
+        # a neighbour whose name has a single $.
+        (root / "pair$.hpp").write_text("constexpr int pair = 9;\n")
+        dollars = root / "pair$$.hpp"
+        dollars.write_text("constexpr int pair = 2;\n")
+        paired = root / "paired.cpp"
+        paired.write_text('#include "pair$$.hpp"\nint main() { return pair; }\n')
+        run(paired, code=2, error="cache miss")
+        stamp = dollars.stat()
+        dollars.write_text("constexpr int pair = 3;\n")
+        os.utime(dollars, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        run(paired, code=3, error="cache miss")
+
+        # GNU-style drivers, including clang++ targeting the MSVC ABI, take no
+        # MSVC options.
+        if manifest["compiler_frontend"] == "GNU":
+            assert not [flag for flag in manifest["flags"] if flag.startswith("/")], manifest["flags"]
+
+        if os.name != "nt":
+            # With stdin closed, the compiler log must not take descriptor 0.
+            closed = root / "closed_stdin.cpp"
+            closed.write_text("int main() { return 0; }\n")
+            result = subprocess.run([*prefix, str(closed)], cwd=root, env=environment, capture_output=True,
+                                    text=True, timeout=180, preexec_fn=lambda: os.close(0))
+            assert result.returncode == 0 and "cache miss" in result.stderr, result
+
         def shim(name, executable):
             path = root / (name + (".cmd" if os.name == "nt" else ".sh"))
             if os.name == "nt":
@@ -247,6 +440,25 @@ def main():
         assert run("--config", cached_config, cached, env=inherited, error="cache hit").stdout == first.stdout
         cached.write_text(cached.read_text() + "\n// changed\n")
         run("--config", cached_config, cached, env=inherited, code=1, error="cache miss")
+
+        # Above INTELLECT_CACHE_MAX_MB, the least recently used builds go first.
+        tiny = {"INTELLECT_CACHE_MAX_MB": "1"}
+        first, second = root / "first.cpp", root / "second.cpp"
+        # 2 MiB of initialized data puts every build above the 1 MiB limit.
+        for path, fill in ((first, 1), (second, 2)):
+            path.write_text(f"static volatile char data[2 << 20] = {{{fill}}};\n"
+                            "int main() { return data[0] == 0; }\n")
+        run(first, env=tiny, error="cache miss")
+        run(second, env=tiny, error="cache miss")
+        run(second, env=tiny, error="cache hit")
+        run(first, env=tiny, error="cache miss")
+        for value in ("x", "-1", "1.5"):
+            run(first, env={"INTELLECT_CACHE_MAX_MB": value}, code=2, error="INTELLECT_CACHE_MAX_MB")
+        cleaned = subprocess.run([args.cli, "cache", "clean", "--cache-dir", str(cache)], cwd=root, env=environment,
+                                 capture_output=True, text=True, timeout=180)
+        assert cleaned.returncode == 0 and "Removed" in cleaned.stdout, cleaned
+        assert not [path for path in cache.iterdir() if path.suffix == ".json" or re.fullmatch("[0-9a-f]{64}", path.name)]
+        run(first, error="cache miss")
     print("source runner checks passed")
 
 

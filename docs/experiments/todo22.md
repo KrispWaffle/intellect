@@ -625,3 +625,81 @@ including the GPU prerequisite and source-capture paths. The strict documentatio
 build passed. The existing CUDA LNK4098 warning remains. The full GPU suite and
 Linux/macOS were not run for this follow-up, and no new performance measurement
 was made. The earlier resident-loop overhead observation still applies.
+
+## Native runner and merge work follow-up
+
+This follow-up resolves the rough edges listed above.
+
+- **Python is gone from the CLI.** `src/source_runner.*` replaces
+  `scripts/run_source.py`. Small helpers parse JSON, compute SHA-256, run child
+  processes, and read object symbol tables (COFF including `/bigobj`, ELF, and
+  64-bit Mach-O) instead of calling `nm` or `link /dump`. Python remains a test
+  dependency only.
+- **Distribution.** `intellect.toml` now sits beside the executable. `cmake
+  --install` writes a tree whose manifest locates libraries and headers relative
+  to itself; `execution.install` installs, moves, and runs from it. The cache
+  moved to the user cache directory, because an installed `bin/` may be read-only.
+- **Cache.** Each new build of a file replaces that file's earlier builds;
+  `INTELLECT_CACHE_MAX_MB` (default 2048) removes the least recently used
+  programs; `intellect cache clean` empties it. Linked libraries are compared by
+  size and modification time rather than hashed, because Debug libraries reach
+  73 MB. Sources, headers, and the manifest are still hashed.
+- **Snapshots.** A preprocessor pass lists and hashes every input before
+  compilation, and the build compares them afterwards. The timestamp-restoring
+  edit described earlier now fails the build; the regression edits a header
+  while a gated compiler waits.
+- **Interruption.** Ctrl+C stops the compiler (a Windows job object, or the
+  terminal's process group), removes its scratch directory, and exits 130.
+  Scratch directories left by a killed CLI are removed by a later build once an
+  hour old. Both paths are tested.
+- **Toolchains.** AppleClang uses the Clang path. clang-cl uses MSVC options with
+  make-rule dependencies through `/clang:`, because it ignores
+  `/sourceDependencies`. A clang-cl NMake Release build passed the five CLI
+  suites. AppleClang, GCC, and Linux were not run: the existing Linux CI
+  (GCC 13, Clang 18, sanitizers) covers the CLI suites when dispatched, and no
+  macOS job exists.
+- **Windows arguments and paths.** An application manifest gives the CLI a UTF-8
+  code page and long-path awareness. Unicode file names and arguments are tested.
+  With `LongPathsEnabled` off, MSVC cannot open paths over 260 characters even
+  with a `\?\` prefix, so the CLI reports the limit instead.
+- **Usage requirements.** CMake derives link inputs from the libraries'
+  `INTERFACE_LINK_LIBRARIES` and compile requirements from their transitive
+  interface properties, including sanitizer flags, instead of a hand-kept list.
+- **Examples.** The embedded tasks are removed; examples build once as standalone
+  programs and run as `intellect examples/<name>.cpp`. Under `add_subdirectory()`,
+  `INTELLECT_BUILD_CLI` defaults off, so consumers build only the library.
+- **CUDA warning.** `cuda.lib` names `LIBCMT`; `CUDA::cuda_driver` now carries
+  `/NODEFAULTLIB:LIBCMT` unless the target selects that runtime. Parallel NVRTC
+  DLL copies into one directory, which failed intermittently, now run once per
+  directory.
+
+Measurements used MSVC 19.44.35229 Release, CUDA 13.3, and a Ryzen 7 7800X3D,
+comparing `main` at `ec091a1` with this branch. The CLI executable shrank from
+2,489,344 to 1,550,848 bytes. Warm cached launches alternated between the two
+CLIs, 15 runs each, every one checked for the expected output:
+
+| Program | Main median (range), ms | Native median (range), ms |
+| --- | --- | --- |
+| `int main() {}` | 111.76 (109.94–121.45) | 43.06 (41.04–48.71) |
+| `examples/simple.cpp` (JIT kernel) | 225.88 (220.98–232.37) | 158.75 (154.20–166.06) |
+
+The roughly 68 ms saved is Python startup and hashing; the program's own JIT
+work is unchanged. A cache miss adds one preprocessor pass.
+
+Verification on Windows: the complete Release suite with
+`INTELLECT_REQUIRE_CUDA_TESTS=ON` ran all 117 tests, including the 24 hardware
+tests, on an RTX 5070 with driver 610.88; none skipped. The cache size-limit case
+then failed because Release programs fit under its limit; its programs now carry
+2 MiB of data, and it passes in Debug and Release. `tools.suite_policy` fails on
+`execution.list_devices`, as it does on `main`. The full MSVC Debug suite passed
+apart from that check and benchmark freshness checks invalidated by edits during
+the run, which passed after rebuilding. Neither build reports LNK4098.
+
+Review of PR #28 found four defects, each now covered by a regression in
+`execution.source_runner`: make-rule `$$` escapes collapsed repeatedly, so a
+header named `pair$$.hpp` went untracked; Windows `clang++` received MSVC
+options because the manifest confused the MSVC ABI with MSVC syntax; a
+header-only rebuild left its replaced build outside the cache budget; and on
+POSIX, a closed stdin let the compiler log take descriptor 0. The fixed CLI
+passed the CLI suites with MSVC Debug and Release, clang-cl, and Windows
+`clang++`. The closed-stdin case runs only on Linux and macOS.

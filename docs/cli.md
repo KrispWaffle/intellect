@@ -1,7 +1,7 @@
 # Command line
 
 Use `intellect program.cpp` to compile and run a C++ program. The CLI also
-runs built-in examples and inspects, profiles, or generates kernel code.
+inspects, profiles, or generates kernel code.
 
 Build it with the [quickstart](getting-started.md#1-build-the-cli). The commands
 below assume the executable is on PATH. For a Release build, it is
@@ -15,19 +15,19 @@ accepts `--help`, such as `intellect run --help`.
 
 ```sh
 intellect examples/user_kernel.cpp
+intellect examples/basic.cpp
 intellect run matmul
-intellect run basic
 ```
 
-`intellect TARGET` is shorthand for `intellect run TARGET`. The CLI accepts
-`.cpp`, `.cc`, and `.cxx` files. It checks for these files before commands or
-tasks, and checks command names before built-in task names.
+`intellect TARGET` is shorthand for `intellect run TARGET`. A target is a
+`.cpp`, `.cc`, or `.cxx` file, or one of the built-in kernels `neuron`,
+`mul-add`, `matmul`, `reduction`, and `broadcast`. The CLI checks for files
+before commands. Run an example from its source file.
 
 Put CLI options before the target, either before or after the command. Arguments
-after a program or benchmark target pass to it unchanged. For example,
-`intellect run execution --help` shows the execution example's help. For programs,
-`--` passes through along with everything after it, including literal `--viz`.
-Kernel factories take no arguments and reject trailing options or arguments.
+after a program target pass to it unchanged. For programs, `--` passes through
+along with everything after it, including literal `--viz`. Kernel factories take
+no arguments and reject trailing options or arguments.
 
 `--viz` and `--no-viz` also work after the target and take no value. `--viz`
 records the program's kernels and opens the viewer after a successful exit.
@@ -46,11 +46,8 @@ trace to a file instead. Profiling opens the **Profiler** tab's **Timeline** vie
 See [finding slow kernels](#finding-slow-kernels) and
 [visualizing compilation](viz.md).
 
-Built-in examples use their source-file names without `.cpp`. Benchmarks use
-`matmul`, `cpu_schedule`, `cuda`, `cuda_matmul`, `cuda_residency`, and `pytorch`
-after `bench`. `run matmul` runs the small built-in graph; `bench matmul` runs
-the throughput benchmark. Use its `--reports` option to limit the run.
-`bench cpu_schedule --help` describes the finite CPU schedule benchmark.
+The benchmark workers in `examples/` are separate programs; see
+[Benchmarks](benchmarks.md).
 
 ### Discover devices and saved runs
 
@@ -81,14 +78,14 @@ Cache inspection reads existing artifacts without creating or deleting them.
 The terminal view groups entries by source file, with shortened IDs, readable
 sizes, status counts, and a summary of the listed size. Paths below the current
 directory are relative. Reasons for stale or damaged entries appear below
-their rows. The explanation for older metadata appears once. Use
-`--format csv` for the complete IDs, paths, compiler configuration, and flags.
-`valid` means the recorded source, dependency, manifest, runner, and library
-hashes still match. It does not test the compiler or execute the cached program.
-Changed inputs are `stale`, absent executables are `missing`, and damaged indexes
-are `invalid`. Older entries without complete build metadata are `unknown`.
-An artifact whose inputs match but which no index selects is `unindexed`.
-Entries from earlier builds remain visible, and an absent cache is an empty list.
+their rows. Use `--format csv` for the complete IDs, paths, compiler
+configuration, and flags. `valid` means the recorded source, manifest, and
+dependency contents still match, and the linked libraries keep their recorded
+size and modification time. It does not test the compiler or execute the cached
+program. Changed inputs are `stale`, absent executables are `missing`, and
+damaged indexes are `invalid`. Entries without build metadata are `unknown`.
+An artifact whose inputs match but which no index selects is `unindexed`; the
+next build removes it once it is an hour old. An absent cache is an empty list.
 
 Device discovery checks prerequisites without compiling a probe. The labels
 `compiler found` and `device found` report what it found. Use `doctor` for
@@ -107,7 +104,6 @@ Trace inspection accepts raw JSON or the self-contained HTML saved with
 **Download** or `VIZ_PATH`. It needs neither the original source nor a working
 compiler, GPU, or build manifest. It reports only what the trace recorded.
 Use `inspect program.cpp` to execute the program and capture a new inventory.
-`list cache` and `list trace` need Python 3.9+; `list devices` does not.
 
 See [operations and backend restrictions](operations.md),
 [gradients and training](api.md#gradients-and-training), and
@@ -236,8 +232,7 @@ Kernel compile_layer(const TensorPtr &out,
 Built-in graphs and `intellect_kernel()` factories have one kernel, ID 1.
 Their `inspect` command generates the graph without compiling or executing its
 kernel, including when inspecting CUDA source on a CPU-only build.
-These commands accept built-in graphs and C++ files. To inspect or profile
-an embedded example task, pass its source file.
+These commands accept built-in graphs and C++ files.
 
 ### Profiling normal execution
 
@@ -304,7 +299,7 @@ With `bench --kernel ID`, unrelated unsupported paths run normally. The selected
 ID still needs a successful supported host call. Kernels compiled on worker
 threads have no capture ID, even if later called on the main thread.
 
-### Graph factories and source builds
+### Kernel files
 
 A kernel file defines a namespace-scope `TensorPtr intellect_kernel()`:
 
@@ -325,37 +320,57 @@ calls. CUDA calls include synchronous transfers. Repeated-output checks do
 not provide an independent numerical reference for a user-supplied kernel.
 Use the existing benchmark targets for controlled performance comparisons.
 
-The runner force-includes a capture bootstrap and `kernel_entry.hpp`, so an
-incompatible hook signature fails to compile. It inspects object symbols to select the
-program or kernel path. A file defining both uses `main()`.
+The CLI force-includes a capture bootstrap and `kernel_entry.hpp`, so an
+incompatible hook signature fails to compile. It reads the compiled object's symbol
+table to select the program or kernel path. A file defining both uses `main()`.
 
 `--device cpu`, `--device cuda`, and `--device cuda:N` select execution.
 CUDA selects CUDA source generation as well. `emit --device cuda` works without
 a GPU or CUDA-enabled build. The legacy numeric device spelling remains valid.
 
-CMake writes `build/<preset>/<configuration>/intellect.toml`. It records the
-C++ compiler identity, flags, headers, link inputs, CUDA runtime directories,
-and JIT compiler defaults. File execution uses that exact build's library.
-It requires Python 3.9+ and the build tree. Cache misses also require the recorded toolchain.
-Built-in targets do not need Python. `doctor` uses Python for source-runner
-diagnostics after its native checks. GCC and Clang use `-MMD` dependencies.
-MSVC uses `/sourceDependencies` and prepares its recorded Developer Prompt
-environment only when compiling. Programs run in the inherited environment with
-the recorded compiler directory and CUDA runtime directories added to PATH.
+### Builds and the program cache
+
+CMake writes `intellect.toml` beside the `intellect` executable, such as
+`build/release/intellect.toml` or `build/release/Release/intellect.toml`. It
+records the C++ compiler identity, flags, headers, link inputs, CUDA runtime
+directories, and JIT compiler defaults; CMake derives the headers, definitions,
+and link inputs from the library targets. File execution uses that exact build's
+library. An installed tree keeps the manifest in `lib/intellect` with paths
+relative to it; see [installing the CLI](building.md#install-the-cli).
+
+The CLI compiles with GCC, Clang, AppleClang, clang-cl, or MSVC. MSVC reports
+dependencies with `/sourceDependencies`; the others write make rules. MSVC and
+clang-cl compile in the recorded Developer Prompt environment, prepared only for
+a cache miss. Programs run in the inherited environment with the recorded
+compiler directory and CUDA runtime directories added to PATH.
 
 `--config FILE` selects a different generated manifest. `--cache-dir DIR`
-overrides the default `source-cache` directory next to that manifest.
-`--verbose` reports cache hits and compiler commands on stderr. Cache keys
-include source contents, manifest, runner implementation, and linked libraries.
-The manifest records the compiler identity. The runner also checks the contents
-of every recorded dependency. A cache hit launches the cached executable without
-compiler setup or identity checks. A miss
-prepares the toolchain and verifies its identity. Header changes invalidate a hit
-even if their size and timestamp stay unchanged. Published executables are
-immutable, so concurrent invocations do not overwrite a running program.
-There is no automatic cache eviction.
-Reconfigure when changing the toolchain or include search paths. Cache hits
-validate the recorded dependencies, rather than resolving includes again.
+overrides the cache directory: `%LOCALAPPDATA%\intellect\cache` on Windows,
+`~/Library/Caches/intellect` on macOS, and `$XDG_CACHE_HOME/intellect` or
+`~/.cache/intellect` elsewhere. Builds of different configurations share it
+without colliding. `--verbose` reports cache hits and compiler commands on stderr.
+
+Cache keys include the source file's path and contents, the manifest, and the
+size and modification time of each linked library. A hit also checks the contents
+of every file the compiler read, so header changes invalidate it even when their
+size and timestamp stay unchanged. A hit launches the cached executable without
+compiler setup or identity checks. A miss prepares the toolchain, verifies its
+identity, and compiles. Reconfigure when changing the toolchain or include search
+paths; hits validate the recorded dependencies rather than resolving includes again.
+
+Before compiling, the CLI runs the preprocessor and hashes every file it reads,
+then hashes them again after compiling. If any changed in between, the build
+fails with an error to rerun it rather than caching a mixed result. Published
+executables are immutable, so concurrent invocations never overwrite a running
+program. Ctrl+C during compilation stops the compiler, removes its work, and
+exits with status 130. A build cut short some other way leaves a `compile-*`
+directory that a later build removes once it is an hour old.
+
+Each new build of a file replaces the earlier builds of that file made with the
+same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
+`0` turns the limit off), each new build also removes the least recently used
+programs. `intellect cache clean` removes every cached program; `--cache-dir DIR`
+selects the cache to clean. Programs that are running stay until a later run.
 
 ### Checking the setup
 
@@ -365,8 +380,8 @@ intellect doctor --config build/debug/Debug/intellect.toml --cache-dir build/pro
 ```
 
 `doctor` reports the executable's native JIT compiler selection and CUDA runtime
-availability, then checks the selected manifest's source compiler identity, symbol
-tool, recorded MSVC setup tools, libraries, and include directories. It prints the
+availability, then checks the selected manifest's source compiler identity,
+recorded MSVC setup script, libraries, and include directories. It prints the
 manifest and resolved cache paths. Missing optional CUDA or LLVM support does not
 fail a working native C setup. Missing required tools or build files return exit
 code 1, with the failed check and a repair hint.
@@ -379,10 +394,14 @@ and CUDA runtime diagnostics describe the `intellect` executable being invoked.
 
 The manifest accepts the flat, JSON-compatible TOML values emitted by CMake.
 It is a build artifact, not a general-purpose project configuration format.
-Windows arguments outside the current system code page, installed relocatable
-packages, multiple user translation units, AppleClang, clang-cl, and `.ix`
-capture are not covered. AppleClang and clang-cl file runs fail with an explicit
-unsupported-toolchain error; built-in commands remain available.
+Multiple user translation units and `.ix` capture are not supported.
+
+On Windows, the CLI reads its arguments and file names as UTF-8, so neither
+needs to fit the system code page. It passes arguments to programs unchanged;
+a program reads them through its own code page unless it uses the wide
+command line. Paths longer than 260 characters need Windows' long-path setting
+(`LongPathsEnabled`); MSVC cannot open them without it either. Without the
+setting, the CLI reports the limit instead of a missing file.
 
 ## Legacy kernel commands
 

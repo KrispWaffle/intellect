@@ -41,15 +41,15 @@ intellect_add_test(execution.program_numerical TIMEOUT 300 LABELS execution jit
     COMMAND intellect_program_numerical_tests --work-root "${program_numerical_work}" --cc "${INTELLECT_TEST_CC}")
 
 set(cli_args)
-intellect_test_work_dir(task_cli_work task-cli)
-intellect_add_test(execution.tasks TIMEOUT 180 LABELS execution cli
-    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_task_cli.py"
-        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${task_cli_work}")
+intellect_test_work_dir(commands_work cli-commands)
+intellect_add_test(execution.commands TIMEOUT 180 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cli_commands.py"
+        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${commands_work}")
 intellect_test_work_dir(source_runner_work source-runner)
 intellect_test_work_dir(list_work list-contents)
 intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_files.py"
-        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${list_work}/files")
 intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
     PROPERTIES RESOURCE_LOCK intellect_gpu
@@ -57,12 +57,17 @@ intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
         --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices")
 intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
-        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --cc "${INTELLECT_TEST_CC}" --scratch "${source_runner_work}")
+intellect_test_work_dir(install_work install)
+intellect_add_test(execution.install TIMEOUT 600 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_install.py"
+        --cmake "${CMAKE_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
+        --scratch "${install_work}")
 intellect_test_work_dir(cli_tools_work cli-tools)
 intellect_add_test(execution.cli_tools TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cli_tools.py"
-        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --cc "${INTELLECT_TEST_CC}" --scratch "${cli_tools_work}")
 if(INTELLECT_JIT_CC)
     list(APPEND cli_args --default-cc)
@@ -81,7 +86,7 @@ if(INTELLECT_ENABLE_CUDA)
     endif()
     intellect_add_test(execution.source_capture_cuda GPU TIMEOUT 600 LABELS execution cuda cli
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_capture_cuda.py"
-            --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+            --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
             --scratch "${capture_cuda_work}" ${capture_cuda_args}
         PROPERTIES FIXTURES_REQUIRED cuda_driver SKIP_RETURN_CODE 77)
     intellect_add_test_program(intellect_program_cuda_tests STRICT_FP CUDA_TEST_HOOKS

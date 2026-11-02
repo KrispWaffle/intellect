@@ -47,7 +47,12 @@ output, scalar shapes, nested profile sections, and failed-only timing fields.
 `execution.list_files` checks read-only cache inspection, invalidation, malformed
 metadata recovery, and JSON/HTML trace inspection without execution.
 `execution.list_devices` checks device discovery, report formats, and optional
-compile-and-run probes. Capture regressions also cover
+compile-and-run probes. `execution.source_runner` compiles and runs real files:
+cache hits and misses, header edits during compilation, Ctrl+C and killed
+builds, pruning and the cache size limit, Unicode file names and arguments, and
+long paths. `execution.install` installs the CLI, moves the installed tree, and
+runs a program from it. `execution.commands` checks command routing, help, and
+`cache clean`. Capture regressions also cover
 custom numeric locales, signed-zero repeat checking, and rejected CUDA outputs.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra

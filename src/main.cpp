@@ -2,7 +2,7 @@
 #include "cli_list.hpp"
 #include "jit_internal.hpp"
 #include "source_capture.hpp"
-#include "tasks.hpp"
+#include "source_runner.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -19,7 +19,6 @@
 #ifdef _WIN32
 #include <process.h>
 #else
-#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -29,16 +28,17 @@ constexpr std::string_view kernels[]{"neuron", "mul-add", "matmul", "reduction",
 constexpr const char *help = R"(Usage: intellect <command> [options] <target> [arguments...]
        intellect <file.cpp> [arguments...]
 
-Compile and run C++ programs, inspect kernels, and run benchmarks.
+Compile and run C++ programs, inspect kernels, and time them.
 
 Commands:
   run TARGET       execute a kernel or program (also: intellect TARGET)
   emit TARGET      emit a graph or capture a program's kernel source
-  bench TARGET     time kernel calls or run an existing benchmark
+  bench TARGET     time kernel calls
   inspect TARGET   list kernel IDs, backends, and argument shapes
   profile TARGET   summarize actual execution without repeating calls
   doctor           check the local compiler, runtime, and source runner
   list SUBJECT     discover cache entries, devices, or saved traces
+  cache clean      delete every cached program
 
 Examples:
   intellect program.cpp
@@ -52,7 +52,7 @@ Examples:
   intellect doctor
   intellect list devices
   intellect list trace capture.html
-  intellect bench cpu_schedule
+  intellect cache clean
 
 Use 'intellect <command> --help' for command options.
 Intellect options go before the target; --viz and --no-viz also work after it.
@@ -65,6 +65,17 @@ C++ file options:
   --config FILE    build-generated intellect.toml
   --cache-dir DIR  compiled program cache
   --verbose        show compilation commands and cache hits
+)";
+
+constexpr const char *cache_help = R"(Usage: intellect cache clean [options]
+
+Delete every cached program. Programs that are running stay until a later run.
+The cache also trims itself: replaced builds are deleted, and the least recently
+used programs go when it exceeds INTELLECT_CACHE_MAX_MB (default 2048; 0 for no
+limit).
+
+Options:
+  --cache-dir DIR  cache directory to clean
 )";
 
 constexpr const char *graph_options = R"(  --emit KIND      c (default), llvm, asm, cuda
@@ -105,6 +116,10 @@ Examples:
 )";
     return;
   }
+  if (command == "cache") {
+    std::cout << cache_help;
+    return;
+  }
   if (command == "doctor") {
     std::cout << R"(Usage: intellect doctor [options]
 
@@ -121,7 +136,7 @@ Options:
     std::cout << R"(Usage: intellect run [options] <target> [program arguments...]
        intellect <file.cpp> [program arguments...]
 
-Compile and run a C++ file, or run a built-in kernel or example.
+Compile and run a C++ file, or run a built-in kernel.
 Programs with main() choose their own device and execution settings.
 Arguments after the target go to the program, except --viz and --no-viz.
 
@@ -145,8 +160,7 @@ Source options:
 For graph-only targets (not main() programs):
 )";
   } else if (command == "bench") {
-    std::cout << R"(Usage: intellect bench [options] <kernel>
-       intellect bench <benchmark> [benchmark arguments...]
+    std::cout << R"(Usage: intellect bench [options] <target> [program arguments...]
 
 For main() programs, benchmark each compiled kernel on its first successful
 main-thread run()/run_into() call. Report each sampled kernel once. Later calls run
@@ -154,9 +168,7 @@ once with their current inputs. The program runs normally, including side
 effects; its output goes to stderr. Stateful Program/resident steps are unsupported.
 Program arguments go after the filename. Compilation and printing are untimed.
 
-Also supports built-in kernels, TensorPtr intellect_kernel() files, and named
-benchmarks. Names: matmul, cpu_schedule, cuda, cuda_matmul, cuda_residency, pytorch.
-Named benchmarks own their options: intellect bench cpu_schedule --help
+Also supports built-in kernels and TensorPtr intellect_kernel() files.
 
 Sampling options for programs and kernel graphs:
   --warmups N      untimed calls before sampling (default 3)
@@ -199,7 +211,6 @@ For graph-only targets (not main() programs):
 Report output:
   --format FORMAT  auto (default), table, or csv
 Auto shows a readable table in a terminal and CSV when redirected or piped.
-Named benchmark tasks have their own output options.
 )";
   std::cout << R"(
 Visualization:
@@ -235,54 +246,13 @@ int with_arguments(std::vector<std::string> args, F run) {
   return run(static_cast<int>(args.size()), pointers.data());
 }
 
-int spawn(const std::vector<std::string> &args) {
-#ifdef _WIN32
-  const auto program = fs::path(args.front()).wstring();
-  std::vector<std::wstring> wide;
-  for (const auto &arg : args) {
-    std::wstring quoted = L"\"";
-    size_t slashes = 0;
-    for (wchar_t c : fs::path(arg).wstring()) {
-      if (c == L'\\') { ++slashes; continue; }
-      quoted.append(slashes * (c == L'"' ? 2 : 1), L'\\');
-      slashes = 0;
-      if (c == L'"') quoted += L'\\';
-      quoted += c;
-    }
-    quoted.append(slashes * 2, L'\\');
-    wide.push_back(quoted + L'"');
-  }
-  std::vector<const wchar_t *> pointers;
-  for (const auto &arg : wide) pointers.push_back(arg.c_str());
-  pointers.push_back(nullptr);
-  auto status = _wspawnv(_P_WAIT, program.c_str(), pointers.data());
-  if (status == -1) throw std::runtime_error("cannot start source runner");
-  return static_cast<int>(status);
-#else
-  std::vector<char *> pointers;
-  for (const auto &arg : args) pointers.push_back(const_cast<char *>(arg.c_str()));
-  pointers.push_back(nullptr);
-  auto pid = fork();
-  if (pid < 0) throw std::runtime_error("cannot start source runner");
-  if (pid == 0) {
-    execv(pointers[0], pointers.data());
-    perror("intellect: cannot start source runner");
-    _exit(127);
-  }
-  int status;
-  while (waitpid(pid, &status, 0) < 0)
-    if (errno != EINTR) throw std::runtime_error("cannot wait for source runner");
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-#endif
-}
-
 bool takes_value(std::string_view arg) {
   constexpr std::string_view options[]{"--emit", "--device", "--compiler", "--work-root",
       "--name", "--output", "--abi", "--warmups", "--samples", "--example", "--kernel", "--format"};
   return std::find(std::begin(options), std::end(options), arg) != std::end(options);
 }
 
-int doctor(const std::vector<std::string> &runner_args) {
+int run_doctor(const source_runner::Settings &settings) {
   bool native_ready = true;
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto label = backend == genType::C ? "Native C JIT" : "LLVM JIT (optional)";
@@ -302,22 +272,8 @@ int doctor(const std::vector<std::string> &runner_args) {
     std::cout << "CUDA (this executable, optional): " << error.what() << '\n';
   }
   std::cout.flush();
-#ifdef INTELLECT_RUNNER_PYTHON
-  for (const char *path : {INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER}) {
-    if (!fs::is_regular_file(path)) {
-      std::cout << "Source runner: missing " << path << "; reconfigure and rebuild Intellect\n";
-      return 1;
-    }
-  }
-  std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
-                                "--config", INTELLECT_RUNNER_CONFIG, "--command", "doctor"};
-  args.insert(args.end(), runner_args.begin(), runner_args.end());
-  const auto status = spawn(args);
+  const auto status = source_runner::doctor(settings);
   return status ? status : native_ready ? 0 : 1;
-#else
-  std::cout << "Source runner: unavailable; configure with Python 3.9+ and rebuild\n";
-  return 1;
-#endif
 }
 
 int list_contents(const std::string &subject, const std::vector<std::string> &options) {
@@ -328,7 +284,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
   if (subject != "cache" && subject != "devices" && subject != "trace")
     return usage_error("list needs cache, devices, or trace");
   std::string format = "auto", file;
-  std::vector<std::string> runner_options;
+  source_runner::Settings settings;
   bool literal = false, probe = false;
   for (size_t i = 0; i < options.size(); ++i) {
     const auto &arg = options[i];
@@ -348,7 +304,7 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
           return usage_error("--format must be auto, table, or csv");
       } else {
         if (subject != "cache") return usage_error(arg + " applies only to list cache");
-        runner_options.insert(runner_options.end(), {arg, options[i]});
+        (arg == "--config" ? settings.config : settings.cache) = options[i];
       }
     } else if (subject == "trace" && file.empty() &&
                (literal || arg.empty() || arg.front() != '-')) {
@@ -362,16 +318,27 @@ int list_contents(const std::string &subject, const std::vector<std::string> &op
     if (probe) set_environment("VIZ", "0");
     return run_list_devices(format, probe);
   }
-#ifdef INTELLECT_RUNNER_PYTHON
-  std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
-      "--config", INTELLECT_RUNNER_CONFIG, "--command", "list", "--list-kind", subject,
-      "--format", format};
-  args.insert(args.end(), runner_options.begin(), runner_options.end());
-  if (subject == "trace") args.insert(args.end(), {"--source", fs::absolute(file).string()});
-  return spawn(args);
-#else
-  throw std::runtime_error("list cache and list trace require Python 3.9+ at CMake configure time");
-#endif
+  if (subject == "trace") return run_list_trace(file, format);
+  return source_runner::list_cache(settings, format);
+}
+
+int cache_command(const std::string &subject, const std::vector<std::string> &options) {
+  source_runner::Settings settings;
+  for (size_t i = 0; i < options.size(); ++i) {
+    if (options[i] == "--help" || options[i] == "-h") {
+      print_help("cache");
+      return 0;
+    }
+    if (options[i] != "--cache-dir") return usage_error("unexpected argument to cache: " + options[i]);
+    if (++i == options.size()) return usage_error("--cache-dir needs a value");
+    settings.cache = options[i];
+  }
+  if (subject.empty()) {
+    print_help("cache");
+    return 0;
+  }
+  if (subject != "clean") return usage_error("cache needs clean");
+  return source_runner::clean_cache(settings);
 }
 } // namespace
 
@@ -382,6 +349,7 @@ int main(int argc, char **argv) try {
   }
   std::string command, target;
   std::vector<std::string> kernel_args, runner_args, tail;
+  source_runner::Settings settings;
   const char *viz = nullptr;
   auto take_viz = [&viz](std::string_view arg) {
     if (arg == "--no-viz") viz = "0";
@@ -412,9 +380,10 @@ int main(int argc, char **argv) try {
     if (arg == "--config" || arg == "--cache-dir") {
       if (++i == argc) return usage_error(arg + " needs a value");
       runner_args.insert(runner_args.end(), {arg, argv[i]});
+      (arg == "--config" ? settings.config : settings.cache) = argv[i];
     } else if (arg == "--verbose") {
       runner_args.push_back(arg);
-      verbose_option = true;
+      settings.verbose = verbose_option = true;
     } else if (!arg.empty() && arg[0] == '-') {
       kernel_args.push_back(arg);
       if (takes_value(arg)) {
@@ -440,7 +409,7 @@ int main(int argc, char **argv) try {
       }
     } else if (command.empty() &&
                (arg == "run" || arg == "emit" || arg == "bench" || arg == "list" ||
-                arg == "inspect" || arg == "profile" || arg == "doctor")) {
+                arg == "inspect" || arg == "profile" || arg == "doctor" || arg == "cache")) {
       command = arg;
     } else {
       target = std::move(arg);
@@ -464,10 +433,17 @@ int main(int argc, char **argv) try {
     kernel_args.insert(kernel_args.end(), tail.begin(), tail.end());
     return list_contents(target, kernel_args);
   }
+  if (command == "cache") {
+    if (viz || verbose_option || std::find(runner_args.begin(), runner_args.end(), "--config") != runner_args.end())
+      return usage_error("cache accepts only --cache-dir");
+    kernel_args.insert(kernel_args.end(), runner_args.begin(), runner_args.end());
+    kernel_args.insert(kernel_args.end(), tail.begin(), tail.end());
+    return cache_command(target, kernel_args);
+  }
   if (command == "doctor") {
     if (!target.empty() || !kernel_args.empty() || viz || !tail.empty() || verbose_option)
       return usage_error("doctor accepts only --config and --cache-dir");
-    return doctor(runner_args);
+    return run_doctor(settings);
   }
   if (target.empty() && (!command.empty() || !runner_args.empty() || (viz && kernel_args.empty())))
     return usage_error("missing target");
@@ -488,7 +464,6 @@ int main(int argc, char **argv) try {
   if (std::find(kernel_args.begin(), kernel_args.end(), "--example") != kernel_args.end() ||
       std::find(kernel_args.begin(), kernel_args.end(), "--run") != kernel_args.end())
     return usage_error("--example and --run belong to the legacy interface; use a command and target");
-  const bool has_kernel_options = !kernel_args.empty();
   const auto program_options = kernel_args;
   for (size_t n = 0; n + 1 < kernel_args.size(); ++n) {
     if (kernel_args[n] != "--device") continue;
@@ -524,22 +499,16 @@ int main(int argc, char **argv) try {
   fs::path path(target);
   const auto ext = path.extension().string();
   if (ext == ".cpp" || ext == ".cc" || ext == ".cxx") {
-#ifdef INTELLECT_RUNNER_PYTHON
-    std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
-                                 "--config", INTELLECT_RUNNER_CONFIG};
-    args.insert(args.end(), runner_args.begin(), runner_args.end());
-    args.insert(args.end(), {"--command", command});
-    for (const auto &arg : program_options) args.push_back("--program-arg=" + arg);
-    for (const auto &arg : kernel_args) args.push_back("--kernel-arg=" + arg);
-    args.insert(args.end(), {"--source", fs::absolute(path).string(), "--"});
-    args.insert(args.end(), tail.begin(), tail.end());
-    // A program would serve its trace at exit, before the runner could print
-    // the command's output. Collect the trace and serve it here afterwards.
+    auto run_file = [&] {
+      return source_runner::run(settings, command, path, program_options, kernel_args, tail);
+    };
+    // A program would serve its trace at exit, before the CLI could print the
+    // command's output. Collect the trace and serve it here afterwards.
     const char *tracing = std::getenv("VIZ");
     const char *trace_path = std::getenv("VIZ_PATH");
     if (command == "run" || !tracing || !*tracing || !std::strcmp(tracing, "0") ||
         (trace_path && *trace_path))
-      return spawn(args);
+      return run_file();
 #ifdef _WIN32
     const auto pid = _getpid();
 #else
@@ -547,7 +516,7 @@ int main(int argc, char **argv) try {
 #endif
     const auto trace = fs::temp_directory_path() / ("intellect-viz-" + std::to_string(pid) + ".json");
     set_environment("VIZ_PATH", trace.string());
-    const auto status = spawn(args);
+    const auto status = run_file();
     std::string json;
     if (std::ifstream file{trace, std::ios::binary})
       json.assign(std::istreambuf_iterator<char>(file), {});
@@ -556,20 +525,8 @@ int main(int argc, char **argv) try {
     if (status || json.empty()) return status;
     viz::serve_saved(json);
     return 0;
-#else
-    throw std::runtime_error("C++ source runner requires Python 3.9+ at CMake configure time");
-#endif
   }
   if (!runner_args.empty()) return usage_error("source runner options require a C++ file");
-  for (const auto &task : intellect_tasks()) {
-    if (task.name != target || (task.kind == TaskKind::Benchmark) != (command == "bench")) continue;
-    if (command != "run" && command != "bench")
-      return usage_error(command + " requires a kernel target or C++ file");
-    if (has_kernel_options) return usage_error("put this program's options after its target name");
-    std::vector<std::string> args{target};
-    args.insert(args.end(), tail.begin(), tail.end());
-    return with_arguments(std::move(args), task.run);
-  }
   if (std::find(std::begin(kernels), std::end(kernels), target) == std::end(kernels)) {
     if (fs::is_regular_file(path)) return usage_error("unsupported file extension for '" + target + "'");
     return usage_error("unknown target '" + target + "' (see 'intellect --help')");
@@ -580,6 +537,9 @@ int main(int argc, char **argv) try {
   return with_arguments(std::move(args), [](int count, char **values) {
     return intellect_kernel_command(count, values);
   });
+} catch (const source_runner::UsageError &error) {
+  std::cerr << "intellect: " << error.what() << '\n';
+  return 2;
 } catch (const std::exception &error) {
   std::cerr << "intellect: error: " << error.what() << '\n';
   return 1;

@@ -6,14 +6,13 @@ CPU. The CLI caches the program for later runs.
 ## Prerequisites
 
 - CMake 3.21 or newer.
-- A C++20 compiler: GCC, GNU-style Clang, or MSVC for the C++ file runner.
-- Python 3.9 or newer for the C++ file runner.
+- A C++20 compiler: GCC, Clang, AppleClang, clang-cl, or MSVC.
 - GCC or clang available to the running application, for compiling generated C.
   This is also required when you build the application with MSVC.
 
 Generating source alone does not need a runtime compiler, LLVM libraries, a
-CUDA toolkit, or a GPU. The library can also be embedded in a CMake application
-without Python; see below.
+CUDA toolkit, or a GPU. The library can also be embedded in a CMake application;
+see below.
 
 ## 1. Build the CLI
 
@@ -26,9 +25,10 @@ cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release --target intellect --parallel
 ```
 
-Keep the repository and build tree in place. The CLI uses their generated
-manifest, headers, and libraries to compile C++ files. See the
-[build guide](building.md) for compiler selection.
+The CLI compiles C++ files against the headers, libraries, and generated
+manifest in this build tree, so keep it in place, or install a copy that can
+move with `cmake --install build/release --config Release --prefix DIR`. See the
+[build guide](building.md) for compiler selection and installation.
 
 Add the build directory to PATH so you can run `intellect` from any directory.
 From the repository root, with GCC or Clang:
@@ -149,7 +149,7 @@ The options disable tests and examples for this minimal application;
 
 Build this application with `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release` and
 `cmake --build build --config Release`. Run its `my_app` executable directly.
-This route uses the same C++ API and does not need the Python source runner.
+This route uses the same C++ API without the CLI.
 
 ## Next steps
 

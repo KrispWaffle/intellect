@@ -27,9 +27,10 @@ cmake --build --preset release --target intellect --parallel
 
 With Visual Studio, the executable is `build/release/Release/intellect.exe`.
 Add its directory to PATH to use `intellect program.cpp` from any directory.
-C++ file execution needs Python 3.9+ and the configured C++ toolchain. Keep the
-checkout and build directory: the CLI uses their headers, libraries, and generated
-`intellect.toml`. Unchanged programs reuse their cached executable.
+C++ file execution needs the C++ compiler the build was configured with. The CLI
+compiles against the headers, libraries, and generated `intellect.toml` of its
+build directory, or of an installed copy made with `cmake --install`. Unchanged
+programs reuse their cached executable.
 
 Use `intellect profile program.cpp --viz` to inspect actual execution, and
 `intellect list devices` to discover execution choices. A saved viewer can be
@@ -268,13 +269,12 @@ same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
 
-The same CLI runs examples and benchmarks:
+The CLI runs any example from its source file:
 
 ```sh
 intellect list devices
 intellect run matmul
-intellect run basic
-intellect bench cpu_schedule --help
+intellect examples/basic.cpp
 intellect examples/user_kernel.cpp
 intellect emit examples/program_kernel.cpp
 intellect bench --samples 30 examples/program_kernel.cpp
@@ -287,7 +287,8 @@ intellect --emit cuda emit examples/user_kernel.cpp
 ```
 
 Use the executable in your build directory, or add it to PATH. C++ file
-execution uses the build-generated `intellect.toml` and needs Python 3.9+.
+execution uses the build-generated `intellect.toml`. The benchmark workers are
+separate programs under `build/<preset>/examples`; see [Benchmarks](docs/benchmarks.md).
 The [CLI guide](docs/cli.md#run-programs) describes kernel files,
 argument forwarding, caching, and current limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
@@ -396,7 +397,7 @@ tile16 schedules for eligible matmul stages.
   training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains and CMake options.
 - [Tests](docs/testing.md): suite layout, labels, coverage, and adding a test.
-- [Command line](docs/cli.md): built-in examples, source output, and execution.
+- [Command line](docs/cli.md): running C++ files, source output, and execution.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
 - [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
