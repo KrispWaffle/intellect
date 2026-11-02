@@ -13,6 +13,7 @@ def main():
     parser.add_argument("--cli", required=True)
     parser.add_argument("--cc", required=True)
     parser.add_argument("--scratch", required=True, type=Path)
+    parser.add_argument("--version", required=True)
     args = parser.parse_args()
     args.scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
@@ -37,6 +38,9 @@ def main():
         assert "--warmups" not in overview.stdout
         for flag in ("--help", "-h"):
             assert run(flag).stdout == overview.stdout
+        assert run("--version").stdout == f"intellect {args.version}\n"
+        assert run("doctor").stdout.startswith(f"intellect {args.version}\n")
+        run("run", "--version", code=2, error="unknown argument")
         assert run("--emit", "asm", "-h").stdout == overview.stdout
         for command in ("run", "emit", "bench", "inspect", "profile", "doctor", "list", "cache"):
             detail = run(command, "--help", output=f"Usage: intellect {command}")

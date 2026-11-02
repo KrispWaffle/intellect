@@ -55,6 +55,7 @@ Examples:
   intellect cache clean
 
 Use 'intellect <command> --help' for command options.
+Use 'intellect --version' to print the version.
 Intellect options go before the target; --viz and --no-viz also work after it.
 Other arguments after the target go to the program.
 To pass a literal --viz or --no-viz to a program, put -- before it.
@@ -253,6 +254,7 @@ bool takes_value(std::string_view arg) {
 }
 
 int run_doctor(const source_runner::Settings &settings) {
+  std::cout << "intellect " INTELLECT_VERSION "\n";
   bool native_ready = true;
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto label = backend == genType::C ? "Native C JIT" : "LLVM JIT (optional)";
@@ -345,6 +347,10 @@ int cache_command(const std::string &subject, const std::vector<std::string> &op
 int main(int argc, char **argv) try {
   if (argc == 1) {
     print_help({});
+    return 0;
+  }
+  if (argc == 2 && std::string_view(argv[1]) == "--version") {
+    std::cout << "intellect " INTELLECT_VERSION "\n";
     return 0;
   }
   std::string command, target;

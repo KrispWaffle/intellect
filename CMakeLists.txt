@@ -14,7 +14,7 @@ foreach(directory src tools tests cmake examples .git)
     endif()
 endforeach()
 
-project(intellect LANGUAGES CXX)
+project(intellect VERSION 0.1.0 LANGUAGES CXX)
 
 set(INTELLECT_ENABLE_CUDA AUTO CACHE STRING "CUDA runtime support: AUTO, ON, or OFF")
 set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY TYPE STRING)
@@ -122,6 +122,9 @@ if(INTELLECT_BUILD_CLI)
     add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp src/cli/hash.cpp
         src/cli/json.cpp src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
+    # Only the executable carries the version: a change to the libraries would
+    # invalidate every cached program.
+    target_compile_definitions(intellect PRIVATE "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
     # It compiles user files against these, so building the CLI builds them.
     add_dependencies(intellect intellect_kernel_driver intellect_source_capture)
     # UTF-8 arguments and file names, and long paths where Windows enables them.

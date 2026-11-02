@@ -44,7 +44,8 @@ set(cli_args)
 intellect_test_work_dir(commands_work cli-commands)
 intellect_add_test(execution.commands TIMEOUT 180 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cli_commands.py"
-        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${commands_work}")
+        --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${commands_work}"
+        --version "${PROJECT_VERSION}")
 intellect_test_work_dir(source_runner_work source-runner)
 intellect_test_work_dir(list_work list-contents)
 intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli

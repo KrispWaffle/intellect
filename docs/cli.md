@@ -10,6 +10,8 @@ Studio. For other Windows generators, add `.exe`.
 
 Run `intellect` or `intellect --help` for the command overview. Each command also
 accepts `--help`, such as `intellect run --help`.
+`intellect --version` prints the version, which is set in the `project()` call
+of the top-level `CMakeLists.txt`. `doctor` prints it first.
 
 ## Run programs
 
