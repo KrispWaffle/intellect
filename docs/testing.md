@@ -44,6 +44,11 @@ including rejected batch counts, incompatible batching options, and a successful
 call after a caught failure without double counting.
 `execution.cli_tools` also checks readable reports, explicit CSV, redirected
 output, scalar shapes, nested profile sections, and failed-only timing fields.
+`execution.list_files` checks read-only cache inspection, invalidation, malformed
+metadata recovery, and JSON/HTML trace inspection without execution.
+`execution.list_capabilities` checks device discovery and operation/schedule
+inventories against the source definitions. Capture regressions also cover
+custom numeric locales, signed-zero repeat checking, and rejected CUDA outputs.
 
 Test programs build into `build/<preset>/tests/<area>/`, with an extra
 `Debug/` or `Release/` directory for multi-configuration generators. Generated

@@ -1,4 +1,5 @@
 #include "cli_kernel.hpp"
+#include "cli_list.hpp"
 #include "jit_internal.hpp"
 #include "source_capture.hpp"
 #include "tasks.hpp"
@@ -37,7 +38,7 @@ Commands:
   inspect TARGET   list kernel IDs, backends, and argument shapes
   profile TARGET   summarize actual execution without repeating calls
   doctor           check the local compiler, runtime, and source runner
-  list             list built-in kernels, examples, and benchmarks
+  list SUBJECT     discover cache entries, devices, ops, traces, or schedules
 
 Examples:
   intellect program.cpp
@@ -49,6 +50,8 @@ Examples:
   intellect profile program.cpp
   intellect profile program.cpp --viz
   intellect doctor
+  intellect list devices
+  intellect list trace capture.html
   intellect bench cpu_schedule
 
 Use 'intellect <command> --help' for command options.
@@ -77,7 +80,29 @@ void print_help(std::string_view command) {
     return;
   }
   if (command == "list") {
-    std::cout << "Usage: intellect list\n\nList built-in kernels, examples, and benchmarks.\n";
+    std::cout << R"(Usage: intellect list <subject> [options]
+
+Discover Intellect's execution environment and saved compilation data.
+These commands do not compile or execute user programs.
+
+Subjects:
+  cache             cached programs, build configuration, validity, and bytes
+  devices           CPU backends and CUDA devices available to this build
+  ops               tensor operations, backend restrictions, and gradients
+  trace FILE        kernels and schedules in a saved .json or viewer .html
+  schedules         scheduling implementations and their eligibility rules
+
+Options (before or after the subject):
+  --format FORMAT   auto (table in terminals, CSV when piped), table, or csv
+  --config FILE     build-generated intellect.toml (cache only)
+  --cache-dir DIR   cache directory to inspect (cache only)
+
+Examples:
+  intellect list cache
+  intellect list devices
+  intellect list trace capture.html
+  intellect list ops --format csv
+)";
     return;
   }
   if (command == "doctor") {
@@ -130,7 +155,7 @@ effects; its output goes to stderr. Stateful Program/resident steps are unsuppor
 Program arguments go after the filename. Compilation and printing are untimed.
 
 Also supports built-in kernels, TensorPtr intellect_kernel() files, and named
-benchmarks. Use 'intellect list' to find benchmark names.
+benchmarks. Names: matmul, cpu_schedule, cuda, cuda_matmul, cuda_residency, pytorch.
 Named benchmarks own their options: intellect bench cpu_schedule --help
 
 Sampling options for programs and kernel graphs:
@@ -294,6 +319,55 @@ int doctor(const std::vector<std::string> &runner_args) {
   return 1;
 #endif
 }
+
+int list_contents(const std::string &subject, const std::vector<std::string> &options) {
+  if (subject.empty() && options.empty()) {
+    print_help("list");
+    return 0;
+  }
+  if (subject != "cache" && subject != "devices" && subject != "ops" &&
+      subject != "trace" && subject != "schedules")
+    return usage_error("list needs cache, devices, ops, trace, or schedules");
+  std::string format = "auto", file;
+  std::vector<std::string> runner_options;
+  bool literal = false;
+  for (size_t i = 0; i < options.size(); ++i) {
+    const auto &arg = options[i];
+    if (!literal && (arg == "--help" || arg == "-h")) {
+      print_help("list");
+      return 0;
+    }
+    if (!literal && arg == "--") { literal = true; continue; }
+    if (!literal && (arg == "--format" || arg == "--config" || arg == "--cache-dir")) {
+      if (++i == options.size()) return usage_error(arg + " needs a value");
+      if (arg == "--format") {
+        format = options[i];
+        if (format != "auto" && format != "table" && format != "csv")
+          return usage_error("--format must be auto, table, or csv");
+      } else {
+        if (subject != "cache") return usage_error(arg + " applies only to list cache");
+        runner_options.insert(runner_options.end(), {arg, options[i]});
+      }
+    } else if (subject == "trace" && file.empty() &&
+               (literal || arg.empty() || arg.front() != '-')) {
+      file = arg;
+    } else {
+      return usage_error("unexpected argument to list " + subject + ": " + arg);
+    }
+  }
+  if (subject == "trace" && file.empty()) return usage_error("list trace needs a saved .json or .html file");
+  if (subject != "cache" && subject != "trace") return run_list_capabilities(subject, format);
+#ifdef INTELLECT_RUNNER_PYTHON
+  std::vector<std::string> args{INTELLECT_RUNNER_PYTHON, INTELLECT_SOURCE_RUNNER,
+      "--config", INTELLECT_RUNNER_CONFIG, "--command", "list", "--list-kind", subject,
+      "--format", format};
+  args.insert(args.end(), runner_options.begin(), runner_options.end());
+  if (subject == "trace") args.insert(args.end(), {"--source", fs::absolute(file).string()});
+  return spawn(args);
+#else
+  throw std::runtime_error("list cache and list trace require Python 3.9+ at CMake configure time");
+#endif
+}
 } // namespace
 
 int main(int argc, char **argv) try {
@@ -379,12 +453,10 @@ int main(int argc, char **argv) try {
     tail.emplace_back(arg);
   }
   if (command == "list") {
-    if (!target.empty() || !kernel_args.empty() || !runner_args.empty() || viz)
-      return usage_error("list takes no arguments");
-    for (auto name : kernels) std::cout << "kernel     " << name << '\n';
-    for (const auto &task : intellect_tasks())
-      std::cout << (task.kind == TaskKind::Benchmark ? "benchmark  " : "example    ") << task.name << '\n';
-    return 0;
+    if (viz) return usage_error("list does not accept --viz or --no-viz");
+    kernel_args.insert(kernel_args.end(), runner_args.begin(), runner_args.end());
+    kernel_args.insert(kernel_args.end(), tail.begin(), tail.end());
+    return list_contents(target, kernel_args);
   }
   if (command == "doctor") {
     if (!target.empty() || !kernel_args.empty() || viz || !tail.empty() || verbose_option)
@@ -494,7 +566,7 @@ int main(int argc, char **argv) try {
   }
   if (std::find(std::begin(kernels), std::end(kernels), target) == std::end(kernels)) {
     if (fs::is_regular_file(path)) return usage_error("unsupported file extension for '" + target + "'");
-    return usage_error("unknown target '" + target + "' (see 'intellect list')");
+    return usage_error("unknown target '" + target + "' (see 'intellect --help')");
   }
   if (!tail.empty()) return usage_error("kernel targets take no arguments after the target; put kernel options before it");
   std::vector<std::string> args{argv[0], "--example", target};

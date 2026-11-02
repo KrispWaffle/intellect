@@ -3,6 +3,7 @@
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <locale>
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
@@ -180,7 +182,8 @@ void bench(Token &token, const void *object, Run run, std::span<float> output) {
     };
     auto check = [&] {
       for (size_t i = 0; i < output.size(); ++i)
-        if (output[i] != expected[i] && !(std::isnan(output[i]) && std::isnan(expected[i])))
+        if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
+            !(std::isnan(output[i]) && std::isnan(expected[i])))
           throw std::runtime_error("benchmark output changed between calls");
     };
     for (int i = 0; i < state.warmups; ++i) {
@@ -204,6 +207,7 @@ void bench(Token &token, const void *object, Run run, std::span<float> output) {
     state.bench_header = true;
     const auto &entry = state.kernels[token.id - 1];
     std::ostringstream row;
+    row.imbue(std::locale::classic());
     row << token.id << ',' << entry.name << ',' << backend_name(entry.backend) << ','
         << state.samples << ',' << output.size() << ',' << std::setprecision(9)
         << (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2 << ','
@@ -251,6 +255,7 @@ std::string profile_label(size_t kind, std::uint64_t id, const Compiled &entry,
 
 std::string profile_report(const std::vector<Compiled> &kernels) {
   std::ostringstream out;
+  out.imbue(std::locale::classic());
   out << std::setprecision(9);
   each_profiled(kernels, [&](size_t kind, std::uint64_t id, const Compiled &entry,
                              const Stats &stats) {
@@ -295,6 +300,7 @@ void finish() {
                "; program kernel capture does not support " + state.unsupported));
     if (state.mode == Mode::Inspect && !state.kernels.empty()) {
       std::ostringstream out;
+      out.imbue(std::locale::classic());
       out << inspect_header;
       for (size_t i = 0; i < state.kernels.size(); ++i) write_row(out, i + 1, state.kernels[i]);
       append(out.str());

@@ -46,6 +46,14 @@ intellect_add_test(execution.tasks TIMEOUT 180 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_task_cli.py"
         --cli "$<TARGET_FILE:intellect>" --cc "${INTELLECT_TEST_CC}" --scratch "${task_cli_work}")
 intellect_test_work_dir(source_runner_work source-runner)
+intellect_test_work_dir(list_work list-contents)
+intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_files.py"
+        --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"
+        --scratch "${list_work}/files")
+intellect_add_test(execution.list_capabilities TIMEOUT 120 LABELS execution cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_capabilities.py"
+        --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/capabilities")
 intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
         --cli "$<TARGET_FILE:intellect>" --config "${PROJECT_BINARY_DIR}/$<CONFIG>/intellect.toml"

@@ -73,15 +73,16 @@ def main():
 
         paths = fixture / "source_capture_cuda_paths.cpp"
         for mode in ("batched-rejected", "batched-recovered", "batched-over-limit",
-                     "batched-invalid-options"):
+                     "batched-invalid-options", "device-rejected", "device-recovered"):
             profiled = run("profile", paths, mode)
             profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
-            assert "batch rejection verified" in profiled.stderr, profiled.stderr
+            rejection = "device output rejection verified" if mode.startswith("device-") else "batch rejection verified"
+            assert rejection in profiled.stderr, profiled.stderr
             assert len(profile) == 1, profile
             row = profile[0]
             assert row["kind"] == "kernel" and row["kernel_id"] == "1", row
             assert row["backend"] == "cuda" and row["failures"] == "1", row
-            recovered = mode == "batched-recovered"
+            recovered = mode.endswith("recovered")
             assert row["calls"] == ("1" if recovered else "0"), row
             if recovered:
                 assert mode + " output verified" in profiled.stderr, profiled.stderr

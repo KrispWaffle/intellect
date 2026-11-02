@@ -115,7 +115,7 @@ add_library(intellect_source_capture STATIC src/source_capture.cpp src/cli_repor
 target_link_libraries(intellect_source_capture PUBLIC intellect::intellect)
 target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 
-add_executable(intellect src/main.cpp)
+add_executable(intellect src/main.cpp src/cli_list.cpp)
 target_link_libraries(intellect PRIVATE intellect::intellect)
 target_link_libraries(intellect PRIVATE intellect_cli_kernel)
 add_dependencies(intellect intellect_kernel_driver intellect_source_capture)

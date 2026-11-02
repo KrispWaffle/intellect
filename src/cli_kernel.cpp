@@ -3,6 +3,7 @@
 #include "source_capture.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
@@ -11,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -300,6 +302,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
 
   if (inspect) {
     std::ostringstream report;
+    report.imbue(std::locale::classic());
     report << source_capture::inspect_header;
     source_capture::write_inspection(report, 1, kernel);
     return print_report("inspect", report);
@@ -317,6 +320,7 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
         const auto elapsed = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
         std::ostringstream report;
+        report.imbue(std::locale::classic());
         const auto &name = executable.generated().kernel_name;
         report << source_capture::profile_header << "kernel,1," << name << ',' << emit << ",1,0,"
                << std::setprecision(9) << elapsed << ',' << elapsed << ',' << elapsed << ','
@@ -338,7 +342,8 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
           poison();
           executable.run_into(output);
           for (size_t i = 0; i < output.size(); ++i)
-            if (output[i] != expected[i] && !(std::isnan(output[i]) && std::isnan(expected[i])))
+            if (std::bit_cast<std::uint32_t>(output[i]) != std::bit_cast<std::uint32_t>(expected[i]) &&
+                !(std::isnan(output[i]) && std::isnan(expected[i])))
               throw std::runtime_error("benchmark output changed between calls");
         };
         for (int i = 0; i < warmups; ++i) checked_run();
@@ -350,12 +355,14 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
           times.push_back(std::chrono::duration<double, std::milli>(
               std::chrono::steady_clock::now() - start).count());
           for (size_t j = 0; j < output.size(); ++j)
-            if (output[j] != expected[j] && !(std::isnan(output[j]) && std::isnan(expected[j])))
+            if (std::bit_cast<std::uint32_t>(output[j]) != std::bit_cast<std::uint32_t>(expected[j]) &&
+                !(std::isnan(output[j]) && std::isnan(expected[j])))
               throw std::runtime_error("benchmark output changed between calls");
         }
         std::sort(times.begin(), times.end());
         const double median = (times[(times.size() - 1) / 2] + times[times.size() / 2]) / 2;
         std::ostringstream report;
+        report.imbue(std::locale::classic());
         report << source_capture::bench_header << "1," << options.kernel_name << ',' << emit << ','
                << samples << ',' << output.size() << ',' << std::setprecision(9)
                << median << ',' << times.front() << ',' << times.back() << ",\"\"\n";

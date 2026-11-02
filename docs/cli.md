@@ -1,11 +1,12 @@
 # Command line
 
-## Unified CLI prototype
+## Run programs
 
-The experimental task runner accepts a C++ file or a built-in target:
+Use `intellect program.cpp` to compile and run a C++ program. The CLI also
+supports kernel inspection, profiling, visualization, and built-in examples:
 
 ```sh
-intellect list
+intellect list devices
 intellect run matmul
 intellect --emit llvm emit matmul
 intellect run basic
@@ -56,12 +57,61 @@ serves nothing. Set `VIZ_PATH` to write the trace instead.
 see [finding slow kernels](#finding-slow-kernels).
 See [visualizing compilation](viz.md) for trace contents and limitations.
 
-`list` groups built-in kernels, examples, and benchmarks. Examples keep their
+Built-in examples keep their
 source-file names without `.cpp`. Benchmarks use `matmul`, `cpu_schedule`,
 `cuda`, `cuda_matmul`, `cuda_residency`, and `pytorch` after `bench`.
 For example, `run matmul` runs the small built-in graph, while `bench matmul`
 runs the existing throughput benchmark. Its `--reports` option bounds the run.
 `bench cpu_schedule --help` describes the finite CPU schedule benchmark.
+
+### Discover devices, capabilities, and saved runs
+
+`intellect list` shows the available subjects. It no longer lists bundled
+examples or benchmarks. Use these commands to inspect information owned by
+Intellect without compiling or executing a user program:
+
+```sh
+intellect list cache
+intellect list cache --cache-dir build/program-cache
+intellect list devices
+intellect list ops
+intellect list schedules
+intellect list trace capture.html
+intellect list trace capture.json --format csv
+```
+
+| Subject | Information |
+| --- | --- |
+| `cache` | Artifact directory, source, compiler, manifest, compiler flags, recorded-input validity, and disk usage in bytes. |
+| `devices` | CPU backends and compiler discovery; CUDA device indices, names, total memory in bytes, and driver/NVRTC information when this build supports CUDA. |
+| `ops` | Public tensor operations, source backend support, gradient behavior, and restrictions. |
+| `schedules` | Baseline/Default/Fast modes, scheduling implementations, selection thresholds, fusion eligibility, and arithmetic guarantees. |
+| `trace FILE` | Recorded graph IDs, compiled kernel IDs, names, backends, output shapes, source locations, schedule modes, and stage schedules. |
+
+Options may precede or follow the subject. `--format auto|table|csv` works for
+every subject; auto selects tables in a terminal and CSV when piped. Put `--`
+before a trace filename beginning with a dash. `--config FILE` and
+`--cache-dir DIR` apply only to `list cache`.
+
+Cache inspection reads existing artifacts without creating or deleting them.
+`valid` means recorded source, dependency, manifest, runner, and library hashes
+still match; it does not probe the compiler or execute the cached program.
+Changed inputs are `stale`, absent executables are `missing`, and damaged indexes
+are `invalid`. Older entries without complete build metadata are `unknown`.
+An artifact whose inputs match but which no index selects is `unindexed`.
+Entries from earlier builds remain visible, and an absent cache is an empty list.
+
+Device discovery does not compile a probe: `compiler found` and `device found`
+describe discovered prerequisites. Use `doctor` for diagnostics. Operation
+support describes source generation independently of the local runtime.
+Schedules describe the installed build's rules; use the C++ options to select
+a mode and the recorded trace to inspect the stages chosen for a specific graph.
+
+Trace inspection accepts raw JSON or the self-contained HTML saved with
+**Download** or `VIZ_PATH`. It needs neither the original source nor a working
+compiler, GPU, or build manifest. It reports only what the trace recorded;
+`inspect program.cpp` still executes the program to capture a new inventory.
+`list cache` and `list trace` need Python 3.9+; the other subjects do not.
 
 ### C++ files
 
@@ -268,7 +318,7 @@ TensorPtr intellect_kernel() {
 ```
 
 `intellect kernel.cpp` prints `2 4 6`. `emit` prints its generated source.
-`bench` compiles the kernel once, checks repeated outputs, and prints CSV with
+`bench` compiles the kernel once, checks repeated outputs, and prints a report with
 the median, minimum, and maximum whole-call latency in milliseconds.
 Generation, compilation, warmups, and output checking are outside the timed
 calls. CUDA calls include synchronous transfers. Repeated-output checks do
@@ -303,7 +353,7 @@ setup or identity probing; misses prepare the toolchain and verify its identity.
 Header changes invalidate a hit
 even if their size and timestamp stay unchanged. Published executables are
 immutable, so concurrent invocations do not overwrite a running program.
-There is no automatic cache eviction in this prototype.
+There is no automatic cache eviction.
 Reconfigure when changing the toolchain or include search paths. Cache hits
 validate the recorded dependencies, rather than resolving includes again.
 

@@ -1,6 +1,8 @@
 """Compile one C++ file with the toolchain recorded by this Intellect build."""
 import argparse
+import csv
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,174 @@ def digest_file(path):
     return digest.hexdigest()
 
 
+def print_listing(columns, rows, output_format):
+    if output_format == "csv" or (output_format == "auto" and not sys.stdout.isatty()):
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow(columns)
+        writer.writerows(rows)
+        return
+    cells = [[str(value).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+              for value in row] for row in [columns, *rows]]
+    widths = [max(len(row[i]) for row in cells) for i in range(len(columns))]
+    for row in cells:
+        print("  ".join(value.ljust(width) for value, width in zip(row, widths)).rstrip())
+    if not rows:
+        print("(none)")
+
+
+class TraceHTML(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.recording = False
+        self.parts = []
+        self.found = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script" and attrs.get("id") == "trace" and attrs.get("type") == "application/json":
+            if self.found:
+                raise ValueError("multiple embedded traces")
+            self.found = self.recording = True
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.recording = False
+
+    def handle_data(self, data):
+        if self.recording:
+            self.parts.append(data)
+
+
+def list_trace(path, output_format):
+    text = path.read_text(encoding="utf-8-sig").strip()
+    if not text.startswith("{"):
+        page = TraceHTML()
+        page.feed(text)
+        if not page.found or page.recording:
+            raise ValueError("no complete trace found in this file")
+        text = "".join(page.parts)
+    trace = json.loads(text)
+    if not isinstance(trace, dict) or type(trace.get("version")) is not int or trace["version"] != 1:
+        raise ValueError("unsupported trace version (expected 1)")
+    if not isinstance(trace.get("kernels"), list):
+        raise ValueError("trace kernels must be a list")
+    rows = []
+    for kernel in trace["kernels"]:
+        if not isinstance(kernel, dict) or type(kernel.get("id")) is not int:
+            raise ValueError("trace kernel must have an integer id")
+        shape = kernel.get("shape", [])
+        ids = kernel.get("compiled_ids", [])
+        sources = kernel.get("compiled_sources", [])
+        steps = kernel.get("steps", [])
+        if (not isinstance(shape, list) or any(type(n) is not int or n < 0 for n in shape)
+                or not isinstance(ids, list) or any(type(n) is not int or n < 0 for n in ids)
+                or not isinstance(sources, list) or any(not isinstance(s, str) for s in sources)
+                or not isinstance(steps, list) or any(not isinstance(s, dict) for s in steps)
+                or any(not isinstance(kernel.get(k, ""), str) for k in ("name", "backend", "schedule"))):
+            raise ValueError(f"invalid metadata for trace kernel {kernel['id']}")
+        schedules = []
+        for step in steps:
+            if step.get("kind") != "schedule":
+                continue
+            stages = step.get("stages", [])
+            if not isinstance(stages, list):
+                raise ValueError("trace schedule stages must be a list")
+            for stage in stages:
+                if (not isinstance(stage, dict) or type(stage.get("index")) is not int
+                        or not isinstance(stage.get("schedule"), str)):
+                    raise ValueError("invalid trace stage schedule")
+                schedules.append(f"S{stage['index']}: {stage['schedule']}")
+        rows.append([kernel["id"], ";".join(map(str, ids)), kernel.get("name", ""),
+                     kernel.get("backend", ""), json.dumps(shape, separators=(",", ":")),
+                     "; ".join(dict.fromkeys(sources)), kernel.get("schedule", ""), "; ".join(schedules)])
+    print_listing(["graph_id", "kernel_ids", "name", "backend", "shape", "source", "schedule", "stages"],
+                  rows, output_format)
+    return 0
+
+
+def valid_hashes(value):
+    return (isinstance(value, dict) and bool(value)
+            and all(isinstance(p, str) and Path(p).is_absolute() and isinstance(h, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", h) for p, h in value.items()))
+
+
+def cache_record(path):
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(saved, dict) or not isinstance(saved.get("entry"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", saved["entry"])
+            or saved.get("kind") not in ("program", "kernel") or not valid_hashes(saved.get("dependencies"))):
+        raise ValueError("invalid cache metadata")
+    return saved
+
+
+def list_cache(config_path, cache_override, output_format):
+    root = (cache_override or config_path.parent / "source-cache").resolve()
+    records, damaged = {}, {}
+    entries = set()
+    if root.exists():
+        if not root.is_dir():
+            raise ValueError(f"cache path is not a directory: {root}")
+        for path in sorted(root.iterdir()):
+            if path.is_dir() and re.fullmatch(r"[0-9a-f]{64}", path.name):
+                entries.add(path.name)
+            elif path.suffix == ".json" and re.fullmatch(r"[0-9a-f]{64}", path.stem):
+                try:
+                    record = cache_record(path)
+                    records[record["entry"]] = record
+                except (OSError, ValueError, TypeError) as error:
+                    damaged[path.name] = str(error)
+    entries.update(records)
+    rows, digests = [], {}
+    for entry in sorted(entries):
+        directory = root / entry
+        record, reason = records.get(entry), ""
+        metadata = directory / "metadata.json"
+        if metadata.is_file():
+            try:
+                record = cache_record(metadata)
+                if record["entry"] != entry:
+                    raise ValueError("entry does not match its directory")
+            except (OSError, ValueError, TypeError) as error:
+                record, reason = None, f"invalid metadata: {error}"
+        record = record or {}
+        status = "unknown"
+        hashes = record.get("inputs")
+        if valid_hashes(hashes):
+            status = "valid"
+            for filename, expected in {**hashes, **record["dependencies"]}.items():
+                if filename not in digests:
+                    try:
+                        digests[filename] = digest_file(filename)
+                    except OSError:
+                        digests[filename] = None
+                if digests[filename] != expected:
+                    status, reason = "stale", f"changed or missing: {filename}"
+                    break
+        else:
+            reason = reason or "legacy entry without complete build metadata"
+        if status == "valid" and entry not in records:
+            status, reason = "unindexed", "inputs match, but no cache index selects this entry"
+        executable = directory / ("program.exe" if os.name == "nt" else "program")
+        if not executable.is_file():
+            status, reason = "missing", "cached executable is missing"
+        size = sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+        source = record.get("source", "")
+        if not source:
+            candidates = [p for p in record.get("dependencies", {}) if Path(p).suffix in (".cpp", ".cc", ".cxx")]
+            if len(candidates) == 1:
+                source = candidates[0]
+        compiler = record.get("compiler", {})
+        if not isinstance(compiler, dict):
+            compiler = {}
+        compiler_text = " ".join(str(compiler.get(k, "")) for k in ("id", "version", "path")).strip()
+        rows.append([entry, source or "unknown", record.get("kind", "unknown"), compiler_text or "unknown",
+                     record.get("config", "unknown"), json.dumps(record.get("flags", [])), status, reason, size])
+    for name, reason in sorted(damaged.items()):
+        rows.append([name, "unknown", "unknown", "unknown", "unknown", "[]", "invalid", reason, (root / name).stat().st_size])
+    print_listing(["entry", "source", "kind", "compiler", "config", "flags", "status", "reason", "bytes"], rows, output_format)
+    return 0
+
+
 def load_generated_manifest(path):
     contents = path.read_bytes()
     config = {}
@@ -38,9 +208,9 @@ def load_generated_manifest(path):
     if config.get("schema") != 1:
         raise ValueError("unsupported intellect.toml schema")
     if config["compiler_id"] not in ("GNU", "Clang", "MSVC"):
-        raise ValueError("source runner prototype supports GCC, GNU-style Clang, and MSVC")
+        raise ValueError("source runner supports GCC, GNU-style Clang, and MSVC")
     if config["compiler_id"] == "Clang" and config["compiler_frontend"] == "MSVC":
-        raise ValueError("clang-cl is not supported by the source runner prototype")
+        raise ValueError("clang-cl is not supported by the source runner")
     return config, hashlib.sha256(contents).hexdigest()
 
 
@@ -154,7 +324,7 @@ def build(source, config_path, config_digest, config, cache, env, verbose):
     root.mkdir(parents=True, exist_ok=True)
     index = root / (key + ".json")
     try:
-        saved = json.loads(index.read_text())
+        saved = cache_record(index)
         valid = all(digest_file(p) == checksum for p, checksum in saved["dependencies"].items())
         executable = root / saved["entry"] / ("program.exe" if os.name == "nt" else "program")
         if valid and executable.is_file():
@@ -197,17 +367,18 @@ def build(source, config_path, config_digest, config, cache, env, verbose):
         if any(Path(p).stat().st_mtime_ns > started for p in paths) or any(
                 digest_file(p) != checksum for p, checksum in fingerprints.items()):
             raise RuntimeError("source, dependencies, or build inputs changed during compilation; rerun")
-        entry = hashlib.sha256(json.dumps([key, hashes], sort_keys=True).encode()).hexdigest()
+        # Each publication owns its directory, including concurrent rebuilds of
+        # one input key and repairs of entries with missing executables.
+        entry = os.urandom(32).hex()
         destination = root / entry
-        try:
-            temporary.rename(destination)
-        except OSError:
-            if not (destination / executable.name).is_file():
-                raise
-        saved = {"dependencies": hashes, "entry": entry, "kind": kind}
+        saved = {"dependencies": hashes, "inputs": fingerprints, "entry": entry, "kind": kind,
+                 "source": str(source), "config": str(config_path), "flags": config["flags"],
+                 "compiler": {"path": config["cxx"], "id": config["compiler_id"], "version": config["compiler_version"]}}
+        (temporary / "metadata.json").write_text(json.dumps(saved, sort_keys=True), encoding="utf-8")
+        temporary.rename(destination)
         fd, path = tempfile.mkstemp(prefix="index-", dir=root)
         try:
-            with os.fdopen(fd, "w") as stream:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(saved, stream, sort_keys=True)
             try:
                 os.replace(path, index)
@@ -285,13 +456,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--cache-dir", type=Path)
-    parser.add_argument("--command", choices=["run", "emit", "bench", "inspect", "profile", "doctor"], required=True)
+    parser.add_argument("--command", choices=["run", "emit", "bench", "inspect", "profile", "doctor", "list"], required=True)
+    parser.add_argument("--list-kind", choices=["cache", "trace"])
+    parser.add_argument("--format", choices=["auto", "table", "csv"], default="auto")
     parser.add_argument("--kernel-arg", action="append", default=[])
     parser.add_argument("--program-arg", action="append", default=[])
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--source", type=Path)
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.command == "list":
+        if args.args or args.kernel_arg or args.program_arg or args.verbose:
+            raise UsageError("list takes no program or kernel arguments")
+        if args.list_kind == "cache":
+            if args.source is not None:
+                raise UsageError("list cache takes no source file")
+            return list_cache(args.config, args.cache_dir, args.format)
+        if args.list_kind == "trace":
+            if args.source is None:
+                raise UsageError("list trace requires a saved .json or .html file")
+            if args.cache_dir is not None:
+                raise UsageError("--cache-dir does not apply to list trace")
+            return list_trace(args.source, args.format)
+        raise UsageError("list requires cache or trace")
     if args.command == "doctor":
         return doctor(args.config, args.cache_dir)
     if args.source is None:

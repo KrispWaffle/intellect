@@ -14,7 +14,29 @@ Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
 The documentation site uses Zensical, with search, topic navigation, and a table
 of contents on each page. The Markdown sources remain readable here on GitHub.
 
-## Add to your project
+## Run a C++ program
+
+Build the CLI once, then use it to compile and run your programs:
+
+```sh
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release --target intellect --parallel
+./build/release/intellect examples/simple.cpp
+# Output: 11 22 33
+```
+
+With Visual Studio, the executable is `build/release/Release/intellect.exe`.
+Add its directory to PATH to use `intellect program.cpp` from any directory.
+C++ file execution needs Python 3.9+ and the configured C++ toolchain. Keep the
+checkout and build directory: the CLI uses their headers, libraries, and generated
+`intellect.toml`. Unchanged programs reuse their cached executable.
+
+Use `intellect profile program.cpp --viz` to inspect actual execution, and
+`intellect list devices` to discover execution choices. A saved viewer can be
+inspected later with `intellect list trace capture.html` without running the
+program again. See the [CLI guide](docs/cli.md).
+
+## Embed in your project
 
 You need CMake 3.21+ and a C++20 compiler. To run kernels with the native JIT,
 you also need GCC or Clang, even if you build your application with MSVC.
@@ -246,10 +268,10 @@ same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
 
-This experimental branch also exposes examples and benchmarks through one CLI:
+The same CLI runs examples and benchmarks:
 
 ```sh
-intellect list
+intellect list devices
 intellect run matmul
 intellect run basic
 intellect bench cpu_schedule --help
@@ -266,8 +288,8 @@ intellect --emit cuda emit examples/user_kernel.cpp
 
 Use the executable in your build directory, or add it to PATH. C++ file
 execution uses the build-generated `intellect.toml` and needs Python 3.9+.
-The [CLI guide](docs/cli.md#unified-cli-prototype) describes kernel files,
-argument forwarding, caching, and the prototype's limits.
+The [CLI guide](docs/cli.md#run-programs) describes kernel files,
+argument forwarding, caching, and current limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
 normal calls without replaying them, including resident training; with `--viz`
 it opens the viewer's profiler timeline, with a Hotspots view ranking kernels
@@ -284,13 +306,13 @@ Run these commands from this repository's root:
 ```sh
 cmake --preset debug -DBUILD_TESTING=OFF
 cmake --build --preset debug --parallel
-./build/debug/intellect --example matmul --run --work-root build/jit-work
+./build/debug/intellect run --work-root build/jit-work matmul
 # Output: 22 28 49 64
 ```
 
 With Visual Studio, use `./build/debug/Debug/intellect.exe`.
-With other Windows generators, add `.exe`. Omit `--run` to print generated C
-instead. The examples also build by default and require a C compiler.
+With other Windows generators, add `.exe`. Use `intellect emit matmul` to print
+generated C instead. The examples also build by default and require a C compiler.
 
 - [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33` using
   the CPU JIT. Requires a GCC-compatible compiler on PATH or configured in CMake.

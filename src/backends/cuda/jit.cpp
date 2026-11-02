@@ -1264,8 +1264,9 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
 void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDeviceBuffer &output) const {
   if (source_capture::on_unsupported)
     source_capture::on_unsupported("run_device()");
-  const auto &p = checked(); const auto &out = output.checked();
+  const auto &p = checked();
   source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
+  const auto &out = output.checked();
   std::vector<const CudaDeviceBuffer::Impl *> buffers(p.bindings.size());
   for (const auto &input : inputs) {
     input_binding(p.bindings, input.argument_index);

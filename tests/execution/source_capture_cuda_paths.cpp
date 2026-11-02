@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
@@ -28,7 +29,7 @@ int main(int argc, char **argv) {
     std::cout << "batch rejection verified\n";
     if (mode != "batched-recovered") return 0;
     kernel.run_batched_into(output, 2);
-  } else if (mode == "device") {
+  } else if (mode == "device" || mode == "device-rejected" || mode == "device-recovered") {
     auto context = kernel.context();
     auto in = context.allocate({2}), out = context.allocate({2});
     in.upload(input->values());
@@ -38,6 +39,18 @@ int main(int argc, char **argv) {
       if (binding.role == BufferRole::Input && binding.input == input)
         bindings.push_back({binding.argument_index, &in});
     if (bindings.size() != 1) throw std::runtime_error("missing CUDA input");
+    if (mode != "device") {
+      auto moved = std::move(out);
+      bool rejected = false;
+      try { kernel.run_device(bindings, out); }
+      catch (const std::logic_error &) { rejected = true; }
+      moved.download(output);
+      if (!rejected || !std::isnan(output[0]) || !std::isnan(output[1]))
+        throw std::runtime_error("moved CUDA output must fail without writing");
+      std::cout << "device output rejection verified\n";
+      if (mode == "device-rejected") return 0;
+      out = std::move(moved);
+    }
     kernel.run_device(bindings, out);
     out.download(output);
   } else if (mode == "empty") {

@@ -52,9 +52,16 @@ def main():
             run(command, "--help", output="--viz")
             run(command, "--help", output="--no-viz")
 
-        listing = run("list", output="cpu_schedule").stdout
-        for name in ("simple", "mnist", "viz", "pytorch", "matmul"):
+        listing = run("list", output="Usage: intellect list").stdout
+        for name in ("cache", "devices", "ops", "trace", "schedules"):
             assert name in listing
+        assert "benchmark  " not in listing and "example    " not in listing
+        run("list", "trace", code=2, error="needs a saved")
+        run("list", "devices", "extra", code=2, error="unexpected argument")
+        run("list", "ops", "--format", "invalid", code=2, error="--format")
+        run("list", "cache", "--cache-dir", code=2, error="needs a value")
+        run("list", "devices", "--config", "missing", code=2, error="only to list cache")
+        run("list", "ops", "--help", output="Usage: intellect list")
         run("run", "--compiler", args.cc, "matmul", output="22 28 49 64")
         run("--compiler", args.cc, "reduction", output="6 15")
         for argv in (("--viz", "run", "matmul"),
@@ -93,7 +100,7 @@ def main():
             viewer.kill()
             viewer.communicate()
         run("--viz", code=2, error="missing target")
-        run("list", "--viz", code=2, error="list takes no arguments")
+        run("list", "--viz", code=2, error="list does not accept")
         run("emit", "matmul", "--", "--viz", code=2, error="after the target")
         assert not trace_path.exists()
         run("--emit", "cuda", "emit", "matmul", output="__global__")
@@ -117,7 +124,7 @@ def main():
         run("run", "matmul", "--example", "neuron", code=2, error="after the target")
         run("--samples", "2", "run", "matmul", code=2, error="require bench")
         Path(directory, "list").write_text("unsupported extensions do not shadow commands")
-        run("list", output="cpu_schedule")
+        run("list", output="Usage: intellect list")
         Path(directory, "basic").write_text("unsupported extensions do not shadow tasks")
         run("basic", output="arg3: out")
         Path(directory, "unknown.txt").write_text("unsupported")

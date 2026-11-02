@@ -69,7 +69,7 @@ cmake --build build/custom --config Release --target check
   `-DINTELLECT_JIT_CLANG=/path/to/clang` select JIT defaults independently of
   test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the programs in `examples/`.
-  In the unified CLI prototype, their embedded task entry points still build.
+  The CLI's embedded task entry points still build.
 - `-DINTELLECT_ENABLE_SANITIZERS=ON` builds with AddressSanitizer and
   UndefinedBehaviorSanitizer (GCC or Clang on Linux or macOS only). See
   [Sanitizers](testing.md#sanitizers) for what it covers.

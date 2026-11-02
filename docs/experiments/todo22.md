@@ -1,5 +1,9 @@
 # Item 22 prototype
 
+This page records the original experiment and its follow-ups. The CLI is now
+the documented workflow for running a C++ file; see the [quickstart](../getting-started.md)
+and [current command reference](../cli.md) for supported behavior.
+
 The goal is to explore Intellect as one command for examples, benchmark workers,
 ordinary C++ programs, and user-defined kernels. This branch implements the five
 core parts of TODO item 22. It is an experiment, not a merge proposal. Optional
@@ -584,3 +588,35 @@ Compilation performs one extra thread-local store and, under the CLI, one
 working-directory lookup. Each call of a `jit()` function also checks and sets
 that thread-local; other execution paths are unchanged. No performance
 measurement was taken for this follow-up.
+
+## PR review and discovery commands
+
+The README and quickstart now lead with `intellect program.cpp`. File execution
+still needs Python, the recorded C++ toolchain, and the source/build tree;
+this change does not create a relocatable installation.
+
+`list` now exposes `cache`, `devices`, `ops`, `schedules`, and `trace FILE`.
+Trace inspection reads saved JSON or viewer HTML without rerunning the program.
+Cache inspection is read-only, reports recorded-input validity and disk usage,
+and retains metadata for superseded artifacts. Device discovery queries
+prerequisites without compiling a probe. Capability inventories describe source
+generation and scheduling independently of runtime availability.
+
+The review found and fixed five issues:
+
+- Malformed cache indexes could raise Python exceptions instead of rebuilding.
+- A deleted cached executable could not be rebuilt into its existing artifact
+  directory. Rebuilds now publish into their own directory before replacing the index.
+- Custom C++ numeric locales corrupted report numbers and shape formatting.
+- Benchmark repeat checking accepted changes between negative and positive zero.
+- CUDA `run_device()` omitted caught output-buffer validation failures from profiles.
+
+Verification on Windows: the full MSVC Debug run covered 95 tests, with five
+CUDA-disabled skips. The new signed-zero fixture initially expected a portable
+exit code from an uncaught exception; after making the fixture catch that
+exception, its owning suite passed again, leaving 90 passing tests and five skips.
+The six focused CUDA Release checks also passed after that fixture correction,
+including the GPU prerequisite and source-capture paths. The strict documentation
+build passed. The existing CUDA LNK4098 warning remains. The full GPU suite and
+Linux/macOS were not run for this follow-up, and no new performance measurement
+was made. The earlier resident-loop overhead observation still applies.

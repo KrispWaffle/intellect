@@ -332,6 +332,47 @@ int main() {
         assert len(trace["kernels"]) == 1, trace
         assert len([e for e in trace["events"] if e["cat"] == "run" and e["kernel"] == trace["kernels"][0]["id"]]) == 1, trace
         assert [(r["kind"], r["id"], r["calls"]) for r in trace["profile"]] == [("kernel", 1, 1)], trace
+
+        locale_prefix = '''#include "intellect.hpp"
+#include <locale>
+struct comma : std::numpunct<char> {
+  char do_decimal_point() const override { return ','; }
+  char do_thousands_sep() const override { return '_'; }
+  std::string do_grouping() const override { return "\\3"; }
+};
+TensorPtr expression() {
+  std::locale::global(std::locale(std::locale::classic(), new comma));
+  return tensor({1001}, std::vector<float>(1001, 1.f)) + tensor(2.f);
+}
+'''
+        for name, entry in (("locale_program", 'int main() { auto k = Kernel::compile(expression()); return k.run()[0] == 3.f ? 0 : 1; }'),
+                            ("locale_graph", 'TensorPtr intellect_kernel() { return expression(); }')):
+            localized = root / (name + ".cpp")
+            localized.write_text(locale_prefix + entry)
+            inspection = rows(source("inspect", localized))
+            assert len(inspection) == 1 and inspection[0]["output"] == "[1001]", inspection
+            for command, options, fields in (("profile", [], ("total_ms", "mean_ms", "min_ms", "max_ms")),
+                                              ("bench", ["--warmups", "0", "--samples", "1"], ("median_ms", "min_ms", "max_ms"))):
+                report = rows(source(command, *options, localized))
+                assert len(report) == 1 and None not in report[0], report
+                assert all(float(report[0][field]) >= 0 for field in fields), report
+            assert "Total (ms)" in source("profile", "--format", "table", localized).stdout
+
+        signed_zero = root / "signed_zero.cpp"
+        signed_zero.write_text('''#include "intellect.hpp"
+#include <stdexcept>
+int main() {
+  auto generated = generate(tensor({1}, {-0.0f}));
+  generated.source.insert(generated.source.find('{') + 1,
+      "\\nstatic int calls = 0; output[0] = calls++ ? 0.0f : -0.0f; return;\\n");
+  auto kernel = JitKernel::compile(generated);
+  try { kernel.run(); }
+  catch (const std::runtime_error &) { return 0; }
+}
+''')
+        for warmups in ("0", "1"):
+            rejected = source("bench", "--warmups", warmups, "--samples", "1", signed_zero, code=1)
+            assert not rejected.stdout and "benchmark output changed between calls" in rejected.stderr, rejected
     print("CLI tools checks passed")
 
 
