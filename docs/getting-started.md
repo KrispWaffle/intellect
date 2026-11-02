@@ -27,9 +27,25 @@ cmake --build --preset release --target intellect --parallel
 ```
 
 Keep the repository and build tree in place. The CLI uses their generated
-manifest, headers, and libraries to compile C++ files. Add the directory containing
-`intellect` to PATH to run `intellect main.cpp` from any directory. See the
+manifest, headers, and libraries to compile C++ files. See the
 [build guide](building.md) for compiler selection.
+
+Add the build directory to PATH so you can run `intellect` from any directory.
+From the repository root, with GCC or Clang:
+
+```sh
+export PATH="$PWD/build/release:$PATH"
+```
+
+On Windows with Visual Studio, in PowerShell:
+
+```powershell
+$env:PATH = "$PWD\build\release\Release;$env:PATH"
+```
+
+For other Windows generators, use `$PWD\build\release`. These commands affect
+only the current shell; add the directory to your shell profile or system PATH
+to keep it.
 
 ## 2. Write your first kernel
 
@@ -59,19 +75,13 @@ Changing input shapes requires a new compilation.
 
 ## 3. Run the program
 
-From the repository root, with GCC or Clang:
+From the directory containing `main.cpp`:
 
 ```sh
-./build/release/intellect main.cpp
+intellect main.cpp
 ```
 
-On Windows with Visual Studio:
-
-```powershell
-./build/release/Release/intellect.exe main.cpp
-```
-
-For other Windows generators, use `./build/release/intellect.exe`. The output is:
+The output is:
 
 ```text
 3 5 7
