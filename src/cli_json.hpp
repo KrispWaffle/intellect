@@ -3,11 +3,12 @@
 
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 // The JSON the CLI reads: build manifests, cache metadata, and saved traces.
 namespace cli_json {
+struct Member;
+
 struct Value {
   enum class Kind { Null, Bool, Number, String, Array, Object };
   Kind kind = Kind::Null;
@@ -16,11 +17,18 @@ struct Value {
   bool integer = false; // a number written without fraction or exponent
   std::string text;
   std::vector<Value> items;
-  std::vector<std::pair<std::string, Value>> members;
+  std::vector<Member> members; // in document order
 
   bool is(Kind k) const { return kind == k; }
   // The last member with this key, as most JSON readers resolve duplicates.
   const Value *find(std::string_view key) const;
+};
+
+// A named struct rather than std::pair: libstdc++ cannot instantiate
+// std::pair<std::string, Value> while Value is still incomplete.
+struct Member {
+  std::string name;
+  Value value;
 };
 
 Value parse(std::string_view text);

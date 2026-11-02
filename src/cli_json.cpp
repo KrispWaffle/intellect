@@ -54,7 +54,7 @@ private:
         std::string key = parse_string();
         skip_space();
         if (at == text.size() || text[at++] != ':') fail("expected ':'");
-        value.members.emplace_back(std::move(key), parse_value(depth + 1));
+        value.members.push_back({std::move(key), parse_value(depth + 1)});
         skip_space();
         if (at < text.size() && text[at] == ',') { ++at; continue; }
         if (at < text.size() && text[at] == '}') { ++at; return value; }
