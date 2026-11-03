@@ -79,28 +79,34 @@ def driver_counts(output):
     return None
 
 
-def run_group(report, group, compile_cmd, exe, workdir):
-    """Compile one group's kernels + driver in one invocation, then run it."""
-    sources = [a for a in compile_cmd if Path(a).suffix in (".c", ".s", ".ll")]
-    rest = [a for a in compile_cmd if a not in sources]
-    display = f"(cd {workdir}) {show(rest[:-2])} driver.c " \
-              f"<{len(sources) - 1} kernel files> {show(rest[-2:])}"
+def run_group(report, group, cc, flags, sources, workdir):
+    """Compile one group's kernels at -O2 with its driver at -O0, then run it.
+
+    The generated driver is one main() with a block per case that only compares
+    bits. Optimizing it took clang 18 longer than compiling every kernel.
+    """
+    exe = workdir / ("run" + EXE)
+    display = f"(cd {workdir}) {show([cc, *flags])} -O2 driver.o " \
+              f"<{len(sources)} kernel files> -o {exe.name}"
     try:
         exe.unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(prefix=".compile-", dir=workdir) as scratch:
+            driver = Path(scratch) / "driver.o"
             response = Path(scratch) / "args.rsp"
             # GCC and Clang's GNU drivers need backslash escaping, not shell quoting.
             lines = []
-            for arg in compile_cmd[1:]:
+            for arg in [*flags, "-O2", driver, *sources, "-o", exe.name]:
                 escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"')
                 lines.append('"' + escaped + '"\n')
             response.write_text("".join(lines), encoding="utf-8")
-            r = run([compile_cmd[0], "@" + str(response)], cwd=workdir, display=display)
+            compiled = [run([cc, *flags, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
+                        run([cc, "@" + str(response)], cwd=workdir, display=display)]
     except (Failure, OSError) as e:
         report.add(group, "FAIL", str(e))
         return
-    if r.stderr.strip():
-        print(r.stderr.rstrip())
+    for r in compiled:
+        if r.stderr.strip():
+            print(r.stderr.rstrip())
     try:
         r = subprocess.run([str(exe)], cwd=workdir, capture_output=True, text=True,
                            errors="replace")
@@ -467,19 +473,14 @@ def execute(args, report=None):
                         report.add("llvm", "SKIP", "clang not found or disabled; LLVM IR was generated "
                                    "and source-checked but not compiled (pass --clang PATH)")
                 else:
-                    sources = generated_sources(artifacts, "llvm")
-                    group = artifacts / "llvm"
-                    run_group(report, "llvm", [args.clang, "-O2", "driver.c", *sources,
-                                               "-o", "run" + EXE], group / ("run" + EXE), group)
+                    run_group(report, "llvm", args.clang, [],
+                              generated_sources(artifacts, "llvm"), artifacts / "llvm")
             else:
                 if not args.cc:
                     raise Failure(f"{args.group} requires --cc PATH")
                 if args.group == "c":
-                    sources = generated_sources(artifacts, "c")
-                    group = artifacts / "c"
-                    run_group(report, "c", [args.cc, "-std=c11", "-pedantic-errors", "-O2",
-                                            "driver.c", *sources, "-o", "run" + EXE],
-                              group / ("run" + EXE), group)
+                    run_group(report, "c", args.cc, ["-std=c11", "-pedantic-errors"],
+                              generated_sources(artifacts, "c"), artifacts / "c")
                 else:
                     target = compiler_target(args.cc, artifacts / ("probe-" + args.group))
                     if args.group == "cli":
@@ -491,11 +492,9 @@ def execute(args, report=None):
                         if reason:
                             report.add(args.group, "SKIP", reason)
                         else:
-                            sources = generated_sources(artifacts, args.group)
-                            group = artifacts / args.group
-                            run_group(report, args.group, [args.cc, "-std=c11", "-O2", "driver.c",
-                                                           *sources, "-o", "run" + EXE],
-                                      group / ("run" + EXE), group)
+                            run_group(report, args.group, args.cc, ["-std=c11"],
+                                      generated_sources(artifacts, args.group),
+                                      artifacts / args.group)
     except (Failure, OSError) as e:
         report.add(args.group, "FAIL", str(e))
     if report.failed():
