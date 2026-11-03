@@ -18,6 +18,10 @@ static bool is_unary_op(Op op) {
 // Fused loads already broadcast.
 static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
+static bool is_movement(const IOp &node) {
+  return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+}
+
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
 static bool is_identity_reduce(const IOp &node) {
   return node.op == Op::REDUCE && node.reduction.axes.empty();
@@ -226,6 +230,8 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     } else if ((node != root && stage_global.count(node.get())) ||
                node->op == Op::ARRAY) {
       result = read(node, broadcast_index(node->shape));
+    } else if (is_movement(*node)) {
+      result = emit_expr_at(node, broadcast_index(node->shape));
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
                node->op == Op::WHERE ||
                is_identity_reduce(*node) || is_expand(*node)) {
@@ -278,9 +284,10 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
   return values.back();
 }
 
-// Evaluate a prologue in its input shape. Each reduction step (including a
-// min/max seed) has its own expression/index caches; the row epilogue retains
-// the outer context. Materialized operands keep the original load lowering.
+// Evaluate node at a flat index in its own shape: a reduction prologue step or
+// the source of an index remap. Each call (including a min/max seed) has its
+// own expression/index caches; the caller retains the outer context.
+// Materialized operands keep the original load lowering.
 IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
   if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
     return read(node, index);
@@ -310,7 +317,7 @@ IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
     ExpressionScope &operator=(const ExpressionScope &) = delete;
     ~ExpressionScope() { swap(); }
   } scope(*this, node->shape, index);
-  return emit_expr(node);
+  return is_movement(*node) ? emit_movement(node) : emit_expr(node);
 }
 
 // One output element of a REDUCE, inside the outer loop over its result.
@@ -459,11 +466,12 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   return read_acc(acc);
 }
 
-// One output element of a RESHAPE or PERMUTE.
+// One element of a RESHAPE or PERMUTE at the current index into its own
+// shape: its source evaluated at the remapped index, without a copy.
 IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
   const IOpPtr &x = node->src[0];
   if (node->op == Op::RESHAPE)
-    return read(x, loop_var);
+    return emit_expr_at(x, loop_var);
   auto strides = contiguous_strides(x->shape);
   IOpPtr index;
   for (size_t d = 0; d < node->shape.size(); d++) {
@@ -471,7 +479,7 @@ IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
     if (x->shape[axis] != 1)
       index = add_term(index, scale(coordinate(d), strides[axis]));
   }
-  return read(x, index ? index : iconst(0));
+  return emit_expr_at(x, index ? index : iconst(0));
 }
 
 // Writes every element of node's result to global; nothing for empty results.
@@ -492,9 +500,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
 
   IOpPtr value;
   if (plan.compute) {
-    value = plan.compute->op == Op::MATMUL   ? emit_matmul(plan.compute)
-            : plan.compute->op == Op::REDUCE ? emit_reduce(plan.compute)
-                                             : emit_movement(plan.compute);
+    value = plan.compute->op == Op::MATMUL ? emit_matmul(plan.compute)
+                                           : emit_reduce(plan.compute);
     if (plan.compute != node) {
       // Vector promotion changes matmul's coordinates, not the epilogue's.
       dest_shape = node->shape;
@@ -504,7 +511,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       value = emit_expr(node);
     }
   } else {
-    value = emit_expr(node);
+    // emit_expr_at would load a materialized movement from its own destination.
+    value = is_movement(*node) ? emit_movement(node) : emit_expr(node);
   }
   auto store = emit(Op::STORE, Dtype::FLOAT);
   store->src = {global, loop_var, value};

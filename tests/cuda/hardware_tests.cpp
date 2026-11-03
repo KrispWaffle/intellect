@@ -4,6 +4,7 @@
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <exception>
@@ -780,10 +781,12 @@ static void tree_epilogues(bool reuse) {
 static void tree_metadata() {
   HostRandom rng(9);
   auto x = host_random(rng, {64, 4096}), y = host_random(rng, {40, 33});
-  // Keep a movement boundary so scalar metadata mutations remain exercised
-  // even when elementwise producers and the final ADD fuse into reductions.
-  auto graph = sum(reshape(std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f), {4096, 64})) +
-               sum((max)(std::make_shared<Tensor>(y.shape, y.values), {1}));
+  // A producer shared by two reductions stays a scalar launch, so scalar
+  // metadata mutations remain exercised even when single-consumer producers
+  // and the final ADD fuse into reductions.
+  auto scaled = std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f);
+  auto graph = sum(scaled) + sum((max)(std::make_shared<Tensor>(y.shape, y.values), {1})) +
+               (max)(scaled);
   GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
   auto generated = generate(graph, fast);
   const StageSchedule *split = nullptr, *warp = nullptr;
@@ -805,6 +808,7 @@ static void tree_metadata() {
     for (float v : x.values) expected += v * 0.5f;
     auto maxima = host_reduce(y, ReduceKind::Max, {1}, false).values;
     for (float v : maxima) expected += v;
+    expected += *std::max_element(x.values.begin(), x.values.end()) * 0.5f;
     auto got = kernel.run();
     check(std::fabs(got[0] - expected) <= 1e-3 * (1 + std::fabs(expected)), "tree metadata fixture value");
   }

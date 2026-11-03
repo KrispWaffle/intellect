@@ -30,8 +30,9 @@ public:
   std::vector<BufferDescriptor> buffer_specs;
   std::vector<StageDescriptor> stage_specs;
 
-  // Fuses elementwise chains; materializes reductions, matmuls, and shared
-  // stage inputs in scratch buffers. Empty stages emit no code.
+  // Fuses elementwise chains and index remaps (reshape, permute); materializes
+  // reductions, matmuls, and shared stage inputs in scratch buffers. Empty
+  // stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
   void linearize(const KernelPlan &plan);

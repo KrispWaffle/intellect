@@ -217,6 +217,20 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   return out;
 }
 
+// Output axis d is input axis order[d].
+inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &order) {
+  HostTensor out{std::vector<int>(order.size()), {}};
+  for (size_t d = 0; d < order.size(); d++)
+    out.shape[d] = a.shape[order[d]];
+  std::vector<int> source(order.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    for (size_t d = 0; d < order.size(); d++)
+      source[order[d]] = coord[d];
+    out.values.push_back(a.values[host_offset(source, a.shape)]);
+  });
+  return out;
+}
+
 // Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;

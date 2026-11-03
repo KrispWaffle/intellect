@@ -186,7 +186,8 @@ profitable fusion. Exact min/max retains its previous tree and scalar fusion
 policy, including the separate 1,024-output scalar cutoff.
 `Fast` and CPU backends retain prologue fusion without this CUDA Default cost guard.
 
-Reduction, matmul, reshape, and permute boundaries remain separate. If the input
+Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
+producer joins the prologue as an index remap. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming
 loop; the earlier reduction stays materialized. Eligible matmul bias fusion is
 retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;

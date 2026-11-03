@@ -13,10 +13,9 @@ bool is_leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
-// RESHAPE and PERMUTE read a materialized operand with remapped indices.
+// RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL || node.op == Op::RESHAPE ||
-         node.op == Op::PERMUTE ||
+  return node.op == Op::MATMUL ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
@@ -422,8 +421,8 @@ class ReductionPrologue {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
       return false;
     const auto &source = node.src[0];
-    // Movement and compute boundaries remain materialized. The remaining
-    // validated operations are elementwise, including expand/identity reduce.
+    // Compute boundaries remain materialized. The remaining validated
+    // operations are elementwise or index remaps.
     return !is_leaf(*source) && !needs_stage(*source) &&
            graph.consumers.at(source.get()) == 1;
   }
@@ -766,7 +765,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       continue;
     }
     if (!members.count(stage.compute.get()) || !needs_stage(*stage.compute))
-      throw std::invalid_argument("stage compute is not a graph matmul, reduction or movement");
+      throw std::invalid_argument("stage compute is not a graph matmul or reduction");
     if (stage.value == stage.compute)
       continue;
     if (!fused_computes.insert(stage.compute.get()).second)
