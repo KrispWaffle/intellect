@@ -20,6 +20,9 @@ using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
+// Pinned staging costs ~15 us per small copy; direct pageable copies lost ~25 us
+// at 256 KiB. 64 KiB lies between the two measurements and is not tuned.
+constexpr size_t direct_copy_bytes = 64 * 1024;
 }
 
 struct ProgramExecutor::Impl {
@@ -345,10 +348,13 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
         if (!bytes) continue;
         auto *snapshot = static_cast<char *>(p.upload_staging) + p.upload_offsets[id];
         std::memcpy(snapshot, input.data(), bytes);
+        // The driver stages a pageable async source before the call returns.
+        const void *source = input.data();
+        if (bytes > direct_copy_bytes) source = snapshot;
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::HtoD);
 #endif
-        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), snapshot, bytes, p.stream),
+        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), source, bytes, p.stream),
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
 #ifdef INTELLECT_CUDA_TEST_HOOKS
@@ -389,13 +395,15 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::DtoH);
 #endif
-        check(cuMemcpyDtoHAsync(p.staging, p.values[slot].pointer(), bytes, p.stream),
+        const bool direct = bytes <= direct_copy_bytes;
+        check(cuMemcpyDtoHAsync(direct ? output.data() : p.staging, p.values[slot].pointer(),
+                                bytes, p.stream),
               "cuMemcpyDtoHAsync program", &op.state());
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_transfer(test::DriverCall::DtoH, bytes);
 #endif
         check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
-        std::memcpy(output.data(), p.staging, bytes);
+        if (!direct) std::memcpy(output.data(), p.staging, bytes);
       } catch (...) { p.failed(op); throw; }
     }
     op.finish();
