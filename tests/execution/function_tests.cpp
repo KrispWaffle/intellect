@@ -271,6 +271,30 @@ void rejected() {
   rejects_exactly<std::logic_error>([&] { f.traces(); }, "moved-from traces", "function jit:");
 }
 
+// CUDA is a construction-time choice; checking it does not touch the driver.
+void cuda_construction() {
+  auto identity = [](const TensorList &in) { return in; };
+  FunctionOptions tuned{Device::cuda(0)};
+  tuned.compile.cuda.tune.enabled = true;
+  invalid([&] { jit(identity, tuned); }, "CUDA function tuning");
+  FunctionOptions copies{Device::cuda(0)};
+  copies.compile.cuda.reuse_device_buffers = false;
+  invalid([&] { jit(identity, copies); }, "CUDA function without persistent buffers");
+  FunctionOptions timed{Device::cuda(0)};
+  timed.compile.cuda.graphs = timed.compile.cuda.stage_timing = true;
+  invalid([&] { jit(identity, timed); }, "CUDA function graphs with stage timing");
+
+  auto gpu = jit(identity, Device::cuda(0));
+  rejects_exactly<std::logic_error>([&] { gpu.kernels({{2}}); }, "CUDA function kernels",
+                                    "function jit:");
+  check(!gpu.cuda_graphs({{2}}) && !gpu.cuda_timings({{2}}), "no CUDA program for unseen shapes");
+  auto host = jit(identity, cpu());
+  rejects_exactly<std::logic_error>([&] { host.cuda_graphs({{2}}); }, "CPU function CUDA graphs",
+                                    "function jit:");
+  rejects_exactly<std::logic_error>([&] { host.cuda_timings({{2}}); }, "CPU function CUDA timings",
+                                    "function jit:");
+}
+
 FunctionOptions reuse_cpu() {
   auto options = cpu();
   options.reuse_outputs = true;
@@ -544,6 +568,7 @@ int main(int argc, char **argv) {
     gradients_in_plan();
     into();
     rejected();
+    cuda_construction();
     reuse_replay();
     reuse_fallbacks();
     reuse_failures();

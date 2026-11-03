@@ -292,8 +292,10 @@ timeline event; kernel and stage rows do not.
 Capture is currently limited to the main thread. Worker-thread kernels are not
 recorded. `emit` includes the compiled stages of Program and resident training
 execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
-them would change the program's state. Benchmarking CUDA device-buffer or batched
-execution is also unsupported; the command reports an error after
+them would change the program's state. CUDA `jit()` functions run as a Program,
+so `bench` rejects them too, while `profile` reports their calls as `program`
+rows. Benchmarking CUDA device-buffer or batched execution is also
+unsupported; the command reports an error after
 the program exits without publishing partial results. A program that captures
 no kernels causes an error. Comments separate emitted kernels, which may reuse
 symbol names. Treat each as a separate source unit. CUDA capture records the

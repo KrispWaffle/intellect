@@ -216,9 +216,11 @@ that the helpers reject bad registrations and set the documented properties.
   under the default schedule.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
   device options. `execution.function`: the function JIT's tracing, replay,
-  specialization and eviction, outputs and rejected calls on the CPU.
+  specialization and eviction, outputs and rejected calls on the CPU, and
+  rejected CUDA function options, which need no GPU.
   `execution.cuda` runs the API on a GPU, including CUDA graph capture, replay,
-  in-place updates and capture failures, and the function JIT with graphs.
+  in-place updates and capture failures, and the function JIT's shared CUDA
+  program: transfers, outputs, graphs and eviction.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
   In CUDA-enabled builds, `cuda.compile` and `cuda.schedule.compile`
