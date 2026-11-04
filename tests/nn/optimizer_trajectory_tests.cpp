@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -32,6 +33,7 @@ struct Config {
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
+  float max_grad_norm = std::numeric_limits<float>::infinity();
 };
 
 // Cases the PyTorch cross-check replays; the exact checks also use them.
@@ -43,6 +45,9 @@ std::vector<Config> cases() {
        .start_factor = 0.25f, .eta_min = 0.02f},
       {.name = "adam-warmup-cosine", .optimizer = "adam", .lr = 0.02f, .warmup = 5,
        .t_max = 15, .start_factor = 0.1f, .eta_min = 0.002f},
+      {.name = "sgd-clip", .optimizer = "sgd", .lr = 0.2f, .max_grad_norm = 0.5f},
+      {.name = "adam-warmup-cosine-clip", .optimizer = "adam", .lr = 0.02f, .warmup = 5,
+       .t_max = 15, .start_factor = 0.1f, .eta_min = 0.002f, .max_grad_norm = 0.5f},
   };
 }
 
@@ -51,7 +56,10 @@ void describe(std::ostream &out, const Config &c) {
       << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
       << ",\"eps\":" << c.eps << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
       << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
-      << ",\"updates\":" << updates << '}';
+      << ",\"max_grad_norm\":";
+  if (c.max_grad_norm == std::numeric_limits<float>::infinity()) out << "null";
+  else out << c.max_grad_norm;
+  out << ",\"updates\":" << updates << '}';
 }
 
 float learning_rate(const Config &c, int step) {
@@ -157,6 +165,7 @@ public:
       adam = created.get();
       optimizer = std::move(created);
     } else throw std::invalid_argument("unknown optimizer: " + c.optimizer);
+    optimizer->max_grad_norm = c.max_grad_norm;
     std::vector<std::pair<std::string, TensorPtr>> state;
     for (size_t i = 0; i < parameters.size(); ++i) {
       state.emplace_back(names[i], parameters[i]);
@@ -268,6 +277,20 @@ Trajectory formula(const Config &c) {
     const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
     std::vector<std::vector<float>> g{{input, input + linear_p},
                                       {input + linear_p, input + linear_p + linear_q}};
+    if (c.max_grad_norm != std::numeric_limits<float>::infinity()) {
+      // One sum per parameter, then their sum, as the graph reduces.
+      float squares = 0.0f;
+      for (size_t k = 0; k < g.size(); ++k) {
+        float sum = 0.0f;
+        for (float value : g[k]) sum = sum + value * value;
+        squares = k ? squares + sum : sum;
+      }
+      const float coefficient = c.max_grad_norm / (std::sqrt(squares) + 1e-6f);
+      // minimum(): a NaN left operand wins, ties pick the right one.
+      const float scale = std::isnan(coefficient) || coefficient < 1.0f ? coefficient : 1.0f;
+      for (auto &values : g)
+        for (float &value : values) value = value * scale;
+    }
     const float lr = learning_rate(c, call);
     if (adam) ++t;
     const float c1 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b1), t)));
@@ -328,6 +351,32 @@ void exact_schedules() {
   rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, -1, 4); }, "negative step");
   rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, 0, 4, 0.0f); }, "zero start_factor");
   rejects<std::invalid_argument>([] { nn::cosine_annealing_lr(0.5f, 0, 0); }, "zero t_max");
+}
+
+bool differs(const Trajectory &a, const Trajectory &b) {
+  for (size_t s = 0; s < a.series.size(); ++s)
+    if (a.series[s].rows != b.series[s].rows) return true;
+  return false;
+}
+
+void exact_clipping(const Trainer &trainer, const std::string &device) {
+  for (const char *optimizer : {"sgd", "adam"})
+    for (bool resident : {false, true}) {
+      const std::string label = device + (resident ? " resident " : " host ") + optimizer;
+      const Config plain{.name = "plain", .optimizer = optimizer, .lr = 0.05f};
+      Config loose = plain, tight = plain;
+      loose.max_grad_norm = 1e6f;
+      tight.max_grad_norm = 0.05f;
+      const auto expected = trainer.train(plain, {.resident = resident});
+      same_bits(trainer.train(loose, {.resident = resident}), expected,
+                label + " clipping far above the norm equals no clipping");
+      check(differs(trainer.train(tight, {.resident = resident}), expected),
+            label + " clipping below the norm changes the trajectory");
+    }
+  nn::SGD sgd({tensor({1}, {1.0f})}, 0.1f);
+  sgd.max_grad_norm = -1.0f;
+  rejects<std::invalid_argument>([&] { sgd.compile(sum(sgd.parameters()[0]), Device::cpu()); },
+                                 "negative max_grad_norm");
 }
 
 void exact(const Trainer &trainer, const std::string &device) {
@@ -435,6 +484,7 @@ int main(int argc, char **argv) {
     exact_schedules();
     exact(trainer, device);
     exact_formulas(trainer, device);
+    exact_clipping(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
     return 0;

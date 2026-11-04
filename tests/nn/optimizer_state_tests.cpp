@@ -89,13 +89,13 @@ void shared_recipes_and_steps() {
         "recipes share authoritative built-in state");
   check(symbolic.loss == loss && symbolic.parameters == std::vector<TensorPtr>{p},
         "recipe retains loss and parameters");
-  check(symbolic.gradients.size() == 1 && symbolic.gradient_buffers.empty() &&
-        materialized.gradient_buffers.size() == 1, "gradient modes");
+  check(symbolic.gradients.size() == 1 && symbolic.materialized.empty() &&
+        materialized.materialized.size() == 1, "gradient modes");
   check(symbolic.updates.size() == 3 && symbolic.updates[2].target == p &&
         symbolic.step_inputs.size() == 3, "Adam recipe contains moments, parameter, corrections and rate");
   check(contains(symbolic.updates[0].value, symbolic.gradients[0]),
         "symbolic update shares gradient node");
-  check(contains(materialized.updates[0].value, materialized.gradient_buffers[0]) &&
+  check(contains(materialized.updates[0].value, materialized.materialized[0].target) &&
         !contains(materialized.updates[0].value, materialized.gradients[0]),
         "legacy update consumes materialized gradient");
   auto first = owner.compile(loss, options), second = owner.compile(loss, options);

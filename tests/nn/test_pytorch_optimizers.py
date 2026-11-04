@@ -76,6 +76,7 @@ def reference(torch, meta, directory):
     labels = read(torch, directory, "labels", [calls, rows]).long()
     optim = optimizer(torch, config, parameters)
     expected = {name: [] for name in shapes}
+    clipped = 0
     # SequentialLR passes an epoch to CosineAnnealingLR at its milestone, which warns.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -86,6 +87,9 @@ def reference(torch, meta, directory):
             logits = torch.relu(batches[call] @ w1 + b1) @ w2 + b2
             loss = torch.nn.functional.cross_entropy(logits, labels[call])
             loss.backward()
+            if config["max_grad_norm"] is not None:
+                norm = torch.nn.utils.clip_grad_norm_(parameters, float32(config["max_grad_norm"]), foreach=False)
+                clipped += bool(norm > float32(config["max_grad_norm"]))
             expected["loss"].append(loss.detach().clone())
             expected["lr"].append(torch.tensor(optim.param_groups[0]["lr"], dtype=torch.float32))
             optim.step()
@@ -99,6 +103,9 @@ def reference(torch, meta, directory):
                         expected[f"{key}.{name}"].append(state[key].clone())
             if "step" in expected:
                 expected["step"].append(optim.state[parameters[0]]["step"].float().clone())
+    # A clipping case must exercise both outcomes, or it does not check the scale.
+    if config["max_grad_norm"] is not None and not 0 < clipped < calls:
+        raise ValueError(f"clipping engaged on {clipped} of {calls} steps; pick a max_grad_norm that splits them")
     return {name: torch.stack(values) for name, values in expected.items()}
 
 

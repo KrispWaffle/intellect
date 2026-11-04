@@ -360,6 +360,16 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `optim.lr` before each step. A warmup followed by cosine annealing, like
   `SequentialLR(LinearLR, CosineAnnealingLR, milestones=[warmup])`, is
   `step < warmup ? linear_lr(lr, step, warmup, f) : cosine_annealing_lr(lr, step - warmup, t_max)`.
+- `optim.max_grad_norm` clips by global norm before every update, as
+  `torch.nn.utils.clip_grad_norm_` does. Each gradient is multiplied by
+  `min(1, max_grad_norm / (norm + 1e-6))`, where `norm` is the 2-norm over all
+  parameters' gradients, computed once on the step's device. The value is read
+  when a step is compiled; the default, infinity, compiles no clipping. Negative
+  and NaN values are rejected. As with PyTorch's default
+  `error_if_nonfinite=False`, nothing checks the norm: a NaN norm makes every
+  gradient NaN, and an infinite one scales finite gradients to zero and
+  infinite ones to NaN. The squares are summed in float32, so gradients above
+  about 1e19 overflow the norm to infinity.
 
 `optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
 step: it computes the loss, every gradient and every update, writes the new
@@ -383,7 +393,8 @@ for (int i = 0; i < steps; i++) {
 ```
 
 The step is a set of single-output kernels compiled once: one for the loss,
-one per gradient and one per updated buffer (Adam has three per parameter).
+one per gradient, one for the clipping scale when clipping is on, and one per
+updated buffer (Adam has three per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
 ran, because a kernel's output may not alias its inputs. The learning rate and

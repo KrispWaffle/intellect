@@ -4,6 +4,7 @@
 #include "runtime/execution.hpp"
 #include "frontend/tensor.hpp"
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <source_location>
 #include <string>
@@ -83,7 +84,10 @@ class LearningRateState;
 
 struct TrainingRecipe {
   TensorPtr loss;
-  std::vector<TensorPtr> parameters, gradients, gradient_buffers, step_inputs;
+  std::vector<TensorPtr> parameters, gradients, step_inputs;
+  // Host steps compute these in order before the updates: each gradient into
+  // its buffer, then the clipping scale.
+  std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
   std::shared_ptr<StepState> state;
@@ -112,8 +116,11 @@ private:
   };
   std::shared_ptr<detail::StepState> state;
   Kernel loss;
-  std::vector<Kernel> gradient_kernels;
-  std::vector<TensorPtr> gradient_buffers;
+  struct Materialized {
+    TensorPtr buffer;
+    Kernel kernel;
+  };
+  std::vector<Materialized> materialized;
   std::vector<Update> updates;
   TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
 };
@@ -129,6 +136,10 @@ public:
                     const CompileOptions &options = Device::cpu(),
                     std::source_location where = std::source_location::current());
   const std::vector<TensorPtr> &parameters() const { return params; }
+  // Global-norm clipping before each update, as torch.nn.utils.clip_grad_norm_:
+  // every gradient is scaled by min(1, max_grad_norm / (norm + 1e-6)). Read when
+  // a step is compiled; infinity compiles no clipping.
+  float max_grad_norm = std::numeric_limits<float>::infinity();
 
 protected:
   using Assignment = detail::Assignment;
