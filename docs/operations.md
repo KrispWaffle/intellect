@@ -72,8 +72,10 @@ bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
 A movement that would change nothing returns its operand. Movements copy
 nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
-for `permute`. An operand that is an expression is evaluated at that index.
-Matmul operands, reduction operands outside a
+for `permute`. An operand that is an expression is evaluated at that index. A
+value below a fused `reshape` or `permute` that also has another consumer is
+stored once, so no value is evaluated once per path. Matmul operands, reduction
+operands outside a
 [fused prologue](performance.md#reduction-prologues), shared intermediates and
 returned outputs still materialize, so a `reshape` or `permute` in one of those
 positions takes a stage of its own.
