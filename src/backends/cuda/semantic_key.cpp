@@ -72,6 +72,8 @@ uint8_t op_tag(Op op) {
   case Op::PERMUTE: return 17;
   case Op::EXPAND: return 18;
   case Op::WHERE: return 19;
+  case Op::GATHER: return 20;
+  case Op::SCATTER_ADD: return 21;
   default: reject("unsupported operation");
   }
 }
@@ -269,6 +271,10 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
       record.u8(node->reduction.keepdims ? 1 : 0);
     }
     if (node->op == Op::PERMUTE) record.shape(node->permutation);
+    if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD) {
+      if (node->axis < 0) reject("negative gather axis");
+      record.u32(static_cast<uint32_t>(node->axis));
+    }
     auto found = canonical.find(record.bytes);
     if (found != canonical.end()) {
       graph.state.at(node).canonical = found->second;
