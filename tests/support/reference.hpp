@@ -195,20 +195,23 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   if (!b_vec)
     out_shape.push_back(n);
   HostTensor out{out_shape, std::vector<float>(host_count(out_shape))};
-  HostTensor av{as, a.values}, bv{bs, b.values};
+  // Offset of this batch's matrix; size-1 batch axes broadcast.
+  auto matrix = [&](const std::vector<int> &shape, const std::vector<int> &bc) {
+    std::vector<int> coord(shape.size(), 0);
+    size_t skip = bc.size() - (shape.size() - 2);
+    for (size_t d = 0; d + 2 < shape.size(); d++)
+      coord[d] = shape[d] == 1 ? 0 : bc[skip + d];
+    return host_offset(coord, shape);
+  };
   size_t next = 0;
   host_each(batch, [&](const std::vector<int> &bc) {
+    const float *pa = a.values.data() + matrix(as, bc);
+    const float *pb = b.values.data() + matrix(bs, bc);
     for (int i = 0; i < m; i++)
       for (int j = 0; j < n; j++) {
         float acc = 0.0f;
         for (int p = 0; p < k; p++) {
-          std::vector<int> ca = bc, cb = bc;
-          ca.push_back(i);
-          ca.push_back(p);
-          cb.push_back(p);
-          cb.push_back(j);
-          volatile float product =
-              host_at_broadcast(av, ca) * host_at_broadcast(bv, cb);
+          volatile float product = pa[i * k + p] * pb[p * n + j];
           acc = acc + product;
         }
         out.values[next++] = acc;

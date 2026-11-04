@@ -918,16 +918,7 @@ static void automatic_view_tiles(bool reuse) {
   HostRandom rng(29);
   const int m = 520, k = 500, n = 517;
   const auto a = host_random(rng, {m, k}), b = host_random(rng, {k, n});
-  std::vector<float> expected(static_cast<size_t>(m) * n);
-  for (int i = 0; i < m; ++i)
-    for (int j = 0; j < n; ++j) {
-      float acc = 0.0f;
-      for (int p = 0; p < k; ++p) {
-        volatile float product = a.values[i * k + p] * b.values[p * n + j];
-        acc = acc + product;
-      }
-      expected[static_cast<size_t>(i) * n + j] = acc;
-    }
+  const auto expected = host_matmul(a, b).values;
   for (bool left : {false, true})
     for (bool right : {false, true}) {
       if (!left && !right) continue;
@@ -946,11 +937,12 @@ static void automatic_view_tiles(bool reuse) {
       equal_bits(kernel.run(), expected, tag);
     }
 }
-// CUDA's automatic plan copies a transposed right operand of a small matmul,
-// so tile the CPU plan, which reads left views in place.
+// Automatic plans read transposed operands in place only for tiles large enough
+// to select, so tile explicit in-place plans of the small view cases.
 static void view_tiles(bool reuse) {
   const std::set<std::string> transposed{
-      "schedule_view_lhs_transpose", "schedule_view_both_transpose", "schedule_view_batch_permute"};
+      "schedule_view_rhs_transpose", "schedule_view_lhs_transpose", "schedule_view_both_transpose",
+      "schedule_view_batch_permute", "schedule_view_of_matmul", "schedule_view_bias"};
   size_t cases = 0;
   for (const auto &c : schedule_cases()) {
     const auto &name = c.numeric.name;
@@ -958,7 +950,8 @@ static void view_tiles(bool reuse) {
     ++cases;
     auto inputs = host_inputs(c.numeric);
     ComputationGraph graph;
-    auto plan = plan_stages(graph.lower(c.numeric.build(inputs)), genType::C, ScheduleMode::Baseline);
+    auto plan = in_place_views(
+        plan_stages(graph.lower(c.numeric.build(inputs)), genType::C, ScheduleMode::Baseline));
     size_t tiles = 0;
     for (auto &stage : plan.stages)
       if (stage.compute && stage.compute->op == Op::MATMUL &&

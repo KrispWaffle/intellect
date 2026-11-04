@@ -75,13 +75,13 @@ index for `expand`, the same flat index for `reshape`, and the permuted index
 for `permute`. An operand that is an expression is evaluated at that index. A
 value below a fused `reshape` or `permute` that also has another consumer is
 stored once, so no value is evaluated once per path.
-A matmul reads a `reshape`/`permute` chain over an input or over a matmul or
-reduction result in place, with per-axis strides. The exception is a right
-operand whose columns are not contiguous, such as `k` in
-`matmul(q, transpose(k))`: only a CUDA tile reads it in place, because scalar
-CUDA loads of it are uncoalesced; other schedules copy it first. A chain over
-any other expression is also copied, because a matmul reads each operand element
-many times. Reduction operands outside a
+A matmul reads a contiguous `reshape` of an input or of a matmul or reduction
+result in place on every schedule. Only a CUDA tile also reads a transposed
+operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
+it first, because their strided reads measured slower than the copy. A
+`reshape` of a transposed operand, even one that only adds a size-1 axis, is
+copied, and so is a chain over any other expression, because a matmul reads
+each operand element many times. Reduction operands outside a
 [fused prologue](performance.md#reduction-prologues), shared intermediates and
 returned outputs also still materialize, so a `reshape` or `permute` in one of
 those positions takes a stage of its own.

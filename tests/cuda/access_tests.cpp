@@ -185,6 +185,7 @@ static void verification() {
     {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
     {"lhs_buffer", [](auto &k) { k.launches[0].lhs_buffer = 1; }},
     {"rhs_buffer", [](auto &k) { k.launches[0].rhs_buffer = 1; }},
+    {"lhs_shape", [](auto &k) { k.launches[0].lhs_shape = {37}; }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
     {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuOutputBlock; }},
     {"tile_m", [](auto &k) { k.launches[0].schedule.tile_m = 16; }},
@@ -237,6 +238,29 @@ static void verification() {
   }
   tile.plan = {};
   check(!prepare_cuda_access(tile,true)->verified_access(), "planless tiled compatibility");
+
+  // A tile large enough to select reads [K,M] and [N,K] inputs in place.
+  auto x = std::make_shared<Tensor>(std::vector<int>{500,520},std::vector<float>(500*520,1));
+  auto y = std::make_shared<Tensor>(std::vector<int>{517,500},std::vector<float>(517*500,2));
+  GenerateOptions tiled_default{genType::CUDA}; tiled_default.schedule = ScheduleMode::Default;
+  auto view = generate(matmul(transpose(x),transpose(y)),tiled_default);
+  check(view.launches.size() == 1 && view.launches[0].lhs_shape == std::vector<int>{520,500} &&
+        view.launches[0].rhs_shape == std::vector<int>{500,517}, "tiled view declares operand shapes");
+  check(prepare_cuda_access(view,true)->verified_access(), "verified tiled view");
+  for (bool planless : {false,true}) {
+    auto run = view;
+    if (planless) run.plan = {};
+    if (planless)
+      check(!prepare_cuda_access(run,true)->verified_access(), "planless tiled view compatibility");
+    for (int mutation = 0; mutation < 3; ++mutation) {
+      auto bad = run;
+      if (mutation == 0) bad.launches[0].lhs_shape = {520,499};
+      if (mutation == 1) bad.launches[0].rhs_shape = {517,500};
+      if (mutation == 2) bad.launches[0].lhs_shape.clear();
+      rejects([&] { prepare_cuda_access(bad,true); },
+              std::string(planless ? "planless" : "planned") + " tiled view shape " + std::to_string(mutation));
+    }
+  }
 
   auto slots = shared->allocation().binding_slots;
   auto bytes = shared->allocation().slot_bytes;

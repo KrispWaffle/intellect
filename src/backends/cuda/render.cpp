@@ -593,6 +593,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
           buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[0]).source);
       launch.rhs_buffer =
           buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[1]).source);
+      launch.lhs_shape = stage.compute->src[0]->shape;
+      launch.rhs_shape = stage.compute->src[1]->shape;
       launch.shared_bytes = 2048;
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;

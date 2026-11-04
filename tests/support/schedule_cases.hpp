@@ -238,6 +238,53 @@ inline std::vector<ScheduleCase> schedule_cases() {
   return cases;
 }
 
+// The plan that reads every legal RESHAPE/PERMUTE matmul operand in place, as
+// automatic plans do only for CUDA tiles. validate_plan decides legality.
+inline KernelPlan in_place_views(KernelPlan plan) {
+  size_t inputs = 0;
+  for (const auto &b : plan.buffer_specs)
+    inputs += b.role == BufferRole::Input;
+  for (size_t i = 0; i < plan.stages.size();) {
+    const auto &value = plan.stages[i].value;
+    bool feeds_matmul = false;
+    for (const auto &s : plan.stages)
+      if (s.compute && s.compute->op == Op::MATMUL)
+        for (const auto &operand : s.compute->src)
+          feeds_matmul = feeds_matmul || operand == value;
+    const auto view = strided_view(value);
+    size_t source = plan.buffer_specs.size();
+    for (size_t b = 0; view && b < plan.buffer_specs.size(); ++b)
+      if (plan.buffer_specs[b].source == view->source)
+        source = b;
+    if (!feeds_matmul || (value->op != Op::RESHAPE && value->op != Op::PERMUTE) ||
+        source == plan.buffer_specs.size()) {
+      ++i;
+      continue;
+    }
+    // The source's producer precedes this copy, so its index stays put.
+    const size_t dropped = inputs + i;
+    auto candidate = plan;
+    candidate.stages.erase(candidate.stages.begin() + static_cast<std::ptrdiff_t>(i));
+    candidate.buffer_specs.erase(candidate.buffer_specs.begin() + static_cast<std::ptrdiff_t>(dropped));
+    for (auto &s : candidate.stages) {
+      if (s.destination_buffer > dropped)
+        --s.destination_buffer;
+      for (auto &r : s.read_buffers)
+        r = r == dropped ? source : r > dropped ? r - 1 : r;
+      std::sort(s.read_buffers.begin(), s.read_buffers.end());
+      s.read_buffers.erase(std::unique(s.read_buffers.begin(), s.read_buffers.end()),
+                           s.read_buffers.end());
+    }
+    try {
+      validate_plan(candidate, genType::CUDA);
+      plan = std::move(candidate);
+    } catch (const std::invalid_argument &) {
+      ++i;
+    }
+  }
+  return plan;
+}
+
 // Exercise legal small and batched tiles without changing the measured auto policy.
 inline GeneratedKernel force_test_tiles(GeneratedKernel generated) {
   for (auto &stage : generated.plan.stages) {

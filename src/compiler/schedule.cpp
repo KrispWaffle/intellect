@@ -655,19 +655,23 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   return {ScheduleKind::CudaMatmul, 16, 16, 16};
 }
 
-// Neighboring threads of a scalar CUDA matmul compute neighboring output
-// columns, so they load neighboring addresses of a right operand view only at
-// unit column stride. Measured at attention N=256 on an RTX 5070, reading K^T
-// in place made the scalar QK^T stage 6x slower than copying K first. Only a
-// CUDA tile, which loads such a view coalesced, reads it in place. Elsewhere
-// the copy is O(N^2) next to an O(N^3) matmul, and Baseline plans stay the same
-// on every backend.
+// Every schedule reads a contiguous reshape in place, but only a CUDA tile,
+// which loads a transposed operand coalesced, reads a non-contiguous view in
+// place. Elsewhere strided reads measured slower than an O(N^2) copy: the
+// scalar CUDA QK^T stage of attention N=256 by 6x on an RTX 5070, and an LLVM
+// output-block matmul with a transposed left operand by 26-42% at n=512-1024.
+// Baseline never tiles, so its plans stay the same on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);
   std::erase_if(views, [&](const auto &view) {
     const auto &[operand, matmul] = view;
-    if (operand != matmul->src[1].get() || operand->shape.size() < 2 ||
-        operand->shape.back() == 1 || strided_view(matmul->src[1])->strides.back() == 1)
+    const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
+    const auto strides = strided_view(node)->strides;
+    const auto dense = contiguous_strides(operand->shape);
+    bool contiguous = true;
+    for (size_t d = 0; d < dense.size(); d++)
+      contiguous = contiguous && (operand->shape[d] == 1 || strides[d] == dense[d]);
+    if (contiguous)
       return false;
     StagePlan stage{};
     stage.value = stage.compute = matmul;
