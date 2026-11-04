@@ -182,22 +182,54 @@ void StepState::release_resident() noexcept {
   host_current_ = true;
 }
 
-class LearningRateState : public StepState {
+// Learning rate and gradient accumulation shared by the built-in optimizers.
+class BuiltinState : public StepState {
 public:
-  LearningRateState(std::weak_ptr<void> lifetime, const float &lr)
+  BuiltinState(std::weak_ptr<void> lifetime, const float &lr)
       : learning_rate(scalar_array(lr)), lifetime(std::move(lifetime)), source(&lr) {}
   std::vector<TensorPtr> step_inputs() const override { return {learning_rate}; }
+  void fix_accumulation(int steps) noexcept { accumulation = steps; }
   void refresh_inputs() noexcept override {
     // Compiled steps retain the last rate after their optimizer is destroyed.
     if (!lifetime.expired())
       *value = *source;
   }
+  // The first successfully compiled step fixes the count, because all steps
+  // share one microstep counter and one set of accumulated gradients.
+  void check_accumulation(int steps) const {
+    if (steps < 1)
+      throw std::invalid_argument("Optimizer: accumulation_steps must be positive");
+    if (accumulation && steps != accumulation)
+      throw std::logic_error("Optimizer: accumulation_steps changed after the first compile");
+  }
+  const std::vector<TensorPtr> &sums(const std::vector<TensorPtr> &parameters) {
+    if (accumulated.empty())
+      for (const auto &p : parameters)
+        accumulated.push_back(zeros(p->shape));
+    return accumulated;
+  }
+  // Whether the pending call applies the update rather than only accumulating.
+  bool updating() const noexcept { return next_microsteps == 0; }
   TensorPtr learning_rate;
+  // 1 on the call that updates, 0 on calls that only accumulate.
+  TensorPtr apply = scalar_array(1.0f);
+  std::vector<TensorPtr> accumulated;
+  int accumulation = 0, microsteps = 0;
+
+protected:
+  void on_prepare() override {
+    next_microsteps = microsteps + 1 < accumulation ? microsteps + 1 : 0;
+    *apply_value = updating() ? 1.0f : 0.0f;
+  }
+  void on_commit() noexcept override { microsteps = next_microsteps; }
+  void on_checkpoint() noexcept override { checkpoint_microsteps = microsteps; }
+  void on_restore_checkpoint() noexcept override { microsteps = checkpoint_microsteps; }
 
 private:
   std::weak_ptr<void> lifetime;
   const float *source;
-  float *value = learning_rate->values().data();
+  float *value = learning_rate->values().data(), *apply_value = apply->values().data();
+  int next_microsteps = 0, checkpoint_microsteps = 0;
 };
 } // namespace detail
 
@@ -286,10 +318,16 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
   recipe.owns_optimizer_state = typeid(optimizer) == typeid(SGD) ||
                                 typeid(optimizer) == typeid(Adam) ||
                                 typeid(optimizer) == typeid(AdamW);
+  BuiltinState *builtin = nullptr;
   if (recipe.owns_optimizer_state) {
+    builtin = static_cast<BuiltinState *>(optimizer.execution_state.get());
+    builtin->check_accumulation(optimizer.accumulation_steps);
+    recipe.accumulation_steps = optimizer.accumulation_steps;
     recipe.state = optimizer.execution_state;
-    recipe.step_inputs = recipe.state->step_inputs();
   } else {
+    if (optimizer.accumulation_steps != 1)
+      throw std::invalid_argument(
+          "Optimizer: gradient accumulation requires a built-in SGD, Adam or AdamW");
     // Built-in subclasses may override before_update(), so only exact built-in
     // types bypass the legacy virtual hook. No callback owns a dangling owner.
     recipe.state = std::make_shared<LegacyStepState>(optimizer.lifetime,
@@ -305,6 +343,12 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
       used[i] = zeros(recipe.parameters[i]->shape);
       recipe.materialized.push_back({used[i], recipe.gradients[i]});
     }
+  // Updates see the sum of earlier microsteps' gradients and this call's.
+  const bool accumulating = builtin && optimizer.accumulation_steps > 1;
+  if (accumulating)
+    for (size_t i = 0; i < used.size(); ++i)
+      used[i] = builtin->sums(recipe.parameters)[i] + used[i];
+  const std::vector<TensorPtr> sums = used;
   const float max_norm = optimizer.max_grad_norm;
   if (std::isnan(max_norm) || max_norm < 0)
     throw std::invalid_argument("Optimizer: max_grad_norm must be nonnegative");
@@ -329,12 +373,29 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
       if (!assignment.target || assignment.target->op != Op::ARRAY ||
           !assignment.value || assignment.value->shape != assignment.target->shape)
         throw std::logic_error("Optimizer: assignment does not match its target");
+      // Calls that only accumulate keep every optimizer target unchanged.
+      if (accumulating)
+        assignment.value = where(builtin->apply, assignment.value, assignment.target);
       recipe.updates.push_back(std::move(assignment));
       recipe.update_labels.push_back("param " + std::to_string(i) + " update " +
                                      std::to_string(index++));
     }
+    if (accumulating) {
+      recipe.updates.push_back({builtin->accumulated[i],
+                                where(builtin->apply, tensor(0.0f), sums[i])});
+      recipe.update_labels.push_back("param " + std::to_string(i) + " accumulated gradient");
+    }
+  }
+  if (builtin) {
+    recipe.step_inputs = builtin->step_inputs();
+    if (accumulating) recipe.step_inputs.push_back(builtin->apply);
   }
   return recipe;
+}
+
+void detail::recipe_compiled(const TrainingRecipe &recipe) noexcept {
+  if (recipe.owns_optimizer_state)
+    static_cast<BuiltinState &>(*recipe.state).fix_accumulation(recipe.accumulation_steps);
 }
 
 TrainStep Optimizer::compile(const TensorPtr &loss,
@@ -359,6 +420,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
     step.updates.push_back({target, compile(value, recipe.update_labels[i]),
                             std::vector<float>(target->numel)});
   }
+  detail::recipe_compiled(recipe);
   return step;
 }
 
@@ -366,7 +428,7 @@ SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weig
          bool nesterov)
     : Optimizer(std::move(parameters)), lr(lr), momentum(momentum),
       weight_decay(weight_decay), nesterov(nesterov),
-      state(std::make_shared<detail::LearningRateState>(lifetime, this->lr)) {
+      state(std::make_shared<detail::BuiltinState>(lifetime, this->lr)) {
   if (!(std::isfinite(momentum) && momentum >= 0.0f) ||
       !(std::isfinite(weight_decay) && weight_decay >= 0.0f))
     throw std::invalid_argument("SGD: momentum and weight_decay must be finite and nonnegative");
@@ -394,7 +456,7 @@ std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
   return {{buffer, next}, {parameter, parameter - direction * state->learning_rate}};
 }
 
-struct Adam::State : detail::LearningRateState {
+struct Adam::State : detail::BuiltinState {
   float b1, b2;
   int t = 0, candidate = 0, checkpoint_t = 0;
   // 1 / (1 - b^t), scalar inputs so steps never recompile.
@@ -406,16 +468,24 @@ struct Adam::State : detail::LearningRateState {
 
   State(const std::vector<TensorPtr> &parameters, float b1, float b2,
         std::weak_ptr<void> lifetime, const float &lr)
-      : LearningRateState(std::move(lifetime), lr), b1(b1), b2(b2) {
+      : BuiltinState(std::move(lifetime), lr), b1(b1), b2(b2) {
     for (const auto &p : parameters) {
       m.push_back(zeros(p->shape));
       v.push_back(zeros(p->shape));
     }
   }
   std::vector<TensorPtr> step_inputs() const override {
-    return {correction1, correction2, learning_rate};
+    auto inputs = BuiltinState::step_inputs();
+    inputs.insert(inputs.begin(), {correction1, correction2});
+    return inputs;
   }
   void on_prepare() override {
+    BuiltinState::on_prepare();
+    // The step count and corrections advance only on calls that update.
+    if (!updating()) {
+      candidate = t;
+      return;
+    }
     if (t == std::numeric_limits<int>::max())
       throw std::overflow_error("Adam: step count overflow");
     candidate = t + 1;
@@ -424,14 +494,20 @@ struct Adam::State : detail::LearningRateState {
     previous1 = *c1; previous2 = *c2; saved = true;
     *c1 = next1; *c2 = next2;
   }
-  void on_commit() noexcept override { t = candidate; saved = false; }
+  void on_commit() noexcept override {
+    BuiltinState::on_commit();
+    t = candidate;
+    saved = false;
+  }
   void on_rollback() noexcept override {
     if (saved) { *c1 = previous1; *c2 = previous2; saved = false; }
   }
   void on_checkpoint() noexcept override {
+    BuiltinState::on_checkpoint();
     checkpoint_t = t; checkpoint1 = *c1; checkpoint2 = *c2;
   }
   void on_restore_checkpoint() noexcept override {
+    BuiltinState::on_restore_checkpoint();
     t = checkpoint_t; *c1 = checkpoint1; *c2 = checkpoint2;
   }
 };
@@ -456,6 +532,17 @@ AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, float b1, float b2, fl
 }
 
 Adam::~Adam() { state->refresh_inputs(); }
+
+const std::vector<TensorPtr> &Optimizer::accumulated_gradients() const {
+  static const std::vector<TensorPtr> none;
+  const auto *builtin = dynamic_cast<const detail::BuiltinState *>(execution_state.get());
+  return builtin && builtin->accumulation > 1 ? builtin->accumulated : none;
+}
+
+int Optimizer::microsteps() const {
+  const auto *builtin = dynamic_cast<const detail::BuiltinState *>(execution_state.get());
+  return builtin ? builtin->microsteps : 0;
+}
 
 int Adam::steps() const { return state->t; }
 const std::vector<TensorPtr> &Adam::exp_avg() const { return state->m; }

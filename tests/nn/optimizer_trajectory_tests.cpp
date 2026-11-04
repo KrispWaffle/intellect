@@ -35,6 +35,8 @@ struct Config {
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
   float max_grad_norm = std::numeric_limits<float>::infinity();
+  // Calls per update; a run makes `updates` updates.
+  int accumulation = 1;
 };
 
 // Cases the PyTorch cross-check replays; the exact checks also use them.
@@ -59,6 +61,12 @@ std::vector<Config> cases() {
       {.name = "sgd-momentum-weight-decay-warmup-cosine-clip", .optimizer = "sgd", .lr = 0.1f,
        .weight_decay = 0.01f, .momentum = 0.9f, .warmup = 4, .t_max = 16,
        .start_factor = 0.25f, .eta_min = 0.01f, .max_grad_norm = 0.4f},
+      {.name = "adam-accumulate-3", .optimizer = "adam", .lr = 0.01f, .accumulation = 3},
+      {.name = "sgd-momentum-clip-accumulate-2", .optimizer = "sgd", .lr = 0.05f,
+       .momentum = 0.9f, .max_grad_norm = 0.4f, .accumulation = 2},
+      {.name = "adamw-warmup-cosine-accumulate-4", .optimizer = "adamw", .lr = 0.02f,
+       .weight_decay = 0.05f, .warmup = 5, .t_max = 15, .start_factor = 0.1f,
+       .eta_min = 0.002f, .accumulation = 4},
   };
 }
 
@@ -72,7 +80,7 @@ void describe(std::ostream &out, const Config &c) {
       << ",\"max_grad_norm\":";
   if (c.max_grad_norm == std::numeric_limits<float>::infinity()) out << "null";
   else out << c.max_grad_norm;
-  out << ",\"updates\":" << updates << '}';
+  out << ",\"accumulation\":" << c.accumulation << ",\"updates\":" << updates << '}';
 }
 
 float learning_rate(const Config &c, int step) {
@@ -151,7 +159,7 @@ public:
   explicit Trainer(CompileOptions options) : options(std::move(options)) {}
 
   Trajectory train(const Config &c, const Run &run, const fs::path &data = {}) const {
-    const int calls = updates;
+    const int calls = updates * c.accumulation;
     const auto batches = uniform(0x1234567u, size_t(calls) * rows * features, 1.0f);
     std::vector<float> labels(size_t(calls) * rows);
     for (size_t i = 0; i < labels.size(); ++i)
@@ -203,6 +211,7 @@ public:
       optimizer = std::move(created);
     } else throw std::invalid_argument("unknown optimizer: " + c.optimizer);
     optimizer->max_grad_norm = c.max_grad_norm;
+    optimizer->accumulation_steps = c.accumulation;
     std::vector<std::pair<std::string, TensorPtr>> state;
     for (size_t i = 0; i < parameters.size(); ++i) {
       state.emplace_back(names[i], parameters[i]);
@@ -230,9 +239,14 @@ public:
         series.rows.emplace_back(value->values().begin(), value->values().end());
       }
       if (adam) result.at("step", {}).rows.push_back({static_cast<float>(adam->steps())});
+      if (c.accumulation > 1)
+        result.at("microsteps", {}).rows.push_back({static_cast<float>(optimizer->microsteps())});
     };
     bool on_resident = run.resident;
+    // Compiling fixes the accumulation count and creates its gradient sums.
     enter(on_resident);
+    for (size_t i = 0; i < optimizer->accumulated_gradients().size(); ++i)
+      state.emplace_back("grad." + names[i], optimizer->accumulated_gradients()[i]);
     for (int call = 0; call < calls; ++call) {
       if (call == run.checkpoint_at) {
         if (resident) resident->download_state();
@@ -254,7 +268,7 @@ public:
       std::copy_n(batches.begin() + size_t(call) * rows * features, rows * features,
                   x->values().begin());
       std::copy_n(labels.begin() + size_t(call) * rows, rows, y->values().begin());
-      *lr = learning_rate(c, call);
+      *lr = learning_rate(c, call / c.accumulation);
       const float value = resident ? (*resident)() : (*host)();
       result.at("loss", {}).rows.push_back({value});
       result.at("lr", {}).rows.push_back({*lr});
@@ -300,13 +314,13 @@ void same_bits(const Trajectory &actual, const Trajectory &expected, const std::
 // torch.optim's documented update, one float32 operation at a time in the
 // graph's order, on linear_model(). Strict floating point keeps it unfused.
 Trajectory formula(const Config &c) {
-  const int calls = updates;
+  const int calls = updates * c.accumulation;
   const auto inputs = linear_inputs(calls);
   const std::vector<std::string> names{"p", "q"};
   std::vector<std::vector<float>> p{uniform(0x61u, linear_p, 0.5f),
                                     uniform(0x62u, linear_q, 0.5f)};
-  auto m = p, v = p, b = p;
-  for (auto *moments : {&m, &v, &b})
+  auto m = p, v = p, b = p, sums = p;
+  for (auto *moments : {&m, &v, &b, &sums})
     for (auto &values : *moments) std::fill(values.begin(), values.end(), 0.0f);
   const bool adam = c.optimizer != "sgd";
   int t = 0;
@@ -316,6 +330,29 @@ Trajectory formula(const Config &c) {
     const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
     std::vector<std::vector<float>> g{{input, input + linear_p},
                                       {input + linear_p, input + linear_p + linear_q}};
+    // The update sees the earlier sum plus this call's gradient.
+    for (size_t k = 0; k < g.size(); ++k)
+      for (size_t i = 0; i < g[k].size(); ++i) g[k][i] = sums[k][i] + g[k][i];
+    const bool update = (call + 1) % c.accumulation == 0;
+    if (!update) {
+      sums = g;
+      result.at("lr", {}).rows.push_back({learning_rate(c, call / c.accumulation)});
+      for (size_t k = 0; k < p.size(); ++k) {
+        result.at(names[k], {int(p[k].size())}).rows.push_back(p[k]);
+        if (!adam && c.momentum != 0.0f)
+          result.at("momentum_buffer." + names[k], {int(p[k].size())}).rows.push_back(b[k]);
+        if (adam) {
+          result.at("exp_avg." + names[k], {int(p[k].size())}).rows.push_back(m[k]);
+          result.at("exp_avg_sq." + names[k], {int(p[k].size())}).rows.push_back(v[k]);
+        }
+      }
+      if (adam) result.at("step", {}).rows.push_back({float(t)});
+      for (size_t k = 0; k < p.size(); ++k)
+        result.at("grad." + names[k], {int(p[k].size())}).rows.push_back(sums[k]);
+      result.at("microsteps", {}).rows.push_back({float((call + 1) % c.accumulation)});
+      continue;
+    }
+    for (auto &values : sums) std::fill(values.begin(), values.end(), 0.0f);
     if (c.max_grad_norm != std::numeric_limits<float>::infinity()) {
       // One sum per parameter, then their sum, as the graph reduces.
       float squares = 0.0f;
@@ -330,7 +367,7 @@ Trajectory formula(const Config &c) {
       for (auto &values : g)
         for (float &value : values) value = value * scale;
     }
-    const float lr = learning_rate(c, call);
+    const float lr = learning_rate(c, call / c.accumulation);
     if (adam) ++t;
     const float c1 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b1), t)));
     const float c2 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b2), t)));
@@ -364,6 +401,11 @@ Trajectory formula(const Config &c) {
       }
     }
     if (adam) result.at("step", {}).rows.push_back({float(t)});
+    if (c.accumulation > 1) {
+      for (size_t k = 0; k < p.size(); ++k)
+        result.at("grad." + names[k], {int(p[k].size())}).rows.push_back(sums[k]);
+      result.at("microsteps", {}).rows.push_back({0.0f});
+    }
   }
   return result;
 }
@@ -464,6 +506,78 @@ void exact_sgd(const Trainer &trainer, const std::string &device) {
                                  "infinite momentum");
   rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, -1.0f); }, "negative SGD weight_decay");
   rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, 0.0f, true); }, "Nesterov without momentum");
+}
+
+void exact_accumulation(const Trainer &trainer, const std::string &device) {
+  for (bool resident : {false, true}) {
+    const std::string label = device + (resident ? " resident" : " host");
+    const Config adam{.name = "adam", .optimizer = "adam", .lr = 0.01f};
+    Config thrice = adam;
+    thrice.accumulation = 3;
+    const auto run = trainer.train(thrice, {.resident = resident, .every_step = true});
+    for (const auto &series : run.series) {
+      if (series.name == "loss" || series.name == "lr") continue;
+      if (series.name.starts_with("grad.") || series.name == "microsteps") {
+        check(series.rows[0] != series.rows[1] && series.rows[1] != series.rows[2],
+              label + " " + series.name + " advances on every microstep");
+        continue;
+      }
+      check(series.rows[0] == series.rows[1], label + " " + series.name +
+                                                 " unchanged by a call that only accumulates");
+      check(series.rows[1] != series.rows[2], label + " " + series.name + " changes on the update");
+    }
+    for (const auto &series : run.series)
+      if (series.name == "step")
+        check(series.rows[1][0] == 0.0f && series.rows[2][0] == 1.0f,
+              label + " Adam's step advances only on the update");
+  }
+  // One microstep is the default and compiles a normal step: no gradient sums,
+  // no update selection and the same step inputs.
+  for (bool one : {false, true}) {
+    auto p = tensor({2}, {0.5f, -1.0f});
+    nn::Adam adam({p}, 0.01f);
+    if (one) adam.accumulation_steps = 1;
+    const auto recipe = nn::detail::prepare_recipe(adam, sum(p * p), false);
+    check(recipe.updates.size() == 3 && recipe.step_inputs.size() == 3 &&
+              adam.accumulated_gradients().empty(),
+          "accumulation over 1 microstep compiles a normal step");
+  }
+  const std::vector<TensorPtr> p{tensor({1}, {1.0f})};
+  nn::SGD sgd(p, 0.1f);
+  sgd.max_grad_norm = -1.0f;
+  sgd.accumulation_steps = 4;
+  rejects<std::invalid_argument>([&] { sgd.compile(sum(p[0]), Device::cpu()); }, "invalid clip");
+  sgd.max_grad_norm = std::numeric_limits<float>::infinity();
+  sgd.accumulation_steps = 0;
+  rejects<std::invalid_argument>([&] { sgd.compile(sum(p[0]), Device::cpu()); }, "zero accumulation_steps");
+  sgd.accumulation_steps = 2;
+  auto step = sgd.compile(sum(p[0]), Device::cpu());
+  sgd.accumulation_steps = 3;
+  rejects<std::logic_error>([&] { sgd.compile(sum(p[0]), Device::cpu()); },
+                            "accumulation_steps changed after the first compile");
+  // A compile that fails after the recipe is built must not fix the count.
+  CompileOptions broken{Device::cpu()};
+  broken.native.compiler = "intellect-missing-compiler-for-optimizer-tests.exe";
+  for (bool resident : {false, true}) {
+    const std::vector<TensorPtr> q{tensor({1}, {1.0f})};
+    nn::SGD retried(q, 0.1f);
+    retried.accumulation_steps = 2;
+    rejects([&] {
+      if (resident) nn::compile_resident(retried, sum(q[0]), broken);
+      else retried.compile(sum(q[0]), broken);
+    }, std::string(resident ? "resident" : "host") + " compile with a missing compiler");
+    retried.accumulation_steps = 1;
+    auto recovered = retried.compile(sum(q[0]), Device::cpu());
+    recovered();
+    check(retried.microsteps() == 0 && retried.accumulated_gradients().empty() &&
+              q[0]->values()[0] == 0.9f,
+          std::string(resident ? "resident" : "host") +
+              " failed compile leaves accumulation_steps free to change");
+  }
+  ReferenceSGD custom(p, 0.1f);
+  custom.accumulation_steps = 2;
+  rejects<std::invalid_argument>([&] { custom.compile(sum(p[0]), Device::cpu()); },
+                                 "accumulation on a custom optimizer");
 }
 
 void exact(const Trainer &trainer, const std::string &device) {
@@ -574,6 +688,7 @@ int main(int argc, char **argv) {
     exact_clipping(trainer, device);
     exact_adamw(trainer, device);
     exact_sgd(trainer, device);
+    exact_accumulation(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
     return 0;

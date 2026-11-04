@@ -248,7 +248,8 @@ ResidentTrainStep compile_resident(Optimizer &optimizer, const TensorPtr &loss,
   if (!recipe.owns_optimizer_state)
     invalid("only exact SGD, Adam and AdamW optimizers own resident-compatible state");
   viz::Scope scope("resident optimizer compile");
-  return ResidentTrainStep(std::make_unique<ResidentTrainStep::Impl>(
-      std::move(recipe), options, generate));
+  auto impl = std::make_unique<ResidentTrainStep::Impl>(std::move(recipe), options, generate);
+  detail::recipe_compiled(impl->recipe);
+  return ResidentTrainStep(std::move(impl));
 }
 } // namespace nn
