@@ -121,6 +121,20 @@ void errors() {
   expect_throw([&] { expand(a, {3, 3}); }, "expand to an incompatible shape");
   expect_throw([&] { (a + a)->values(); }, "values() of an expression");
   expect_throw([&] { gradients(a + a, {a}); }, "gradients of a non-scalar");
+  auto ids = tensor({2}, {1, 0});
+  expect_throw([&] { gather(a, ids, 2); }, "gather axis past the table rank");
+  expect_throw([&] { gather(a, ids, -3); }, "negative gather axis past the table rank");
+  expect_throw([&] { gather(tensor(1.0f), ids); }, "gather from a scalar table");
+  expect_throw([&] { gather(nullptr, ids); }, "gather from a null table");
+  expect_throw([&] { gather(a, nullptr); }, "gather with null ids");
+  auto unallocated_table = expand(tensor(1.0f), {max_gather_rows, 2});
+  check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
+  expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
+               "gather rejects more than 2^24 rows");
+  auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
+  check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
+  expect_throw([&] { gradients(sum(table_grad), {ids}); },
+               "a scatter-add is not differentiable again");
 }
 
 // Central differences against the analytic gradient.
@@ -168,6 +182,10 @@ void autograd() {
             sum(permute(expand(b, {2, 3}), {1, 0}) * tensor({3, 2}, {1, 2, 3, 4, 5, 6})));
   auto labels = tensor({2}, {1, 2});
   gradcheck("cross-entropy", {a}, nn::sparse_categorical_crossentropy(a, labels));
+  auto rows = tensor({3}, {1, 0, 1});
+  gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
+  check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
+        "gather ids get a zero gradient");
 
   check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
         "unused parameter gets a zero gradient");

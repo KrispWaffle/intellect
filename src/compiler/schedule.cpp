@@ -15,7 +15,8 @@ bool is_leaf(const IOp &node) {
 
 // RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL ||
+  return node.op == Op::MATMUL || node.op == Op::GATHER ||
+         node.op == Op::SCATTER_ADD ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
@@ -72,13 +73,15 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::CMPLT:
   case Op::CMPEQ:
   case Op::MATMUL:
+  case Op::GATHER:
+  case Op::SCATTER_ADD:
     break;
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, REDUCE, MATMUL, RESHAPE, "
-                                "PERMUTE and EXPAND");
+                                "PERMUTE, EXPAND, GATHER and SCATTER_ADD");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -100,6 +103,13 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = reduction_shape(in, spec.axes, spec.keepdims);
     } else if (node.op == Op::MATMUL) {
       expect = matmul_shape(node.src[0]->shape, node.src[1]->shape);
+    } else if (node.op == Op::GATHER) {
+      expect = gather_shape(node.src[0]->shape, node.src[1]->shape, node.axis);
+    } else if (node.op == Op::SCATTER_ADD) {
+      if (node.axis < 0 || node.axis >= static_cast<int>(node.shape.size()))
+        throw std::invalid_argument("axis is out of range for its shape");
+      expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
+                                 node.shape[node.axis]);
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT) {
       expect = node.src[0]->shape;
@@ -368,7 +378,9 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
     }
     if ((node->op == Op::MATMUL && node->src[0]->shape.back() == 0) ||
         (node->op == Op::REDUCE &&
-         reduction_size(node->src[0]->shape, node->reduction.axes) == 0))
+         reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
+        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
+        (node->op == Op::SCATTER_ADD && checked_numel(node->src[0]->shape) == 0))
       continue;
     for (const auto &s : node->src)
       stack.push_back(s);
@@ -608,6 +620,11 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
     return select_reduction(stage, mode, reason);
+  if (stage.compute && (stage.compute->op == Op::GATHER ||
+                        stage.compute->op == Op::SCATTER_ADD)) {
+    reason = "scalar gather or scatter-add stage";
+    return {};
+  }
   if (!stage.compute || stage.compute->op != Op::MATMUL) {
     reason = "scalar elementwise or reduction stage";
     return {};
@@ -943,7 +960,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       continue;
     }
     if (!members.count(stage.compute.get()) || !needs_stage(*stage.compute))
-      throw std::invalid_argument("stage compute is not a graph matmul or reduction");
+      throw std::invalid_argument("stage compute is not a graph compute node");
     if (stage.value == stage.compute)
       continue;
     if (!fused_computes.insert(stage.compute.get()).second)

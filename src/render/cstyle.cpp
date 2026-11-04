@@ -287,6 +287,24 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     break;
   }
 
+  case Op::INDEX: {
+    // (int)x is undefined for NaN and out-of-range x, so it stays in the arm
+    // the range test selects.
+    std::string name = "idx" + id, x = val(u.src[0]);
+    emit("int " + name + " = (" + x + " >= 0.0f && " + x + " < " +
+         float_literal(static_cast<float>(std::get<int>(u.arg))) + ") ? (int)" + x +
+         " : 0;");
+    val_map[u.id] = name;
+    break;
+  }
+
+  case Op::ITOF: {
+    std::string name = alloc_tmp();
+    emit("float " + name + " = (float)" + val(u.src[0]) + ";");
+    val_map[u.id] = name;
+    break;
+  }
+
   case Op::LOAD: {
     std::string name = alloc_tmp();
     emit("float " + name + " = " + val(u.src[0]) + "[" + val(u.src[1]) +
@@ -388,6 +406,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   case Op::PERMUTE:
   case Op::EXPAND:
   case Op::DETACH:
+  case Op::GATHER:
+  case Op::SCATTER_ADD:
     throw std::logic_error("C: " + op_to_str(u.op) +
                            " is not a kernel instruction");
   }

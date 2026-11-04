@@ -66,6 +66,7 @@ static bool is_float_value(const IOp &u) {
   case Op::LOG:
   case Op::SQRT:
   case Op::READ_ACC:
+  case Op::ITOF:
     return true;
   default:
     return false;
@@ -81,6 +82,7 @@ static bool is_int_value(const IOp &u) {
   case Op::IMUL:
   case Op::IDIV:
   case Op::IREM:
+  case Op::INDEX:
     return true;
   default:
     return false;
@@ -476,12 +478,28 @@ KernelInfo Verifier::run() {
       expect_arity(*u, 1);
       expect_float(*u, *u->src[0]);
       break;
+    case Op::INDEX: {
+      expect_dtype(*u, Dtype::INT);
+      expect_arity(*u, 1);
+      expect_float(*u, *u->src[0]);
+      if (!std::holds_alternative<int>(u->arg) || std::get<int>(u->arg) < 1 ||
+          std::get<int>(u->arg) > max_gather_rows)
+        fail(where(*u) + " needs an int bound in [1, 2^24]");
+      ranges[u] = {0, std::get<int>(u->arg) - 1};
+      break;
+    }
+    case Op::ITOF:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 1);
+      if (!is_int_value(*u->src[0]))
+        fail(where(*u) + " operand must be an int value, got " + where(*u->src[0]));
+      break;
     default:
       fail("unsupported op " + where(*u) +
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
-           "IMUL, IDIV, IREM, LOAD, STORE, DEFINE_ACC, READ_ACC, WRITE_ACC, "
-           "ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, EXP, LOG "
-           "and SQRT");
+           "IMUL, IDIV, IREM, INDEX, ITOF, LOAD, STORE, DEFINE_ACC, READ_ACC, "
+           "WRITE_ACC, ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
+           "EXP, LOG and SQRT");
     }
     if (u->op != Op::LOOP)
       scope[u] = loops.empty() ? nullptr : loops.back();

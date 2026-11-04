@@ -319,7 +319,11 @@ zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements.
 `where` sends the gradient only to the selected value, with zero gradient for
-the condition.
+the condition. `gather` sends each position's gradient to the table row its id
+selects, summing repeated ids in ascending id order; invalid ids send nothing,
+and the ids get zero gradient (see [gather](operations.md#gather)). That
+table gradient is a `SCATTER_ADD` node, which `gradients()` cannot
+differentiate again.
 
 `detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input

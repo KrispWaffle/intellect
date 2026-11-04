@@ -182,6 +182,8 @@ that the helpers reject bad registrations and set the documented properties.
   shapes/names/IR, lowering lifetime, `render` compatibility and source hygiene.
   For every `Op`, each renderer (C, LLVM, both assembly ABIs and CUDA) renders
   it with its own operand count or throws, and never renders it as DIV. The
+  `INDEX` and `ITOF` conversions, which change dtype, render in a well-typed
+  program of their own. The
   library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
   new `Op` fails the build until every renderer switch and `value_arity` name
   it. This also generates the numeric test inputs as a CTest setup fixture.

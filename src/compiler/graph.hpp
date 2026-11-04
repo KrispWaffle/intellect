@@ -36,6 +36,7 @@ struct IOp {
   // into its source).
   ReduceSpec reduction{};
   std::vector<int> permutation{};
+  int axis = 0; // GATHER and SCATTER_ADD: normalized table axis
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
   ~IOp();

@@ -170,6 +170,24 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       break;
     }
 
+    case Op::INDEX: {
+      std::string x = get_val(*u.src[0]);
+      emit(res + ".lo = fcmp oge float " + x + ", " + float_constant(0.0f));
+      emit(res + ".hi = fcmp olt float " + x + ", " +
+           float_constant(static_cast<float>(std::get<int>(u.arg))));
+      emit(res + ".in = and i1 " + res + ".lo, " + res + ".hi");
+      emit(res + ".x = select i1 " + res + ".in, float " + x + ", float " +
+           float_constant(0.0f));
+      emit(res + " = fptosi float " + res + ".x to i64");
+      val_map[u.id] = res;
+      break;
+    }
+
+    case Op::ITOF:
+      emit(res + " = sitofp i64 " + get_val(*u.src[0]) + " to float");
+      val_map[u.id] = res;
+      break;
+
     case Op::LOAD:
     case Op::STORE: {
       std::string ptr = "%p" + id;
@@ -261,6 +279,8 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
     case Op::PERMUTE:
     case Op::EXPAND:
     case Op::DETACH:
+    case Op::GATHER:
+    case Op::SCATTER_ADD:
       throw std::logic_error("LLVM: " + op_to_str(u.op) +
                              " is not a kernel instruction");
   }

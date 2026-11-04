@@ -22,6 +22,37 @@ inserted dimensions are squeezed. Multiplying two vectors gives a rank-zero resu
 When K is 0, the result is +0 without reading the inputs. Products and additions
 round separately in float32, without FMA or fast math.
 
+## Gather
+
+`gather(table, ids, axis = 0)` looks up rows of `table` along `axis`, like
+`numpy.take`, so an embedding lookup is `gather(embedding, tokens)`. The result
+shape is `table.shape[:axis] + ids.shape + table.shape[axis+1:]`. `ids` may have
+any shape, including rank 0, and a negative axis counts from the end. Ids are
+float32 values, so a table with more than 2^24 rows on `axis` is rejected:
+float32 represents every integer only up to 2^24.
+
+An id selects row `k` when it equals `k`, an integer in `[0, rows)`; `-0`
+selects row 0. Any other id, such as NaN, an infinity, a fraction, a negative
+value or `rows` itself, selects a row of quiet NaN. Kernels have no error
+channel, so a bad id shows up the way other invalid arithmetic does. Every
+backend checks the id before it loads, so no id reads out of bounds. A lookup
+copies the table's bits, including NaN, infinities and `-0`. With a table of
+zero rows, every id is invalid; empty ids or an empty row give an empty result.
+
+The table gradient is a scatter-add. Each table element starts at +0 and adds,
+in ascending id order (row-major over `ids`), the upstream gradient at every
+position whose id selects its row. An invalid id adds nothing to any row, and
+the ids get zero gradient. The result is bit-identical to the dense
+`sum(where(equal(ids, k), g, 0))` over id positions, NaN and infinities
+included: a position whose id differs adds +0 there, which leaves the sum
+unchanged because a sum that starts at +0 is never -0. Each table-gradient
+element is computed by its own loop iteration or CUDA thread, without atomics or
+sorting, so the gradient does one comparison per table element and id position.
+
+A gather reads its table and ids from buffers, like a matmul's operands: an
+expression in either position takes a stage of its own first, and the gather's
+result is stored for its consumers.
+
 ## Reductions
 
 Free functions and matching Tensor members provide `sum`, `mean`, `min`, `max`,
