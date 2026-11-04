@@ -1,0 +1,113 @@
+#include "intellect.hpp"
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace {
+using TensorPtr = std::shared_ptr<Tensor>;
+struct Input {
+  std::vector<int> shape;
+  std::vector<float> values;
+  bool differentiable;
+};
+struct Case {
+  std::string name;
+  std::vector<Input> inputs;
+  std::function<TensorPtr(const std::vector<TensorPtr> &)> build;
+};
+
+std::vector<float> inexact_values(size_t n, unsigned seed) {
+  std::vector<float> v(n);
+  for (float &x : v) {
+    seed = seed * 1103515245u + 12345u;
+    x = static_cast<float>(static_cast<int>(seed >> 16 & 0x7ffu) - 1024) / 1792.0f;
+  }
+  return v;
+}
+Input random(std::vector<int> shape, unsigned seed) {
+  auto n = static_cast<size_t>(checked_numel(shape));
+  return {std::move(shape), inexact_values(n, seed), true};
+}
+// PyTorch rejects ids outside the table, so these hold valid ids only; the
+// shared numeric cases cover invalid ids against the host reference.
+Input ids(std::vector<int> shape, std::vector<float> v) { return {std::move(shape), std::move(v), false}; }
+
+std::vector<Case> cases() {
+  return {
+      {"gather", {random({6, 4}, 1), ids({9}, {0, 5, 2, 2, 1, 3, -0.0f, 4, 2})},
+       [](const auto &t) { return gather(t[0], t[1]); }},
+      {"gather_middle_axis", {random({2, 5, 3}, 2), ids({2, 3}, {4, 0, 0, 3, 1, 4})},
+       [](const auto &t) { return gather(t[0], t[1], 1); }},
+  };
+}
+
+void print(const std::vector<float> &v) {
+  std::printf("[");
+  for (size_t i = 0; i < v.size(); i++)
+    std::printf("%s%.9g", i ? ", " : "", v[i]);
+  std::printf("]");
+}
+void print(const std::vector<int> &v) {
+  std::printf("[");
+  for (size_t i = 0; i < v.size(); i++)
+    std::printf("%s%d", i ? ", " : "", v[i]);
+  std::printf("]");
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+  CompileOptions options{Device::cpu()};
+  options.native.work_root = std::filesystem::temp_directory_path() / "intellect-pytorch-cases";
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (i + 1 < argc && a == "--work-root")
+      options.native.work_root = argv[++i];
+    else if (i + 1 < argc && a == "--cc")
+      options.native.compiler = argv[++i];
+    else {
+      std::fprintf(stderr, "usage: intellect_pytorch_cases [--work-root DIR] [--cc CC]\n");
+      return 2;
+    }
+  }
+  std::filesystem::create_directories(options.native.work_root);
+  auto run = [&](const TensorPtr &e) { return Kernel::compile(e, options).run(); };
+  auto all = cases();
+  std::printf("{\"cases\": [");
+  for (size_t c = 0; c < all.size(); c++) {
+    const auto &k = all[c];
+    std::vector<TensorPtr> inputs, wanted;
+    for (const auto &input : k.inputs) {
+      inputs.push_back(tensor(input.shape, input.values));
+      if (input.differentiable)
+        wanted.push_back(inputs.back());
+    }
+    auto out = k.build(inputs);
+    auto upstream = inexact_values(static_cast<size_t>(out->numel), 100 + static_cast<unsigned>(c));
+    auto grads = gradients(sum(out * tensor(out->shape, upstream)), wanted);
+    std::printf("%s\n{\"name\": \"%s\", \"inputs\": [", c ? "," : "", k.name.c_str());
+    for (size_t i = 0; i < k.inputs.size(); i++) {
+      std::printf("%s{\"shape\": ", i ? ", " : "");
+      print(k.inputs[i].shape);
+      std::printf(", \"differentiable\": %s, \"values\": ", k.inputs[i].differentiable ? "true" : "false");
+      print(k.inputs[i].values);
+      std::printf("}");
+    }
+    std::printf("],\n \"forward\": ");
+    print(run(out));
+    std::printf(",\n \"upstream\": ");
+    print(upstream);
+    std::printf(",\n \"gradients\": [");
+    for (size_t g = 0; g < grads.size(); g++) {
+      std::printf("%s", g ? ", " : "");
+      print(run(grads[g]));
+    }
+    std::printf("]}");
+  }
+  std::printf("]}\n");
+  return 0;
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "intellect_pytorch_cases: %s\n", e.what());
+  return 1;
+}

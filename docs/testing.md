@@ -208,6 +208,10 @@ that the helpers reject bad registrations and set the documented properties.
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
   (losses, initializers, and SGD and Adam steps against a host reference).
+- `nn.pytorch`: op values and input gradients against PyTorch in float64, per
+  op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
+  An op joins with one case in the C++ file and one reference in the script.
+  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
