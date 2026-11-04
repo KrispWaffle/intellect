@@ -294,8 +294,19 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit(name + " = load float, ptr " + name + ".p, align 4");
     return name;
   };
-  const std::string lhs = buffer(compute.src[0]);
-  const std::string rhs = matmul ? buffer(compute.src[1]) : "";
+  // A matmul operand may be read in place through a reshape or permute.
+  std::vector<int> a_strides{layout.extent, 1}, b_strides{layout.inner, 1};
+  std::string lhs, rhs;
+  if (!matmul) {
+    lhs = buffer(compute.src[0]);
+  } else {
+    auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
+    auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
+    lhs = buffer(a_view.source);
+    rhs = buffer(b_view.source);
+    a_strides = a_view.strides;
+    b_strides = b_view.strides;
+  }
   const std::string dest = "%" + param_name(info, stage.destination_buffer);
   const std::string inner = std::to_string(layout.inner);
 
@@ -319,8 +330,8 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
                                           : index(p + "col" + l, "urem", o, inner);
     outs.push_back(o);
     if (matmul) {
-      a.push_back(mul(p + "a" + l, row, layout.extent));
-      b.push_back(col);
+      a.push_back(mul(p + "a" + l, row, a_strides[0]));
+      b.push_back(mul(p + "b" + l, col, b_strides[1]));
     } else {
       a.push_back(add(p + "a" + l, mul(p + "ra" + l, row,
                                        layout.extent * layout.inner),
@@ -344,12 +355,13 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
     emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
     emit_label(tag + ".body");
-    std::string step = mul(p + "d", p + "r", layout.inner);
+    std::string step = mul(p + "d", p + "r", matmul ? b_strides[0] : layout.inner);
+    std::string a_step = matmul ? mul(p + "e", p + "r", a_strides[1]) : p + "r";
     for (int j = 0; j < width; j++) {
       std::string l = std::to_string(j), s = results[j], n = p + "n" + l;
       std::string v;
       if (matmul) {
-        std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], p + "r"));
+        std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], a_step));
         std::string y = load(p + "y" + l, rhs, add(p + "yi" + l, b[j], step));
         v = p + "v" + l;
         emit(v + " = fmul float " + x + ", " + y);

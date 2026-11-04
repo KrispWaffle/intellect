@@ -37,6 +37,10 @@ struct KernelLaunch {
   StageSchedule schedule;
   size_t lhs_buffer = 0;
   size_t rhs_buffer = 0;
+  // A tiled matmul's operand shapes. Its operand buffers may hold them
+  // transposed or reshaped; empty means each buffer's own shape.
+  std::vector<int> lhs_shape;
+  std::vector<int> rhs_shape;
   std::uint32_t shared_bytes = 0;
 };
 

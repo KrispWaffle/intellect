@@ -156,8 +156,19 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   auto mul = [](const std::string &a, int b) {
     return a == "0" || b == 1 ? a : a + " * " + int_literal(b);
   };
-  const std::string lhs = buffer(compute.src[0]);
-  const std::string rhs = matmul ? buffer(compute.src[1]) : "";
+  // A matmul operand may be read in place through a reshape or permute.
+  std::vector<int> a_strides{layout.extent, 1}, b_strides{layout.inner, 1};
+  std::string lhs, rhs;
+  if (!matmul) {
+    lhs = buffer(compute.src[0]);
+  } else {
+    auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
+    auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
+    lhs = buffer(a_view.source);
+    rhs = buffer(b_view.source);
+    a_strides = a_view.strides;
+    b_strides = b_view.strides;
+  }
   const std::string dest = param_name(info, stage.destination_buffer);
   const std::string inner = int_literal(layout.inner);
   const int width = stage.schedule.output_block;
@@ -176,8 +187,8 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
                       : layout.outer == 1 ? o
                                           : o + " % " + inner;
     if (matmul) {
-      emit("int a" + l + " = " + mul(row, layout.extent) + ";");
-      emit("int b" + l + " = " + col + ";");
+      emit("int a" + l + " = " + mul(row, a_strides[0]) + ";");
+      emit("int b" + l + " = " + mul(col, b_strides[1]) + ";");
     } else {
       emit("int a" + l + " = " +
            add(mul(row, layout.extent * layout.inner), col) + ";");
@@ -189,15 +200,20 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit("for (int r = " + std::to_string(start) + "; r < " +
          int_literal(layout.extent) + "; r++) {");
     indent_level++;
-    std::string step = mul("r", layout.inner);
+    std::string step = mul("r", matmul ? b_strides[0] : layout.inner);
     if (step != "r") {
       emit("int d = " + step + ";");
       step = "d";
     }
+    std::string a_step = mul("r", a_strides[1]);
+    if (matmul && a_step != "r") {
+      emit("int e = " + a_step + ";");
+      a_step = "e";
+    }
     for (int j = 0; j < width; j++) {
       std::string l = std::to_string(j), s = "s" + l, v = "v" + l;
       if (matmul) {
-        emit("volatile float " + v + "_r = " + lhs + "[a" + l + " + r] * " +
+        emit("volatile float " + v + "_r = " + lhs + "[a" + l + " + " + a_step + "] * " +
              rhs + "[b" + l + " + " + step + "];");
         emit("float " + v + " = " + v + "_r;");
       } else {

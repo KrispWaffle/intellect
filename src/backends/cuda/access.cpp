@@ -26,6 +26,7 @@ bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
          a.destination_buffer == b.destination_buffer &&
          a.read_buffers == b.read_buffers && same_schedule(a.schedule, b.schedule) &&
          a.lhs_buffer == b.lhs_buffer && a.rhs_buffer == b.rhs_buffer &&
+         a.lhs_shape == b.lhs_shape && a.rhs_shape == b.rhs_shape &&
          a.shared_bytes == b.shared_bytes;
 }
 void validate_launches(const GeneratedKernel &k, const CudaCode &expected) {
@@ -123,10 +124,16 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (s.kind == ScheduleKind::CudaMatmul &&
           (l.lhs_buffer >= k.plan.buffer_specs.size() ||
            l.rhs_buffer >= k.plan.buffer_specs.size() ||
-           k.plan.buffer_specs[l.lhs_buffer].source != stage.compute->src[0] ||
-           k.plan.buffer_specs[l.rhs_buffer].source != stage.compute->src[1]))
+           k.plan.buffer_specs[l.lhs_buffer].source !=
+               matmul_operand(k.plan.buffer_specs, stage.compute->src[0]).source ||
+           k.plan.buffer_specs[l.rhs_buffer].source !=
+               matmul_operand(k.plan.buffer_specs, stage.compute->src[1]).source ||
+           l.lhs_shape != stage.compute->src[0]->shape ||
+           l.rhs_shape != stage.compute->src[1]->shape))
         reject("plan and launch matmul operand identities disagree");
     }
+    if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
+      reject("only a tiled matmul launch has operand shapes");
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
         (s.output_block || s.reduction_chunk))
       reject("unexpected reduction schedule fields");
@@ -144,9 +151,15 @@ bool validate_metadata(const GeneratedKernel &k) {
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
         reject("invalid tiled matmul schedule, operands or shared memory");
-      const auto &a = k.bindings[l.lhs_buffer].shape;
-      const auto &rhs = k.bindings[l.rhs_buffer].shape;
-      if (a.size() < 2 || rhs.size() < 2 || matmul_shape(a, rhs) != b.shape)
+      // An operand read in place through a reshape or permute declares its
+      // shape; it must cover exactly the buffer it reads.
+      const auto &lhs_buffer = k.bindings[l.lhs_buffer], &rhs_buffer = k.bindings[l.rhs_buffer];
+      const auto &a = l.lhs_shape.empty() ? lhs_buffer.shape : l.lhs_shape;
+      const auto &rhs = l.rhs_shape.empty() ? rhs_buffer.shape : l.rhs_shape;
+      if (a.size() < 2 || rhs.size() < 2 ||
+          static_cast<size_t>(checked_numel(a)) != lhs_buffer.numel ||
+          static_cast<size_t>(checked_numel(rhs)) != rhs_buffer.numel ||
+          matmul_shape(a, rhs) != b.shape)
         reject("invalid tiled matmul operand or destination shape");
       uint64_t m = a[a.size() - 2], n = rhs.back(), inner = a.back();
       if (!m || !n || !inner)

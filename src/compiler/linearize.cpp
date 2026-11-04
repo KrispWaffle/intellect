@@ -465,14 +465,19 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
 // One output element of a MATMUL, inside the outer loop over its result:
 // +0, then acc + a*b for k ascending, with separate multiply and add.
 IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
-  const IOpPtr &a = node->src[0];
-  const IOpPtr &b = node->src[1];
-  // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1].
-  std::vector<int> sa = a->shape, sb = b->shape;
-  if (sa.size() == 1)
+  auto lhs = matmul_operand(buffer_specs, node->src[0]);
+  auto rhs = matmul_operand(buffer_specs, node->src[1]);
+  // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1]. The added axis
+  // has extent 1, so its stride is never read.
+  std::vector<int> sa = node->src[0]->shape, sb = node->src[1]->shape;
+  if (sa.size() == 1) {
     sa.insert(sa.begin(), 1);
-  if (sb.size() == 1)
+    lhs.strides.insert(lhs.strides.begin(), 0);
+  }
+  if (sb.size() == 1) {
     sb.push_back(1);
+    rhs.strides.push_back(0);
+  }
   int m = sa[sa.size() - 2], k = sa.back(), n = sb.back();
   std::vector<int> batch_a(sa.begin(), sa.end() - 2);
   std::vector<int> batch_b(sb.begin(), sb.end() - 2);
@@ -488,8 +493,7 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   coords.clear();
 
   auto batch_offset = [&](const std::vector<int> &dims,
-                          const std::vector<int> &full) {
-    auto strides = contiguous_strides(full);
+                          const std::vector<int> &strides) {
     size_t lead = batch.size() - dims.size();
     IOpPtr offset;
     for (size_t j = 0; j < dims.size(); j++) {
@@ -498,22 +502,24 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
     }
     return offset;
   };
-  IOpPtr base_a = batch_offset(batch_a, sa);
+  const size_t ra = sa.size(), rb = sb.size();
+  IOpPtr base_a = batch_offset(batch_a, lhs.strides);
   if (m != 1)
-    base_a = add_term(base_a, scale(coordinate(batch.size()), k));
-  IOpPtr base_b = batch_offset(batch_b, sb);
+    base_a = add_term(base_a, scale(coordinate(batch.size()), lhs.strides[ra - 2]));
+  IOpPtr base_b = batch_offset(batch_b, rhs.strides);
   if (n != 1)
-    base_b = add_term(base_b, coordinate(batch.size() + 1));
+    base_b = add_term(base_b, scale(coordinate(batch.size() + 1), rhs.strides[rb - 1]));
 
   auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
   auto r = open_loop(0, k);
-  IOpPtr index_a = base_a ? ibinary(Op::IADD, base_a, r) : r;
-  IOpPtr step_b = scale(r, n);
+  IOpPtr step_a = scale(r, lhs.strides[ra - 1]);
+  IOpPtr index_a = base_a ? ibinary(Op::IADD, base_a, step_a) : step_a;
+  IOpPtr step_b = scale(r, rhs.strides[rb - 2]);
   IOpPtr index_b = base_b ? ibinary(Op::IADD, base_b, step_b) : step_b;
-  IOpPtr lhs = read(a, index_a);
-  IOpPtr rhs = read(b, index_b);
+  IOpPtr x = read(lhs.source, index_a);
+  IOpPtr y = read(rhs.source, index_b);
   auto product = emit(Op::MUL, Dtype::FLOAT);
-  product->src = {lhs, rhs};
+  product->src = {x, y};
   accumulate(Op::ADD, acc, product);
   close_loop(r);
   return read_acc(acc);

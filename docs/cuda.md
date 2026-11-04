@@ -550,7 +550,8 @@ identity, measurement order and resource bounds.
 A kernel named `stem` has entries `stem_stage_0`, `stem_stage_1`, and so on.
 
 - `launches` lists them in order with grid, block, output count, destination and
-  read buffers, stage schedule, matmul operand buffers and dynamic shared bytes.
+  read buffers, stage schedule, matmul operand buffers and shapes, and dynamic
+  shared bytes.
 - `plan` is the `KernelPlan` they came from.
 - Every entry takes every binding in the original order: inputs, scratch, then
   output. Source-only callers must allocate those buffers and follow the launch
@@ -580,7 +581,12 @@ Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
 once per row before broadcasting. Tiles accumulate each output in ascending K, so they match scalar results bit for
 bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
-them automatically for batches.
+them automatically for batches. A tile reads a transposed or reshaped operand in
+place from its source buffer, which the launch names as its matmul operand
+buffer next to the operand's shape; a transposed operand swaps which thread
+loads each tile element so neighboring threads still load neighboring
+addresses. A planless launch without operand shapes reads each buffer in its
+own shape.
 
 Strict `Default` sums and means choose 32-thread blocks for nonempty reductions
 with materialized inputs when the output count fits the layout and term-count

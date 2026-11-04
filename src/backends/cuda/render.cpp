@@ -360,9 +360,8 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   throw std::invalid_argument("CUDA: matmul operand has no buffer");
 }
 
-void batch_base(const std::vector<int> &shape,
+void batch_base(const std::vector<int> &shape, const std::vector<int> &strides,
                 const std::vector<int> &output, CudaText &out) {
-  auto strides = contiguous_strides(shape);
   std::vector<int> batch(output.begin(), output.end() - 2);
   auto batch_strides = contiguous_strides(batch);
   size_t lead = output.size() - shape.size();
@@ -394,6 +393,31 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   uint64_t m = as[as.size() - 2], k = as.back(), n = bs.back();
   uint64_t rows = (m + 15) / 16, cols = (n + 15) / 16;
   auto name = [&](size_t index) { return param_name(info, index); };
+  const auto lhs = matmul_operand(plan.buffer_specs, compute->src[0]);
+  const auto rhs = matmul_operand(plan.buffer_specs, compute->src[1]);
+  const uint64_t a_row = lhs.strides[as.size() - 2], a_k = lhs.strides.back();
+  const uint64_t b_k = rhs.strides[bs.size() - 2], b_col = rhs.strides.back();
+  auto scaled = [](std::string term, uint64_t stride) {
+    if (stride == 1)
+      return term;
+    if (term.find(' ') != std::string::npos)
+      term = "(" + term + ")";
+    return term + " * " + std::to_string(stride) + "ull";
+  };
+  // Neighboring threads (tx) must read neighboring addresses. A transposed
+  // operand, unit stride across the other axis, loads with tx and ty swapped
+  // and stores transposed into the tile; the multiply order is unchanged.
+  // Its tile keeps element (i, j) at i * 16 + (j ^ i): a plain transposed
+  // store puts 8 threads on each shared-memory bank, which cost more than the
+  // copy it replaced at attention N=512.
+  const bool a_swap = a_k != 1 && a_row == 1, b_swap = b_col != 1 && b_k == 1;
+  const std::string a_k_lane = a_swap ? "ty" : "tx", b_k_lane = b_swap ? "tx" : "ty";
+  const std::string a_row_index = a_swap ? "row - ty + tx" : "row";
+  const std::string b_col_index = b_swap ? "col - tx + ty" : "col";
+  const std::string a_store = a_swap ? "tx * 16 + (ty ^ tx)" : "ty * 16 + tx";
+  const std::string b_store = b_swap ? "tx * 16 + (ty ^ tx)" : "ty * 16 + tx";
+  const std::string a_read = a_swap ? "a_tile[ty * 16 + (p ^ ty)]" : "a_tile[ty * 16 + p]";
+  const std::string b_read = b_swap ? "b_tile[p * 16 + (tx ^ p)]" : "b_tile[p * 16 + tx]";
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
   out << ") {\n"
@@ -406,24 +430,26 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
       << "ull) * 16ull + ty;\n"
       << "  const unsigned long long col = (block % " << cols << "ull) * 16ull + tx;\n"
       << "  const unsigned long long a_base = ";
-  batch_base(as, shape, out);
+  batch_base(as, lhs.strides, shape, out);
   out << ";\n  const unsigned long long b_base = ";
-  batch_base(bs, shape, out);
+  batch_base(bs, rhs.strides, shape, out);
   out << ";\n"
       << "  float acc = __uint_as_float(0u);\n"
       << "  for (unsigned long long base = 0; base < " << k << "ull; base += 16ull) {\n"
-      << "    a_tile[ty * 16 + tx] = (row < " << m << "ull && base + tx < " << k
-      << "ull) ? " << name(launch.lhs_buffer) << "[a_base + row * " << k
-      << "ull + base + tx] : __uint_as_float(0u);\n"
-      << "    b_tile[ty * 16 + tx] = (col < " << n << "ull && base + ty < " << k
-      << "ull) ? " << name(launch.rhs_buffer) << "[b_base + (base + ty) * " << n
-      << "ull + col] : __uint_as_float(0u);\n"
+      << "    a_tile[" << a_store << "] = (" << a_row_index << " < " << m
+      << "ull && base + " << a_k_lane << " < " << k << "ull) ? " << name(launch.lhs_buffer)
+      << "[a_base + " << scaled(a_row_index, a_row) << " + " << scaled("base + " + a_k_lane, a_k)
+      << "] : __uint_as_float(0u);\n"
+      << "    b_tile[" << b_store << "] = (" << b_col_index << " < " << n
+      << "ull && base + " << b_k_lane << " < " << k << "ull) ? " << name(launch.rhs_buffer)
+      << "[b_base + " << scaled("base + " + b_k_lane, b_k) << " + " << scaled(b_col_index, b_col)
+      << "] : __uint_as_float(0u);\n"
       << "    __syncthreads();\n"
       << "    const int valid = (" << k << "ull - base < 16ull) ? (int)(" << k
       << "ull - base) : 16;\n"
       << "    if (row < " << m << "ull && col < " << n << "ull) {\n"
       << "      for (int p = 0; p < valid; p++)\n"
-      << "        acc = __fadd_rn(acc, __fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]));\n"
+      << "        acc = __fadd_rn(acc, __fmul_rn(" << a_read << ", " << b_read << "));\n"
       << "    }\n"
       << "    __syncthreads();\n"
       << "  }\n"
@@ -563,8 +589,12 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported tiled matmul shape or tile");
       uint64_t batches = static_cast<uint64_t>(count) / m / n;
       grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
-      launch.lhs_buffer = buffer_index(plan, stage.compute->src[0]);
-      launch.rhs_buffer = buffer_index(plan, stage.compute->src[1]);
+      launch.lhs_buffer =
+          buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[0]).source);
+      launch.rhs_buffer =
+          buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[1]).source);
+      launch.lhs_shape = stage.compute->src[0]->shape;
+      launch.rhs_shape = stage.compute->src[1]->shape;
       launch.shared_bytes = 2048;
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;

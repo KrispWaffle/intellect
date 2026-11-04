@@ -233,7 +233,10 @@ gradients and updates. See [resident training](resident-training.md) for an exam
 
 `Default` tiles a CUDA matmul stage automatically only when both operands are
 ordinary 2D matrices with M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27.
-Smaller, batched and broadcast matmuls stay scalar with a reason.
+Smaller, batched and broadcast matmuls stay scalar with a reason. The tile
+also reads a transposed operand in place, such as `k` in
+`matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
+([shape operations](operations.md#shape-operations)).
 
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
