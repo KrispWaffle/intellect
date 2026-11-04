@@ -353,7 +353,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   bit-identical to the undetached expression, while the stabilizing max-path
   gradient is now exactly 0, including at ties. Its backward graph omits the
   max tie mask, tie-count sum and division; ordinary max gradients still split
-  ties evenly.
+  ties evenly. Over an empty axis it returns the empty input.
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors.
 

@@ -211,6 +211,10 @@ void crossentropy(Backend be) {
   auto logits = tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2});
   auto rows = run(sum(exp(nn::log_softmax(logits)), {1}), be);
   check(close(rows, {1, 1, 1}, 1e-6f), "log_softmax rows normalize:" + show(rows));
+  auto no_classes = tensor({2, 0}, std::vector<float>{});
+  auto no_class_grad = gradients(sum(nn::log_softmax(no_classes) * no_classes), {no_classes})[0];
+  check(no_class_grad->shape == std::vector<int>{2, 0} && run(no_class_grad, be).empty(),
+        "log_softmax gradient over an empty axis is empty");
   auto labels = tensor({3}, {3, 0, 2});
   float want = (host_nll({1, 2, 3, 4}, 3) + host_nll({-1, 0, 1, 0}, 0) +
                 host_nll({2, 2, 2, 2}, 2)) / 3;

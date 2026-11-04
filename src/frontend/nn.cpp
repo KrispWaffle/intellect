@@ -28,6 +28,10 @@ float unit() {
 TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
 }
+
+bool empty_axis(const TensorPtr &x, int axis) {
+  return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
+}
 } // namespace
 
 void manual_seed(std::uint64_t seed) { generator().seed(seed); }
@@ -57,6 +61,9 @@ TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
   if (!x)
     throw std::invalid_argument("log_softmax: input is null");
+  // An empty axis has no max to shift by and leaves an empty result.
+  if (empty_axis(x, axis))
+    return x;
   auto shifted = x - detach(max(x, {axis}, true));
   return shifted - log(sum(exp(shifted), {axis}, true));
 }

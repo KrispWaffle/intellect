@@ -298,6 +298,73 @@ inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &valu
   return out;
 }
 
+// The flat offsets of each row along axis, in row-major order of the other
+// axes, which is also the order of a reduction's outputs. An empty axis gives
+// empty rows.
+inline std::vector<std::vector<size_t>> host_rows(const std::vector<int> &shape, int axis) {
+  size_t outer = 1, inner = 1, n = static_cast<size_t>(shape[axis]);
+  for (int d = 0; d < axis; d++)
+    outer *= static_cast<size_t>(shape[d]);
+  for (size_t d = static_cast<size_t>(axis) + 1; d < shape.size(); d++)
+    inner *= static_cast<size_t>(shape[d]);
+  std::vector<std::vector<size_t>> rows;
+  for (size_t o = 0; o < outer; o++)
+    for (size_t i = 0; i < inner; i++) {
+      rows.emplace_back();
+      for (size_t k = 0; k < n; k++)
+        rows.back().push_back((o * n + k) * inner + i);
+    }
+  return rows;
+}
+
+// The row max in float64, NaN if the row holds a NaN.
+inline double host_row_max(const HostTensor &x, const std::vector<size_t> &row) {
+  double m = -std::numeric_limits<double>::infinity();
+  for (size_t i : row)
+    if (std::isnan(x.values[i]) || x.values[i] > m)
+      m = x.values[i];
+  return m;
+}
+
+inline double host_exp_sum(const HostTensor &x, const std::vector<size_t> &row, double shift) {
+  double total = 0;
+  for (size_t i : row)
+    total += std::exp(x.values[i] - shift);
+  return total;
+}
+
+// PyTorch's float64 softmax and log_softmax: shifted by the row max, so a row
+// whose max is infinite or NaN is NaN.
+inline HostTensor host_softmax(const HostTensor &x, int axis, bool log) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  for (const auto &row : host_rows(x.shape, axis)) {
+    double m = host_row_max(x, row), total = host_exp_sum(x, row, m);
+    for (size_t i : row) {
+      double shifted = x.values[i] - m;
+      out.values[i] = static_cast<float>(log ? shifted - std::log(total) : std::exp(shifted) / total);
+    }
+  }
+  return out;
+}
+
+// PyTorch's float64 input gradients for upstream w: y * (w - sum(w * y)) for
+// softmax y, and w - exp(y) * sum(w) for log_softmax y.
+inline HostTensor host_softmax_grad(const HostTensor &x, const HostTensor &w, int axis, bool log) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  for (const auto &row : host_rows(x.shape, axis)) {
+    double m = host_row_max(x, row), total = host_exp_sum(x, row, m), dot = 0, sum = 0;
+    for (size_t i : row) {
+      dot += w.values[i] * (std::exp(x.values[i] - m) / total);
+      sum += w.values[i];
+    }
+    for (size_t i : row) {
+      double y = std::exp(x.values[i] - m) / total;
+      out.values[i] = static_cast<float>(log ? w.values[i] - y * sum : y * (w.values[i] - dot));
+    }
+  }
+  return out;
+}
+
 // Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;
