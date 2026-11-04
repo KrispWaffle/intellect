@@ -1,6 +1,7 @@
 // Compare scheduling, scratch reuse, and host/device-resident execution.
 // kernel_analysis [--cuda] [--require]
-//                 [--case all|matmul|norm|attention|loss|embedding|embedding_onehot]
+//                 [--case all|matmul|norm|attention|attention_exp_log_softmax|loss|
+//                         embedding|embedding_onehot]
 //                 [--size N] [--samples N] [--out DIRECTORY]
 #include "intellect.hpp"
 #include <algorithm>
@@ -70,7 +71,8 @@ Workload workload(const std::string &name, int n) {
   Workload w;
   w.name = name;
   const bool embedding = name == "embedding" || name == "embedding_onehot";
-  auto x = input(w, name == "attention" ? "query" : embedding ? "table" : "x", {n, n});
+  const bool attention = name == "attention" || name == "attention_exp_log_softmax";
+  auto x = input(w, attention ? "query" : embedding ? "table" : "x", {n, n});
   auto a = x->values();
   if (name == "matmul") {
     auto weights = input(w, "weights", {n, n});
@@ -101,7 +103,7 @@ Workload workload(const std::string &name, int n) {
         w.expected[i * n + j] = (a[i * n + j] - avg) / std::sqrt(variance + 1e-5f) *
                                gain->values()[j] + bias->values()[j];
     }
-  } else if (name == "attention") {
+  } else if (attention) {
     auto keys = input(w, "key", {n, n}), values = input(w, "value", {n, n});
     std::vector<float> mask_values(n * n, 0);
     for (int i = 0; i < n; ++i)
@@ -110,7 +112,8 @@ Workload workload(const std::string &name, int n) {
     w.inputs.push_back({"causal_mask", mask});
     float scale = std::sqrt(float(n));
     auto scores = matmul(x, transpose(keys)) / tensor(scale) + mask;
-    w.expression = matmul(exp(nn::log_softmax(scores)), values);
+    auto weights = name == "attention" ? nn::softmax(scores) : exp(nn::log_softmax(scores));
+    w.expression = matmul(weights, values);
     w.expected.resize(n * n);
     for (int i = 0; i < n; ++i) {
       std::vector<double> scores_ref(i + 1, 0);
@@ -531,7 +534,8 @@ int main(int argc, char **argv) try {
     else if (arg == "--require") o.required = true;
     else if (arg == "--help") {
       std::cout << "usage: kernel_analysis [--cuda] [--require]\n"
-                << "                       [--case all|matmul|norm|attention|loss|embedding|embedding_onehot]\n"
+                << "                       [--case all|matmul|norm|attention|attention_exp_log_softmax|\n"
+                << "                               loss|embedding|embedding_onehot]\n"
                 << "                       [--size 2..512] [--samples 1..1000] [--out DIRECTORY]\n"
                 << "Defaults: CPU, all cases, size 256, 100 samples after two warmups.\n"
                 << "Compares Baseline/Default schedules; CUDA also compares scratch reuse,\n"
@@ -551,8 +555,8 @@ int main(int argc, char **argv) try {
       }
     } else throw std::invalid_argument("unknown or incomplete argument: " + arg + "; use --help");
   }
-  const std::vector<std::string> cases{"matmul", "norm", "attention", "loss", "embedding",
-                                       "embedding_onehot"};
+  const std::vector<std::string> cases{"matmul", "norm", "attention", "attention_exp_log_softmax",
+                                       "loss", "embedding", "embedding_onehot"};
   if (o.selected != "all" && std::find(cases.begin(), cases.end(), o.selected) == cases.end())
     throw std::invalid_argument("unknown case: " + o.selected);
   std::optional<CudaContext> context;
