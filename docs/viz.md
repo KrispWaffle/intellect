@@ -109,8 +109,8 @@ by total time, one table per section of the [profile report](cli.md#profiling-no
 with each row's source location, calls, total, mean, minimum and maximum time,
 and share of its section. Click a row to open that kernel's graph, or **code**
 for its generated source. The kernel list then shows each profiled kernel's
-total, and its details list its profile rows. Program and resident rows open
-their first stage. **Timeline** returns to the timeline described next;
+total, and its details list its profile rows. Program, resident and function
+rows open their first stage. **Timeline** returns to the timeline described next;
 traces without a profile show only the timeline.
 
 The **Profiler** tab's timeline has a lane per device: `host` holds

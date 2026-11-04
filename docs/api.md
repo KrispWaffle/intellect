@@ -122,9 +122,10 @@ existing `GeneratedKernel`, leave `graph` unset. The CLI still emits source unle
 
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
 `jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
-shapes, it traces `fn`, compiles one `Kernel` per output and caches the plan.
-Later calls with the same shapes bind the new inputs and replay the plan. They
-do not call `fn`, rebuild the graph or recompile:
+shapes, it traces `fn`, compiles the outputs and caches the plan: one `Kernel`
+per output, or on CUDA one program for all outputs. Later calls with the same
+shapes bind the new inputs and replay the plan. They do not call `fn`, rebuild
+the graph or recompile:
 
 ```cpp
 auto w = tensor({3}, {0.5f, 1.0f, 2.0f});
@@ -141,10 +142,22 @@ f.specializations(); // 2
 ```
 
 The second argument is a `FunctionOptions`, implicitly constructible from a
-`Device` or `CompileOptions`. Its `compile` field configures every output kernel.
-Set `compile.cuda.graphs` to replay each kernel's launches as a CUDA graph.
-`max_specializations` (default 16, must be nonzero) bounds the cached plans: a
-new signature past the limit evicts the least recently called plan.
+`Device` or `CompileOptions`. Its `compile` field configures every output
+kernel, or the CUDA program. `max_specializations` (default 16, must be
+nonzero) bounds the cached plans: a new signature past the limit evicts the
+least recently called plan.
+
+On a CUDA device, each specialization runs as one program, like a
+[resident training step](resident-training.md). A subexpression shared by
+several outputs, such as `y` in `{y, sum(y)}`, runs once per call. Each call
+uploads every input and captured ARRAY tensor once, runs the program's stages
+on one stream, then downloads each output. Set `compile.cuda.graphs` to replay
+a call's launches as one CUDA graph. The program needs persistent device
+buffers and does not support tuning, so the constructor rejects
+`compile.cuda.tune.enabled`, `compile.cuda.reuse_device_buffers = false`, and
+graphs combined with `stage_timing`. `reuse_outputs` does not apply to CUDA.
+A CUDA function whose outputs are all its inputs or captured tensors compiles
+no kernels; each call uploads those values and downloads them back.
 
 Set `FunctionOptions::reuse_outputs = true` to opt in to a narrow CPU/C
 optimization: a returned reduction such as `sum(y)` or `mean(y)` can read `y`
@@ -169,7 +182,8 @@ existing ARRAY tensors with the output shapes instead. Outputs must not share
 storage with each other or with any tensor the plan reads. Inputs must be
 contiguous ARRAY tensors, so pass the outputs of an earlier call directly but
 compile a lazy expression first. A plan binds the caller's inputs only during the
-call and does not keep them alive.
+call and does not keep them alive. If a call fails, its outputs' values are
+unspecified.
 
 The function sees placeholder inputs while it is traced:
 
@@ -180,15 +194,21 @@ The function sees placeholder inputs while it is traced:
   result without recompiling.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
-- Outputs compile as separate kernels. By default a subexpression shared by two
-  outputs runs once per output, the same tradeoff as `Optimizer::compile`.
-  `reuse_outputs` enables only the limited CPU reduction reuse described above.
+- On CPU, LLVM and ASM, outputs compile as separate kernels. By default a
+  subexpression shared by two outputs runs once per output, the same tradeoff
+  as `Optimizer::compile`. `reuse_outputs` enables only the limited CPU
+  reduction reuse described above.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
 
-`f.kernels(input_shapes)` returns the cached plan's kernels in output order, or
-null, for inspection such as `kernels->at(0).cuda().graphs()`. `clear()` drops
-every plan. Do not call one `CompiledFunction` concurrently.
+For CPU, LLVM and ASM functions, `f.kernels(input_shapes)` returns the cached
+plan's kernels in output order, or null. A CUDA function has no per-output
+kernels, so `kernels()` throws `std::logic_error`. Instead,
+`f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
+program's graph counters and timings, or null when those shapes have no plan;
+they throw `std::logic_error` for other devices. Inspection does not count as a
+call for eviction. `clear()` drops every plan. Do not call one
+`CompiledFunction` concurrently.
 [examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) runs a jitted layer on
 the available device and, with `--cuda`, times graph replay.
 

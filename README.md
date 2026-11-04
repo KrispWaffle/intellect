@@ -209,12 +209,12 @@ and removing its tie-mask reduction and division from backward computation.
 ## JIT a function
 
 `jit()` traces a function once per input-shape signature and replays the
-compiled kernels on later calls, like `jax.jit` or tinygrad's `TinyJit`:
+compiled plan on later calls, like `jax.jit` or tinygrad's `TinyJit`:
 
 ```cpp
 auto w = nn::kaiming_uniform({16, 4});
 FunctionOptions options{Device::cuda(0)};
-options.compile.cuda.graphs = true; // replay each kernel's launches as a CUDA graph
+options.compile.cuda.graphs = true; // replay each call's launches as one CUDA graph
 auto forward = jit([&](const TensorList &in) -> TensorList {
     return {nn::log_softmax(matmul(in.at(0), w))};
 }, options);
@@ -225,7 +225,9 @@ forward({nn::rand({32, 16})});             // a new shape compiles another plan
 ```
 
 Parameters the function closes over, like `w`, are read on every call.
-Values the function computes on the host are frozen at trace time. See
+Values the function computes on the host are frozen at trace time. On CUDA,
+each signature runs as one program, so work shared by several outputs runs
+once per call. See
 [function JIT](docs/api.md#function-jit) and [CUDA graph replay](docs/cuda.md#cuda-graph-replay).
 
 ## Generate source

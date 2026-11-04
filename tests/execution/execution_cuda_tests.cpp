@@ -6,6 +6,7 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <climits>
@@ -581,7 +582,7 @@ static void stage_timing() {
   caller.preserved("stage timing");
 }
 
-// The function JIT on CUDA: each output kernel replays as a graph.
+// The function JIT on CUDA: each specialization replays one program graph.
 static void function_graphs() {
   CallerContexts caller;
   auto w = ramp({8}, 0.5f);
@@ -600,12 +601,13 @@ static void function_graphs() {
     equal_bits(host(out[1]), Kernel::compile(sum(x), Device::cuda(0)).run(), "jit sum " + std::to_string(call));
   }
   check(f.traces() == 1, "GPU function traced once");
-  const auto &kernels = *f.kernels({{4, 8}});
-  for (const auto &k : kernels)
-    check(k.device() == Device::cuda(0) && k.cuda().graphs().captures == 1 && k.cuda().graphs().replays == 3,
-          "each output kernel captures once and replays");
+  const auto *graphs = f.cuda_graphs({{4, 8}});
+  check(graphs && graphs->captures == 1 && graphs->replays == 3 && graphs->updates == 0,
+        "one program capture replays on every call");
   f({ramp({2, 8}, 1.0f)});
   check(f.traces() == 2 && f.specializations() == 2, "new shape specializes on the GPU");
+  check(f.cuda_graphs({{4, 8}})->replays == 3 && f.cuda_graphs({{2, 8}})->replays == 1,
+        "each specialization owns its graph");
   caller.preserved("function graphs");
 
   // The README example.
@@ -619,7 +621,98 @@ static void function_graphs() {
   probs = forward({nn::rand({8, 16})});
   forward({nn::rand({32, 16})});
   check(probs[0]->shape == std::vector<int>{8, 4} && forward.traces() == 2, "README function example");
-  check(forward.kernels({{8, 16}})->at(0).cuda().graphs().replays == 2, "README example replays");
+  check(forward.cuda_graphs({{8, 16}})->replays == 2, "README example replays");
+}
+
+static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
+  auto v = t->values(); return std::vector<float>(v.begin(), v.end());
+}
+
+// A CUDA function shares work between outputs and uploads each external value
+// once per call. Every jit() transfer copies straight between caller memory and
+// the device, so the 512 KiB input takes the same path as the 4 KiB one.
+static void function_program() {
+  CallerContexts caller;
+  auto w = ramp({16, 64}, 0.125f);
+  auto f = jit([&](const TensorList &in) -> TensorList {
+    auto y = matmul(in.at(0), w);
+    return {y, sum(y), y, in.at(1), sum(in.at(1), {1}), in.at(2) * in.at(2)};
+  }, Device::cuda(0));
+  const std::vector<std::vector<int>> shapes{{1024, 16}, {1024, 128}, {0, 3}};
+  TensorList outputs;
+  for (const auto &shape : std::vector<std::vector<int>>{{1024, 64}, {}, {1024, 64}, {1024, 128}, {1024}, {0, 3}})
+    outputs.push_back(zeros(shape));
+  for (int call = 0; call < 3; ++call) {
+    const std::string name = " call " + std::to_string(call);
+    auto x = ramp(shapes[0], 0.25f * static_cast<float>(call + 1));
+    auto z = ramp(shapes[1], 0.5f + static_cast<float>(call));
+    auto e = zeros(shapes[2]);
+    w->values()[0] = static_cast<float>(call) - 1.5f;
+    for (const auto &out : outputs)
+      for (float &v : out->values()) v = std::nanf("");
+    const auto uses = x.use_count();
+    ScopedDriverProbe probe;
+    f.call_into({x, z, e}, outputs);
+    const auto c = probe.counters();
+    check(calls(c, DriverCall::HtoD) == 3 && c.htod_bytes == (16384 + 1024 + 131072) * sizeof(float),
+          "one upload per nonempty input and captured tensor" + name);
+    check(calls(c, DriverCall::DtoH) == 5, "one download per nonempty output" + name);
+    check(x.use_count() == uses, "plan does not retain the caller input" + name);
+    const auto y = Kernel::compile(matmul(x, w), Device::cuda(0)).run();
+    equal_bits(values_of(outputs[0]), y, "matmul output" + name);
+    equal_bits(values_of(outputs[1]), Kernel::compile(sum(matmul(x, w)), Device::cuda(0)).run(),
+               "sum of shared matmul" + name);
+    equal_bits(values_of(outputs[2]), y, "repeated root" + name);
+    equal_bits(values_of(outputs[3]), values_of(z), "input passthrough" + name);
+    equal_bits(values_of(outputs[4]), Kernel::compile(sum(z, {1}), Device::cuda(0)).run(),
+               "row sum" + name);
+  }
+  check(f.traces() == 1, "CUDA function traced once");
+  const auto *timings = f.cuda_timings(shapes);
+  check(timings && timings->upload_ms > 0 && timings->execution_ms > 0, "program timings of the last call");
+
+  auto g = jit([&](const TensorList &in) -> TensorList { return {in.at(0) + w}; }, Device::cuda(0));
+  auto x = ramp({16, 64}, 1.0f);
+  g({x});
+  {
+    ScopedDriverProbe probe;
+    rejects_exactly<std::invalid_argument>([&] { g.call_into({x}, {x}); }, "output overlaps a caller input",
+                                           "function jit:");
+    rejects_exactly<std::invalid_argument>([&] { g.call_into({x}, {w}); }, "output overlaps a captured tensor",
+                                           "function jit:");
+    check(!calls(probe.counters(), DriverCall::HtoD) && !calls(probe.counters(), DriverCall::Launch),
+          "rejected calls do no device work");
+  }
+
+  FunctionOptions lru{Device::cuda(0)};
+  lru.max_specializations = 2;
+  auto h = jit([](const TensorList &in) -> TensorList { return {in.at(0) * in.at(0)}; }, lru);
+  for (int n : {1, 2, 1, 3}) h({ramp({n}, 1.0f)});
+  check(h.specializations() == 2 && h.cuda_graphs({{1}}) && h.cuda_graphs({{3}}) && !h.cuda_graphs({{2}}),
+        "least recently called CUDA plan evicted");
+  caller.preserved("function program");
+}
+
+// download_ms covers every output of a call. A trailing scalar must not hide
+// the large readback before it. Minimums over interleaved calls damp noise.
+static void function_download_timing() {
+  auto both = jit([](const TensorList &in) -> TensorList {
+    return {in.at(0) * tensor(2.0f), sum(in.at(0))};
+  }, Device::cuda(0));
+  auto large = jit([](const TensorList &in) -> TensorList { return {in.at(0) * tensor(2.0f)}; },
+                   Device::cuda(0));
+  const std::vector<std::vector<int>> shapes{{4 << 20}};
+  auto x = ramp(shapes[0], 1.0f);
+  double both_ms = INFINITY, large_ms = INFINITY;
+  for (int call = 0; call < 5; ++call) {
+    both({x});
+    both_ms = std::min(both_ms, both.cuda_timings(shapes)->download_ms);
+    large({x});
+    large_ms = std::min(large_ms, large.cuda_timings(shapes)->download_ms);
+  }
+  check(large_ms > 0 && both_ms >= 0.5 * large_ms,
+        "download_ms sums all outputs: " + std::to_string(both_ms) + " ms with a trailing scalar, " +
+            std::to_string(large_ms) + " ms for the large output alone");
 }
 
 int main(int argc, char **argv) {
@@ -644,6 +737,8 @@ int main(int argc, char **argv) {
     graphs();
     stage_timing();
     function_graphs();
+    function_program();
+    function_download_timing();
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

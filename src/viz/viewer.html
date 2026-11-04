@@ -467,7 +467,7 @@ function prepare(trace) {
     r.k = byCompiled.get(r.id) || null;
     if (!r.k) continue;
     r.k.profile.push(r);
-    // Program and resident rows span several stages and overlap stage rows.
+    // Program, resident and function rows span several stages and overlap stage rows.
     if (r.calls && (r.kind === 'kernel' || r.kind === 'stage')) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
   }
   for (const e of trace.events) {
@@ -1910,10 +1910,11 @@ function openKernel(k, kind = 'schedule') {
 }
 
 // ---------------------------------------------------------------- hotspots
-const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps' };
+const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions' };
+const SPANS_STAGES = new Set(['program', 'resident', 'function']);
 function profileLabel(r) {
-  const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step' }[r.kind] || r.kind;
-  return r.kind === 'program' || r.kind === 'resident' ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
+  const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function' }[r.kind] || r.kind;
+  return SPANS_STAGES.has(r.kind) ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
 }
 
 // One kind's rows, slowest first; rows with only failures go last. share is
@@ -1935,7 +1936,7 @@ function renderHotspots() {
   for (const kind of kinds) {
     const body = rankedProfile(T.profile, kind).map(({ row: r, share }, i) => {
       const k = r.k;
-      const name = kind === 'program' || kind === 'resident' ? r.kernel : k ? k.title : r.kernel;
+      const name = SPANS_STAGES.has(kind) ? r.kernel : k ? k.title : r.kernel;
       const tr = h('tr', { class: k ? 'clickable' : null, title: k ? 'Open its graph' : 'Not in this trace' },
         h('td', { class: 'num', text: i + 1 }),
         h('td', { class: 'num', text: r.id }),

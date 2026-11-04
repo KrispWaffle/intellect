@@ -2,7 +2,6 @@
 #include "backends/cuda/program_internal.hpp"
 #include "backends/cuda/program_storage.hpp"
 #include "cli/source_capture.hpp"
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -20,6 +19,15 @@ using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
+// A skip-checked upload copies through its pinned snapshot above this size and
+// straight from the caller at or below it. Direct pageable copies reproducibly
+// won up to 64 KiB on a Windows driver (96 KiB lost) and up to 256 KiB on a
+// Linux driver (from 1 MiB, losses or run-to-run disagreement).
+#ifdef _WIN32
+constexpr size_t direct_copy_bytes = 64 * 1024;
+#else
+constexpr size_t direct_copy_bytes = 256 * 1024;
+#endif
 }
 
 struct ProgramExecutor::Impl {
@@ -32,6 +40,7 @@ struct ProgramExecutor::Impl {
   std::vector<bool> ready;
   std::vector<bool> readable;
   std::vector<size_t> upload_offsets;
+  size_t upload_bytes = 0;
   std::vector<bool> uploaded;
   std::vector<ValueId> state_inputs;
   unsigned parity = 0;
@@ -55,14 +64,13 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
-  void *staging = nullptr;
+  // Pinned snapshots of skip-checked inputs, allocated by the first such upload.
   void *upload_staging = nullptr;
 
   void abandon_staging() noexcept {
     // cuCtxDestroy reclaims cuMemAllocHost allocations as well as device
     // allocations. Do not free pages while DMA completion is uncertain, or
     // call any API on their addresses after their context has been destroyed.
-    staging = nullptr;
     upload_staging = nullptr;
   }
   ~Impl() noexcept {
@@ -82,11 +90,9 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
-      for (auto *buffer : {&staging, &upload_staging}) {
-        if (*buffer && drained == CUDA_SUCCESS)
-          cleanup_result(cuMemFreeHost(*buffer), op.state());
-        *buffer = nullptr;
-      }
+      if (upload_staging && drained == CUDA_SUCCESS)
+        cleanup_result(cuMemFreeHost(upload_staging), op.state());
+      upload_staging = nullptr;
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
       if (stop) cleanup_result(cuEventDestroy(stop), op.state());
@@ -205,13 +211,12 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.readable = storage.readable;
   p.uploaded.resize(p.plan.values.size(), false);
   p.upload_offsets.resize(p.plan.values.size());
-  size_t upload_bytes = 0;
   for (ValueId id = 0; id < p.plan.values.size(); ++id) {
     if (!p.plan.values[id].input) continue;
-    p.upload_offsets[id] = upload_bytes;
-    if (p.bytes[id] > std::numeric_limits<size_t>::max() - upload_bytes)
+    p.upload_offsets[id] = p.upload_bytes;
+    if (p.bytes[id] > std::numeric_limits<size_t>::max() - p.upload_bytes)
       reject("upload staging size overflows");
-    upload_bytes += p.bytes[id];
+    p.upload_bytes += p.bytes[id];
   }
 #if INTELLECT_ENABLE_CUDA
   auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
@@ -243,11 +248,6 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
       p.scratch[i].emplace_back(p.state); p.scratch[i].back().allocate(op, bytes);
     }
   }
-  const size_t staging_bytes = p.bytes.empty() ? 0 : *std::max_element(p.bytes.begin(), p.bytes.end());
-  if (staging_bytes)
-    check(cuMemAllocHost(&p.staging, staging_bytes), "cuMemAllocHost program", &op.state());
-  if (upload_bytes)
-    check(cuMemAllocHost(&p.upload_staging, upload_bytes), "cuMemAllocHost program inputs", &op.state());
   if (p.options.stage_timing) {
     p.stage_events.reserve(p.launch_count);
     for (size_t i = 0; i + 1 < p.launch_count; ++i) {
@@ -322,14 +322,19 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 #if INTELLECT_ENABLE_CUDA
   const auto started = Clock::now();
   ContextOperation op(p.state);
+  if (skip_unchanged && !p.upload_staging && p.upload_bytes) {
+    void *staging = nullptr;
+    check(cuMemAllocHost(&staging, p.upload_bytes), "cuMemAllocHost program inputs", &op.state());
+    p.upload_staging = staging;
+  }
   std::vector<program_detail::ProgramUpload> changed;
   changed.reserve(inputs.size());
   for (const auto &entry : inputs) {
     const auto id = entry.value;
     const size_t bytes = p.bytes[id];
-    const auto *snapshot = bytes ? static_cast<const char *>(p.upload_staging) + p.upload_offsets[id] : nullptr;
     if (skip_unchanged && p.uploaded[id] && p.ready[p.slot(id)] &&
-        (!bytes || std::memcmp(snapshot, entry.data.data(), bytes) == 0)) continue;
+        (!bytes || std::memcmp(static_cast<const char *>(p.upload_staging) + p.upload_offsets[id],
+                               entry.data.data(), bytes) == 0)) continue;
     changed.push_back(entry);
   }
   if (!changed.empty()) {
@@ -343,12 +348,17 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
       for (const auto &[id, input] : changed) {
         const size_t bytes = p.bytes[id];
         if (!bytes) continue;
-        auto *snapshot = static_cast<char *>(p.upload_staging) + p.upload_offsets[id];
-        std::memcpy(snapshot, input.data(), bytes);
+        // The driver stages a pageable async source before the call returns.
+        const void *source = input.data();
+        if (skip_unchanged) {
+          auto *snapshot = static_cast<char *>(p.upload_staging) + p.upload_offsets[id];
+          std::memcpy(snapshot, input.data(), bytes);
+          if (bytes > direct_copy_bytes) source = snapshot;
+        }
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::HtoD);
 #endif
-        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), snapshot, bytes, p.stream),
+        check(cuMemcpyHtoDAsync(p.values[p.slot(id)].pointer(), source, bytes, p.stream),
               "cuMemcpyHtoDAsync program", &op.state());
         enqueued = true;
 #ifdef INTELLECT_CUDA_TEST_HOOKS
@@ -362,7 +372,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   op.finish();
   for (const auto &[id, input] : changed) {
     p.ready[p.slot(id)] = true;
-    p.uploaded[id] = true;
+    p.uploaded[id] = skip_unchanged;
   }
   if (!p.uploads_pending) p.times.upload_ms = 0;
   if (!inputs.empty()) {
@@ -389,17 +399,16 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_call(test::DriverCall::DtoH);
 #endif
-        check(cuMemcpyDtoHAsync(p.staging, p.values[slot].pointer(), bytes, p.stream),
+        check(cuMemcpyDtoHAsync(output.data(), p.values[slot].pointer(), bytes, p.stream),
               "cuMemcpyDtoHAsync program", &op.state());
 #ifdef INTELLECT_CUDA_TEST_HOOKS
         test::record_transfer(test::DriverCall::DtoH, bytes);
 #endif
         check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
-        std::memcpy(output.data(), p.staging, bytes);
       } catch (...) { p.failed(op); throw; }
     }
     op.finish();
-    p.times.download_ms = elapsed(started);
+    p.times.download_ms += elapsed(started);
   } catch (...) {
     // Context push/pop failures also disarm commit. Do not attempt another
     // stream operation here: a failed finish may have popped the context.

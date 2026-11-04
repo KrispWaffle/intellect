@@ -34,7 +34,8 @@ public:
   void commit() noexcept;
   // upload_ms sums successful explicit uploads since the preceding run; run()
   // preserves that sum, or reports zero when no upload preceded it. Execution
-  // and stage samples describe the latest run; download_ms is the last readback.
+  // and stage samples describe the latest run; download_ms sums successful
+  // readbacks since the latest run.
   const CudaTimings &timings() const;
   const CudaGraphInfo &graphs() const;
 
