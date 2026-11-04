@@ -1065,7 +1065,7 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
   auto add = [&](std::string name, Hosts inputs, Build build, Ref ref, bool math = true) {
     cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), math});
   };
-  HostTensor edges{{9, 3}, {-inf,    -inf,    -inf,
+  HostTensor edges{{10, 3}, {-inf,    -inf,    -inf,
                             1.0f,    inf,     2.0f,
                             inf,     inf,     0.0f,
                             1.0f,    nan,     2.0f,
@@ -1073,11 +1073,13 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
                             -0.0f,   0.0f,    -0.0f,
                             1000.0f, 1000.0f, -1000.0f,
                             -inf,    inf,     0.0f,
-                            0.5f,    -1.25f,  3.0f}};
-  HostTensor edge_upstream{{9, 3}, {0.5f,  -1.25f, 2.0f,  1.0f,   -0.0f, 0.75f, -0.5f, 1.5f,  -2.0f,
+                            0.5f,    -1.25f,  3.0f,
+                            1000.0f, inf,     std::numeric_limits<float>::max()}};
+  HostTensor edge_upstream{{10, 3}, {0.5f,  -1.25f, 2.0f,  1.0f,   -0.0f, 0.75f, -0.5f, 1.5f,  -2.0f,
                                     0.25f, 1.0f,   -1.0f, 0.5f,   -1.25f, 2.0f, -0.5f, 0.125f, 1.0f,
-                                    -0.5f, 1.5f,   0.25f, 0.75f,  -0.25f, 1.0f, 0.5f,  -1.25f, 2.0f}};
-  HostTensor row_upstream{{9}, {0.0f, -1.25f, 2.0f, 1.0f, -0.0f, 0.75f, -0.5f, 1.5f, 0.25f}};
+                                    -0.5f, 1.5f,   0.25f, 0.75f,  -0.25f, 1.0f, 0.5f,  -1.25f, 2.0f,
+                                    0.5f, -1.25f, 2.0f}};
+  HostTensor row_upstream{{10}, {0.0f, -1.25f, 2.0f, 1.0f, -0.0f, 0.75f, -0.5f, 1.5f, 0.25f, -0.25f}};
   HostTensor singles{{5, 1}, {-0.0f, inf, -inf, nan, 7.0f}};
   HostRandom rng(20261104);
   auto finite = [&](std::vector<int> shape) {

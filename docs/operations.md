@@ -103,16 +103,18 @@ including rows of infinities and NaN:
   max is infinite or NaN is NaN everywhere: an all `-inf` row, a row holding
   `+inf`, or a row holding NaN. A `-inf` entry in a row with a finite max gives
   softmax `+0` and log_softmax `-inf`.
-- `logsumexp` subtracts the row max only when it is finite, then adds it back.
-  A row holding NaN gives NaN. Otherwise an all `-inf` row gives `-inf` and a
-  row holding `+inf` gives `+inf`.
+- `logsumexp` subtracts a finite shift, then adds it back. The shift is the
+  row max when finite, `FLT_MAX` for a `+inf` max and zero for a `-inf` max.
+  This keeps finite entries from overflowing in `exp`, including their backward
+  path beside `+inf`. A row holding NaN gives NaN. Otherwise an all `-inf` row
+  gives `-inf` and a row holding `+inf` gives `+inf`.
 - Over an empty axis, `softmax` and `log_softmax` return the empty input and
   `logsumexp` returns `-inf`. These results call neither `exp` nor `log`, so the
   assembly backend accepts them.
 
 Gradients come from the same expressions and also match PyTorch on those rows.
 They are NaN for the softmax and log_softmax rows above. The logsumexp gradient
-is the upstream gradient times `exp(x - logsumexp(x))`, so `[1, +inf, 2]` gets
+is the upstream gradient times `exp(x - logsumexp(x))`, so `[1000, +inf, FLT_MAX]` gets
 `[0, NaN, 0]` and an all `-inf` row gets NaN. The max is detached and gets no
 gradient, because the result does not depend on the shift in exact arithmetic.
 
