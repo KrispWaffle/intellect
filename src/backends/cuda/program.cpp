@@ -40,6 +40,7 @@ struct ProgramExecutor::Impl {
   std::vector<bool> ready;
   std::vector<bool> readable;
   std::vector<size_t> upload_offsets;
+  size_t upload_bytes = 0;
   std::vector<bool> uploaded;
   std::vector<ValueId> state_inputs;
   unsigned parity = 0;
@@ -63,6 +64,7 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
+  // Pinned snapshots of skip-checked inputs, allocated by the first such upload.
   void *upload_staging = nullptr;
 
   void abandon_staging() noexcept {
@@ -209,13 +211,12 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.readable = storage.readable;
   p.uploaded.resize(p.plan.values.size(), false);
   p.upload_offsets.resize(p.plan.values.size());
-  size_t upload_bytes = 0;
   for (ValueId id = 0; id < p.plan.values.size(); ++id) {
     if (!p.plan.values[id].input) continue;
-    p.upload_offsets[id] = upload_bytes;
-    if (p.bytes[id] > std::numeric_limits<size_t>::max() - upload_bytes)
+    p.upload_offsets[id] = p.upload_bytes;
+    if (p.bytes[id] > std::numeric_limits<size_t>::max() - p.upload_bytes)
       reject("upload staging size overflows");
-    upload_bytes += p.bytes[id];
+    p.upload_bytes += p.bytes[id];
   }
 #if INTELLECT_ENABLE_CUDA
   auto context = p.options.context ? *p.options.context : CudaContext::create(p.options.device);
@@ -247,8 +248,6 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
       p.scratch[i].emplace_back(p.state); p.scratch[i].back().allocate(op, bytes);
     }
   }
-  if (upload_bytes)
-    check(cuMemAllocHost(&p.upload_staging, upload_bytes), "cuMemAllocHost program inputs", &op.state());
   if (p.options.stage_timing) {
     p.stage_events.reserve(p.launch_count);
     for (size_t i = 0; i + 1 < p.launch_count; ++i) {
@@ -323,14 +322,19 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 #if INTELLECT_ENABLE_CUDA
   const auto started = Clock::now();
   ContextOperation op(p.state);
+  if (skip_unchanged && !p.upload_staging && p.upload_bytes) {
+    void *staging = nullptr;
+    check(cuMemAllocHost(&staging, p.upload_bytes), "cuMemAllocHost program inputs", &op.state());
+    p.upload_staging = staging;
+  }
   std::vector<program_detail::ProgramUpload> changed;
   changed.reserve(inputs.size());
   for (const auto &entry : inputs) {
     const auto id = entry.value;
     const size_t bytes = p.bytes[id];
-    const auto *snapshot = bytes ? static_cast<const char *>(p.upload_staging) + p.upload_offsets[id] : nullptr;
     if (skip_unchanged && p.uploaded[id] && p.ready[p.slot(id)] &&
-        (!bytes || std::memcmp(snapshot, entry.data.data(), bytes) == 0)) continue;
+        (!bytes || std::memcmp(static_cast<const char *>(p.upload_staging) + p.upload_offsets[id],
+                               entry.data.data(), bytes) == 0)) continue;
     changed.push_back(entry);
   }
   if (!changed.empty()) {
