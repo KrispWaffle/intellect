@@ -413,7 +413,7 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
       } catch (...) { p.failed(op); throw; }
     }
     op.finish();
-    p.times.download_ms = elapsed(started);
+    p.times.download_ms += elapsed(started);
   } catch (...) {
     // Context push/pop failures also disarm commit. Do not attempt another
     // stream operation here: a failed finish may have popped the context.

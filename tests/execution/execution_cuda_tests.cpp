@@ -6,6 +6,7 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <climits>
@@ -691,6 +692,28 @@ static void function_program() {
   caller.preserved("function program");
 }
 
+// download_ms covers every output of a call. A trailing scalar must not hide
+// the large readback before it. Minimums over interleaved calls damp noise.
+static void function_download_timing() {
+  auto both = jit([](const TensorList &in) -> TensorList {
+    return {in.at(0) * tensor(2.0f), sum(in.at(0))};
+  }, Device::cuda(0));
+  auto large = jit([](const TensorList &in) -> TensorList { return {in.at(0) * tensor(2.0f)}; },
+                   Device::cuda(0));
+  const std::vector<std::vector<int>> shapes{{4 << 20}};
+  auto x = ramp(shapes[0], 1.0f);
+  double both_ms = INFINITY, large_ms = INFINITY;
+  for (int call = 0; call < 5; ++call) {
+    both({x});
+    both_ms = std::min(both_ms, both.cuda_timings(shapes)->download_ms);
+    large({x});
+    large_ms = std::min(large_ms, large.cuda_timings(shapes)->download_ms);
+  }
+  check(large_ms > 0 && both_ms >= 0.5 * large_ms,
+        "download_ms sums all outputs: " + std::to_string(both_ms) + " ms with a trailing scalar, " +
+            std::to_string(large_ms) + " ms for the large output alone");
+}
+
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -714,6 +737,7 @@ int main(int argc, char **argv) {
     stage_timing();
     function_graphs();
     function_program();
+    function_download_timing();
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {
