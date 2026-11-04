@@ -54,15 +54,20 @@ inline size_t host_offset(const std::vector<int> &coord,
   return offset;
 }
 
-// Element of t at the trailing dimensions of a (possibly longer) coordinate,
+// Offset in t of the trailing dimensions of a (possibly longer) coordinate,
 // reading index 0 along t's size-1 dimensions.
-inline float host_at_broadcast(const HostTensor &t,
-                               const std::vector<int> &coord) {
+inline size_t host_broadcast_offset(const HostTensor &t,
+                                    const std::vector<int> &coord) {
   size_t skip = coord.size() - t.shape.size();
   std::vector<int> own(t.shape.size());
   for (size_t i = 0; i < own.size(); i++)
     own[i] = t.shape[i] == 1 ? 0 : coord[skip + i];
-  return t.values[host_offset(own, t.shape)];
+  return host_offset(own, t.shape);
+}
+
+inline float host_at_broadcast(const HostTensor &t,
+                               const std::vector<int> &coord) {
+  return t.values[host_broadcast_offset(t, coord)];
 }
 
 inline std::vector<int> host_broadcast_shape(const std::vector<int> &a,
@@ -195,23 +200,19 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   if (!b_vec)
     out_shape.push_back(n);
   HostTensor out{out_shape, std::vector<float>(host_count(out_shape))};
-  // Offset of this batch's matrix; size-1 batch axes broadcast.
-  auto matrix = [&](const std::vector<int> &shape, const std::vector<int> &bc) {
-    std::vector<int> coord(shape.size(), 0);
-    size_t skip = bc.size() - (shape.size() - 2);
-    for (size_t d = 0; d + 2 < shape.size(); d++)
-      coord[d] = shape[d] == 1 ? 0 : bc[skip + d];
-    return host_offset(coord, shape);
-  };
+  HostTensor av{as, a.values}, bv{bs, b.values};
   size_t next = 0;
   host_each(batch, [&](const std::vector<int> &bc) {
-    const float *pa = a.values.data() + matrix(as, bc);
-    const float *pb = b.values.data() + matrix(bs, bc);
+    // Only batch dimensions broadcast, so each matrix is contiguous from its origin.
+    std::vector<int> origin = bc;
+    origin.insert(origin.end(), {0, 0});
+    const float *ab = av.values.data() + host_broadcast_offset(av, origin);
+    const float *bb = bv.values.data() + host_broadcast_offset(bv, origin);
     for (int i = 0; i < m; i++)
       for (int j = 0; j < n; j++) {
         float acc = 0.0f;
         for (int p = 0; p < k; p++) {
-          volatile float product = pa[i * k + p] * pb[p * n + j];
+          volatile float product = ab[size_t(i) * k + p] * bb[size_t(p) * n + j];
           acc = acc + product;
         }
         out.values[next++] = acc;

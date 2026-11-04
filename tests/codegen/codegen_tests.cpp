@@ -339,10 +339,10 @@ static bool write_text(const std::filesystem::path &path, const std::string &tex
 
 // Returns false when the bindings cannot drive a call (wrong count, or an
 // input that is not one of the case's tensors).
-static bool check_bindings(const NumericCase &c, const Tensors &inputs,
-                           const GeneratedKernel &k, const std::string &tag) {
+static bool check_bindings(const NumericCase &c, const HostTensor &expected,
+                           const Tensors &inputs, const GeneratedKernel &k,
+                           const std::string &tag) {
   int before = failures;
-  auto expected = c.ref(c.inputs);
   check(k.bindings.size() >= inputs.size() + 1, tag + ": missing bindings");
   std::vector<int> seen(inputs.size(), 0);
   for (size_t i = 0; i < k.bindings.size(); i++) {
@@ -378,8 +378,8 @@ static bool check_bindings(const NumericCase &c, const Tensors &inputs,
 }
 
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
-static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
-                        const std::filesystem::path &root, int block) {
+static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expected,
+                        bool optimize, const std::filesystem::path &root, int block) {
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
   if (block) name += "_b" + std::to_string(block);
   std::string tag = g.dir + "/" + name;
@@ -400,13 +400,12 @@ static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
   if (g.backend == genType::ASM)
     check(k.x86_abi == g.abi, tag + ": x86_abi metadata");
   check(k.bindings.size() <= 16, tag + ": fixture supports at most 16 arguments");
-  if (!check_bindings(c, inputs, k, tag) || k.bindings.size() > 16)
+  if (!check_bindings(c, expected, inputs, k, tag) || k.bindings.size() > 16)
     return;
   if (!write_text(root / g.dir / (name + g.ext), k.source))
     return;
   g.kernels++;
 
-  auto expected = c.ref(c.inputs);
   auto &expect = expected.values;
   size_t nargs = k.bindings.size();
   std::string attr = is_asm(g) ? abi_attribute(g.abi) : "";
@@ -469,12 +468,12 @@ static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
   b << "  }\n";
 }
 
-static void emit_case(Group &g, const NumericCase &c, bool optimize,
-                      const std::filesystem::path &root) {
-  emit_kernel(g, c, optimize, root, 0);
+static void emit_case(Group &g, const NumericCase &c, const HostTensor &expected,
+                      bool optimize, const std::filesystem::path &root) {
+  emit_kernel(g, c, expected, optimize, root, 0);
   if (g.backend == genType::C || g.backend == genType::LLVM)
     for (int block : {4, 8})
-      emit_kernel(g, c, optimize, root, block);
+      emit_kernel(g, c, expected, optimize, root, block);
 }
 
 static void write_driver(Group &g, const std::filesystem::path &root) {
@@ -522,10 +521,12 @@ static void write_artifacts(const std::filesystem::path &root) {
     std::filesystem::create_directories(root / g.dir);
   }
   auto cases = all_numeric_cases();
-  for (const auto &c : cases)
+  for (const auto &c : cases) {
+    auto expected = c.ref(c.inputs);
     for (bool optimize : {true, false})
       for (auto &g : groups)
-        emit_case(g, c, optimize, root);
+        emit_case(g, c, expected, optimize, root);
+  }
   for (auto &g : groups) {
     write_driver(g, root);
     std::cout << "artifacts " << g.dir << ": " << g.kernels << " kernels\n";

@@ -187,8 +187,9 @@ that the helpers reject bad registrations and set the documented properties.
   backends and interpret the linearized IR to check every output. Teardown
   cases destroy 200000-step graphs. A crash fails its individual test.
 - `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
-  with and without optimization. Each group compiles its kernels and C driver
-  together, then compares every output bit-for-bit against a host reference
+  with and without optimization. Each group compiles its kernels at `-O2` and
+  links them with the generated C driver, compiled at `-O0` because it only
+  compares bits. It compares every output bit-for-bit against a host reference
   (any NaN matches NaN). It checks output bounds and unchanged inputs, calls
   empty kernels with NULL buffers, and checks callee-saved registers and the
   stack pointer through a raw ABI harness for assembly.
