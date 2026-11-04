@@ -48,7 +48,9 @@ def configure(torch):
 
 def optimizer(torch, config, parameters):
     if config["optimizer"] == "sgd":
-        return torch.optim.SGD(parameters, lr=float32(config["lr"]), foreach=False, fused=False)
+        return torch.optim.SGD(parameters, lr=float32(config["lr"]), momentum=float32(config["momentum"]),
+                               dampening=0, weight_decay=float32(config["weight_decay"]),
+                               nesterov=config["nesterov"], foreach=False, fused=False)
     if config["optimizer"] == "adam":
         return torch.optim.Adam(parameters, lr=float32(config["lr"]),
                                 betas=(float32(config["b1"]), float32(config["b2"])),
@@ -102,7 +104,7 @@ def reference(torch, meta, directory):
             for name, parameter in zip(names, parameters):
                 expected[name].append(parameter.detach().clone())
                 state = optim.state[parameter]
-                for key in ("exp_avg", "exp_avg_sq"):
+                for key in ("exp_avg", "exp_avg_sq", "momentum_buffer"):
                     if f"{key}.{name}" in expected:
                         expected[f"{key}.{name}"].append(state[key].clone())
             if "step" in expected:

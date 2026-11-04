@@ -362,9 +362,19 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   return step;
 }
 
-SGD::SGD(std::vector<TensorPtr> parameters, float lr)
-    : Optimizer(std::move(parameters)), lr(lr),
+SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
+         bool nesterov)
+    : Optimizer(std::move(parameters)), lr(lr), momentum(momentum),
+      weight_decay(weight_decay), nesterov(nesterov),
       state(std::make_shared<detail::LearningRateState>(lifetime, this->lr)) {
+  if (!(std::isfinite(momentum) && momentum >= 0.0f) ||
+      !(std::isfinite(weight_decay) && weight_decay >= 0.0f))
+    throw std::invalid_argument("SGD: momentum and weight_decay must be finite and nonnegative");
+  if (nesterov && momentum == 0.0f)
+    throw std::invalid_argument("SGD: Nesterov momentum requires momentum > 0");
+  if (momentum != 0.0f)
+    for (const auto &p : params)
+      buffers.push_back(zeros(p->shape));
   execution_state = state;
 }
 
@@ -372,7 +382,16 @@ SGD::~SGD() { state->refresh_inputs(); }
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
                                                     const TensorPtr &gradient) {
-  return {{parameter, parameter - gradient * state->learning_rate}};
+  auto direction = weight_decay != 0.0f ? gradient + parameter * tensor(weight_decay) : gradient;
+  if (momentum == 0.0f)
+    return {{parameter, parameter - direction * state->learning_rate}};
+  const auto &ps = parameters();
+  const auto &buffer = buffers[std::find(ps.begin(), ps.end(), parameter) - ps.begin()];
+  // A zero buffer makes the first step b = 0 * momentum + d, PyTorch's initial
+  // clone of d except that a -0 becomes +0.
+  auto next = buffer * tensor(momentum) + direction;
+  direction = nesterov ? direction + next * tensor(momentum) : next;
+  return {{buffer, next}, {parameter, parameter - direction * state->learning_rate}};
 }
 
 struct Adam::State : detail::LearningRateState {

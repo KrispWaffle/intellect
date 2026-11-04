@@ -350,8 +350,16 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   gradient is now exactly 0, including at ties. Its backward graph omits the
   max tie mask, tie-count sum and division; ordinary max gradients still split
   ties evenly.
-- `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
-  Parameters must be distinct ARRAY tensors. `adam.exp_avg()` and
+- `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
+  `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
+  Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with
+  `dampening=0` and has no dampening parameter, so its positional order differs
+  from PyTorch's, which puts `dampening` before `weight_decay`. Momentum and
+  weight decay must be finite and nonnegative. Weight decay adds
+  `weight_decay * p` to the gradient. Momentum keeps one buffer per parameter,
+  `b = momentum * b + d`, and steps by `b`, or by `d + momentum * b` with
+  `nesterov`. `sgd.momentum_buffer()` returns the buffers, empty without
+  momentum. Momentum 0 and weight decay 0 keep plain SGD's graph. `adam.exp_avg()` and
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
 - `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
   is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
@@ -400,7 +408,7 @@ for (int i = 0; i < steps; i++) {
 
 The step is a set of single-output kernels compiled once: one for the loss,
 one per gradient, one for the clipping scale when clipping is on, and one per
-updated buffer (Adam has three per parameter).
+updated buffer (Adam has three per parameter, SGD with momentum two).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
 ran, because a kernel's output may not alias its inputs. The learning rate and
