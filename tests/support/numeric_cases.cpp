@@ -1222,4 +1222,40 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   }
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
+
+  auto logistic = [](double x) { return 1 / (1 + std::exp(-x)); };
+  const double beta = std::sqrt(2 / std::acos(-1.0)), kappa = 0.044715;
+  auto gelu = [=](double x) { return 0.5 * x * (1 + std::tanh(beta * (x + kappa * x * x * x))); };
+  auto float32_square_overflows = [](double x) {
+    return std::isinf(static_cast<float>(x) * static_cast<float>(x));
+  };
+  struct Activation {
+    std::string name;
+    Unary op;
+    std::function<double(double)> value, derivative;
+  };
+  const Activation activations[] = {
+      {"sigmoid", nn::sigmoid, logistic,
+       [=](double x) { return logistic(x) * (1 - logistic(x)); }},
+      {"silu", nn::silu, [=](double x) { return x * logistic(x); },
+       [=](double x) { return logistic(x) * (1 + x * (1 - logistic(x))); }},
+      {"gelu_tanh", nn::gelu_tanh, gelu, [=](double x) {
+         if (float32_square_overflows(x))
+           return std::numeric_limits<double>::quiet_NaN();
+         double t = std::tanh(beta * (x + kappa * x * x * x));
+         return 0.5 * (1 + t) + 0.5 * x * (1 - t * t) * beta * (1 + 3 * kappa * x * x);
+       }},
+  };
+  for (const auto &a : activations) {
+    add(a.name + "_specials", {wide}, forward(a.op),
+        each([f = a.value](double x, double) { return f(x); }), true);
+    add(a.name + "_grad", {wide, upstream}, input_gradient(a.op),
+        each([f = a.derivative](double x, double w) { return w * f(x); }), true);
+    if (a.value(0) == 0)
+      add(a.name + "_signed_zero", {zeros},
+          [op = a.op](const Tensors &t) { return tensor(1.0f) / op(t[0]); },
+          each([f = a.value](double x, double) { return 1 / f(x); }), true);
+    add(a.name + "_empty", {empty}, forward(a.op), each([](double x, double) { return x; }),
+        false);
+  }
 }

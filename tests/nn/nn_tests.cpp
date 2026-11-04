@@ -116,7 +116,10 @@ void source_only() {
   expect_throw([&] { generate(log(x), g); }, "asm log");
   for (const auto &[name, expression] : {std::pair{"softmax", nn::softmax(x)},
                                          std::pair{"logsumexp", nn::logsumexp(x)},
-                                         std::pair{"tanh", tanh(x)}}) {
+                                         std::pair{"tanh", tanh(x)},
+                                         std::pair{"sigmoid", nn::sigmoid(x)},
+                                         std::pair{"silu", nn::silu(x)},
+                                         std::pair{"gelu_tanh", nn::gelu_tanh(x)}}) {
     try {
       generate(expression, g);
       check(false, std::string("asm ") + name + " did not throw");
@@ -158,6 +161,9 @@ void errors() {
   expect_throw([&] { abs(nullptr); }, "abs of null");
   expect_throw([&] { tanh(nullptr); }, "tanh of null");
   expect_throw([&] { clamp(nullptr, 0.0f, 1.0f); }, "clamp of null");
+  expect_throw([&] { nn::sigmoid(nullptr); }, "sigmoid of null");
+  expect_throw([&] { nn::silu(nullptr); }, "silu of null");
+  expect_throw([&] { nn::gelu_tanh(nullptr); }, "gelu_tanh of null");
   expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
   expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
   expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
@@ -204,6 +210,8 @@ void autograd() {
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
   gradcheck("abs/tanh", {a}, sum(abs(a) * tanh(a) + tanh(a * b)));
   gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
+  gradcheck("sigmoid/silu/gelu_tanh", {a},
+            sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b)));
   gradcheck("relu", {a}, sum(relu(a) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));

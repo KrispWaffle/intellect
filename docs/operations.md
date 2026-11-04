@@ -131,6 +131,33 @@ Each step rounds in float32, and `exp` and `log` round as described above, so
 results can differ by an ulp or so between backends. The tests hold C, LLVM and
 CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
+## Activations
+
+`nn::sigmoid(x)`, `nn::silu(x)` and `nn::gelu_tanh(x)` are elementwise
+expressions of `exp`, `tanh`, `where` and arithmetic. They run on C, LLVM IR
+and CUDA, and the x86 assembly backend rejects them like `exp`.
+
+- `sigmoid(x)` is `1 / (1 + exp(-x))`. It is computed as `1 / (1 + e)` for
+  `x >= 0` and `e / (1 + e)` for `x < 0`, with `e = exp(-|x|)`. `e` stays in
+  `(0, 1]`, so no forward or backward step overflows for any finite `x`. Large
+  negative values give `+0` or a subnormal, large positive values give 1, and
+  the gradient there is 0. `sigmoid(-inf)` is 0 and `sigmoid(inf)` is 1.
+- `silu(x)` is `x * sigmoid(x)`. As in PyTorch, `silu(-inf)` is NaN
+  (`-inf * 0`) and the gradient is NaN at both infinities. Unlike PyTorch, the
+  gradient is also not finite when the float32 product of `x` and the upstream
+  gradient overflows, which for an upstream gradient near 1 takes `|x|` near
+  `FLT_MAX`.
+- `gelu_tanh(x)` is `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, which
+  is PyTorch's `gelu(x, approximate="tanh")`. Large positive values return `x`
+  and large negative values return `-0`. As in PyTorch, `gelu_tanh(-inf)` is
+  NaN and the gradient is NaN at both infinities. The gradient is also NaN
+  once the float32 `x * x` overflows (`|x|` above about `1.8e19`), as in
+  PyTorch's float32 kernel.
+
+NaN inputs give NaN values and gradients. Each step rounds in float32, and
+`exp` and `tanh` round as described above. The tests hold C, LLVM and CUDA
+within `1e-6 * max(1, |reference|)` of float64 formulas.
+
 ## Shape operations
 
 - `reshape(a, shape)` keeps the row-major element order. One dimension may be

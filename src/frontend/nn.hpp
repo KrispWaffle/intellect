@@ -27,6 +27,15 @@ TensorPtr softmax(const TensorPtr &x, int axis = -1);
 // PyTorch, a row holding NaN gives NaN, otherwise an all -inf row gives -inf and
 // a row holding +inf gives +inf. An empty axis gives -inf.
 TensorPtr logsumexp(const TensorPtr &x, int axis = -1, bool keepdims = false);
+// 1 / (1 + exp(-x)), evaluated through exp(-|x|) so that no forward or
+// backward step overflows for finite x.
+TensorPtr sigmoid(const TensorPtr &x);
+// x * sigmoid(x). Its gradient is not finite once x times the upstream
+// gradient overflows float32.
+TensorPtr silu(const TensorPtr &x);
+// 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
+// gelu(approximate="tanh"). Its gradient is NaN once x * x overflows float32.
+TensorPtr gelu_tanh(const TensorPtr &x);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
