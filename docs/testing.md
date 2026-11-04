@@ -195,10 +195,15 @@ that the helpers reject bad registrations and set the documented properties.
 - `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
   with and without optimization. Each group compiles its kernels at `-O2` and
   links them with the generated C driver, compiled at `-O0` because it only
-  compares bits. It compares every output bit-for-bit against a host reference
-  (any NaN matches NaN). It checks output bounds and unchanged inputs, calls
-  empty kernels with NULL buffers, and checks callee-saved registers and the
-  stack pointer through a raw ABI harness for assembly.
+  compares outputs. It compares every output bit-for-bit against a host reference
+  (any NaN matches NaN). Cases that call `exp` or `log` match a float64
+  reference within `1e-6 * max(1, |reference|)` instead, with NaN and
+  infinities still exact, because each math library rounds those functions its
+  own way; the assembly groups check that the assembly backend rejects them
+  with an error naming the C and LLVM backends. It checks output bounds and
+  unchanged inputs, calls empty kernels with NULL buffers, and checks
+  callee-saved registers and the stack pointer through a raw ABI harness for
+  assembly.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the

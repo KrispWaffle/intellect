@@ -12,7 +12,14 @@ struct NumericCase {
   Hosts inputs; // one array input each, passed to build in this order
   std::function<TensorPtr(const Tensors &)> build;
   std::function<HostTensor(const Hosts &)> ref;
+  // 0 compares bits. A case that calls exp or log sets math_library_tolerance:
+  // each math library rounds them its own way, and the x86 assembly backend,
+  // which has none, rejects the case.
+  float tolerance = 0;
 };
+
+// nn_tests' tolerance for exp and log; see host_matches.
+constexpr float math_library_tolerance = 1e-6f;
 
 std::vector<NumericCase> numeric_cases();
 #endif

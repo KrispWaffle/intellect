@@ -4,6 +4,8 @@
 // Independent numeric reference: computes shapes and indices without library helpers.
 
 #include "frontend/tensor.hpp"
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +105,19 @@ inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b)
 }
 
 inline HostTensor host_scalar(float value) { return {{}, {value}}; }
+
+// Tolerance 0 compares bits, with any NaN matching any NaN. Otherwise NaN and
+// infinities must still match exactly, and a finite value may differ by
+// tolerance * max(1, |want|), the nn_tests rule. Zero signs are then not
+// compared.
+inline bool host_matches(float got, float want, float tolerance) {
+  if (std::isnan(want))
+    return std::isnan(got);
+  if (tolerance == 0 || std::isinf(want))
+    return std::bit_cast<uint32_t>(got) == std::bit_cast<uint32_t>(want);
+  double scale = std::max(1.0, std::fabs(static_cast<double>(want)));
+  return std::fabs(static_cast<double>(got) - want) <= tolerance * scale;
+}
 
 // NaN in either operand gives NaN; on a tie the right-hand value wins, so
 // min(+0, -0) is -0 and min(-0, +0) is +0.

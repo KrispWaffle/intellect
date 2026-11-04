@@ -47,6 +47,7 @@ static void composed_cases(std::vector<NumericCase> &cases);
 static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
 static void gather_cases(std::vector<NumericCase> &cases);
+static void math_library_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -428,6 +429,7 @@ std::vector<NumericCase> numeric_cases() {
   movement_cases(cases);
   random_cases(cases);
   gather_cases(cases);
+  math_library_cases(cases);
   return cases;
 }
 
@@ -1011,4 +1013,45 @@ static void gather_cases(std::vector<NumericCase> &cases) {
   add("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}}, lookup(0), lookup_ref(0));
   add("grad_empty_table", {{{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}},
       table_grad({0, 3}, 0), table_grad_ref(0, 0));
+}
+
+// References are float64, rounded once to float32.
+static void math_library_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000005);
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref),
+                     math_library_tolerance});
+  };
+  auto each = [](double (*f)(double, double)) {
+    return [f](const Hosts &h) {
+      HostTensor out = h[0];
+      for (size_t i = 0; i < out.values.size(); i++)
+        out.values[i] = static_cast<float>(f(h[0].values[i], h.size() > 1 ? h[1].values[i] : 0.0));
+      return out;
+    };
+  };
+  auto input_gradient = [](TensorPtr (*op)(const TensorPtr &)) {
+    return [op](const Tensors &t) { return gradients(sum(op(t[0]) * t[1]), {t[0]})[0]; };
+  };
+  HostTensor exps{{14}, {-inf, -110.0f, -100.0f, -1.0f, -0.0f, 0.0f, tiny, 0.5f, 1.0f, 10.0f,
+                         88.0f, 89.0f, inf, nan}};
+  HostTensor exp_upstream{{14}, {1.0f, 2.0f, -1.5f, 0.75f, -0.0f, 1.0f, -2.0f, 0.25f, -1.0f,
+                                 0.5f, 1.25f, 0.0f, -0.5f, 1.0f}};
+  add("exp_specials", {exps}, [](const Tensors &t) { return exp(t[0]); },
+      each([](double x, double) { return std::exp(x); }));
+  // The gradient multiplies by the float32 exp, so 0 times an overflowed exp is NaN.
+  add("exp_grad", {exps, exp_upstream}, input_gradient(exp),
+      each([](double x, double w) { return w * static_cast<float>(std::exp(x)); }));
+  HostTensor logs{{13}, {-inf, -1.0f, -tiny, -0.0f, 0.0f, tiny, 0.5f, 1.0f, 2.0f, 1e30f,
+                         FLT_MAX, inf, nan}};
+  HostTensor log_upstream{{13}, {1.0f, -1.0f, 2.0f, 1.0f, -1.0f, 0.5f, -0.0f, 3.0f, -2.0f, 1.0f,
+                                 0.25f, 1.0f, 1.0f}};
+  add("log_specials", {logs}, [](const Tensors &t) { return log(t[0]); },
+      each([](double x, double) { return std::log(x); }));
+  // The gradient w / x calls no math library, so it is exact and runs on every backend.
+  cases.push_back({"log_grad", {logs, log_upstream}, input_gradient(log),
+                   each([](double x, double w) { return w / x; })});
 }

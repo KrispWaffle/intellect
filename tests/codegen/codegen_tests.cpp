@@ -262,6 +262,16 @@ static int same_bits(uint32_t got, uint32_t want) {
   return want_nan ? got_nan : got == want;
 }
 
+/* Mirrors host_matches in tests/support/reference.hpp. */
+static int matches(uint32_t got, uint32_t want, double tolerance) {
+  float g, w; double difference, scale;
+  if (tolerance == 0 || (want & 0x7f800000u) == 0x7f800000u) return same_bits(got, want);
+  memcpy(&g, &got, 4); memcpy(&w, &want, 4);
+  difference = (double)g - (double)w;
+  scale = w < 0 ? -(double)w : (double)w;
+  return (difference < 0 ? -difference : difference) <= tolerance * (scale > 1 ? scale : 1);
+}
+
 static void prepare(float **storage, const uint32_t **bits, const unsigned long *sizes, int nargs) {
   int j; unsigned long i; uint32_t g = GUARD;
   for (j = 0; j < nargs; j++) {
@@ -271,7 +281,8 @@ static void prepare(float **storage, const uint32_t **bits, const unsigned long 
 }
 
 static int verify(const char *name, float **storage, const uint32_t **bits,
-                  const unsigned long *sizes, int nargs, const uint32_t *expect) {
+                  const unsigned long *sizes, int nargs, const uint32_t *expect,
+                  double tolerance) {
   int bad = 0, j; unsigned long i; uint32_t u;
   for (j = 0; j < nargs; j++) {
     memcpy(&u, storage[j], 4);
@@ -285,7 +296,7 @@ static int verify(const char *name, float **storage, const uint32_t **bits,
   j = nargs - 1;
   for (i = 0; i < sizes[j]; i++) {
     memcpy(&u, storage[j] + i + 1, 4);
-    if (!same_bits(u, expect[i])) {
+    if (!matches(u, expect[i], tolerance)) {
       if (bad < 4) printf("FAIL %s: out[%lu] = 0x%08x expected 0x%08x\n", name, i, (unsigned)u, (unsigned)expect[i]);
       bad++;
     }
@@ -379,6 +390,18 @@ static bool check_bindings(const NumericCase &c, const HostTensor &expected,
   return failures == before;
 }
 
+// The x86 assembly backend has no math library, so it rejects a case that calls exp or log.
+static void check_math_rejection(const NumericCase &c, const Tensors &inputs,
+                                 const GenerateOptions &options, const std::string &tag) {
+  try {
+    generate(c.build(inputs), options);
+    check(false, tag + ": the assembly backend accepted exp or log");
+  } catch (const std::exception &e) {
+    check(contains(e.what(), "use the C or LLVM backend"),
+          tag + ": the rejection names the C and LLVM backends, got: " + e.what());
+  }
+}
+
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expected,
                         bool optimize, const std::filesystem::path &root, int block) {
@@ -388,6 +411,10 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   Tensors inputs;
   for (const auto &input : c.inputs)
     inputs.push_back(array(input.shape, input.values));
+  if (is_asm(g) && c.tolerance) {
+    check_math_rejection(c, inputs, options_for(g.backend, name, optimize, g.abi), tag);
+    return;
+  }
   GeneratedKernel k;
   try {
     k = generate(c.build(inputs), options_for(g.backend, name, optimize, g.abi));
@@ -442,7 +469,10 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   b << "};\n    const unsigned long sizes[] = {";
   for (size_t i = 0; i < nargs; i++) b << (i ? ", " : "") << k.bindings[i].numel << "ul";
   b << "};\n";
-  std::string verify_call = "verify(\"" + name + "\", storage, bits, sizes, " + std::to_string(nargs) + ", e)";
+  char tolerance[32];
+  std::snprintf(tolerance, sizeof tolerance, "%.9g", c.tolerance);
+  std::string verify_call = "verify(\"" + name + "\", storage, bits, sizes, " +
+                            std::to_string(nargs) + ", e, " + tolerance + ")";
   b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
   b << "    " << name << "(";
   for (size_t i = 0; i < nargs; i++)
@@ -1395,6 +1425,8 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::SUB: f[pc] = in(0)-in(1); break;
     case Op::MUL: f[pc] = in(0)*in(1); break;
     case Op::DIV: f[pc] = in(0)/in(1); break;
+    case Op::EXP: f[pc] = std::exp(in(0)); break;
+    case Op::LOG: f[pc] = std::log(in(0)); break;
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
     case Op::WHERE: f[pc] = in(0) != 0.0f ? in(1) : in(2); break;
@@ -1428,7 +1460,8 @@ static void test_numeric_ir() {
       check(out->shape == expected.shape, tag + ": shape");
       auto got = interpret(linearize_tensor(out, opt), expected.values.size());
       for (size_t i = 0; i < got.size(); i++)
-        check(same_float(got[i], expected.values[i]), tag + ": value " + std::to_string(i));
+        check(host_matches(got[i], expected.values[i], c.tolerance),
+              tag + ": value " + std::to_string(i));
     }
   }
 }
@@ -1507,8 +1540,13 @@ static void test_cpu_schedules() {
           semantic.linearize(forced.plan);
           auto got = interpret(semantic, expected.values.size());
           for (size_t i = 0; i < got.size(); i++)
-            check(same_float(got[i], expected.values[i]), wtag + ": scalar semantics " + std::to_string(i));
+            check(host_matches(got[i], expected.values[i], c.tolerance),
+                  wtag + ": scalar semantics " + std::to_string(i));
         }
+      }
+      if (c.tolerance) {
+        check_math_rejection(c, inputs, options_for(genType::ASM, "blk", opt), c.name);
+        continue;
       }
       auto native_asm = generate(c.build(inputs), options_for(genType::ASM, "blk", opt));
       check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");

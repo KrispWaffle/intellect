@@ -23,6 +23,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
+# Kernels call expf and logf, which glibc keeps in libm; Windows C runtimes have no libm.
+MATH_LIBRARY = [] if os.name == "nt" else ["-lm"]
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
 MARKER_TEXT = "created by tools/run_tests.py\n"
@@ -83,7 +85,7 @@ def run_group(report, group, cc, flags, sources, workdir):
     """Compile one group's kernels at -O2 with its driver at -O0, then run it.
 
     The generated driver is one main() with a block per case that only compares
-    bits. Optimizing it took clang 18 longer than compiling every kernel.
+    outputs. Optimizing it took clang 18 longer than compiling every kernel.
     """
     exe = workdir / ("run" + EXE)
     display = f"(cd {workdir}) {show([cc, *flags])} -O2 driver.o " \
@@ -95,7 +97,7 @@ def run_group(report, group, cc, flags, sources, workdir):
             response = Path(scratch) / "args.rsp"
             # GCC and Clang's GNU drivers need backslash escaping, not shell quoting.
             lines = []
-            for arg in [*flags, "-O2", driver, *sources, "-o", exe.name]:
+            for arg in [*flags, "-O2", driver, *sources, *MATH_LIBRARY, "-o", exe.name]:
                 escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"')
                 lines.append('"' + escaped + '"\n')
             response.write_text("".join(lines), encoding="utf-8")
