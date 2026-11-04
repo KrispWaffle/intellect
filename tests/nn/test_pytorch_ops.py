@@ -38,9 +38,9 @@ class Op(NamedTuple):
 FLOAT32_ULP_AT_1 = 2.0 ** -23
 
 
-def math_library(reference):
-    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
-              gradient_tolerance=4 * FLOAT32_ULP_AT_1)
+def math_library(reference, ulps=4):
+    return Op(reference, forward_tolerance=ulps * FLOAT32_ULP_AT_1,
+              gradient_tolerance=ulps * FLOAT32_ULP_AT_1)
 
 
 OPS = {
@@ -64,8 +64,8 @@ OPS = {
                 gradient_tolerance=0.0),
     "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
                            gradient_tolerance=0.0),
-    "tanh": math_library(torch.tanh),
-    "sigmoid": math_library(torch.sigmoid),
+    "tanh": math_library(torch.tanh, ulps=1),
+    "sigmoid": math_library(torch.sigmoid, ulps=2),
     "silu": math_library(torch.nn.functional.silu),
     "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
 }

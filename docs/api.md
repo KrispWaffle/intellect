@@ -319,7 +319,9 @@ zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
-outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds.
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
+a finite upstream gradient. As with `relu`, an infinite upstream gradient times
+the 0 mask gives NaN, where PyTorch gives 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
 `where` sends the gradient only to the selected value, with zero gradient for

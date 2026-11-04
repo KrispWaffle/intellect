@@ -209,8 +209,9 @@ the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.
 `nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
 of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
-`nn::sigmoid`, `nn::silu` and `nn::gelu_tanh` cannot overflow for finite inputs
-and follow PyTorch on infinities and NaN; see
+`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu` and
+`nn::gelu_tanh` follow PyTorch on infinities and NaN, and the `silu` and
+`gelu_tanh` gradients turn NaN at extreme finite inputs; see
 [activations](docs/operations.md#activations).
 
 ## JIT a function

@@ -393,7 +393,7 @@ static void check_assembly_rejects_math(const NumericCase &c, const Tensors &inp
                                  const GenerateOptions &options, const std::string &tag) {
   try {
     generate(c.build(inputs), options);
-    check(false, tag + ": the assembly backend accepted exp or log");
+    check(false, tag + ": the assembly backend accepted a math-library op");
   } catch (const std::exception &e) {
     check(contains(e.what(), "use the C or LLVM backend"),
           tag + ": the rejection names the C and LLVM backends, got: " + e.what());
