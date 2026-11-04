@@ -35,9 +35,9 @@ class Op(NamedTuple):
 
 OPS = {
     "gather": Op(lambda table, ids: take(table, ids, 0),
-                 forward_tolerance=0.0, gradient_tolerance=2.5e-7),
+                 forward_tolerance=0.0, gradient_tolerance=1e-7),
     "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
-                             forward_tolerance=0.0, gradient_tolerance=2.5e-7),
+                             forward_tolerance=0.0, gradient_tolerance=1e-7),
 }
 
 
