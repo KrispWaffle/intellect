@@ -81,11 +81,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   if (!known_abi(abi))
     throw std::runtime_error("codegen: unsupported x86 ABI value " +
                              std::to_string(static_cast<int>(abi)));
-  for (auto &u : lin.iops)
-    if (u->op == Op::EXP || u->op == Op::LOG)
-      throw std::runtime_error("codegen: the x86 assembly backend does not "
-                               "support " + op_to_str(u->op) +
-                               "; use the C or LLVM backend");
   reset();
   slots.clear();
   buffer_slots.clear();
@@ -300,7 +295,16 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
 
-    default: {
+    case Op::EXP:
+    case Op::LOG:
+      throw std::runtime_error("codegen: the x86 assembly backend does not "
+                               "support " + op_to_str(u->op) +
+                               "; use the C or LLVM backend");
+
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV: {
       const char *inst = u->op == Op::ADD   ? "addss "
                          : u->op == Op::SUB ? "subss "
                          : u->op == Op::MUL ? "mulss "
@@ -310,6 +314,17 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }
+
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
+      throw std::logic_error("x86: " + op_to_str(u->op) +
+                             " is not a kernel instruction");
     }
   }
 

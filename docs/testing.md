@@ -180,7 +180,11 @@ that the helpers reject bad registrations and set the documented properties.
 
 - `unit`: in-process assertions on the API, bindings and ownership, rejected
   shapes/names/IR, lowering lifetime, `render` compatibility and source hygiene.
-  This also generates the numeric test inputs as a CTest setup fixture.
+  For every `Op`, each renderer (C, LLVM, both assembly ABIs and CUDA) renders
+  it with its own operand count or throws, and never renders it as DIV. The
+  library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
+  new `Op` fails the build until every renderer switch and `value_arity` name
+  it. This also generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
   `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
   300-second timeouts. Generation cases use 20000-step graphs, emit all three
