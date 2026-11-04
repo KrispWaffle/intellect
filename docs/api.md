@@ -351,7 +351,15 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   max tie mask, tie-count sum and division; ordinary max gradients still split
   ties evenly.
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
-  Parameters must be distinct ARRAY tensors.
+  Parameters must be distinct ARRAY tensors. `adam.exp_avg()` and
+  `adam.exp_avg_sq()` return the moment arrays in parameter order.
+- `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)` and
+  `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` return the learning
+  rate after `step` completed updates. They are the closed forms of PyTorch's
+  `LinearLR` and `CosineAnnealingLR`, computed in double. Assign the result to
+  `optim.lr` before each step. A warmup followed by cosine annealing, like
+  `SequentialLR(LinearLR, CosineAnnealingLR, milestones=[warmup])`, is
+  `step < warmup ? linear_lr(lr, step, warmup, f) : cosine_annealing_lr(lr, step - warmup, t_max)`.
 
 `optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
 step: it computes the loss, every gradient and every update, writes the new

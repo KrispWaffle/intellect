@@ -146,4 +146,39 @@ cost more than the existing host path. Measure warmed complete calls in the
 target environment, and include explicit checkpoint costs when the application
 needs a checkpoint every step.
 
+## Optimizers and PyTorch
+
+Each optimizer feature runs the same way under `Optimizer::compile` and
+`compile_resident`, on CPU/C and CUDA, and its state survives host checkpoints.
+Two tests in `tests/nn` check this on a ReLU MLP with softmax cross-entropy, the
+model the examples train.
+
+- `nn.optimizer_exact` and `nn.optimizer_exact.cuda` are the main gate, with
+  tolerance 0. Host and resident steps give the same bits. A run that exports
+  a checkpoint, discards its step and compiles a new one on either path resumes
+  bit for bit, and `upload_state()` after three steps resumes from the
+  checkpoint. On a linear model, whose gradients are its inputs exactly, every
+  step matches a scalar float32 replay of PyTorch's documented update, so a
+  formula error fails without PyTorch installed.
+- `nn.pytorch_optimizers` and `nn.pytorch_optimizers.cuda` replay 20 updates
+  with float32 `torch.optim` (`foreach=False`, `fused=False`, TF32 off) from the
+  same initial weights and batches. Each run switches between the host and
+  resident paths through a host checkpoint. Every step's parameters, optimizer
+  state, learning rate and loss must be within `rtol=1e-5, atol=5e-7`. That is
+  tighter than the `rtol=2e-4, atol=2e-6` of the `mlp` workload in
+  `examples/compare_pytorch.py`, because the observed errors were far below
+  that. The script prints the largest absolute and relative error at every
+  step and the share of the bar each case uses; `--rtol`, `--atol` and
+  `--loss-atol` override the bar. It exits 77 when the configured Python has no
+  PyTorch. The PyTorch reference always runs on CPU.
+
+| intellect | PyTorch reference |
+|---|---|
+| `nn::SGD(params, lr)` | `torch.optim.SGD(params, lr)` |
+| `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
+| `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
+
+The schedule helpers use the closed forms in double. PyTorch steps its
+schedulers with a recursive form that is equal in exact arithmetic.
+
 [Back to the API guide](api.md)

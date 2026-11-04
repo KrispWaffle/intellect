@@ -1,0 +1,446 @@
+// Optimizer trajectories on the ReLU MLP with softmax cross-entropy that the
+// examples train. By default it runs exact checks (tolerance 0): runs that must
+// agree bit for bit, and a linear model against a scalar formula reference.
+// --trajectory writes every step's loss, learning rate, parameters and
+// optimizer state for test_pytorch_optimizers.py.
+#include "intellect.hpp"
+#include "support/check.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fs = std::filesystem;
+using nn::TensorPtr;
+
+namespace {
+constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
+
+struct Config {
+  std::string name, optimizer = "sgd";
+  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+  // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
+  int warmup = 0, t_max = 0;
+  float start_factor = 1.0f, eta_min = 0.0f;
+};
+
+// Cases the PyTorch cross-check replays; the exact checks also use them.
+std::vector<Config> cases() {
+  return {
+      {.name = "sgd", .optimizer = "sgd", .lr = 0.1f},
+      {.name = "adam", .optimizer = "adam", .lr = 0.01f},
+      {.name = "sgd-warmup-cosine", .optimizer = "sgd", .lr = 0.2f, .warmup = 4, .t_max = 16,
+       .start_factor = 0.25f, .eta_min = 0.02f},
+      {.name = "adam-warmup-cosine", .optimizer = "adam", .lr = 0.02f, .warmup = 5,
+       .t_max = 15, .start_factor = 0.1f, .eta_min = 0.002f},
+  };
+}
+
+void describe(std::ostream &out, const Config &c) {
+  out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
+      << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
+      << ",\"eps\":" << c.eps << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
+      << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
+      << ",\"updates\":" << updates << '}';
+}
+
+float learning_rate(const Config &c, int step) {
+  if (c.t_max == 0) return c.lr;
+  return step < c.warmup ? nn::linear_lr(c.lr, step, c.warmup, c.start_factor)
+                         : nn::cosine_annealing_lr(c.lr, step - c.warmup, c.t_max, c.eta_min);
+}
+
+std::vector<float> uniform(std::uint32_t seed, size_t count, float scale) {
+  std::vector<float> result(count);
+  for (float &value : result) {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    value = scale * (static_cast<float>(seed >> 8) * 0x1p-23f - 1.0f);
+  }
+  return result;
+}
+
+struct Run {
+  bool resident = false;
+  // Before this call, export a host checkpoint, discard the step and compile
+  // a new one, on the other path when switch_path is set.
+  int checkpoint_at = -1;
+  bool switch_path = false;
+  // Download and record state after every call instead of only at the end.
+  bool every_step = false;
+  // Train linear_model() instead of the MLP.
+  bool linear = false;
+  // Resident only: export a checkpoint before this call, run three calls, then
+  // upload_state() to discard them and continue from the checkpoint.
+  int rewind_at = -1;
+};
+
+// sum(p * xp) + sum(q * xq): each gradient is its input exactly, so formula()
+// can replay the optimizers on the host.
+constexpr int linear_p = 5, linear_q = 3;
+std::vector<float> linear_inputs(int calls) {
+  return uniform(0x99u, size_t(calls) * (linear_p + linear_q), 1.0f);
+}
+
+// Named series in a fixed order; each row is one recorded call.
+struct Trajectory {
+  struct Series {
+    std::string name;
+    std::vector<int> shape;
+    std::vector<std::vector<float>> rows;
+  };
+  std::vector<Series> series;
+  int calls = 0;
+
+  Series &at(const std::string &name, const std::vector<int> &shape) {
+    for (auto &item : series)
+      if (item.name == name) return item;
+    return series.emplace_back(Series{name, shape, {}});
+  }
+};
+
+class Trainer {
+public:
+  explicit Trainer(CompileOptions options) : options(std::move(options)) {}
+
+  Trajectory train(const Config &c, const Run &run, const fs::path &data = {}) const {
+    const int calls = updates;
+    const auto batches = uniform(0x1234567u, size_t(calls) * rows * features, 1.0f);
+    std::vector<float> labels(size_t(calls) * rows);
+    for (size_t i = 0; i < labels.size(); ++i)
+      labels[i] = static_cast<float>((i * 7 + i / rows) % classes);
+    auto x = zeros({rows, features});
+    auto y = zeros({rows});
+    auto w1 = tensor({features, hidden}, uniform(0x51u, features * hidden, 0.5f));
+    auto b1 = tensor({hidden}, uniform(0x52u, hidden, 0.1f));
+    auto w2 = tensor({hidden, classes}, uniform(0x53u, hidden * classes, 0.5f));
+    auto b2 = tensor({classes}, uniform(0x54u, classes, 0.1f));
+    std::vector<std::string> names{"w1", "b1", "w2", "b2"};
+    std::vector<TensorPtr> parameters{w1, b1, w2, b2};
+    auto loss = nn::sparse_categorical_crossentropy(matmul(relu(matmul(x, w1) + b1), w2) + b2, y);
+    auto xp = zeros({linear_p}), xq = zeros({linear_q});
+    const auto inputs = linear_inputs(calls);
+    if (run.linear) {
+      names = {"p", "q"};
+      parameters = {tensor({linear_p}, uniform(0x61u, linear_p, 0.5f)),
+                    tensor({linear_q}, uniform(0x62u, linear_q, 0.5f))};
+      loss = sum(parameters[0] * xp) + sum(parameters[1] * xq);
+    }
+    if (!data.empty()) {
+      write(data / "batches.f32", batches);
+      write(data / "labels.f32", labels);
+      for (size_t i = 0; i < parameters.size(); ++i)
+        write(data / ("initial." + names[i] + ".f32"), parameters[i]->values());
+    }
+
+    std::unique_ptr<nn::Optimizer> optimizer;
+    float *lr = nullptr;
+    nn::Adam *adam = nullptr;
+    if (c.optimizer == "sgd") {
+      auto sgd = std::make_unique<nn::SGD>(parameters, c.lr);
+      lr = &sgd->lr;
+      optimizer = std::move(sgd);
+    } else if (c.optimizer == "adam") {
+      auto created = std::make_unique<nn::Adam>(parameters, c.lr, c.b1, c.b2, c.eps);
+      lr = &created->lr;
+      adam = created.get();
+      optimizer = std::move(created);
+    } else throw std::invalid_argument("unknown optimizer: " + c.optimizer);
+    std::vector<std::pair<std::string, TensorPtr>> state;
+    for (size_t i = 0; i < parameters.size(); ++i) {
+      state.emplace_back(names[i], parameters[i]);
+      if (adam) {
+        state.emplace_back("exp_avg." + names[i], adam->exp_avg()[i]);
+        state.emplace_back("exp_avg_sq." + names[i], adam->exp_avg_sq()[i]);
+      }
+    }
+
+    std::optional<nn::TrainStep> host;
+    std::optional<nn::ResidentTrainStep> resident;
+    auto enter = [&](bool use_resident) {
+      if (use_resident) resident.emplace(nn::compile_resident(*optimizer, loss, options));
+      else host.emplace(optimizer->compile(loss, options));
+    };
+    Trajectory result;
+    result.calls = calls;
+    bool rewound = false;
+    auto record = [&] {
+      if (resident) resident->download_state();
+      for (const auto &[name, value] : state) {
+        auto &series = result.at(name, value->shape);
+        series.rows.emplace_back(value->values().begin(), value->values().end());
+      }
+      if (adam) result.at("step", {}).rows.push_back({static_cast<float>(adam->steps())});
+    };
+    bool on_resident = run.resident;
+    enter(on_resident);
+    for (int call = 0; call < calls; ++call) {
+      if (call == run.checkpoint_at) {
+        if (resident) resident->download_state();
+        resident.reset();
+        host.reset();
+        if (run.switch_path) on_resident = !on_resident;
+        enter(on_resident);
+      }
+      if (run.rewind_at >= 0 && !rewound && call == run.rewind_at + 3) {
+        resident->upload_state();
+        rewound = true;
+        call = run.rewind_at;
+        for (auto &series : result.series) series.rows.resize(call);
+      }
+      if (run.rewind_at >= 0 && !rewound && call == run.rewind_at) resident->download_state();
+      const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
+      std::copy_n(input, linear_p, xp->values().begin());
+      std::copy_n(input + linear_p, linear_q, xq->values().begin());
+      std::copy_n(batches.begin() + size_t(call) * rows * features, rows * features,
+                  x->values().begin());
+      std::copy_n(labels.begin() + size_t(call) * rows, rows, y->values().begin());
+      *lr = learning_rate(c, call);
+      const float value = resident ? (*resident)() : (*host)();
+      result.at("loss", {}).rows.push_back({value});
+      result.at("lr", {}).rows.push_back({*lr});
+      if (run.every_step) record();
+    }
+    if (!run.every_step) record();
+    return result;
+  }
+
+  static void write(const fs::path &path, std::span<const float> values) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    // Little-endian IEEE float32, the interchange format of examples/pytorch_bench.
+    for (float value : values) {
+      const auto bits = std::bit_cast<std::uint32_t>(value);
+      const char bytes[]{static_cast<char>(bits), static_cast<char>(bits >> 8),
+                         static_cast<char>(bits >> 16), static_cast<char>(bits >> 24)};
+      file.write(bytes, sizeof bytes);
+    }
+  }
+
+private:
+  CompileOptions options;
+};
+
+void same_bits(const Trajectory &actual, const Trajectory &expected, const std::string &what) {
+  check(actual.series.size() == expected.series.size(), what + ": series count");
+  for (size_t s = 0; s < actual.series.size(); ++s) {
+    const auto &a = actual.series[s], &e = expected.series[s];
+    check(a.name == e.name && a.shape == e.shape && a.rows.size() == e.rows.size(),
+          what + ": layout of " + e.name);
+    for (size_t r = 0; r < a.rows.size(); ++r) {
+      check(a.rows[r].size() == e.rows[r].size(), what + ": " + e.name + " size");
+      for (size_t i = 0; i < a.rows[r].size(); ++i)
+        check(std::bit_cast<std::uint32_t>(a.rows[r][i]) ==
+                  std::bit_cast<std::uint32_t>(e.rows[r][i]),
+              what + ": " + e.name + " row " + std::to_string(r) + " element " +
+                  std::to_string(i));
+    }
+  }
+}
+
+// torch.optim's documented update, one float32 operation at a time in the
+// graph's order, on linear_model(). Strict floating point keeps it unfused.
+Trajectory formula(const Config &c) {
+  const int calls = updates;
+  const auto inputs = linear_inputs(calls);
+  const std::vector<std::string> names{"p", "q"};
+  std::vector<std::vector<float>> p{uniform(0x61u, linear_p, 0.5f),
+                                    uniform(0x62u, linear_q, 0.5f)};
+  auto m = p, v = p;
+  for (auto *moments : {&m, &v})
+    for (auto &values : *moments) std::fill(values.begin(), values.end(), 0.0f);
+  const bool adam = c.optimizer != "sgd";
+  int t = 0;
+  Trajectory result;
+  result.calls = calls;
+  for (int call = 0; call < calls; ++call) {
+    const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
+    std::vector<std::vector<float>> g{{input, input + linear_p},
+                                      {input + linear_p, input + linear_p + linear_q}};
+    const float lr = learning_rate(c, call);
+    if (adam) ++t;
+    const float c1 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b1), t)));
+    const float c2 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b2), t)));
+    for (size_t k = 0; k < p.size(); ++k)
+      for (size_t i = 0; i < p[k].size(); ++i) {
+        if (!adam) {
+          p[k][i] = p[k][i] - g[k][i] * lr;
+          continue;
+        }
+        m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
+        v[k][i] = v[k][i] * c.b2 + g[k][i] * g[k][i] * (1.0f - c.b2);
+        p[k][i] = p[k][i] - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
+      }
+    result.at("lr", {}).rows.push_back({lr});
+    for (size_t k = 0; k < p.size(); ++k) {
+      result.at(names[k], {int(p[k].size())}).rows.push_back(p[k]);
+      if (adam) {
+        result.at("exp_avg." + names[k], {int(p[k].size())}).rows.push_back(m[k]);
+        result.at("exp_avg_sq." + names[k], {int(p[k].size())}).rows.push_back(v[k]);
+      }
+    }
+    if (adam) result.at("step", {}).rows.push_back({float(t)});
+  }
+  return result;
+}
+
+// Every series of `expected`, bit for bit; the formula has no loss series.
+void same_state(const Trajectory &actual, const Trajectory &expected, const std::string &what) {
+  for (const auto &e : expected.series) {
+    const auto found = std::find_if(actual.series.begin(), actual.series.end(),
+                                    [&](const auto &a) { return a.name == e.name; });
+    check(found != actual.series.end() && found->rows.size() == e.rows.size(),
+          what + ": records " + e.name);
+    for (size_t r = 0; r < e.rows.size(); ++r)
+      for (size_t i = 0; i < e.rows[r].size(); ++i)
+        check(std::bit_cast<std::uint32_t>(found->rows[r][i]) ==
+                  std::bit_cast<std::uint32_t>(e.rows[r][i]),
+              what + ": " + e.name + " row " + std::to_string(r) + " element " +
+                  std::to_string(i));
+  }
+}
+
+void exact_formulas(const Trainer &trainer, const std::string &device) {
+  for (const auto &c : cases())
+    for (bool resident : {false, true})
+      same_state(trainer.train(c, {.resident = resident, .every_step = true, .linear = true}),
+                 formula(c), device + (resident ? " resident " : " host ") + c.name +
+                                 " matches the scalar formula");
+}
+
+void exact_schedules() {
+  check(nn::linear_lr(0.5f, 0, 4, 0.25f) == 0.125f, "linear_lr starts at start_factor");
+  check(nn::linear_lr(0.5f, 4, 4, 0.25f) == 0.5f, "linear_lr reaches end_factor");
+  check(nn::linear_lr(0.5f, 9, 4, 0.25f, 0.5f) == 0.25f, "linear_lr holds after total_steps");
+  check(nn::cosine_annealing_lr(0.5f, 0, 10, 0.125f) == 0.5f, "cosine starts at base_lr");
+  check(nn::cosine_annealing_lr(0.5f, 10, 10, 0.125f) == 0.125f, "cosine reaches eta_min");
+  rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, -1, 4); }, "negative step");
+  rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, 0, 4, 0.0f); }, "zero start_factor");
+  rejects<std::invalid_argument>([] { nn::cosine_annealing_lr(0.5f, 0, 0); }, "zero t_max");
+}
+
+void exact(const Trainer &trainer, const std::string &device) {
+  for (const auto &c : cases()) {
+    const auto host = trainer.train(c, {});
+    same_bits(trainer.train(c, {.resident = true}), host,
+              device + " " + c.name + " resident equals host");
+    same_bits(trainer.train(c, {.checkpoint_at = 7}), host,
+              device + " host " + c.name + " checkpoint resume");
+    same_bits(trainer.train(c, {.resident = true, .checkpoint_at = 7}), host,
+              device + " resident " + c.name + " checkpoint resume");
+    same_bits(trainer.train(c, {.checkpoint_at = 7, .switch_path = true}), host,
+              device + " " + c.name + " host to resident through a checkpoint");
+    same_bits(trainer.train(c, {.resident = true, .checkpoint_at = 7, .switch_path = true}), host,
+              device + " " + c.name + " resident to host through a checkpoint");
+    same_bits(trainer.train(c, {.resident = true, .rewind_at = 7}), host,
+              device + " resident " + c.name + " upload_state discards later steps");
+  }
+}
+
+int trajectory(const Trainer &trainer, const std::string &name, bool resident, int checkpoint_at,
+               const fs::path &out, const std::string &device) {
+  const auto all = cases();
+  const auto found = std::find_if(all.begin(), all.end(),
+                                  [&](const Config &c) { return c.name == name; });
+  if (found == all.end()) throw std::invalid_argument("unknown case: " + name);
+  fs::create_directories(out);
+  const auto result = trainer.train(
+      *found, {.resident = resident, .checkpoint_at = checkpoint_at, .switch_path = true,
+               .every_step = true},
+      out);
+  std::cout << "{\"config\":";
+  describe(std::cout, *found);
+  std::cout << ",\"device\":\"" << device << "\",\"path\":\"" << (resident ? "resident" : "host")
+            << "\",\"checkpoint_at\":" << checkpoint_at << ",\"calls\":" << result.calls
+            << ",\"rows\":" << rows << ",\"features\":" << features << ",\"series\":[";
+  for (size_t s = 0; s < result.series.size(); ++s) {
+    const auto &series = result.series[s];
+    std::vector<float> flat;
+    for (const auto &row : series.rows) flat.insert(flat.end(), row.begin(), row.end());
+    Trainer::write(out / (series.name + ".f32"), flat);
+    std::cout << (s ? "," : "") << "{\"name\":\"" << series.name << "\",\"shape\":[";
+    for (size_t d = 0; d < series.shape.size(); ++d)
+      std::cout << (d ? "," : "") << series.shape[d];
+    std::cout << "],\"rows\":" << series.rows.size() << '}';
+  }
+  std::cout << "]}" << std::endl;
+  return 0;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    fs::path root, out;
+    std::string compiler, selected, path = "host";
+    bool cuda = false, required = false, list = false;
+    int checkpoint_at = 7;
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg == "--work-root" && i + 1 < argc) root = argv[++i];
+      else if (arg == "--cc" && i + 1 < argc) compiler = argv[++i];
+      else if (arg == "--trajectory" && i + 1 < argc) selected = argv[++i];
+      else if (arg == "--path" && i + 1 < argc) path = argv[++i];
+      else if (arg == "--checkpoint-at" && i + 1 < argc) checkpoint_at = std::stoi(argv[++i]);
+      else if (arg == "--out" && i + 1 < argc) out = argv[++i];
+      else if (arg == "--cuda") cuda = true;
+      else if (arg == "--require") required = true;
+      else if (arg == "--list") list = true;
+      else throw std::invalid_argument("unknown/incomplete argument: " + arg);
+    }
+    if (list) {
+      const auto all = cases();
+      std::cout << '[';
+      for (size_t i = 0; i < all.size(); ++i) {
+        if (i) std::cout << ',';
+        describe(std::cout, all[i]);
+      }
+      std::cout << ']' << std::endl;
+      return 0;
+    }
+    check(path == "host" || path == "resident", "--path is host or resident");
+    CompileOptions options{cuda ? Device::cuda() : Device::cpu()};
+    if (cuda) {
+      const auto available = CudaJitKernel::availability();
+      if (!available.available) {
+        std::cout << available.reason << '\n';
+        return required ? 1 : 77;
+      }
+    } else {
+      check(!root.empty() && !compiler.empty(), "CPU runs need --work-root and --cc");
+      root = fs::absolute(root);
+      options.native.compiler = compiler;
+      options.native.work_root = root / "jit";
+    }
+    const std::string device = cuda ? "cuda" : "cpu";
+    const Trainer trainer(options);
+    if (!selected.empty()) {
+      check(!out.empty(), "--trajectory needs --out");
+      return trajectory(trainer, selected, path == "resident", checkpoint_at, out, device);
+    }
+    if (!cuda) {
+      fs::remove_all(root);
+      fs::create_directories(root);
+    }
+    exact_schedules();
+    exact(trainer, device);
+    exact_formulas(trainer, device);
+    if (!cuda) fs::remove_all(root);
+    std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
+    return 0;
+  } catch (const std::exception &error) {
+    std::cerr << "Optimizer trajectory failure after " << checks << " checks: " << error.what()
+              << '\n';
+    return 1;
+  }
+}
