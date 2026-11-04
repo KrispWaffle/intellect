@@ -301,6 +301,42 @@ void resident_upload_counts(bool graphs) {
         "Adam caches the changed learning rate on the next step");
 }
 
+// A 512 KiB batch is above every platform's direct-copy limit, so a changed
+// batch uploads from its pinned snapshot. Zeros outside three elements keep
+// both losses exact in any reduction order.
+void resident_large_batch(bool graphs) {
+  constexpr size_t n = 131072;
+  auto w = zeros({static_cast<int>(n)}), reference_w = zeros({static_cast<int>(n)});
+  auto x = zeros({static_cast<int>(n)});
+  for (size_t i = 0; i < n; ++i) w->values()[i] = reference_w->values()[i] = 1;
+  x->values()[0] = 0.5f; x->values()[n / 2] = 0.25f; x->values()[n - 1] = 1;
+  auto residual = w * x, reference_residual = reference_w * x;
+  nn::SGD optimizer({w}, 0.125f), reference({reference_w}, 0.125f);
+  CompileOptions options = Device::cuda(0);
+  auto legacy = reference.compile(sum(reference_residual * reference_residual), options);
+  options.cuda.graphs = graphs;
+  auto session = nn::compile_resident(optimizer, sum(residual * residual), options);
+  ScopedDriverProbe probe;
+  // Returns the resident step's HtoD calls and bytes, excluding the reference.
+  auto step = [&](const std::string &what) {
+    const auto before = probe.counters();
+    const float actual = session();
+    const auto after = probe.counters();
+    const float expected = legacy();
+    equal_bits(std::span(&actual, 1), std::span(&expected, 1), what);
+    return std::pair{calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD),
+                     after.htod_bytes - before.htod_bytes};
+  };
+  step("large batch first step loss");
+  x->values()[n - 1] = 2;
+  check(step("changed large batch loss") == std::pair<uint64_t, uint64_t>{1, n * sizeof(float)},
+        "changed large batch uploads once");
+  check(step("unchanged large batch loss") == std::pair<uint64_t, uint64_t>{0, 0},
+        "unchanged large batch skips its upload");
+  session.download_state();
+  equal_bits(w->values(), reference_w->values(), "large batch parameter update");
+}
+
 void recycled_storage(bool graphs) {
   auto x = tensor({2, 2}, {1, -2, 3, -4});
   auto y = x;
@@ -594,6 +630,7 @@ int main(int argc, char **argv) {
     batched_uploads(false); batched_uploads(true);
     upload_bit_snapshots();
     resident_upload_counts(false); resident_upload_counts(true);
+    resident_large_batch(false); resident_large_batch(true);
     recycled_storage(false); recycled_storage(true);
     scheduled_reductions(false); scheduled_reductions(true);
     rejected_and_empty();

@@ -629,7 +629,8 @@ static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
 }
 
 // A CUDA function shares work between outputs and uploads each external value
-// once per call, through both the direct (64 KiB) and staged (512 KiB) copy paths.
+// once per call. Every jit() transfer copies straight between caller memory and
+// the device, so the 512 KiB input takes the same path as the 4 KiB one.
 static void function_program() {
   CallerContexts caller;
   auto w = ramp({16, 64}, 0.125f);
