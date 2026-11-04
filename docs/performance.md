@@ -489,7 +489,7 @@ device-resident GPU execution medians in ms:
 |---|---:|---:|---:|
 | loss | 1.766 | 1.723 | 0.057 |
 | norm | 0.115 | 0.115 | 0.027 |
-| attention | 0.431 | 0.297 | 0.252 |
+| attention_exp_log_softmax | 0.431 | 0.297 | 0.252 |
 
 Per stage, the loss's full sum over 512x512 terms fell from 1.640 ms on one
 thread to 0.008 ms as a 32-block split of 1024 lanes. Row max over 512 terms fell
