@@ -353,6 +353,12 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. `adam.exp_avg()` and
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
+- `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
+  is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
+  parameter by `1 - lr * weight_decay`, using the step's `lr`, then applies
+  Adam's update to the decayed value. As in PyTorch, `weight_decay` 0 skips the
+  factor and steps exactly like Adam. It shares Adam's moments, step count,
+  `steps()` and accessors. `weight_decay` must be nonnegative.
 - `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)` and
   `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` return the learning
   rate after `step` completed updates. They are the closed forms of PyTorch's
@@ -400,7 +406,7 @@ into separate buffers that are copied into the parameters after every update
 ran, because a kernel's output may not alias its inputs. The learning rate and
 Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
 change the next update without recompiling, including with `compile_resident`.
-Steps from exact `SGD` and `Adam` instances retain their optimizer state and may
+Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
 rejected before execution. Failed built-in Adam updates leave parameters,

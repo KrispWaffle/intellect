@@ -100,8 +100,8 @@ TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
 } // namespace detail
 
-// Returns the loss from before the update. Steps compiled from exact SGD/Adam
-// instances retain the optimizer state. Custom subclass hooks require a live
+// Returns the loss from before the update. Steps compiled from exact SGD, Adam
+// or AdamW instances retain the optimizer state. Custom subclass hooks require a live
 // optimizer and reject expired owners before execution. Calls are not concurrent.
 class TrainStep {
 public:
@@ -186,14 +186,27 @@ public:
   const std::vector<TensorPtr> &exp_avg_sq() const;
 
 protected:
+  Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
+       float weight_decay);
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
   void before_update() override;
 
 private:
   float b1, b2, eps;
+  // AdamW's decoupled weight decay; 0 for Adam.
+  float weight_decay;
   struct State;
   std::shared_ptr<State> state;
+};
+
+// torch.optim.AdamW: before Adam's update, every parameter is multiplied by
+// 1 - lr * weight_decay, with lr read on every step. Like PyTorch, weight_decay
+// 0 skips the factor, so the step is Adam's.
+class AdamW : public Adam {
+public:
+  explicit AdamW(std::vector<TensorPtr> parameters, float lr = 0.001f, float b1 = 0.9f,
+                 float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
 };
 } // namespace nn
 

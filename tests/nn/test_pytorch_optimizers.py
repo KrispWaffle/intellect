@@ -53,6 +53,10 @@ def optimizer(torch, config, parameters):
         return torch.optim.Adam(parameters, lr=float32(config["lr"]),
                                 betas=(float32(config["b1"]), float32(config["b2"])),
                                 eps=float32(config["eps"]), foreach=False, fused=False)
+    if config["optimizer"] == "adamw":
+        return torch.optim.AdamW(parameters, lr=float32(config["lr"]),
+                                 betas=(float32(config["b1"]), float32(config["b2"])), eps=float32(config["eps"]),
+                                 weight_decay=float32(config["weight_decay"]), foreach=False, fused=False)
     raise ValueError(f"unknown optimizer: {config['optimizer']}")
 
 

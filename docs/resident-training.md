@@ -66,7 +66,7 @@ explicit recovery rule prevents execution with a partly refreshed state.
 A live session exclusively owns its optimizer's execution state. Other host or
 resident steps using that state reject execution while the session is alive.
 The optimizer object itself may be destroyed: compiled sessions from the
-built-in `SGD` and `Adam` retain their state. Calls on one session or shared
+built-in `SGD`, `Adam` and `AdamW` retain their state. Calls on one session or shared
 optimizer state are not concurrent.
 
 Inputs are identified by exact Tensor identity. Reusing a parameter Tensor in
@@ -78,7 +78,7 @@ new graph or shape.
 
 ## Supported configurations
 
-Resident training supports exact built-in `nn::SGD` and `nn::Adam` instances,
+Resident training supports exact built-in `nn::SGD`, `nn::Adam` and `nn::AdamW` instances,
 CPU/C and CUDA, and all three schedule modes. `Baseline` remains the default.
 Set the schedule explicitly on either `Optimizer::compile` or
 `nn::compile_resident`:
@@ -178,6 +178,7 @@ model the examples train.
 | `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
+| `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
 
 The schedule helpers use the closed forms in double. PyTorch steps its
 schedulers with a recursive form that is equal in exact arithmetic.
@@ -189,5 +190,11 @@ square root; PyTorch takes the norm of the per-parameter norms, which is equal
 in exact arithmetic. Resident steps compute the norm inside the program. Host
 steps compute it in one kernel after the gradient kernels, so the update
 kernels share it.
+
+AdamW places the decay as PyTorch does: `p *= 1 - lr * weight_decay` before the
+moment-based step, not added to the gradient and not scaled by the bias
+corrections, and skips it when `weight_decay` is 0. intellect computes
+`1 - lr * weight_decay` in float32 on the device because `lr` is a step input;
+PyTorch computes it in double.
 
 [Back to the API guide](api.md)
