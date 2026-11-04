@@ -74,22 +74,33 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 
 ## Math and comparisons
 
-`exp`, `log`, `sqrt`, `relu` and unary `-` apply elementwise and keep the shape.
-`relu(x)` is `maximum(x, 0)` and `-x` is `x * -1`. `maximum` and `minimum`
+`exp`, `log`, `tanh`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
+elementwise and keep the shape. `relu(x)` is `maximum(x, 0)`, `clamp(x, lo, hi)`
+is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
 `less(a, b)` and `equal(a, b)` return `1.0f` where the comparison holds and
 `0.0f` elsewhere, so they can be used as masks. A NaN operand compares false.
+
+Because ties select the rhs, `clamp` returns the bound for a value equal to it,
+so `clamp(-0, 0, hi)` is `+0` where PyTorch returns `-0`. NaN stays NaN,
+`clamp(x, 0, inf)` equals `relu(x)` bit for bit, and with `lo > hi` every other
+value becomes `hi`, as in PyTorch. `abs` clears the sign bit, so `abs(-0)` is
+`+0`.
 
 `where(condition, a, b)` broadcasts all three inputs and selects `a` for a
 nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
 Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
-`sqrt` is correctly rounded on every backend. `exp` and `log` call the target's
-math library (`expf`/`logf` in C and CUDA, `llvm.exp`/`llvm.log` in LLVM IR),
-so their results can differ by an ulp between backends and from the host. The
-bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
-`exp` or `log` and rejects them with an error naming the C or LLVM backend.
+`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`
+and `tanh` call the target's math library: `expf`, `logf` and `tanhf` in C and
+CUDA, and `llvm.exp`, `llvm.log` and a call to `tanhf` in LLVM IR, because LLVM
+before 19 has no `llvm.tanh` intrinsic. Their results can differ by an ulp
+between backends and from the host. The bit-for-bit guarantees below do not
+cover them. `tanh` returns `+-1` for large `|x|` without overflow, stays
+accurate near zero (including subnormals) and keeps the sign of `-0`. The x86
+assembly backend has no `exp`, `log` or `tanh` and rejects them with an error
+naming the C or LLVM backend.
 
 ## Softmax and logsumexp
 

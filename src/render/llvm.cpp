@@ -3,6 +3,12 @@
 #include <cstdio>
 #include <stdexcept>
 
+// LLVM before 19 has no llvm.tanh intrinsic, so TANH calls the C library.
+static const std::pair<Op, const char *> math_functions[] = {
+    {Op::EXP, "llvm.exp.f32"},   {Op::LOG, "llvm.log.f32"},
+    {Op::SQRT, "llvm.sqrt.f32"}, {Op::ABS, "llvm.fabs.f32"},
+    {Op::TANH, "tanhf"}};
+
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
   // from the bits: a hardware conversion would quiet a signaling NaN.
@@ -106,12 +112,10 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
   emit("ret void");
   out << "}\n";
-  const std::pair<Op, const char *> intrinsics[] = {
-      {Op::EXP, "exp"}, {Op::LOG, "log"}, {Op::SQRT, "sqrt"}};
-  for (const auto &[op, name] : intrinsics)
+  for (const auto &[op, name] : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
                     [op](const IOpPtr &u) { return u->op == op; }))
-      out << "declare float @llvm." << name << ".f32(float)\n";
+      out << "declare float @" << name << "(float)\n";
 
   return out.str();
 }
@@ -249,10 +253,14 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::EXP:
     case Op::LOG:
-    case Op::SQRT: {
-      const char *name = u.op == Op::EXP ? "exp" : u.op == Op::LOG ? "log" : "sqrt";
-      emit(res + " = call float @llvm." + name + ".f32(float " +
-           get_val(*u.src[0]) + ")");
+    case Op::SQRT:
+    case Op::ABS:
+    case Op::TANH: {
+      const char *name =
+          std::find_if(std::begin(math_functions), std::end(math_functions),
+                       [&](const auto &f) { return f.first == u.op; })
+              ->second;
+      emit(res + " = call float @" + name + "(float " + get_val(*u.src[0]) + ")");
       val_map[u.id] = res;
       break;
     }

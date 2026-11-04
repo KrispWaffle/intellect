@@ -199,8 +199,9 @@ updates `l1` and `l2` in place and returns the loss from before the update. To
 train on new data, write the next batch into `x->values()` and `y->values()`.
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
 and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
-`log` and the shape operations. The assembly backend cannot run `exp` or `log`,
-or the softmax functions built on them, so train with C, LLVM or CUDA.
+`log`, `tanh`, `abs`, `clamp` and the shape operations. The assembly backend
+cannot run `exp`, `log` or `tanh`, or the softmax functions built on them, so
+train with C, LLVM or CUDA.
 
 Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping

@@ -1,7 +1,12 @@
 #include "render/cstyle.hpp"
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <stdexcept>
+
+static const std::pair<Op, const char *> math_functions[] = {
+    {Op::EXP, "expf"}, {Op::LOG, "logf"}, {Op::SQRT, "sqrtf"},
+    {Op::ABS, "fabsf"}, {Op::TANH, "tanhf"}};
 
 std::string CodegenC::float_literal(float val) {
   uint32_t bits = float_bits(val);
@@ -77,19 +82,14 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   next_tmp = 0;
 
   std::vector<bool> used(info.num_globals, false);
-  bool math[3] = {false, false, false}; // expf, logf, sqrtf
-  for (auto &u : lin.iops) {
+  for (auto &u : lin.iops)
     if (u->op == Op::LOAD || u->op == Op::STORE)
       used[std::get<int>(u->src[0]->arg)] = true;
-    math[0] = math[0] || u->op == Op::EXP;
-    math[1] = math[1] || u->op == Op::LOG;
-    math[2] = math[2] || u->op == Op::SQRT;
-  }
   // Declared, not included, so the source needs no headers.
-  const char *names[3] = {"expf", "logf", "sqrtf"};
-  for (int i = 0; i < 3; i++)
-    if (math[i])
-      out << "float " << names[i] << "(float);\n";
+  for (const auto &[op, name] : math_functions)
+    if (std::any_of(lin.iops.begin(), lin.iops.end(),
+                    [op](const IOpPtr &u) { return u->op == op; }))
+      out << "float " << name << "(float);\n";
 
   out << "void " << kernel_name << "(";
   for (size_t i = 0; i < info.num_globals; i++) {
@@ -368,9 +368,13 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
 
   case Op::EXP:
   case Op::LOG:
-  case Op::SQRT: {
+  case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH: {
     std::string name = alloc_tmp();
-    const char *fn = u.op == Op::EXP ? "expf" : u.op == Op::LOG ? "logf" : "sqrtf";
+    const char *fn = std::find_if(std::begin(math_functions), std::end(math_functions),
+                                  [&](const auto &f) { return f.first == u.op; })
+                         ->second;
     emit("float " + name + " = " + fn + "(" + val(u.src[0]) + ");");
     val_map[u.id] = name;
     break;

@@ -196,7 +196,7 @@ that the helpers reject bad registrations and set the documented properties.
   with and without optimization. Each group compiles its kernels at `-O2` and
   links them with the generated C driver, compiled at `-O0` because it only
   compares outputs. It compares every output bit-for-bit against a host reference
-  (any NaN matches NaN). Cases that call `exp` or `log` match a float64
+  (any NaN matches NaN). Cases that call `exp`, `log` or `tanh` match a float64
   reference within `1e-6 * max(1, |reference|)` instead, with NaN and
   infinities still exact, because each math library rounds those functions its
   own way; the assembly groups check that the assembly backend rejects them

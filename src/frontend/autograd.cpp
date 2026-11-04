@@ -168,6 +168,14 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     case Op::SQRT:
       contribute(a, g / (out + out));
       break;
+    case Op::ABS: {
+      auto sign = less(tensor(0.0f), a) - less(a, tensor(0.0f));
+      contribute(a, g * sign);
+      break;
+    }
+    case Op::TANH:
+      contribute(a, g * (tensor(1.0f) - out * out));
+      break;
     case Op::MATMUL: {
       auto A = a->shape.size() == 1 ? reshape(a, {1, a->shape[0]}) : a;
       auto B = b->shape.size() == 1 ? reshape(b, {b->shape[0], 1}) : b;

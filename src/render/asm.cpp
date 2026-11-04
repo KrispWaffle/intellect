@@ -68,6 +68,7 @@ static bool is_float_slot(const IOp &u) {
   case Op::CMPEQ:
   case Op::WHERE:
   case Op::SQRT:
+  case Op::ABS:
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
   case Op::ITOF:
@@ -303,6 +304,12 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
 
+    case Op::ABS:
+      emit("movl " + slot(slots.at(u->src[0]->id)) + ", %eax");
+      emit("andl $0x7fffffff, %eax");
+      emit("movl %eax, " + slot(slots.at(u->id)));
+      break;
+
     case Op::CMPLT:
     case Op::CMPEQ:
       // Unordered compares set ZF, PF and CF, so NaN is never less or equal.
@@ -324,6 +331,7 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
 
     case Op::EXP:
     case Op::LOG:
+    case Op::TANH:
       throw std::runtime_error("codegen: the x86 assembly backend does not "
                                "support " + op_to_str(u->op) +
                                "; use the C or LLVM backend");

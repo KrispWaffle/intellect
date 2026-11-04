@@ -64,16 +64,21 @@ void expect(const std::string &name, Backend backend, const TensorPtr &e,
 void ops(Backend be) {
   auto a = tensor({2, 3}, {1, -2, 3, 0, 5, -6});
   auto p = tensor({2, 3}, {1, 2, 4, 8, 16, 0.5f});
-  std::vector<float> e, l, s;
+  std::vector<float> e, l, s, t;
   for (float v : {1.f, 2.f, 4.f, 8.f, 16.f, .5f}) {
     e.push_back(std::exp(v));
     l.push_back(std::log(v));
     s.push_back(std::sqrt(v));
   }
+  for (float v : {1.f, -2.f, 3.f, 0.f, 5.f, -6.f})
+    t.push_back(std::tanh(v));
   expect("exp", be, exp(p), e, 1e-6f);
   expect("log", be, log(p), l, 1e-6f);
   expect("sqrt", be, sqrt(p), s);
+  expect("abs", be, abs(a), {1, 2, 3, 0, 5, 6});
+  expect("tanh", be, tanh(a), t, 1e-6f);
   expect("relu", be, relu(a), {1, 0, 3, 0, 5, 0});
+  expect("clamp", be, clamp(a, -1.5f, 3.0f), {1, -1.5f, 3, 0, 3, -1.5f});
   expect("maximum broadcast", be, maximum(a, tensor({3}, {0, 0, 4})), {1, 0, 4, 0, 5, 4});
   expect("minimum", be, minimum(a, tensor(0.0f)), {0, -2, 0, 0, 0, -6});
   expect("less", be, less(a, tensor(1.0f)), {0, 1, 0, 1, 0, 1});
@@ -103,10 +108,15 @@ void source_only() {
   auto asm_source = generate(sqrt(x) + less(x, tensor(5.0f)) + equal(x, tensor(4.0f)), g).source;
   check(asm_source.find("sqrtss") != std::string::npos, "asm sqrt uses sqrtss");
   check(asm_source.find("seta") != std::string::npos, "asm less uses seta");
+  check(generate(abs(x), g).source.find("andl $0x7fffffff") != std::string::npos,
+        "asm abs clears the sign bit");
+  check(generate(clamp(x, 2.0f, 5.0f), g).source.find("minss") != std::string::npos,
+        "asm clamp uses minss");
   expect_throw([&] { generate(exp(x), g); }, "asm exp");
   expect_throw([&] { generate(log(x), g); }, "asm log");
   for (const auto &[name, expression] : {std::pair{"softmax", nn::softmax(x)},
-                                         std::pair{"logsumexp", nn::logsumexp(x)}}) {
+                                         std::pair{"logsumexp", nn::logsumexp(x)},
+                                         std::pair{"tanh", tanh(x)}}) {
     try {
       generate(expression, g);
       check(false, std::string("asm ") + name + " did not throw");
@@ -145,6 +155,9 @@ void errors() {
   check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
   expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
                "gather rejects more than 2^24 rows");
+  expect_throw([&] { abs(nullptr); }, "abs of null");
+  expect_throw([&] { tanh(nullptr); }, "tanh of null");
+  expect_throw([&] { clamp(nullptr, 0.0f, 1.0f); }, "clamp of null");
   expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
   expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
   expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
@@ -189,6 +202,8 @@ void autograd() {
   gradcheck("matmul", {a, w}, sum(matmul(a, w) * matmul(a, w)));
   gradcheck("vector matmul", {b, w}, sum(matmul(b, w)));
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
+  gradcheck("abs/tanh", {a}, sum(abs(a) * tanh(a) + tanh(a * b)));
+  gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
   gradcheck("relu", {a}, sum(relu(a) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));
