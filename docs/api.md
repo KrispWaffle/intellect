@@ -156,6 +156,8 @@ a call's launches as one CUDA graph. The program needs persistent device
 buffers and does not support tuning, so the constructor rejects
 `compile.cuda.tune.enabled`, `compile.cuda.reuse_device_buffers = false`, and
 graphs combined with `stage_timing`. `reuse_outputs` does not apply to CUDA.
+A CUDA function whose outputs are all its inputs or captured tensors compiles
+no kernels; each call uploads those values and downloads them back.
 
 Set `FunctionOptions::reuse_outputs = true` to opt in to a narrow CPU/C
 optimization: a returned reduction such as `sum(y)` or `mean(y)` can read `y`

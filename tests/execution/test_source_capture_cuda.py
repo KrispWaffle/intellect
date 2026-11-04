@@ -54,6 +54,19 @@ def main():
         refused = run("bench", resident, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 
+        function = fixture / "source_capture_function.cpp"
+        profiled = run("profile", function)
+        assert "function calls verified" in profiled.stderr, profiled.stderr
+        profile = {r["kind"]: r for r in csv.DictReader(io.StringIO(profiled.stdout))}
+        assert set(profile) == {"function", "program"}, profile
+        call_line = function.read_text().splitlines().index("    auto out = f({x});") + 1
+        for row in profile.values():
+            assert row["calls"] == "5" and row["failures"] == "0", row
+            assert row["kernel_id"] == "1" and row["kernel"] == "stage 1", row
+            assert row["source"].endswith(f"source_capture_function.cpp:{call_line}"), row
+        assert float(profile["function"]["total_ms"]) >= float(profile["program"]["total_ms"]), profile
+        assert "\nFunctions\n" in run("profile", "--format", "table", function).stdout
+
         tuned = fixture / "source_capture_cuda.cpp"
         assert "CUDA replays 2" in run(tuned).stdout
         inspected = list(csv.DictReader(io.StringIO(run("inspect", tuned).stdout)))

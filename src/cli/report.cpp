@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iomanip>
+#include <iterator>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
@@ -175,13 +176,14 @@ std::string table(std::string_view command, std::string_view csv, int warmups) {
            "Times include synchronous CUDA transfers.\n";
   } else {
     out << "Execution profile\n";
-    constexpr std::string_view kinds[]{"kernel", "stage", "program", "resident"};
-    constexpr std::string_view titles[]{"Kernels", "Native stages", "Programs", "Resident steps"};
+    constexpr std::string_view kinds[]{"kernel", "stage", "program", "resident", "function"};
+    constexpr std::string_view titles[]{"Kernels", "Native stages", "Programs", "Resident steps",
+                                        "Functions"};
     for (const auto &row : rows)
-      if (row[0] != "kernel" && row[0] != "stage" && row[0] != "program" && row[0] != "resident")
+      if (std::find(std::begin(kinds), std::end(kinds), row[0]) == std::end(kinds))
         throw std::invalid_argument("unknown kernel report row kind");
     bool nested = false;
-    for (size_t kind = 0; kind < 4; ++kind) {
+    for (size_t kind = 0; kind < std::size(kinds); ++kind) {
       std::vector<std::pair<double, Row>> ranked;
       for (const auto &row : rows)
         if (row[0] == kinds[kind]) {

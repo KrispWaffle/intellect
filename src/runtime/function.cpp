@@ -54,6 +54,8 @@ struct Program {
   // Indexed by ValueId: the function input a placeholder value reads. Other
   // external values are ARRAY tensors fn closed over.
   std::vector<std::optional<size_t>> inputs;
+  // Capture IDs of the program's stages, for the profile of a whole call.
+  std::uint64_t first_id = 0, last_id = 0;
 };
 
 struct Plan {
@@ -115,8 +117,9 @@ struct CompiledFunction::Impl {
       for (size_t j = 0; j < placeholders.size(); j++)
         if (planned.values[id].input == placeholders[j])
           inputs[id] = j;
-    return {program_detail::ProgramExecutor(std::move(planned), options.compile),
-            std::move(inputs)};
+    const auto before = source_capture::last_id;
+    program_detail::ProgramExecutor executor(std::move(planned), options.compile);
+    return {std::move(executor), std::move(inputs), before + 1, source_capture::last_id};
   }
 
   Kernels trace_kernels(const TensorList &placeholders, const TensorList &outputs) const {
@@ -277,6 +280,8 @@ struct CompiledFunction::Impl {
         read.push_back({u.data.data(), u.data.size_bytes()});
       unread(read, written);
       auto &executor = program->executor;
+      source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
+                                      program->last_id);
       executor.upload_inputs(uploaded);
       executor.run();
       for (size_t i = 0; i < outputs.size(); i++)

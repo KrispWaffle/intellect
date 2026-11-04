@@ -22,8 +22,8 @@
 namespace source_capture {
 namespace {
 enum class Mode { None, Emit, Bench, Inspect, Profile };
-constexpr std::array kind_names{"kernel", "stage", "program", "resident"};
-static_assert(kind_names.size() == static_cast<size_t>(Kind::Resident) + 1);
+constexpr std::array kind_names{"kernel", "stage", "program", "resident", "function"};
+static_assert(kind_names.size() == static_cast<size_t>(Kind::Function) + 1);
 
 struct Stats {
   std::uint64_t calls = 0, failures = 0, last = 0;
@@ -247,7 +247,7 @@ template <class F> void each_profiled(const std::vector<Compiled> &kernels, F f)
 
 std::string profile_label(size_t kind, std::uint64_t id, const Compiled &entry,
                           const Stats &stats) {
-  if (kind != static_cast<size_t>(Kind::Program) && kind != static_cast<size_t>(Kind::Resident))
+  if (kind == static_cast<size_t>(Kind::Kernel) || kind == static_cast<size_t>(Kind::Stage))
     return entry.name;
   return stats.last == id ? "stage " + std::to_string(id)
                           : "stages " + std::to_string(id) + "-" + std::to_string(stats.last);

@@ -259,7 +259,8 @@ do not apply to `profile`.
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
 stages. `program` rows time the executor, and `resident` rows include uploads,
-execution, loss readback, and state commit. The latter two use their first stage's
+execution, loss readback, and state commit. `function` rows cover a CUDA `jit()`
+call: uploads, execution, and downloads. The last three use their first stage's
 ID and label the stage range. These durations overlap, so do not sum different
 kinds. CUDA Programs report aggregate executor time;
 profiling does not change graph replay or enable per-stage CUDA timing.
@@ -286,15 +287,17 @@ the same timings. The ranking uses the profile's aggregate counts, so it covers
 every call even when the viewer's own event timeline reaches its limit.
 With `VIZ_PATH`, the trace is written there instead, including the profile.
 Recording the trace adds graph tracing to compilation, which profile timings
-exclude. Program and resident rows also include recording each stage's
-timeline event; kernel and stage rows do not.
+exclude. Program, resident and function rows also include recording each
+stage's timeline event; kernel and stage rows do not.
 
 Capture is currently limited to the main thread. Worker-thread kernels are not
 recorded. `emit` includes the compiled stages of Program and resident training
 execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
 them would change the program's state. CUDA `jit()` functions run as a Program,
-so `bench` rejects them too, while `profile` reports their calls as `program`
-rows. Benchmarking CUDA device-buffer or batched execution is also
+so `bench` rejects them too, while `profile` reports each call as a `function`
+row and its executor time as a `program` row. A CUDA `jit()` function whose
+outputs are all its inputs or captured tensors compiles no stages, so capture
+commands do not see its calls. Benchmarking CUDA device-buffer or batched execution is also
 unsupported; the command reports an error after
 the program exits without publishing partial results. A program that captures
 no kernels causes an error. Comments separate emitted kernels, which may reuse
