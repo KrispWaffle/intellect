@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -32,6 +33,12 @@ Input random(std::vector<int> shape, unsigned seed) {
   auto n = static_cast<size_t>(checked_numel(shape));
   return {std::move(shape), inexact_values(n, seed), true};
 }
+Input spread(std::vector<float> specials, size_t n, unsigned seed, float scale) {
+  for (float v : inexact_values(n, seed))
+    specials.push_back(v * scale * (1792.0f / 1024.0f));
+  int count = static_cast<int>(specials.size());
+  return {{count}, std::move(specials), true};
+}
 // PyTorch rejects ids outside the table, so these hold valid ids only; the
 // shared numeric cases cover invalid ids against the host reference.
 Input ids(std::vector<int> shape, std::vector<float> v) { return {std::move(shape), std::move(v), false}; }
@@ -50,6 +57,16 @@ Input edge_rows() {
 }
 
 std::vector<Case> cases() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const std::vector<float> large = {-inf, -FLT_MAX, -1e4f, -88.8f, -20.0f, -0.0f, 0.0f, 1e-8f,
+                                    20.0f, 88.8f, 1e4f, FLT_MAX, inf, nan};
+  // Without +-FLT_MAX, whose float32 square overflows: gelu_tanh's gradient is
+  // NaN there and the float64 reference is finite. Its float32 gradient error
+  // peaks near -5.15625.
+  const std::vector<float> gelu_large = {-inf, -1e4f, -88.8f, -20.0f, -5.15625f, -0.0f, 0.0f,
+                                         1e-8f, 20.0f, 88.8f, 1e4f, inf, nan};
+  const std::vector<float> at_bounds = {-inf, -1.0f, -0.5f, -0.0f, 0.0f, 1.0f, 2.0f, inf, nan};
   return {
       {"gather", {random({6, 4}, 1), ids({9}, {0, 5, 2, 2, 1, 3, -0.0f, 4, 2})},
        [](const auto &t) { return gather(t[0], t[1]); }},
@@ -67,6 +84,14 @@ std::vector<Case> cases() {
        [](const auto &t) { return nn::logsumexp(t[0], 0, true); }},
       {"logsumexp_edges", {edge_rows()}, [](const auto &t) { return nn::logsumexp(t[0]); }},
       {"logsumexp_empty_axis", {random({2, 0}, 10)}, [](const auto &t) { return nn::logsumexp(t[0]); }},
+      {"abs", {spread(at_bounds, 24, 11, 4.0f)}, [](const auto &t) { return abs(t[0]); }},
+      {"clamp", {spread(at_bounds, 24, 12, 2.0f)}, [](const auto &t) { return clamp(t[0], -0.5f, 1.0f); }},
+      {"clamp_zero_bound", {spread(at_bounds, 24, 13, 2.0f)},
+       [](const auto &t) { return clamp(t[0], 0.0f, 1.0f); }},
+      {"tanh", {spread(large, 40, 14, 6.0f)}, [](const auto &t) { return tanh(t[0]); }},
+      {"sigmoid", {spread(large, 40, 15, 12.0f)}, [](const auto &t) { return nn::sigmoid(t[0]); }},
+      {"silu", {spread(large, 40, 16, 12.0f)}, [](const auto &t) { return nn::silu(t[0]); }},
+      {"gelu_tanh", {spread(gelu_large, 40, 17, 6.0f)}, [](const auto &t) { return nn::gelu_tanh(t[0]); }},
   };
 }
 

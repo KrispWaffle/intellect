@@ -156,7 +156,8 @@ and CUDA, and the x86 assembly backend rejects them like `exp`.
 
 NaN inputs give NaN values and gradients. Each step rounds in float32, and
 `exp` and `tanh` round as described above. The tests hold C, LLVM and CUDA
-within `1e-6 * max(1, |reference|)` of float64 formulas.
+within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
+within `4 * 2^-23 * max(1, |reference|)` of PyTorch in float64.
 
 ## Shape operations
 

@@ -38,7 +38,7 @@ class Op(NamedTuple):
 FLOAT32_ULP_AT_1 = 2.0 ** -23
 
 
-def exp_log(reference):
+def math_library(reference):
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=4 * FLOAT32_ULP_AT_1)
 
@@ -48,17 +48,26 @@ OPS = {
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
     "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
                              forward_tolerance=0.0, gradient_tolerance=1e-7),
-    "softmax": exp_log(lambda x: torch.softmax(x, -1)),
-    "softmax_middle_axis": exp_log(lambda x: torch.softmax(x, 1)),
-    "softmax_edges": exp_log(lambda x: torch.softmax(x, -1)),
-    "softmax_empty_axis": exp_log(lambda x: torch.softmax(x, -1)),
-    "log_softmax": exp_log(lambda x: torch.log_softmax(x, -1)),
-    "log_softmax_axis0": exp_log(lambda x: torch.log_softmax(x, 0)),
-    "log_softmax_edges": exp_log(lambda x: torch.log_softmax(x, -1)),
-    "logsumexp": exp_log(lambda x: torch.logsumexp(x, -1)),
-    "logsumexp_axis0_keepdims": exp_log(lambda x: torch.logsumexp(x, 0, keepdim=True)),
-    "logsumexp_edges": exp_log(lambda x: torch.logsumexp(x, -1)),
-    "logsumexp_empty_axis": exp_log(lambda x: torch.logsumexp(x, -1)),
+    "softmax": math_library(lambda x: torch.softmax(x, -1)),
+    "softmax_middle_axis": math_library(lambda x: torch.softmax(x, 1)),
+    "softmax_edges": math_library(lambda x: torch.softmax(x, -1)),
+    "softmax_empty_axis": math_library(lambda x: torch.softmax(x, -1)),
+    "log_softmax": math_library(lambda x: torch.log_softmax(x, -1)),
+    "log_softmax_axis0": math_library(lambda x: torch.log_softmax(x, 0)),
+    "log_softmax_edges": math_library(lambda x: torch.log_softmax(x, -1)),
+    "logsumexp": math_library(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_axis0_keepdims": math_library(lambda x: torch.logsumexp(x, 0, keepdim=True)),
+    "logsumexp_edges": math_library(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_empty_axis": math_library(lambda x: torch.logsumexp(x, -1)),
+    "abs": Op(torch.abs, forward_tolerance=0.0, gradient_tolerance=0.0),
+    "clamp": Op(lambda x: torch.clamp(x, -0.5, 1.0), forward_tolerance=0.0,
+                gradient_tolerance=0.0),
+    "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
+                           gradient_tolerance=0.0),
+    "tanh": math_library(torch.tanh),
+    "sigmoid": math_library(torch.sigmoid),
+    "silu": math_library(torch.nn.functional.silu),
+    "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
 }
 
 
