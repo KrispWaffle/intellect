@@ -1,7 +1,9 @@
 #include "intellect.hpp"
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,14 @@ Input random(std::vector<int> shape, unsigned seed) {
 // PyTorch rejects ids outside the table, so these hold valid ids only; the
 // shared numeric cases cover invalid ids against the host reference.
 Input ids(std::vector<int> shape, std::vector<float> v) { return {std::move(shape), std::move(v), false}; }
+// PyTorch's softmax edge rows: all -inf, +inf, two +inf, NaN, a -inf entry,
+// signed zeros, values whose exp overflows, -inf with +inf, and a finite row.
+Input edge_rows() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  return {{9, 3}, {-inf, -inf, -inf, 1, inf, 2, inf, inf, 0, 1, nan, 2, -inf, 0, 1,
+                   -0.0f, 0, -0.0f, 1000, 1000, -1000, -inf, inf, 0, 0.5f, -1.25f, 3}, true};
+}
 
 std::vector<Case> cases() {
   return {
@@ -40,13 +50,33 @@ std::vector<Case> cases() {
        [](const auto &t) { return gather(t[0], t[1]); }},
       {"gather_middle_axis", {random({2, 5, 3}, 2), ids({2, 3}, {4, 0, 0, 3, 1, 4})},
        [](const auto &t) { return gather(t[0], t[1], 1); }},
+      {"softmax", {random({5, 7}, 3)}, [](const auto &t) { return nn::softmax(t[0]); }},
+      {"softmax_middle_axis", {random({2, 3, 4}, 4)}, [](const auto &t) { return nn::softmax(t[0], 1); }},
+      {"softmax_edges", {edge_rows()}, [](const auto &t) { return nn::softmax(t[0]); }},
+      {"softmax_empty_axis", {random({2, 0}, 5)}, [](const auto &t) { return nn::softmax(t[0]); }},
+      {"log_softmax", {random({5, 7}, 6)}, [](const auto &t) { return nn::log_softmax(t[0]); }},
+      {"log_softmax_axis0", {random({4, 6}, 7)}, [](const auto &t) { return nn::log_softmax(t[0], 0); }},
+      {"log_softmax_edges", {edge_rows()}, [](const auto &t) { return nn::log_softmax(t[0]); }},
+      {"logsumexp", {random({5, 7}, 8)}, [](const auto &t) { return nn::logsumexp(t[0]); }},
+      {"logsumexp_axis0_keepdims", {random({4, 6}, 9)},
+       [](const auto &t) { return nn::logsumexp(t[0], 0, true); }},
+      {"logsumexp_edges", {edge_rows()}, [](const auto &t) { return nn::logsumexp(t[0]); }},
+      {"logsumexp_empty_axis", {random({2, 0}, 10)}, [](const auto &t) { return nn::logsumexp(t[0]); }},
   };
 }
 
+// NaN and Infinity are not JSON, but Python's json module reads them.
 void print(const std::vector<float> &v) {
   std::printf("[");
-  for (size_t i = 0; i < v.size(); i++)
-    std::printf("%s%.9g", i ? ", " : "", v[i]);
+  for (size_t i = 0; i < v.size(); i++) {
+    std::printf("%s", i ? ", " : "");
+    if (std::isnan(v[i]))
+      std::printf("NaN");
+    else if (std::isinf(v[i]))
+      std::printf("%sInfinity", v[i] < 0 ? "-" : "");
+    else
+      std::printf("%.9g", v[i]);
+  }
   std::printf("]");
 }
 void print(const std::vector<int> &v) {

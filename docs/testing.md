@@ -215,6 +215,7 @@ that the helpers reject bad registrations and set the documented properties.
   (losses, initializers, and SGD and Adam steps against a host reference).
 - `nn.pytorch`: op values and input gradients against PyTorch in float64, per
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
+  NaN must match NaN and infinities must match exactly.
   An op joins with one case in the C++ file and one reference in the script.
   It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
 - `viz`: tracing is off by default and does not change generated source;

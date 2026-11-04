@@ -3,7 +3,8 @@
 Runs intellect_pytorch_cases, which prints each case's inputs, forward values
 and input gradients, recomputes them with the PyTorch reference in OPS, and
 fails when an error exceeds that op's tolerance. Errors are
-|intellect - torch| / max(1, |torch|), the nn_tests convention. Exits 77 when
+|intellect - torch| / max(1, |torch|), the nn_tests convention. NaN must match
+NaN and infinities must match exactly, or the error is infinite. Exits 77 when
 PyTorch cannot be imported. To add an op, add a case to pytorch_cases.cpp and
 its reference here; a case without a reference, or a reference without a case,
 fails.
@@ -11,6 +12,7 @@ fails.
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from typing import Callable, NamedTuple
@@ -33,17 +35,42 @@ class Op(NamedTuple):
     gradient_tolerance: float
 
 
+def exp_log(reference):
+    # About four float32 ulps at 1 (4 * 1.2e-7), for an exp, a sum and a
+    # division that each round once. The largest error seen on any backend in
+    # the shared numeric cases was 3.2e-7, in a softmax gradient.
+    return Op(reference, forward_tolerance=5e-7, gradient_tolerance=5e-7)
+
+
 OPS = {
     "gather": Op(lambda table, ids: take(table, ids, 0),
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
     "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
                              forward_tolerance=0.0, gradient_tolerance=1e-7),
+    "softmax": exp_log(lambda x: torch.softmax(x, -1)),
+    "softmax_middle_axis": exp_log(lambda x: torch.softmax(x, 1)),
+    "softmax_edges": exp_log(lambda x: torch.softmax(x, -1)),
+    "softmax_empty_axis": exp_log(lambda x: torch.softmax(x, -1)),
+    "log_softmax": exp_log(lambda x: torch.log_softmax(x, -1)),
+    "log_softmax_axis0": exp_log(lambda x: torch.log_softmax(x, 0)),
+    "log_softmax_edges": exp_log(lambda x: torch.log_softmax(x, -1)),
+    "logsumexp": exp_log(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_axis0_keepdims": exp_log(lambda x: torch.logsumexp(x, 0, keepdim=True)),
+    "logsumexp_edges": exp_log(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_empty_axis": exp_log(lambda x: torch.logsumexp(x, -1)),
 }
 
 
 def max_error(got, want):
     got = torch.tensor(got, dtype=torch.float64).reshape(want.shape)
-    return ((got - want).abs() / want.abs().clamp(min=1.0)).max().item() if want.numel() else 0.0
+    special = ~torch.isfinite(want)
+    same = torch.where(torch.isnan(want), torch.isnan(got), got == want)
+    if not bool(same[special].all()) or not bool(torch.isfinite(got[~special]).all()):
+        return math.inf
+    finite = ~special
+    if not bool(finite.any()):
+        return 0.0
+    return ((got - want).abs()[finite] / want.abs()[finite].clamp(min=1.0)).max().item()
 
 
 def main():
