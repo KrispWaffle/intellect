@@ -18,6 +18,10 @@ static bool is_unary_op(Op op) {
 // Fused loads already broadcast.
 static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
+static bool is_movement(const IOp &node) {
+  return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+}
+
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
 static bool is_identity_reduce(const IOp &node) {
   return node.op == Op::REDUCE && node.reduction.axes.empty();
@@ -205,12 +209,67 @@ IOpPtr Linearizer::read_acc(const IOpPtr &acc) {
   return value;
 }
 
+bool Linearizer::stored(const IOpPtr &node) const {
+  return node->op == Op::ARRAY || node->op == Op::CONST ||
+         stage_global.count(node.get());
+}
+
+void Linearizer::swap_context(IndexContext &context) noexcept {
+  dest_shape.swap(context.shape);
+  loop_var.swap(context.index);
+  coords.swap(context.coords);
+  index_cache.swap(context.indices);
+  expr_cache.swap(context.exprs);
+}
+
+void Linearizer::enter(std::vector<int> shape, IOpPtr index) {
+  IndexContext outer{std::move(shape), std::move(index), {}, {}, {}};
+  swap_context(outer);
+  outer_contexts.push_back(std::move(outer));
+}
+
+void Linearizer::leave() {
+  swap_context(outer_contexts.back());
+  outer_contexts.pop_back();
+}
+
+// Retargets the current context, which indexes node, through node's chain of
+// unstored RESHAPE/PERMUTE nodes. Returns the chain's source, which the
+// context then indexes.
+IOpPtr Linearizer::remap_source(IOpPtr node) {
+  do {
+    const IOpPtr x = node->src[0];
+    IOpPtr index = loop_var;
+    if (node->op == Op::PERMUTE) {
+      auto strides = contiguous_strides(x->shape);
+      index = nullptr;
+      for (size_t d = 0; d < node->shape.size(); d++) {
+        int axis = node->permutation[d];
+        if (x->shape[axis] != 1)
+          index = add_term(index, scale(coordinate(d), strides[axis]));
+      }
+      if (!index)
+        index = iconst(0);
+    }
+    dest_shape = x->shape;
+    loop_var = index;
+    coords.clear();
+    index_cache.clear();
+    expr_cache.clear();
+    node = x;
+  } while (is_movement(*node) && !stored(node));
+  return node;
+}
+
 // Post-order with an explicit stack: operands are emitted left to right before
-// their user, each node once per stage.
+// their user, each node once per stage. A RESHAPE/PERMUTE evaluates its source
+// in a context of its own, opened by its frame, so chains of them use heap
+// rather than native stack.
 IOpPtr Linearizer::emit_expr(IOpPtr root) {
   struct Frame {
     IOp *node;
-    size_t next; // operands already visited
+    size_t next;   // operands already visited
+    IOpPtr source; // set for a remap whose source context is open
   };
   std::vector<Frame> frames;
   std::vector<IOpPtr> values;
@@ -226,10 +285,19 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     } else if ((node != root && stage_global.count(node.get())) ||
                node->op == Op::ARRAY) {
       result = read(node, broadcast_index(node->shape));
+    } else if (is_movement(*node)) {
+      enter(node->shape, broadcast_index(node->shape));
+      auto source = remap_source(node);
+      if (!stored(source)) {
+        frames.push_back({node.get(), 0, std::move(source)});
+        return;
+      }
+      result = read(source, loop_var);
+      leave();
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
                node->op == Op::WHERE ||
                is_identity_reduce(*node) || is_expand(*node)) {
-      frames.push_back({node.get(), 0});
+      frames.push_back({node.get(), 0, nullptr});
       return;
     } else {
       throw std::logic_error("cannot fuse " + op_to_str(node->op) + " id " +
@@ -242,6 +310,21 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
   visit(root);
   while (!frames.empty()) {
     IOp *node = frames.back().node;
+    if (frames.back().source) {
+      if (frames.back().next == 0) {
+        frames.back().next = 1;
+        IOpPtr source = frames.back().source;
+        visit(source);
+        continue;
+      }
+      frames.pop_back();
+      IOpPtr result = std::move(values.back());
+      values.pop_back();
+      leave();
+      expr_cache[node] = result;
+      values.push_back(std::move(result));
+      continue;
+    }
     if (frames.back().next < node->src.size()) {
       visit(node->src[frames.back().next++]);
       continue;
@@ -278,39 +361,16 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
   return values.back();
 }
 
-// Evaluate a prologue in its input shape. Each reduction step (including a
+// Evaluate a reduction prologue step in its input shape. Each step (including a
 // min/max seed) has its own expression/index caches; the row epilogue retains
 // the outer context. Materialized operands keep the original load lowering.
 IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
-  if (node->op == Op::ARRAY || node->op == Op::CONST || stage_global.count(node.get()))
+  if (stored(node))
     return read(node, index);
-  class ExpressionScope {
-    Linearizer &lin;
-    std::vector<int> shape;
-    IOpPtr index;
-    std::vector<IOpPtr> coords;
-    std::map<std::vector<int>, IOpPtr> indices;
-    std::unordered_map<IOp *, IOpPtr> exprs;
-
-    void swap() noexcept {
-      lin.dest_shape.swap(shape);
-      lin.loop_var.swap(index);
-      lin.coords.swap(coords);
-      lin.index_cache.swap(indices);
-      lin.expr_cache.swap(exprs);
-    }
-
-  public:
-    ExpressionScope(Linearizer &lin, const std::vector<int> &shape, const IOpPtr &index)
-        : lin(lin), shape(shape), index(index) {
-      // Finish allocating the new context before changing the outer one.
-      swap();
-    }
-    ExpressionScope(const ExpressionScope &) = delete;
-    ExpressionScope &operator=(const ExpressionScope &) = delete;
-    ~ExpressionScope() { swap(); }
-  } scope(*this, node->shape, index);
-  return emit_expr(node);
+  enter(node->shape, index);
+  IOpPtr value = emit_expr(node);
+  leave();
+  return value;
 }
 
 // One output element of a REDUCE, inside the outer loop over its result.
@@ -459,21 +519,6 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   return read_acc(acc);
 }
 
-// One output element of a RESHAPE or PERMUTE.
-IOpPtr Linearizer::emit_movement(const IOpPtr &node) {
-  const IOpPtr &x = node->src[0];
-  if (node->op == Op::RESHAPE)
-    return read(x, loop_var);
-  auto strides = contiguous_strides(x->shape);
-  IOpPtr index;
-  for (size_t d = 0; d < node->shape.size(); d++) {
-    int axis = node->permutation[d];
-    if (x->shape[axis] != 1)
-      index = add_term(index, scale(coordinate(d), strides[axis]));
-  }
-  return read(x, index ? index : iconst(0));
-}
-
 // Writes every element of node's result to global; nothing for empty results.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
@@ -492,9 +537,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
 
   IOpPtr value;
   if (plan.compute) {
-    value = plan.compute->op == Op::MATMUL   ? emit_matmul(plan.compute)
-            : plan.compute->op == Op::REDUCE ? emit_reduce(plan.compute)
-                                             : emit_movement(plan.compute);
+    value = plan.compute->op == Op::MATMUL ? emit_matmul(plan.compute)
+                                           : emit_reduce(plan.compute);
     if (plan.compute != node) {
       // Vector promotion changes matmul's coordinates, not the epilogue's.
       dest_shape = node->shape;
@@ -558,6 +602,7 @@ void Linearizer::linearize(const KernelPlan &plan) {
   dest_shape.clear();
   int_scopes.assign(1, {});
   index_scopes.assign(1, {});
+  outer_contexts.clear();
   simplify_indices = false;
   loop_var = nullptr;
   next_id = 0;

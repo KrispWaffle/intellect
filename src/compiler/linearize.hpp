@@ -30,8 +30,9 @@ public:
   std::vector<BufferDescriptor> buffer_specs;
   std::vector<StageDescriptor> stage_specs;
 
-  // Fuses elementwise chains; materializes reductions, matmuls, and shared
-  // stage inputs in scratch buffers. Empty stages emit no code.
+  // Fuses elementwise chains and index remaps (reshape, permute); materializes
+  // reductions, matmuls, and shared stage inputs in scratch buffers. Empty
+  // stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
   void linearize(const KernelPlan &plan);
@@ -57,6 +58,16 @@ private:
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;
   std::vector<std::map<std::tuple<Op, int, int>, IOpPtr>> index_scopes;
   bool simplify_indices = false;
+  // The index context above, as saved while a remap or a reduction prologue
+  // step indexes another shape. Outermost first.
+  struct IndexContext {
+    std::vector<int> shape;
+    IOpPtr index;
+    std::vector<IOpPtr> coords;
+    std::map<std::vector<int>, IOpPtr> indices;
+    std::unordered_map<IOp *, IOpPtr> exprs;
+  };
+  std::vector<IndexContext> outer_contexts;
 
   IOpPtr emit(Op op, Dtype dt, std::variant<float, std::string, int> arg = 0);
   IOpPtr emit_expr(IOpPtr node);
@@ -79,7 +90,11 @@ private:
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
   IOpPtr emit_reduce(const IOpPtr &node);
   IOpPtr emit_matmul(const IOpPtr &node);
-  IOpPtr emit_movement(const IOpPtr &node);
+  bool stored(const IOpPtr &node) const;
+  void swap_context(IndexContext &context) noexcept;
+  void enter(std::vector<int> shape, IOpPtr index);
+  void leave();
+  IOpPtr remap_source(IOpPtr node);
 
 };
 

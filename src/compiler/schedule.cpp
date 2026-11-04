@@ -13,11 +13,14 @@ bool is_leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
 
-// RESHAPE and PERMUTE read a materialized operand with remapped indices.
+// RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL || node.op == Op::RESHAPE ||
-         node.op == Op::PERMUTE ||
+  return node.op == Op::MATMUL ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
+}
+
+bool is_movement(const IOp &node) {
+  return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
 }
 
 struct GraphInfo {
@@ -185,6 +188,32 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
                              const Prologues &prologues = {}) {
+  // A fused remap reads its source at another index, so a value below it with
+  // another consumer would be evaluated once per path, exponentially often in
+  // chains. Store such a value instead.
+  std::unordered_map<const IOp *, size_t> consumers;
+  for (const auto &node : order)
+    for (const auto &source : node->src)
+      ++consumers[source.get()];
+  for (const auto &root : roots)
+    ++consumers[root.get()];
+  std::unordered_set<const IOp *> stored, seen;
+  std::vector<const IOp *> pending;
+  for (const auto &node : order)
+    if (is_movement(*node))
+      pending.push_back(node->src[0].get());
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+      continue;
+    if (consumers[node] > 1) {
+      stored.insert(node);
+      continue;
+    }
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
@@ -201,9 +230,12 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     fused_owner[reduce->src[0].get()] =
         epilogue == fused_owner.end() ? reduce : epilogue->second;
   }
+  // Like a root, a stored value owns its stage and fuses its own operands.
   std::unordered_map<const IOp *, const IOp *> owner;
   for (const auto &root : roots)
     owner.emplace(root.get(), root.get());
+  for (const auto *node : stored)
+    owner.emplace(node, node);
   for (auto it = order.rbegin(); it != order.rend(); ++it) {
     const IOp *node = it->get();
     if (is_leaf(*node))
@@ -417,19 +449,64 @@ int cpu_matmul_block_width(const IOp &compute, genType backend) {
   return 0;
 }
 
+// An untiled CUDA reduction gives neighboring outputs to neighboring threads.
+// True when a PERMUTE in its prologue spreads their loads further apart than
+// reading the prologue's result would. A permute below a broadcast or another
+// remap counts as spreading.
+bool permute_spreads_loads(const IOp &reduce) {
+  const auto &shape = reduce.src[0]->shape;
+  std::vector<bool> reduced(shape.size(), false);
+  for (int axis : reduce.reduction.axes)
+    reduced[axis] = true;
+  int inner = -1;
+  for (int d = static_cast<int>(shape.size()) - 1; d >= 0 && inner < 0; d--)
+    if (!reduced[d] && shape[d] != 1)
+      inner = d;
+  if (inner < 0)
+    return false;
+  const int direct = contiguous_strides(shape)[inner];
+  std::vector<std::pair<const IOp *, bool>> pending{{reduce.src[0].get(), false}};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    auto [node, remapped] = pending.back();
+    pending.pop_back();
+    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+      continue;
+    if (node->op == Op::PERMUTE &&
+        (remapped || node->shape != shape ||
+         contiguous_strides(node->src[0]->shape)[node->permutation[inner]] > direct))
+      return true;
+    for (const auto &source : node->src)
+      pending.push_back({source.get(), remapped || is_movement(*node)});
+  }
+  return false;
+}
+
 class ReductionPrologue {
   static bool eligible(const IOp &node, const GraphInfo &graph) {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
       return false;
     const auto &source = node.src[0];
-    // Movement and compute boundaries remain materialized. The remaining
-    // validated operations are elementwise, including expand/identity reduce.
+    // Compute boundaries remain materialized. The remaining validated
+    // operations are elementwise or index remaps.
     return !is_leaf(*source) && !needs_stage(*source) &&
            graph.consumers.at(source.get()) == 1;
   }
 
   static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode) {
-    if (backend != genType::CUDA || mode != ScheduleMode::Default)
+    if (backend != genType::CUDA)
+      return true;
+    StagePlan stage{};
+    stage.value = stage.compute = node;
+    std::string reason;
+    const auto layout = select_reduction(stage, mode, reason);
+    // Measured on an RTX 5070: a fused sum(transpose(d*d),{0}), d=[256,16384],
+    // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
+    // axis instead: fused permuted trees measured up to 13x faster than
+    // copying, and no slower beyond run-to-run noise.
+    if (layout.kind != ScheduleKind::CudaTreeReduction && permute_spreads_loads(*node))
+      return false;
+    if (mode != ScheduleMode::Default)
       return true;
     const auto outputs = checked_numel(node->shape);
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
@@ -437,10 +514,6 @@ class ReductionPrologue {
              reduction_size(node->src[0]->shape, node->reduction.axes) < cuda_scalar_prologue_min_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
     // The fusion sweep covered strict sums. Preserve the existing min/max policy.
-    StagePlan stage{};
-    stage.value = stage.compute = node;
-    std::string reason;
-    const auto layout = select_reduction(stage, mode, reason);
     return layout.kind == ScheduleKind::CudaTreeReduction ||
            (layout.kind == ScheduleKind::Scalar &&
             outputs > cuda_minmax_scalar_prologue_output_cutoff);
@@ -766,7 +839,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       continue;
     }
     if (!members.count(stage.compute.get()) || !needs_stage(*stage.compute))
-      throw std::invalid_argument("stage compute is not a graph matmul, reduction or movement");
+      throw std::invalid_argument("stage compute is not a graph matmul or reduction");
     if (stage.value == stage.compute)
       continue;
     if (!fused_computes.insert(stage.compute.get()).second)

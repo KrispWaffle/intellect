@@ -66,7 +66,7 @@ void valid_storage(const ProgramPlan &program,
 void long_chain() {
   auto input = zeros({4, 4});
   auto value = input;
-  for (int i = 0; i < 16; ++i) value = exp(transpose(value));
+  for (int i = 0; i < 16; ++i) value = matmul(value, value);
   const auto program = plan_program({value});
   check(program.stages.size() >= 16, "chain has many materialized stages");
   const auto storage = cuda_detail::plan_program_storage(program);

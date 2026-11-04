@@ -106,8 +106,8 @@ class PrologueTests {
       {"nested_epilogue", sum(sqrt(sum(x * x, {1}) + tensor(0.25f)))},
       {"deep_epilogue", sum(sqrt(sum(x * x, {1})) * exp(input({3})))},
       {"deep_shared", sum((shared + rows) * (shared - bias), {1}, true) + sum(shared, {1}, true)},
-      {"reshape_boundary", sum(reshape(x * x, {5, 39}), {1})},
-      {"permute_boundary", sum(transpose(x * x), {1})},
+      {"reshape_prologue", sum(reshape(x * x, {5, 39}), {1})},
+      {"permute_prologue", sum(transpose(x * x), {1})},
     };
     // NaNs straddle lane/chunk boundaries. First NaN wins; the last equal value
     // wins finite ties, including opposite zero signs. Negation is the prologue.
@@ -208,9 +208,12 @@ public:
                 "matmul bias stays fused before a reduction prologue");
         }
         for (const auto &root : {sum(reshape(x * x, {65, 1025}), {1}), sum(transpose(x * x), {1})}) {
-          auto boundary = graph.lower(root);
-          check(materialized(plan_stages(boundary, backend, mode), boundary->src[0]),
-                "index-remapping boundary preserved");
+          auto remapped = graph.lower(root);
+          auto remap_plan = plan_stages(remapped, backend, mode);
+          check(remap_plan.stages.size() == (outer_prologue ? 1u : 2u) &&
+                materialized(remap_plan, remapped->src[0]) != outer_prologue &&
+                !materialized(remap_plan, remapped->src[0]->src[0]),
+                "index remap reads its producer without a copy");
         }
 
         auto forest = program_detail::plan_program({sum(producer, {1}), producer, producer}, options(backend, mode));
@@ -222,7 +225,27 @@ public:
               "forest reduction reads the exposed producer");
       }
     cost_policy();
+    permute_policy();
     nested_ownership();
+  }
+
+  static void permute_policy() {
+    auto spread = input({256, 16384}), adjacent = input({512, 16384});
+    auto columns = sum(transpose(spread * spread), {0});
+    auto rows = sum(transpose(adjacent * adjacent), {1});
+    auto copied = generate(columns, options(genType::CUDA, ScheduleMode::Default));
+    check(copied.plan.stages.size() == 2 &&
+          materialized(copied.plan, copied.plan.stages.back().compute->src[0]),
+          "untiled CUDA reduction copies a permute that spreads neighboring outputs");
+    auto fused = generate(rows, options(genType::CUDA, ScheduleMode::Default));
+    check(fused.plan.stages.size() == 1,
+          "untiled CUDA reduction fuses a permute that keeps neighboring outputs adjacent");
+    auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Fast));
+    check(tree.plan.stages.size() == 1 &&
+          tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+          "CUDA tree reduction fuses a spreading permute");
+    check(generate(columns, options(genType::C, ScheduleMode::Default)).plan.stages.size() == 1,
+          "CPU reductions fuse permutes");
   }
 
   static void cost_policy() {

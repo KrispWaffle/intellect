@@ -44,6 +44,7 @@ static void broadcast_cases(std::vector<NumericCase> &cases);
 static void reduction_cases(std::vector<NumericCase> &cases);
 static void matmul_cases(std::vector<NumericCase> &cases);
 static void composed_cases(std::vector<NumericCase> &cases);
+static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
@@ -423,6 +424,7 @@ std::vector<NumericCase> numeric_cases() {
   reduction_cases(cases);
   matmul_cases(cases);
   composed_cases(cases);
+  movement_cases(cases);
   random_cases(cases);
   return cases;
 }
@@ -755,6 +757,85 @@ static void composed_cases(std::vector<NumericCase> &cases) {
       [](const Hosts &h) {
         return host_binary('+', host_reduce(h[0], K::Sum, {0}, false), h[1]);
       });
+}
+
+// Reshape and permute in every position: fused into an elementwise consumer,
+// a reduction, a matmul operand, a shared value and the output.
+static void movement_cases(std::vector<NumericCase> &cases) {
+  HostRandom rng(17);
+  auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  using K = ReduceKind;
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({"movement_" + name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+  auto reshaped = [](HostTensor t, std::vector<int> shape) {
+    t.shape = std::move(shape);
+    return t;
+  };
+
+  add("reshape_broadcast", {r({4}), r({3}), r({4})},
+      [](const Tensors &t) { return reshape(t[0] + t[2], {4, 1}) * t[1]; },
+      [=](const Hosts &h) {
+        return host_binary('*', reshaped(host_binary('+', h[0], h[2]), {4, 1}), h[1]);
+      });
+  add("transpose_expression", {r({2, 3}), r({3}), r({3, 2})},
+      [](const Tensors &t) { return transpose(t[0] - t[1]) + t[2]; },
+      [](const Hosts &h) {
+        return host_binary('+', host_permute(host_binary('-', h[0], h[1]), {1, 0}), h[2]);
+      });
+  add("permute_rank3", {r({2, 4, 3}), r({3, 2, 1})},
+      [](const Tensors &t) { return permute(t[0] * tensor(2.0f), {2, 0, 1}) - t[1]; },
+      [](const Hosts &h) {
+        return host_binary('-', host_permute(host_binary('*', h[0], host_scalar(2.0f)), {2, 0, 1}),
+                           h[1]);
+      });
+  add("reshape_of_transpose", {r({2, 3}), r({2})},
+      [](const Tensors &t) {
+        return reshape(transpose(t[0] * t[0]), {2, 3}) - reshape(t[1], {2, 1});
+      },
+      [=](const Hosts &h) {
+        return host_binary('-', reshaped(host_permute(host_binary('*', h[0], h[0]), {1, 0}), {2, 3}),
+                           reshaped(h[1], {2, 1}));
+      });
+  add("reduce_reshape", {r({4, 6})},
+      [](const Tensors &t) { return sum(reshape(t[0] * t[0], {6, 4}), {1}); },
+      [=](const Hosts &h) {
+        return host_reduce(reshaped(host_binary('*', h[0], h[0]), {6, 4}), K::Sum, {1}, false);
+      });
+  add("reduce_transpose", {r({4, 6})},
+      [](const Tensors &t) { return (max)(transpose(t[0] + t[0]), {1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_permute(host_binary('+', h[0], h[0]), {1, 0}), K::Max, {1}, false);
+      });
+  add("reshape_matmul_result", {r({2, 3}), r({3, 4}), r({8})},
+      [](const Tensors &t) { return reshape(matmul(t[0], t[1]), {8}) + t[2]; },
+      [=](const Hosts &h) {
+        return host_binary('+', reshaped(host_matmul(h[0], h[1]), {8}), h[2]);
+      });
+  add("transpose_matmul_operand", {r({3, 2}), r({3, 2}), r({3, 4})},
+      [](const Tensors &t) { return matmul(transpose(t[0] + t[1]), t[2]); },
+      [](const Hosts &h) {
+        return host_matmul(host_permute(host_binary('+', h[0], h[1]), {1, 0}), h[2]);
+      });
+  add("shared_transpose", {r({2, 3})},
+      [](const Tensors &t) {
+        auto s = transpose(t[0] * t[0]);
+        return sum(s, {1}, true) + s;
+      },
+      [](const Hosts &h) {
+        auto s = host_permute(host_binary('*', h[0], h[0]), {1, 0});
+        return host_binary('+', host_reduce(s, K::Sum, {1}, true), s);
+      });
+  add("output_reshape", {r({2, 3}), r({2, 3})},
+      [](const Tensors &t) { return reshape(t[0] * t[1], {6}); },
+      [=](const Hosts &h) { return reshaped(host_binary('*', h[0], h[1]), {6}); });
+  add("output_transpose", {r({2, 3}), r({2, 3})},
+      [](const Tensors &t) { return transpose(t[0] - t[1]); },
+      [](const Hosts &h) { return host_permute(host_binary('-', h[0], h[1]), {1, 0}); });
+  add("empty_reshape", {r({0, 3})},
+      [](const Tensors &t) { return reshape(t[0] * t[0], {3, 0}); },
+      [=](const Hosts &h) { return reshaped(host_binary('*', h[0], h[0]), {3, 0}); });
 }
 
 // Deterministic random graphs over small shapes, checked against the host

@@ -13,6 +13,7 @@ intellect_add_test(cli TIMEOUT 120 LABELS codegen cli
 
 # One process per case, so a stack overflow fails only that case.
 foreach(case array_chain:20000 scalar_chain:20000 shared_dag:20000
+        remap_chain:20000 shared_remap:2000
         tensor_teardown:200000 iop_teardown:200000)
     string(REPLACE ":" ";" case "${case}")
     list(GET case 0 name)
