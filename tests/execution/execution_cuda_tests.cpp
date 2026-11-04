@@ -628,7 +628,7 @@ static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
 }
 
 // A CUDA function shares work between outputs and uploads each external value
-// once per call, through both the direct (<= 64 KiB) and staged copy paths.
+// once per call, through both the direct (64 KiB) and staged (512 KiB) copy paths.
 static void function_program() {
   CallerContexts caller;
   auto w = ramp({16, 64}, 0.125f);
@@ -636,9 +636,9 @@ static void function_program() {
     auto y = matmul(in.at(0), w);
     return {y, sum(y), y, in.at(1), sum(in.at(1), {1}), in.at(2) * in.at(2)};
   }, Device::cuda(0));
-  const std::vector<std::vector<int>> shapes{{1024, 16}, {256, 128}, {0, 3}};
+  const std::vector<std::vector<int>> shapes{{1024, 16}, {1024, 128}, {0, 3}};
   TensorList outputs;
-  for (const auto &shape : std::vector<std::vector<int>>{{1024, 64}, {}, {1024, 64}, {256, 128}, {256}, {0, 3}})
+  for (const auto &shape : std::vector<std::vector<int>>{{1024, 64}, {}, {1024, 64}, {1024, 128}, {1024}, {0, 3}})
     outputs.push_back(zeros(shape));
   for (int call = 0; call < 3; ++call) {
     const std::string name = " call " + std::to_string(call);
@@ -652,7 +652,7 @@ static void function_program() {
     ScopedDriverProbe probe;
     f.call_into({x, z, e}, outputs);
     const auto c = probe.counters();
-    check(calls(c, DriverCall::HtoD) == 3 && c.htod_bytes == (16384 + 1024 + 32768) * sizeof(float),
+    check(calls(c, DriverCall::HtoD) == 3 && c.htod_bytes == (16384 + 1024 + 131072) * sizeof(float),
           "one upload per nonempty input and captured tensor" + name);
     check(calls(c, DriverCall::DtoH) == 5, "one download per nonempty output" + name);
     check(x.use_count() == uses, "plan does not retain the caller input" + name);

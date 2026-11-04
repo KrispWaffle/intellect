@@ -20,9 +20,15 @@ using Clock = std::chrono::steady_clock;
 double elapsed(Clock::time_point start) {
   return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
-// Pinned staging costs ~15 us per small copy; direct pageable copies lost ~25 us
-// at 256 KiB. 64 KiB lies between the two measurements and is not tuned.
+// Largest copy where direct pageable transfers reproducibly beat pinned staging:
+// up to 64 KiB on a Windows driver (96 KiB lost) and up to 256 KiB on a Linux
+// driver (from 1 MiB, losses or run-to-run disagreement). Larger copies keep
+// the staged path.
+#ifdef _WIN32
 constexpr size_t direct_copy_bytes = 64 * 1024;
+#else
+constexpr size_t direct_copy_bytes = 256 * 1024;
+#endif
 }
 
 struct ProgramExecutor::Impl {
