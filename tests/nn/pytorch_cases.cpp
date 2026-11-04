@@ -45,7 +45,7 @@ Input ids(std::vector<int> shape, std::vector<float> v) { return {std::move(shap
 Input edge_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  return {{9, 3}, {-inf,  -inf,  -inf,
+  return {{10, 3}, {-inf,  -inf,  -inf,
                    1,     inf,   2,
                    inf,   inf,   0,
                    1,     nan,   2,
@@ -53,7 +53,8 @@ Input edge_rows() {
                    -0.0f, 0,     -0.0f,
                    1000,  1000,  -1000,
                    -inf,  inf,   0,
-                   0.5f,  -1.25f, 3}, true};
+                   0.5f,  -1.25f, 3,
+                   1000,  inf,   FLT_MAX}, true};
 }
 
 std::vector<Case> cases() {

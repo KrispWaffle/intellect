@@ -84,7 +84,9 @@ TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
   if (x->shape[axes[0]] == 0)
     return expand(tensor(-inf), reduction_shape(x->shape, axes, keepdims));
   auto m = detach(max(x, {axis}, true));
-  auto shift = where(equal(m, tensor(inf)) + equal(m, tensor(-inf)), tensor(0.0f), m);
+  // Cap +inf so finite neighbors cannot overflow exp during backward.
+  auto finite_max = minimum(m, tensor(std::numeric_limits<float>::max()));
+  auto shift = where(equal(m, tensor(-inf)), tensor(0.0f), finite_max);
   auto total = sum(exp(x - shift), {axis}, keepdims);
   return log(total) + (keepdims ? shift : reshape(shift, total->shape));
 }
