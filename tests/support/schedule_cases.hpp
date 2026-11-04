@@ -188,7 +188,101 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Hosts &h) {
                      return host_binary('-', h[2], host_binary('/', host_matmul(h[0], h[1]), host_scalar(3.0f)));
                    }}, 1});
+
+  // Reshape/permute operands that a matmul reads in place (names start with schedule_view_).
+  auto view = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                  std::function<HostTensor(const Hosts &)> ref, size_t tiled, bool fewer = false) {
+    cases.push_back({{"schedule_view_" + name, std::move(inputs), std::move(build), std::move(ref)},
+                     tiled, fewer});
+  };
+  auto t = [](const HostTensor &h) { return host_permute(h, {1, 0}); };
+  view("rhs_transpose", {random({17, 31}), random({33, 31})},
+       [](const Tensors &x) { return matmul(x[0], transpose(x[1])); },
+       [=](const Hosts &h) { return host_matmul(h[0], t(h[1])); }, 1);
+  view("lhs_transpose", {random({31, 17}), random({31, 33})},
+       [](const Tensors &x) { return matmul(transpose(x[0]), x[1]); },
+       [=](const Hosts &h) { return host_matmul(t(h[0]), h[1]); }, 1);
+  view("both_transpose", {random({31, 17}), random({33, 31})},
+       [](const Tensors &x) { return matmul(transpose(x[0]), transpose(x[1])); },
+       [=](const Hosts &h) { return host_matmul(t(h[0]), t(h[1])); }, 1);
+  view("reshape", {random({17, 1, 31}), random({31 * 33})},
+       [](const Tensors &x) { return matmul(reshape(x[0], {17, 31}), reshape(x[1], {31, 33})); },
+       [](const Hosts &h) {
+         return host_matmul({{17, 31}, h[0].values}, {{31, 33}, h[1].values});
+       }, 1);
+  view("batch_permute", {random({31, 2, 17}), random({31, 33})},
+       [](const Tensors &x) { return matmul(permute(x[0], {1, 2, 0}), x[1]); },
+       [](const Hosts &h) { return host_matmul(host_permute(h[0], {1, 2, 0}), h[1]); }, 1);
+  view("of_matmul", {random({17, 31}), random({33, 15}), random({15, 31})},
+       [](const Tensors &x) { return matmul(x[0], transpose(matmul(x[1], x[2]))); },
+       [=](const Hosts &h) { return host_matmul(h[0], t(host_matmul(h[1], h[2]))); }, 2);
+  view("bias", {random({17, 31}), random({33, 31}), random({33})},
+       [](const Tensors &x) { return matmul(x[0], transpose(x[1])) + x[2]; },
+       [=](const Hosts &h) { return host_binary('+', host_matmul(h[0], t(h[1])), h[2]); }, 1, true);
+  view("vector_lhs", {random({1, 31}), random({33, 31})},
+       [](const Tensors &x) { return matmul(reshape(x[0], {31}), transpose(x[1])); },
+       [=](const Hosts &h) { return host_matmul({{31}, h[0].values}, t(h[1])); }, 0);
+  view("shared", {random({17, 31}), random({33, 31}), random({17, 31})},
+       [](const Tensors &x) {
+         auto keys = transpose(x[1]);
+         return matmul(x[0], keys) + matmul(x[2], keys);
+       },
+       [=](const Hosts &h) {
+         return host_binary('+', host_matmul(h[0], t(h[1])), host_matmul(h[2], t(h[1])));
+       }, 2, true);
+  view("expression", {random({17, 31}), random({33, 31})},
+       [](const Tensors &x) { return matmul(x[0], transpose(x[1] * tensor(2.0f))); },
+       [=](const Hosts &h) {
+         return host_matmul(h[0], t(host_binary('*', h[1], host_scalar(2.0f))));
+       }, 1);
   return cases;
+}
+
+// The plan that reads every legal RESHAPE/PERMUTE matmul operand in place, as
+// automatic plans do only for CUDA tiles. validate_plan decides legality.
+inline KernelPlan in_place_views(KernelPlan plan) {
+  size_t inputs = 0;
+  for (const auto &b : plan.buffer_specs)
+    inputs += b.role == BufferRole::Input;
+  for (size_t i = 0; i < plan.stages.size();) {
+    const auto &value = plan.stages[i].value;
+    bool feeds_matmul = false;
+    for (const auto &s : plan.stages)
+      if (s.compute && s.compute->op == Op::MATMUL)
+        for (const auto &operand : s.compute->src)
+          feeds_matmul = feeds_matmul || operand == value;
+    const auto view = strided_view(value);
+    size_t source = plan.buffer_specs.size();
+    for (size_t b = 0; view && b < plan.buffer_specs.size(); ++b)
+      if (plan.buffer_specs[b].source == view->source)
+        source = b;
+    if (!feeds_matmul || (value->op != Op::RESHAPE && value->op != Op::PERMUTE) ||
+        source == plan.buffer_specs.size()) {
+      ++i;
+      continue;
+    }
+    // The source's producer precedes this copy, so its index stays put.
+    const size_t dropped = inputs + i;
+    auto candidate = plan;
+    candidate.stages.erase(candidate.stages.begin() + static_cast<std::ptrdiff_t>(i));
+    candidate.buffer_specs.erase(candidate.buffer_specs.begin() + static_cast<std::ptrdiff_t>(dropped));
+    for (auto &s : candidate.stages) {
+      if (s.destination_buffer > dropped)
+        --s.destination_buffer;
+      for (auto &r : s.read_buffers)
+        r = r == dropped ? source : r > dropped ? r - 1 : r;
+      std::sort(s.read_buffers.begin(), s.read_buffers.end());
+      s.read_buffers.erase(std::unique(s.read_buffers.begin(), s.read_buffers.end()),
+                           s.read_buffers.end());
+    }
+    try {
+      validate_plan(candidate, genType::CUDA);
+      plan = std::move(candidate);
+    } catch (const std::invalid_argument &) {
+      ++i;
+    }
+  }
+  return plan;
 }
 
 // Exercise legal small and batched tiles without changing the measured auto policy.

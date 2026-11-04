@@ -3,6 +3,7 @@
 #include "runtime/jit.hpp"
 #include "compiler/program_plan.hpp"
 #include "render/cstyle.hpp"
+#include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -1281,6 +1282,90 @@ static void tree_tampering() {
   accepted_and_rejected(cpu, tree_on_c, genType::C, "tree on C");
 }
 
+static void matmul_views() {
+  auto input = [](std::vector<int> shape) {
+    const auto n = checked_numel(shape);
+    return std::make_shared<Tensor>(std::move(shape), std::vector<float>(n, 1.0f));
+  };
+  auto copies = [](const KernelPlan &plan) {
+    return std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+      return stage.value->op == Op::RESHAPE || stage.value->op == Op::PERMUTE;
+    });
+  };
+  auto q = input({17, 31}), k = input({33, 31}), v = input({33, 16}), flat = input({31 * 16});
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
+      ComputationGraph graph;
+      auto scores = plan_stages(graph.lower(matmul(q, transpose(k))), backend, mode);
+      check(copies(scores) == 1, tag + " untiled matmul copies a transposed right operand");
+      auto left = plan_stages(graph.lower(matmul(transpose(k), v)), backend, mode);
+      check(copies(left) == 1, tag + " untiled matmul copies a transposed left operand");
+      auto reshaped = plan_stages(graph.lower(matmul(q, reshape(flat, {31, 16}))), backend, mode);
+      check(copies(reshaped) == 0, tag + " reshaped right operand read in place");
+      if (backend == genType::LLVM && mode == ScheduleMode::Default)
+        check(reshaped.stages.back().schedule.kind == ScheduleKind::CpuOutputBlock,
+              tag + " CPU output block reads a reshaped operand in place");
+      auto expression = plan_stages(graph.lower(matmul(q, transpose(k * tensor(2.0f)))), backend, mode);
+      check(copies(expression) == 1, tag + " expression under a view keeps its copy");
+    }
+
+  auto a = input({512, 512}), b = input({512, 512});
+  ComputationGraph graph;
+  auto root = graph.lower(matmul(a, transpose(b)));
+  auto tiled = plan_stages(root, genType::CUDA, ScheduleMode::Default);
+  check(tiled.stages.size() == 1 && tiled.stages[0].schedule.kind == ScheduleKind::CudaMatmul &&
+        tiled.stages[0].read_buffers == std::vector<size_t>{0, 1},
+        "CUDA tile reads a transposed right operand in place");
+  check(copies(plan_stages(graph.lower(matmul(transpose(a), b)), genType::CUDA,
+                           ScheduleMode::Default)) == 0,
+        "CUDA tile reads a transposed left operand in place");
+  check(copies(plan_stages(root, genType::CUDA, ScheduleMode::Baseline)) == 1,
+        "scalar CUDA matmul keeps the copy");
+  // Legality is independent of that cost policy: explicit scalar and CPU block
+  // schedules may also read the view in place (run in native_matmul_views).
+  auto scalar = tiled;
+  scalar.stages[0].schedule = {};
+  validate_plan(scalar, genType::CUDA);
+  validate_plan(scalar, genType::ASM);
+  auto blocked = tiled;
+  blocked.stages[0].schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8};
+  validate_plan(blocked, genType::C);
+}
+
+// No automatic plan reads a transposed operand in place outside a CUDA tile,
+// so run explicit scalar and output-block schedules of the tiled plan.
+static void native_matmul_views(const JitOptions &cc, const JitOptions &clang) {
+  HostRandom rng(23);
+  const Hosts host{host_random(rng, {512, 512}), host_random(rng, {512, 512})};
+  const auto transposed = host_permute(host[1], {1, 0});
+  Tensors inputs;
+  for (const auto &h : host) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+  for (bool left : {false, true}) {
+    const auto expected = (left ? host_matmul(transposed, host[0])
+                                : host_matmul(host[0], transposed)).values;
+    ComputationGraph graph;
+    auto root = left ? matmul(transpose(inputs[1]), inputs[0]) : matmul(inputs[0], transpose(inputs[1]));
+    const auto in_place = plan_stages(graph.lower(root), genType::CUDA, ScheduleMode::Default);
+    const std::string side = left ? " left" : " right";
+    check(in_place.stages.size() == 1, "tiled plan reads the transposed" + side + " operand in place");
+    for (auto backend : {genType::C, genType::LLVM}) {
+      const auto &compiler = backend == genType::C ? cc : clang;
+      if (compiler.compiler.empty()) continue;
+      for (int width : {0, 4, 8}) {
+        auto plan = in_place;
+        plan.stages[0].schedule = width ? StageSchedule{ScheduleKind::CpuOutputBlock, 0, 0, 0, width}
+                                        : StageSchedule{};
+        GenerateOptions options{backend};
+        options.kernel_name = "views";
+        auto kernel = JitKernel::compile(kernel_detail::render_plan(std::move(plan), options), compiler);
+        equal_bits(kernel.run(), expected, std::string(backend_label(backend)) + side +
+                                               " transposed view, block " + std::to_string(width));
+      }
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   try {
     bool native_only = false, require_llvm = false;
@@ -1304,6 +1389,7 @@ int main(int argc, char **argv) {
       native_cpu_matmul(cc, clang);
       native_cpu_matmul_bias(cc, clang);
       native_epilogues(cc, clang);
+      native_matmul_views(cc, clang);
     } else {
       structure();
       cpu_matmul_policy();
@@ -1317,6 +1403,7 @@ int main(int argc, char **argv) {
       tree_policy();
       reduction_epilogues();
       tree_tampering();
+      matmul_views();
     }
     std::cout << "Schedules: " << checks << " checks passed\n";
     return 0;

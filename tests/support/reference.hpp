@@ -54,15 +54,20 @@ inline size_t host_offset(const std::vector<int> &coord,
   return offset;
 }
 
-// Element of t at the trailing dimensions of a (possibly longer) coordinate,
+// Offset in t of the trailing dimensions of a (possibly longer) coordinate,
 // reading index 0 along t's size-1 dimensions.
-inline float host_at_broadcast(const HostTensor &t,
-                               const std::vector<int> &coord) {
+inline size_t host_broadcast_offset(const HostTensor &t,
+                                    const std::vector<int> &coord) {
   size_t skip = coord.size() - t.shape.size();
   std::vector<int> own(t.shape.size());
   for (size_t i = 0; i < own.size(); i++)
     own[i] = t.shape[i] == 1 ? 0 : coord[skip + i];
-  return t.values[host_offset(own, t.shape)];
+  return host_offset(own, t.shape);
+}
+
+inline float host_at_broadcast(const HostTensor &t,
+                               const std::vector<int> &coord) {
+  return t.values[host_broadcast_offset(t, coord)];
 }
 
 inline std::vector<int> host_broadcast_shape(const std::vector<int> &a,
@@ -198,21 +203,34 @@ inline HostTensor host_matmul(const HostTensor &a, const HostTensor &b) {
   HostTensor av{as, a.values}, bv{bs, b.values};
   size_t next = 0;
   host_each(batch, [&](const std::vector<int> &bc) {
+    // Only batch dimensions broadcast, so each matrix is contiguous from its origin.
+    std::vector<int> origin = bc;
+    origin.insert(origin.end(), {0, 0});
+    const float *ab = av.values.data() + host_broadcast_offset(av, origin);
+    const float *bb = bv.values.data() + host_broadcast_offset(bv, origin);
     for (int i = 0; i < m; i++)
       for (int j = 0; j < n; j++) {
         float acc = 0.0f;
         for (int p = 0; p < k; p++) {
-          std::vector<int> ca = bc, cb = bc;
-          ca.push_back(i);
-          ca.push_back(p);
-          cb.push_back(p);
-          cb.push_back(j);
-          volatile float product =
-              host_at_broadcast(av, ca) * host_at_broadcast(bv, cb);
+          volatile float product = ab[size_t(i) * k + p] * bb[size_t(p) * n + j];
           acc = acc + product;
         }
         out.values[next++] = acc;
       }
+  });
+  return out;
+}
+
+// Output axis d is input axis order[d].
+inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &order) {
+  HostTensor out{std::vector<int>(order.size()), {}};
+  for (size_t d = 0; d < order.size(); d++)
+    out.shape[d] = a.shape[order[d]];
+  std::vector<int> source(order.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    for (size_t d = 0; d < order.size(); d++)
+      source[order[d]] = coord[d];
+    out.values.push_back(a.values[host_offset(source, a.shape)]);
   });
   return out;
 }

@@ -184,9 +184,15 @@ the measured scalar256 path because `CudaReduction` layouts require a
 materialized input. Raising scalar32's output limit therefore does not prevent
 profitable fusion. Exact min/max retains its previous tree and scalar fusion
 policy, including the separate 1,024-output scalar cutoff.
-`Fast` and CPU backends retain prologue fusion without this CUDA Default cost guard.
+CPU backends retain prologue fusion without this CUDA Default cost guard, and
+`Fast` skips it except for the permute rule below.
 
-Reduction, matmul, reshape, and permute boundaries remain separate. If the input
+Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
+producer joins the prologue as an index remap. On CUDA, a reduction without a
+tree schedule gives neighboring outputs to neighboring threads, so it copies a
+`permute` that would spread their loads further apart than reading the
+reduction's input directly. For example, Default copies the transpose in
+`sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming
 loop; the earlier reduction stays materialized. Eligible matmul bias fusion is
 retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;
@@ -227,7 +233,10 @@ gradients and updates. See [resident training](resident-training.md) for an exam
 
 `Default` tiles a CUDA matmul stage automatically only when both operands are
 ordinary 2D matrices with M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27.
-Smaller, batched and broadcast matmuls stay scalar with a reason.
+Smaller, batched and broadcast matmuls stay scalar with a reason. The tile
+also reads a transposed operand in place, such as `k` in
+`matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
+([shape operations](operations.md#shape-operations)).
 
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs

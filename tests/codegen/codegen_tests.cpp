@@ -339,10 +339,10 @@ static bool write_text(const std::filesystem::path &path, const std::string &tex
 
 // Returns false when the bindings cannot drive a call (wrong count, or an
 // input that is not one of the case's tensors).
-static bool check_bindings(const NumericCase &c, const Tensors &inputs,
-                           const GeneratedKernel &k, const std::string &tag) {
+static bool check_bindings(const NumericCase &c, const HostTensor &expected,
+                           const Tensors &inputs, const GeneratedKernel &k,
+                           const std::string &tag) {
   int before = failures;
-  auto expected = c.ref(c.inputs);
   check(k.bindings.size() >= inputs.size() + 1, tag + ": missing bindings");
   std::vector<int> seen(inputs.size(), 0);
   for (size_t i = 0; i < k.bindings.size(); i++) {
@@ -378,8 +378,8 @@ static bool check_bindings(const NumericCase &c, const Tensors &inputs,
 }
 
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
-static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
-                        const std::filesystem::path &root, int block) {
+static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expected,
+                        bool optimize, const std::filesystem::path &root, int block) {
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
   if (block) name += "_b" + std::to_string(block);
   std::string tag = g.dir + "/" + name;
@@ -400,13 +400,12 @@ static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
   if (g.backend == genType::ASM)
     check(k.x86_abi == g.abi, tag + ": x86_abi metadata");
   check(k.bindings.size() <= 16, tag + ": fixture supports at most 16 arguments");
-  if (!check_bindings(c, inputs, k, tag) || k.bindings.size() > 16)
+  if (!check_bindings(c, expected, inputs, k, tag) || k.bindings.size() > 16)
     return;
   if (!write_text(root / g.dir / (name + g.ext), k.source))
     return;
   g.kernels++;
 
-  auto expected = c.ref(c.inputs);
   auto &expect = expected.values;
   size_t nargs = k.bindings.size();
   std::string attr = is_asm(g) ? abi_attribute(g.abi) : "";
@@ -469,12 +468,12 @@ static void emit_kernel(Group &g, const NumericCase &c, bool optimize,
   b << "  }\n";
 }
 
-static void emit_case(Group &g, const NumericCase &c, bool optimize,
-                      const std::filesystem::path &root) {
-  emit_kernel(g, c, optimize, root, 0);
+static void emit_case(Group &g, const NumericCase &c, const HostTensor &expected,
+                      bool optimize, const std::filesystem::path &root) {
+  emit_kernel(g, c, expected, optimize, root, 0);
   if (g.backend == genType::C || g.backend == genType::LLVM)
     for (int block : {4, 8})
-      emit_kernel(g, c, optimize, root, block);
+      emit_kernel(g, c, expected, optimize, root, block);
 }
 
 static void write_driver(Group &g, const std::filesystem::path &root) {
@@ -522,10 +521,12 @@ static void write_artifacts(const std::filesystem::path &root) {
     std::filesystem::create_directories(root / g.dir);
   }
   auto cases = all_numeric_cases();
-  for (const auto &c : cases)
+  for (const auto &c : cases) {
+    auto expected = c.ref(c.inputs);
     for (bool optimize : {true, false})
       for (auto &g : groups)
-        emit_case(g, c, optimize, root);
+        emit_case(g, c, expected, optimize, root);
+  }
   for (auto &g : groups) {
     write_driver(g, root);
     std::cout << "artifacts " << g.dir << ": " << g.kernels << " kernels\n";
@@ -1368,7 +1369,7 @@ static void deep_progress(const std::string &what) {
 
 static void check_deep(const std::string &tag, const TensorPtr &out,
                        size_t inputs, bool optimize, size_t arithmetic,
-                       const std::vector<float> &expect) {
+                       const std::vector<float> &expect, size_t scratch = 0) {
   std::string mode = optimize ? " opt" : " noopt";
   {
     auto lin = linearize_tensor(out, optimize);
@@ -1386,7 +1387,7 @@ static void check_deep(const std::string &tag, const TensorPtr &out,
   deep_progress(tag + mode + " linearized and interpreted");
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     auto k = generate(out, options_for(backend, "deep", optimize));
-    check(k.bindings.size() == inputs + 1 &&
+    check(k.bindings.size() == inputs + scratch + 1 &&
               k.bindings.back().shape == out->shape &&
               contains(k.source, "deep"),
           tag + mode + ": " + backend_name(backend) + " kernel metadata");
@@ -1483,6 +1484,50 @@ static void deep_shared_dag(int depth) {
   deep_progress("destroyed");
 }
 
+static std::vector<float> transposed_2x2(const std::vector<float> &v) {
+  return {v[0], v[2], v[1], v[3]};
+}
+
+// Every link reads the previous one through a transpose, so lowering nests
+// one index remap per link.
+static void deep_remap_chain(int depth) {
+  std::vector<float> x = {1.5f, -2.0f, 0.25f, 3000.0f}, expect = x;
+  for (int i = 0; i < depth; i++) {
+    expect = transposed_2x2(expect);
+    for (auto &v : expect)
+      v = v + 0.5f;
+  }
+  {
+    TensorPtr y = array({2, 2}, x);
+    for (int i = 0; i < depth; i++)
+      y = transpose(y) + tensor(0.5f);
+    deep_progress("built");
+    check_deep("remap_chain", y, 1, false, depth, expect);
+  }
+  deep_progress("destroyed");
+}
+
+// Every link reads the previous one directly and through a transpose. Fused,
+// each path would recompute everything below it: 2^depth operations. Each
+// link below the output is stored once instead.
+static void deep_shared_remap(int depth) {
+  std::vector<float> x = {1.5f, -2.0f, 0.25f, 3000.0f}, expect = x;
+  for (int i = 0; i < depth; i++) {
+    auto t = transposed_2x2(expect);
+    for (size_t e = 0; e < 4; e++)
+      expect[e] = (expect[e] + t[e]) * 0.5f;
+  }
+  {
+    TensorPtr y = array({2, 2}, x);
+    for (int i = 0; i < depth; i++)
+      y = (y + transpose(y)) * tensor(0.5f);
+    deep_progress("built");
+    check_deep("shared_remap", y, 1, false, 2 * static_cast<size_t>(depth), expect,
+               static_cast<size_t>(depth) - 1);
+  }
+  deep_progress("destroyed");
+}
+
 // Builds and drops graphs that were never generated.
 static void deep_tensor_teardown(int depth) {
   std::weak_ptr<Tensor> leaf;
@@ -1561,6 +1606,8 @@ static const DeepCase deep_cases[] = {
     {"array_chain", deep_array_chain},
     {"scalar_chain", deep_scalar_chain},
     {"shared_dag", deep_shared_dag},
+    {"remap_chain", deep_remap_chain},
+    {"shared_remap", deep_shared_remap},
     {"tensor_teardown", deep_tensor_teardown},
     {"iop_teardown", deep_iop_teardown},
 };

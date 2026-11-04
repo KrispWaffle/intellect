@@ -340,7 +340,7 @@ void resident_large_batch(bool graphs) {
 void recycled_storage(bool graphs) {
   auto x = tensor({2, 2}, {1, -2, 3, -4});
   auto y = x;
-  for (int i = 0; i < 8; ++i) y = transpose(y) * tensor(0.5f) + tensor(0.25f);
+  for (int i = 0; i < 8; ++i) y = y - mean(y, {1}, true) * tensor(0.5f) + tensor(0.25f);
   const auto plan = plan_program({y}, code());
   const auto input = input_id(plan, x), output = plan.results.front();
   const std::vector<std::pair<ValueId, ValueId>> swaps{{input, output}};
