@@ -72,7 +72,9 @@ bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
 A movement that would change nothing returns its operand. Movements copy
 nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
-for `permute`. An operand that is an expression is evaluated at that index.
+for `permute`. An operand that is an expression is evaluated at that index. A
+value below a fused `reshape` or `permute` that also has another consumer is
+stored once, so no value is evaluated once per path.
 A matmul reads a `reshape`/`permute` chain over an input or over a matmul or
 reduction result in place, with per-axis strides. The exception is a right
 operand whose columns are not contiguous, such as `k` in
