@@ -580,7 +580,10 @@ Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
 once per row before broadcasting. Tiles accumulate each output in ascending K, so they match scalar results bit for
 bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
-them automatically for batches.
+them automatically for batches. A tile reads a transposed or reshaped operand in
+place from its source buffer, which the launch names as its matmul operand
+buffer; a transposed operand swaps which thread loads each tile element so
+neighboring threads still load neighboring addresses.
 
 Strict `Default` sums and means choose 32-thread blocks for nonempty reductions
 with materialized inputs when the output count fits the layout and term-count

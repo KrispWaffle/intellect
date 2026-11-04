@@ -73,10 +73,16 @@ A movement that would change nothing returns its operand. Movements copy
 nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
 for `permute`. An operand that is an expression is evaluated at that index.
-Matmul operands, reduction operands outside a
+A matmul reads a `reshape`/`permute` chain over an input or over a matmul or
+reduction result in place, with per-axis strides. The exception is a right
+operand whose columns are not contiguous, such as `k` in
+`matmul(q, transpose(k))`: only a CUDA tile reads it in place, because scalar
+CUDA loads of it are uncoalesced; other schedules copy it first. A chain over
+any other expression is also copied, because a matmul reads each operand element
+many times. Reduction operands outside a
 [fused prologue](performance.md#reduction-prologues), shared intermediates and
-returned outputs still materialize, so a `reshape` or `permute` in one of those
-positions takes a stage of its own.
+returned outputs also still materialize, so a `reshape` or `permute` in one of
+those positions takes a stage of its own.
 
 ## Limits
 

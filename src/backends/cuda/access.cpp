@@ -123,8 +123,10 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (s.kind == ScheduleKind::CudaMatmul &&
           (l.lhs_buffer >= k.plan.buffer_specs.size() ||
            l.rhs_buffer >= k.plan.buffer_specs.size() ||
-           k.plan.buffer_specs[l.lhs_buffer].source != stage.compute->src[0] ||
-           k.plan.buffer_specs[l.rhs_buffer].source != stage.compute->src[1]))
+           k.plan.buffer_specs[l.lhs_buffer].source !=
+               matmul_operand(k.plan.buffer_specs, stage.compute->src[0]).source ||
+           k.plan.buffer_specs[l.rhs_buffer].source !=
+               matmul_operand(k.plan.buffer_specs, stage.compute->src[1]).source))
         reject("plan and launch matmul operand identities disagree");
     }
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
@@ -144,8 +146,10 @@ bool validate_metadata(const GeneratedKernel &k) {
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
         reject("invalid tiled matmul schedule, operands or shared memory");
-      const auto &a = k.bindings[l.lhs_buffer].shape;
-      const auto &rhs = k.bindings[l.rhs_buffer].shape;
+      // A planned operand may be read in place through a reshape or permute,
+      // so its shape comes from the plan rather than the buffer it reads.
+      const auto &a = has_plan ? planned[i]->compute->src[0]->shape : k.bindings[l.lhs_buffer].shape;
+      const auto &rhs = has_plan ? planned[i]->compute->src[1]->shape : k.bindings[l.rhs_buffer].shape;
       if (a.size() < 2 || rhs.size() < 2 || matmul_shape(a, rhs) != b.shape)
         reject("invalid tiled matmul operand or destination shape");
       uint64_t m = a[a.size() - 2], n = rhs.back(), inner = a.back();

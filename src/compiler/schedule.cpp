@@ -19,6 +19,10 @@ bool needs_stage(const IOp &node) {
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
+bool is_movement(const IOp &node) {
+  return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+}
+
 struct GraphInfo {
   std::vector<IOpPtr> order;
   std::vector<IOpPtr> inputs;
@@ -169,6 +173,8 @@ GraphInfo validate_graph(std::span<const IOpPtr> roots) {
 
 using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
+// Matmul operand read in place -> the matmul that reads it.
+using Views = std::unordered_map<const IOp *, IOpPtr>;
 // LOWER BOUND, not a measured crossover: 32-thread blocks still won at 64K
 // outputs, the largest size tested by the 2026-10-29 sweep on lyrica.
 constexpr std::uint64_t cuda_scalar32_contiguous_output_limit = 65536;
@@ -183,7 +189,8 @@ constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
-                             const Prologues &prologues = {}) {
+                             const Prologues &prologues = {},
+                             const Views &views = {}) {
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
@@ -199,6 +206,12 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     auto epilogue = fused_owner.find(reduce);
     fused_owner[reduce->src[0].get()] =
         epilogue == fused_owner.end() ? reduce : epilogue->second;
+  }
+  // Likewise a view joins its matmul's stage; the chain's source stays a
+  // leaf or its own compute stage.
+  for (const auto &[operand, matmul] : views) {
+    auto epilogue = fused_owner.find(matmul.get());
+    fused_owner[operand] = epilogue == fused_owner.end() ? matmul.get() : epilogue->second;
   }
   std::unordered_map<const IOp *, const IOp *> owner;
   for (const auto &root : roots)
@@ -416,6 +429,34 @@ int cpu_matmul_block_width(const IOp &compute, genType backend) {
   return 0;
 }
 
+// A matmul re-reads each operand element once per output row or column, so it
+// reads a RESHAPE/PERMUTE chain in place only over stored data: an input or a
+// compute result, never an expression it would recompute.
+bool view_operand(const IOpPtr &operand, const GraphInfo &graph) {
+  if (!is_movement(*operand))
+    return false;
+  IOpPtr node = operand;
+  for (; is_movement(*node); node = node->src[0])
+    if (graph.consumers.at(node.get()) != 1)
+      return false;
+  return (node->op == Op::ARRAY || needs_stage(*node)) && strided_view(operand);
+}
+
+// Every eligible view the stages leave unmaterialized; with no stages, the
+// automatic choice.
+Views select_views(const GraphInfo &graph, const std::vector<StagePlan> &stages = {}) {
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : stages)
+    materialized.insert(stage.value.get());
+  Views result;
+  for (const auto &node : graph.order)
+    if (node->op == Op::MATMUL)
+      for (const auto &operand : node->src)
+        if (view_operand(operand, graph) && !materialized.count(operand.get()))
+          result.emplace(operand.get(), node);
+  return result;
+}
+
 class ReductionPrologue {
   static bool eligible(const IOp &node, const GraphInfo &graph) {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
@@ -544,6 +585,28 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   return {ScheduleKind::CudaMatmul, 16, 16, 16};
 }
 
+// Neighboring threads of a scalar CUDA matmul compute neighboring output
+// columns, so they load neighboring addresses of a right operand view only at
+// unit column stride. Measured at attention N=256 on an RTX 5070, reading K^T
+// in place made the scalar QK^T stage 6x slower than copying K first. Only a
+// CUDA tile, which loads such a view coalesced, reads it in place. Elsewhere
+// the copy is O(N^2) next to an O(N^3) matmul, and Baseline plans stay the same
+// on every backend.
+Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
+  auto views = select_views(graph);
+  std::erase_if(views, [&](const auto &view) {
+    const auto &[operand, matmul] = view;
+    if (operand != matmul->src[1].get() || operand->shape.size() < 2 ||
+        operand->shape.back() == 1 || strided_view(matmul->src[1])->strides.back() == 1)
+      return false;
+    StagePlan stage{};
+    stage.value = stage.compute = matmul;
+    std::string reason;
+    return select_schedule(stage, backend, mode, reason).kind != ScheduleKind::CudaMatmul;
+  });
+  return views;
+}
+
 // Blocked schedules cover one unfused compute with a nonempty recurrence; empty
 // outputs and domains keep the scalar schedule's constant lowering.
 void validate_blocked(const StagePlan &stage, const std::string &what,
@@ -669,6 +732,45 @@ ContiguousLayout contiguous_layout(const IOp &compute) {
   return layout;
 }
 
+std::optional<StridedView> strided_view(const IOpPtr &node) {
+  std::vector<const IOp *> chain;
+  IOpPtr source = node;
+  for (; is_movement(*source); source = source->src[0])
+    chain.push_back(source.get());
+  auto strides = contiguous_strides(source->shape);
+  for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+    const IOp &movement = **it;
+    if (movement.op == Op::PERMUTE) {
+      std::vector<int> permuted(movement.permutation.size());
+      for (size_t d = 0; d < permuted.size(); d++)
+        permuted[d] = strides[movement.permutation[d]];
+      strides = std::move(permuted);
+      continue;
+    }
+    const auto &from = movement.src[0]->shape;
+    const auto dense = contiguous_strides(from);
+    for (size_t d = 0; d < from.size(); d++)
+      if (from[d] != 1 && strides[d] != dense[d])
+        return std::nullopt;
+    strides = contiguous_strides(movement.shape);
+  }
+  return StridedView{source, std::move(strides)};
+}
+
+StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
+                           const IOpPtr &operand) {
+  bool stored = operand->op == Op::CONST ||
+                std::any_of(buffers.begin(), buffers.end(), [&](const BufferDescriptor &b) {
+                  return b.source == operand;
+                });
+  if (stored)
+    return {operand, contiguous_strides(operand->shape)};
+  auto view = strided_view(operand);
+  if (!view || view->source == operand)
+    throw std::logic_error("matmul operand is neither stored nor a strided view");
+  return *view;
+}
+
 std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roots) {
   return validate_graph(roots).order;
 }
@@ -680,19 +782,20 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
-  auto stages = partition(roots, order, {});
+  GraphInfo graph;
+  graph.order = order;
+  for (const auto &node : order)
+    for (const auto &source : node->src)
+      ++graph.consumers[source.get()];
+  // Returning a value is another consumer: fusion must not swallow a result
+  // that the program exposes, even if it also feeds another output.
+  for (const auto &root : roots)
+    ++graph.consumers[root.get()];
+  const auto views = automatic_views(graph, backend, mode);
+  auto stages = partition(roots, order, {}, {}, views);
   if (mode != ScheduleMode::Baseline) {
-    GraphInfo graph;
-    graph.order = order;
-    for (const auto &node : order)
-      for (const auto &source : node->src)
-        ++graph.consumers[source.get()];
-    // Returning a value is another consumer: fusion must not swallow a result
-    // that the program exposes, even if it also feeds another output.
-    for (const auto &root : roots)
-      ++graph.consumers[root.get()];
     auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
-    stages = partition(roots, order, fusions.epilogues, fusions.prologues);
+    stages = partition(roots, order, fusions.epilogues, fusions.prologues, views);
   }
   std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
   return stages;
@@ -704,10 +807,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
-  auto stages = partition({&root, 1}, graph.order, {});
+  const auto views = automatic_views(graph, backend, mode);
+  auto stages = partition({&root, 1}, graph.order, {}, {}, views);
   auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
   if (mode != ScheduleMode::Baseline)
-    stages = partition({&root, 1}, graph.order, fusions.epilogues, fusions.prologues);
+    stages = partition({&root, 1}, graph.order, fusions.epilogues, fusions.prologues, views);
   KernelPlan plan;
   plan.root = root;
   for (const auto &input : graph.inputs)
@@ -797,7 +901,8 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       throw std::invalid_argument("duplicate fused stage");
   }
   const auto prologues = ReductionPrologue::infer(graph, plan.stages);
-  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions, prologues);
+  const auto views = select_views(graph, plan.stages);
+  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions, prologues, views);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
@@ -826,7 +931,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (stage.compute) {
       for (const auto &s : stage.compute->src) {
         if (!is_leaf(*s) && !produced.count(s.get()) &&
-            !prologues.count(stage.compute.get()))
+            !prologues.count(stage.compute.get()) && !views.count(s.get()))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
       // These forced schedules address the compute operand buffer directly.

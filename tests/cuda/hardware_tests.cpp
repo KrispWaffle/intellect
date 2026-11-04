@@ -4,12 +4,14 @@
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <exception>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -910,6 +912,71 @@ static void automatic_tile(bool reuse) {
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
   equal_bits(kernel.run(), std::vector<float>(512 * 512, expected), "automatic tiled fused values");
 }
+// Default tiles a matmul this large and reads transposed operands in place.
+// 520x500x517 leaves partial tiles on every axis.
+static void automatic_view_tiles(bool reuse) {
+  HostRandom rng(29);
+  const int m = 520, k = 500, n = 517;
+  const auto a = host_random(rng, {m, k}), b = host_random(rng, {k, n});
+  std::vector<float> expected(static_cast<size_t>(m) * n);
+  for (int i = 0; i < m; ++i)
+    for (int j = 0; j < n; ++j) {
+      float acc = 0.0f;
+      for (int p = 0; p < k; ++p) {
+        volatile float product = a.values[i * k + p] * b.values[p * n + j];
+        acc = acc + product;
+      }
+      expected[static_cast<size_t>(i) * n + j] = acc;
+    }
+  for (bool left : {false, true})
+    for (bool right : {false, true}) {
+      if (!left && !right) continue;
+      const auto stored_a = left ? host_permute(a, {1, 0}) : a;
+      const auto stored_b = right ? host_permute(b, {1, 0}) : b;
+      auto x = std::make_shared<Tensor>(stored_a.shape, stored_a.values);
+      auto y = std::make_shared<Tensor>(stored_b.shape, stored_b.values);
+      GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+      auto generated = generate(matmul(left ? transpose(x) : x, right ? transpose(y) : y), go);
+      const std::string tag = std::string("automatic view tile") + (left ? " lhs" : "") + (right ? " rhs" : "");
+      check(generated.launches.size() == 1 &&
+            generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
+            generated.source.find("(ty ^ tx)") != std::string::npos, tag + " reads in place");
+      CudaJitOptions options; options.reuse_device_buffers = reuse;
+      auto kernel = CudaJitKernel::compile(std::move(generated), options);
+      equal_bits(kernel.run(), expected, tag);
+    }
+}
+// CUDA's automatic plan copies a transposed right operand of a small matmul,
+// so tile the CPU plan, which reads left views in place.
+static void view_tiles(bool reuse) {
+  const std::set<std::string> transposed{
+      "schedule_view_lhs_transpose", "schedule_view_both_transpose", "schedule_view_batch_permute"};
+  size_t cases = 0;
+  for (const auto &c : schedule_cases()) {
+    const auto &name = c.numeric.name;
+    if (!name.starts_with("schedule_view_")) continue;
+    ++cases;
+    auto inputs = host_inputs(c.numeric);
+    ComputationGraph graph;
+    auto plan = plan_stages(graph.lower(c.numeric.build(inputs)), genType::C, ScheduleMode::Baseline);
+    size_t tiles = 0;
+    for (auto &stage : plan.stages)
+      if (stage.compute && stage.compute->op == Op::MATMUL &&
+          stage.compute->src[0]->shape.size() >= 2 && stage.compute->src[1]->shape.size() >= 2) {
+        stage.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
+        ++tiles;
+      }
+    check(tiles == c.tiled_stages, name + " view tile count");
+    GenerateOptions go{genType::CUDA}; go.kernel_name = name;
+    auto generated = kernel_detail::render_plan(std::move(plan), go);
+    check((generated.source.find("(ty ^ tx)") != std::string::npos) == transposed.count(name) > 0,
+          name + " transposed tile load");
+    CudaJitOptions options; options.reuse_device_buffers = reuse;
+    auto kernel = CudaJitKernel::compile(std::move(generated), options);
+    exercise_inputs(kernel, c.numeric, inputs, equal_bits, check);
+  }
+  check(cases == 10, "every view schedule case tiled");
+}
 static void tile_negative_controls() {
   struct Mutant {
     const char *name;
@@ -1015,6 +1082,8 @@ int main(int argc,char **argv) {
         ++runs;
       }
       automatic_tile(reuse);
+      view_tiles(reuse);
+      automatic_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
         for (bool optimize : {false, true}) for (const auto &c : schedules) {
           scheduled_case(c, optimize, mode, reuse);

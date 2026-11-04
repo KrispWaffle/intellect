@@ -2,6 +2,7 @@
 #define SCHEDULE_HPP
 
 #include "compiler/graph.hpp"
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,19 @@ struct ContiguousLayout {
   int inner;
 };
 ContiguousLayout contiguous_layout(const IOp &compute);
+
+// Element c of node lives at sum(c[d] * strides[d]) in source's contiguous
+// buffer. source is node itself unless node is a RESHAPE/PERMUTE chain; empty
+// when a reshape regroups a non-contiguous permutation.
+struct StridedView {
+  IOpPtr source;
+  std::vector<int> strides;
+};
+std::optional<StridedView> strided_view(const IOpPtr &node);
+// Where a matmul reads an operand: its own buffer when buffers holds it, else
+// in place through its fused RESHAPE/PERMUTE chain.
+StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
+                           const IOpPtr &operand);
 
 // A CUDA tree reduction gives each output reduction_chunk threads, a power of
 // two from 32 to 1024. One-warp outputs pack output_block = 8 to a block; wider
