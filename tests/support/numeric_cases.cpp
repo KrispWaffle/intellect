@@ -1062,14 +1062,15 @@ static void math_library_cases(std::vector<NumericCase> &cases) {
 static void softmax_cases(std::vector<NumericCase> &cases) {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
-                 std::function<HostTensor(const Hosts &)> ref) {
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
     cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref),
                      math_library_tolerance});
   };
-  // An empty result computes no exp or log, so every backend, assembly included, generates it.
-  auto add_empty = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
-                       std::function<HostTensor(const Hosts &)> ref) {
+  // An empty result needs no exp or log, so every backend, assembly included, computes it.
+  // logsumexp over an empty axis reads no input, so nn_tests checks it.
+  auto add_exact = [&](std::string name, Hosts inputs, Build build, Ref ref) {
     cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref)});
   };
   HostTensor edges{{9, 3}, {-inf,  -inf,  -inf,   1.0f,    inf,     2.0f,  inf,  inf, 0.0f,
@@ -1078,6 +1079,9 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
   HostTensor edge_upstream{{9, 3}, {0.5f,  -1.25f, 2.0f,  1.0f,   -0.0f, 0.75f, -0.5f, 1.5f,  -2.0f,
                                     0.25f, 1.0f,   -1.0f, 0.5f,   -1.25f, 2.0f, -0.5f, 0.125f, 1.0f,
                                     -0.5f, 1.5f,   0.25f, 0.75f,  -0.25f, 1.0f, 0.5f,  -1.25f, 2.0f}};
+  // A zero upstream on the all -inf row checks 0 * NaN.
+  HostTensor row_upstream{{9}, {0.0f, -1.25f, 2.0f, 1.0f, -0.0f, 0.75f, -0.5f, 1.5f, 0.25f}};
+  HostTensor singles{{5, 1}, {-0.0f, inf, -inf, nan, 7.0f}};
   HostRandom rng(20261104);
   auto finite = [&](std::vector<int> shape) {
     auto t = host_random(rng, std::move(shape));
@@ -1086,27 +1090,54 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
     return t;
   };
   HostTensor columns = finite({4, 5}), column_upstream = finite({4, 5});
+  HostTensor cube = finite({2, 3, 4}), cube_upstream = finite({2, 3, 4});
   HostTensor empty_axis{{2, 0}, {}}, no_rows{{0, 3}, {}};
 
-  auto log_softmax = [](int axis) {
-    return [axis](const Tensors &t) { return nn::log_softmax(t[0], axis); };
+  using Softmax = TensorPtr (*)(const TensorPtr &, int);
+  auto forward = [](Softmax op, int axis) -> Build {
+    return [=](const Tensors &t) { return op(t[0], axis); };
   };
-  auto log_softmax_grad = [](int axis) {
-    return [axis](const Tensors &t) {
-      return gradients(sum(nn::log_softmax(t[0], axis) * t[1]), {t[0]})[0];
-    };
+  auto backward = [](Softmax op, int axis) -> Build {
+    return [=](const Tensors &t) { return gradients(sum(op(t[0], axis) * t[1]), {t[0]})[0]; };
   };
-  auto log_softmax_ref = [](int axis) {
-    return [axis](const Hosts &h) { return host_softmax(h[0], axis, true); };
+  auto ref = [](bool log, int axis) -> Ref {
+    return [=](const Hosts &h) { return host_softmax(h[0], axis, log); };
   };
-  auto log_softmax_grad_ref = [](int axis) {
-    return [axis](const Hosts &h) { return host_softmax_grad(h[0], h[1], axis, true); };
+  auto grad_ref = [](bool log, int axis) -> Ref {
+    return [=](const Hosts &h) { return host_softmax_grad(h[0], h[1], axis, log); };
   };
-  add("log_softmax_rows", {edges}, log_softmax(-1), log_softmax_ref(1));
-  add("log_softmax_grad_rows", {edges, edge_upstream}, log_softmax_grad(-1), log_softmax_grad_ref(1));
-  add("log_softmax_axis0", {columns}, log_softmax(0), log_softmax_ref(0));
-  add("log_softmax_grad_axis0", {columns, column_upstream}, log_softmax_grad(0),
-      log_softmax_grad_ref(0));
-  add_empty("log_softmax_empty_axis", {empty_axis}, log_softmax(-1), log_softmax_ref(1));
-  add_empty("log_softmax_no_rows", {no_rows}, log_softmax(-1), log_softmax_ref(1));
+  for (bool log : {true, false}) {
+    std::string name = log ? "log_softmax" : "softmax";
+    Softmax op = log ? nn::log_softmax : nn::softmax;
+    add(name + "_rows", {edges}, forward(op, -1), ref(log, 1));
+    add(name + "_grad_rows", {edges, edge_upstream}, backward(op, -1), grad_ref(log, 1));
+    add(name + "_axis0", {columns}, forward(op, 0), ref(log, 0));
+    add(name + "_grad_axis0", {columns, column_upstream}, backward(op, 0), grad_ref(log, 0));
+    add_exact(name + "_empty_axis", {empty_axis}, forward(op, -1), ref(log, 1));
+    add_exact(name + "_no_rows", {no_rows}, forward(op, -1), ref(log, 1));
+  }
+  add("softmax_middle_axis", {cube}, forward(nn::softmax, 1), ref(false, 1));
+  add("softmax_grad_middle_axis", {cube, cube_upstream}, backward(nn::softmax, 1),
+      grad_ref(false, 1));
+  add("softmax_single", {singles}, forward(nn::softmax, -1), ref(false, 1));
+
+  auto lse = [](int axis, bool keepdims) -> Build {
+    return [=](const Tensors &t) { return nn::logsumexp(t[0], axis, keepdims); };
+  };
+  auto lse_ref = [](int axis, bool keepdims) -> Ref {
+    return [=](const Hosts &h) { return host_logsumexp(h[0], axis, keepdims); };
+  };
+  auto lse_grad = [](int axis) -> Build {
+    return [=](const Tensors &t) { return gradients(sum(nn::logsumexp(t[0], axis) * t[1]), {t[0]})[0]; };
+  };
+  auto lse_grad_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_logsumexp_grad(h[0], h[1], axis); };
+  };
+  add("logsumexp_rows", {edges}, lse(-1, false), lse_ref(1, false));
+  add("logsumexp_rows_keepdims", {edges}, lse(-1, true), lse_ref(1, true));
+  add("logsumexp_grad_rows", {edges, row_upstream}, lse_grad(-1), lse_grad_ref(1));
+  add("logsumexp_axis0", {columns}, lse(0, false), lse_ref(0, false));
+  add("logsumexp_grad_axis0", {columns, finite({5})}, lse_grad(0), lse_grad_ref(0));
+  add("logsumexp_single", {singles}, lse(-1, false), lse_ref(1, false));
+  add_exact("logsumexp_no_rows", {no_rows}, lse(-1, false), lse_ref(1, false));
 }

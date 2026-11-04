@@ -365,6 +365,38 @@ inline HostTensor host_softmax_grad(const HostTensor &x, const HostTensor &w, in
   return out;
 }
 
+// PyTorch's float64 logsumexp: shifted by the row max, or by 0 when that max is
+// infinite, so an all -inf or empty row gives -inf.
+inline double host_logsumexp_row(const HostTensor &x, const std::vector<size_t> &row) {
+  double m = host_row_max(x, row), shift = std::isinf(m) ? 0.0 : m;
+  return std::log(host_exp_sum(x, row, shift)) + shift;
+}
+
+inline HostTensor host_logsumexp(const HostTensor &x, int axis, bool keepdims) {
+  HostTensor out{x.shape, {}};
+  if (keepdims)
+    out.shape[axis] = 1;
+  else
+    out.shape.erase(out.shape.begin() + axis);
+  for (const auto &row : host_rows(x.shape, axis))
+    out.values.push_back(static_cast<float>(host_logsumexp_row(x, row)));
+  return out;
+}
+
+// PyTorch's float64 input gradient w * exp(x - logsumexp(x)), for w shaped like
+// the result.
+inline HostTensor host_logsumexp_grad(const HostTensor &x, const HostTensor &w, int axis) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  size_t r = 0;
+  for (const auto &row : host_rows(x.shape, axis)) {
+    double total = host_logsumexp_row(x, row);
+    for (size_t i : row)
+      out.values[i] = static_cast<float>(w.values[r] * std::exp(x.values[i] - total));
+    r++;
+  }
+  return out;
+}
+
 // Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;

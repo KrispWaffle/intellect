@@ -105,6 +105,20 @@ void source_only() {
   check(asm_source.find("seta") != std::string::npos, "asm less uses seta");
   expect_throw([&] { generate(exp(x), g); }, "asm exp");
   expect_throw([&] { generate(log(x), g); }, "asm log");
+  for (const auto &[name, expression] : {std::pair{"softmax", nn::softmax(x)},
+                                         std::pair{"logsumexp", nn::logsumexp(x)}}) {
+    try {
+      generate(expression, g);
+      check(false, std::string("asm ") + name + " did not throw");
+    } catch (const std::exception &e) {
+      check(std::string(e.what()).find("use the C or LLVM backend") != std::string::npos,
+            std::string("asm ") + name + " names the C and LLVM backends: " + e.what());
+    }
+  }
+  auto no_classes = tensor({2, 0}, std::vector<float>{});
+  check(!generate(nn::logsumexp(no_classes), g).source.empty() &&
+            !generate(nn::softmax(no_classes), g).source.empty(),
+        "asm generates softmax and logsumexp over an empty axis, which need no exp or log");
 
   g.backend = genType::CUDA;
   auto cuda = generate(transpose(exp(tensor({2, 2}, {1, 2, 3, 4}))) +
@@ -131,6 +145,10 @@ void errors() {
   check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
   expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
                "gather rejects more than 2^24 rows");
+  expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
+  expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
+  expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
+  expect_throw([&] { nn::logsumexp(a, -3); }, "logsumexp axis past the rank");
   auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
   expect_throw([&] { gradients(sum(table_grad), {ids}); },
@@ -182,6 +200,10 @@ void autograd() {
             sum(permute(expand(b, {2, 3}), {1, 0}) * tensor({3, 2}, {1, 2, 3, 4, 5, 6})));
   auto labels = tensor({2}, {1, 2});
   gradcheck("cross-entropy", {a}, nn::sparse_categorical_crossentropy(a, labels));
+  auto weights = tensor({2, 3}, {1, -2, 3, 0.5f, 2, -1});
+  gradcheck("softmax", {a}, sum(nn::softmax(a) * weights));
+  gradcheck("softmax axis 0", {a}, sum(nn::softmax(a, 0) * weights));
+  gradcheck("logsumexp", {a}, sum(nn::logsumexp(a, 0) * b));
   auto rows = tensor({3}, {1, 0, 1});
   gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
   check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
@@ -211,7 +233,16 @@ void crossentropy(Backend be) {
   auto logits = tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2});
   auto rows = run(sum(exp(nn::log_softmax(logits)), {1}), be);
   check(close(rows, {1, 1, 1}, 1e-6f), "log_softmax rows normalize:" + show(rows));
+  const float inf = std::numeric_limits<float>::infinity();
   auto no_classes = tensor({2, 0}, std::vector<float>{});
+  check(run(nn::logsumexp(no_classes), be) == std::vector<float>{-inf, -inf},
+        "logsumexp over an empty axis is -inf");
+  auto kept = nn::logsumexp(no_classes, -1, true);
+  check(kept->shape == std::vector<int>{2, 1} && run(kept, be) == std::vector<float>{-inf, -inf},
+        "logsumexp over an empty axis keeps it as 1");
+  auto none = nn::logsumexp(tensor({0}, std::vector<float>{}), 0);
+  check(none->shape.empty() && run(none, be) == std::vector<float>{-inf},
+        "logsumexp of an empty vector is a -inf scalar");
   auto no_class_grad = gradients(sum(nn::log_softmax(no_classes) * no_classes), {no_classes})[0];
   check(no_class_grad->shape == std::vector<int>{2, 0} && run(no_class_grad, be).empty(),
         "log_softmax gradient over an empty axis is empty");

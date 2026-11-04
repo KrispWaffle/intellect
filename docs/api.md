@@ -346,14 +346,18 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
   seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
   product of every dimension but the last, which is the input size for `x @ W`.
-- `log_softmax(x, axis = -1)` and `sparse_categorical_crossentropy(logits, labels)`.
+- `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
+  `logsumexp(x, axis = -1, keepdims = false)` and
+  `sparse_categorical_crossentropy(logits, labels)`. The first three follow
+  PyTorch on rows of infinities, NaN and empty axes (see
+  [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
   The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
   and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
   gradient is now exactly 0, including at ties. Its backward graph omits the
   max tie mask, tie-count sum and division; ordinary max gradients still split
-  ties evenly. Over an empty axis it returns the empty input.
+  ties evenly. `softmax` and `logsumexp` detach their shift the same way.
 - `SGD(params, lr)` and `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors.
 

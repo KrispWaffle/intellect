@@ -91,6 +91,35 @@ so their results can differ by an ulp between backends and from the host. The
 bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
 `exp` or `log` and rejects them with an error naming the C or LLVM backend.
 
+## Softmax and logsumexp
+
+`nn::softmax(x, axis = -1)`, `nn::log_softmax(x, axis = -1)` and
+`nn::logsumexp(x, axis = -1, keepdims = false)` are expressions of `max`, `exp`,
+`sum`, `log` and division over one axis. They run on C, LLVM IR and CUDA, and
+the x86 assembly backend rejects them like `exp` and `log`. They follow PyTorch,
+including rows of infinities and NaN:
+
+- `softmax` and `log_softmax` subtract the row max before `exp`. A row whose
+  max is infinite or NaN is NaN everywhere: an all `-inf` row, a row holding
+  `+inf`, or a row holding NaN. A `-inf` entry in a row with a finite max gives
+  softmax `+0` and log_softmax `-inf`.
+- `logsumexp` subtracts the row max only when it is finite, then adds it back.
+  A row holding NaN gives NaN. Otherwise an all `-inf` row gives `-inf` and a
+  row holding `+inf` gives `+inf`.
+- Over an empty axis, `softmax` and `log_softmax` return the empty input and
+  `logsumexp` returns `-inf`. These results call neither `exp` nor `log`, so the
+  assembly backend accepts them.
+
+Gradients come from the same expressions and also match PyTorch on those rows.
+They are NaN for the softmax and log_softmax rows above. The logsumexp gradient
+is the upstream gradient times `exp(x - logsumexp(x))`, so `[1, +inf, 2]` gets
+`[0, NaN, 0]` and an all `-inf` row gets NaN. The max is detached and gets no
+gradient, because the result does not depend on the shift in exact arithmetic.
+
+Each step rounds in float32, and `exp` and `log` round as described above, so
+results can differ by an ulp or so between backends. The tests hold C, LLVM and
+CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
+
 ## Shape operations
 
 - `reshape(a, shape)` keeps the row-major element order. One dimension may be
