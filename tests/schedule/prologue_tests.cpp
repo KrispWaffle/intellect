@@ -225,7 +225,27 @@ public:
               "forest reduction reads the exposed producer");
       }
     cost_policy();
+    permute_policy();
     nested_ownership();
+  }
+
+  static void permute_policy() {
+    auto spread = input({256, 16384}), adjacent = input({512, 16384});
+    auto columns = sum(transpose(spread * spread), {0});
+    auto rows = sum(transpose(adjacent * adjacent), {1});
+    auto copied = generate(columns, options(genType::CUDA, ScheduleMode::Default));
+    check(copied.plan.stages.size() == 2 &&
+          materialized(copied.plan, copied.plan.stages.back().compute->src[0]),
+          "untiled CUDA reduction copies a permute that spreads neighboring outputs");
+    auto fused = generate(rows, options(genType::CUDA, ScheduleMode::Default));
+    check(fused.plan.stages.size() == 1,
+          "untiled CUDA reduction fuses a permute that keeps neighboring outputs adjacent");
+    auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Fast));
+    check(tree.plan.stages.size() == 1 &&
+          tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+          "CUDA tree reduction fuses a spreading permute");
+    check(generate(columns, options(genType::C, ScheduleMode::Default)).plan.stages.size() == 1,
+          "CPU reductions fuse permutes");
   }
 
   static void cost_policy() {
