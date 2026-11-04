@@ -106,10 +106,6 @@ inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b)
 
 inline HostTensor host_scalar(float value) { return {{}, {value}}; }
 
-// Tolerance 0 compares bits, with any NaN matching any NaN. Otherwise NaN and
-// infinities must still match exactly, and a finite value may differ by
-// tolerance * max(1, |want|), the nn_tests rule. Zero signs are then not
-// compared.
 inline bool host_matches(float got, float want, float tolerance) {
   if (std::isnan(want))
     return std::isnan(got);
@@ -298,9 +294,7 @@ inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &valu
   return out;
 }
 
-// The flat offsets of each row along axis, in row-major order of the other
-// axes, which is also the order of a reduction's outputs. An empty axis gives
-// empty rows.
+// Row r holds the flat offsets that output r of a reduction over axis combines.
 inline std::vector<std::vector<size_t>> host_rows(const std::vector<int> &shape, int axis) {
   size_t outer = 1, inner = 1, n = static_cast<size_t>(shape[axis]);
   for (int d = 0; d < axis; d++)
@@ -317,7 +311,6 @@ inline std::vector<std::vector<size_t>> host_rows(const std::vector<int> &shape,
   return rows;
 }
 
-// The row max in float64, NaN if the row holds a NaN.
 inline double host_row_max(const HostTensor &x, const std::vector<size_t> &row) {
   double m = -std::numeric_limits<double>::infinity();
   for (size_t i : row)
@@ -333,8 +326,6 @@ inline double host_exp_sum(const HostTensor &x, const std::vector<size_t> &row, 
   return total;
 }
 
-// PyTorch's float64 softmax and log_softmax: shifted by the row max, so a row
-// whose max is infinite or NaN is NaN.
 inline HostTensor host_softmax(const HostTensor &x, int axis, bool log) {
   HostTensor out{x.shape, std::vector<float>(x.values.size())};
   for (const auto &row : host_rows(x.shape, axis)) {
@@ -347,8 +338,6 @@ inline HostTensor host_softmax(const HostTensor &x, int axis, bool log) {
   return out;
 }
 
-// PyTorch's float64 input gradients for upstream w: y * (w - sum(w * y)) for
-// softmax y, and w - exp(y) * sum(w) for log_softmax y.
 inline HostTensor host_softmax_grad(const HostTensor &x, const HostTensor &w, int axis, bool log) {
   HostTensor out{x.shape, std::vector<float>(x.values.size())};
   for (const auto &row : host_rows(x.shape, axis)) {
@@ -365,8 +354,6 @@ inline HostTensor host_softmax_grad(const HostTensor &x, const HostTensor &w, in
   return out;
 }
 
-// PyTorch's float64 logsumexp: shifted by the row max, or by 0 when that max is
-// infinite, so an all -inf or empty row gives -inf.
 inline double host_logsumexp_row(const HostTensor &x, const std::vector<size_t> &row) {
   double m = host_row_max(x, row), shift = std::isinf(m) ? 0.0 : m;
   return std::log(host_exp_sum(x, row, shift)) + shift;
@@ -378,21 +365,20 @@ inline HostTensor host_logsumexp(const HostTensor &x, int axis, bool keepdims) {
     out.shape[axis] = 1;
   else
     out.shape.erase(out.shape.begin() + axis);
-  for (const auto &row : host_rows(x.shape, axis))
-    out.values.push_back(static_cast<float>(host_logsumexp_row(x, row)));
+  auto rows = host_rows(x.shape, axis);
+  out.values.resize(rows.size());
+  for (size_t r = 0; r < rows.size(); r++)
+    out.values[r] = static_cast<float>(host_logsumexp_row(x, rows[r]));
   return out;
 }
 
-// PyTorch's float64 input gradient w * exp(x - logsumexp(x)), for w shaped like
-// the result.
 inline HostTensor host_logsumexp_grad(const HostTensor &x, const HostTensor &w, int axis) {
   HostTensor out{x.shape, std::vector<float>(x.values.size())};
-  size_t r = 0;
-  for (const auto &row : host_rows(x.shape, axis)) {
-    double total = host_logsumexp_row(x, row);
-    for (size_t i : row)
+  auto rows = host_rows(x.shape, axis);
+  for (size_t r = 0; r < rows.size(); r++) {
+    double total = host_logsumexp_row(x, rows[r]);
+    for (size_t i : rows[r])
       out.values[i] = static_cast<float>(w.values[r] * std::exp(x.values[i] - total));
-    r++;
   }
   return out;
 }

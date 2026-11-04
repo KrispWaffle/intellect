@@ -35,13 +35,18 @@ Input random(std::vector<int> shape, unsigned seed) {
 // PyTorch rejects ids outside the table, so these hold valid ids only; the
 // shared numeric cases cover invalid ids against the host reference.
 Input ids(std::vector<int> shape, std::vector<float> v) { return {std::move(shape), std::move(v), false}; }
-// PyTorch's softmax edge rows: all -inf, +inf, two +inf, NaN, a -inf entry,
-// signed zeros, values whose exp overflows, -inf with +inf, and a finite row.
 Input edge_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  return {{9, 3}, {-inf, -inf, -inf, 1, inf, 2, inf, inf, 0, 1, nan, 2, -inf, 0, 1,
-                   -0.0f, 0, -0.0f, 1000, 1000, -1000, -inf, inf, 0, 0.5f, -1.25f, 3}, true};
+  return {{9, 3}, {-inf,  -inf,  -inf,
+                   1,     inf,   2,
+                   inf,   inf,   0,
+                   1,     nan,   2,
+                   -inf,  0,     1,
+                   -0.0f, 0,     -0.0f,
+                   1000,  1000,  -1000,
+                   -inf,  inf,   0,
+                   0.5f,  -1.25f, 3}, true};
 }
 
 std::vector<Case> cases() {

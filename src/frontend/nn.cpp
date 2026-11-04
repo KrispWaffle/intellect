@@ -61,7 +61,6 @@ TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
   if (!x)
     throw std::invalid_argument("log_softmax: input is null");
-  // An empty axis has no max to shift by and leaves an empty result.
   if (empty_axis(x, axis))
     return x;
   auto shifted = x - detach(max(x, {axis}, true));
@@ -82,11 +81,8 @@ TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
     throw std::invalid_argument("logsumexp: input is null");
   const float inf = std::numeric_limits<float>::infinity();
   auto axes = normalize_axes(x->shape, std::vector<int>{axis});
-  // The log of an empty sum.
   if (x->shape[axes[0]] == 0)
     return expand(tensor(-inf), reduction_shape(x->shape, axes, keepdims));
-  // Like PyTorch, an infinite max shifts by 0: an all -inf row then gives
-  // log(0) = -inf instead of -inf - -inf = NaN, and a row holding +inf gives +inf.
   auto m = detach(max(x, {axis}, true));
   auto shift = where(equal(m, tensor(inf)) + equal(m, tensor(-inf)), tensor(0.0f), m);
   auto total = sum(exp(x - shift), {axis}, keepdims);

@@ -35,11 +35,12 @@ class Op(NamedTuple):
     gradient_tolerance: float
 
 
+FLOAT32_ULP_AT_1 = 2.0 ** -23
+
+
 def exp_log(reference):
-    # About four float32 ulps at 1 (4 * 1.2e-7), for an exp, a sum and a
-    # division that each round once. The largest error seen on any backend in
-    # the shared numeric cases was 3.2e-7, in a softmax gradient.
-    return Op(reference, forward_tolerance=5e-7, gradient_tolerance=5e-7)
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=4 * FLOAT32_ULP_AT_1)
 
 
 OPS = {

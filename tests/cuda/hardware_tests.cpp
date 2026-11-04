@@ -457,8 +457,8 @@ static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reus
     CudaJitOptions options; options.reuse_device_buffers = reuse;
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
-    matches(kernel.run(), expected, c.tolerance, c.name + " forced reduction");
-    matches(kernel.run(), expected, c.tolerance, c.name + " forced reduction repeat");
+    matches(kernel.run(), expected, c.tolerance(), c.name + " forced reduction");
+    matches(kernel.run(), expected, c.tolerance(), c.name + " forced reduction repeat");
     ++runs;
   }
   return runs;
@@ -634,7 +634,7 @@ static size_t tree_exact(bool reuse) {
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
     for (int call = 0; call < 3; ++call)
-      matches(kernel.run(), expected, c.tolerance,
+      matches(kernel.run(), expected, c.tolerance(),
               c.name + " " + tree_label(s) + " call " + std::to_string(call));
   }
   return forced;
@@ -1077,8 +1077,8 @@ int main(int argc,char **argv) {
         CudaJitOptions options; options.reuse_device_buffers=reuse;
         auto k=CudaJitKernel::compile(c.build(inputs),go,options);
         auto expected=c.ref(c.inputs);
-        matches(k.run(),expected.values,c.tolerance,c.name);
-        matches(k.run(),expected.values,c.tolerance,c.name+" repeat");
+        matches(k.run(),expected.values,c.tolerance(),c.name);
+        matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
         ++runs;
       }
       automatic_tile(reuse);

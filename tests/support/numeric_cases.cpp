@@ -1017,15 +1017,13 @@ static void gather_cases(std::vector<NumericCase> &cases) {
       table_grad({0, 3}, 0), table_grad_ref(0, 0));
 }
 
-// References are float64, rounded once to float32.
 static void math_library_cases(std::vector<NumericCase> &cases) {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float tiny = bits_to_float(0x00000005);
   auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
                  std::function<HostTensor(const Hosts &)> ref) {
-    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref),
-                     math_library_tolerance});
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), true});
   };
   auto each = [](double (*f)(double, double)) {
     return [f](const Hosts &h) {
@@ -1044,42 +1042,41 @@ static void math_library_cases(std::vector<NumericCase> &cases) {
                                  0.5f, 1.25f, 0.0f, -0.5f, 1.0f}};
   add("exp_specials", {exps}, [](const Tensors &t) { return exp(t[0]); },
       each([](double x, double) { return std::exp(x); }));
-  // The gradient multiplies by the float32 exp, so 0 times an overflowed exp is NaN.
   add("exp_grad", {exps, exp_upstream}, input_gradient(exp),
-      each([](double x, double w) { return w * static_cast<float>(std::exp(x)); }));
+      each([](double x, double w) {
+        float float32_exp = static_cast<float>(std::exp(x));
+        return w * float32_exp;
+      }));
   HostTensor logs{{13}, {-inf, -1.0f, -tiny, -0.0f, 0.0f, tiny, 0.5f, 1.0f, 2.0f, 1e30f,
                          FLT_MAX, inf, nan}};
   HostTensor log_upstream{{13}, {1.0f, -1.0f, 2.0f, 1.0f, -1.0f, 0.5f, -0.0f, 3.0f, -2.0f, 1.0f,
                                  0.25f, 1.0f, 1.0f}};
   add("log_specials", {logs}, [](const Tensors &t) { return log(t[0]); },
       each([](double x, double) { return std::log(x); }));
-  // The gradient w / x calls no math library, so it is exact and runs on every backend.
   cases.push_back({"log_grad", {logs, log_upstream}, input_gradient(log),
                    each([](double x, double w) { return w / x; })});
 }
 
-// PyTorch's edge rows, then a finite one; the references are PyTorch's float64 formulas.
 static void softmax_cases(std::vector<NumericCase> &cases) {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   using Build = std::function<TensorPtr(const Tensors &)>;
   using Ref = std::function<HostTensor(const Hosts &)>;
-  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
-    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref),
-                     math_library_tolerance});
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref, bool math = true) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), math});
   };
-  // An empty result needs no exp or log, so every backend, assembly included, computes it.
-  // logsumexp over an empty axis reads no input, so nn_tests checks it.
-  auto add_exact = [&](std::string name, Hosts inputs, Build build, Ref ref) {
-    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref)});
-  };
-  HostTensor edges{{9, 3}, {-inf,  -inf,  -inf,   1.0f,    inf,     2.0f,  inf,  inf, 0.0f,
-                            1.0f,  nan,   2.0f,   -inf,    0.0f,    1.0f,  -0.0f, 0.0f, -0.0f,
-                            1000.0f, 1000.0f, -1000.0f, -inf, inf,  0.0f,  0.5f, -1.25f, 3.0f}};
+  HostTensor edges{{9, 3}, {-inf,    -inf,    -inf,
+                            1.0f,    inf,     2.0f,
+                            inf,     inf,     0.0f,
+                            1.0f,    nan,     2.0f,
+                            -inf,    0.0f,    1.0f,
+                            -0.0f,   0.0f,    -0.0f,
+                            1000.0f, 1000.0f, -1000.0f,
+                            -inf,    inf,     0.0f,
+                            0.5f,    -1.25f,  3.0f}};
   HostTensor edge_upstream{{9, 3}, {0.5f,  -1.25f, 2.0f,  1.0f,   -0.0f, 0.75f, -0.5f, 1.5f,  -2.0f,
                                     0.25f, 1.0f,   -1.0f, 0.5f,   -1.25f, 2.0f, -0.5f, 0.125f, 1.0f,
                                     -0.5f, 1.5f,   0.25f, 0.75f,  -0.25f, 1.0f, 0.5f,  -1.25f, 2.0f}};
-  // A zero upstream on the all -inf row checks 0 * NaN.
   HostTensor row_upstream{{9}, {0.0f, -1.25f, 2.0f, 1.0f, -0.0f, 0.75f, -0.5f, 1.5f, 0.25f}};
   HostTensor singles{{5, 1}, {-0.0f, inf, -inf, nan, 7.0f}};
   HostRandom rng(20261104);
@@ -1113,8 +1110,8 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
     add(name + "_grad_rows", {edges, edge_upstream}, backward(op, -1), grad_ref(log, 1));
     add(name + "_axis0", {columns}, forward(op, 0), ref(log, 0));
     add(name + "_grad_axis0", {columns, column_upstream}, backward(op, 0), grad_ref(log, 0));
-    add_exact(name + "_empty_axis", {empty_axis}, forward(op, -1), ref(log, 1));
-    add_exact(name + "_no_rows", {no_rows}, forward(op, -1), ref(log, 1));
+    add(name + "_empty_axis", {empty_axis}, forward(op, -1), ref(log, 1), false);
+    add(name + "_no_rows", {no_rows}, forward(op, -1), ref(log, 1), false);
   }
   add("softmax_middle_axis", {cube}, forward(nn::softmax, 1), ref(false, 1));
   add("softmax_grad_middle_axis", {cube, cube_upstream}, backward(nn::softmax, 1),
@@ -1139,5 +1136,5 @@ static void softmax_cases(std::vector<NumericCase> &cases) {
   add("logsumexp_axis0", {columns}, lse(0, false), lse_ref(0, false));
   add("logsumexp_grad_axis0", {columns, finite({5})}, lse_grad(0), lse_grad_ref(0));
   add("logsumexp_single", {singles}, lse(-1, false), lse_ref(1, false));
-  add_exact("logsumexp_no_rows", {no_rows}, lse(-1, false), lse_ref(1, false));
+  add("logsumexp_no_rows", {no_rows}, lse(-1, false), lse_ref(1, false), false);
 }
