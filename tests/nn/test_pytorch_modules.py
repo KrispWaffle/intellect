@@ -25,6 +25,9 @@ try:
 except ImportError as error:
     print(f"PyTorch or safetensors unavailable, skipping: {error}")
     sys.exit(77)
+if not hasattr(nn, "RMSNorm"):
+    print(f"skipped: torch {torch.__version__} has no nn.RMSNorm; these checks need torch 2.4 or later")
+    sys.exit(77)
 
 from test_pytorch_state import ATOL, RTOL, compare, configure
 

@@ -144,7 +144,7 @@ TensorPtr filled(const std::vector<int> &shape, float value) {
 LayerNorm::LayerNorm(std::vector<int> normalized_shape, float eps, bool elementwise_affine, bool bias)
     : normalized_shape(std::move(normalized_shape)), eps(eps),
       weight(elementwise_affine ? filled(this->normalized_shape, 1.0f) : nullptr),
-      bias(elementwise_affine && bias ? filled(this->normalized_shape, 0.0f) : nullptr) {
+      bias(elementwise_affine && bias ? zeros(this->normalized_shape) : nullptr) {
   if (weight)
     register_parameter("weight", weight);
   if (this->bias)

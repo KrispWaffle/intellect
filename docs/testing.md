@@ -227,6 +227,8 @@ that the helpers reject bad registrations and set the documented properties.
   values must equal torch's constants or pass a two-sample Kolmogorov-Smirnov
   test against torch's random init. A module joins with one entry in each file;
   the two lists must match, and a missing output file fails.
+  It and `nn.pytorch` need torch 2.4 or later, for `RMSNorm`; an older torch
+  skips with 77.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
