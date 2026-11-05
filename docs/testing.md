@@ -400,6 +400,17 @@ fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
+The build compiles through ccache. Each job restores the newest
+`ccache-<job>-*` cache from its branch or `main` and saves a new one after a
+successful build, even if tests fail later. The Build step's log ends with the
+hit rate. Only the library and test programs go through ccache. The tests
+compile generated kernels without it, and every numerical check runs.
+
+Each backend group (`c`, `llvm`, `asm-*`, and their `schedule.` versions)
+compiles its kernels as one joined source file, so the compiler starts once
+per group rather than once per kernel. Line markers keep C and assembly
+diagnostics pointing at the kernel's own file.
+
 Each compiler job builds once and runs four named steps:
 
 - Numerical correctness and code generation, including neural-network tests,

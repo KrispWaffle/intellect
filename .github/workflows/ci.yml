@@ -39,6 +39,8 @@ jobs:
             packages: libclang-rt-18-dev
     env:
       BUILD_DIR: build/${{ matrix.preset }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +50,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build python3 nodejs clang-18 ${{ matrix.packages }}
+            ninja-build ccache python3 nodejs clang-18 ${{ matrix.packages }}
           cmake --version
           ninja --version
           python3 --version
@@ -56,12 +58,23 @@ jobs:
           "${{ matrix.cxx }}" --version
           /usr/bin/clang-18 --version
 
+      # Library and test objects only. Generated kernels are compiled by the
+      # tests themselves, without ccache, so every numerical check still runs.
+      - name: Restore compiler cache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.name }}-
+
       # Both the C++ compiler and the compilers for generated code are explicit,
       # so nothing depends on what the runner image puts first on PATH.
       - name: Configure
         run: |
           cmake --preset "${{ matrix.preset }}" \
             -DCMAKE_CXX_COMPILER="${{ matrix.cxx }}" \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DINTELLECT_TEST_CC="${{ matrix.cc }}" \
             -DINTELLECT_JIT_CC="${{ matrix.cc }}" \
             -DINTELLECT_CLANG=/usr/bin/clang-18 \
@@ -73,7 +86,18 @@ jobs:
 
       - name: Build
         id: build
-        run: cmake --build --preset "${{ matrix.preset }}" --parallel "$(nproc)"
+        run: |
+          ccache --zero-stats
+          cmake --build --preset "${{ matrix.preset }}" --parallel "$(nproc)"
+          ccache --show-stats
+
+      # Saved after the build, so a failing test still leaves a warm cache.
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
 
       # Each group shares the build. Run the remaining groups even after a test
       # failure, but never after a failed build or cancellation.

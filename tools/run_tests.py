@@ -41,11 +41,11 @@ def show(args):
     return " ".join(f'"{a}"' if " " in str(a) else str(a) for a in args)
 
 
-def run(args, cwd=ROOT, quiet=False, display=None):
+def run(args, cwd=ROOT, quiet=False):
     """Run args (a list, never a shell string); raise Failure on nonzero exit."""
     args = [str(a) for a in args]
     if not quiet:
-        print("$ " + (display or show(args)), flush=True)
+        print("$ " + show(args), flush=True)
     try:
         r = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
                            errors="replace")
@@ -81,6 +81,29 @@ def driver_counts(output):
     return None
 
 
+def combined_source(sources, workdir):
+    """Join a group's kernels so the compiler starts once instead of per kernel.
+
+    Each kernel defines one uniquely named function plus the external
+    functions it calls. C may repeat a prototype, but LLVM IR rejects a second
+    `declare`, so each distinct declaration is written once at the top. Any
+    other duplicate still fails to compile. C and assembly line markers keep
+    diagnostics pointing at the kernel file and line.
+    """
+    marker = {".c": '#line 1 "{}"', ".s": '# 1 "{}"', ".ll": "; {}"}
+    declarations, parts = {}, []
+    for name in sources:
+        quoted = str(name).replace("\\", "\\\\").replace('"', '\\"')
+        parts.append(marker[Path(name).suffix].format(quoted) + "\n")
+        for line in (workdir / name).read_text(encoding="utf-8").splitlines(keepends=True):
+            if str(name).endswith(".ll") and line.startswith("declare "):
+                declarations[line.rstrip() + "\n"] = None
+            else:
+                parts.append(line)
+        parts.append("\n")
+    return "".join(declarations) + "".join(parts)
+
+
 def run_group(report, group, cc, flags, sources, workdir):
     """Compile one group's kernels at -O2 with its driver at -O0, then run it.
 
@@ -88,21 +111,15 @@ def run_group(report, group, cc, flags, sources, workdir):
     outputs. Optimizing it took clang 18 longer than compiling every kernel.
     """
     exe = workdir / ("run" + EXE)
-    display = f"(cd {workdir}) {show([cc, *flags])} -O2 driver.o " \
-              f"<{len(sources)} kernel files> -o {exe.name}"
     try:
         exe.unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(prefix=".compile-", dir=workdir) as scratch:
             driver = Path(scratch) / "driver.o"
-            response = Path(scratch) / "args.rsp"
-            # GCC and Clang's GNU drivers need backslash escaping, not shell quoting.
-            lines = []
-            for arg in [*flags, "-O2", driver, *sources, *MATH_LIBRARY, "-o", exe.name]:
-                escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"')
-                lines.append('"' + escaped + '"\n')
-            response.write_text("".join(lines), encoding="utf-8")
+            combined = Path(scratch) / ("kernels" + Path(sources[0]).suffix)
+            combined.write_text(combined_source(sources, workdir), encoding="utf-8")
             compiled = [run([cc, *flags, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
-                        run([cc, "@" + str(response)], cwd=workdir, display=display)]
+                        run([cc, *flags, "-O2", driver, combined, *MATH_LIBRARY, "-o", exe.name],
+                            cwd=workdir)]
     except (Failure, OSError) as e:
         report.add(group, "FAIL", str(e))
         return
