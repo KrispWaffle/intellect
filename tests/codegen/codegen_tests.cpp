@@ -1459,6 +1459,22 @@ static bool same_float(float got, float want) {
   return std::isnan(want) ? std::isnan(got) : bits_of(got) == bits_of(want);
 }
 
+// The benchmark validator counts CUDA corpus coverage against this checked-in
+// inventory, so it must not drift from numeric_cases().
+static void test_numeric_case_inventory() {
+  std::ifstream file(INTELLECT_NUMERIC_CASE_NAMES);
+  check(file.good(), "inventory: cannot read " INTELLECT_NUMERIC_CASE_NAMES);
+  std::set<std::string> listed, built;
+  for (std::string name; file >> name;)
+    check(listed.insert(name).second, "inventory: duplicate " + name);
+  for (const auto &c : numeric_cases())
+    check(built.insert(c.name).second, "inventory: numeric_cases() repeats " + c.name);
+  for (const auto &name : built)
+    check(listed.count(name), "inventory: add " + name + " to tests/support/numeric_case_names.txt");
+  for (const auto &name : listed)
+    check(built.count(name), "inventory: remove " + name + " from tests/support/numeric_case_names.txt");
+}
+
 static void test_numeric_ir() {
   for (const auto &c : all_numeric_cases()) {
     auto expected = c.ref(c.inputs);
@@ -1898,6 +1914,7 @@ int main(int argc, char **argv) {
       {"kernel_names", test_kernel_names},
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
+      {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},

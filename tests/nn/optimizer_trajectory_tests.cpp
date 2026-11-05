@@ -34,6 +34,9 @@ struct Config {
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
+  // Multiply the rate by gamma every step_size updates, when step_size > 0.
+  int step_size = 0;
+  float gamma = 0.1f;
   float max_grad_norm = std::numeric_limits<float>::infinity();
   // Calls per update; a run makes `updates` updates.
   int accumulation = 1;
@@ -67,6 +70,10 @@ std::vector<Config> cases() {
       {.name = "adamw-warmup-cosine-accumulate-4", .optimizer = "adamw", .lr = 0.02f,
        .weight_decay = 0.05f, .warmup = 5, .t_max = 15, .start_factor = 0.1f,
        .eta_min = 0.002f, .accumulation = 4},
+      {.name = "sgd-momentum-step", .optimizer = "sgd", .lr = 0.1f, .momentum = 0.9f,
+       .step_size = 6, .gamma = 0.5f},
+      {.name = "adam-step-accumulate-2", .optimizer = "adam", .lr = 0.02f, .step_size = 5,
+       .gamma = 0.3f, .accumulation = 2},
   };
 }
 
@@ -77,6 +84,7 @@ void describe(std::ostream &out, const Config &c) {
       << ",\"momentum\":" << c.momentum << ",\"nesterov\":" << (c.nesterov ? "true" : "false")
       << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
       << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
+      << ",\"step_size\":" << c.step_size << ",\"gamma\":" << c.gamma
       << ",\"max_grad_norm\":";
   if (c.max_grad_norm == std::numeric_limits<float>::infinity()) out << "null";
   else out << c.max_grad_norm;
@@ -84,6 +92,7 @@ void describe(std::ostream &out, const Config &c) {
 }
 
 float learning_rate(const Config &c, int step) {
+  if (c.step_size > 0) return nn::step_lr(c.lr, step, c.step_size, c.gamma);
   if (c.t_max == 0) return c.lr;
   return step < c.warmup ? nn::linear_lr(c.lr, step, c.warmup, c.start_factor)
                          : nn::cosine_annealing_lr(c.lr, step - c.warmup, c.t_max, c.eta_min);
@@ -443,6 +452,13 @@ void exact_schedules() {
   rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, -1, 4); }, "negative step");
   rejects<std::invalid_argument>([] { nn::linear_lr(0.5f, 0, 4, 0.0f); }, "zero start_factor");
   rejects<std::invalid_argument>([] { nn::cosine_annealing_lr(0.5f, 0, 0); }, "zero t_max");
+  check(nn::step_lr(0.5f, 0, 3, 0.5f) == 0.5f, "step_lr starts at base_lr");
+  check(nn::step_lr(0.5f, 2, 3, 0.5f) == 0.5f, "step_lr holds before step_size");
+  check(nn::step_lr(0.5f, 3, 3, 0.5f) == 0.25f, "step_lr drops by gamma at step_size");
+  check(nn::step_lr(0.5f, 8, 3, 0.5f) == 0.125f, "step_lr drops once per step_size");
+  check(nn::step_lr(0.5f, 10, 10) == 0.05f, "step_lr defaults gamma to 0.1");
+  rejects<std::invalid_argument>([] { nn::step_lr(0.5f, -1, 3); }, "negative step_lr step");
+  rejects<std::invalid_argument>([] { nn::step_lr(0.5f, 0, 0); }, "zero step_size");
 }
 
 bool differs(const Trajectory &a, const Trajectory &b) {

@@ -7,7 +7,6 @@ checked without having each platform's toolchain installed.
 """
 
 import io
-import shlex
 import shutil
 import sys
 import tempfile
@@ -281,50 +280,47 @@ class GroupCompilation(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.scratch)
 
-    def response_args(self, args, workdir):
-        self.assertEqual(len(args), 2, "compiler invocation must stay bounded")
-        self.assertTrue(args[1].startswith("@"))
-        response = Path(args[1][1:])
-        self.assertTrue(response.is_file())
-        self.assertIn(workdir, response.parents)
-        return response, shlex.split(response.read_text(encoding="utf-8"))
-
     def driver_object(self, args, cc, flags, workdir):
         """Check an -O0 driver compile; return the object it writes."""
         self.assertEqual(args[:-1], [cc, *flags, "-O0", "-c", "driver.c", "-o"])
         self.assertIn(workdir, Path(args[-1]).parents)
         return args[-1]
 
-    def test_long_group_keeps_every_argument_in_response_file(self):
+    def combined_compile(self, args, cc, flags, driver, workdir, ext):
+        """Check the -O2 link of the driver and one joined kernel file; return its text."""
+        combined = Path(args[len(flags) + 3])
+        self.assertEqual(args, [cc, *flags, "-O2", driver, str(combined),
+                                *runner.MATH_LIBRARY, "-o", "run" + runner.EXE])
+        self.assertEqual(combined.suffix, ext)
+        self.assertIn(workdir, combined.parents)
+        return combined.read_text(encoding="utf-8")
+
+    def test_group_compiles_every_kernel_as_one_source(self):
         compiler = str(self.scratch / "fake compiler café")
+        flags = ["-std=c11", "-ffp-contract=off"]
+        markers = {".c": '#line 1 "{}"', ".s": '# 1 "{}"', ".ll": "; {}"}
         for group, ext in runner.GENERATED.items():
             with self.subTest(group=group):
                 workdir = self.scratch / group
                 workdir.mkdir()
                 (workdir / runner.CHECKS).write_text("5464\n")
-                exe = workdir / ("run" + runner.EXE)
-                sources = [f"kernel_{i:04d}_with_a_long_unique_name{ext}" for i in range(2732)]
-                sources += [f"space name{ext}", f"single'quote{ext}", f'double"quote{ext}',
-                            f"résumé_東京{ext}", "C:\\path with space\\backslash" + ext,
-                            f"zz_end_of_list{ext}"]
-                flags = ["-std=c11", "-O2", "-ffp-contract=off", '-DQUOTED="a\\\\b\\\"c"',
-                         "-IC:\\include path\\", "-DUNICODE=café_東京", ""]
-                self.assertGreater(len(runner.subprocess.list2cmdline([compiler, *flags, *sources])), 32767)
-                responses, drivers = [], []
+                sources = [f"kernel_{i:04d}{ext}" for i in range(2000)]
+                sources += [f"space name{ext}", f"single'quote{ext}", f"résumé_東京{ext}"]
+                for name in sources:
+                    (workdir / name).write_text(f"body of {name}", encoding="utf-8")
+                calls, joined = [], []
 
                 def process(args, cwd=None, **kwargs):
                     args = [str(a) for a in args]
+                    calls.append(args)
                     if args[0] == compiler and "-c" in args:
-                        drivers.append(self.driver_object(args, compiler, flags, workdir))
+                        self.driver_object(args, compiler, flags, workdir)
                         return ok()
                     if args[0] == compiler:
-                        response, expanded = self.response_args(args, workdir)
-                        responses.append(response)
-                        self.assertEqual(expanded, [*flags, "-O2", drivers[0], *sources,
-                                                    *runner.MATH_LIBRARY, "-o", exe.name])
-                        self.assertLess(len(runner.subprocess.list2cmdline(args)), 1024)
+                        joined.append(self.combined_compile(args, compiler, flags, calls[0][-1],
+                                                            workdir, ext))
                         return ok()
-                    self.assertEqual(args, [str(exe)])
+                    self.assertEqual(args, [str(workdir / ("run" + runner.EXE))])
                     return ok("5464 passed, 0 failed\n")
 
                 report = runner.Report()
@@ -332,11 +328,28 @@ class GroupCompilation(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     runner.run_group(report, group, compiler, flags, sources, workdir)
                 self.assertEqual(report.rows, [(group, "PASS", "5464 kernel checks passed")])
-                self.assertEqual((len(drivers), len(responses)), (1, 1))
-                self.assertFalse(responses[0].exists())
-                self.assertEqual(list(workdir.iterdir()), [workdir / runner.CHECKS])
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(joined[0], "".join(
+                    markers[ext].format(name) + f"\nbody of {name}\n" for name in sources))
+                self.assertEqual(sorted(p.name for p in workdir.iterdir()), sorted([*sources, runner.CHECKS]))
 
-    def test_overlapping_groups_do_not_clobber_response_files(self):
+    def test_markers_escape_quotes_and_backslashes(self):
+        names = ['double"quote.c', "back\\slash.c"]
+        with mock.patch.object(Path, "read_text", return_value="k"):
+            text = runner.combined_source(names, self.scratch)
+        self.assertEqual(text, '#line 1 "double\\"quote.c"\nk\n#line 1 "back\\\\slash.c"\nk\n')
+
+    def test_llvm_declarations_are_written_once(self):
+        (self.scratch / "a.ll").write_text(
+            "declare float @llvm.exp.f32(float)\ndefine void @a() {\n}\n", encoding="utf-8")
+        (self.scratch / "b.ll").write_text(
+            "declare float @llvm.exp.f32(float)\ndeclare float @tanhf(float)\n"
+            "define void @b() {\n}\n", encoding="utf-8")
+        text = runner.combined_source(["a.ll", "b.ll"], self.scratch)
+        self.assertEqual(text, "declare float @llvm.exp.f32(float)\ndeclare float @tanhf(float)\n"
+                               "; a.ll\ndefine void @a() {\n}\n\n; b.ll\ndefine void @b() {\n}\n\n")
+
+    def test_overlapping_groups_do_not_clobber_combined_sources(self):
         for shared_directory in (False, True):
             with self.subTest(shared_directory=shared_directory):
                 first = self.scratch / ("shared" if shared_directory else "c")
@@ -345,24 +358,23 @@ class GroupCompilation(unittest.TestCase):
                 second.mkdir(exist_ok=True)
                 for directory in (first, second):
                     (directory / runner.CHECKS).write_text("2\n")
+                (first / "first.c").write_text("first kernel\n")
+                (second / "last.ll").write_text("last kernel\n")
                 report = runner.Report()
-                responses = []
+                combined = []
 
                 def process(args, cwd=None, **kwargs):
                     args = [str(a) for a in args]
                     if "-c" in args:
                         return ok()
                     if args[0] in ("gcc", "clang"):
-                        response, expanded = self.response_args(args, cwd)
-                        responses.append(response)
-                        tail = ["first.c" if args[0] == "gcc" else "last.ll",
-                                *runner.MATH_LIBRARY, "-o", "run" + runner.EXE]
-                        self.assertEqual(expanded[-len(tail):], tail)
+                        source = Path(args[-3 - len(runner.MATH_LIBRARY)])
+                        combined.append(source)
                         if args[0] == "gcc":
-                            content = response.read_bytes()
+                            content = source.read_bytes()
                             runner.run_group(report, "llvm", "clang", [], ["last.ll"], second)
-                            self.assertEqual(response.read_bytes(), content)
-                            self.assertFalse(responses[1].exists())
+                            self.assertEqual(source.read_bytes(), content)
+                            self.assertFalse(combined[1].exists())
                         return ok()
                     return ok("2 passed, 0 failed\n")
 
@@ -370,24 +382,63 @@ class GroupCompilation(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     runner.run_group(report, "c", "gcc", [], ["first.c"], first)
                 self.assertEqual([row[1] for row in report.rows], ["PASS", "PASS"])
-                self.assertEqual(len(set(responses)), 2)
-                self.assertTrue(all(not path.exists() for path in responses))
-                self.assertEqual(list(first.iterdir()), [first / runner.CHECKS])
-                self.assertEqual(list(second.iterdir()), [second / runner.CHECKS])
+                self.assertEqual(len(set(combined)), 2)
+                self.assertTrue(all(not path.exists() for path in combined))
+                if shared_directory:
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", "last.ll", runner.CHECKS})
+                else:
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", runner.CHECKS})
+                    self.assertEqual({p.name for p in second.iterdir()}, {"last.ll", runner.CHECKS})
 
-    def test_response_write_failure_does_not_start_compiler(self):
+    def test_unreadable_kernel_does_not_start_compiler(self):
         report = runner.Report()
-        with mock.patch.object(Path, "write_text", side_effect=OSError("response write failed")), \
-                mock.patch.object(runner.subprocess, "run") as process, \
+        with mock.patch.object(runner.subprocess, "run") as process, \
+                redirect_stdout(io.StringIO()):
+            runner.run_group(report, "c", "gcc", [], ["missing.c"], self.scratch)
+        process.assert_not_called()
+        self.assertEqual(report.rows[0][1], "FAIL")
+        self.assertIn("missing.c", report.rows[0][2])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_kernel_that_relies_on_another_kernels_declaration_fails(self):
+        cases = {
+            "c": ("float tanhf(float);\nvoid a(float *o) {\n  o[0] = tanhf(o[0]);\n}\n",
+                  "void b(float *o) {\n  o[0] = tanhf(o[0]);\n}\n"),
+            "llvm": ("declare float @tanhf(float)\ndefine void @a(ptr %o) {\n"
+                     "  %v = call float @tanhf(float 1.0)\n  ret void\n}\n",
+                     "define void @b(ptr %o) {\n  %v = call float @tanhf(float 1.0)\n"
+                     "  ret void\n}\n"),
+        }
+        for group, (declares, relies) in cases.items():
+            with self.subTest(group=group):
+                ext = runner.GENERATED[group]
+                workdir = self.scratch / group
+                workdir.mkdir()
+                (workdir / ("a" + ext)).write_text(declares)
+                (workdir / ("b" + ext)).write_text(relies)
+                report = runner.Report()
+                with mock.patch.object(runner.subprocess, "run") as process, \
+                        redirect_stdout(io.StringIO()):
+                    runner.run_group(report, group, "cc", [], ["a" + ext, "b" + ext], workdir)
+                process.assert_not_called()
+                self.assertEqual(report.rows[0][1], "FAIL")
+                self.assertIn(f"b{ext} calls tanhf without declaring it", report.rows[0][2])
+                (workdir / ("b" + ext)).write_text(declares.replace("a(", "b("))
+                self.assertIn("tanhf", runner.combined_source(["a" + ext, "b" + ext], workdir))
+
+    def test_kernel_that_is_not_utf8_fails_as_a_report_row(self):
+        (self.scratch / "kernel.c").write_bytes(b"void k(void) {}\n\xff\n")
+        report = runner.Report()
+        with mock.patch.object(runner.subprocess, "run") as process, \
                 redirect_stdout(io.StringIO()):
             runner.run_group(report, "c", "gcc", [], ["kernel.c"], self.scratch)
         process.assert_not_called()
         self.assertEqual(report.rows[0][1], "FAIL")
-        self.assertIn("response write failed", report.rows[0][2])
-        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertIn("kernel.c is not UTF-8", report.rows[0][2])
 
-    def test_compile_failure_cleans_response_and_stale_executable(self):
+    def test_compile_failure_keeps_joined_source_and_removes_stale_executable(self):
         report = runner.Report()
+        (self.scratch / "kernel.c").write_text("void kernel(void) {}\n")
         exe = self.scratch / ("run" + runner.EXE)
         exe.write_text("stale executable\n")
         failure = types.SimpleNamespace(returncode=1, stdout="", stderr="compile failed")
@@ -397,7 +448,11 @@ class GroupCompilation(unittest.TestCase):
         self.assertEqual(process.call_count, 1)
         self.assertEqual(report.rows[0][1], "FAIL")
         self.assertIn("compile failed", report.rows[0][2])
-        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertFalse(exe.exists())
+        kept = [p for p in self.scratch.iterdir() if p.name != "kernel.c"]
+        self.assertEqual(len(kept), 1)
+        self.assertIn(f"joined source kept in {kept[0]}", report.rows[0][2])
+        self.assertIn('#line 1 "kernel.c"', (kept[0] / "kernels.c").read_text())
 
 
 class GroupResults(unittest.TestCase):

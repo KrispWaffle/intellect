@@ -52,7 +52,7 @@ Direct CMake commands work too, including external build directories:
 cmake -S . -B build/custom -DCMAKE_BUILD_TYPE=Release
 cmake --build build/custom --config Release --parallel
 ctest --test-dir build/custom -C Release --output-on-failure
-# Build and then run tests in one command:
+# Build, then run the tests with one job per physical core:
 cmake --build build/custom --config Release --target check
 ```
 

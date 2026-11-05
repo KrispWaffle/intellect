@@ -63,9 +63,11 @@ def optimizer(torch, config, parameters):
 
 
 def scheduler(torch, config, optim):
+    schedulers = torch.optim.lr_scheduler
+    if config["step_size"]:
+        return schedulers.StepLR(optim, step_size=config["step_size"], gamma=float32(config["gamma"]))
     if not config["t_max"]:
         return None
-    schedulers = torch.optim.lr_scheduler
     warmup = schedulers.LinearLR(optim, start_factor=float32(config["start_factor"]), end_factor=1.0,
                                  total_iters=config["warmup"])
     cosine = schedulers.CosineAnnealingLR(optim, T_max=config["t_max"], eta_min=float32(config["eta_min"]))

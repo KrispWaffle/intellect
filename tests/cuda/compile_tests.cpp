@@ -72,11 +72,14 @@ int main(int argc, char **argv) {
         ++count;
       }
     // 32-thread CTAs keep the scalar source, so only staged reductions need new compilations.
-    size_t staged = 0;
+    size_t staged = 0, strict_staged = 0;
     std::vector<NumericCase> reductions;
     for (auto &c : strict_schedule_cases()) reductions.push_back(std::move(c.numeric));
+    // The strict cases must reach each forced path on their own, as under --schedule-only.
+    const size_t strict = reductions.size();
     if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
-    for (const auto &c : reductions) for (bool optimize : {false, true}) {
+    for (size_t i = 0; i < reductions.size(); ++i) for (bool optimize : {false, true}) {
+      const auto &c = reductions[i];
       auto inputs = host_inputs(c);
       GenerateOptions options{genType::CUDA};
       options.optimize = optimize;
@@ -89,15 +92,17 @@ int main(int argc, char **argv) {
       if (entries != forced) throw std::runtime_error(c.name + ": did not compile expected staged path");
       if (!forced) continue;
       staged += entries;
+      if (i < strict) strict_staged += entries;
       compile_source(generated);
       ++count;
     }
-    if (!staged) throw std::runtime_error("no staged reductions compiled");
+    if (!strict_staged) throw std::runtime_error("no staged reductions compiled for strict cases");
     // Tree entries: one warp, a block of 1024 lanes and a split, for every reduction kind.
-    size_t trees = 0;
-    for (const auto &c : reductions) for (const auto &s : {tree_reduction_schedule(32),
-                                                           tree_reduction_schedule(1024),
-                                                           tree_reduction_schedule(256, 8)}) {
+    size_t trees = 0, strict_trees = 0;
+    for (size_t i = 0; i < reductions.size(); ++i) for (const auto &s : {tree_reduction_schedule(32),
+                                                                         tree_reduction_schedule(1024),
+                                                                         tree_reduction_schedule(256, 8)}) {
+      const auto &c = reductions[i];
       auto inputs = host_inputs(c);
       GenerateOptions options{genType::CUDA};
       options.kernel_name = "test_" + c.name;
@@ -105,10 +110,11 @@ int main(int argc, char **argv) {
       size_t forced = force_test_schedule(generated, s);
       if (!forced) continue;
       trees += forced;
+      if (i < strict) strict_trees += forced;
       compile_source(generated);
       ++count;
     }
-    if (!trees) throw std::runtime_error("no tree reductions compiled");
+    if (!strict_trees) throw std::runtime_error("no tree reductions compiled for strict cases");
     std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries, "
               << staged << " staged reduction entries, " << trees << " tree reduction entries\n";
     return 0;

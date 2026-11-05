@@ -31,9 +31,10 @@ ctest --preset debug -R '^deep\.'            # by name
 
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
-target, which builds every test program and runs CTest. Test-only hooks in the
-library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
-stay next to the code they expose.
+target, which builds every test program and runs CTest with one job per
+physical core. Test-only hooks in the library, such as
+`INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`, stay next to the
+code they expose.
 
 `execution.cli_tools` exercises inspection IDs, kernel selection, passive
 profiling, and `doctor` through the real executable and compiled C++ fixtures.
@@ -47,7 +48,10 @@ output, scalar shapes, nested profile sections, and failed-only timing fields.
 `execution.list_files` checks read-only cache inspection, invalidation, malformed
 metadata recovery, and JSON/HTML trace inspection without execution.
 `execution.list_devices` checks device discovery, report formats, and optional
-compile-and-run probes. `execution.source_runner` compiles and runs real files:
+compile-and-run probes with the GPU hidden (`CUDA_VISIBLE_DEVICES=-1`), so it
+runs without the GPU lock; in CUDA builds the hardware test
+`execution.list_devices.cuda` repeats it with a CUDA device discovered and
+probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
 builds, pruning and the cache size limit, Unicode file names and arguments, and
 long paths. `execution.install` installs the CLI, moves the installed tree, and
@@ -152,8 +156,13 @@ enables the library's test-only CUDA hooks, `STANDALONE` skips the library and
 `intellect_add_test` requires a `TIMEOUT` in seconds and `LABELS` with a suite
 label; unknown labels are configuration errors. It runs the test from the
 build directory unless `WORKING_DIRECTORY` is given, and passes `PROPERTIES`
-on to `set_tests_properties` (fixtures, `SKIP_RETURN_CODE`,
-`PASS_REGULAR_EXPRESSION`, `ENVIRONMENT`). `GPU` adds the `hardware` label and
+on to `set_tests_properties` (fixtures, `SKIP_RETURN_CODE`, `ENVIRONMENT`).
+`EXPECT_OUTPUT <regex>` runs the command through `tools/expect_output.py`, which
+passes only when the command exits 0 and its combined output matches the Python
+regular expression (`.` matches newlines). A nonzero exit code passes through
+unchanged, so `SKIP_RETURN_CODE` still applies. `PASS_REGULAR_EXPRESSION` is a
+configuration error, because CTest then ignores the exit code and a program that
+prints its marker before failing would pass. `GPU` adds the `hardware` label and
 the GPU lock. Pass generated-file directories from `intellect_test_work_dir`,
 which appends the configuration.
 
@@ -197,7 +206,10 @@ that the helpers reject bad registrations and set the documented properties.
   program of their own. The
   library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
   new `Op` fails the build until every renderer switch and `value_arity` name
-  it. This also generates the numeric test inputs as a CTest setup fixture.
+  it. It also checks that `tests/support/numeric_case_names.txt` lists exactly
+  the names `numeric_cases()` builds; add a new numeric case's name there. The
+  benchmark validator counts CUDA corpus coverage against that list. This also
+  generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
   `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
   300-second timeouts. Generation cases use 20000-step graphs, emit all three
@@ -253,10 +265,10 @@ that the helpers reject bad registrations and set the documented properties.
   program: transfers, outputs, graphs and eviction.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
-  In CUDA-enabled builds, `cuda.compile` and `cuda.schedule.compile`
-  need NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the
-  driver; `cuda.hardware`, `cuda.schedule.hardware`, `cuda.residency` and
-  `cuda.tuning` test the runtime and numerical behavior on a device.
+  In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
+  independently exercises NVRTC and the driver; `cuda.hardware`,
+  `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
+  on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The last one compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
@@ -274,6 +286,9 @@ that the helpers reject bad registrations and set the documented properties.
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
+  `tools.benchmark_validator` runs the benchmark artifact validator's
+  rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
+  CUDA captures, without an executable or GPU, so it runs with examples off.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -302,6 +317,8 @@ python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 `ctest --preset debug -R '^jit$' -V` prints the full command line of a test,
 which can be rerun directly. `intellect_tests --deep CASE DEPTH` runs one deep
 case; `tools/run_tests.py --help` describes the generated-kernel groups.
+For a shorter CUDA loop, append `--schedule-only` to the `cuda.hardware` or
+`cuda.compile` command line. It runs only their schedule cases.
 
 ## Compiler regression tests
 
@@ -398,20 +415,37 @@ select the branch, and start the run. Pushes and pull requests do not trigger
 it. The manual trigger must be present on the default branch for GitHub to
 show the Run workflow button.
 
-| Job | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
+| Configuration | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
 |---|---|---|---|---|
 | `gcc-13-debug` | `ci-debug` | `g++-13` | `gcc-13` | `clang-18` |
 | `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` | `clang-18` |
 | `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples off. Each job runs the whole registered
+groups cannot skip, and turn examples off. Each configuration runs the whole registered
 suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
 fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
-Each compiler job builds once and runs four named steps:
+The build compiles through ccache. Each job restores the newest
+`ccache-<configuration>-*` cache from its branch or `main`. Shard 2 saves a
+new one after a successful build, even if tests fail later. The Build step's
+log ends with the hit rate. Saved caches measured 5 to 36 MB, and
+`CCACHE_MAXSIZE` caps each at 200 MB. Only the library and test programs go
+through ccache. The tests compile generated kernels without it, and every
+numerical check runs.
+
+Each backend group (`c`, `llvm`, `asm-*`, and their `schedule.` versions)
+compiles its kernels as one joined source file, so the compiler starts once
+per group rather than once per kernel. Users compile each kernel on its own,
+so before joining, the runner fails any kernel that calls a function it does
+not declare itself. Line markers keep C and assembly diagnostics pointing at
+the kernel's own file. LLVM IR has none, so when a joined compile fails the
+runner keeps the joined source in a `joined-*` directory next to the kernels
+and names it in the failure.
+
+The suite is split into four named groups:
 
 - Numerical correctness and code generation, including neural-network tests,
   CUDA source checks, deep tests and graph fuzzing.
@@ -419,19 +453,36 @@ Each compiler job builds once and runs four named steps:
 - Scheduling, including structural regression checks.
 - Tooling and visualization.
 
+Each configuration runs as two jobs, `<configuration> (shard 1)` and
+`<configuration> (shard 2)`. Both build, then each runs its shard's groups as
+named steps. Shard 1 runs the codegen group, and shard 2 runs the other
+three. `SHARDS` in `tests/tools/run_ci_group.py` defines the split. The
+runners have two cores, which the tests keep busy, so a second job is the way
+to run more tests at once.
+
+The split rests on measured step times. In CI runs 41978357186 and
+41980206803 (ubuntu-24.04, two cores, warm cache), the ASan codegen step took
+497 and 484 s against 440 and 376 s for the other three groups together. The
+Release and GCC Debug jobs' two shards finished within 60 s of each other. The extra build took 2 to
+13 s with a warm cache. A cold build takes 104 to 306 s per job, and both
+shards pay it in parallel. Rebalance `SHARDS` when the step times in a run's
+job summaries drift apart.
+
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
 CTest for each group's actual inventory, including automatically selected
-fixtures, and fails unless every registered test runs in exactly one group.
+fixtures, and fails unless every registered test runs in exactly one group
+and every group belongs to exactly one shard. `tools.ci_groups` also checks
+that the workflow matrix lists each shard in `SHARDS`.
 The configuration step runs this check, so a newly added suite cannot silently
 lose CI coverage. The filters target the CPU-only CI presets; a configuration
 with examples or CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
-Every job uploads `test-results-<job>` with separate JUnit reports, console logs
+Every job uploads `test-results-<configuration>-<shard>` with separate JUnit reports, console logs
 and CTest `LastTest*.log` files for each group under `ci-results/<group>/`,
 plus `CMakeCache.txt` and the configure log, even when tests fail.
-Failed jobs also upload `test-work-<job>`: the generated kernels, drivers and
+Failed jobs also upload `test-work-<configuration>-<shard>`: the generated kernels, drivers and
 traces from the per-configuration work directories, including the fuzz cases,
 without compiled programs.
 
@@ -446,12 +497,15 @@ cmake --build --preset ci-debug --parallel
 ctest --preset ci-debug --parallel 4
 ```
 
-To add a configuration, add a matrix entry with its `preset`, `cxx`, `cc` and
-extra apt `packages`; a new preset inherits the hidden `ci` preset. To change
-group membership, edit `GROUPS` in `tests/tools/run_ci_group.py` and verify:
+To add a configuration, add its name to the matrix `name` list and an
+`include` entry with its `preset`, `cxx`, `cc` and extra apt `packages`; a new
+preset inherits the hidden `ci` preset. To change group membership, edit
+`GROUPS` in `tests/tools/run_ci_group.py`; to change the split, edit `SHARDS`
+and, if the count changes, the matrix `shard` list. Verify:
 
 ```sh
 python tests/tools/run_ci_group.py --preset ci-debug --check
+python tests/tools/test_ci_groups.py
 python tests/tools/run_ci_group.py --preset ci-debug \
   --build-dir build/ci-debug --parallel 4 --group codegen
 ```
