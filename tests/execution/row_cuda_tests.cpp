@@ -300,6 +300,28 @@ void training() {
 }
 } // namespace
 
+// A slice is no strided view: a tiled matmul reads it from a stage of its own,
+// and a reduction over a slice or pad of its rows runs without a row group.
+// Default matches Baseline bit for bit in both.
+void views() {
+  const auto values = row_values(512, 600, false);
+  auto wide = tensor({512, 600}, values);
+  auto square = tensor({512, 512}, std::vector<float>(values.begin(), values.begin() + 512 * 512));
+  for (const auto &operand : {slice(wide, 1, 88, 600), transpose(slice(wide, 1, 0, 512))}) {
+    auto root = matmul(operand, square);
+    auto tiled = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, true));
+    const auto &launches = tiled.generated().launches;
+    check(launches.size() == 2 && launches[0].schedule.kind == ScheduleKind::Scalar &&
+              launches[1].schedule.kind == ScheduleKind::CudaMatmul,
+          "a sliced matmul operand is copied, then tiled");
+    equal_bits(tiled.run(), CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, true)).run(),
+               "tiled matmul of a slice matches Baseline");
+  }
+  auto x = tensor({7, 300}, row_values(7, 300, true));
+  compare(nn::softmax(slice(x, 1, 1, 300, 2)), 0, "softmax of a strided slice");
+  compare(nn::logsumexp(pad(x, {{0, 0}, {2, 2}}, -inf), -1, true), 0, "logsumexp of a padded row");
+}
+
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -316,6 +338,7 @@ int main(int argc, char **argv) {
     rows();
     selections();
     training();
+    views();
     std::cout << "CUDA row groups: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {
