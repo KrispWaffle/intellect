@@ -502,50 +502,34 @@ void resume_resident_exactly() {
     }
     same_bits(joined(losses, rest), expected, c.name + " resident losses across a checkpoint");
     same_state(resumed, whole, c.name + " resident state across a checkpoint");
-
-    Session live(c, 53);
-    {
-      auto step = nn::compile_resident(*live.optim, live.loss, options);
-      live.train(step, 0, 2);
-      step.download_state();
-      live.load(files / (c.name + ".resident"));
-      rejects_exactly<std::logic_error>([&] { live.optim->state_dict(); },
-                                        c.name + " saving a load before upload_state()", "Optimizer:");
-      step.upload_state();
-      same_bits(live.train(step, before_save, before_save + after_save), rest,
-                c.name + " losses after a load into a live session and upload_state()");
-      step.download_state();
-    }
-    same_state(live, whole, c.name + " state after a load into a live session");
   }
 }
 
-void resident_load_over_partial_accumulation() {
-  const auto &c = configs()[0];
-  Session source(c, 55);
-  auto source_step = source.optim->compile(source.loss, options);
-  source.train(source_step, 0, 2);
-  source.save(files / "accumulation");
-  Session reference(c, 56), loaded(c, 57);
-  reference.optim->accumulation_steps = loaded.optim->accumulation_steps = 2;
-  reference.load(files / "accumulation");
-  std::vector<float> expected;
-  {
-    auto step = nn::compile_resident(*reference.optim, reference.loss, options);
-    expected = reference.train(step, 2, 6);
-    step.download_state();
+nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
+  auto copy = snapshot(dict);
+  change(copy);
+  return copy;
+}
+
+void resident_session_rejects_optimizer_loads() {
+  for (const auto &c : configs()) {
+    Session s(c, 53);
+    const auto dict = edited(s.optim->state_dict(), [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); });
+    {
+      auto step = nn::compile_resident(*s.optim, s.loss, options);
+      s.train(step, 0, 2);
+      step.download_state();
+      const auto model = snapshot(s.model->state_dict());
+      const auto optim = s.optim->state_dict();
+      rejects_exactly<std::logic_error>([&] { s.optim->load_state_dict(dict); },
+                                        c.name + " loading into a live session", "Optimizer:");
+      same_dicts(model, s.model->state_dict(), c.name + " a rejected load leaves the parameters");
+      same_dicts(optim, s.optim->state_dict(), c.name + " a rejected load leaves lr, step and every array");
+    }
+    s.optim->load_state_dict(dict);
+    same_bits(s.optim->state_dict().at("param_groups.0.lr")->values(), std::vector<float>{0.5f},
+              c.name + " loading after the session ends");
   }
-  {
-    auto step = nn::compile_resident(*loaded.optim, loaded.loss, options);
-    loaded.train(step, 0, 1);
-    step.download_state();
-    loaded.train(step, 1, 2);
-    loaded.load(files / "accumulation");
-    step.upload_state();
-    same_bits(loaded.train(step, 2, 6), expected, "a load clears the checkpoint's partial gradient sum");
-    step.download_state();
-  }
-  same_state(loaded, reference, "state after loading over a partial sum");
 }
 
 std::vector<std::string> sorted(std::vector<std::string> names) {
@@ -606,12 +590,6 @@ void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::
   rejects_exactly<std::invalid_argument>([&] { optim.load_state_dict(dict); }, what,
                                          "Optimizer::load_state_dict:");
   same_dicts(before, optim.state_dict(), what + " leaves the state unchanged");
-}
-
-nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
-  auto copy = snapshot(dict);
-  change(copy);
-  return copy;
 }
 
 void optimizer_load_rejections() {
@@ -817,7 +795,7 @@ int main(int argc, char **argv) {
     optimizer_state_dict_timing();
     resume_host_exactly();
     resume_resident_exactly();
-    resident_load_over_partial_accumulation();
+    resident_session_rejects_optimizer_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";
     return 0;

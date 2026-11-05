@@ -62,9 +62,9 @@ the existing checkpoint's moment arrays and step count; it does not create a new
 optimizer or reset its history.
 
 To save a session to files, call `download_state()`, then save the model's and
-the optimizer's `state_dict()`. Calling their `load_state_dict()` during a
-session edits the host arrays and replaces the checkpoint's step count, so
-`upload_state()` resumes training from the loaded state. See
+the optimizer's `state_dict()`. To resume from files, destroy the session, load
+both dicts, then compile a new session. The optimizer's `load_state_dict()`
+throws `std::logic_error` while a session owns its state. See
 [optimizer state](api.md#optimizer-state).
 
 All state readbacks are staged before host arrays are modified. If an upload

@@ -659,10 +659,9 @@ first step. The test exits 77 when the configured Python
 During a resident session, call `download_state()` before saving. An optimizer
 `state_dict()` after a resident step without it throws `std::logic_error`; the
 model's `state_dict()` cannot tell and returns the host parameters from the
-last checkpoint. Loading during a session replaces the host arrays and the
-host checkpoint's step count; call `upload_state()` to train from them. Until
-then the session keeps training from its own state, and the optimizer's
-`state_dict()` throws.
+last checkpoint. The optimizer's `load_state_dict()` throws `std::logic_error`
+while a session owns its state and leaves the state unchanged: destroy the
+session, load, then compile a new one.
 
 ## Examples
 

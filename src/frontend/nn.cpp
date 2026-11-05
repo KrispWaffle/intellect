@@ -246,11 +246,7 @@ void StepState::check_host_readable() const {
   check_host_writable();
   if (resident_ && !host_current_)
     throw std::logic_error("Optimizer: the host state is not the resident session's; call "
-                           "download_state() to export the session or upload_state() to apply a load");
-}
-
-void StepState::mark_host_ahead() noexcept {
-  if (resident_) host_current_ = false;
+                           "download_state() to export the session");
 }
 
 void StepState::release_resident() noexcept {
@@ -296,6 +292,9 @@ public:
     check_between_updates();
   }
   void check_loadable() const {
+    if (resident())
+      throw std::logic_error("Optimizer: a resident session owns this state; destroy the session, "
+                             "load, then compile a new one");
     check_host_writable();
     check_between_updates();
   }
@@ -304,12 +303,6 @@ public:
       throw std::logic_error("Optimizer: state dicts are saved and loaded between updates, not after " +
                              std::to_string(microsteps) + " of " + std::to_string(accumulation) +
                              " accumulation steps");
-  }
-  void discard_accumulation_after_load() noexcept {
-    for (const auto &sum : accumulated)
-      std::fill(sum->values().begin(), sum->values().end(), 0.0f);
-    if (resident()) checkpoint_microsteps = 0;
-    mark_host_ahead();
   }
   TensorPtr learning_rate;
   // 1 on the call that updates, 0 on calls that only accumulate.
@@ -738,7 +731,6 @@ StateDict SGD::state_dict() const {
 void SGD::load_state_dict(const StateDict &dict) {
   state->check_loadable();
   lr = load_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, dict).lr;
-  state->discard_accumulation_after_load();
 }
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
@@ -793,9 +785,9 @@ struct Adam::State : detail::BuiltinState {
     *c1 = next1; *c2 = next2;
   }
   void load_steps(int steps) noexcept {
-    const float first = bias_correction(b1, steps), second = bias_correction(b2, steps);
-    if (resident()) { checkpoint_t = steps; checkpoint1 = first; checkpoint2 = second; }
-    else { t = steps; *c1 = first; *c2 = second; }
+    t = steps;
+    *c1 = bias_correction(b1, steps);
+    *c2 = bias_correction(b2, steps);
   }
   void on_commit() noexcept override {
     BuiltinState::on_commit();
@@ -872,7 +864,6 @@ void Adam::load_state_dict(const StateDict &dict) {
       load_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), dict);
   lr = loaded.lr;
   state->load_steps(loaded.steps);
-  state->discard_accumulation_after_load();
 }
 
 int Adam::steps() const { return state->t; }

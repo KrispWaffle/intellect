@@ -89,7 +89,6 @@ protected:
   bool resident() const noexcept { return resident_; }
   void check_host_writable() const;
   void check_host_readable() const;
-  void mark_host_ahead() noexcept;
   virtual void check_owner() const {}
   virtual void on_prepare() {}
   virtual void on_commit() noexcept {}
@@ -180,15 +179,15 @@ public:
   // state.<i>.<name> for parameter i and param_groups.0.<name>, including
   // params, the indices 0 to n - 1. Built-in
   // optimizers only; others throw std::logic_error. Both throw
-  // std::logic_error mid-accumulation, and state_dict() while a resident
-  // session's state differs from the host's. state_dict() returns copies,
+  // std::logic_error mid-accumulation, state_dict() while a resident
+  // session's state differs from the host's, and load_state_dict() while a
+  // resident session owns the state. state_dict() returns copies,
   // with step count 0 and zero buffers before the first update.
   // load_state_dict() checks every key, shape and value before it copies
   // anything into the existing state arrays. It restores lr; the other
   // hyperparameters are compiled into the kernels, so a different value
   // throws std::invalid_argument. A dict without state.* keys loads as fresh
-  // state, as PyTorch saves before the first step. During a resident session
-  // the load replaces the host checkpoint, which upload_state() applies.
+  // state, as PyTorch saves before the first step.
   virtual StateDict state_dict() const;
   virtual void load_state_dict(const StateDict &);
 
