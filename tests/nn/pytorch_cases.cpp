@@ -151,6 +151,10 @@ std::vector<Case> cases() {
       {"rms_norm_single", {spread(at_bounds, 7, 38, 4.0f), random({1}, 39)},
        [](const auto &t) { return nn::rms_norm(reshape(t[0], {16, 1}), {1}, t[1]); }},
       {"rms_norm_plain", {random({4, 5}, 40)}, [](const auto &t) { return nn::rms_norm(t[0], {5}); }},
+      {"dropout_p1", {spread(large, 24, 18, 4.0f)}, [](const auto &t) { return nn::dropout(t[0], 1.0f); }},
+      {"dropout_p0", {spread(large, 24, 19, 4.0f)}, [](const auto &t) { return nn::dropout(t[0], 0.0f); }},
+      {"dropout_eval", {spread(large, 24, 20, 4.0f)},
+       [](const auto &t) { return nn::dropout(t[0], 0.5f, false); }},
   };
 }
 

@@ -205,6 +205,27 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
   return weight ? y * weight : y;
 }
 
+TensorPtr dropout(const TensorPtr &x, float p, bool training) {
+  if (!x)
+    throw std::invalid_argument("dropout: input is null");
+  if (!(p >= 0.0f && p <= 1.0f))
+    throw std::invalid_argument("dropout: p must be in [0, 1], not " + std::to_string(p));
+  if (!training || p == 0.0f)
+    return x;
+  if (p == 1.0f)
+    return x * tensor(0.0f);
+  // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
+  // float32 first.
+  const float scale = 1.0f / static_cast<float>(1.0 - p);
+  auto mask = zeros(x->shape);
+  mask->resample = [p, scale](std::span<float> values) {
+    for (float &value : values)
+      value = unit() < p ? 0.0f : scale;
+  };
+  mask->resample(mask->values());
+  return x * mask;
+}
+
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels) {
   if (!logits || !labels)

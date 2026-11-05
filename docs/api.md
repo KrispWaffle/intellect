@@ -369,6 +369,16 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `bias`, when given, must have exactly that shape. See
   [normalization](operations.md#normalization) for constant rows, overflow,
   NaN and infinities.
+- `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
+  training with `0 < p < 1` it returns `x * mask`, where `mask` is a new ARRAY
+  of `x`'s shape holding 0 with probability `p` and `1 / (1 - p)` otherwise,
+  drawn from the `manual_seed` generator. The scale is PyTorch's float32
+  `1 / float(1 - p)`, but the masks come from intellect's generator, not
+  PyTorch's. The mask's `resample` draws again, so every optimizer step call
+  masks anew (see below), while a kernel from `Kernel::compile` keeps the mask
+  drawn when the graph was built. As in PyTorch, `p = 1` gives `x * 0`, so NaN
+  and infinities become NaN, and `p = 0` or `training = false` returns `x`
+  itself. `p` outside `[0, 1]` throws `std::invalid_argument`.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -536,6 +546,11 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   takes the next index, so the model above has PyTorch's keys `0.weight`,
   `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
   a callable captures are not in `parameters()` or `state_dict()`.
+- `nn::Dropout(p = 0.5)` is `torch.nn.Dropout`: `forward(x)` is
+  `nn::dropout(x, p, is_training())`, so each `forward` in training mode makes
+  its own mask and one in evaluation mode returns `x`. It has no parameters but
+  takes its index, so `Sequential{Linear, relu, Dropout, Linear}` has the keys
+  `0.*` and `3.*`, as in PyTorch.
 - Your own module derives from `nn::Module` and registers its parameters and
   children, usually as member initializers:
 

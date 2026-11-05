@@ -124,6 +124,16 @@ public:
   const TensorPtr weight; // null without elementwise_affine
 };
 
+// torch.nn.Dropout: forward(x) is nn::dropout(x, p, is_training()), so each
+// forward in training mode makes its own mask and one in evaluation mode
+// returns x. p outside [0, 1] throws std::invalid_argument.
+class Dropout : public Module {
+public:
+  explicit Dropout(float p = 0.5f);
+  TensorPtr forward(const TensorPtr &x) const;
+  const float p;
+};
+
 // Applies its layers in order. Layer i is registered as child "i" when it is
 // a module, so Sequential{Linear, relu, Linear} has the keys 0.weight, 0.bias,
 // 2.weight and 2.bias, as in PyTorch.
