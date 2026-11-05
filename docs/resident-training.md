@@ -177,8 +177,17 @@ model the examples train.
 | `nn::SGD(params, lr)` | `torch.optim.SGD(params, lr)` |
 | `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
+| `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
 
 The schedule helpers use the closed forms in double. PyTorch steps its
 schedulers with a recursive form that is equal in exact arithmetic.
+
+Clipping follows PyTorch's formula choices. The epsilon 1e-6 is added to the
+norm, not to its square, and the coefficient is clamped to at most 1 and then
+always applied. intellect sums every squared gradient element and takes one
+square root; PyTorch takes the norm of the per-parameter norms, which is equal
+in exact arithmetic. Resident steps compute the norm inside the program. Host
+steps compute it in one kernel after the gradient kernels, so the update
+kernels share it.
 
 [Back to the API guide](api.md)

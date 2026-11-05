@@ -302,8 +302,8 @@ float TrainStep::operator()() {
   for (const auto &update : updates)
     destinations.push_back(update_storage(update.target, update.kernel));
   float value = loss.run().at(0);
-  for (size_t i = 0; i < gradient_kernels.size(); i++)
-    gradient_kernels[i].run_into(gradient_buffers[i]->values());
+  for (auto &[buffer, kernel] : materialized)
+    kernel.run_into(buffer->values());
   PendingUpdate pending{*state};
   state->prepare();
   // A legacy subclass hook may have changed target metadata. Validate every
@@ -352,14 +352,33 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
         });
   }
   recipe.gradients = gradients(loss, recipe.parameters);
-  for (size_t i = 0; i < recipe.parameters.size(); ++i) {
-    TensorPtr gradient = recipe.gradients[i];
-    if (materialize_gradients) {
-      gradient = zeros(recipe.parameters[i]->shape);
-      recipe.gradient_buffers.push_back(gradient);
+  std::vector<TensorPtr> used = recipe.gradients;
+  if (materialize_gradients)
+    for (size_t i = 0; i < used.size(); ++i) {
+      used[i] = zeros(recipe.parameters[i]->shape);
+      recipe.materialized.push_back({used[i], recipe.gradients[i]});
     }
+  const float max_norm = optimizer.max_grad_norm;
+  if (std::isnan(max_norm) || max_norm < 0)
+    throw std::invalid_argument("Optimizer: max_grad_norm must be nonnegative");
+  if (max_norm != std::numeric_limits<float>::infinity() && !used.empty()) {
+    // torch.nn.utils.clip_grad_norm_ with its epsilon; minimum keeps a NaN
+    // coefficient, as clamp does. The norm is computed once for all updates.
+    TensorPtr squares;
+    for (const auto &gradient : used)
+      squares = squares ? squares + sum(gradient * gradient) : sum(gradient * gradient);
+    TensorPtr scale = minimum(tensor(max_norm) / (sqrt(squares) + tensor(1e-6f)), tensor(1.0f));
+    if (materialize_gradients) {
+      auto buffer = zeros({});
+      recipe.materialized.push_back({buffer, scale});
+      scale = buffer;
+    }
+    for (auto &gradient : used)
+      gradient = gradient * scale;
+  }
+  for (size_t i = 0; i < recipe.parameters.size(); ++i) {
     size_t index = 0;
-    for (auto assignment : optimizer.assignments(recipe.parameters[i], gradient)) {
+    for (auto assignment : optimizer.assignments(recipe.parameters[i], used[i])) {
       if (!assignment.target || assignment.target->op != Op::ARRAY ||
           !assignment.value || assignment.value->shape != assignment.target->shape)
         throw std::logic_error("Optimizer: assignment does not match its target");
@@ -382,11 +401,12 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   auto loss_kernel = compile(loss, "loss");
   auto recipe = detail::prepare_recipe(*this, loss, true);
   TrainStep step(recipe.state, std::move(loss_kernel));
-  for (size_t i = 0; i < recipe.gradients.size(); i++) {
-    std::string param = "param " + std::to_string(i);
-    step.gradient_kernels.push_back(compile(recipe.gradients[i], param + " grad"));
+  for (size_t i = 0; i < recipe.materialized.size(); i++) {
+    const auto &[buffer, value] = recipe.materialized[i];
+    const std::string label = i < recipe.gradients.size()
+                                  ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
+    step.materialized.push_back({buffer, compile(value, label)});
   }
-  step.gradient_buffers = std::move(recipe.gradient_buffers);
   for (size_t i = 0; i < recipe.updates.size(); ++i) {
     auto &[target, value] = recipe.updates[i];
     step.updates.push_back({target, compile(value, recipe.update_labels[i]),
