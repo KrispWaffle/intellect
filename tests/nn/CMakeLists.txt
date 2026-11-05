@@ -38,7 +38,36 @@ intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES r
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
     COMMAND intellect_resident_training_tests --work-root "${resident_training_work}" --cc "${INTELLECT_TEST_CC}")
+# Exact optimizer checks (tolerance 0) on CPU/C and CUDA, the resident backends,
+# and a float32 PyTorch cross-check that skips with 77 when torch is missing.
+intellect_add_test_program(intellect_optimizer_trajectory_tests STRICT_FP
+    SOURCES optimizer_trajectory_tests.cpp)
+intellect_test_work_dir(optimizer_trajectory_work optimizer-trajectory-work)
+intellect_add_test(nn.optimizer_exact TIMEOUT 1200 LABELS nn jit residency
+    COMMAND intellect_optimizer_trajectory_tests --work-root "${optimizer_trajectory_work}"
+        --cc "${INTELLECT_TEST_CC}")
+intellect_test_work_dir(pytorch_optimizers_work pytorch-optimizers-work)
+set(pytorch_optimizers "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_optimizers.py"
+    --exe "$<TARGET_FILE:intellect_optimizer_trajectory_tests>")
+intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
+    COMMAND Python3::Interpreter ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cpu"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(nn.optimizer_exact.cuda intellect_optimizer_trajectory_tests
+        ARGS --cuda TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    # --require goes to the script, so a missing PyTorch still skips where CUDA is required.
+    set(pytorch_optimizers_required)
+    if(INTELLECT_REQUIRE_CUDA_TESTS)
+        set(pytorch_optimizers_required --require)
+    endif()
+    intellect_test_work_dir(pytorch_optimizers_cache cuda-cache)
+    intellect_add_test(nn.pytorch_optimizers.cuda GPU TIMEOUT 900 LABELS nn cuda residency
+        COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
+            --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${pytorch_optimizers_cache}" --hardware
+            -- "${Python3_EXECUTABLE}" ${pytorch_optimizers} --work-dir "${pytorch_optimizers_work}/cuda"
+            --cuda ${pytorch_optimizers_required}
+        PROPERTIES SKIP_RETURN_CODE 77 FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.detach.cuda intellect_detach_tests
         ARGS --cuda TIMEOUT 600 LABELS nn cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.learning_rate.cuda intellect_learning_rate_tests

@@ -107,7 +107,9 @@ reserved for missing prerequisites: an assembly target the C compiler cannot
 build, a missing optional clang, or no CUDA driver or device. Compilation and
 numerical failures always fail. `-DINTELLECT_REQUIRE_LLVM=ON` turns the missing
 clang skip into a configuration error, and `-DINTELLECT_REQUIRE_CUDA_TESTS=ON`
-turns CUDA prerequisite skips into failures. Verbose output
+turns CUDA prerequisite skips into failures. `nn.pytorch_optimizers` also skips
+when the configured Python (`-DPython3_EXECUTABLE`) cannot import PyTorch,
+even with that option. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
 ## Adding a test

@@ -135,6 +135,27 @@ TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
          tensor(-static_cast<float>(rows));
 }
 
+float linear_lr(float base_lr, int step, int total_steps, float start_factor,
+                float end_factor) {
+  if (step < 0 || total_steps <= 0)
+    throw std::invalid_argument("linear_lr: need step >= 0 and total_steps > 0");
+  if (!(start_factor > 0.0f && start_factor <= 1.0f) ||
+      !(end_factor >= 0.0f && end_factor <= 1.0f))
+    throw std::invalid_argument(
+        "linear_lr: need 0 < start_factor <= 1 and 0 <= end_factor <= 1");
+  const double progress = static_cast<double>(std::min(step, total_steps)) / total_steps;
+  return static_cast<float>(
+      base_lr * (start_factor + (double(end_factor) - start_factor) * progress));
+}
+
+float cosine_annealing_lr(float base_lr, int step, int t_max, float eta_min) {
+  if (step < 0 || t_max <= 0)
+    throw std::invalid_argument("cosine_annealing_lr: need step >= 0 and t_max > 0");
+  const double pi = 3.14159265358979323846;
+  return static_cast<float>(eta_min + (double(base_lr) - eta_min) *
+                                          (1.0 + std::cos(pi * step / t_max)) / 2.0);
+}
+
 namespace detail {
 StepState::StepState(bool resident_capable) : resident_capable_(resident_capable) {}
 
@@ -439,6 +460,8 @@ Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
 Adam::~Adam() { state->refresh_inputs(); }
 
 int Adam::steps() const { return state->t; }
+const std::vector<TensorPtr> &Adam::exp_avg() const { return state->m; }
+const std::vector<TensorPtr> &Adam::exp_avg_sq() const { return state->v; }
 
 std::vector<Optimizer::Assignment>
 Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
