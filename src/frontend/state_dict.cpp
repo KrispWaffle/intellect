@@ -53,15 +53,12 @@ public:
     } catch (const std::runtime_error &error) {
       fail(std::string("header: ") + error.what());
     }
+    reject_duplicates(root);
     const std::uint64_t data_size = bytes.size() - 8 - length;
     std::vector<Entry> entries;
-    std::set<std::string_view> names;
-    for (const auto &[name, info] : root.members) {
-      if (!names.insert(name).second)
-        fail("duplicate name '" + name + "'");
+    for (const auto &[name, info] : root.members)
       if (name != "__metadata__")
         entries.push_back(entry(name, info));
-    }
     // Header order need not be data order; sorted, the tensors must tile the
     // data exactly, which rules out overlaps, holes and polyglot files.
     std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
@@ -96,6 +93,18 @@ private:
 
   [[noreturn]] void fail(const std::string &what) const {
     throw std::invalid_argument("load: " + path.string() + ": " + what);
+  }
+
+  // JSON readers resolve a repeated name differently, so no object may have one.
+  void reject_duplicates(const json::Value &value) const {
+    std::set<std::string_view> names;
+    for (const auto &[name, member] : value.members) {
+      if (!names.insert(name).second)
+        fail("duplicate name '" + name + "'");
+      reject_duplicates(member);
+    }
+    for (const auto &item : value.items)
+      reject_duplicates(item);
   }
 
   std::uint64_t whole(const json::Value &value, const std::string &what) const {

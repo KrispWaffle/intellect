@@ -121,6 +121,11 @@ void file_rejections() {
                           {1, 2}),
                  "a duplicate name").find("duplicate name 'a'") != std::string::npos,
         "the error names the duplicate");
+  check(rejected(raw_file("duplicate_dtype.safetensors",
+                          "{\"a\":{\"dtype\":\"F16\",\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}",
+                          {1}),
+                 "a duplicate name inside a tensor's info").find("duplicate name 'dtype'") != std::string::npos,
+        "the error names the duplicate inside the info");
   check(rejected(raw_file("past_eof.safetensors", "{}", {}, 1000),
                  "a header length past the end of the file").find("header length") != std::string::npos,
         "the error names the header length");
