@@ -29,7 +29,8 @@ constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
 
 struct Config {
   std::string name, optimizer = "sgd";
-  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f, weight_decay = 0.0f;
+  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f, weight_decay = 0.0f, momentum = 0.0f;
+  bool nesterov = false;
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
@@ -52,6 +53,12 @@ std::vector<Config> cases() {
       {.name = "adamw-warmup-cosine-clip", .optimizer = "adamw", .lr = 0.02f,
        .weight_decay = 0.05f, .warmup = 5, .t_max = 15, .start_factor = 0.1f,
        .eta_min = 0.002f, .max_grad_norm = 0.5f},
+      {.name = "sgd-momentum", .optimizer = "sgd", .lr = 0.05f, .momentum = 0.9f},
+      {.name = "sgd-nesterov-weight-decay", .optimizer = "sgd", .lr = 0.05f,
+       .weight_decay = 0.01f, .momentum = 0.9f, .nesterov = true},
+      {.name = "sgd-momentum-weight-decay-warmup-cosine-clip", .optimizer = "sgd", .lr = 0.1f,
+       .weight_decay = 0.01f, .momentum = 0.9f, .warmup = 4, .t_max = 16,
+       .start_factor = 0.25f, .eta_min = 0.01f, .max_grad_norm = 0.4f},
   };
 }
 
@@ -59,6 +66,7 @@ void describe(std::ostream &out, const Config &c) {
   out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
       << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
       << ",\"eps\":" << c.eps << ",\"weight_decay\":" << c.weight_decay
+      << ",\"momentum\":" << c.momentum << ",\"nesterov\":" << (c.nesterov ? "true" : "false")
       << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
       << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
       << ",\"max_grad_norm\":";
@@ -72,6 +80,21 @@ float learning_rate(const Config &c, int step) {
   return step < c.warmup ? nn::linear_lr(c.lr, step, c.warmup, c.start_factor)
                          : nn::cosine_annealing_lr(c.lr, step - c.warmup, c.t_max, c.eta_min);
 }
+
+// Independent plain SGD with a constant rate. Custom optimizers run on host
+// steps only.
+class ReferenceSGD : public nn::Optimizer {
+public:
+  ReferenceSGD(std::vector<TensorPtr> parameters, float lr)
+      : Optimizer(std::move(parameters)), lr(lr) {}
+  float lr;
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &parameter,
+                                      const TensorPtr &gradient) override {
+    return {{parameter, parameter - gradient * tensor(lr)}};
+  }
+};
 
 std::vector<float> uniform(std::uint32_t seed, size_t count, float scale) {
   std::vector<float> result(count);
@@ -160,10 +183,17 @@ public:
     std::unique_ptr<nn::Optimizer> optimizer;
     float *lr = nullptr;
     nn::Adam *adam = nullptr;
+    nn::SGD *sgd = nullptr;
     if (c.optimizer == "sgd") {
-      auto sgd = std::make_unique<nn::SGD>(parameters, c.lr);
-      lr = &sgd->lr;
-      optimizer = std::move(sgd);
+      auto created = std::make_unique<nn::SGD>(parameters, c.lr, c.momentum, c.weight_decay,
+                                               c.nesterov);
+      lr = &created->lr;
+      sgd = created.get();
+      optimizer = std::move(created);
+    } else if (c.optimizer == "reference-sgd") {
+      auto created = std::make_unique<ReferenceSGD>(parameters, c.lr);
+      lr = &created->lr;
+      optimizer = std::move(created);
     } else if (c.optimizer == "adam" || c.optimizer == "adamw") {
       auto created = c.optimizer == "adam"
           ? std::make_unique<nn::Adam>(parameters, c.lr, c.b1, c.b2, c.eps)
@@ -176,6 +206,8 @@ public:
     std::vector<std::pair<std::string, TensorPtr>> state;
     for (size_t i = 0; i < parameters.size(); ++i) {
       state.emplace_back(names[i], parameters[i]);
+      if (sgd && !sgd->momentum_buffer().empty())
+        state.emplace_back("momentum_buffer." + names[i], sgd->momentum_buffer()[i]);
       if (adam) {
         state.emplace_back("exp_avg." + names[i], adam->exp_avg()[i]);
         state.emplace_back("exp_avg_sq." + names[i], adam->exp_avg_sq()[i]);
@@ -273,8 +305,8 @@ Trajectory formula(const Config &c) {
   const std::vector<std::string> names{"p", "q"};
   std::vector<std::vector<float>> p{uniform(0x61u, linear_p, 0.5f),
                                     uniform(0x62u, linear_q, 0.5f)};
-  auto m = p, v = p;
-  for (auto *moments : {&m, &v})
+  auto m = p, v = p, b = p;
+  for (auto *moments : {&m, &v, &b})
     for (auto &values : *moments) std::fill(values.begin(), values.end(), 0.0f);
   const bool adam = c.optimizer != "sgd";
   int t = 0;
@@ -305,7 +337,13 @@ Trajectory formula(const Config &c) {
     for (size_t k = 0; k < p.size(); ++k)
       for (size_t i = 0; i < p[k].size(); ++i) {
         if (!adam) {
-          p[k][i] = p[k][i] - g[k][i] * lr;
+          // torch.optim.SGD: d = g + wd * p; b = mu * b + d; d = b, or d + mu * b.
+          float d = c.weight_decay != 0.0f ? g[k][i] + p[k][i] * c.weight_decay : g[k][i];
+          if (c.momentum != 0.0f) {
+            b[k][i] = b[k][i] * c.momentum + d;
+            d = c.nesterov ? d + b[k][i] * c.momentum : b[k][i];
+          }
+          p[k][i] = p[k][i] - d * lr;
           continue;
         }
         m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
@@ -318,6 +356,8 @@ Trajectory formula(const Config &c) {
     result.at("lr", {}).rows.push_back({lr});
     for (size_t k = 0; k < p.size(); ++k) {
       result.at(names[k], {int(p[k].size())}).rows.push_back(p[k]);
+      if (!adam && c.momentum != 0.0f)
+        result.at("momentum_buffer." + names[k], {int(p[k].size())}).rows.push_back(b[k]);
       if (adam) {
         result.at("exp_avg." + names[k], {int(p[k].size())}).rows.push_back(m[k]);
         result.at("exp_avg_sq." + names[k], {int(p[k].size())}).rows.push_back(v[k]);
@@ -405,6 +445,25 @@ void exact_adamw(const Trainer &trainer, const std::string &device) {
   }
   rejects<std::invalid_argument>([] { nn::AdamW({tensor({1}, {1.0f})}, 0.1f, 0.9f, 0.999f, 1e-8f, -1.0f); },
                                  "negative AdamW weight_decay");
+}
+
+void exact_sgd(const Trainer &trainer, const std::string &device) {
+  const Config plain{.name = "plain", .optimizer = "sgd", .lr = 0.05f};
+  Config reference = plain, heavy = plain;
+  reference.optimizer = "reference-sgd";
+  heavy.momentum = 0.9f;
+  const auto expected = trainer.train(reference, {});
+  same_bits(trainer.train(plain, {}), expected,
+            device + " host SGD with momentum 0 and weight_decay 0 equals plain SGD");
+  same_bits(trainer.train(plain, {.resident = true}), expected,
+            device + " resident SGD with momentum 0 and weight_decay 0 equals plain SGD");
+  check(differs(trainer.train(heavy, {}), expected), device + " momentum changes the trajectory");
+  const std::vector<TensorPtr> p{tensor({1}, {1.0f})};
+  rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, -0.5f); }, "negative momentum");
+  rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, std::numeric_limits<float>::infinity()); },
+                                 "infinite momentum");
+  rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, -1.0f); }, "negative SGD weight_decay");
+  rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, 0.0f, true); }, "Nesterov without momentum");
 }
 
 void exact(const Trainer &trainer, const std::string &device) {
@@ -514,6 +573,7 @@ int main(int argc, char **argv) {
     exact_formulas(trainer, device);
     exact_clipping(trainer, device);
     exact_adamw(trainer, device);
+    exact_sgd(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
     return 0;

@@ -174,18 +174,29 @@ private:
   std::shared_ptr<detail::StepState> execution_state;
 };
 
+// torch.optim.SGD without dampening: d = g + weight_decay * p, then with
+// momentum b = momentum * b + d and d = b, or d + momentum * b for Nesterov.
+// Momentum adds one buffer per parameter; momentum 0 and weight_decay 0 keep
+// plain SGD.
 class SGD : public Optimizer {
 public:
-  explicit SGD(std::vector<TensorPtr> parameters, float lr = 0.001f);
+  explicit SGD(std::vector<TensorPtr> parameters, float lr = 0.001f, float momentum = 0.0f,
+               float weight_decay = 0.0f, bool nesterov = false);
   ~SGD() override;
   // Read on every host or resident step; changing it does not recompile.
   float lr;
+  // Momentum buffers in parameter order, empty without momentum. A resident
+  // session updates them on download_state().
+  const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
 
 private:
+  float momentum, weight_decay;
+  bool nesterov;
+  std::vector<TensorPtr> buffers;
   std::shared_ptr<detail::LearningRateState> state;
 };
 

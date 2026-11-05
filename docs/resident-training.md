@@ -174,7 +174,7 @@ model the examples train.
 
 | intellect | PyTorch reference |
 |---|---|
-| `nn::SGD(params, lr)` | `torch.optim.SGD(params, lr)` |
+| `nn::SGD(params, lr, momentum, weight_decay, nesterov)` | `torch.optim.SGD(params, lr, momentum, dampening=0, weight_decay, nesterov)` |
 | `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
@@ -196,5 +196,11 @@ moment-based step, not added to the gradient and not scaled by the bias
 corrections, and skips it when `weight_decay` is 0. intellect computes
 `1 - lr * weight_decay` in float32 on the device because `lr` is a step input;
 PyTorch computes it in double.
+
+SGD uses PyTorch's coupled weight decay and its Nesterov form, `d + momentum * b`
+with the updated buffer. PyTorch creates the buffer as a copy of the first
+step's direction; intellect starts it at zero, which gives the same first
+buffer because `0 * momentum + d = d`, except that a `-0` element becomes `+0`. The momentum buffers are state
+targets, so host checkpoints save and restore them with the parameters.
 
 [Back to the API guide](api.md)
