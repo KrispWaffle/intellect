@@ -349,10 +349,14 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 
 `frontend/nn.hpp` builds on it, in `namespace nn`:
 
-- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)` and
-  `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
-  seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
-  product of every dimension but the last, which is the input size for `x @ W`.
+- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)`,
+  `normal(shape, mean = 0, std = 1)` and `kaiming_uniform(shape, a = 0.01)`
+  create ARRAY tensors. The sequence for a seed is the same on every platform,
+  except that `normal` applies Box-Muller in double to the same generator's
+  draws, so a math library whose double `log` or `cos` rounds differently can
+  change a value's last float32 bit. `normal` rejects a negative or NaN `std`.
+  `kaiming_uniform` takes `fan_in` as the product of every dimension but the
+  last, which is the input size for `x @ W`.
 - `sigmoid(x)`, `silu(x)`, `gelu(x)` (PyTorch's default `gelu`, built on
   `erf`), `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`) and
   `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same

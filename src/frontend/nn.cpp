@@ -38,6 +38,11 @@ bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
 }
 
+// 53 random bits in (0, 1], so its log is finite.
+double open_unit() {
+  return static_cast<double>((generator()() >> 11) + 1) * 0x1p-53;
+}
+
 float bias_correction(float b, int t) {
   return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
 }
@@ -53,6 +58,18 @@ TensorPtr uniform(std::vector<int> shape, float low, float high) {
 }
 
 TensorPtr rand(std::vector<int> shape) { return uniform(std::move(shape)); }
+
+TensorPtr normal(std::vector<int> shape, float mean, float std) {
+  if (!(std >= 0.0f))
+    throw std::invalid_argument("normal: std must be nonnegative");
+  std::vector<float> values(checked_numel(shape));
+  const double two_pi = 6.283185307179586;
+  for (float &value : values) {
+    const double radius = std::sqrt(-2.0 * std::log(open_unit()));
+    value = static_cast<float>(mean + std * radius * std::cos(two_pi * open_unit()));
+  }
+  return tensor(std::move(shape), std::move(values));
+}
 
 TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
   if (shape.size() < 2)

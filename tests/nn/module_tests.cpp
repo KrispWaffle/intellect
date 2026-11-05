@@ -326,6 +326,44 @@ void linear_values() {
             std::vector<float>{2}, "Linear without bias");
 }
 
+std::vector<float> run(const TensorPtr &e) { return Kernel::compile(e, options).run(); }
+
+void normal_values() {
+  nn::manual_seed(5);
+  const auto first = nn::normal({3, 4});
+  nn::manual_seed(5);
+  same_bits(nn::normal({3, 4})->values(), first->values(), "manual_seed repeats normal");
+  check(first->op == Op::ARRAY && first->shape == std::vector<int>{3, 4}, "normal makes an ARRAY of its shape");
+
+  // A correct generator lands outside these 6-sigma bounds with probability
+  // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about
+  // std/sqrt(2n), and the fraction within one std, p = 0.6827, sqrt(p(1-p)/n).
+  constexpr int n = 200000;
+  const float mean = 2.0f, std = 0.5f;
+  const auto drawn = nn::normal({n}, mean, std);
+  const auto sample = drawn->values();
+  double total = 0, squares = 0;
+  int within = 0, finite = 0;
+  for (float v : sample) {
+    finite += std::isfinite(v);
+    total += v;
+    within += std::abs(v - mean) < std;
+  }
+  check(finite == n, "normal draws finite values");
+  const double sample_mean = total / n;
+  for (float v : sample) squares += (v - sample_mean) * (v - sample_mean);
+  const double sample_std = std::sqrt(squares / n), p = 0.682689492137;
+  check(std::abs(sample_mean - mean) < 6 * std / std::sqrt(double(n)), "normal's sample mean");
+  check(std::abs(sample_std - std) < 6 * std / std::sqrt(2.0 * n), "normal's sample std");
+  check(std::abs(double(within) / n - p) < 6 * std::sqrt(p * (1 - p) / n), "normal's fraction within one std");
+
+  same_bits(nn::normal({3}, -1.5f, 0.0f)->values(), std::vector<float>{-1.5f, -1.5f, -1.5f},
+            "std 0 gives the mean");
+  for (float bad : {-1.0f, std::numeric_limits<float>::quiet_NaN()})
+    rejects_exactly<std::invalid_argument>([&] { nn::normal({2}, 0.0f, bad); }, "a negative or NaN std",
+                                           "normal:");
+}
+
 void module_round_trip() {
   const auto source = classifier(11), target = classifier(12);
   const float inf = std::numeric_limits<float>::infinity();
@@ -832,6 +870,7 @@ int main(int argc, char **argv) {
     key_names_and_order();
     sequential_callables();
     linear_values();
+    normal_values();
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();
