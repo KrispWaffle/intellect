@@ -183,6 +183,12 @@ float cosine_annealing_lr(float base_lr, int step, int t_max, float eta_min) {
                                           (1.0 + std::cos(pi * step / t_max)) / 2.0);
 }
 
+float step_lr(float base_lr, int step, int step_size, float gamma) {
+  if (step < 0 || step_size <= 0)
+    throw std::invalid_argument("step_lr: need step >= 0 and step_size > 0");
+  return static_cast<float>(base_lr * std::pow(double(gamma), step / step_size));
+}
+
 namespace detail {
 StepState::StepState(bool resident_capable) : resident_capable_(resident_capable) {}
 

@@ -27,6 +27,9 @@ EXE = ".exe" if os.name == "nt" else ""
 MATH_LIBRARY = [] if os.name == "nt" else ["-lm"]
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
+# The unit group writes each driver's number of checks here, so a driver that
+# skips cases fails instead of reporting fewer passes.
+CHECKS = "driver-checks.txt"
 MARKER_TEXT = "created by tools/run_tests.py\n"
 PROTECTED = ("src", "tools", "tests", ".git", "cmake", "docs")
 GROUPS = ("unit", "c", "asm-windows", "asm-sysv", "llvm", "cli")
@@ -41,11 +44,11 @@ def show(args):
     return " ".join(f'"{a}"' if " " in str(a) else str(a) for a in args)
 
 
-def run(args, cwd=ROOT, quiet=False, display=None):
+def run(args, cwd=ROOT, quiet=False):
     """Run args (a list, never a shell string); raise Failure on nonzero exit."""
     args = [str(a) for a in args]
     if not quiet:
-        print("$ " + (display or show(args)), flush=True)
+        print("$ " + show(args), flush=True)
     try:
         r = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
                            errors="replace")
@@ -81,6 +84,60 @@ def driver_counts(output):
     return None
 
 
+MARKERS = {".c": '#line 1 "{}"', ".s": '# 1 "{}"', ".ll": "; {}"}
+C_STATEMENTS = {"for", "if", "while", "switch", "return", "sizeof"}
+
+
+def undeclared_calls(name, text):
+    """Return the functions a kernel calls without declaring them itself.
+
+    Users compile each generated kernel on its own. In a joined group, an
+    earlier kernel's declaration would hide one this kernel left out, so the
+    check runs per kernel before joining. Assembly declares nothing.
+    """
+    if name.endswith(".ll"):
+        used = set(re.findall(r"@([\w.$]+)", text))
+        declared = set(re.findall(r"^(?:declare|define)\b[^@\n]*@([\w.$]+)\(", text, re.M))
+    elif name.endswith(".c"):
+        used = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", text)) - C_STATEMENTS
+        # Generated C indents every body line, so column 0 holds only
+        # prototypes and the kernel's own definition.
+        declared = set(re.findall(r"^[A-Za-z_][^(\n]*?\b([A-Za-z_]\w*)\s*\(", text, re.M))
+    else:
+        return set()
+    return used - declared
+
+
+def combined_source(sources, workdir):
+    """Join a group's kernels so the compiler starts once instead of per kernel.
+
+    Each kernel defines one uniquely named function plus the external
+    functions it calls. C may repeat a prototype, but LLVM IR rejects a second
+    `declare`, so each distinct declaration is written once at the top. Any
+    other duplicate still fails to compile. C and assembly line markers keep
+    diagnostics pointing at the kernel file and line.
+    """
+    declarations, parts = {}, []
+    for name in map(str, sources):
+        try:
+            text = (workdir / name).read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            raise Failure(f"{name} is not UTF-8: {e}")
+        missing = undeclared_calls(name, text)
+        if missing:
+            raise Failure(f"{name} calls {', '.join(sorted(missing))} without declaring it, "
+                          "so it would not compile on its own")
+        quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+        parts.append(MARKERS[Path(name).suffix].format(quoted) + "\n")
+        for line in text.splitlines(keepends=True):
+            if name.endswith(".ll") and line.startswith("declare "):
+                declarations[line.rstrip() + "\n"] = None
+            else:
+                parts.append(line)
+        parts.append("\n")
+    return "".join(declarations) + "".join(parts)
+
+
 def run_group(report, group, cc, flags, sources, workdir):
     """Compile one group's kernels at -O2 with its driver at -O0, then run it.
 
@@ -88,24 +145,24 @@ def run_group(report, group, cc, flags, sources, workdir):
     outputs. Optimizing it took clang 18 longer than compiling every kernel.
     """
     exe = workdir / ("run" + EXE)
-    display = f"(cd {workdir}) {show([cc, *flags])} -O2 driver.o " \
-              f"<{len(sources)} kernel files> -o {exe.name}"
+    scratch = None
     try:
         exe.unlink(missing_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".compile-", dir=workdir) as scratch:
-            driver = Path(scratch) / "driver.o"
-            response = Path(scratch) / "args.rsp"
-            # GCC and Clang's GNU drivers need backslash escaping, not shell quoting.
-            lines = []
-            for arg in [*flags, "-O2", driver, *sources, *MATH_LIBRARY, "-o", exe.name]:
-                escaped = str(arg).replace("\\", "\\\\").replace('"', '\\"')
-                lines.append('"' + escaped + '"\n')
-            response.write_text("".join(lines), encoding="utf-8")
-            compiled = [run([cc, *flags, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
-                        run([cc, "@" + str(response)], cwd=workdir, display=display)]
+        source = combined_source(sources, workdir)
+        scratch = Path(tempfile.mkdtemp(prefix="joined-", dir=workdir))
+        driver = scratch / "driver.o"
+        combined = scratch / ("kernels" + Path(sources[0]).suffix)
+        combined.write_text(source, encoding="utf-8")
+        compiled = [run([cc, *flags, "-O0", "-c", "driver.c", "-o", driver], cwd=workdir),
+                    run([cc, *flags, "-O2", driver, combined, *MATH_LIBRARY, "-o", exe.name],
+                        cwd=workdir)]
     except (Failure, OSError) as e:
-        report.add(group, "FAIL", str(e))
+        # LLVM IR has no line markers, so its errors cite the joined file.
+        # Keep it for that diagnosis; CI uploads it with the kernels.
+        kept = f"\njoined source kept in {scratch}" if scratch else ""
+        report.add(group, "FAIL", str(e) + kept)
         return
+    shutil.rmtree(scratch, ignore_errors=True)
     for r in compiled:
         if r.stderr.strip():
             print(r.stderr.rstrip())
@@ -116,11 +173,16 @@ def run_group(report, group, cc, flags, sources, workdir):
         report.add(group, "FAIL", f"cannot run {exe}: {e}")
         return
     counts = driver_counts(r.stdout)
-    if r.returncode != 0 or counts is None or counts[0] <= 0 or counts[1] != 0:
+    try:
+        expected = int((workdir / CHECKS).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        report.add(group, "FAIL", f"cannot read the generated check count: {e}")
+        return
+    if r.returncode != 0 or counts != (expected, 0):
         failures = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
         tail = "\n".join(failures[:40] or r.stdout.splitlines()[-20:])
-        report.add(group, "FAIL",
-                   f"driver exit code {r.returncode}, counts {counts}\n{tail}\n{r.stderr}")
+        report.add(group, "FAIL", f"driver exit code {r.returncode}, counts {counts}, "
+                   f"expected ({expected}, 0)\n{tail}\n{r.stderr}")
     else:
         report.add(group, "PASS", f"{counts[0]} kernel checks passed")
 

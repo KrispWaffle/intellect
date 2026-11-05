@@ -698,7 +698,10 @@ the latest working tree. See the manifest for hashes and commands.
 `matmul_bench` uses one worker per logical CPU processor by default. Each worker
 compiles a square float32 matmul and checks the results of three warm-up runs.
 It then runs continuously with its own input and output buffers. Reports show
-combined FLOP/s, GFLOP/s and completed matmuls across all workers.
+combined FLOP/s, GFLOP/s and completed matmuls across all workers. Each output
+is filled with NaN after warm-up. When the workers stop, the benchmark checks
+the last timed result of every worker that completed a call. It then prints
+`Timed results verified.`, or exits with 1 on an incorrect result.
 Stop with Ctrl+C, or use `--reports N` to exit after N reports.
 
 ```sh
@@ -779,7 +782,9 @@ Both throughput figures count `2*N^3` FLOPs per completed matmul:
   timings, excluding host transfers and host-side overhead.
 
 Compilation, warm-up, output verification and printing are outside the timed
-intervals. Device buffers are reused, but the API still uploads inputs and
+intervals. Before each interval, the benchmark fills the host output with NaN.
+After it, the benchmark checks the last timed result, so an interval whose calls
+write nothing fails. Device buffers are reused, but the API still uploads inputs and
 downloads the output on every call. The generated kernel uses the backend's
 scalar Baseline matmul schedule. It does not call cuBLAS. This measures
 library throughput, not peak GPU capacity.

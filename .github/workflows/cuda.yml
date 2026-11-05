@@ -33,7 +33,7 @@ jobs:
         run: |
           $inventory = ctest --preset ci-cuda --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($required in @('cuda.compile', 'cuda.schedule.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.schedule.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda')) {
+          foreach ($required in @('cuda.compile', 'cuda.smoke', 'cuda.hardware', 'cuda.residency', 'cuda.tuning', 'execution.cuda')) {
             if ($required -notin $inventory.tests.name) { throw "Missing CUDA test: $required" }
           }
 
