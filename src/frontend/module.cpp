@@ -106,6 +106,12 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
   return keys;
 }
 
+void Module::train(bool mode) {
+  training = mode;
+  for (const auto &[name, child] : children)
+    child->train(mode);
+}
+
 namespace {
 // What PyTorch's kaiming_uniform_(weight, a=sqrt(5)) reduces to; it also
 // bounds the bias.
@@ -176,6 +182,13 @@ RMSNorm::RMSNorm(int normalized_shape, std::optional<float> eps, bool elementwis
 TensorPtr RMSNorm::forward(const TensorPtr &x) const {
   return rms_norm(x, normalized_shape, weight, eps);
 }
+
+Dropout::Dropout(float p) : p(p) {
+  if (!(p >= 0.0f && p <= 1.0f))
+    throw std::invalid_argument("Dropout: p must be in [0, 1], not " + std::to_string(p));
+}
+
+TensorPtr Dropout::forward(const TensorPtr &x) const { return dropout(x, p, is_training()); }
 
 Sequential::Sequential(std::initializer_list<Layer> list) {
   for (const auto &layer : list) {

@@ -44,6 +44,13 @@ public:
   // unchanged, where PyTorch may have copied some. Values are read as they
   // were before the load, even when they are this module's own tensors.
   IncompatibleKeys load_state_dict(const StateDict &, bool strict = true);
+  // Training (the default) or evaluation mode for this module and every
+  // descendant, as torch.nn.Module.train() and eval(). A module such as
+  // Dropout reads it when forward builds a graph, so it applies to graphs
+  // built afterwards.
+  void train(bool mode = true);
+  void eval() { train(false); }
+  bool is_training() const { return training; }
 
 protected:
   // Parameters must be ARRAY tensors. Both return their argument, so a member
@@ -58,6 +65,7 @@ protected:
 private:
   std::vector<std::pair<std::string, TensorPtr>> own;
   std::vector<std::pair<std::string, std::shared_ptr<Module>>> children;
+  bool training = true;
   void check_name(const std::string &name) const;
   void add_child(std::string name, std::shared_ptr<Module> child);
   void append_entries(const std::string &prefix,
@@ -115,6 +123,16 @@ public:
   const std::vector<int> normalized_shape;
   const std::optional<float> eps;
   const TensorPtr weight; // null without elementwise_affine
+};
+
+// torch.nn.Dropout: forward(x) is nn::dropout(x, p, is_training()), so each
+// forward in training mode makes its own mask and one in evaluation mode
+// returns x. p outside [0, 1] throws std::invalid_argument.
+class Dropout : public Module {
+public:
+  explicit Dropout(float p = 0.5f);
+  TensorPtr forward(const TensorPtr &x) const;
+  const float p;
 };
 
 // Applies its layers in order. Layer i is registered as child "i" when it is

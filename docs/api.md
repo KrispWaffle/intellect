@@ -369,6 +369,17 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `bias`, when given, must have exactly that shape. See
   [normalization](operations.md#normalization) for constant rows, overflow,
   NaN and infinities.
+- `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
+  training with `0 < p < 1` it returns `x * mask`, where `mask` is a new ARRAY
+  of `x`'s shape holding 0 with probability `p` and `1 / (1 - p)` otherwise,
+  drawn from the `manual_seed` generator. The scale is PyTorch's float32
+  `1 / float(1 - p)`, but the masks come from intellect's generator, not
+  PyTorch's. The mask's `resample` draws again, so every optimizer step call
+  masks anew (see below), while a kernel from `Kernel::compile` or a `jit`
+  replay keeps the mask drawn when the graph was built. As in PyTorch,
+  `p = 1` gives `x * 0`, so NaN and infinities become NaN, and `p = 0` or
+  `training = false` returns `x` itself. `p` outside `[0, 1]` throws
+  `std::invalid_argument`.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -450,6 +461,15 @@ for (int i = 0; i < steps; i++) {
     std::printf("%d %f\n", i, step());
 }
 ```
+
+An input can also refill itself. When an ARRAY tensor's `resample` member is
+set (`std::function<void(std::span<float>)>`), every step call runs
+`resample(values())` once before it computes anything, so the call's loss,
+gradients and updates read one draw and the next call draws again. Calls that
+only accumulate draw too, as each PyTorch forward does, and so does every call
+of a resident session, which uploads the new values. After a call the array
+holds the values that call used. Neither a kernel from `Kernel::compile` nor
+a `jit` replay calls `resample`.
 
 On the CPU with the C backend, the default, the step compiles as one program.
 The loss, the gradients and the updates share one forward pass. Each call runs
@@ -534,6 +554,11 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   takes the next index, so the model above has PyTorch's keys `0.weight`,
   `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
   a callable captures are not in `parameters()` or `state_dict()`.
+- `nn::Dropout(p = 0.5)` is `torch.nn.Dropout`: `forward(x)` is
+  `nn::dropout(x, p, is_training())`, so each `forward` in training mode makes
+  its own mask and one in evaluation mode returns `x`. It has no parameters but
+  takes its index, so `Sequential{Linear, relu, Dropout, Linear}` has the keys
+  `0.*` and `3.*`, as in PyTorch.
 - Your own module derives from `nn::Module` and registers its parameters and
   children, usually as member initializers:
 
@@ -550,6 +575,11 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   be unique among a module's parameters and children; anything else throws
   `std::invalid_argument`. Modules are neither copyable nor movable, and
   children are shared.
+- `model.train(mode = true)` and `model.eval()` set training mode (the
+  default) or evaluation mode on a module and every descendant, and
+  `is_training()` reads it, as in PyTorch. A module reads its mode when
+  `forward` builds the graph, so a change applies only to graphs built
+  afterwards. Build an evaluation graph after `eval()`.
 
 `named_parameters()` lists a module's own parameters in registration order,
 then each child's under `<child>.`, recursively, which is PyTorch's order
@@ -569,6 +599,15 @@ anything is copied, so after a throw every parameter is unchanged. PyTorch
 checks as it copies and can leave part of a strict load applied. Every value
 is read as it was before the load, so a dict that holds the module's own
 tensors under other names, such as two layers swapped, swaps them.
+
+`nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
+`p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
+nonzero value in intellect's masks. Given the masks intellect drew, PyTorch
+reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
+ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
+resident session, and the eval-mode logits of its own `nn.Dropout`, within
+`rtol=1e-5, atol=5e-7`. Like `nn.pytorch_state`, it exits 77 without `torch`
+or `safetensors`.
 
 ### Checkpoint files
 

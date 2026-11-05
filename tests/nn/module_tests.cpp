@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 #if defined(__unix__) || defined(__APPLE__)
 #include <csignal>
@@ -416,6 +417,235 @@ void sequential_callables() {
   rejects_exactly<std::invalid_argument>(
       [] { nn::Sequential{static_cast<TensorPtr (*)(const TensorPtr &)>(nullptr)}; }, "a null function layer",
       "Sequential:");
+}
+
+void training_modes() {
+  nn::manual_seed(2);
+  Outer outer;
+  auto modes = [&] {
+    return std::vector<bool>{outer.is_training(), outer.block->is_training(),
+                             outer.block->first->is_training(), outer.block->second->is_training()};
+  };
+  check(modes() == std::vector<bool>(4, true), "modules start in training mode");
+  outer.eval();
+  check(modes() == std::vector<bool>(4, false), "eval() reaches every descendant");
+  outer.block->train();
+  check(modes() == std::vector<bool>{false, true, true, true}, "train() sets a subtree, not its parent");
+  outer.train(false);
+  check(modes() == std::vector<bool>(4, false), "train(false) is eval()");
+  outer.train();
+  check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
+}
+
+// The ARRAYs with a resample that an expression reads, such as its dropout masks.
+std::vector<TensorPtr> resampled(const TensorPtr &root) {
+  std::vector<TensorPtr> found, pending{root};
+  std::unordered_set<const Tensor *> seen;
+  while (!pending.empty()) {
+    const auto node = pending.back();
+    pending.pop_back();
+    if (!seen.insert(node.get()).second) continue;
+    if (node->op == Op::ARRAY && node->resample) found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
+std::vector<float> copied(const TensorPtr &array) {
+  return {array->values().begin(), array->values().end()};
+}
+
+// Every element holds the number of refills so far, so a call's loss and
+// update show which refill they read.
+TensorPtr counting_array(int &refills, std::vector<int> shape) {
+  auto array = zeros(std::move(shape));
+  array->resample = [&refills](std::span<float> values) {
+    ++refills;
+    std::fill(values.begin(), values.end(), static_cast<float>(refills));
+  };
+  return array;
+}
+
+void resampled_inputs() {
+  for (const bool resident : {false, true})
+    for (const int accumulation : {1, 2}) {
+      const std::string what = std::string(resident ? "resident" : "host") + " steps accumulating " +
+                               std::to_string(accumulation);
+      int refills = 0;
+      auto w = tensor({3}, {1, 2, 3});
+      const auto r = counting_array(refills, {3});
+      const auto loss = sum(w * r);
+      nn::SGD sgd({w}, 1.0f);
+      sgd.accumulation_steps = accumulation;
+      std::vector<float> expected = copied(w);
+      float summed = 0;
+      auto train = [&](auto &step, auto &&download) {
+        for (int call = 1; call <= 4; ++call) {
+          const float total = expected[0] + expected[1] + expected[2];
+          const float value = step();
+          download();
+          check(refills == call, what + ": one refill per call, including calls that only accumulate");
+          check(value == call * total, what + ": call " + std::to_string(call) + "'s loss reads its own refill");
+          summed += static_cast<float>(call);
+          if (call % accumulation == 0) {
+            for (float &v : expected) v -= summed;
+            summed = 0;
+          }
+          same_bits(w->values(), expected, what + ": call " + std::to_string(call) + "'s gradient reads its own refill");
+        }
+      };
+      if (resident) {
+        auto step = nn::compile_resident(sgd, loss, options);
+        train(step, [&] { step.download_state(); });
+      } else {
+        auto step = sgd.compile(loss, options);
+        train(step, [] {});
+      }
+    }
+  int refills = 0;
+  auto kernel = Kernel::compile(sum(counting_array(refills, {2})), options);
+  kernel.run();
+  kernel.run();
+  check(refills == 0, "a kernel from Kernel::compile never refills");
+}
+
+void dropout_values() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (const float p : {-0.25f, 1.5f, nan}) {
+    rejects_exactly<std::invalid_argument>([&] { nn::Dropout{p}; }, "Dropout with p " + std::to_string(p),
+                                           "Dropout:");
+    rejects_exactly<std::invalid_argument>([&] { nn::dropout(scalar(1), p); },
+                                           "dropout with p " + std::to_string(p), "dropout:");
+  }
+  const auto x = tensor({4}, {1, -2, 3, -4});
+  nn::Dropout half;
+  half.eval();
+  check(half.forward(x) == x, "Dropout in evaluation mode returns its input");
+  check(nn::Dropout(0.0f).forward(x) == x && nn::dropout(x, 0.0f) == x && nn::dropout(x, 0.5f, false) == x,
+        "p = 0 or no training returns the input");
+  const auto zeroed = Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options).run();
+  same_bits(std::vector<float>(zeroed.begin(), zeroed.begin() + 3), std::vector<float>{0.0f, -0.0f, -0.0f},
+            "p = 1 multiplies by 0, keeping the sign");
+  check(std::isnan(zeroed[3]) && std::isnan(zeroed[4]), "p = 1 gives NaN for infinities and NaN, as x * 0 does");
+
+  constexpr int n = 1 << 20;
+  std::vector<float> values(n);
+  for (int i = 0; i < n; ++i) values[i] = static_cast<float>(i % 13) - 6.5f;
+  const auto many = tensor({n}, values);
+  for (const float p : {0.3f, 0.5f, 0.75f}) {
+    nn::manual_seed(17);
+    const auto y = Kernel::compile(nn::dropout(many, p), options).run();
+    int dropped = 0;
+    double worst = 0;
+    bool exact = true;
+    for (int i = 0; i < n; ++i) {
+      if (y[i] == 0) {
+        ++dropped;
+        continue;
+      }
+      const double survivor = values[i] / (1.0 - p);
+      worst = std::max(worst, std::abs(y[i] - survivor) / std::abs(survivor));
+      exact = exact && y[i] == values[i] / (1.0f - p);
+    }
+    const std::string what = "dropout with p " + std::to_string(p);
+    // Hoeffding: P(|dropped - n p| >= t) <= 2 exp(-2 t^2 / n), which is 2e^-72
+    // for t = 6144 and n = 2^20, so no seed fails.
+    check(std::abs(dropped - static_cast<double>(n) * p) < 6144, what + " drops a fraction near p");
+    // x * float(1 / float(1 - p)) rounds three times, each within 2^-24.
+    check(worst <= 0x1p-22, what + " scales survivors by 1 / (1 - p)");
+    check(exact || p == 0.3f, what + " gives survivors x / (1 - p) exactly when 1 / (1 - p) is a power of two");
+  }
+
+  const auto ones = tensor({64}, std::vector<float>(64, 1.0f));
+  nn::manual_seed(23);
+  const auto first = Kernel::compile(nn::dropout(ones), options).run();
+  const auto second = Kernel::compile(nn::dropout(ones), options).run();
+  nn::manual_seed(23);
+  same_bits(Kernel::compile(nn::dropout(ones), options).run(), first, "manual_seed repeats a mask");
+  check(first != second, "each call makes its own mask");
+
+  nn::manual_seed(4);
+  const auto hidden = std::make_shared<nn::Linear>(4, 8), out = std::make_shared<nn::Linear>(8, 3);
+  const auto dropout = std::make_shared<nn::Dropout>(0.25f);
+  nn::Sequential net{hidden, relu, dropout, out};
+  check(keys(net.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "3.bias", "3.weight"},
+        "Dropout has no parameters but takes its Sequential index, as in PyTorch");
+  const auto input = tensor({2, 4}, {1, -2, 0.5f, 3, -1, 0.25f, 2, -0.5f});
+  check(resampled(net.forward(input)).size() == 1, "a training-mode Sequential masks its Dropout layer");
+  net.eval();
+  check(!dropout->is_training(), "Sequential's eval() reaches its Dropout layer");
+  same_bits(Kernel::compile(net.forward(input), options).run(),
+            Kernel::compile(out->forward(relu(hidden->forward(input))), options).run(),
+            "an evaluation-mode Sequential skips its Dropout layer");
+}
+
+struct DropoutRun {
+  std::vector<float> losses;
+  std::vector<std::vector<float>> masks;
+};
+
+// sum(Dropout(0.5)(w)) under SGD with lr 1. The loss is sum(w * mask) and an
+// update subtracts the summed masks, both exact in float32 for these small
+// integers, so a call's loss and update show which mask they read.
+DropoutRun dropout_steps(bool resident, int accumulation) {
+  const std::string what = std::string(resident ? "resident" : "host") + " dropout steps accumulating " +
+                           std::to_string(accumulation);
+  nn::manual_seed(29);
+  std::vector<float> expected(64);
+  for (int i = 0; i < 64; ++i) expected[i] = static_cast<float>(i + 1);
+  const auto w = tensor({64}, expected);
+  const auto loss = sum(nn::Dropout().forward(w));
+  const auto masks = resampled(loss);
+  check(masks.size() == 1, what + ": the loss reads one mask");
+  nn::SGD sgd({w}, 1.0f);
+  sgd.accumulation_steps = accumulation;
+  DropoutRun run;
+  std::vector<float> summed(64, 0.0f);
+  auto train = [&](auto &step, auto &&download) {
+    for (int call = 1; call <= 4; ++call) {
+      const float value = step();
+      download();
+      const auto mask = copied(masks[0]);
+      float total = 0;
+      for (int i = 0; i < 64; ++i) {
+        total += expected[i] * mask[i];
+        summed[i] += mask[i];
+      }
+      const std::string at = what + ", call " + std::to_string(call);
+      check(value == total, at + ": the loss reads the mask the call leaves behind");
+      if (call % accumulation == 0) {
+        for (int i = 0; i < 64; ++i) expected[i] -= summed[i];
+        std::fill(summed.begin(), summed.end(), 0.0f);
+      }
+      same_bits(w->values(), expected, at + ": the gradient reads the loss's mask");
+      run.losses.push_back(value);
+      run.masks.push_back(mask);
+    }
+  };
+  if (resident) {
+    auto step = nn::compile_resident(sgd, loss, options);
+    train(step, [&] { step.download_state(); });
+  } else {
+    auto step = sgd.compile(loss, options);
+    train(step, [] {});
+  }
+  return run;
+}
+
+void dropout_training() {
+  const auto host = dropout_steps(false, 1);
+  for (const auto &run : {host, dropout_steps(true, 1), dropout_steps(false, 2), dropout_steps(true, 2)}) {
+    for (size_t call = 0; call < run.masks.size(); ++call) {
+      const auto &mask = run.masks[call];
+      const auto dropped = std::count(mask.begin(), mask.end(), 0.0f);
+      const auto kept = std::count(mask.begin(), mask.end(), 2.0f);
+      check(dropped > 0 && kept > 0 && dropped + kept == 64, "a mask holds 0 and 1 / (1 - p) = 2");
+      check(call == 0 || mask != run.masks[call - 1], "each call draws a new mask");
+    }
+    // Each path draws once per call from the same seed, so all see one sequence.
+    check(run.masks == host.masks, "manual_seed repeats the masks of every step path");
+  }
 }
 
 void linear_values() {
@@ -1096,14 +1326,89 @@ void module_worker(const fs::path &dir) {
     nn::save(out, dir / (name + ".out.safetensors"));
   }
 }
+
+// For test_pytorch_dropout.py: Sequential{Linear(4, 8), relu, Dropout(p),
+// Linear(8, 3)} on dir/batches.safetensors, saving every mask it used. One
+// forward with its gradients as plain kernels, which share one mask, then SGD
+// from the same start on host steps and in a resident session, then eval().
+void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
+  const auto batches = nn::load(dir / "batches.safetensors");
+  check(batches.at("x")->shape == std::vector<int>{steps, rows, 4} &&
+            batches.at("y")->shape == std::vector<int>{steps, rows},
+        "batches.safetensors holds x [steps, rows, 4] and y [steps, rows]");
+  nn::manual_seed(71);
+  nn::Sequential model{std::make_shared<nn::Linear>(4, 8), relu, std::make_shared<nn::Dropout>(p),
+                       std::make_shared<nn::Linear>(8, 3)};
+  const auto initial = snapshot(model.state_dict());
+  nn::save(initial, dir / "initial.model.safetensors");
+  auto x = zeros({rows, 4}), y = zeros({rows});
+  auto feed = [&](int step) {
+    const auto all_x = batches.at("x")->values(), all_y = batches.at("y")->values();
+    std::copy(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4, x->values().begin());
+    std::copy(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows, y->values().begin());
+  };
+  auto mask_of = [](const TensorPtr &root) {
+    const auto masks = resampled(root);
+    check(masks.size() == 1, "the model reads one dropout mask");
+    return masks[0];
+  };
+  auto computed = [](const TensorPtr &value) {
+    return tensor(value->shape, Kernel::compile(value, options).run());
+  };
+
+  feed(0);
+  const auto logits = model.forward(x);
+  const auto loss = nn::sparse_categorical_crossentropy(logits, y);
+  const auto mask = mask_of(logits);
+  nn::StateDict forward{{"logits", computed(logits)}, {"mask", tensor(mask->shape, copied(mask))}};
+  const auto named = model.named_parameters();
+  const auto grads = gradients(loss, model.parameters());
+  for (size_t i = 0; i < named.size(); ++i)
+    forward["grad." + named[i].first] = computed(grads[i]);
+  nn::save(forward, dir / "forward.safetensors");
+
+  for (const bool resident : {false, true}) {
+    model.load_state_dict(initial);
+    const auto step_loss = nn::sparse_categorical_crossentropy(model.forward(x), y);
+    const auto step_mask = mask_of(step_loss);
+    nn::SGD sgd(model.parameters(), lr);
+    std::vector<float> losses, masks;
+    auto train = [&](auto &step) {
+      for (int k = 0; k < steps; ++k) {
+        feed(k);
+        losses.push_back(step());
+        const auto used = copied(step_mask);
+        masks.insert(masks.end(), used.begin(), used.end());
+      }
+    };
+    if (resident) {
+      auto step = nn::compile_resident(sgd, step_loss, options);
+      train(step);
+      step.download_state();
+    } else {
+      auto step = sgd.compile(step_loss, options);
+      train(step);
+    }
+    const std::string name = resident ? "resident" : "host";
+    nn::save({{"loss", tensor({steps}, losses)}, {"mask", tensor({steps, rows, 8}, masks)}},
+             dir / (name + ".safetensors"));
+    nn::save(model.state_dict(), dir / (name + ".model.safetensors"));
+  }
+
+  model.load_state_dict(initial);
+  model.eval();
+  feed(0);
+  nn::save({{"logits", computed(model.forward(x))}}, dir / "eval.safetensors");
+}
 } // namespace
 
 int main(int argc, char **argv) {
   try {
-    fs::path root, dir;
+    fs::path root, dir, dropout_dir;
     std::string compiler, worker;
     int resume_at = 0, steps = 0;
     bool list = false, module_list = false, modules = false;
+    float p = -1, lr = 0;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") root = argv[++i];
@@ -1112,6 +1417,9 @@ int main(int argc, char **argv) {
       else if (i + 1 < argc && arg == "--dir") dir = argv[++i];
       else if (i + 1 < argc && arg == "--resume-at") resume_at = std::stoi(argv[++i]);
       else if (i + 1 < argc && arg == "--steps") steps = std::stoi(argv[++i]);
+      else if (i + 1 < argc && arg == "--dropout-worker") dropout_dir = argv[++i];
+      else if (i + 1 < argc && arg == "--p") p = std::stof(argv[++i]);
+      else if (i + 1 < argc && arg == "--lr") lr = std::stof(argv[++i]);
       else if (arg == "--list") list = true;
       else if (arg == "--module-list") module_list = true;
       else if (arg == "--module-worker") modules = true;
@@ -1153,6 +1461,12 @@ int main(int argc, char **argv) {
       fs::remove_all(root);
       return 0;
     }
+    if (!dropout_dir.empty()) {
+      check(p >= 0 && lr > 0 && steps > 0, "--dropout-worker needs --p, --lr and --steps");
+      dropout_worker(dropout_dir, p, lr, steps);
+      fs::remove_all(root);
+      return 0;
+    }
     file_round_trip();
     file_accepts_valid_layouts();
     file_rejections();
@@ -1160,6 +1474,10 @@ int main(int argc, char **argv) {
     failed_save_keeps_the_old_file();
     key_names_and_order();
     sequential_callables();
+    training_modes();
+    resampled_inputs();
+    dropout_values();
+    dropout_training();
     linear_values();
     normal_values();
     embedding_values();

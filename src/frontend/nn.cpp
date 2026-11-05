@@ -213,6 +213,27 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
   return weight ? y * weight : y;
 }
 
+TensorPtr dropout(const TensorPtr &x, float p, bool training) {
+  if (!x)
+    throw std::invalid_argument("dropout: input is null");
+  if (!(p >= 0.0f && p <= 1.0f))
+    throw std::invalid_argument("dropout: p must be in [0, 1], not " + std::to_string(p));
+  if (!training || p == 0.0f)
+    return x;
+  if (p == 1.0f)
+    return x * tensor(0.0f);
+  // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
+  // float32 first.
+  const float scale = 1.0f / static_cast<float>(1.0 - p);
+  auto mask = zeros(x->shape);
+  mask->resample = [p, scale](std::span<float> values) {
+    for (float &value : values)
+      value = unit() < p ? 0.0f : scale;
+  };
+  mask->resample(mask->values());
+  return x * mask;
+}
+
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels) {
   if (!logits || !labels)
@@ -563,6 +584,21 @@ struct PendingUpdate {
 };
 } // namespace
 
+std::vector<TensorPtr> resampled_arrays(const TensorPtr &root) {
+  std::vector<TensorPtr> found, pending{root};
+  std::unordered_set<const Tensor *> seen;
+  while (!pending.empty()) {
+    const auto node = std::move(pending.back());
+    pending.pop_back();
+    if (!node || !seen.insert(node.get()).second)
+      continue;
+    if (node->op == Op::ARRAY && node->resample)
+      found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
 std::span<float> detail::host_storage(const Tensor &array, const std::vector<int> &shape) {
   const int count = checked_numel(shape);
   if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
@@ -638,6 +674,7 @@ struct TrainStep::Impl {
   // Every ARRAY it writes, in recipe order.
   std::vector<Array> targets;
   std::variant<Program, Kernels> executor;
+  std::vector<TensorPtr> resampled;
 };
 
 TrainStep::TrainStep(std::unique_ptr<Impl> impl) noexcept : impl(std::move(impl)) {}
@@ -649,7 +686,7 @@ float TrainStep::operator()() {
   viz::Scope scope("train step");
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  auto &[state, reads, targets, executor] = *impl;
+  auto &[state, reads, targets, executor, resampled] = *impl;
   // Before PendingUpdate exists: a nested call from a hook must not roll back
   // the outer call's pending update.
   state->check();
@@ -666,6 +703,10 @@ float TrainStep::operator()() {
   storage(targets);
   PendingUpdate pending{*state};
   state->prepare();
+  // After before_update() and before anything runs, so the whole call reads
+  // one fresh draw, which the arrays keep afterwards.
+  for (const auto &array : resampled)
+    array->resample(array->values());
   const auto inputs = storage(reads), destinations = storage(targets);
   const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
   state->commit();
@@ -711,6 +752,7 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
           optimizer.execution_state->refresh_inputs();
         });
   }
+  recipe.resampled = resampled_arrays(loss);
   recipe.gradients = gradients(loss, recipe.parameters);
   std::vector<TensorPtr> used = recipe.gradients;
   if (materialize_gradients)
@@ -841,7 +883,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   }();
   detail::recipe_compiled(recipe);
   return TrainStep(std::make_unique<Impl>(
-      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor)}));
+      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor), recipe.resampled}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,

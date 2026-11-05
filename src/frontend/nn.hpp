@@ -59,6 +59,13 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
 // trailing axes that normalized_shape names. eps nullopt is float32's epsilon.
 TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                    const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
+// torch.nn.functional.dropout. In training with 0 < p < 1 it is x * mask,
+// where mask is a new ARRAY of x's shape holding 0 with probability p and
+// 1 / (1 - p) otherwise, drawn from the manual_seed generator. The mask's
+// resample draws again, so optimizer steps mask each call anew. p = 1 gives
+// x * 0, and p = 0 or !training returns x. p outside [0, 1] throws
+// std::invalid_argument.
+TensorPtr dropout(const TensorPtr &x, float p = 0.5f, bool training = true);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
@@ -129,6 +136,9 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
+  // The loss's ARRAY leaves with a resample, which every call refills before
+  // it runs anything.
+  std::vector<TensorPtr> resampled;
   // Kernel-per-output host steps compute these in order before the updates:
   // each gradient into its buffer, then the clipping scale.
   std::vector<Assignment> materialized;
