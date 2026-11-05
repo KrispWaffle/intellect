@@ -88,6 +88,10 @@ if(INTELLECT_ENABLE_CUDA)
     target_link_libraries(intellect_core PUBLIC CUDA::nvrtc CUDA::cuda_driver)
 endif()
 set_target_properties(intellect_core PROPERTIES CXX_EXTENSIONS OFF)
+# An enum switch without a default must name every enumerator; adding a default
+# disables the check. MSVC's C4062 is off by default.
+set(intellect_exhaustive_switch $<IF:$<CXX_COMPILER_ID:MSVC>,/we4062,-Werror=switch>)
+target_compile_options(intellect_core PRIVATE ${intellect_exhaustive_switch})
 
 include(cmake/Sanitizers.cmake)
 intellect_enable_sanitizers(intellect_core)

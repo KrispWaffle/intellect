@@ -358,7 +358,10 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     break;
   }
 
-  default: {
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV: {
     const char *sym = u.op == Op::ADD   ? " + "
                       : u.op == Op::SUB ? " - "
                       : u.op == Op::MUL ? " * "
@@ -376,5 +379,16 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     val_map[u.id] = name;
     break;
   }
+
+  case Op::BUFFER:
+  case Op::ARRAY:
+  case Op::REDUCE:
+  case Op::MATMUL:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
+  case Op::DETACH:
+    throw std::logic_error("C: " + op_to_str(u.op) +
+                           " is not a kernel instruction");
   }
 }

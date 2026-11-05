@@ -85,6 +85,8 @@ static std::string backend_name(genType backend) {
     return "llvm";
   case genType::ASM:
     return "asm";
+  case genType::CUDA:
+    return "cuda";
   }
   return "?";
 }
@@ -955,6 +957,107 @@ static void test_ir_validation() {
   }
 }
 
+static std::optional<size_t> value_arity(Op op) {
+  switch (op) {
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+    return 1;
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+    return 2;
+  case Op::WHERE:
+    return 3;
+  case Op::CONST:
+  case Op::STORE:
+  case Op::BUFFER:
+  case Op::ARRAY:
+  case Op::DEFINE_GLOBAL:
+  case Op::LOAD:
+  case Op::LOOP:
+  case Op::ENDLOOP:
+  case Op::DEFINE_ACC:
+  case Op::REDUCE:
+  case Op::MATMUL:
+  case Op::IADD:
+  case Op::IMUL:
+  case Op::IDIV:
+  case Op::IREM:
+  case Op::READ_ACC:
+  case Op::WRITE_ACC:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
+  case Op::DETACH:
+    return 0;
+  }
+  return std::nullopt;
+}
+
+static void test_renderer_op_coverage() {
+  struct Renderer {
+    std::string name;
+    std::function<std::string(const Linearizer &)> render;
+    const char *division;
+    bool x86;
+  };
+  const Renderer renderers[] = {
+      {"c", [](const Linearizer &l) { return CodegenC().generate(l, "k"); }, " / ",
+       false},
+      {"llvm", [](const Linearizer &l) { return CodegenLLVM().generate(l, "k"); },
+       "fdiv", false},
+      {"asm-sysv",
+       [](const Linearizer &l) { return CodegenX86(X86ABI::SystemV).generate(l, "k"); },
+       "divss", true},
+      {"asm-windows",
+       [](const Linearizer &l) { return CodegenX86(X86ABI::Windows).generate(l, "k"); },
+       "divss", true},
+      {"cuda", [](const Linearizer &l) { return CodegenCUDA().generate(l, "k"); },
+       "__fdiv_rn", false},
+  };
+  auto add_replaced_by = [](Op op, size_t arity) {
+    auto lin = valid_program();
+    auto u = find_op(lin, Op::ADD);
+    auto loads = u->src;
+    u->op = op;
+    u->src.clear();
+    for (size_t i = 0; i < arity; i++)
+      u->src.push_back(loads[i % loads.size()]);
+    return lin;
+  };
+  for (const auto &r : renderers) {
+    const std::string division = r.render(add_replaced_by(Op::DIV, 2));
+    check(contains(division, r.division),
+          "coverage: " + r.name + " renders DIV as " + r.division);
+    // Op is numbered from 0 without gaps, so the first nullopt is past the end.
+    for (int i = 0; auto arity = value_arity(static_cast<Op>(i)); i++) {
+      Op op = static_cast<Op>(i);
+      bool needs_math = r.x86 && (op == Op::EXP || op == Op::LOG);
+      for (size_t n = 1; n <= 3; n++) {
+        std::string what = "coverage: " + r.name + " " + op_to_str(op) + " with " +
+                           std::to_string(n) + " operand(s)";
+        bool renders = n == *arity && !needs_math;
+        try {
+          std::string source = r.render(add_replaced_by(op, n));
+          check(renders, what + " is rejected");
+          check(op == Op::DIV || source != division, what + " is not rendered as DIV");
+        } catch (const std::exception &e) {
+          check(!renders, what + " renders, got: " + e.what());
+          if (needs_math && n == 1)
+            check(contains(e.what(), "use the C or LLVM backend"),
+                  what + " names the C and LLVM backends");
+        }
+      }
+    }
+  }
+}
+
 static void test_lowering_lifetime() {
   {
     ComputationGraph cg;
@@ -1667,6 +1770,7 @@ int main(int argc, char **argv) {
       {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},
       {"ir_validation", test_ir_validation},
+      {"renderer_op_coverage", test_renderer_op_coverage},
       {"lowering_lifetime", test_lowering_lifetime},
       {"lowering_address_reuse", test_lowering_address_reuse},
       {"rewired_constness", test_rewired_constness},

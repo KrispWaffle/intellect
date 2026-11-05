@@ -239,7 +239,10 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       break;
     }
 
-    default: {
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV: {
       const char *inst = u.op == Op::ADD   ? "fadd"
                          : u.op == Op::SUB ? "fsub"
                          : u.op == Op::MUL ? "fmul"
@@ -249,6 +252,17 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       val_map[u.id] = res;
       break;
     }
+
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
+      throw std::logic_error("LLVM: " + op_to_str(u.op) +
+                             " is not a kernel instruction");
   }
 }
 

@@ -1,6 +1,7 @@
 # Code generation: in-process checks of the API, IR and renderers, deep-graph
 # cases, and every numeric case compiled and run natively per backend group.
 intellect_add_test_program(intellect_tests NUMERIC_CASES SOURCES codegen_tests.cpp)
+target_compile_options(intellect_tests PRIVATE ${intellect_exhaustive_switch})
 intellect_test_work_dir(artifacts test-artifacts)
 intellect_add_kernel_tests("" intellect_tests kernels "${artifacts}" codegen)
 

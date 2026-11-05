@@ -345,7 +345,15 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     }
-    default:
+    case Op::DEFINE_GLOBAL:
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     }
   }
