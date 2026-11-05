@@ -45,11 +45,10 @@ intellect_add_test(nn.pytorch_state TIMEOUT 600 LABELS nn jit
         --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_state_work}"
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
-intellect_add_test_program(intellect_pytorch_modules STRICT_FP SOURCES pytorch_modules.cpp)
 intellect_test_work_dir(pytorch_modules_work pytorch-modules-work)
-intellect_add_test(nn.pytorch_modules TIMEOUT 300 LABELS nn jit
+intellect_add_test(nn.pytorch_modules TIMEOUT 600 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_modules.py"
-        --exe "$<TARGET_FILE:intellect_pytorch_modules>" --work-dir "${pytorch_modules_work}"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_modules_work}"
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
 

@@ -39,6 +39,35 @@ bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
 }
 
+// 53 random bits in (0, 1], so its log is finite.
+double open_unit() {
+  return static_cast<double>((generator()() >> 11) + 1) * 0x1p-53;
+}
+
+// The trailing axes that normalized_shape names, after checking x and the
+// affine parameters against it.
+std::vector<int> normalized_axes(const char *op, const TensorPtr &x,
+                                 const std::vector<int> &normalized_shape,
+                                 std::initializer_list<TensorPtr> parameters) {
+  if (!x)
+    throw std::invalid_argument(std::string(op) + ": input is null");
+  const size_t rank = normalized_shape.size();
+  if (rank == 0 || x->shape.size() < rank ||
+      !std::equal(normalized_shape.begin(), normalized_shape.end(), x->shape.end() - rank))
+    throw std::invalid_argument(std::string(op) + ": input " + shape_to_str(x->shape) +
+                                " does not end in normalized_shape " +
+                                shape_to_str(normalized_shape));
+  for (const auto &parameter : parameters)
+    if (parameter && parameter->shape != normalized_shape)
+      throw std::invalid_argument(std::string(op) + ": weight and bias must have shape " +
+                                  shape_to_str(normalized_shape) + ", not " +
+                                  shape_to_str(parameter->shape));
+  std::vector<int> axes;
+  for (int axis = -static_cast<int>(rank); axis < 0; axis++)
+    axes.push_back(axis);
+  return axes;
+}
+
 float bias_correction(float b, int t) {
   return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
 }
@@ -54,6 +83,18 @@ TensorPtr uniform(std::vector<int> shape, float low, float high) {
 }
 
 TensorPtr rand(std::vector<int> shape) { return uniform(std::move(shape)); }
+
+TensorPtr normal(std::vector<int> shape, float mean, float std) {
+  if (!(std >= 0.0f))
+    throw std::invalid_argument("normal: std must be nonnegative");
+  std::vector<float> values(checked_numel(shape));
+  const double two_pi = 6.283185307179586;
+  for (float &value : values) {
+    const double radius = std::sqrt(-2.0 * std::log(open_unit()));
+    value = static_cast<float>(mean + std * radius * std::cos(two_pi * open_unit()));
+  }
+  return tensor(std::move(shape), std::move(values));
+}
 
 TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
   if (shape.size() < 2)
@@ -140,6 +181,36 @@ TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
   // as in PyTorch. where(x > 0, x, negative_slope * x) would add the +0 that the
   // unselected branch receives, which loses a -0 gradient.
   return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
+}
+
+TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                     const TensorPtr &weight, const TensorPtr &bias, float eps) {
+  const auto axes = normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
+  // Shifting by an element of the row first makes a constant row center to
+  // exactly 0, as PyTorch's kernel does, where x - mean(x) would leave its
+  // rounding times 1/sqrt(eps). The result does not depend on the shift. A row
+  // whose range overflows is not shifted, since x - max would overflow too. max
+  // rejects an empty row, and an empty x needs no shift.
+  TensorPtr shifted = x;
+  if (x->numel != 0) {
+    const auto top = detach(max(x, axes, true));
+    const auto finite_range =
+        less(top - detach(min(x, axes, true)), tensor(std::numeric_limits<float>::infinity()));
+    shifted = x - where(finite_range, top, tensor(0.0f));
+  }
+  auto centered = shifted - mean(shifted, axes, true);
+  auto y = centered / sqrt(mean(centered * centered, axes, true) + tensor(eps));
+  if (weight)
+    y = y * weight;
+  return bias ? y + bias : y;
+}
+
+TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                   const TensorPtr &weight, std::optional<float> eps) {
+  const auto axes = normalized_axes("rms_norm", x, normalized_shape, {weight});
+  const float e = eps.value_or(std::numeric_limits<float>::epsilon());
+  auto y = x / sqrt(mean(x * x, axes, true) + tensor(e));
+  return weight ? y * weight : y;
 }
 
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,

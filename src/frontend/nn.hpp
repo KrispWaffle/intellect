@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <source_location>
 #include <span>
 #include <string>
@@ -18,6 +19,8 @@ using TensorPtr = std::shared_ptr<Tensor>;
 void manual_seed(std::uint64_t seed);
 TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f);
 TensorPtr rand(std::vector<int> shape);
+// Box-Muller in double from uniform's generator. std must be nonnegative.
+TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f);
 // fan_in is the product of every dimension but the last, as for x @ W.
 TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
 
@@ -46,6 +49,16 @@ TensorPtr gelu_tanh(const TensorPtr &x);
 // NaN stays NaN and -0 gives negative_slope * -0. The gradient is 1 where x > 0
 // and negative_slope elsewhere, including at 0 and at NaN.
 TensorPtr leaky_relu(const TensorPtr &x, float negative_slope = 0.01f);
+// torch.nn.functional.layer_norm: normalizes over the trailing axes that
+// normalized_shape names, with the biased variance, then multiplies by weight
+// and adds bias when they are not null. Both must have shape normalized_shape.
+TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                     const TensorPtr &weight = nullptr, const TensorPtr &bias = nullptr,
+                     float eps = 1e-5f);
+// torch.nn.functional.rms_norm: x / sqrt(mean(x^2) + eps) * weight over the
+// trailing axes that normalized_shape names. eps nullopt is float32's epsilon.
+TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                   const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
