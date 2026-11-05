@@ -354,9 +354,10 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
   product of every dimension but the last, which is the input size for `x @ W`.
 - `sigmoid(x)`, `silu(x)`, `gelu(x)` (PyTorch's default `gelu`, built on
-  `erf`) and `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`).
-  Their gradients come from the same expressions; see
-  [activations](operations.md#activations) for overflow, NaN and infinities.
+  `erf`), `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`) and
+  `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same
+  expressions; see [activations](operations.md#activations) for overflow, NaN
+  and infinities.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow

@@ -218,9 +218,9 @@ and removing its tie-mask reduction and division from backward computation.
 `nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
 of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
 `nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu`,
-`nn::gelu` and `nn::gelu_tanh` follow PyTorch on infinities and NaN, and the
-`silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme finite inputs; see
-[activations](docs/operations.md#activations).
+`nn::gelu`, `nn::gelu_tanh` and `nn::leaky_relu` follow PyTorch on infinities
+and NaN, and the `silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme
+finite inputs; see [activations](docs/operations.md#activations).
 
 ## JIT a function
 

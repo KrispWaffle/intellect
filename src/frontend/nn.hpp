@@ -41,6 +41,10 @@ TensorPtr gelu(const TensorPtr &x);
 // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
 // gelu(approximate="tanh"). Its gradient is NaN once x * x overflows float32.
 TensorPtr gelu_tanh(const TensorPtr &x);
+// x where x > 0, else negative_slope * x, as torch.nn.functional.leaky_relu, so
+// NaN stays NaN and -0 gives negative_slope * -0. The gradient is 1 where x > 0
+// and negative_slope elsewhere, including at 0 and at NaN.
+TensorPtr leaky_relu(const TensorPtr &x, float negative_slope = 0.01f);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);

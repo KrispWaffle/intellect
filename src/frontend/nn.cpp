@@ -132,6 +132,15 @@ TensorPtr gelu_tanh(const TensorPtr &x) {
   return tensor(0.5f) * x * (tensor(1.0f) + tanh(inner));
 }
 
+TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
+  if (!x)
+    throw std::invalid_argument("leaky_relu: input is null");
+  // Scaling by the selected factor makes the gradient upstream * negative_slope,
+  // as in PyTorch. where(x > 0, x, negative_slope * x) would add the +0 that the
+  // unselected branch receives, which loses a -0 gradient.
+  return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
+}
+
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels) {
   if (!logits || !labels)

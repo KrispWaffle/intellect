@@ -173,6 +173,16 @@ NaN inputs give NaN values and gradients. Each step rounds in float32, and
 CUDA within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
 within `4 * 2^-23 * max(1, |reference|)` of PyTorch in float64.
 
+`nn::leaky_relu(x, negative_slope = 0.01)` is `x` where `x > 0` and
+`negative_slope * x` elsewhere, PyTorch's `leaky_relu`. It is computed as
+`x * where(x > 0, 1, negative_slope)`, so it needs no math library and runs on
+every backend, including x86 assembly. Each value and gradient is one float32
+product, rounded as in PyTorch's float32 kernel. NaN stays NaN, `-0` gives
+`negative_slope * -0`, and with `negative_slope` 0, `-inf` gives NaN
+(`-inf * 0`), as in PyTorch. The gradient is the upstream gradient where
+`x > 0` and the upstream gradient times `negative_slope` elsewhere, including
+at 0 and at NaN, as in PyTorch.
+
 ## Shape operations
 
 - `reshape(a, shape)` keeps the row-major element order. One dimension may be

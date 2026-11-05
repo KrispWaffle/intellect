@@ -1238,6 +1238,24 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 
+  struct Leaky {
+    std::string name;
+    Unary op;
+    float slope;
+  };
+  const Leaky leaky[] = {
+      {"leaky_relu", [](const TensorPtr &x) { return nn::leaky_relu(x); }, 0.01f},
+      {"leaky_relu_zero_slope", [](const TensorPtr &x) { return nn::leaky_relu(x, 0.0f); }, 0.0f},
+  };
+  for (const auto &[name, op, slope] : leaky) {
+    add(name + "_specials", {wide}, forward(op),
+        each([s = slope](double x, double) { return x > 0 ? x : x * s; }), false);
+    add(name + "_grad", {wide, upstream}, input_gradient(op),
+        each([s = slope](double x, double w) { return x > 0 ? w : w * s; }), false);
+  }
+  add("leaky_relu_empty", {empty}, forward(leaky[0].op), each([](double x, double) { return x; }),
+      false);
+
   auto logistic = [](double x) { return 1 / (1 + std::exp(-x)); };
   const double beta = std::sqrt(2 / std::acos(-1.0)), kappa = 0.044715;
   auto gelu = [=](double x) { return 0.5 * x * (1 + std::erf(x / std::sqrt(2.0))); };

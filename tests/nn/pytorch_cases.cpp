@@ -95,6 +95,9 @@ std::vector<Case> cases() {
       {"silu", {spread(large, 40, 16, 12.0f)}, [](const auto &t) { return nn::silu(t[0]); }},
       {"gelu_tanh", {spread(gelu_large, 40, 17, 6.0f)}, [](const auto &t) { return nn::gelu_tanh(t[0]); }},
       {"gelu", {spread(large, 40, 19, 6.0f)}, [](const auto &t) { return nn::gelu(t[0]); }},
+      {"leaky_relu", {spread(large, 24, 20, 4.0f)}, [](const auto &t) { return nn::leaky_relu(t[0]); }},
+      {"leaky_relu_zero_slope", {spread(large, 24, 21, 4.0f)},
+       [](const auto &t) { return nn::leaky_relu(t[0], 0.0f); }},
   };
 }
 

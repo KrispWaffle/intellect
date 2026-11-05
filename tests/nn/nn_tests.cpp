@@ -174,6 +174,7 @@ void errors() {
   expect_throw([&] { nn::silu(nullptr); }, "silu of null");
   expect_throw([&] { nn::gelu_tanh(nullptr); }, "gelu_tanh of null");
   expect_throw([&] { nn::gelu(nullptr); }, "gelu of null");
+  expect_throw([&] { nn::leaky_relu(nullptr); }, "leaky_relu of null");
   expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
   expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
   expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
@@ -223,6 +224,7 @@ void autograd() {
   gradcheck("sigmoid/silu/gelu_tanh/gelu", {a},
             sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b) + nn::gelu(a) * nn::gelu(a * b)));
   gradcheck("relu", {a}, sum(relu(a) * a));
+  gradcheck("leaky_relu", {a}, sum(nn::leaky_relu(a, 0.2f) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));
   gradcheck("mean axis", {a}, sum(mean(a * a, {1})));
