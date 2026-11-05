@@ -5,7 +5,8 @@
 #include <string_view>
 #include <vector>
 
-// The JSON the CLI reads: build manifests, cache metadata, and saved traces.
+// The JSON the CLI reads (build manifests, cache metadata, saved traces) and
+// the header of nn::load's safetensors files.
 namespace cli_json {
 struct Member;
 
