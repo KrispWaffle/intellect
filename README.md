@@ -100,7 +100,9 @@ For other Windows builds, use `./build/my_app.exe`.
 
 `compile()` compiles the expression once. Each `run()` call reuses that code
 and returns a new output vector, reading the current input values. Changing
-shapes requires recompiling. To set the compiler path:
+shapes requires recompiling. Besides `tensor(shape, values)`, `zeros`, `ones`,
+`full`, `arange` and `eye` build inputs; see
+[creating tensors](docs/api.md#creating-tensors). To set the compiler path:
 
 ```cpp
 CompileOptions options{Device::cpu()};

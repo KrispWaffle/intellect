@@ -1,5 +1,27 @@
 # API reference
 
+## Creating tensors
+
+Each constructor returns a new ARRAY tensor that holds its values on the host,
+like `tensor(shape, values)`.
+
+- `zeros(shape)`, `ones(shape)` and `full(shape, value)` fill every element.
+  `full` copies the bits of `value`, so `-0`, infinities and NaN payloads
+  survive.
+- `arange(stop)` and `arange(start, stop, step = 1)` follow `torch.arange`. The
+  arguments are doubles, as PyTorch's scalars are, and the length is
+  `ceil((stop - start) / step)` computed in double. Thus `arange(0, 0.3, 0.1)`
+  has 3 elements and `arange(1, 1.3, 0.1)` has 4, as in PyTorch. Element `i` is
+  `start + i * step` computed in double and rounded once to float32. A
+  nonfinite argument, a zero step, or a step pointing away from `stop` throws
+  `std::invalid_argument`. More than `INT_MAX` elements throws
+  `std::overflow_error`. `start == stop` gives an empty tensor.
+- `eye(n)` and `eye(n, m)` build an `[n, m]` matrix with 1 on the diagonal and
+  +0 elsewhere.
+
+Like every shape, a negative dimension throws `std::invalid_argument` and more
+than `INT_MAX` elements throws `std::overflow_error`.
+
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include
@@ -350,8 +372,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 `frontend/nn.hpp` builds on it, in `namespace nn`:
 
 - `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)`,
-  `normal(shape, mean = 0, std = 1)` and `kaiming_uniform(shape, a = 0.01)`
-  create ARRAY tensors. The sequence for a seed is the same on every platform,
+  `normal(shape, mean = 0, std = 1)`, `randn(shape)` (the same draws as
+  `normal(shape)`) and `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a seed is the same on every platform,
   except that `normal` applies Box-Muller in double to the same generator's
   draws, so a math library whose double `log` or `cos` rounds differently can
   change a value's last float32 bit. `normal` rejects a negative or NaN `std`.

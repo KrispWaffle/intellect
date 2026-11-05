@@ -677,6 +677,8 @@ void normal_values() {
   nn::manual_seed(5);
   same_bits(nn::normal({3, 4})->values(), first->values(), "manual_seed repeats normal");
   check(first->op == Op::ARRAY && first->shape == std::vector<int>{3, 4}, "normal makes an ARRAY of its shape");
+  nn::manual_seed(5);
+  same_bits(nn::randn({3, 4})->values(), first->values(), "randn draws normal(shape, 0, 1)");
 
   // A correct generator lands outside these 6-sigma bounds with probability
   // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about

@@ -3,9 +3,11 @@
 #include "compiler/kernel.hpp"
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 int ids = 0;
 
 int checked_numel(const std::vector<int> &shape) {
@@ -239,10 +241,41 @@ std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::vector<float> values) {
   return std::make_shared<Tensor>(std::move(shape), std::move(values));
 }
-std::shared_ptr<Tensor> zeros(std::vector<int> shape) {
+std::shared_ptr<Tensor> full(std::vector<int> shape, float value) {
   int numel = checked_numel(shape);
   return std::make_shared<Tensor>(std::move(shape),
-                                  std::vector<float>(numel, 0.0f));
+                                  std::vector<float>(numel, value));
+}
+std::shared_ptr<Tensor> zeros(std::vector<int> shape) {
+  return full(std::move(shape), 0.0f);
+}
+std::shared_ptr<Tensor> ones(std::vector<int> shape) {
+  return full(std::move(shape), 1.0f);
+}
+std::shared_ptr<Tensor> arange(double stop) { return arange(0, stop, 1); }
+std::shared_ptr<Tensor> arange(double start, double stop, double step) {
+  std::ostringstream call;
+  call << "arange(" << start << ", " << stop << ", " << step << "): ";
+  if (!std::isfinite(start) || !std::isfinite(stop) || !std::isfinite(step))
+    throw std::invalid_argument(call.str() + "arguments must be finite");
+  if (step == 0)
+    throw std::invalid_argument(call.str() + "step must be nonzero");
+  if (step > 0 ? stop < start : stop > start)
+    throw std::invalid_argument(call.str() + "step points away from stop");
+  const double count = std::ceil((stop - start) / step);
+  if (!(count <= INT_MAX))
+    throw std::overflow_error(call.str() + "element count exceeds INT_MAX");
+  std::vector<float> values(static_cast<size_t>(count));
+  for (size_t i = 0; i < values.size(); i++)
+    values[i] = static_cast<float>(start + step * static_cast<double>(i));
+  return tensor({static_cast<int>(count)}, std::move(values));
+}
+std::shared_ptr<Tensor> eye(int n) { return eye(n, n); }
+std::shared_ptr<Tensor> eye(int n, int m) {
+  std::vector<float> values(checked_numel({n, m}), 0.0f);
+  for (int i = 0; i < std::min(n, m); i++)
+    values[static_cast<size_t>(i) * m + i] = 1.0f;
+  return tensor({n, m}, std::move(values));
 }
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values) {
