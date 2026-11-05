@@ -143,8 +143,13 @@ enables the library's test-only CUDA hooks, `STANDALONE` skips the library and
 `intellect_add_test` requires a `TIMEOUT` in seconds and `LABELS` with a suite
 label; unknown labels are configuration errors. It runs the test from the
 build directory unless `WORKING_DIRECTORY` is given, and passes `PROPERTIES`
-on to `set_tests_properties` (fixtures, `SKIP_RETURN_CODE`,
-`PASS_REGULAR_EXPRESSION`, `ENVIRONMENT`). `GPU` adds the `hardware` label and
+on to `set_tests_properties` (fixtures, `SKIP_RETURN_CODE`, `ENVIRONMENT`).
+`EXPECT_OUTPUT <regex>` runs the command through `tools/expect_output.py`, which
+passes only when the command exits 0 and its combined output matches the Python
+regular expression (`.` matches newlines). A nonzero exit code passes through
+unchanged, so `SKIP_RETURN_CODE` still applies. `PASS_REGULAR_EXPRESSION` is a
+configuration error, because CTest then ignores the exit code and a program that
+prints its marker before failing would pass. `GPU` adds the `hardware` label and
 the GPU lock. Pass generated-file directories from `intellect_test_work_dir`,
 which appends the configuration.
 
