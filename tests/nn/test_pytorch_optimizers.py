@@ -75,6 +75,7 @@ def scheduler(torch, config, optim):
 def reference(torch, meta, directory):
     """Every series the worker recorded, one row per call, from torch.optim."""
     config, calls, rows = meta["config"], meta["calls"], meta["rows"]
+    accumulation = config["accumulation"]
     shapes = {series["name"]: series["shape"] for series in meta["series"]}
     names = ["w1", "b1", "w2", "b2"]
     parameters = [read(torch, directory, "initial." + name, shapes[name]).requires_grad_() for name in names]
@@ -89,29 +90,41 @@ def reference(torch, meta, directory):
         schedule = scheduler(torch, config, optim)
         w1, b1, w2, b2 = parameters
         for call in range(calls):
-            optim.zero_grad(set_to_none=True)
             logits = torch.relu(batches[call] @ w1 + b1) @ w2 + b2
             loss = torch.nn.functional.cross_entropy(logits, labels[call])
+            # Gradients sum over microsteps until the update.
             loss.backward()
-            if config["max_grad_norm"] is not None:
-                norm = torch.nn.utils.clip_grad_norm_(parameters, float32(config["max_grad_norm"]), foreach=False)
-                clipped += bool(norm > float32(config["max_grad_norm"]))
             expected["loss"].append(loss.detach().clone())
             expected["lr"].append(torch.tensor(optim.param_groups[0]["lr"], dtype=torch.float32))
-            optim.step()
-            if schedule:
-                schedule.step()
+            if (call + 1) % accumulation == 0:
+                if config["max_grad_norm"] is not None:
+                    norm = torch.nn.utils.clip_grad_norm_(parameters, float32(config["max_grad_norm"]),
+                                                          foreach=False)
+                    clipped += bool(norm > float32(config["max_grad_norm"]))
+                optim.step()
+                if schedule:
+                    schedule.step()
+                optim.zero_grad(set_to_none=True)
+            if "microsteps" in expected:
+                expected["microsteps"].append(torch.tensor((call + 1) % accumulation, dtype=torch.float32))
             for name, parameter in zip(names, parameters):
+                if f"grad.{name}" in expected:
+                    grad = parameter.grad if parameter.grad is not None else torch.zeros_like(parameter)
+                    expected[f"grad.{name}"].append(grad.detach().clone())
                 expected[name].append(parameter.detach().clone())
                 state = optim.state[parameter]
                 for key in ("exp_avg", "exp_avg_sq", "momentum_buffer"):
                     if f"{key}.{name}" in expected:
-                        expected[f"{key}.{name}"].append(state[key].clone())
+                        # Before the first update PyTorch has no state; intellect's starts at zero.
+                        value = state[key] if key in state else torch.zeros_like(parameter)
+                        expected[f"{key}.{name}"].append(value.detach().clone())
             if "step" in expected:
-                expected["step"].append(optim.state[parameters[0]]["step"].float().clone())
+                state = optim.state[parameters[0]]
+                expected["step"].append(state["step"].float().clone() if "step" in state else torch.tensor(0.0))
     # A clipping case must exercise both outcomes, or it does not check the scale.
-    if config["max_grad_norm"] is not None and not 0 < clipped < calls:
-        raise ValueError(f"clipping engaged on {clipped} of {calls} steps; pick a max_grad_norm that splits them")
+    updates = calls // accumulation
+    if config["max_grad_norm"] is not None and not 0 < clipped < updates:
+        raise ValueError(f"clipping engaged on {clipped} of {updates} updates; pick a max_grad_norm that splits them")
     return {name: torch.stack(values) for name, values in expected.items()}
 
 

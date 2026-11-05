@@ -401,6 +401,17 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   gradient NaN, and an infinite one scales finite gradients to zero and
   infinite ones to NaN. The squares are summed in float32, so gradients above
   about 1e19 overflow the norm to infinity.
+- `optim.accumulation_steps = k` sums gradients over `k` calls and updates on
+  every `k`th call, as calling `backward()` `k` times between
+  `optimizer.step(); optimizer.zero_grad()`. Clipping applies to the sum. Calls
+  that only accumulate leave parameters, moments and Adam's step count
+  unchanged and return their own pre-update loss. The value is read when a step
+  is compiled, and every step compiled from one optimizer must use the value of
+  the first compile that succeeded. It requires a built-in `SGD`, `Adam` or `AdamW`.
+  `optim.accumulated_gradients()` returns the sums and `optim.microsteps()` the
+  calls they cover; a schedule should advance once per update, at
+  `microsteps() == 0`. The first sum is `0 + g`, so a `-0` gradient element
+  is stored as `+0`, where PyTorch keeps `.grad` as `g`.
 
 `optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
 step: it computes the loss, every gradient and every update, writes the new
@@ -425,7 +436,8 @@ for (int i = 0; i < steps; i++) {
 
 The step is a set of single-output kernels compiled once: one for the loss,
 one per gradient, one for the clipping scale when clipping is on, and one per
-updated buffer (Adam has three per parameter, SGD with momentum two).
+updated buffer (Adam has three per parameter, SGD with momentum two, and
+accumulation adds one gradient sum per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
 ran, because a kernel's output may not alias its inputs. The learning rate and

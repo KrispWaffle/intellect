@@ -179,6 +179,7 @@ model the examples train.
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
 | `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
+| `optimizer.accumulation_steps = k` | `k` calls of `backward()`, then `step()` and `zero_grad()` |
 
 The schedule helpers use the closed forms in double. PyTorch steps its
 schedulers with a recursive form that is equal in exact arithmetic.
@@ -202,5 +203,13 @@ with the updated buffer. PyTorch creates the buffer as a copy of the first
 step's direction; intellect starts it at zero, which gives the same first
 buffer because `0 * momentum + d = d`, except that a `-0` element becomes `+0`. The momentum buffers are state
 targets, so host checkpoints save and restore them with the parameters.
+
+Gradient accumulation keeps one gradient sum per parameter as a state target
+and the microstep count as checkpoint metadata, like Adam's step count. A
+checkpoint taken between updates resumes the partial sum. One compiled step
+serves every call: a scalar input selects whether the call updates, and calls
+that only accumulate select the old value of every optimizer target, so the
+update arithmetic still runs and is discarded. The sum is the earlier sum plus
+this call's gradient, in that order, as PyTorch accumulates into `.grad`.
 
 [Back to the API guide](api.md)

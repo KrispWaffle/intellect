@@ -97,7 +97,7 @@ private:
   void prepare(bool resident);
 };
 
-class LearningRateState;
+class BuiltinState;
 
 struct TrainingRecipe {
   TensorPtr loss;
@@ -109,12 +109,16 @@ struct TrainingRecipe {
   std::vector<std::string> update_labels;
   std::shared_ptr<StepState> state;
   bool owns_optimizer_state = false;
+  int accumulation_steps = 1;
 };
 
 // Materialized gradients feed the legacy separate kernels. Symbolic gradients
 // let the program compiler share their graph with the loss and assignments.
 TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
+// Call once a step compiled from the recipe exists. A compile that fails
+// earlier leaves accumulation_steps free to change.
+void recipe_compiled(const TrainingRecipe &) noexcept;
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
@@ -157,6 +161,16 @@ public:
   // every gradient is scaled by min(1, max_grad_norm / (norm + 1e-6)). Read when
   // a step is compiled; infinity compiles no clipping.
   float max_grad_norm = std::numeric_limits<float>::infinity();
+  // Sum gradients over this many calls and update on every last one, as
+  // backward() without zero_grad() before each optimizer.step(). Read when a
+  // step is compiled; built-in optimizers only, and every step compiled from
+  // one optimizer must use the same value.
+  int accumulation_steps = 1;
+  // Gradients summed since the last update, in parameter order, and the number
+  // of calls they cover. Empty and 0 without accumulation. Host arrays, which a
+  // resident session updates on download_state().
+  const std::vector<TensorPtr> &accumulated_gradients() const;
+  int microsteps() const;
 
 protected:
   using Assignment = detail::Assignment;
@@ -197,7 +211,7 @@ private:
   float momentum, weight_decay;
   bool nesterov;
   std::vector<TensorPtr> buffers;
-  std::shared_ptr<detail::LearningRateState> state;
+  std::shared_ptr<detail::BuiltinState> state;
 };
 
 class Adam : public Optimizer {
