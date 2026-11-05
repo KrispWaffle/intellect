@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <algorithm>
 #include <fstream>
@@ -159,6 +160,67 @@ void file_rejections() {
   rejects_exactly<std::runtime_error>(
       [&] { nn::save({}, files / "no-such-directory" / "x.safetensors"); },
       "saving into a missing directory", "save: ");
+}
+
+// Resident memory now and its peak since reset_peak(), in bytes, read from
+// Linux's /proc/self/status; -1 elsewhere.
+long long memory(const std::string &field) {
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind(field + ":", 0) == 0)
+      return 1024 * std::stoll(line.substr(field.size() + 1));
+  return -1;
+}
+
+bool reset_peak() {
+  std::ofstream clear("/proc/self/clear_refs");
+  return clear << "5" && clear.flush() && memory("VmHWM") >= 0;
+}
+
+#if defined(__SANITIZE_ADDRESS__)
+#define ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ADDRESS_SANITIZER 1
+#endif
+#endif
+
+// Save writes each tensor from its own storage and load reads each into its
+// new storage, so neither holds the file in memory.
+void files_stream_their_data() {
+#ifdef ADDRESS_SANITIZER
+  std::cout << "file memory checks skipped (AddressSanitizer keeps freed memory resident)\n";
+#else
+  if (!reset_peak()) {
+    std::cout << "file memory checks skipped (no Linux peak-memory reset)\n";
+    return;
+  }
+  const int tensors = 32, floats = 1 << 20;
+  const long long bytes = 4LL * tensors * floats;
+  nn::StateDict dict;
+  for (int i = 0; i < tensors; ++i) {
+    dict["t" + std::to_string(i)] = zeros({floats});
+    dict["t" + std::to_string(i)]->values()[i] = static_cast<float>(i);
+  }
+  const auto path = files / "large.safetensors";
+  reset_peak();
+  long long before = memory("VmRSS");
+  nn::save(dict, path);
+  const long long saving = memory("VmHWM") - before;
+  check(saving < bytes / 4, "saving " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                std::to_string(saving >> 20) + " MiB");
+  reset_peak();
+  before = memory("VmRSS");
+  const auto loaded = nn::load(path);
+  const long long loading = memory("VmHWM") - before;
+  check(loading < bytes + bytes / 4, "loading " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                         std::to_string(loading >> 20) + " MiB");
+  check(loaded.size() == dict.size(), "a streamed file round trip keeps every tensor");
+  for (const auto &[key, value] : dict)
+    check(loaded.at(key)->shape == value->shape &&
+              std::memcmp(loaded.at(key)->values().data(), value->values().data(), 4LL * floats) == 0,
+          "a streamed file round trip keeps " + key);
+#endif
 }
 
 std::vector<std::string> names(const std::vector<std::pair<std::string, TensorPtr>> &named) {
@@ -811,6 +873,7 @@ int main(int argc, char **argv) {
     file_round_trip();
     file_accepts_valid_layouts();
     file_rejections();
+    files_stream_their_data();
     key_names_and_order();
     linear_values();
     module_round_trip();

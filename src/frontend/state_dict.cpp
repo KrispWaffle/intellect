@@ -16,7 +16,10 @@ namespace {
 namespace fs = std::filesystem;
 constexpr double max_exact_integer_double = 0x1p53;
 
-// Little-endian on every host, as the format requires.
+// The format is little-endian. Tensor data moves as raw bytes, swapped in
+// place on a big-endian host, so no float load can quiet a signaling NaN.
+static_assert(std::endian::native == std::endian::little || std::endian::native == std::endian::big);
+
 void put_le(char *out, std::uint64_t value, int bytes) {
   for (int b = 0; b < bytes; ++b)
     out[b] = static_cast<char>(value >> (8 * b));
@@ -27,6 +30,28 @@ std::uint64_t get_le(const char *in, int bytes) {
   for (int b = 0; b < bytes; ++b)
     value |= std::uint64_t(static_cast<unsigned char>(in[b])) << (8 * b);
   return value;
+}
+
+void swap_words(char *bytes, size_t count) {
+  for (size_t i = 0; i < count; i += 4) {
+    std::swap(bytes[i], bytes[i + 3]);
+    std::swap(bytes[i + 1], bytes[i + 2]);
+  }
+}
+
+void write_floats(std::ofstream &out, std::span<const float> values) {
+  const auto *bytes = reinterpret_cast<const char *>(values.data());
+  if constexpr (std::endian::native == std::endian::little) {
+    out.write(bytes, static_cast<std::streamsize>(values.size_bytes()));
+  } else {
+    char chunk[4096];
+    for (size_t at = 0; at < values.size_bytes(); at += sizeof chunk) {
+      const size_t count = std::min(sizeof chunk, values.size_bytes() - at);
+      std::copy(bytes + at, bytes + at + count, chunk);
+      swap_words(chunk, count);
+      out.write(chunk, static_cast<std::streamsize>(count));
+    }
+  }
 }
 
 // Well-formed UTF-8 as RFC 3629 defines it: no overlong forms, surrogates or
@@ -80,17 +105,22 @@ struct Entry {
   std::uint64_t begin, end;
 };
 
+// Reads the header, checks the layout against the file size, then reads each
+// tensor straight into its new storage, in data order.
 class Reader {
 public:
-  Reader(const fs::path &path, const std::string &bytes) : path(path), bytes(bytes) {}
+  Reader(const fs::path &path, std::ifstream &in, std::uint64_t size) : path(path), in(in), size(size) {}
 
-  StateDict read() const {
-    if (bytes.size() < 8)
+  StateDict read() {
+    if (size < 8)
       fail("shorter than the 8-byte header length");
-    const std::uint64_t length = get_le(bytes.data(), 8);
-    if (length > bytes.size() - 8)
+    char prefix[8];
+    take(prefix, 8);
+    const std::uint64_t length = get_le(prefix, 8);
+    if (length > size - 8)
       fail("header length " + std::to_string(length) + " runs past the end of the file");
-    const std::string_view header(bytes.data() + 8, length);
+    std::string header(length, '\0');
+    take(header.data(), length);
     if (header.empty() || header.front() != '{')
       fail("the header is not a JSON object");
     json::Value root;
@@ -100,7 +130,7 @@ public:
       fail(std::string("header: ") + error.what());
     }
     reject_duplicates(root);
-    const std::uint64_t data_size = bytes.size() - 8 - length;
+    const std::uint64_t data_size = size - 8 - length;
     std::vector<Entry> entries;
     for (const auto &[name, info] : root.members)
       if (name != "__metadata__")
@@ -122,20 +152,27 @@ public:
            std::to_string(data_size) + "; it may be truncated");
     if (at < data_size)
       fail(std::to_string(data_size - at) + " bytes after the last tensor belong to none");
-    const char *data = bytes.data() + 8 + length;
     StateDict dict;
     for (const auto &e : entries) {
-      std::vector<float> values((e.end - e.begin) / 4);
-      for (size_t i = 0; i < values.size(); ++i)
-        values[i] = std::bit_cast<float>(static_cast<std::uint32_t>(get_le(data + e.begin + 4 * i, 4)));
-      dict.emplace(e.name, tensor(e.shape, std::move(values)));
+      auto value = zeros(e.shape);
+      auto *bytes = reinterpret_cast<char *>(value->values().data());
+      take(bytes, e.end - e.begin);
+      if constexpr (std::endian::native == std::endian::big)
+        swap_words(bytes, e.end - e.begin);
+      dict.emplace(e.name, std::move(value));
     }
     return dict;
   }
 
 private:
   const fs::path &path;
-  const std::string &bytes;
+  std::ifstream &in;
+  const std::uint64_t size;
+
+  void take(char *out, std::uint64_t count) {
+    if (count && !in.read(out, static_cast<std::streamsize>(count)))
+      throw std::runtime_error("load: cannot read " + path.string());
+  }
 
   [[noreturn]] void fail(const std::string &what) const {
     throw std::invalid_argument("load: " + path.string() + ": " + what);
@@ -230,20 +267,15 @@ void save(const StateDict &dict, const fs::path &path) {
   header += '}';
   // Padding to 8 bytes keeps every tensor aligned for readers that map the file.
   header.append((8 - header.size() % 8) % 8, ' ');
-  std::string bytes(8, '\0');
-  put_le(bytes.data(), header.size(), 8);
-  bytes += header;
-  bytes.reserve(bytes.size() + offset);
-  for (const auto &values : data)
-    for (float value : values) {
-      char word[4];
-      put_le(word, std::bit_cast<std::uint32_t>(value), 4);
-      bytes.append(word, 4);
-    }
+  char prefix[8];
+  put_le(prefix, header.size(), 8);
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out)
     throw std::runtime_error("save: cannot open " + path.string());
-  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  out.write(prefix, sizeof prefix);
+  out.write(header.data(), static_cast<std::streamsize>(header.size()));
+  for (const auto &values : data)
+    write_floats(out, values);
   out.close();
   if (!out)
     throw std::runtime_error("save: cannot write " + path.string());
@@ -252,12 +284,8 @@ void save(const StateDict &dict, const fs::path &path) {
 StateDict load(const fs::path &path) {
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
-  if (size < 0)
+  if (size < 0 || !in.seekg(0))
     throw std::runtime_error("load: cannot open " + path.string());
-  std::string bytes(static_cast<size_t>(size), '\0');
-  in.seekg(0);
-  if (!in.read(bytes.data(), size))
-    throw std::runtime_error("load: cannot read " + path.string());
-  return Reader(path, bytes).read();
+  return Reader(path, in, static_cast<std::uint64_t>(size)).read();
 }
 } // namespace nn
