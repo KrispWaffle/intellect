@@ -39,7 +39,6 @@ OUTPUTS = ["initial.model", "forward", "host", "host.model", "resident", "reside
 
 
 def torch_scale(failures):
-    """The survivor scale of F.dropout, after checking its fraction and that survivors are x * scale."""
     torch.manual_seed(0)
     ones = torch.nn.functional.dropout(torch.ones(SAMPLES), P, training=True)
     scales = torch.unique(ones[ones != 0])
@@ -62,10 +61,6 @@ def torch_scale(failures):
 
 
 def attention_scale(scale, failures):
-    """Check that nn.MultiheadAttention's training dropout drops a fraction near P
-    and keeps scale times each weight. With zero query and key projections every
-    weight is 1/64, and with identity value and output projections on identity
-    input each output element is one dropped or kept weight."""
     embed = 64
     model = torch.nn.MultiheadAttention(embed, 4, dropout=P)
     with torch.no_grad():
@@ -87,8 +82,6 @@ def attention_scale(scale, failures):
 
 
 def attention_reference(model, x, noise):
-    """model(x, x, x) on [L, N, E] input, with the attention weights times noise
-    where nn.MultiheadAttention would draw its own dropout."""
     length, batch, embed = x.shape
     head = embed // model.num_heads
 
@@ -101,8 +94,6 @@ def attention_reference(model, x, noise):
 
 
 def check_attention(out, x, upstream, report):
-    """Returns the number of tensors it compares: the reference against PyTorch's
-    module, then intellect's output and its input and parameter gradients."""
     model = torch.nn.MultiheadAttention(8, 2, dropout=P)
     model.load_state_dict(out["attention.model"], strict=True)
     mask = out["attention"]["mask"]
@@ -145,7 +136,6 @@ def model_from(state):
 
 
 def masked(model, x, mask):
-    """model(x) in training mode with intellect's mask as nn.Dropout's noise."""
     return model[3](model[1](model[0](x)) * mask)
 
 

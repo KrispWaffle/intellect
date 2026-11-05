@@ -33,15 +33,14 @@ except ImportError as error:
 
 from test_pytorch_state import ATOL, RTOL, compare, configure
 
-# A correct init fails the test below with about this probability.
 KS_ALPHA = 1e-6
 
 
 def rows(*shape):
+    x = torch.randn(shape) * 2 + 0.5
     """N(0.5, 2) groups along the first axis, with group 0 small enough that eps
     matters. Constant rows, whose gradients cancel to near 0, are left to the
     float64 cases in test_pytorch_ops.py."""
-    x = torch.randn(shape) * 2 + 0.5
     x[0] *= 1e-3
     return {"input": x}
 
@@ -51,9 +50,6 @@ def ids(*shape, high):
 
 
 def attention_inputs(embed_dim, query, key=None, mask=None, bias=True):
-    """Parameters near PyTorch's init scale, so that softmax does not saturate, and
-    N(0, 1) inputs: one input for self-attention, or a query and a key and value
-    of shape key."""
     drawn = {"param.in_proj_weight": torch.randn(3 * embed_dim, embed_dim) / math.sqrt(embed_dim),
              "param.out_proj.weight": torch.randn(embed_dim, embed_dim) / math.sqrt(embed_dim)}
     if bias:
@@ -84,14 +80,12 @@ def attend(is_causal=False):
 
 
 def scores_mask():
-    """Finite offsets, one -inf entry, and a row that attends to nothing."""
     mask = torch.randn(5, 5)
     mask[1, 3] = -math.inf
     mask[2] = -math.inf
     return mask
 
 
-# forward(model, inputs) runs the torch module on the drawn inputs.
 Case = namedtuple("Case", "make draw forward slack", defaults=(unary, False))
 
 
@@ -169,7 +163,6 @@ def module_inputs(inputs):
 
 
 def torch_result(case, inputs, dtype):
-    """The torch module's output and the gradients of sum(output * upstream), in dtype."""
     model = case.make().to(dtype)
     model.load_state_dict({key: value.to(dtype) for key, value in parameters(inputs).items()}, strict=True)
     tensors = {key: value.detach().to(dtype) for key, value in module_inputs(inputs).items()}

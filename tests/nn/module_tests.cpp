@@ -290,7 +290,6 @@ void sequential_callables() {
   check(keys(model.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.bias", "4.weight"} &&
             model.parameters().size() == 4,
         "lambdas and std::functions take an index and register nothing");
-  // [2, 3] -> [2, -3] -> [2, -0.75] -> [6, -2.25] -> [3, -1.125] -> 1.875
   same_bits(Kernel::compile(model.forward(tensor({1, 2}, {2, 3})), options).run(), std::vector<float>{1.875f},
             "Sequential applies each callable in order");
   rejects_exactly<std::invalid_argument>(
@@ -319,7 +318,6 @@ void training_modes() {
   check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
 }
 
-// The ARRAYs with a resample that an expression reads, such as its dropout masks.
 std::vector<TensorPtr> resampled(const TensorPtr &root) {
   std::vector<TensorPtr> found, pending{root};
   std::unordered_set<const Tensor *> seen;
@@ -337,8 +335,6 @@ std::vector<float> copied(const TensorPtr &array) {
   return {array->values().begin(), array->values().end()};
 }
 
-// Every element holds the number of refills so far, so a call's loss and
-// update show which refill they read.
 TensorPtr counting_array(int &refills, std::vector<int> shape) {
   auto array = zeros(std::move(shape));
   array->resample = [&refills](std::span<float> values) {
@@ -467,9 +463,6 @@ struct DropoutRun {
   std::vector<std::vector<float>> masks;
 };
 
-// sum(Dropout(0.5)(w)) under SGD with lr 1. The loss is sum(w * mask) and an
-// update subtracts the summed masks, both exact in float32 for these small
-// integers, so a call's loss and update show which mask they read.
 DropoutRun dropout_steps(bool resident, int accumulation) {
   const std::string what = std::string(resident ? "resident" : "host") + " dropout steps accumulating " +
                            std::to_string(accumulation);
@@ -525,7 +518,6 @@ void dropout_training() {
       check(dropped > 0 && kept > 0 && dropped + kept == 64, "a mask holds 0 and 1 / (1 - p) = 2");
       check(call == 0 || mask != run.masks[call - 1], "each call draws a new mask");
     }
-    // Each path draws once per call from the same seed, so all see one sequence.
     check(run.masks == host.masks, "manual_seed repeats the masks of every step path");
   }
 }
@@ -579,6 +571,8 @@ void normal_values() {
   for (float v : sample) {
     finite += std::isfinite(v);
     total += v;
+  // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about
+  // std/sqrt(2n), and the fraction within one std, p = 0.6827, sqrt(p(1-p)/n).
     within += std::abs(v - mean) < std;
   }
   check(finite == n, "normal draws finite values");
@@ -694,7 +688,6 @@ void rms_norm_values() {
                                          "an input that does not end in normalized_shape", "rms_norm:");
 }
 
-// Rows [begin, end) of a host tensor's first axis.
 TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
   auto shape = x->shape;
   const auto width = x->values().size() / shape[0];
@@ -702,7 +695,6 @@ TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
   return tensor(shape, std::vector<float>(x->values().begin() + begin * width, x->values().begin() + end * width));
 }
 
-// Batch element n of a host tensor laid out [L, N, E], or [N, L, E] with batch_first.
 TensorPtr batch_of(const TensorPtr &x, int n, bool batch_first) {
   const int length = x->shape[batch_first ? 1 : 0], batch = x->shape[batch_first ? 0 : 1], width = x->shape[2];
   std::vector<float> values;
@@ -754,9 +746,6 @@ void attention_values() {
     rejects_exactly<std::invalid_argument>([&] { nn::MultiheadAttention(4, 2, p); },
                                            "dropout " + std::to_string(p), "MultiheadAttention:");
 
-  // Zero query projections give uniform weights; identity value and output
-  // projections make the output the mean of the attended value rows plus
-  // out_proj.bias, which is exact for these values.
   nn::MultiheadAttention mean(2, 2);
   mean.load_state_dict({{"in_proj_weight", tensor({6, 2}, {0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1})},
                         {"in_proj_bias", zeros({6})},
@@ -1315,8 +1304,6 @@ void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at,
 
 struct BuiltModule {
   std::shared_ptr<nn::Module> module;
-  // Reads the case's inputs by name: input or ids, or query, key, value and
-  // attn_mask.
   std::function<TensorPtr(const nn::StateDict &)> forward;
 };
 
@@ -1327,7 +1314,6 @@ template <class M, class... Args> BuiltModule built(Args &&...args) {
           }};
 }
 
-// Self-attention when the case has an input, otherwise query, key and value.
 BuiltModule attention(std::shared_ptr<nn::MultiheadAttention> module, bool is_causal = false) {
   return {module, [module, is_causal](const nn::StateDict &in) {
             const bool self = in.contains("input");
@@ -1337,7 +1323,6 @@ BuiltModule attention(std::shared_ptr<nn::MultiheadAttention> module, bool is_ca
           }};
 }
 
-// test_pytorch_modules.py builds the torch module of the same name.
 const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_cases() {
   static const std::vector<std::pair<std::string, std::function<BuiltModule()>>> cases{
       {"embedding", [] { return built<nn::Embedding>(1000, 64); }},
@@ -1375,10 +1360,6 @@ const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_
   return cases;
 }
 
-// Per case, reads <name>.in.safetensors (param.<key>, upstream, and the
-// inputs BuiltModule names) and writes <name>.out.safetensors: init.<key>
-// before the load, output, and grad.<key> and grad.<input> of
-// sum(output * upstream) for the float inputs.
 void module_worker(const fs::path &dir) {
   std::uint64_t seed = 100;
   for (const auto &[name, make] : module_cases()) {
@@ -1404,13 +1385,6 @@ void module_worker(const fs::path &dir) {
   }
 }
 
-// For test_pytorch_dropout.py: Sequential{Linear(4, 8), relu, Dropout(p),
-// Linear(8, 3)} on dir/batches.safetensors, saving every mask it used. One
-// forward with its gradients as plain kernels, which share one mask, then SGD
-// from the same start on host steps and in a resident session, then eval().
-// Last, MultiheadAttention(8, 2, p) self-attention in training mode on
-// dir/attention.in.safetensors (input, upstream): its output, weight mask and
-// the gradients of sum(output * upstream).
 void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   const auto batches = nn::load(dir / "batches.safetensors");
   check(batches.at("x")->shape == std::vector<int>{steps, rows, 4} &&

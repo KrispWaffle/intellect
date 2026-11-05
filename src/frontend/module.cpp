@@ -190,8 +190,6 @@ int checked_embed_dim(int embed_dim, int num_heads, float dropout) {
   return embed_dim;
 }
 
-// Part 0, 1 or 2 of a tensor whose first axis packs three equal parts, as
-// torch's chunk(3).
 TensorPtr third(const TensorPtr &packed, int part) {
   auto shape = packed->shape;
   shape[0] /= 3;
@@ -213,6 +211,11 @@ TensorPtr attention_weights(const TensorPtr &scores) {
   return e / (sum(e, {-1}, true) + all_masked);
 }
 
+// torch.nn.init.xavier_uniform_'s bound for gain 1.
+float xavier_bound(int fan_in, int fan_out) {
+  return static_cast<float>(std::sqrt(6.0 / (fan_in + fan_out)));
+}
+
 TensorPtr causal_mask(int queries, int keys) {
   std::vector<float> values(checked_numel({queries, keys}), 0.0f);
   for (int i = 0; i < queries; ++i)
@@ -225,9 +228,8 @@ TensorPtr causal_mask(int queries, int keys) {
 MultiheadAttention::MultiheadAttention(int embed_dim, int num_heads, float dropout, bool bias, bool batch_first)
     : embed_dim(checked_embed_dim(embed_dim, num_heads, dropout)), num_heads(num_heads), dropout(dropout),
       batch_first(batch_first),
-      // xavier_uniform_ with fan_in E and fan_out 3E.
-      in_proj_weight(uniform({3 * embed_dim, embed_dim}, -static_cast<float>(std::sqrt(1.5 / embed_dim)),
-                             static_cast<float>(std::sqrt(1.5 / embed_dim)))),
+      in_proj_weight(uniform({3 * embed_dim, embed_dim}, -xavier_bound(embed_dim, 3 * embed_dim),
+                             xavier_bound(embed_dim, 3 * embed_dim))),
       in_proj_bias(bias ? filled({3 * embed_dim}, 0.0f) : nullptr),
       out_proj(std::make_shared<Linear>(embed_dim, embed_dim, bias)) {
   register_parameter("in_proj_weight", in_proj_weight);

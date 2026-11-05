@@ -58,8 +58,6 @@ Input edge_rows() {
                    1000,  inf,   FLT_MAX}, true};
 }
 
-// Rows of four: constant, offset from a large magnitude, spread over large
-// and over tiny magnitudes, signed zeros, one element, NaN and infinities.
 Input norm_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -72,8 +70,6 @@ Input norm_rows() {
                    -inf,   inf,     0,      1}, true};
 }
 
-// Constant rows, and a row whose variance is far below eps, which normalizes
-// like one.
 Input constant_norm_rows() {
   return {{4, 4}, {0.1f,   0.1f,    0.1f,   0.1f,
                    3.3e7f, 3.3e7f,  3.3e7f, 3.3e7f,
@@ -180,7 +176,6 @@ void print(const std::vector<int> &v) {
 }
 } // namespace
 
-// Seeded by name, so adding a case leaves every other case's upstream alone.
 unsigned name_seed(const std::string &name) {
   std::uint32_t hash = 2166136261u;
   for (unsigned char ch : name)

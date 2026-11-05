@@ -100,9 +100,6 @@ namespace
     if (source) std::cout << "\nGenerated source for " << name << ":\n" << g.source << '\n';
   }
 
-  // A pre-norm block with the child names of torch.nn.TransformerEncoderLayer
-  // (norm_first=True, no dropout): x + self_attn(norm1(x)) with causal
-  // attention, then x + linear2(relu(linear1(norm2(x)))).
   struct Block : nn::Module
   {
     std::shared_ptr<nn::MultiheadAttention> self_attn;
@@ -124,8 +121,6 @@ namespace
     }
   };
 
-  // Token plus position embeddings, the blocks, then a final LayerNorm and a
-  // readout to the vocabulary.
   struct Transformer : nn::Module
   {
     std::shared_ptr<nn::Embedding> token, position;
