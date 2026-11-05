@@ -5,7 +5,7 @@ and input gradients, recomputes them with the PyTorch reference in OPS, and
 fails when an error exceeds that op's tolerance. Errors are
 |intellect - torch| / max(1, |torch|), the nn_tests convention. NaN must match
 NaN and infinities must match exactly, or the error is infinite. Exits 77 when
-PyTorch cannot be imported. To add an op, add a case to pytorch_cases.cpp and
+PyTorch cannot be imported or is older than 2.14. To add an op, add a case to pytorch_cases.cpp and
 its reference here; a case without a reference, or a reference without a case,
 fails.
 """
@@ -21,6 +21,11 @@ try:
     import torch
 except ImportError as error:
     print(f"skipped: PyTorch is not importable ({error})")
+    sys.exit(77)
+# Before 2.14, torch gives clamp a gradient of 1 at a value equal to a bound;
+# intellect, like torch 2.14 and later, gives 0.
+if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 14):
+    print(f"skipped: torch {torch.__version__} is older than 2.14, whose clamp gradient these cases expect")
     sys.exit(77)
 
 

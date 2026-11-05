@@ -178,7 +178,7 @@ model the examples train.
   that. The script prints the largest absolute and relative error at every
   step and the share of the bar each case uses; `--rtol`, `--atol` and
   `--loss-atol` override the bar. It exits 77 when the configured Python has no
-  PyTorch. The PyTorch reference always runs on CPU.
+  PyTorch 2.3 or later. The PyTorch reference always runs on CPU.
 
 | intellect | PyTorch reference |
 |---|---|

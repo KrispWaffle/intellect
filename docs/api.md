@@ -672,7 +672,7 @@ more, and PyTorch loads intellect's files and trains 4 more. Every model
 tensor, optimizer tensor and loss matches PyTorch within `rtol=1e-5,
 atol=5e-7`, and so does training from a PyTorch optimizer saved before its
 first step. The test exits 77 when the configured Python
-(`INTELLECT_TORCH_PYTHON`) lacks `torch` or `safetensors`.
+(`INTELLECT_TORCH_PYTHON`) lacks `safetensors` or `torch` 2.3 or later.
 
 During a resident session, call `download_state()` before saving. An optimizer
 `state_dict()` after a resident step without it throws `std::logic_error`; the

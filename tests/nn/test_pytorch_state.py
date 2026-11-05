@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resume training across float32 PyTorch and intellect through safetensors files.
 
-Exits 77 when torch or safetensors is missing. For each optimizer case, PyTorch
+Exits 77 when torch or safetensors is missing, or torch is older than 2.3. For each optimizer case, PyTorch
 trains torch.nn.Sequential(Linear(4, 8), ReLU(), Linear(8, 3)) and saves its
 model and optimizer state; the intellect worker loads both (strict key sets),
 continues, and saves its own, which a fresh PyTorch model and optimizer load
@@ -262,6 +262,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if torch is None:
         print(f"PyTorch or safetensors unavailable, skipping: {unavailable}")
+        return 77
+    if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 3):
+        print(f"skipped: torch {torch.__version__} is older than 2.3, the first whose SGD takes fused=False")
         return 77
     configure()
     docs = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text()
