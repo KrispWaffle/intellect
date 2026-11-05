@@ -29,7 +29,7 @@ constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
 
 struct Config {
   std::string name, optimizer = "sgd";
-  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f, weight_decay = 0.0f;
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
@@ -48,13 +48,18 @@ std::vector<Config> cases() {
       {.name = "sgd-clip", .optimizer = "sgd", .lr = 0.2f, .max_grad_norm = 0.5f},
       {.name = "adam-warmup-cosine-clip", .optimizer = "adam", .lr = 0.02f, .warmup = 5,
        .t_max = 15, .start_factor = 0.1f, .eta_min = 0.002f, .max_grad_norm = 0.5f},
+      {.name = "adamw", .optimizer = "adamw", .lr = 0.01f, .weight_decay = 0.1f},
+      {.name = "adamw-warmup-cosine-clip", .optimizer = "adamw", .lr = 0.02f,
+       .weight_decay = 0.05f, .warmup = 5, .t_max = 15, .start_factor = 0.1f,
+       .eta_min = 0.002f, .max_grad_norm = 0.5f},
   };
 }
 
 void describe(std::ostream &out, const Config &c) {
   out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
       << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
-      << ",\"eps\":" << c.eps << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
+      << ",\"eps\":" << c.eps << ",\"weight_decay\":" << c.weight_decay
+      << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
       << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
       << ",\"max_grad_norm\":";
   if (c.max_grad_norm == std::numeric_limits<float>::infinity()) out << "null";
@@ -159,8 +164,10 @@ public:
       auto sgd = std::make_unique<nn::SGD>(parameters, c.lr);
       lr = &sgd->lr;
       optimizer = std::move(sgd);
-    } else if (c.optimizer == "adam") {
-      auto created = std::make_unique<nn::Adam>(parameters, c.lr, c.b1, c.b2, c.eps);
+    } else if (c.optimizer == "adam" || c.optimizer == "adamw") {
+      auto created = c.optimizer == "adam"
+          ? std::make_unique<nn::Adam>(parameters, c.lr, c.b1, c.b2, c.eps)
+          : std::make_unique<nn::AdamW>(parameters, c.lr, c.b1, c.b2, c.eps, c.weight_decay);
       lr = &created->lr;
       adam = created.get();
       optimizer = std::move(created);
@@ -303,7 +310,10 @@ Trajectory formula(const Config &c) {
         }
         m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
         v[k][i] = v[k][i] * c.b2 + g[k][i] * g[k][i] * (1.0f - c.b2);
-        p[k][i] = p[k][i] - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
+        // AdamW decays first: p * (1 - lr * weight_decay).
+        const float decayed = c.optimizer == "adamw" && c.weight_decay != 0.0f
+                                  ? p[k][i] * (1.0f - lr * c.weight_decay) : p[k][i];
+        p[k][i] = decayed - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
       }
     result.at("lr", {}).rows.push_back({lr});
     for (size_t k = 0; k < p.size(); ++k) {
@@ -377,6 +387,24 @@ void exact_clipping(const Trainer &trainer, const std::string &device) {
   sgd.max_grad_norm = -1.0f;
   rejects<std::invalid_argument>([&] { sgd.compile(sum(sgd.parameters()[0]), Device::cpu()); },
                                  "negative max_grad_norm");
+}
+
+void exact_adamw(const Trainer &trainer, const std::string &device) {
+  for (bool resident : {false, true}) {
+    const std::string label = device + (resident ? " resident" : " host");
+    // An infinite rate makes lr * 0 NaN, so a zero decay must not be applied.
+    for (float lr : {0.01f, std::numeric_limits<float>::infinity()}) {
+      const Config adam{.name = "adam", .optimizer = "adam", .lr = lr};
+      Config adamw = adam;
+      adamw.optimizer = "adamw";
+      // Every step: by the second, both runs are NaN throughout.
+      const Run run{.resident = resident, .every_step = true};
+      same_bits(trainer.train(adamw, run), trainer.train(adam, run),
+                label + " AdamW with weight_decay 0 equals Adam at lr " + std::to_string(lr));
+    }
+  }
+  rejects<std::invalid_argument>([] { nn::AdamW({tensor({1}, {1.0f})}, 0.1f, 0.9f, 0.999f, 1e-8f, -1.0f); },
+                                 "negative AdamW weight_decay");
 }
 
 void exact(const Trainer &trainer, const std::string &device) {
@@ -485,6 +513,7 @@ int main(int argc, char **argv) {
     exact(trainer, device);
     exact_formulas(trainer, device);
     exact_clipping(trainer, device);
+    exact_adamw(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";
     return 0;

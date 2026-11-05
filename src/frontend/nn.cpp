@@ -208,7 +208,7 @@ void StepState::rollback() noexcept {
 void StepState::acquire_resident() {
   check();
   if (!resident_capable_)
-    throw std::logic_error("Optimizer: resident execution requires a built-in SGD or Adam");
+    throw std::logic_error("Optimizer: resident execution requires a built-in SGD, Adam or AdamW");
   on_checkpoint();
   resident_ = true;
   host_current_ = true;
@@ -338,7 +338,8 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
   recipe.loss = loss;
   recipe.parameters = optimizer.params;
   recipe.owns_optimizer_state = typeid(optimizer) == typeid(SGD) ||
-                                typeid(optimizer) == typeid(Adam);
+                                typeid(optimizer) == typeid(Adam) ||
+                                typeid(optimizer) == typeid(AdamW);
   if (recipe.owns_optimizer_state) {
     recipe.state = optimizer.execution_state;
     recipe.step_inputs = recipe.state->step_inputs();
@@ -472,9 +473,21 @@ struct Adam::State : detail::LearningRateState {
 
 Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
            float eps)
+    : Adam(std::move(parameters), lr, b1, b2, eps, 0.0f) {}
+
+Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
+           float weight_decay)
     : Optimizer(std::move(parameters)), lr(lr), b1(b1), b2(b2), eps(eps),
+      weight_decay(weight_decay),
       state(std::make_shared<State>(this->parameters(), b1, b2, lifetime, this->lr)) {
   execution_state = state;
+}
+
+AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
+             float weight_decay)
+    : Adam(std::move(parameters), lr, b1, b2, eps, weight_decay) {
+  if (!(weight_decay >= 0.0f))
+    throw std::invalid_argument("AdamW: weight_decay must be nonnegative");
 }
 
 Adam::~Adam() { state->refresh_inputs(); }
@@ -489,8 +502,12 @@ Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
   size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
   auto next_m = state->m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
   auto next_v = state->v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
-  auto next_p = parameter - state->learning_rate * (next_m * state->correction1) /
-                                (sqrt(next_v * state->correction2) + tensor(eps));
+  // PyTorch decays the parameter first, then applies Adam's step to the result.
+  const auto decayed = weight_decay != 0.0f
+      ? parameter * (tensor(1.0f) - state->learning_rate * tensor(weight_decay))
+      : parameter;
+  auto next_p = decayed - state->learning_rate * (next_m * state->correction1) /
+                              (sqrt(next_v * state->correction2) + tensor(eps));
   return {{state->m[i], next_m}, {state->v[i], next_v}, {parameter, next_p}};
 }
 
