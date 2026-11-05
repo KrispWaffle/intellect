@@ -448,6 +448,15 @@ for (int i = 0; i < steps; i++) {
 }
 ```
 
+An input can also refill itself. When an ARRAY tensor's `resample` member is
+set (`std::function<void(std::span<float>)>`), every step call runs
+`resample(values())` once before it computes anything, so the call's loss,
+gradients and updates read one draw and the next call draws again. Calls that
+only accumulate draw too, as each PyTorch forward does, and so does every call
+of a resident session, which uploads the new values. After a call the array
+holds the values that call used. A kernel from `Kernel::compile` never calls
+`resample`.
+
 On the CPU with the C backend, the default, the step compiles as one program.
 The loss, the gradients and the updates share one forward pass. Each call copies the current host arrays into the program, runs it and
 copies the updated values back. With the LLVM or assembly backend, or on CUDA,

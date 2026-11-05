@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -95,6 +96,10 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> permutation;
   // GATHER and SCATTER_ADD only: the table axis the ids index.
   int axis = 0;
+  // ARRAY only: refills the values once per optimizer step call, before the
+  // call runs, so a random input such as a dropout mask is drawn again for
+  // every step while that call's loss and gradients share one draw.
+  std::function<void(std::span<float>)> resample;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
 

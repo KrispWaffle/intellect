@@ -190,6 +190,8 @@ struct ResidentTrainStep::Impl {
     viz::Scope scope("resident train step");
     lease.state->prepare_resident();
     try {
+      for (const auto &array : recipe.resampled)
+        array->resample(array->values());
       const auto &plan = executor->plan();
       std::vector<program_detail::ProgramUpload> uploads;
       for (ValueId id = 0; id < plan.values.size(); ++id)

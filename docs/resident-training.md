@@ -38,10 +38,12 @@ auto trained_weights = w->values();
 ```
 
 Construction uploads the current host checkpoint. Each call reads fresh batch
-inputs and returns the loss from before the update. Every assignment reads the
-old state and writes alternate buffers. Only a successful step publishes all
-new parameter and optimizer values together. A failed step does not publish a
-partial update or advance Adam's step counter.
+inputs, refills and uploads every input with a `resample` function (see
+[training](api.md#gradients-and-training)), and returns the loss from before
+the update. Every assignment reads the old state and writes alternate buffers.
+Only a successful step publishes all new parameter and optimizer values
+together. A failed step does not publish a partial update or advance Adam's
+step counter.
 
 ## Host checkpoints
 

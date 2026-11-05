@@ -317,6 +317,64 @@ void training_modes() {
   check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
 }
 
+std::vector<float> copied(const TensorPtr &array) {
+  return {array->values().begin(), array->values().end()};
+}
+
+// Every element holds the number of refills so far, so a call's loss and
+// update show which refill they read.
+TensorPtr counting_array(int &refills, std::vector<int> shape) {
+  auto array = zeros(std::move(shape));
+  array->resample = [&refills](std::span<float> values) {
+    ++refills;
+    std::fill(values.begin(), values.end(), static_cast<float>(refills));
+  };
+  return array;
+}
+
+void resampled_inputs() {
+  for (const bool resident : {false, true})
+    for (const int accumulation : {1, 2}) {
+      const std::string what = std::string(resident ? "resident" : "host") + " steps accumulating " +
+                               std::to_string(accumulation);
+      int refills = 0;
+      auto w = tensor({3}, {1, 2, 3});
+      const auto r = counting_array(refills, {3});
+      const auto loss = sum(w * r);
+      nn::SGD sgd({w}, 1.0f);
+      sgd.accumulation_steps = accumulation;
+      std::vector<float> expected = copied(w);
+      float summed = 0;
+      auto train = [&](auto &step, auto &&download) {
+        for (int call = 1; call <= 4; ++call) {
+          const float total = expected[0] + expected[1] + expected[2];
+          const float value = step();
+          download();
+          check(refills == call, what + ": one refill per call, including calls that only accumulate");
+          check(value == call * total, what + ": call " + std::to_string(call) + "'s loss reads its own refill");
+          summed += static_cast<float>(call);
+          if (call % accumulation == 0) {
+            for (float &v : expected) v -= summed;
+            summed = 0;
+          }
+          same_bits(w->values(), expected, what + ": call " + std::to_string(call) + "'s gradient reads its own refill");
+        }
+      };
+      if (resident) {
+        auto step = nn::compile_resident(sgd, loss, options);
+        train(step, [&] { step.download_state(); });
+      } else {
+        auto step = sgd.compile(loss, options);
+        train(step, [] {});
+      }
+    }
+  int refills = 0;
+  auto kernel = Kernel::compile(sum(counting_array(refills, {2})), options);
+  kernel.run();
+  kernel.run();
+  check(refills == 0, "a kernel from Kernel::compile never refills");
+}
+
 void linear_values() {
   nn::manual_seed(3);
   nn::Linear layer(4, 2);
@@ -1066,6 +1124,7 @@ int main(int argc, char **argv) {
     key_names_and_order();
     sequential_callables();
     training_modes();
+    resampled_inputs();
     linear_values();
     normal_values();
     embedding_values();
