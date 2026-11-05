@@ -362,6 +362,13 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same
   expressions; see [activations](operations.md#activations) for overflow, NaN
   and infinities.
+- `layer_norm(x, normalized_shape, weight = nullptr, bias = nullptr, eps = 1e-5)`
+  and `rms_norm(x, normalized_shape, weight = nullptr, eps = nullopt)` are
+  `torch.nn.functional.layer_norm` and `rms_norm` over the trailing axes that
+  `normalized_shape` names; `x` must end in those dimensions, and `weight` and
+  `bias`, when given, must have exactly that shape. See
+  [normalization](operations.md#normalization) for constant rows, overflow,
+  NaN and infinities.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow

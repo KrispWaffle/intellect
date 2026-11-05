@@ -20,6 +20,7 @@ from typing import Callable, NamedTuple
 
 try:
     import torch
+    import torch.nn.functional as F
 except ImportError as error:
     print(f"skipped: PyTorch is not importable ({error})")
     sys.exit(77)
@@ -55,6 +56,16 @@ def leaky_relu(negative_slope):
               forward_tolerance=FLOAT32_ULP_AT_1 / 2, gradient_tolerance=FLOAT32_ULP_AT_1 / 2)
 
 
+# The float64 reference would default to float64's epsilon.
+FLOAT32_EPS = torch.finfo(torch.float32).eps
+
+
+# A norm's gradient sums the row's direct, mean and variance paths.
+def norm(reference):
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=8 * FLOAT32_ULP_AT_1)
+
+
 OPS = {
     "gather": Op(lambda table, ids: take(table, ids, 0),
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
@@ -84,6 +95,18 @@ OPS = {
     "gelu": math_library(torch.nn.functional.gelu),
     "leaky_relu": leaky_relu(0.01),
     "leaky_relu_zero_slope": leaky_relu(0.0),
+    "layer_norm": norm(lambda x, w, b: F.layer_norm(x, [8], w, b)),
+    "layer_norm_two_axes_eps": norm(lambda x, w, b: F.layer_norm(x, [3, 4], w, b, 1e-3)),
+    "layer_norm_edges": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
+    "layer_norm_constant_rows": norm(lambda x, w, b: F.layer_norm(x, [7], w, b)),
+    "layer_norm_single": norm(lambda x, w, b: F.layer_norm(x.reshape(16, 1), [1], w, b)),
+    "layer_norm_plain": norm(lambda x: F.layer_norm(x, [5])),
+    "layer_norm_empty_batch": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
+    "rms_norm": norm(lambda x, w: F.rms_norm(x, [8], w, FLOAT32_EPS)),
+    "rms_norm_two_axes_eps": norm(lambda x, w: F.rms_norm(x, [3, 4], w, 1e-3)),
+    "rms_norm_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
+    "rms_norm_single": norm(lambda x, w: F.rms_norm(x.reshape(16, 1), [1], w, FLOAT32_EPS)),
+    "rms_norm_plain": norm(lambda x: F.rms_norm(x, [5], eps=FLOAT32_EPS)),
 }
 
 
