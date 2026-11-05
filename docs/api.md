@@ -669,10 +669,11 @@ library:
 - `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
   on a synthetic three-armed spiral and prints each model's accuracy and its
   decision regions as text. It needs no data.
-- `mnist.cpp` trains a two-layer MLP with `nn::Adam`. Run `examples/mnist DIR`
-  from the build directory with the four uncompressed MNIST IDX files in `DIR`
-  for one epoch and the test accuracy (about 95%). Without `DIR` it trains 10
-  steps on one random batch, which is what CTest runs.
+- `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
+  layers, with `nn::Adam`. Run `examples/mnist DIR` from the build directory
+  with the four uncompressed MNIST IDX files in `DIR` for one epoch and the
+  test accuracy (about 93%). Without `DIR` it trains 10 steps on one random
+  batch, which is what CTest runs.
 - `backends.cpp` emits one expression as C, LLVM IR, both assembly ABIs, and CUDA,
   each with and without optimization.
 - `ir.cpp` prints the internal graph and linearized IR before and after
