@@ -1,5 +1,6 @@
 #include "runtime/jit.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <chrono>
@@ -63,7 +64,7 @@ void backend(genType type, const JitOptions &opts) {
   auto empty = JitKernel::compile(tensor({0,3}, {}) + b, go, opts);
   equal(empty.run(), {}); empty.run_into({});
   auto dot = JitKernel::compile(matmul(tensor({0}, {}), tensor({0}, {})), go, opts);
-  equal(dot.run(), {0});
+  equal(run_poisoned(dot, "empty dot"), {0});
   auto nan = JitKernel::compile(mean(tensor({0}, {})), go, opts);
   check(std::isnan(nan.run().at(0)), "empty mean NaN");
   std::shared_ptr<Tensor> many = tensor({2}, {1,2});
@@ -105,6 +106,17 @@ int main(int argc, char **argv) {
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");
     check(entries(opts.work_root)==0, "backend module unload cleanup");
+    {
+      // Negative control: run() reports the expected zero for a kernel that
+      // writes nothing; run_poisoned must reject it.
+      auto noop = generate(matmul(tensor({0}, {}), tensor({0}, {})));
+      std::string params;
+      for (size_t i = 0; i < noop.bindings.size(); ++i) params += (i ? ", float *a" : "float *a") + std::to_string(i);
+      noop.source = "void " + noop.kernel_name + "(" + params + ") {}\n";
+      auto k = JitKernel::compile(std::move(noop), opts);
+      equal(k.run(), {0});
+      rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
+    }
     auto a=tensor({3}, {1,2,3});
     auto graph=a+tensor(2.0f);
     GenerateOptions go;

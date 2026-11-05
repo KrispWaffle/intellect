@@ -23,6 +23,8 @@ _capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / '
 _capture = importlib.util.module_from_spec(_capture_spec)
 _capture_spec.loader.exec_module(_capture)
 
+# Every numeric_cases() name; the `unit` test keeps this file in sync with the C++ corpus.
+NUMERIC_CASES = frozenset((ROOT / 'tests/support/numeric_case_names.txt').read_text().split())
 CALL_TIMINGS = ('allocation_ms', 'upload_ms', 'gpu_ms', 'download_ms', 'wall_ms')
 SUMMARY_TIMINGS = ('reference_ms', 'codegen_ms', 'compile_wall_ms', 'nvrtc_ms', 'module_load_ms',
                    *('first_' + key for key in CALL_TIMINGS), *CALL_TIMINGS)
@@ -192,7 +194,8 @@ def validate_plan(plan, policy, version=2):
         if stage['fused']:
             if version >= 3 and stage['compute_op'] == 'REDUCE':
                 assert stage['value_op'] in ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM',
-                                              'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT', 'ABS', 'TANH'), \
+                                              'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT', 'ABS', 'TANH',
+                                              'ERF'), \
                     'invalid fused reduction epilogue'
             else:
                 assert stage['value_op'] == 'ADD' and stage['compute_op'] == 'MATMUL', 'invalid fused stage'
@@ -349,7 +352,7 @@ def validate(directory, *, require_manifest=False):
             assert abs(statistics.median(float(s[column]) for s in selected) - values[column]) < 2e-9
     if config['verify_corpus']:
         corpus = read_csv(directory / 'corpus.csv')
-        names = {r['case'] for r in corpus}
+        names = NUMERIC_CASES
         if version == 1:
             keys = {(r['case'], r['optimize'], r['mode']) for r in corpus}
             complete = {(name, optimize, mode) for name in names for optimize in ('0', '1') for mode in modes}
@@ -635,10 +638,7 @@ class CpuArtifactTests(unittest.TestCase):
               'apart': ('reduce', [5, 6, 7], [0, 2])}
 
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='cpu-artifacts-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='cpu-artifacts-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         backends = ['c', 'llvm']
@@ -827,10 +827,7 @@ class CpuArtifactTests(unittest.TestCase):
 
 class ArtifactTests(unittest.TestCase):
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='artifacts-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='artifacts-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         self.config = {'schema_version': 1, 'status': 'passed', 'schedule': 'scalar', 'samples': 2,
@@ -1074,12 +1071,18 @@ class ScheduleArtifactTests(ArtifactTests):
                         self.raw.append({'case': name, 'path': policy, 'mode': mode, 'sample': str(sample),
                             **{key: '0.1' for key in CALL_TIMINGS}, 'wall_ms': str(sample + 1),
                             'order': str((k - sample) % len(schedules))})
-                    for optimize in ('0', '1'):
+        # The corpus checks every numeric case, not the timed workloads above.
+        for name in sorted(NUMERIC_CASES):
+            for policy in schedules:
+                for optimize in ('0', '1'):
+                    for mode in ('allocate', 'reuse'):
                         self.corpus.append({'case': name, 'schedule': policy, 'optimize': optimize, 'mode': mode,
-                            'output_elements': str(elements(output)), 'checked_runs': '2',
-                            'tiled_stages': str(plan['tiled_stages']), 'correctness': 'passed'})
+                            'output_elements': '1', 'checked_runs': '2',
+                            'tiled_stages': str(int(policy == 'tile16' and name.startswith('matmul_'))),
+                            'correctness': 'passed'})
                         if self.version >= 3:
-                            self.corpus[-1]['reduction_stages'] = str(plan['reduction_stages'])
+                            reduced = policy in ('scalar32-reduction', 'staged32-reduction')
+                            self.corpus[-1]['reduction_stages'] = str(int(reduced and name.startswith('reduce_')))
         self.config['corpus_configurations'] = len(self.corpus)
 
     def check(self, change=None):
@@ -1177,6 +1180,10 @@ class ScheduleArtifactTests(ArtifactTests):
 
     def test_corpus_per_schedule(self):
         self.rejects('every schedule', lambda c, s, r, k: (k.pop(), c.__setitem__('corpus_configurations', len(k))))
+        def skip_family(c, s, r, k):
+            k[:] = [row for row in k if not row['case'].startswith('gather_')]
+            c['corpus_configurations'] = len(k)
+        self.rejects('every schedule', skip_family)
         baseline = next(i for i, x in enumerate(self.corpus) if x['schedule'] == 'baseline')
         self.rejects('baseline corpus', lambda c, s, r, k: k[baseline].__setitem__('tiled_stages', '1'))
         def untiled(c, s, r, k):
@@ -1321,7 +1328,7 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 validate_plan(plan, policy, 3)
                 expected = 'scalar+bias' if policy in ('scalar-reduction', 'staged32-reduction') else 'cuda_reduction32x0+bias'
                 self.assertEqual(plan['stage_schedules'], expected)
-        for value_op in ('ABS', 'TANH'):
+        for value_op in ('ABS', 'TANH', 'ERF'):
             with self.subTest(value_op=value_op):
                 validate_plan(reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op,
                                              automatic=True), 'default', 3)
@@ -1454,9 +1461,7 @@ class ReductionArtifactTests(ScheduleArtifactTests):
 
 class CaptureArtifactTests(unittest.TestCase):
     def setUp(self):
-        work = ROOT / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='captures-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='captures-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
 
@@ -1730,10 +1735,7 @@ class CaptureArtifactTests(unittest.TestCase):
 
 class FreshnessTests(unittest.TestCase):
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='freshness-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='freshness-')
         self.addCleanup(self.temporary.cleanup)
         self.project = Path(self.temporary.name)
         self.build = self.project / 'build'
@@ -1764,7 +1766,7 @@ class FreshnessTests(unittest.TestCase):
             self.write(name, text, self.before)
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
-        spec = importlib.util.spec_from_file_location('capture_bench_test', root / 'examples/capture_cuda_bench.py')
+        spec = importlib.util.spec_from_file_location('capture_bench_test', ROOT / 'examples/capture_cuda_bench.py')
         self.capture = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.capture)
         self.capture.ROOT = self.project
@@ -1853,7 +1855,8 @@ class FreshnessTests(unittest.TestCase):
         cache += 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n'
         self.write('build/CMakeCache.txt', cache, self.before)
         self.exe.unlink()
-        self.exe = self.build / 'examples/Release/cuda_bench.exe'
+        # The capture looks for the host's executable name in the config directory.
+        self.exe = self.build / 'examples/Release' / self.exe.name
         self.library = self.build / 'Release/intellect_core.lib'
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
@@ -2028,7 +2031,7 @@ def main():
     parser.add_argument('--cc', type=Path, help='C compiler for --cpu-exe')
     parser.add_argument('--clang', type=Path, help='clang for --cpu-exe LLVM schedules; omitted runs C only')
     parser.add_argument('--unit-tests', action='store_true', help='run artifact/freshness controls without an executable or GPU')
-    parser.add_argument('--work-dir', type=Path)
+    parser.add_argument('--work-dir', type=Path, help='scratch root; --unit-tests puts every temporary directory here')
     parser.add_argument('--cli-only', action='store_true')
     parser.add_argument('--require', action='store_true')
     parser.add_argument('--gpu-timeout', type=int, default=1800,
@@ -2037,6 +2040,10 @@ def main():
     if args.gpu_timeout < 1:
         parser.error('--gpu-timeout must be positive')
     if args.unit_tests:
+        if args.work_dir is None:
+            parser.error('--unit-tests needs --work-dir')
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        tempfile.tempdir = str(args.work_dir.resolve())
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ArtifactTests)
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ScheduleArtifactTests))
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ReductionArtifactTests))

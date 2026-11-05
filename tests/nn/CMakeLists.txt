@@ -27,12 +27,37 @@ intellect_add_test(nn.detach TIMEOUT 300 LABELS nn jit schedule
 intellect_add_test_program(intellect_optimizer_state_tests STRICT_FP SOURCES optimizer_state_tests.cpp)
 intellect_test_work_dir(optimizer_state_work optimizer-state-work)
 intellect_add_test(nn.optimizer_state TIMEOUT 300 LABELS nn jit
-    COMMAND intellect_optimizer_state_tests --work-root "${optimizer_state_work}" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_optimizer_state_tests --work-root "${optimizer_state_work}" --cc "${INTELLECT_TEST_CC}"
+        ${nn_clang})
 
 intellect_add_test_program(intellect_learning_rate_tests STRICT_FP CUDA_TEST_HOOKS SOURCES learning_rate_tests.cpp)
 intellect_test_work_dir(learning_rate_work learning-rate-work)
 intellect_add_test(nn.learning_rate TIMEOUT 600 LABELS nn jit residency
     COMMAND intellect_learning_rate_tests --work-root "${learning_rate_work}" --cc "${INTELLECT_TEST_CC}")
+
+intellect_add_test_program(intellect_module_tests STRICT_FP SOURCES module_tests.cpp)
+intellect_test_work_dir(module_work module-work)
+intellect_add_test(nn.module TIMEOUT 600 LABELS nn jit
+    COMMAND intellect_module_tests --work-root "${module_work}" --cc "${INTELLECT_TEST_CC}")
+intellect_test_work_dir(pytorch_state_work pytorch-state-work)
+intellect_add_test(nn.pytorch_state TIMEOUT 600 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_state.py"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_state_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
+intellect_test_work_dir(pytorch_modules_work pytorch-modules-work)
+intellect_add_test(nn.pytorch_modules TIMEOUT 600 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_modules.py"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_modules_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+intellect_test_work_dir(pytorch_dropout_work pytorch-dropout-work)
+intellect_add_test(nn.pytorch_dropout TIMEOUT 600 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_dropout.py"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_dropout_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
 
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)

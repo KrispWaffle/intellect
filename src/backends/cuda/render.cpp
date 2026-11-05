@@ -89,6 +89,8 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
     return call("fabsf");
   case Op::TANH:
     return call("tanhf");
+  case Op::ERF:
+    return call("erff");
   default:
     throw std::logic_error("CUDA: no elementwise spelling for " + op_to_str(node.op));
   }
@@ -378,6 +380,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::SQRT:
     case Op::ABS:
     case Op::TANH:
+    case Op::ERF:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:

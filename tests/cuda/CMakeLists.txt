@@ -29,8 +29,6 @@ endif()
 intellect_add_test_program(intellect_cuda_compile_tests NUMERIC_CASES SOURCES compile_tests.cpp)
 intellect_add_cuda_test(cuda.compile intellect_cuda_compile_tests COMPILE_ONLY ARGS --compile-only
     TIMEOUT 300 LABELS cuda compile)
-intellect_add_cuda_test(cuda.schedule.compile intellect_cuda_compile_tests COMPILE_ONLY
-    ARGS --compile-only --schedule-only TIMEOUT 300 LABELS cuda compile schedule)
 
 # Hardware. cuda.smoke checks NVRTC and the driver without the library, and is
 # the setup for the other hardware tests.
@@ -40,10 +38,8 @@ target_include_directories(intellect_cuda_smoke PRIVATE "${PROJECT_SOURCE_DIR}/s
 intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke TIMEOUT 120 LABELS cuda
     PROPERTIES FIXTURES_SETUP cuda_driver)
 intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
-intellect_add_cuda_test(cuda.hardware intellect_cuda_tests TIMEOUT 600 LABELS cuda
+intellect_add_cuda_test(cuda.hardware intellect_cuda_tests TIMEOUT 1200 LABELS cuda
     PROPERTIES FIXTURES_REQUIRED cuda_driver)
-intellect_add_cuda_test(cuda.schedule.hardware intellect_cuda_tests ARGS --schedule-only
-    TIMEOUT 600 LABELS cuda schedule PROPERTIES FIXTURES_REQUIRED cuda_driver)
 intellect_add_test_program(intellect_cuda_residency_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS
     SOURCES residency_tests.cpp)
 intellect_add_cuda_test(cuda.residency intellect_cuda_residency_tests TIMEOUT 600

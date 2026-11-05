@@ -3,8 +3,9 @@
 intellect is a small tensor compiler in C++20. It supports elementwise math,
 broadcasting, matrix multiplication, reductions, activations, softmax and
 logsumexp, reshapes, transposes and gathers (embedding lookups), with
-reverse-mode gradients and optimizers for training. Run expressions as native
-code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
+reverse-mode gradients, modules, optimizers and PyTorch-compatible checkpoints
+for training. Run expressions as native code or optional CUDA, or generate C,
+LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
@@ -176,7 +177,10 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 ## Train a model
 
 `gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
-losses and optimizers on top. This trains a two-layer MLP like the one in
+losses and optimizers on top. `frontend/module.hpp` adds modules such as
+`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
+`nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
+like `torch.nn.Module` and switch dropout off with `eval()`. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
 
 ```cpp
@@ -184,27 +188,32 @@ losses and optimizers on top. This trains a two-layer MLP like the one in
 #include <cstdio>
 
 int main() {
-    auto l1 = nn::kaiming_uniform({784, 128});
-    auto l2 = nn::kaiming_uniform({128, 10});
+    nn::Sequential model{std::make_shared<nn::Linear>(784, 128), relu,
+                         std::make_shared<nn::Linear>(128, 10)};
     auto x = nn::rand({4, 1, 28, 28});
     auto y = tensor({4}, {2, 4, 3, 7});
-    auto logits = matmul(relu(matmul(flatten(x, 1), l1)), l2);
+    auto logits = model.forward(flatten(x, 1));
 
-    nn::Adam optim({l1, l2}, 0.001f);
+    nn::Adam optim(model.parameters(), 0.001f);
     auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y));
     for (int i = 0; i < 10; i++)
-        std::printf("%d %f\n", i, step()); // the loss falls from about 2.7
+        std::printf("%d %f\n", i, step()); // the loss falls from about 2.5
+    nn::save(model.state_dict(), "mlp.safetensors");
 }
 ```
 
 `compile()` builds every kernel once. Each `step()` reads the current inputs,
-updates `l1` and `l2` in place and returns the loss from before the update. To
-train on new data, write the next batch into `x->values()` and `y->values()`.
+updates the model's parameters in place and returns the loss from before the
+update. To train on new data, write the next batch into `x->values()` and
+`y->values()`. `nn::save` writes a safetensors file that
+`torch.nn.Sequential(Linear(784, 128), ReLU(), Linear(128, 10))` loads with
+`load_state_dict(safetensors.torch.load_file(...))`, and optimizer state saves
+the same way (see [modules and checkpoints](docs/api.md#modules)).
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
 and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
-`log`, `tanh`, `abs`, `clamp` and the shape operations. The assembly backend
-cannot run `exp`, `log` or `tanh`, or the softmax and activation functions built
-on them, so train with C, LLVM or CUDA.
+`log`, `tanh`, `erf`, `abs`, `clamp` and the shape operations. The assembly
+backend cannot run `exp`, `log`, `tanh` or `erf`, or the softmax and activation
+functions built on them, so train with C, LLVM or CUDA.
 
 Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
@@ -212,10 +221,10 @@ the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.
 `nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
 of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
-`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu` and
-`nn::gelu_tanh` follow PyTorch on infinities and NaN, and the `silu` and
-`gelu_tanh` gradients turn NaN at extreme finite inputs; see
-[activations](docs/operations.md#activations).
+`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu`,
+`nn::gelu`, `nn::gelu_tanh` and `nn::leaky_relu` follow PyTorch on infinities
+and NaN, and the `silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme
+finite inputs; see [activations](docs/operations.md#activations).
 
 ## JIT a function
 
@@ -353,8 +362,10 @@ the CPU otherwise, so they need no edits for your machine.
 - [viz.cpp](examples/viz.cpp): record rewrites, a tiled CUDA schedule, assembly
   and a few training steps, then serve the viewer (or write it with `viz out.html`).
 - [transformer.cpp](examples/transformer.cpp): train a small character-level
-  transformer on built-in text and generate from it. Pass `--cpu` or `--cuda`
-  to choose the device, or `--help` for model options.
+  transformer, built from `nn::Embedding`, `nn::LayerNorm`,
+  `nn::MultiheadAttention` and `nn::Linear`, on built-in text and generate from
+  it. Pass `--cpu` or `--cuda` to choose the device, or `--help` for model
+  options.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 
@@ -128,10 +129,13 @@ int main(int argc, char **argv) {
       options.native.work_root = work_root.empty() ? out / "jit" : work_root;
       auto kernel = Kernel::compile(rewritten(), options);
       check(kernel.generated().viz_id != 0, "Kernel::compile stamps the viz id");
-      auto values = kernel.run();
-      std::vector<float> into(values.size());
+      // sum(a @ b + 2 * bias, 1) on the host. The NaN fill fails a kernel
+      // that writes nothing, since NaN never compares equal.
+      const std::vector<float> expected{110, 173};
+      check(kernel.run() == expected, "traced run computes");
+      std::vector<float> into(expected.size(), std::numeric_limits<float>::quiet_NaN());
       kernel.run_into(into);
-      check(values == into && values.size() == 2, "traced runs still compute");
+      check(into == expected, "traced run_into computes");
     } else {
       std::puts("JIT checks skipped (no --cc)");
     }

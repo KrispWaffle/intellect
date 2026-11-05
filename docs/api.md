@@ -196,7 +196,7 @@ The function sees placeholder inputs while it is traced:
   constants of the trace.
 - On CPU, LLVM and ASM, outputs compile as separate kernels. By default a
   subexpression shared by two outputs runs once per output, the same tradeoff
-  as `Optimizer::compile`. `reuse_outputs` enables only the limited CPU
+  as `Optimizer::compile` with the LLVM or assembly backend. `reuse_outputs` enables only the limited CPU
   reduction reuse described above.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
@@ -323,7 +323,8 @@ outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
 a finite upstream gradient. As with `relu`, an infinite upstream gradient times
 the 0 mask gives NaN, where PyTorch gives 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
-PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
+PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
+`2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
@@ -348,13 +349,37 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 
 `frontend/nn.hpp` builds on it, in `namespace nn`:
 
-- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)` and
-  `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
-  seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
-  product of every dimension but the last, which is the input size for `x @ W`.
-- `sigmoid(x)`, `silu(x)` and `gelu_tanh(x)` (PyTorch's `gelu` with
-  `approximate="tanh"`). Their gradients come from the same expressions; see
-  [activations](operations.md#activations) for overflow, NaN and infinities.
+- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)`,
+  `normal(shape, mean = 0, std = 1)` and `kaiming_uniform(shape, a = 0.01)`
+  create ARRAY tensors. The sequence for a seed is the same on every platform,
+  except that `normal` applies Box-Muller in double to the same generator's
+  draws, so a math library whose double `log` or `cos` rounds differently can
+  change a value's last float32 bit. `normal` rejects a negative or NaN `std`.
+  `kaiming_uniform` takes `fan_in` as the product of every dimension but the
+  last, which is the input size for `x @ W`.
+- `sigmoid(x)`, `silu(x)`, `gelu(x)` (PyTorch's default `gelu`, built on
+  `erf`), `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`) and
+  `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same
+  expressions; see [activations](operations.md#activations) for overflow, NaN
+  and infinities.
+- `layer_norm(x, normalized_shape, weight = nullptr, bias = nullptr, eps = 1e-5)`
+  and `rms_norm(x, normalized_shape, weight = nullptr, eps = nullopt)` are
+  `torch.nn.functional.layer_norm` and `rms_norm` over the trailing axes that
+  `normalized_shape` names; `x` must end in those dimensions, and `weight` and
+  `bias`, when given, must have exactly that shape. See
+  [normalization](operations.md#normalization) for constant rows, overflow,
+  NaN and infinities.
+- `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
+  training with `0 < p < 1` it returns `x * mask`, where `mask` is a new ARRAY
+  of `x`'s shape holding 0 with probability `p` and `1 / (1 - p)` otherwise,
+  drawn from the `manual_seed` generator. The scale is PyTorch's float32
+  `1 / float(1 - p)`, but the masks come from intellect's generator, not
+  PyTorch's. The mask's `resample` draws again, so every optimizer step call
+  masks anew (see below), while a kernel from `Kernel::compile` or a `jit`
+  replay keeps the mask drawn when the graph was built. As in PyTorch,
+  `p = 1` gives `x * 0`, so NaN and infinities become NaN, and `p = 0` or
+  `training = false` returns `x` itself. `p` outside `[0, 1]` throws
+  `std::invalid_argument`.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -384,10 +409,13 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   Adam's update to the decayed value. As in PyTorch, `weight_decay` 0 skips the
   factor and steps exactly like Adam. It shares Adam's moments, step count,
   `steps()` and accessors. `weight_decay` must be nonnegative.
-- `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)` and
-  `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` return the learning
+- `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)`,
+  `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` and
+  `step_lr(base_lr, step, step_size, gamma = 0.1)` return the learning
   rate after `step` completed updates. They are the closed forms of PyTorch's
-  `LinearLR` and `CosineAnnealingLR`, computed in double. Assign the result to
+  `LinearLR`, `CosineAnnealingLR` and `StepLR`, computed in double. `step_lr`
+  is `base_lr * gamma^(step / step_size)` with integer division, so the rate
+  drops by `gamma` every `step_size` updates. Assign the result to
   `optim.lr` before each step. A warmup followed by cosine annealing, like
   `SequentialLR(LinearLR, CosineAnnealingLR, milestones=[warmup])`, is
   `step < warmup ? linear_lr(lr, step, warmup, f) : cosine_annealing_lr(lr, step - warmup, t_max)`.
@@ -416,8 +444,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 `optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
 step: it computes the loss, every gradient and every update, writes the new
 parameters (and Adam's moments) into the parameters' own storage, and returns
-the loss from before the update. Kernels read inputs on every call, so you feed
-a batch by writing into its tensor's `values()` between steps:
+the loss from before the update. Each call reads the current input values, so
+you feed a batch by writing into its tensor's `values()` between steps:
 
 ```cpp
 auto l1 = nn::kaiming_uniform({784, 128});
@@ -434,27 +462,45 @@ for (int i = 0; i < steps; i++) {
 }
 ```
 
-The step is a set of single-output kernels compiled once: one for the loss,
-one per gradient, one for the clipping scale when clipping is on, and one per
-updated buffer (Adam has three per parameter, SGD with momentum two, and
-accumulation adds one gradient sum per parameter).
-Each gradient kernel recomputes the forward pass it needs. Update kernels write
-into separate buffers that are copied into the parameters after every update
-ran, because a kernel's output may not alias its inputs. The learning rate and
-Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
-change the next update without recompiling, including with `compile_resident`.
+An input can also refill itself. When an ARRAY tensor's `resample` member is
+set (`std::function<void(std::span<float>)>`), every step call runs
+`resample(values())` once before it computes anything, so the call's loss,
+gradients and updates read one draw and the next call draws again. Calls that
+only accumulate draw too, as each PyTorch forward does, and so does every call
+of a resident session, which uploads the new values. After a call the array
+holds the values that call used. Neither a kernel from `Kernel::compile` nor
+a `jit` replay calls `resample`.
+
+On the CPU with the C backend, the default, the step compiles as one program.
+The loss, the gradients and the updates share one forward pass. Each call runs
+the program on the host arrays in place, without copying them, and writes the
+updated values back after the whole program has run. With the LLVM or
+assembly backend, or on CUDA, the step is a set of single-output kernels
+instead: one for the loss, one per gradient, one for the clipping scale when
+clipping is on, and one per updated buffer (Adam has three per parameter, SGD
+with momentum two, and accumulation adds one gradient sum per parameter).
+Each gradient kernel recomputes the forward pass it needs. On every path, the
+step copies new values into the parameters only after it has computed every
+update, so each update reads the old state. The learning rate and Adam's bias
+corrections are scalar inputs.
+Set `optim.lr` between calls to change the next update without recompiling,
+including with `compile_resident`.
 Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
-rejected before execution. Failed built-in Adam updates leave parameters,
-moments and step count unchanged.
-`CompileOptions` apply to every kernel, so
+rejected before execution. A subclass's `before_update()` runs before the step
+reads any array. The step checks the shape and storage of every array it reads
+or writes before the hook and again after it, so a step rejected for an array
+changed before the call does not run the hook. Failed built-in Adam updates
+leave parameters, moments and step count unchanged.
+`CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.
 
-For shared forward computation and persistent device state, opt into
+For persistent state, and for a shared forward pass on CUDA, opt into
 `nn::compile_resident(optim, loss, options)`. It compiles loss, gradients and
-updates together and keeps parameters and Adam moments in owned buffers.
+updates together and keeps parameters and Adam moments in owned buffers, so
+they are not copied on every call.
 Call `download_state()` to export a host checkpoint and `upload_state()` to
 restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps
@@ -462,6 +508,285 @@ using the same optimizer until it is destroyed. See
 [resident training](resident-training.md) for lifecycle, supported options
 and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
 available.
+
+### Modules
+
+`frontend/module.hpp` collects a model's parameters the way `torch.nn.Module`
+does, so an optimizer takes `model.parameters()` instead of a hand-written list:
+
+```cpp
+nn::Sequential model{std::make_shared<nn::Linear>(784, 128), relu,
+                     std::make_shared<nn::Linear>(128, 10)};
+auto x = zeros({128, 784});
+auto y = zeros({128});
+nn::Adam optim(model.parameters(), 0.001f);
+auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), y));
+```
+
+- `nn::Linear(in, out, bias = true)` is `torch.nn.Linear`: `weight` is
+  `[out, in]`, `bias` is `[out]` (null without bias), and `forward(x)` is
+  `x @ weight^T + bias` over the last axis of `x`. Both start uniform in
+  `+-1/sqrt(in)`, PyTorch's distribution, drawn with `nn::uniform`, so
+  `nn::manual_seed` repeats them but the values differ from PyTorch's.
+  `in` 0 gives an empty weight and a zero bias.
+- `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
+  without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
+  `weight` is `[num_embeddings, embedding_dim]` and starts N(0, 1), drawn with
+  `nn::normal`. `forward(ids)` takes float ids of any shape, a scalar included,
+  and returns `ids.shape + [embedding_dim]`; its gradient sums the rows of
+  repeated ids. An id outside `[0, num_embeddings)`, which PyTorch rejects,
+  gives a row of NaN, because kernels have no error channel (see
+  [gather](operations.md#gather)).
+- `nn::LayerNorm(normalized_shape, eps = 1e-5, elementwise_affine = true, bias = true)`
+  and `nn::RMSNorm(normalized_shape, eps = nullopt, elementwise_affine = true)`
+  are `torch.nn.LayerNorm` and `torch.nn.RMSNorm`, applying `nn::layer_norm`
+  and `nn::rms_norm`. `normalized_shape` is an `int` or a `std::vector<int>`,
+  such as `nn::LayerNorm({4, 5})`. `weight` starts at ones and LayerNorm's
+  `bias` at zeros, both shaped `normalized_shape`. As in PyTorch, without
+  `elementwise_affine` there are no parameters, and LayerNorm without `bias`
+  has `weight` only. `eps` nullopt is float32's epsilon, PyTorch's default for
+  float32 input.
+- `nn::Sequential{layers...}` applies its layers in order. A layer is a module
+  with a unary `forward`, held by `shared_ptr`, or any other callable from
+  `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
+  `nn::gelu`, or a lambda, which supplies extra arguments, as in
+  `[](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
+  takes the next index, so the model above has PyTorch's keys `0.weight`,
+  `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
+  a callable captures are not in `parameters()` or `state_dict()`.
+- `nn::Dropout(p = 0.5)` is `torch.nn.Dropout`: `forward(x)` is
+  `nn::dropout(x, p, is_training())`, so each `forward` in training mode makes
+  its own mask and one in evaluation mode returns `x`. It has no parameters but
+  takes its index, so `Sequential{Linear, relu, Dropout, Linear}` has the keys
+  `0.*` and `3.*`, as in PyTorch.
+- `nn::MultiheadAttention(embed_dim, num_heads, dropout = 0, bias = true, batch_first = false)`
+  is `torch.nn.MultiheadAttention` with `kdim` and `vdim` equal to `embed_dim`
+  (E), and without `add_bias_kv`, `add_zero_attn` or `key_padding_mask`. Its
+  keys are PyTorch's. `in_proj_weight` `[3E, E]` holds the query, key and
+  value projections in that order and starts xavier-uniform. `in_proj_bias`
+  `[3E]` starts at zeros, and so does the bias of the child `out_proj`, a
+  `Linear(E, E)`. Without `bias` there are neither biases. `embed_dim` must be
+  a positive multiple of `num_heads`, and `dropout` must be in `[0, 1]`, or the
+  constructor throws `std::invalid_argument`. PyTorch checks `dropout` only
+  when a training-mode forward uses it.
+
+  `forward(query, key, value, attn_mask = nullptr, is_causal = false)` returns
+  the attention output alone, as PyTorch does with `need_weights=False`.
+  `query` is `[L, E]` unbatched, or `[L, N, E]` batched (`[N, L, E]` with
+  `batch_first`). `key` and `value` have one shape, with `S` in place of `L`.
+  Each head's scores are `q k^T / sqrt(E / num_heads)`. A float `attn_mask`
+  `[L, S]` is added to the scores, and `is_causal` adds `-inf` where a key
+  comes after its query, so query `i` sees keys `0` to `i`, as in PyTorch.
+  PyTorch requires the causal `attn_mask` beside `is_causal` and then ignores
+  it. intellect needs no mask and adds one if you pass it. A query whose
+  scores are all `-inf` attends to nothing, so its row before `out_proj` is
+  zero and its gradient stays finite, as in PyTorch with `need_weights=False`.
+  PyTorch's default, `need_weights=True`, gives NaN for that row. With no keys,
+  every output row is `out_proj`'s bias. In training mode the attention
+  weights pass through `nn::dropout`, so an optimizer step draws a new mask on
+  each call. A 3-D `attn_mask`, a boolean mask and the attention weights as an
+  output are not supported. `MultiheadAttention` takes three inputs, so it
+  cannot be a `Sequential` layer, as in PyTorch.
+- Your own module derives from `nn::Module` and registers its parameters and
+  children, usually as member initializers:
+
+  ```cpp
+  struct Mlp : nn::Module {
+    std::shared_ptr<nn::Linear> hidden = register_module("hidden", std::make_shared<nn::Linear>(4, 8));
+    TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
+    std::shared_ptr<nn::Linear> out = register_module("out", std::make_shared<nn::Linear>(8, 3));
+    TensorPtr forward(const TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
+  };
+  ```
+
+  Parameters must be ARRAY tensors. Names must be nonempty, contain no `.` and
+  be unique among a module's parameters and children; anything else throws
+  `std::invalid_argument`. Modules are neither copyable nor movable, and
+  children are shared.
+- `model.train(mode = true)` and `model.eval()` set training mode (the
+  default) or evaluation mode on a module and every descendant, and
+  `is_training()` reads it, as in PyTorch. A module reads its mode when
+  `forward` builds the graph, so a change applies only to graphs built
+  afterwards. Build an evaluation graph after `eval()`.
+
+`named_parameters()` lists a module's own parameters in registration order,
+then each child's under `<child>.`, recursively, which is PyTorch's order
+(`scale`, then `hidden.weight`, `hidden.bias`, `out.weight`, `out.bias` above).
+A tensor registered under two names, as in weight tying, appears once, under
+its first name, and so does a module used twice. `parameters()` is the same
+list without names. `state_dict()` maps every name, tied ones included, to the
+live parameter tensor.
+
+`load_state_dict(dict, strict = true)` copies the values into the existing
+parameter storage, so steps compiled earlier and the optimizer see them. A
+value whose shape differs from its parameter's always throws
+`std::invalid_argument`. With `strict`, so do missing and unexpected keys;
+without it they are returned as `nn::IncompatibleKeys{missing_keys,
+unexpected_keys}` and every other key is loaded. Everything is checked before
+anything is copied, so after a throw every parameter is unchanged. PyTorch
+checks as it copies and can leave part of a strict load applied. Every value
+is read as it was before the load, so a dict that holds the module's own
+tensors under other names, such as two layers swapped, swaps them.
+
+`nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
+`p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
+nonzero value in intellect's masks. Given the masks intellect drew, PyTorch
+reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
+ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
+resident session, and the eval-mode logits of its own `nn.Dropout`, within
+`rtol=1e-5, atol=5e-7`. PyTorch's `nn.MultiheadAttention` drops attention
+weights with the same fraction and scale, and a PyTorch reference that
+multiplies its attention weights by the mask intellect drew reproduces the
+training-mode output and gradients of `MultiheadAttention(8, 2, 0.3)`. Like
+`nn.pytorch_state`, it exits 77 without `torch` or `safetensors`.
+
+### Checkpoint files
+
+`frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to
+float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
+`nn::save(dict, path)` writes it as a
+[safetensors](https://huggingface.co/docs/safetensors) file and
+`nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
+`-0`, infinities, rank-0 and empty tensors. The files open with
+`safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
+open with `nn::load`, as long as every tensor is float32. Neither holds the
+file in memory: `save` writes each tensor from its own storage and `load`
+reads each into its new storage. `save` writes a temporary file beside `path`
+and renames it over `path` once it is complete, so a save that fails leaves
+the previous file whole. `load` rejects any
+other dtype with an error naming the tensor and its dtype; convert such tensors
+with `.float()` before saving. It also rejects a name repeated in the header or
+in any object inside it, such as two `dtype` keys in one tensor's entry, data
+offsets that overlap, leave a hole, disagree with the shape or run past the end
+of the file, and a header length past the end of the file. It ignores
+`__metadata__`, which `save` never writes. `save` rejects a name that is not
+valid UTF-8, which the format requires, and names it with its bytes escaped.
+These are `std::invalid_argument`; a file that cannot be opened, read or
+written throws `std::runtime_error`.
+
+### Optimizer state
+
+`optim.state_dict()` and `optim.load_state_dict(dict)` save and restore a
+built-in `SGD`, `Adam` or `AdamW`. The keys are `torch.optim`'s
+`state_dict()` for one parameter group, flattened with dots, where `i` is a
+parameter's position in the optimizer's list:
+
+| optimizer | `state.<i>.*` | `param_groups.0.*` |
+|---|---|---|
+| `Adam`, `AdamW` | `step` (rank 0), `exp_avg`, `exp_avg_sq` | `params`, `lr`, `betas` (`[2]`), `eps`, `weight_decay` (0 for `Adam`) |
+| `SGD` | `momentum_buffer`, when momentum is nonzero | `params`, `lr`, `momentum`, `dampening` (always 0), `weight_decay`, `nesterov` (0 or 1) |
+
+`params` is PyTorch's list of parameter indices, `[0, 1, ..., n - 1]` as floats.
+
+A checkpoint is the model's dict and the optimizer's dict:
+
+```cpp
+nn::save(model.state_dict(), "model.safetensors");
+nn::save(optim.state_dict(), "optim.safetensors");
+// Later, with the same model and optimizer settings:
+model.load_state_dict(nn::load("model.safetensors"));
+optim.load_state_dict(nn::load("optim.safetensors"));
+```
+
+Training resumed from it continues bit for bit like a run that never stopped,
+with `Optimizer::compile` or `compile_resident`, and steps compiled before the
+load train from the loaded values. `nn.module` checks this for every optimizer.
+Where intellect differs from PyTorch:
+
+- `state_dict()` always returns the full state: before the first update the
+  step count is 0 and the buffers are zero, where PyTorch has no state entries.
+  It returns copies, so later steps do not change a saved dict.
+- `load_state_dict()` accepts a dict without `state.*` keys, which PyTorch
+  saves before the first step, as fresh state. A dict with some but not all
+  state keys throws `std::invalid_argument`, as do a `params` list for a
+  different number of parameters (which PyTorch also rejects, with or without
+  state), a shape mismatch, step counts that differ between parameters or are
+  not nonnegative integers, and missing or unexpected keys.
+- It restores `lr`, as PyTorch does. The other hyperparameters are compiled
+  into the kernels, so a value different from the optimizer's throws
+  `std::invalid_argument` naming the key, where PyTorch overwrites it. Build the
+  optimizer with the saved settings.
+- It checks the whole dict before it copies anything into the existing state
+  arrays, so after a throw the state is unchanged.
+- Both throw `std::logic_error` while gradients are accumulating
+  (`microsteps() != 0`). The accumulated sums are not part of the state, as
+  PyTorch keeps them in `.grad`; save after the update.
+- Custom subclasses of `nn::Optimizer` throw `std::logic_error`.
+
+PyTorch's optimizer `state_dict()` nests its state, so convert it to and from
+the flat keys. `nn.pytorch_state` runs this code:
+
+```python
+import torch
+
+def flatten_optimizer(optimizer):
+    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    state_dict = optimizer.state_dict()
+    (group,) = state_dict["param_groups"]
+    # Only recent torch records decoupled_weight_decay in the group.
+    decoupled = isinstance(optimizer, torch.optim.AdamW) or group.get("decoupled_weight_decay")
+    if group.get("maximize") or group.get("amsgrad") or (
+            "betas" in group and group["weight_decay"] and not decoupled):
+        raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
+    names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
+        "lr", "momentum", "dampening", "weight_decay", "nesterov"]
+    flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names + ["params"]}
+    for index, state in state_dict["state"].items():
+        for name, value in state.items():
+            flat[f"state.{index}.{name}"] = torch.as_tensor(value, dtype=torch.float32).detach().clone()
+    return flat
+
+
+def unflatten_optimizer(flat, optimizer):
+    """intellect's flat keys as a state_dict for optimizer.load_state_dict()."""
+    template = optimizer.state_dict()
+    (group,) = template["param_groups"]
+    state = {}
+    for key, value in flat.items():
+        kind, index, name = key.split(".", 2)
+        if kind == "state":
+            state.setdefault(int(index), {})[name] = value
+        elif name == "betas":
+            group[name] = tuple(value.tolist())
+        elif name == "nesterov":
+            group[name] = bool(value)
+        elif name == "params":
+            group[name] = [int(index) for index in value.tolist()]
+        else:
+            group[name] = value.item()
+    return {"state": state, "param_groups": [group]}
+```
+
+```python
+from safetensors.torch import load_file, save_file
+
+save_file(model.state_dict(), "model.safetensors")
+save_file(flatten_optimizer(optimizer), "optim.safetensors")
+# Or, from files intellect saved:
+model.load_state_dict(load_file("model.safetensors"))
+optimizer.load_state_dict(unflatten_optimizer(load_file("optim.safetensors"), optimizer))
+```
+
+PyTorch's `Adam` with nonzero `weight_decay` adds `weight_decay * p` to the
+gradient, which intellect does not implement, so the converter rejects it
+rather than let it load into an `AdamW`, whose keys are the same. It takes the
+optimizer rather than its `state_dict()` because only recent torch records
+`decoupled_weight_decay` in the group; older torch is told apart by class.
+`nn.pytorch_state` trains `torch.nn.Sequential(Linear(4, 8), ReLU(),
+Linear(8, 3))` with SGD (momentum with weight decay, and Nesterov), Adam and
+AdamW in float32. intellect loads PyTorch's files after 3 steps and trains 4
+more, and PyTorch loads intellect's files and trains 4 more. Every model
+tensor, optimizer tensor and loss matches PyTorch within `rtol=1e-5,
+atol=5e-7`, and so does training from a PyTorch optimizer saved before its
+first step. The test exits 77 when the configured Python
+(`INTELLECT_TORCH_PYTHON`) lacks `safetensors` or `torch` 2.3 or later.
+
+During a resident session, call `download_state()` before saving. An optimizer
+`state_dict()` after a resident step without it throws `std::logic_error`; the
+model's `state_dict()` cannot tell and returns the host parameters from the
+last checkpoint. The optimizer's `load_state_dict()` throws `std::logic_error`
+while a session owns its state and leaves the state unchanged: destroy the
+session, load, then compile a new one.
 
 ## Examples
 
@@ -477,10 +802,11 @@ library:
 - `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
   on a synthetic three-armed spiral and prints each model's accuracy and its
   decision regions as text. It needs no data.
-- `mnist.cpp` trains a two-layer MLP with `nn::Adam`. Run `examples/mnist DIR`
-  from the build directory with the four uncompressed MNIST IDX files in `DIR`
-  for one epoch and the test accuracy (about 95%). Without `DIR` it trains 10
-  steps on one random batch, which is what CTest runs.
+- `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
+  layers, with `nn::Adam`. Run `examples/mnist DIR` from the build directory
+  with the four uncompressed MNIST IDX files in `DIR` for one epoch and the
+  test accuracy (about 93%). Without `DIR` it trains 10 steps on one random
+  batch, which is what CTest runs.
 - `backends.cpp` emits one expression as C, LLVM IR, both assembly ABIs, and CUDA,
   each with and without optimization.
 - `ir.cpp` prints the internal graph and linearized IR before and after

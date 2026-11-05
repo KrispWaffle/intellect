@@ -5,7 +5,7 @@ and input gradients, recomputes them with the PyTorch reference in OPS, and
 fails when an error exceeds that op's tolerance. Errors are
 |intellect - torch| / max(1, |torch|), the nn_tests convention. NaN must match
 NaN and infinities must match exactly, or the error is infinite. Exits 77 when
-PyTorch cannot be imported. To add an op, add a case to pytorch_cases.cpp and
+PyTorch cannot be imported or is older than 2.14. To add an op, add a case to pytorch_cases.cpp and
 its reference here; a case without a reference, or a reference without a case,
 fails.
 """
@@ -13,14 +13,21 @@ fails.
 import argparse
 import json
 import math
+import struct
 import subprocess
 import sys
 from typing import Callable, NamedTuple
 
 try:
     import torch
+    import torch.nn.functional as F
 except ImportError as error:
     print(f"skipped: PyTorch is not importable ({error})")
+    sys.exit(77)
+# Before 2.14, torch gives clamp a gradient of 1 at a value equal to a bound;
+# intellect, like torch 2.14 and later, gives 0.
+if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 14):
+    print(f"skipped: torch {torch.__version__} is older than 2.14, whose clamp gradient these cases expect")
     sys.exit(77)
 
 
@@ -41,6 +48,34 @@ FLOAT32_ULP_AT_1 = 2.0 ** -23
 def math_library(reference, ulps=4):
     return Op(reference, forward_tolerance=ulps * FLOAT32_ULP_AT_1,
               gradient_tolerance=ulps * FLOAT32_ULP_AT_1)
+
+
+def float32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def leaky_relu(negative_slope):
+    # PyTorch's float32 kernel rounds the slope to float32. Each value is then
+    # one float32 product, which a correct rounding keeps within half an ulp.
+    return Op(lambda x: torch.nn.functional.leaky_relu(x, float32(negative_slope)),
+              forward_tolerance=FLOAT32_ULP_AT_1 / 2, gradient_tolerance=FLOAT32_ULP_AT_1 / 2)
+
+
+# The float64 reference would default to float64's epsilon.
+FLOAT32_EPS = torch.finfo(torch.float32).eps
+
+
+def norm(reference):
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=8 * FLOAT32_ULP_AT_1)
+
+
+def constant_rows(reference):
+    # The input gradient of a row whose variance is 0 or far below eps is about
+    # (g - mean(g)) / sqrt(eps), so the float32 rounding of g, about an ulp at
+    # 1, is amplified by 1 / sqrt(eps).
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=FLOAT32_ULP_AT_1 / math.sqrt(1e-5))
 
 
 OPS = {
@@ -65,9 +100,33 @@ OPS = {
     "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
                            gradient_tolerance=0.0),
     "tanh": math_library(torch.tanh, ulps=1),
+    "erf": math_library(torch.erf, ulps=1),
     "sigmoid": math_library(torch.sigmoid, ulps=2),
     "silu": math_library(torch.nn.functional.silu),
     "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
+    "gelu": math_library(torch.nn.functional.gelu),
+    "leaky_relu": leaky_relu(0.01),
+    "leaky_relu_zero_slope": leaky_relu(0.0),
+    "layer_norm": norm(lambda x, w, b: F.layer_norm(x, [8], w, b)),
+    "layer_norm_two_axes_eps": norm(lambda x, w, b: F.layer_norm(x, [3, 4], w, b, 1e-3)),
+    "layer_norm_edges": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
+    "layer_norm_constant_rows": constant_rows(lambda x, w, b: F.layer_norm(x, [7], w, b)),
+    "layer_norm_constant_edges": constant_rows(lambda x, w, b: F.layer_norm(x, [4], w, b)),
+    "layer_norm_single": norm(lambda x, w, b: F.layer_norm(x.reshape(16, 1), [1], w, b)),
+    "layer_norm_plain": norm(lambda x: F.layer_norm(x, [5])),
+    "layer_norm_empty_batch": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
+    "rms_norm": norm(lambda x, w: F.rms_norm(x, [8], w, FLOAT32_EPS)),
+    "rms_norm_two_axes_eps": norm(lambda x, w: F.rms_norm(x, [3, 4], w, 1e-3)),
+    "rms_norm_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
+    "rms_norm_constant_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
+    "rms_norm_single": norm(lambda x, w: F.rms_norm(x.reshape(16, 1), [1], w, FLOAT32_EPS)),
+    "rms_norm_plain": norm(lambda x: F.rms_norm(x, [5], eps=FLOAT32_EPS)),
+    "dropout_p1": Op(lambda x: torch.nn.functional.dropout(x, 1.0), forward_tolerance=0.0,
+                     gradient_tolerance=0.0),
+    "dropout_p0": Op(lambda x: torch.nn.functional.dropout(x, 0.0), forward_tolerance=0.0,
+                     gradient_tolerance=0.0),
+    "dropout_eval": Op(lambda x: torch.nn.functional.dropout(x, 0.5, training=False),
+                       forward_tolerance=0.0, gradient_tolerance=0.0),
 }
 
 

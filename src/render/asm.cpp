@@ -332,6 +332,7 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     case Op::EXP:
     case Op::LOG:
     case Op::TANH:
+    case Op::ERF:
       throw std::runtime_error("codegen: the x86 assembly backend does not "
                                "support " + op_to_str(u->op) +
                                "; use the C or LLVM backend");

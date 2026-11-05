@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check optimizer trajectories against float32 PyTorch; exits 77 without PyTorch.
+"""Cross-check optimizer trajectories against float32 PyTorch; exits 77 without PyTorch 2.3.
 
 The exact checks in optimizer_trajectory_tests are the main gate. This replays
 each case with torch.optim from the same initial weights and batches and
@@ -63,9 +63,11 @@ def optimizer(torch, config, parameters):
 
 
 def scheduler(torch, config, optim):
+    schedulers = torch.optim.lr_scheduler
+    if config["step_size"]:
+        return schedulers.StepLR(optim, step_size=config["step_size"], gamma=float32(config["gamma"]))
     if not config["t_max"]:
         return None
-    schedulers = torch.optim.lr_scheduler
     warmup = schedulers.LinearLR(optim, start_factor=float32(config["start_factor"]), end_factor=1.0,
                                  total_iters=config["warmup"])
     cosine = schedulers.CosineAnnealingLR(optim, T_max=config["t_max"], eta_min=float32(config["eta_min"]))
@@ -173,6 +175,9 @@ def main(argv=None):
         import torch
     except ImportError as error:
         print(f"PyTorch unavailable, skipping: {error}")
+        return 77
+    if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 3):
+        print(f"skipped: torch {torch.__version__} is older than 2.3, the first whose SGD takes fused=False")
         return 77
     configure(torch)
     cases = json.loads(subprocess.run([str(args.exe), "--list"], capture_output=True, text=True,
