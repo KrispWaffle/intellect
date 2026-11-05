@@ -1,8 +1,9 @@
 # intellect
 
 intellect is a small tensor compiler in C++20. It supports elementwise math,
-broadcasting, matrix multiplication, reductions, reshapes and transposes, with
-reverse-mode gradients and optimizers for training. Run expressions as native
+broadcasting, matrix multiplication, reductions, reshapes, transposes and
+gathers (embedding lookups), with reverse-mode gradients and optimizers for
+training. Run expressions as native
 code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
@@ -399,7 +400,8 @@ tile16 schedules for eligible matmul stages.
 ## Documentation
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
-  reduction axes, math and shape operations, empty tensors, and float32 rules.
+  gather, reduction axes, math and shape operations, empty tensors, and float32
+  rules.
 - [API reference](docs/api.md): buffer bindings, JIT ownership, gradients and
   training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains and CMake options.

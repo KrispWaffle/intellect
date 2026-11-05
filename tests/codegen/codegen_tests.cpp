@@ -830,7 +830,35 @@ static size_t index_of(Linearizer &lin, Op op) {
   return lin.iops.size();
 }
 
+static Linearizer indexed_program(int bound) {
+  auto lin = valid_program();
+  auto a = find_op(lin, Op::LOAD), b = find_op(lin, Op::LOAD, 1);
+  auto row = std::make_shared<IOp>();
+  row->op = Op::INDEX;
+  row->dtype = Dtype::INT;
+  row->arg = bound;
+  row->src = {a};
+  lin.iops.insert(lin.iops.begin() + index_of(lin, Op::LOAD) + 1, row);
+  lin.stage_specs.at(0).instruction_end++;
+  b->src[1] = row;
+  renumber(lin);
+  return lin;
+}
+
 static void test_ir_validation() {
+  for (int bound : {1, 4}) {
+    auto lin = indexed_program(bound);
+    try {
+      CodegenC().generate(lin, "k");
+      CodegenLLVM().generate(lin, "k");
+      CodegenX86().generate(lin, "k");
+      CodegenCUDA().generate(lin, "k");
+      check(true, "ir: renderers accept a load at INDEX bound " + std::to_string(bound));
+    } catch (const std::exception &e) {
+      check(false, "ir: load at INDEX bound " + std::to_string(bound) +
+                       " rejected: " + e.what());
+    }
+  }
   {
     auto lin = valid_program();
     check(find_op(lin, Op::LOOP) && find_op(lin, Op::ENDLOOP) &&
@@ -941,6 +969,36 @@ static void test_ir_validation() {
          store->src[2] = find_op(l, Op::LOOP);
        }},
       {"no globals", [](Linearizer &l) { l.iops.clear(); }},
+      {"INDEX bound past the buffer it indexes",
+       [](Linearizer &l) { l = indexed_program(5); }},
+      {"INDEX without a positive bound",
+       [](Linearizer &l) { l = indexed_program(0); }},
+      {"INDEX bound past 2^24",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->arg = max_gather_rows + 1;
+       }},
+      {"INDEX of an int",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->src[0] = find_op(l, Op::LOOP);
+       }},
+      {"INDEX with dtype float",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->dtype = Dtype::FLOAT;
+       }},
+      {"ITOF of a float",
+       [](Linearizer &l) {
+         auto add = find_op(l, Op::ADD);
+         add->op = Op::ITOF;
+         add->src.pop_back();
+       }},
+      {"stored INDEX",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::STORE)->src[2] = find_op(l, Op::INDEX);
+       }},
   };
   for (auto &[name, mutate] : mutations) {
     std::vector<std::pair<std::string, std::function<void(const Linearizer &)>>>
@@ -995,6 +1053,10 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::PERMUTE:
   case Op::EXPAND:
   case Op::DETACH:
+  case Op::GATHER:
+  case Op::SCATTER_ADD:
+  case Op::INDEX:
+  case Op::ITOF:
     return 0;
   }
   return std::nullopt;
@@ -1054,6 +1116,17 @@ static void test_renderer_op_coverage() {
                   what + " names the C and LLVM backends");
         }
       }
+    }
+    auto converted = indexed_program(4);
+    auto add = find_op(converted, Op::ADD);
+    add->op = Op::ITOF;
+    add->src = {find_op(converted, Op::INDEX)};
+    try {
+      std::string source = r.render(converted);
+      check(source != division && !contains(source, r.division),
+            "coverage: " + r.name + " INDEX and ITOF are not rendered as DIV");
+    } catch (const std::exception &e) {
+      check(false, "coverage: " + r.name + " INDEX and ITOF render, got: " + e.what());
     }
   }
 }
@@ -1325,6 +1398,13 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
     case Op::WHERE: f[pc] = in(0) != 0.0f ? in(1) : in(2); break;
+    case Op::CMPEQ: f[pc] = in(0) == in(1) ? 1.0f : 0.0f; break;
+    case Op::INDEX: {
+      float x = in(0);
+      v[pc] = x >= 0.0f && x < static_cast<float>(std::get<int>(u.arg)) ? static_cast<int64_t>(x) : 0;
+      break;
+    }
+    case Op::ITOF: f[pc] = static_cast<float>(iv(0)); break;
     default: throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
     }
   }

@@ -235,6 +235,54 @@ inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &orde
   return out;
 }
 
+inline bool host_valid_id(float id, int rows) {
+  return id >= 0.0f && id < static_cast<float>(rows) && std::floor(id) == id;
+}
+
+inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, int axis) {
+  const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
+  HostTensor out{{table.shape.begin(), table.shape.begin() + axis}, {}};
+  out.shape.insert(out.shape.end(), ids.shape.begin(), ids.shape.end());
+  out.shape.insert(out.shape.end(), table.shape.begin() + axis + 1, table.shape.end());
+  std::vector<int> source(table.shape.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> at(coord.begin() + axis, coord.begin() + axis + rank);
+    float id = ids.values[host_offset(at, ids.shape)];
+    if (!host_valid_id(id, table.shape[a])) {
+      out.values.push_back(std::numeric_limits<float>::quiet_NaN());
+      return;
+    }
+    for (size_t d = 0; d < source.size(); d++)
+      source[d] = d < a ? coord[d] : d == a ? static_cast<int>(id) : coord[d - 1 + rank];
+    out.values.push_back(table.values[host_offset(source, table.shape)]);
+  });
+  return out;
+}
+
+// Skips an id that differs from the row instead of adding +0, so a kernel that
+// matches it shows the dense where+sum form equals the owner-computes sum.
+inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &values,
+                                   int axis, int rows) {
+  const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
+  HostTensor out{{values.shape.begin(), values.shape.begin() + axis}, {}};
+  out.shape.push_back(rows);
+  out.shape.insert(out.shape.end(), values.shape.begin() + axis + rank, values.shape.end());
+  std::vector<int> source(values.shape.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    float acc = 0.0f;
+    size_t p = 0;
+    host_each(ids.shape, [&](const std::vector<int> &position) {
+      if (ids.values[p++] != static_cast<float>(coord[a]))
+        return;
+      for (size_t d = 0; d < source.size(); d++)
+        source[d] = d < a ? coord[d] : d < a + rank ? position[d - a] : coord[d - rank + 1];
+      acc = acc + values.values[host_offset(source, values.shape)];
+    });
+    out.values.push_back(acc);
+  });
+  return out;
+}
+
 // Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;

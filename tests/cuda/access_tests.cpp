@@ -3,6 +3,7 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "backends/cuda/runtime_internal.hpp"
+#include "frontend/autograd.hpp"
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
 #include <climits>
@@ -238,6 +239,25 @@ static void verification() {
   }
   tile.plan = {};
   check(!prepare_cuda_access(tile,true)->verified_access(), "planless tiled compatibility");
+
+  auto table = std::make_shared<Tensor>(std::vector<int>{300,3},std::vector<float>(900,1));
+  auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
+  auto upstream = std::make_shared<Tensor>(std::vector<int>{7,3},std::vector<float>(21,1));
+  for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0]}) {
+    auto k = generate(lookup,{genType::CUDA});
+    const auto &last = k.launches.back();
+    check(last.output_numel == static_cast<size_t>(lookup->numel) &&
+          last.grid_x == (lookup->numel + 255) / 256 && last.block_x == 256,
+          "gather and scatter-add launch one thread per element");
+    check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter-add source");
+    for (int mutation = 0; mutation < 2; ++mutation) {
+      auto bad = k;
+      if (mutation == 0) ++bad.launches.back().grid_x;
+      if (mutation == 1) bad.launches.back().block_x = 128;
+      rejects([&] { prepare_cuda_access(bad,true); },"gather and scatter-add launch geometry " +
+              std::to_string(mutation));
+    }
+  }
 
   // A tile large enough to select reads [K,M] and [N,K] inputs in place.
   auto x = std::make_shared<Tensor>(std::vector<int>{500,520},std::vector<float>(500*520,1));

@@ -155,6 +155,7 @@ const char *block_illegal(const StagePlan &s) {
     if (a.size() != 2 || b.size() != 2) return "batched or vector matmul";
     return a.back() == 0 ? "zero K" : nullptr;
   }
+  if (m->op != Op::REDUCE) return "not a matmul or reduction";
   const auto &axes = m->reduction.axes;
   for (size_t i = 1; i < axes.size(); ++i)
     if (axes[i] != axes[i - 1] + 1) return "nonadjacent reduction axes";

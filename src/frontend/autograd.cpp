@@ -38,6 +38,17 @@ TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel == 1 ? t : reshape(t, kept);
 }
 
+TensorPtr scatter_add(const TensorPtr &ids, const TensorPtr &g, int axis, int rows) {
+  auto t = std::make_shared<Tensor>(0.0f);
+  t->shape = scatter_add_shape(ids->shape, g->shape, axis, rows);
+  t->numel = checked_numel(t->shape);
+  t->strides = contiguous_strides(t->shape);
+  t->op = Op::SCATTER_ADD;
+  t->axis = axis;
+  t->src = {ids, g};
+  return t;
+}
+
 std::vector<Tensor *> topological_order(const TensorPtr &root) {
   std::vector<Tensor *> order;
   std::unordered_set<const Tensor *> done, visiting;
@@ -199,6 +210,10 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     }
     case Op::EXPAND:
       contribute(a, g);
+      break;
+    case Op::GATHER:
+      if (needs.count(a.get()))
+        contribute(a, scatter_add(b, g, t->axis, a->shape[t->axis]));
       break;
     default:
       throw std::invalid_argument("gradients: cannot differentiate " +

@@ -1,5 +1,6 @@
 // Compare scheduling, scratch reuse, and host/device-resident execution.
-// kernel_analysis [--cuda] [--require] [--case all|matmul|norm|attention|loss]
+// kernel_analysis [--cuda] [--require]
+//                 [--case all|matmul|norm|attention|loss|embedding|embedding_onehot]
 //                 [--size N] [--samples N] [--out DIRECTORY]
 #include "intellect.hpp"
 #include <algorithm>
@@ -68,7 +69,8 @@ Workload workload(const std::string &name, int n) {
   nn::manual_seed(42);
   Workload w;
   w.name = name;
-  auto x = input(w, name == "attention" ? "query" : "x", {n, n});
+  const bool embedding = name == "embedding" || name == "embedding_onehot";
+  auto x = input(w, name == "attention" ? "query" : embedding ? "table" : "x", {n, n});
   auto a = x->values();
   if (name == "matmul") {
     auto weights = input(w, "weights", {n, n});
@@ -139,6 +141,27 @@ Workload workload(const std::string &name, int n) {
       loss += (std::log(denominator) + highest - a[i * n + i]) / n;
     }
     w.expected = {loss};
+  } else if (embedding) {
+    std::vector<float> ids(n), one_hot(n * n, 0);
+    for (int i = 0; i < n; ++i) {
+      ids[i] = float(i * i % n);
+      one_hot[i * n + i * i % n] = 1;
+    }
+    T lookup;
+    if (name == "embedding") {
+      auto tokens = tensor({n}, ids);
+      w.inputs.push_back({"ids", tokens});
+      lookup = gather(x, tokens);
+    } else {
+      auto rows = tensor({n, n}, one_hot);
+      w.inputs.push_back({"one_hot", rows});
+      lookup = matmul(rows, x);
+    }
+    w.expression = gradients(sum(lookup * lookup), {x})[0];
+    w.expected.assign(n * n, 0);
+    for (int i = 0; i < n; ++i)
+      for (int j = 0; j < n; ++j)
+        w.expected[(i * i % n) * n + j] += 2.0 * a[(i * i % n) * n + j];
   } else throw std::invalid_argument("unknown case: " + name);
   return w;
 }
@@ -507,7 +530,8 @@ int main(int argc, char **argv) try {
     if (arg == "--cuda") o.cuda = true;
     else if (arg == "--require") o.required = true;
     else if (arg == "--help") {
-      std::cout << "usage: kernel_analysis [--cuda] [--require] [--case all|matmul|norm|attention|loss]\n"
+      std::cout << "usage: kernel_analysis [--cuda] [--require]\n"
+                << "                       [--case all|matmul|norm|attention|loss|embedding|embedding_onehot]\n"
                 << "                       [--size 2..512] [--samples 1..1000] [--out DIRECTORY]\n"
                 << "Defaults: CPU, all cases, size 256, 100 samples after two warmups.\n"
                 << "Compares Baseline/Default schedules; CUDA also compares scratch reuse,\n"
@@ -527,7 +551,8 @@ int main(int argc, char **argv) try {
       }
     } else throw std::invalid_argument("unknown or incomplete argument: " + arg + "; use --help");
   }
-  const std::vector<std::string> cases{"matmul", "norm", "attention", "loss"};
+  const std::vector<std::string> cases{"matmul", "norm", "attention", "loss", "embedding",
+                                       "embedding_onehot"};
   if (o.selected != "all" && std::find(cases.begin(), cases.end(), o.selected) == cases.end())
     throw std::invalid_argument("unknown case: " + o.selected);
   std::optional<CudaContext> context;
@@ -549,7 +574,8 @@ int main(int argc, char **argv) try {
   stage_csv << std::fixed << std::setprecision(6)
             << "case,size,variant,stage,operation,launch,median_ms,p95_ms\n";
   report << "Kernel analysis: N=" << o.size << " samples=" << o.samples << ", two warmups per path\n"
-         << "Forward operations only; size N means NxN activations/weights, N tokens and N features.\n"
+         << "Forward operations, and the embedding table gradient; size N means NxN\n"
+         << "activations/weights, N tokens and N features, and a vocabulary of N.\n"
          << "Wall timings are whole-call measurements, not arithmetic costs or GPU occupancy.\n"
          << "CUDA execution events span all launches and any gaps between them. Compare schedules by\n"
          << "GPU execution medians: wall times add host launch and synchronization jitter.\n"

@@ -101,7 +101,6 @@ namespace
   // Pre-normalization blocks with multi-head causal attention, residuals and
   // a ReLU feed-forward network. Each head has its own query, key, value and
   // output weights, which equals splitting one wide projection into heads.
-  // One-hot multiplication substitutes for an embedding lookup.
   struct Transformer
   {
     struct Block
@@ -167,7 +166,7 @@ namespace
     T operator()(const T &tokens) const
     {
       auto scale = tensor(std::sqrt(float(config.width / config.heads)));
-      auto x = matmul(tokens, embedding) + position;
+      auto x = gather(embedding, tokens) + position;
       for (const auto &b : blocks)
       {
         auto n = norm(x, b.gain1, b.bias1);
@@ -254,14 +253,13 @@ int main(int argc, char **argv)
     std::sort(vocabulary.begin(), vocabulary.end());
     vocabulary.erase(std::unique(vocabulary.begin(), vocabulary.end()), vocabulary.end());
     int vocab = static_cast<int>(vocabulary.size());
-    auto x = zeros({context, vocab});
+    auto x = zeros({context});
     auto y = zeros({context});
     auto fill = [&](int start)
     {
-      std::fill(x->values().begin(), x->values().end(), 0.0f);
       for (int t = 0; t < context; ++t)
       {
-        x->values()[t * vocab + vocabulary.find(corpus[(start + t) % corpus.size()])] = 1;
+        x->values()[t] = float(vocabulary.find(corpus[(start + t) % corpus.size()]));
         y->values()[t] = float(vocabulary.find(corpus[(start + t + 1) % corpus.size()]));
       }
     };
@@ -287,9 +285,7 @@ int main(int argc, char **argv)
       return 0;
     }
     auto before = predict.run();
-    for (int c = 0; c < vocab; ++c)
-      x->values()[(context - 1) * vocab + c] = 0;
-    x->values()[(context - 1) * vocab] = 1;
+    x->values()[context - 1] = 0;
     auto after = predict.run();
     for (int i = 0; i < (context - 1) * vocab; ++i)
       if (!std::isfinite(before[i]) || !std::isfinite(after[i]) ||
@@ -329,9 +325,8 @@ int main(int argc, char **argv)
     std::string generated = corpus.substr(0, context);
     for (int i = 0; i < 120; ++i)
     {
-      std::fill(x->values().begin(), x->values().end(), 0.0f);
       for (int t = 0; t < context; ++t)
-        x->values()[t * vocab + vocabulary.find(generated[generated.size() - context + t])] = 1;
+        x->values()[t] = float(vocabulary.find(generated[generated.size() - context + t]));
       auto values = predict.run();
       auto last = values.begin() + (context - 1) * vocab;
       generated += vocabulary[std::max_element(last, last + vocab) - last];

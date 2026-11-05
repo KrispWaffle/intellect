@@ -52,7 +52,12 @@ enum class Op {
   PERMUTE,
   EXPAND,
   WHERE,
-  DETACH
+  DETACH,
+  // INDEX converts a float to an int index: (int)x for 0 <= x < arg, else 0.
+  INDEX,
+  ITOF,
+  GATHER,
+  SCATTER_ADD
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -85,6 +90,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   ReduceSpec reduction; // REDUCE only
   // PERMUTE only
   std::vector<int> permutation;
+  // GATHER and SCATTER_ADD only: the table axis the ids index.
+  int axis = 0;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
 
@@ -172,6 +179,18 @@ ReduceSpec checked_reduce_spec(const std::vector<int> &shape,
 // dropped from the result (vector @ vector is rank 0).
 std::vector<int> matmul_shape(const std::vector<int> &lhs,
                               const std::vector<int> &rhs);
+// float32 represents every integer up to 2^24, so a float id names any row of
+// a table this long.
+constexpr int max_gather_rows = 1 << 24;
+// table[:axis] + ids + table[axis+1:] for a normalized axis. Throws when the
+// axis is out of range or the table has more than max_gather_rows rows on it.
+std::vector<int> gather_shape(const std::vector<int> &table,
+                              const std::vector<int> &ids, int axis);
+// The shape of gather's table gradient: values[:axis] + [rows] +
+// values[axis+rank(ids):], where values[axis:axis+rank(ids)] must equal ids.
+std::vector<int> scatter_add_shape(const std::vector<int> &ids,
+                                   const std::vector<int> &values, int axis,
+                                   int rows);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
@@ -222,6 +241,10 @@ std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
                               const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b);
+// The table rows along axis that float ids name, shaped gather_shape(). An id
+// that is not an integer in [0, rows) gives a row of quiet NaN.
+std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
+                               const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp and log can differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);

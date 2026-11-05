@@ -46,6 +46,7 @@ static void matmul_cases(std::vector<NumericCase> &cases);
 static void composed_cases(std::vector<NumericCase> &cases);
 static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
+static void gather_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -426,6 +427,7 @@ std::vector<NumericCase> numeric_cases() {
   composed_cases(cases);
   movement_cases(cases);
   random_cases(cases);
+  gather_cases(cases);
   return cases;
 }
 
@@ -932,4 +934,81 @@ static void random_cases(std::vector<NumericCase> &cases) {
     }
     }
   }
+}
+
+static void gather_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000005);
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({"gather_" + name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+  auto lookup = [](int axis) {
+    return [axis](const Tensors &t) { return gather(t[0], t[1], axis); };
+  };
+  auto lookup_ref = [](int axis) {
+    return [axis](const Hosts &h) { return host_gather(h[0], h[1], axis); };
+  };
+  auto table_grad = [](std::vector<int> table, int axis) {
+    return [table, axis](const Tensors &t) {
+      auto unread_table = zeros(table);
+      return gradients(sum(gather(unread_table, t[0], axis) * t[1]), {unread_table})[0];
+    };
+  };
+  auto table_grad_ref = [](int axis, int rows) {
+    return [axis, rows](const Hosts &h) { return host_scatter_add(h[0], h[1], axis, rows); };
+  };
+
+  HostTensor table{{5, 3}, {1.5f,    -0.0f, nan,  inf,  -inf, 0.0f,  -2.25f, 3.0f,
+                            tiny,    7.0f,  -7.0f, 0.5f, FLT_MAX, -1.0f, 2.0f}};
+  HostTensor ids{{16}, {2.0f, 0.0f, 4.0f, 2.0f, -0.0f, nan, -1.0f, 5.0f, 2.5f, -0.5f, inf,
+                        -inf, 4.5f, 1e30f, 1.0f, 3.0f}};
+  HostTensor upstream{{16, 3}, {1.0f,  -0.0f, inf,   0.25f, -0.0f, 2.0f,   -3.0f, nan,  0.5f,
+                                2.0f,  -0.0f, -inf,  -0.25f, 1.0f, -0.0f,  nan,   inf,  -inf,
+                                nan,   1.0f,  1.0f,  inf,   inf,  inf,     nan,   nan,  nan,
+                                1.0f,  2.0f,  3.0f,  4.0f,  5.0f, 6.0f,    7.0f,  8.0f, 9.0f,
+                                nan,   -inf,  inf,   10.0f, 11.0f, 12.0f,  -0.0f, -0.0f, -0.0f,
+                                tiny,  -tiny, 3.5f}};
+  add("rows", {table, ids}, lookup(0), lookup_ref(0));
+  add("negative_axis", {table, ids}, lookup(-2), lookup_ref(0));
+  add("grad", {ids, upstream}, table_grad({5, 3}, 0), table_grad_ref(0, 5));
+  std::vector<float> arange{0.0f, 1.0f, 2.0f, 3.0f, 4.0f};
+  add("grad_dense", {ids, upstream, {{5}, arange}},
+      [](const Tensors &t) {
+        auto unread_table = zeros({5, 3});
+        auto one_hot = equal(reshape(t[0], {16, 1, 1}), reshape(t[2], {1, 5, 1}));
+        auto dense = sum(where(one_hot, reshape(unread_table, {1, 5, 3}), tensor(0.0f)), {1});
+        return gradients(sum(dense * t[1]), {unread_table})[0];
+      },
+      table_grad_ref(0, 5));
+
+  HostTensor cube{{2, 4, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    cube.values.push_back(i % 7 == 3 ? -0.0f : static_cast<float>(i) - 11.5f);
+  HostTensor grid{{2, 2}, {3.0f, 0.0f, nan, 3.0f}};
+  HostTensor grid_upstream{{2, 2, 2, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    grid_upstream.values.push_back(i == 5 ? -inf : i == 17 ? nan : 0.5f * static_cast<float>(i - 9));
+  add("middle_axis", {cube, grid}, lookup(1), lookup_ref(1));
+  add("grad_middle_axis", {grid, grid_upstream}, table_grad({2, 4, 3}, 1),
+      table_grad_ref(1, 4));
+  add("last_axis", {{{3, 4}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
+                    {{5}, {3.0f, 0.0f, 0.0f, 2.0f, 4.0f}}},
+      lookup(-1), lookup_ref(1));
+  HostTensor unit_table{{1, 4, 1}, {-1.0f, -0.0f, 2.0f, inf}};
+  HostTensor unit_ids{{1, 3}, {3.0f, 1.0f, 3.0f}};
+  add("unit_dims", {unit_table, unit_ids}, lookup(1), lookup_ref(1));
+  add("grad_unit_dims", {unit_ids, {{1, 1, 3, 1}, {-0.0f, 1.25f, 2.0f}}},
+      table_grad({1, 4, 1}, 1), table_grad_ref(1, 4));
+  HostTensor four{{4, 3}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}};
+  add("scalar_id", {four, {{}, {2.0f}}}, lookup(0), lookup_ref(0));
+  add("grad_scalar_id", {{{}, {2.0f}}, {{3}, {-0.0f, nan, 1.0f}}}, table_grad({4, 3}, 0),
+      table_grad_ref(0, 4));
+  add("empty_ids", {four, {{0}, {}}}, lookup(0), lookup_ref(0));
+  add("grad_empty_ids", {{{0}, {}}, {{0, 3}, {}}}, table_grad({4, 3}, 0), table_grad_ref(0, 4));
+  add("empty_width", {{{4, 0}, {}}, {{3}, {1.0f, 0.0f, 3.0f}}}, lookup(0), lookup_ref(0));
+  add("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}}, lookup(0), lookup_ref(0));
+  add("grad_empty_table", {{{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}},
+      table_grad({0, 3}, 0), table_grad_ref(0, 0));
 }

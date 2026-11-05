@@ -9,6 +9,16 @@ endif()
 intellect_add_test(nn TIMEOUT 300 LABELS nn jit
     COMMAND intellect_nn_tests --work-root "${work}" --cc "${INTELLECT_TEST_CC}" ${nn_clang})
 
+set(INTELLECT_TORCH_PYTHON "${Python3_EXECUTABLE}" CACHE FILEPATH
+    "Python interpreter with PyTorch for the nn.pytorch cross-check")
+intellect_add_test_program(intellect_pytorch_cases SOURCES pytorch_cases.cpp)
+intellect_test_work_dir(pytorch_work pytorch-work)
+intellect_add_test(nn.pytorch TIMEOUT 300 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_ops.py"
+        --cases "$<TARGET_FILE:intellect_pytorch_cases>" --work-root "${pytorch_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
+
 intellect_add_test_program(intellect_detach_tests STRICT_FP SOURCES detach_tests.cpp)
 intellect_test_work_dir(detach_work detach-work)
 intellect_add_test(nn.detach TIMEOUT 300 LABELS nn jit schedule

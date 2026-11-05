@@ -95,6 +95,12 @@ static void verification() {
   for (const auto *c : {&tile, &scalar})
     check(c->generated.plan.stages[1].reason == original[1].reason, "untouched stage reason preserved");
   check(q->tuning_key(identity())->bytes == frozen_key->bytes, "candidate diagnostics leave frozen key unchanged");
+  auto gathered = kernel(matmul(gather(input({3,4}),input({4}),1),input({4,2})));
+  auto gp = prepare_cuda_access(gathered, CudaAccessRequest{false,true});
+  check(gp->tuning_eligible(), "gather graph with a matmul admits tuning");
+  auto gs = gp->candidate(CudaTuneCandidate::Scalar,"gathered",false);
+  check(gs.matches_requested, "scalar candidate keeps the gather axis and source");
+  paired(gs);
   auto tiled = kernel(matmul(input({3,17}),input({17,5})));
   tiled.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(tiled);
   auto back = prepare_cuda_access(tiled, CudaAccessRequest{false,true})->candidate(CudaTuneCandidate::Scalar,"s",false);
