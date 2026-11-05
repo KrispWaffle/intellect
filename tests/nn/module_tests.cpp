@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -423,16 +424,25 @@ struct Session {
       : model(classifier(seed)), optim(make(c, model->parameters())),
         loss(nn::sparse_categorical_crossentropy(model->forward(x), y)) {}
 
-  void feed(int step) const {
-    const auto [inputs, labels] = batch(step);
+  // Batch `step` of batch(), or of `batches` ({"x": [steps, rows, 4], "y": [steps, rows]}).
+  void feed(int step, const nn::StateDict *batches = nullptr) const {
+    std::vector<float> inputs, labels;
+    if (batches) {
+      const auto all_x = batches->at("x")->values(), all_y = batches->at("y")->values();
+      inputs.assign(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4);
+      labels.assign(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows);
+    } else {
+      std::tie(inputs, labels) = batch(step);
+    }
     std::copy(inputs.begin(), inputs.end(), x->values().begin());
     std::copy(labels.begin(), labels.end(), y->values().begin());
   }
   // The losses of batches [first, last).
-  template <class Step> std::vector<float> train(Step &step, int first, int last) const {
+  template <class Step>
+  std::vector<float> train(Step &step, int first, int last, const nn::StateDict *batches = nullptr) const {
     std::vector<float> losses;
     for (int i = first; i < last; ++i) {
-      feed(i);
+      feed(i, batches);
       losses.push_back(step());
     }
     return losses;
@@ -441,9 +451,12 @@ struct Session {
     nn::save(model->state_dict(), prefix.string() + ".model.safetensors");
     nn::save(optim->state_dict(), prefix.string() + ".optim.safetensors");
   }
+  void load(const fs::path &model_file, const fs::path &optim_file) const {
+    model->load_state_dict(nn::load(model_file));
+    optim->load_state_dict(nn::load(optim_file));
+  }
   void load(const fs::path &prefix) const {
-    model->load_state_dict(nn::load(prefix.string() + ".model.safetensors"));
-    optim->load_state_dict(nn::load(prefix.string() + ".optim.safetensors"));
+    load(prefix.string() + ".model.safetensors", prefix.string() + ".optim.safetensors");
   }
 };
 
@@ -730,17 +743,70 @@ void optimizer_state_dict_timing() {
                                     "Optimizer:");
 }
 
+void describe(std::ostream &out, const Config &c) {
+  out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\"" << c.optimizer
+      << "\",\"lr\":" << c.lr << ",\"momentum\":" << c.momentum << ",\"weight_decay\":" << c.weight_decay
+      << ",\"nesterov\":" << (c.nesterov ? "true" : "false") << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
+      << ",\"eps\":" << c.eps << '}';
+}
+
+// The intellect side of test_pytorch_state.py, which wrote the batches and
+// PyTorch's checkpoints into `dir` and reads back every file written here.
+void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at, int steps) {
+  const auto found = std::find_if(configs().begin(), configs().end(),
+                                  [&](const Config &c) { return c.name == name; });
+  if (found == configs().end()) throw std::invalid_argument("unknown case: " + name);
+  const auto batches = nn::load(dir / "batches.safetensors");
+  const int total = resume_at + 2 * steps;
+  check(batches.at("x")->shape == std::vector<int>{total, rows, 4} &&
+            batches.at("y")->shape == std::vector<int>{total, rows},
+        "batches.safetensors holds x [steps, rows, 4] and y [steps, rows]");
+
+  Session resumed(*found, 1001);
+  auto step = resumed.optim->compile(resumed.loss, options);
+  resumed.load(dir / "torch.model.safetensors", dir / "torch.optim.safetensors");
+  const auto resume = resumed.train(step, resume_at, resume_at + steps, &batches);
+  resumed.save(dir / "intellect");
+  const auto more = resumed.train(step, resume_at + steps, total, &batches);
+  resumed.save(dir / "continued");
+
+  Session fresh(*found, 1002);
+  auto fresh_step = fresh.optim->compile(fresh.loss, options);
+  fresh.train(fresh_step, 0, 2, &batches);
+  fresh.load(dir / "initial.model.safetensors", dir / "fresh.optim.safetensors");
+  const auto from_start = fresh.train(fresh_step, 0, steps, &batches);
+  fresh.save(dir / "fresh");
+  nn::save({{"resume", tensor({steps}, resume)}, {"continue", tensor({steps}, more)},
+            {"fresh", tensor({steps}, from_start)}},
+           dir / "losses.safetensors");
+}
 } // namespace
 
 int main(int argc, char **argv) {
   try {
-    fs::path root;
-    std::string compiler;
+    fs::path root, dir;
+    std::string compiler, worker;
+    int resume_at = 0, steps = 0;
+    bool list = false;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") root = argv[++i];
       else if (i + 1 < argc && arg == "--cc") compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--pytorch-worker") worker = argv[++i];
+      else if (i + 1 < argc && arg == "--dir") dir = argv[++i];
+      else if (i + 1 < argc && arg == "--resume-at") resume_at = std::stoi(argv[++i]);
+      else if (i + 1 < argc && arg == "--steps") steps = std::stoi(argv[++i]);
+      else if (arg == "--list") list = true;
       else throw std::invalid_argument("unknown/incomplete argument: " + arg);
+    }
+    if (list) {
+      std::cout << '[';
+      for (size_t i = 0; i < configs().size(); ++i) {
+        if (i) std::cout << ',';
+        describe(std::cout, configs()[i]);
+      }
+      std::cout << ']' << std::endl;
+      return 0;
     }
     check(!root.empty() && !compiler.empty(), "required test arguments --work-root and --cc");
     root = fs::absolute(root);
@@ -750,6 +816,12 @@ int main(int argc, char **argv) {
     options = CompileOptions{Device::cpu()};
     options.native.compiler = compiler;
     options.native.work_root = root / "jit";
+    if (!worker.empty()) {
+      check(!dir.empty() && resume_at > 0 && steps > 0, "--pytorch-worker needs --dir, --resume-at and --steps");
+      pytorch_worker(worker, dir, resume_at, steps);
+      fs::remove_all(root);
+      return 0;
+    }
     file_round_trip();
     file_accepts_valid_layouts();
     file_rejections();

@@ -39,6 +39,14 @@ intellect_add_test_program(intellect_module_tests STRICT_FP SOURCES module_tests
 intellect_test_work_dir(module_work module-work)
 intellect_add_test(nn.module TIMEOUT 600 LABELS nn jit
     COMMAND intellect_module_tests --work-root "${module_work}" --cc "${INTELLECT_TEST_CC}")
+# Training resumed across float32 PyTorch and intellect through safetensors
+# files; skips with 77 when the interpreter lacks torch or safetensors.
+intellect_test_work_dir(pytorch_state_work pytorch-state-work)
+intellect_add_test(nn.pytorch_state TIMEOUT 600 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_state.py"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_state_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
 
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)
