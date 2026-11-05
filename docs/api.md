@@ -438,23 +438,27 @@ for (int i = 0; i < steps; i++) {
 ```
 
 On the CPU with the C backend, the default, the step compiles as one program.
-The loss, the gradients and the updates share one forward pass. Each call copies the current host arrays into the program, runs it and
-copies the updated values back. With the LLVM or assembly backend, or on CUDA,
-the step is a set of single-output kernels instead: one for the loss, one per
-gradient, one for the clipping scale when clipping is on, and one per updated
-buffer (Adam has three per parameter, SGD with momentum two, and accumulation
-adds one gradient sum per parameter). Each gradient kernel recomputes the
-forward pass it needs. On every path, the step copies new values into the
-parameters only after it has computed every update, so each update reads the
-old state. The learning rate and Adam's bias corrections are scalar inputs.
+The loss, the gradients and the updates share one forward pass. Each call runs
+the program on the host arrays in place, without copying them, and writes the
+updated values back after the whole program has run. With the LLVM or
+assembly backend, or on CUDA, the step is a set of single-output kernels
+instead: one for the loss, one per gradient, one for the clipping scale when
+clipping is on, and one per updated buffer (Adam has three per parameter, SGD
+with momentum two, and accumulation adds one gradient sum per parameter).
+Each gradient kernel recomputes the forward pass it needs. On every path, the
+step copies new values into the parameters only after it has computed every
+update, so each update reads the old state. The learning rate and Adam's bias
+corrections are scalar inputs.
 Set `optim.lr` between calls to change the next update without recompiling,
 including with `compile_resident`.
 Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
 rejected before execution. A subclass's `before_update()` runs before the step
-reads any array. Failed built-in Adam updates leave parameters, moments and
-step count unchanged.
+reads any array. The step checks the shape and storage of every array it reads
+or writes before the hook and again after it, so a step rejected for an array
+changed before the call does not run the hook. Failed built-in Adam updates
+leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.
@@ -531,7 +535,9 @@ value whose shape differs from its parameter's always throws
 without it they are returned as `nn::IncompatibleKeys{missing_keys,
 unexpected_keys}` and every other key is loaded. Everything is checked before
 anything is copied, so after a throw every parameter is unchanged. PyTorch
-checks as it copies and can leave part of a strict load applied.
+checks as it copies and can leave part of a strict load applied. Every value
+is read as it was before the load, so a dict that holds the module's own
+tensors under other names, such as two layers swapped, swaps them.
 
 ### Checkpoint files
 
@@ -542,13 +548,20 @@ float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
-open with `nn::load`, as long as every tensor is float32. `load` rejects any
+open with `nn::load`, as long as every tensor is float32. Neither holds the
+file in memory: `save` writes each tensor from its own storage and `load`
+reads each into its new storage. `save` writes a temporary file beside `path`
+and renames it over `path` once it is complete, so a save that fails leaves
+the previous file whole. `load` rejects any
 other dtype with an error naming the tensor and its dtype; convert such tensors
-with `.float()` before saving. It also rejects duplicate names, data offsets that
-overlap, leave a hole, disagree with the shape or run past the end of the file,
-and a header length past the end of the file. It ignores `__metadata__`, which
-`save` never writes. These are `std::invalid_argument`; a file that cannot be
-opened, read or written throws `std::runtime_error`.
+with `.float()` before saving. It also rejects a name repeated in the header or
+in any object inside it, such as two `dtype` keys in one tensor's entry, data
+offsets that overlap, leave a hole, disagree with the shape or run past the end
+of the file, and a header length past the end of the file. It ignores
+`__metadata__`, which `save` never writes. `save` rejects a name that is not
+valid UTF-8, which the format requires, and names it with its bytes escaped.
+These are `std::invalid_argument`; a file that cannot be opened, read or
+written throws `std::runtime_error`.
 
 ### Optimizer state
 
@@ -605,11 +618,14 @@ the flat keys. `nn.pytorch_state` runs this code:
 ```python
 import torch
 
-def flatten_optimizer(state_dict):
-    """A torch.optim SGD, Adam or AdamW state_dict as intellect's flat keys."""
+def flatten_optimizer(optimizer):
+    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
+    # Only recent torch records decoupled_weight_decay in the group.
+    decoupled = isinstance(optimizer, torch.optim.AdamW) or group.get("decoupled_weight_decay")
     if group.get("maximize") or group.get("amsgrad") or (
-            group.get("decoupled_weight_decay") is False and group["weight_decay"]):
+            "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
@@ -644,7 +660,7 @@ def unflatten_optimizer(flat, optimizer):
 from safetensors.torch import load_file, save_file
 
 save_file(model.state_dict(), "model.safetensors")
-save_file(flatten_optimizer(optimizer.state_dict()), "optim.safetensors")
+save_file(flatten_optimizer(optimizer), "optim.safetensors")
 # Or, from files intellect saved:
 model.load_state_dict(load_file("model.safetensors"))
 optimizer.load_state_dict(unflatten_optimizer(load_file("optim.safetensors"), optimizer))
@@ -652,7 +668,9 @@ optimizer.load_state_dict(unflatten_optimizer(load_file("optim.safetensors"), op
 
 PyTorch's `Adam` with nonzero `weight_decay` adds `weight_decay * p` to the
 gradient, which intellect does not implement, so the converter rejects it
-rather than let it load into an `AdamW`, whose keys are the same.
+rather than let it load into an `AdamW`, whose keys are the same. It takes the
+optimizer rather than its `state_dict()` because only recent torch records
+`decoupled_weight_decay` in the group; older torch is told apart by class.
 `nn.pytorch_state` trains `torch.nn.Sequential(Linear(4, 8), ReLU(),
 Linear(8, 3))` with SGD (momentum with weight decay, and Nesterov), Adam and
 AdamW in float32. intellect loads PyTorch's files after 3 steps and trains 4
@@ -660,15 +678,14 @@ more, and PyTorch loads intellect's files and trains 4 more. Every model
 tensor, optimizer tensor and loss matches PyTorch within `rtol=1e-5,
 atol=5e-7`, and so does training from a PyTorch optimizer saved before its
 first step. The test exits 77 when the configured Python
-(`INTELLECT_TORCH_PYTHON`) lacks `torch` or `safetensors`.
+(`INTELLECT_TORCH_PYTHON`) lacks `safetensors` or `torch` 2.3 or later.
 
 During a resident session, call `download_state()` before saving. An optimizer
 `state_dict()` after a resident step without it throws `std::logic_error`; the
 model's `state_dict()` cannot tell and returns the host parameters from the
-last checkpoint. Loading during a session replaces the host arrays and the
-host checkpoint's step count; call `upload_state()` to train from them. Until
-then the session keeps training from its own state, and the optimizer's
-`state_dict()` throws.
+last checkpoint. The optimizer's `load_state_dict()` throws `std::logic_error`
+while a session owns its state and leaves the state unchanged: destroy the
+session, load, then compile a new one.
 
 ## Examples
 

@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <source_location>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -95,7 +96,6 @@ protected:
   bool resident() const noexcept { return resident_; }
   void check_host_writable() const;
   void check_host_readable() const;
-  void mark_host_ahead() noexcept;
   virtual void check_owner() const {}
   virtual void on_prepare() {}
   virtual void on_commit() noexcept {}
@@ -131,12 +131,20 @@ TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
 // Call once a step compiled from the recipe exists. A compile that fails
 // earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
+// The outputs of a step compiled as one program: the loss, each gradient, then
+// each update's value, so host and resident steps run the same stages.
+std::vector<TensorPtr> program_roots(const TrainingRecipe &);
+// An ARRAY's storage, checked against the shape it had when the step compiled,
+// because the caller may change any Tensor between calls.
+std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
+bool overlaps(std::span<const float> a, std::span<const float> b);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
 // or AdamW instances retain the optimizer state. Custom subclass hooks require a live
 // optimizer and reject expired owners before execution; before_update() runs
-// before the step reads any array. Calls are not concurrent.
+// before the step reads any array, and every array's shape and storage is
+// checked before the hook and again after it. Calls are not concurrent.
 class TrainStep {
 public:
   ~TrainStep();
@@ -180,15 +188,15 @@ public:
   // state.<i>.<name> for parameter i and param_groups.0.<name>, including
   // params, the indices 0 to n - 1. Built-in
   // optimizers only; others throw std::logic_error. Both throw
-  // std::logic_error mid-accumulation, and state_dict() while a resident
-  // session's state differs from the host's. state_dict() returns copies,
+  // std::logic_error mid-accumulation, state_dict() while a resident
+  // session's state differs from the host's, and load_state_dict() while a
+  // resident session owns the state. state_dict() returns copies,
   // with step count 0 and zero buffers before the first update.
   // load_state_dict() checks every key, shape and value before it copies
   // anything into the existing state arrays. It restores lr; the other
   // hyperparameters are compiled into the kernels, so a different value
   // throws std::invalid_argument. A dict without state.* keys loads as fresh
-  // state, as PyTorch saves before the first step. During a resident session
-  // the load replaces the host checkpoint, which upload_state() applies.
+  // state, as PyTorch saves before the first step.
   virtual StateDict state_dict() const;
   virtual void load_state_dict(const StateDict &);
 
