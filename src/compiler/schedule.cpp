@@ -788,6 +788,25 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (grid == 0 || grid > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
 }
+
+struct Partition {
+  std::vector<IOpPtr> stages;
+  Fusions epilogues;
+  Prologues prologues;
+};
+
+Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
+                           genType backend, ScheduleMode mode) {
+  const auto views = automatic_views(graph, backend, mode);
+  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}};
+  if (mode == ScheduleMode::Baseline)
+    return result;
+  auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
+  result.epilogues = std::move(fusions.epilogues);
+  result.prologues = std::move(fusions.prologues);
+  result.stages = partition(roots, graph.order, result.epilogues, result.prologues, views);
+  return result;
+}
 } // namespace
 
 StageSchedule tree_reduction_schedule(int threads, int blocks) {
@@ -885,12 +904,7 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   // that the program exposes, even if it also feeds another output.
   for (const auto &root : roots)
     ++graph.consumers[root.get()];
-  const auto views = automatic_views(graph, backend, mode);
-  auto stages = partition(roots, order, {}, {}, views);
-  if (mode != ScheduleMode::Baseline) {
-    auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
-    stages = partition(roots, order, fusions.epilogues, fusions.prologues, views);
-  }
+  auto stages = select_partition(roots, graph, backend, mode).stages;
   std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
   return stages;
 }
@@ -901,24 +915,20 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
-  const auto views = automatic_views(graph, backend, mode);
-  auto stages = partition({&root, 1}, graph.order, {}, {}, views);
-  auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
-  if (mode != ScheduleMode::Baseline)
-    stages = partition({&root, 1}, graph.order, fusions.epilogues, fusions.prologues, views);
+  const auto selected = select_partition({&root, 1}, graph, backend, mode);
   KernelPlan plan;
   plan.root = root;
   for (const auto &input : graph.inputs)
     plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
-  for (const auto &value : stages) {
+  for (const auto &value : selected.stages) {
     StagePlan stage;
     stage.value = value;
     stage.compute = needs_stage(*value) ? value : nullptr;
-    if (auto fused = fusions.epilogues.find(value.get()); fused != fusions.epilogues.end())
+    if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
       stage.compute = fused->second;
     stage.destination_buffer = plan.buffer_specs.size();
     stage.schedule = select_schedule(stage, backend, mode, stage.reason);
-    if (fusions.prologues.count(stage.compute.get()) &&
+    if (selected.prologues.count(stage.compute.get()) &&
         stage.schedule.kind == ScheduleKind::CudaReduction) {
       // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
       stage.schedule = {};
@@ -927,7 +937,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul bias";
-    if (fusions.prologues.count(stage.compute.get()))
+    if (selected.prologues.count(stage.compute.get()))
       stage.reason += "; fused reduction prologue";
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
