@@ -463,6 +463,23 @@ using the same optimizer until it is destroyed. See
 and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
 available.
 
+### Checkpoint files
+
+`frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to
+float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
+`nn::save(dict, path)` writes it as a
+[safetensors](https://huggingface.co/docs/safetensors) file and
+`nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
+`-0`, infinities, rank-0 and empty tensors. The files open with
+`safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
+open with `nn::load`, as long as every tensor is float32. `load` rejects any
+other dtype with an error naming the tensor and its dtype; convert such tensors
+with `.float()` before saving. It also rejects duplicate names, data offsets that
+overlap, leave a hole, disagree with the shape or run past the end of the file,
+and a header length past the end of the file. It ignores `__metadata__`, which
+`save` never writes. These are `std::invalid_argument`; a file that cannot be
+opened, read or written throws `std::runtime_error`.
+
 ## Examples
 
 The [examples](https://github.com/KrispWaffle/intellect/tree/main/examples) directory has complete programs that use the

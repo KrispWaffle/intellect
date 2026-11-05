@@ -1,0 +1,205 @@
+#include "frontend/state_dict.hpp"
+#include "cli/json.hpp"
+#include "compiler/graph.hpp"
+#include <algorithm>
+#include <bit>
+#include <climits>
+#include <cstdint>
+#include <fstream>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+
+namespace nn {
+namespace {
+namespace fs = std::filesystem;
+
+// Little-endian on every host, as the format requires.
+void put_le(char *out, std::uint64_t value, int bytes) {
+  for (int b = 0; b < bytes; ++b)
+    out[b] = static_cast<char>(value >> (8 * b));
+}
+
+std::uint64_t get_le(const char *in, int bytes) {
+  std::uint64_t value = 0;
+  for (int b = 0; b < bytes; ++b)
+    value |= std::uint64_t(static_cast<unsigned char>(in[b])) << (8 * b);
+  return value;
+}
+
+struct Entry {
+  std::string name;
+  std::vector<int> shape;
+  std::uint64_t begin, end;
+};
+
+class Reader {
+public:
+  Reader(const fs::path &path, const std::string &bytes) : path(path), bytes(bytes) {}
+
+  StateDict read() const {
+    if (bytes.size() < 8)
+      fail("shorter than the 8-byte header length");
+    const std::uint64_t length = get_le(bytes.data(), 8);
+    if (length > bytes.size() - 8)
+      fail("header length " + std::to_string(length) + " runs past the end of the file");
+    const std::string_view header(bytes.data() + 8, length);
+    if (header.empty() || header.front() != '{')
+      fail("the header is not a JSON object");
+    cli_json::Value root;
+    try {
+      root = cli_json::parse(header);
+    } catch (const std::runtime_error &error) {
+      fail(std::string("header: ") + error.what());
+    }
+    const std::uint64_t data_size = bytes.size() - 8 - length;
+    std::vector<Entry> entries;
+    std::set<std::string_view> names;
+    for (const auto &[name, info] : root.members) {
+      if (!names.insert(name).second)
+        fail("duplicate name '" + name + "'");
+      if (name != "__metadata__")
+        entries.push_back(entry(name, info));
+    }
+    // Header order need not be data order; sorted, the tensors must tile the
+    // data exactly, which rules out overlaps, holes and polyglot files.
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+      return std::tie(a.begin, a.end) < std::tie(b.begin, b.end);
+    });
+    std::uint64_t at = 0;
+    for (const auto &e : entries) {
+      if (e.begin != at)
+        fail("'" + e.name + "' data starts at byte " + std::to_string(e.begin) + ", not " +
+             std::to_string(at) + (e.begin < at ? ": it overlaps another tensor" : ": a hole precedes it"));
+      at = e.end;
+    }
+    if (at > data_size)
+      fail("the tensors need " + std::to_string(at) + " data bytes, but the file holds " +
+           std::to_string(data_size) + "; it may be truncated");
+    if (at < data_size)
+      fail(std::to_string(data_size - at) + " bytes after the last tensor belong to none");
+    const char *data = bytes.data() + 8 + length;
+    StateDict dict;
+    for (const auto &e : entries) {
+      std::vector<float> values((e.end - e.begin) / 4);
+      for (size_t i = 0; i < values.size(); ++i)
+        values[i] = std::bit_cast<float>(static_cast<std::uint32_t>(get_le(data + e.begin + 4 * i, 4)));
+      dict.emplace(e.name, tensor(e.shape, std::move(values)));
+    }
+    return dict;
+  }
+
+private:
+  const fs::path &path;
+  const std::string &bytes;
+
+  [[noreturn]] void fail(const std::string &what) const {
+    throw std::invalid_argument("load: " + path.string() + ": " + what);
+  }
+
+  std::uint64_t whole(const cli_json::Value &value, const std::string &what) const {
+    // Above 2^53 a double no longer holds every integer.
+    if (!value.is(cli_json::Value::Kind::Number) || !value.integer || value.number < 0 ||
+        value.number > 0x1p53)
+      fail(what + " is not a nonnegative integer");
+    return static_cast<std::uint64_t>(value.number);
+  }
+
+  Entry entry(const std::string &name, const cli_json::Value &info) const {
+    using Kind = cli_json::Value::Kind;
+    const auto *dtype = info.find("dtype"), *shape = info.find("shape");
+    const auto *offsets = info.find("data_offsets");
+    if (!info.is(Kind::Object) || !dtype || !dtype->is(Kind::String) || !shape ||
+        !shape->is(Kind::Array) || !offsets || !offsets->is(Kind::Array) || offsets->items.size() != 2)
+      fail("'" + name + "' needs a dtype string, a shape array and data_offsets [begin, end]");
+    if (dtype->text != "F32")
+      fail("'" + name + "' has dtype " + dtype->text +
+           "; only float32 (F32) is supported, so convert it to float32 before saving");
+    Entry e{name, {}, 0, 0};
+    for (const auto &dim : shape->items) {
+      const auto d = whole(dim, "'" + name + "' shape dimension");
+      if (d > INT_MAX)
+        fail("'" + name + "' shape dimension " + std::to_string(d) + " exceeds INT_MAX");
+      e.shape.push_back(static_cast<int>(d));
+    }
+    int numel;
+    try {
+      numel = checked_numel(e.shape);
+    } catch (const std::exception &error) {
+      fail("'" + name + "': " + error.what());
+    }
+    e.begin = whole(offsets->items[0], "'" + name + "' data_offsets");
+    e.end = whole(offsets->items[1], "'" + name + "' data_offsets");
+    if (e.end < e.begin || e.end - e.begin != 4 * std::uint64_t(numel))
+      fail("'" + name + "' data_offsets [" + std::to_string(e.begin) + ", " + std::to_string(e.end) +
+           "] do not hold the " + std::to_string(4 * std::uint64_t(numel)) + " bytes of shape " +
+           shape_to_str(e.shape));
+    return e;
+  }
+};
+} // namespace
+
+std::span<const float> detail::entry_values(const std::string &who, const std::string &key,
+                                            const std::shared_ptr<Tensor> &value,
+                                            const std::vector<int> &shape) {
+  if (!value || value->op != Op::ARRAY)
+    throw std::invalid_argument(who + ": '" + key + "' is not an ARRAY tensor");
+  if (value->shape != shape)
+    throw std::invalid_argument(who + ": '" + key + "' has shape " + shape_to_str(value->shape) +
+                                ", expected " + shape_to_str(shape));
+  return value->values();
+}
+
+void save(const StateDict &dict, const fs::path &path) {
+  std::string header = "{";
+  std::uint64_t offset = 0;
+  std::vector<std::span<const float>> data;
+  for (const auto &[key, value] : dict) {
+    if (key == "__metadata__")
+      throw std::invalid_argument("save: the name __metadata__ is reserved");
+    if (!value)
+      throw std::invalid_argument("save: '" + key + "' is null");
+    data.push_back(detail::entry_values("save", key, value, value->shape));
+    std::string dims;
+    for (int d : value->shape)
+      dims += (dims.empty() ? "" : ",") + std::to_string(d);
+    const std::uint64_t end = offset + 4 * data.back().size();
+    header += (header.size() > 1 ? "," : "") + cli_json::quote(key) +
+              ":{\"dtype\":\"F32\",\"shape\":[" + dims + "],\"data_offsets\":[" +
+              std::to_string(offset) + "," + std::to_string(end) + "]}";
+    offset = end;
+  }
+  header += '}';
+  // Padding to 8 bytes keeps every tensor aligned for readers that map the file.
+  header.append((8 - header.size() % 8) % 8, ' ');
+  std::string bytes(8, '\0');
+  put_le(bytes.data(), header.size(), 8);
+  bytes += header;
+  bytes.reserve(bytes.size() + offset);
+  for (const auto &values : data)
+    for (float value : values) {
+      char word[4];
+      put_le(word, std::bit_cast<std::uint32_t>(value), 4);
+      bytes.append(word, 4);
+    }
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out)
+    throw std::runtime_error("save: cannot open " + path.string());
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  out.close();
+  if (!out)
+    throw std::runtime_error("save: cannot write " + path.string());
+}
+
+StateDict load(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  const auto size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+  if (size < 0)
+    throw std::runtime_error("load: cannot open " + path.string());
+  std::string bytes(static_cast<size_t>(size), '\0');
+  in.seekg(0);
+  if (!in.read(bytes.data(), size))
+    throw std::runtime_error("load: cannot read " + path.string());
+  return Reader(path, bytes).read();
+}
+} // namespace nn

@@ -34,6 +34,12 @@ intellect_test_work_dir(learning_rate_work learning-rate-work)
 intellect_add_test(nn.learning_rate TIMEOUT 600 LABELS nn jit residency
     COMMAND intellect_learning_rate_tests --work-root "${learning_rate_work}" --cc "${INTELLECT_TEST_CC}")
 
+# Module trees, state dicts and their safetensors files, exact (tolerance 0).
+intellect_add_test_program(intellect_module_tests STRICT_FP SOURCES module_tests.cpp)
+intellect_test_work_dir(module_work module-work)
+intellect_add_test(nn.module TIMEOUT 600 LABELS nn jit
+    COMMAND intellect_module_tests --work-root "${module_work}" --cc "${INTELLECT_TEST_CC}")
+
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
