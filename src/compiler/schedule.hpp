@@ -18,10 +18,18 @@ struct BufferDescriptor {
 };
 
 // Baseline and Default keep the scalar evaluation order bit for bit. Fast is
-// Default plus CUDA tree sum/mean reductions, which reassociate additions.
+// Default plus CUDA tree sum/mean reductions, inside row groups too, which
+// reassociate additions.
 enum class ScheduleMode { Baseline, Default, Fast };
+// CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
+// on one thread in index order; CudaTreeRow sums across the block, as
+// CudaTreeReduction does.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
-                          CudaTreeReduction, CudaRow };
+                          CudaTreeReduction, CudaRow, CudaTreeRow };
+
+inline bool is_row_kind(ScheduleKind kind) {
+  return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;
+}
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
@@ -29,7 +37,7 @@ struct StageSchedule {
   int tile_n = 0;
   int tile_k = 0;
   int output_block = 0;
-  int reduction_chunk = 0;  // CudaRow: threads per block
+  int reduction_chunk = 0;  // row kinds: threads per block
   int reduction_blocks = 0; // CudaTreeReduction only
 };
 

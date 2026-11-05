@@ -456,7 +456,7 @@ std::string stage_schedules(const KernelPlan &plan) {
       result += std::to_string(s.schedule.output_block) + "x" +
                 std::to_string(s.schedule.reduction_chunk) + "x" +
                 std::to_string(s.schedule.reduction_blocks);
-    else if (s.schedule.kind == ScheduleKind::CudaRow)
+    else if (is_row_kind(s.schedule.kind))
       result += std::to_string(s.schedule.reduction_chunk);
     else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
@@ -592,13 +592,13 @@ void launched_stages(Variant &v, const std::string &name) {
          l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
     // One block per row; a row stage writes full rows or one value per row.
-    if (s.kind == ScheduleKind::CudaRow &&
+    if (is_row_kind(s.kind) &&
         (l.block_x != uint64_t(s.reduction_chunk) || l.grid_x != n / stage.value->shape.back() ||
          l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": row launch geometry is not canonical");
     v.tiled += s.kind == ScheduleKind::CudaMatmul;
     v.reduced += s.kind == ScheduleKind::CudaReduction;
-    v.rows += s.kind == ScheduleKind::CudaRow;
+    v.rows += is_row_kind(s.kind);
   }
   if (next != g.launches.size()) throw std::runtime_error(name + ": launch without a stage");
 }

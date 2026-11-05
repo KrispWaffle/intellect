@@ -1,6 +1,7 @@
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/source_text.hpp"
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <limits>
@@ -14,6 +15,12 @@ cuda_detail::CudaSourceLimit::CudaSourceLimit()
 
 namespace {
 using cuda_detail::CudaText;
+
+std::string float_literal(float value) {
+  char bits[32];
+  std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)", float_bits(value));
+  return bits;
+}
 
 class ConstantDivision {
 public:
@@ -32,11 +39,60 @@ public:
              (half_min_normal ? 0x7f000000u : (254u - exponent) << 23);
       intrinsic = "__fmul_rn";
     }
-    char literal[32];
-    std::snprintf(literal, sizeof(literal), "__uint_as_float(0x%08xu)", bits);
-    return std::string(intrinsic) + "(" + lhs + ", " + literal + ")";
+    return std::string(intrinsic) + "(" + lhs + ", " + float_literal(std::bit_cast<float>(bits)) +
+           ")";
   }
 };
+
+// MINIMUM/MAXIMUM keep a when it is better or NaN and otherwise take b, so NaN
+// propagates and a tie takes the right operand, as the scalar recurrence does.
+std::string keeps_left(Op op, const std::string &a, const std::string &b) {
+  return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
+}
+
+// The one CUDA spelling of each elementwise operation, over its operands'
+// expressions. Scalar and row stages both emit through it.
+std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args) {
+  auto call = [&](const char *function) {
+    std::string text = std::string(function) + "(" + args[0];
+    for (size_t i = 1; i < args.size(); i++)
+      text += ", " + args[i];
+    return text + ")";
+  };
+  switch (node.op) {
+  case Op::ADD:
+    return call("__fadd_rn");
+  case Op::SUB:
+    return call("__fsub_rn");
+  case Op::MUL:
+    return call("__fmul_rn");
+  case Op::DIV:
+    if (node.src[1]->op == Op::CONST)
+      return ConstantDivision::expression(args[0], std::get<float>(node.src[1]->arg));
+    return call("__fdiv_rn");
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+    return keeps_left(node.op, args[0], args[1]) + " ? " + args[0] + " : " + args[1];
+  case Op::CMPLT:
+  case Op::CMPEQ:
+    return "(" + args[0] + (node.op == Op::CMPLT ? " < " : " == ") + args[1] +
+           ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
+  case Op::WHERE:
+    return "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
+  case Op::EXP:
+    return call("expf");
+  case Op::LOG:
+    return call("logf");
+  case Op::SQRT:
+    return call("__fsqrt_rn");
+  case Op::ABS:
+    return call("fabsf");
+  case Op::TANH:
+    return call("tanhf");
+  default:
+    throw std::logic_error("CUDA: no elementwise spelling for " + op_to_str(node.op));
+  }
+}
 
 void parameters(const KernelInfo &info, CudaText &out) {
   // The kernel ABI keeps inputs disjoint from writable storage. Read-only
@@ -145,9 +201,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
   auto constant = [&](const IOpPtr &u) {
     if (u->dtype == Dtype::FLOAT) {
-      char bits[16];
-      std::snprintf(bits, sizeof(bits), "0x%08xu", float_bits(std::get<float>(u->arg)));
-      val_map[u->id] = "__uint_as_float(" + std::string(bits) + ")";
+      val_map[u->id] = float_literal(std::get<float>(u->arg));
     } else {
       val_map[u->id] = int_literal(std::get<int>(u->arg));
     }
@@ -272,11 +326,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     }
     case Op::INDEX: {
       const std::string &x = val(u->src[0]);
-      char bound[16];
-      std::snprintf(bound, sizeof(bound), "0x%08xu",
-                    float_bits(static_cast<float>(std::get<int>(u->arg))));
-      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < __uint_as_float(", bound,
-           ")) ? __float2int_rz(", x, ") : 0;");
+      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
+           float_literal(static_cast<float>(std::get<int>(u->arg))), ") ? __float2int_rz(", x,
+           ") : 0;");
       val_map[u->id] = name;
       break;
     }
@@ -307,61 +359,33 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       emit(val(u->src[0]), " = ", val(u->src[1]), ";");
       break;
     case Op::MINIMUM:
-    case Op::MAXIMUM: {
-      std::string a = val(u->src[0]), b = val(u->src[1]);
-      std::string keep = "(" + a + (u->op == Op::MINIMUM ? " < " : " > ") + b +
-                         " || " + a + " != " + a + ")";
+    case Op::MAXIMUM:
       if (!at.empty() && u->src[0]->op == Op::READ_ACC && u->src[0]->src[0] == tree_acc) {
+        const std::string a = val(u->src[0]), b = val(u->src[1]);
         // Taking the right operand moves the selection to this step.
-        emit("const bool ", name, "_keep = ", keep, ";");
+        emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
         emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
         emit("if (!", name, "_keep) ", at, " = ", val(tree_loop), ";");
-      } else {
-        emit("float ", name, " = ", keep, " ? ", a, " : ", b, ";");
+        val_map[u->id] = name;
+        break;
       }
-      val_map[u->id] = name;
-      break;
-    }
+      [[fallthrough]];
     case Op::CMPLT:
     case Op::CMPEQ:
-      emit("float ", name, " = (", val(u->src[0]),
-           (u->op == Op::CMPLT ? " < " : " == "), val(u->src[1]),
-           ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u);");
-      val_map[u->id] = name;
-      break;
     case Op::WHERE:
-      emit("float ", name, " = (", val(u->src[0]), " != 0.0f) ? ",
-           val(u->src[1]), " : ", val(u->src[2]), ";");
-      val_map[u->id] = name;
-      break;
     case Op::EXP:
     case Op::LOG:
     case Op::SQRT:
     case Op::ABS:
-    case Op::TANH: {
-      const char *fn = u->op == Op::EXP    ? "expf"
-                       : u->op == Op::LOG  ? "logf"
-                       : u->op == Op::SQRT ? "__fsqrt_rn"
-                       : u->op == Op::ABS  ? "fabsf" : "tanhf";
-      emit("float ", name, " = ", fn, "(", val(u->src[0]), ");");
-      val_map[u->id] = name;
-      break;
-    }
+    case Op::TANH:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:
     case Op::DIV: {
-      if (u->op == Op::DIV && u->src[1]->op == Op::CONST) {
-        emit("float ", name, " = ", ConstantDivision::expression(
-             val(u->src[0]), std::get<float>(u->src[1]->arg)), ";");
-        val_map[u->id] = name;
-        break;
-      }
-      const char *intrinsic = u->op == Op::ADD ? "__fadd_rn"
-                              : u->op == Op::SUB ? "__fsub_rn"
-                              : u->op == Op::MUL ? "__fmul_rn" : "__fdiv_rn";
-      emit("float ", name, " = ", intrinsic, "(", val(u->src[0]), ", ",
-           val(u->src[1]), ");");
+      std::vector<std::string> args;
+      for (const auto &operand : u->src)
+        args.push_back(val(operand));
+      emit("float ", name, " = ", elementwise_expression(*u, args), ";");
       val_map[u->id] = name;
       break;
     }
@@ -491,10 +515,7 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
     const auto &bias = stage.value->src[left ? 0 : 1];
     auto bias_value = [&] {
       if (bias->op == Op::CONST) {
-        char bits[32];
-        std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)",
-                      float_bits(std::get<float>(bias->arg)));
-        out << bits;
+        out << float_literal(std::get<float>(bias->arg));
       } else {
         out << name(buffer_index(plan, bias)) << "[";
         broadcast_offset(bias->shape, shape, out);
@@ -569,17 +590,12 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
       << value << ";\n}\n";
 }
 
-std::string float_literal(float value) {
-  char bits[32];
-  std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)", float_bits(value));
-  return bits;
-}
-
 // One block per row of group.shape. Each reduction, in dependency order,
-// stages its operand row in shared memory; thread 0 then folds it in index
-// order with the scalar stage's operations: sums from +0 with __fadd_rn,
-// min/max from the first term with the MINIMUM/MAXIMUM select. Every thread
-// reaches every barrier, so no thread returns early.
+// stages its operand row in shared memory, then folds it with the scalar
+// stage's operations: CudaRow sums from +0 in index order with __fadd_rn on
+// thread 0, CudaTreeRow sums across the block, and min/max fold across the
+// block with the tree reduction's exact combine. Every thread reaches every
+// barrier, so no thread returns early.
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
                const KernelLaunch &launch, CudaText &out) {
@@ -695,49 +711,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
-        switch (node->op) {
-        case Op::ADD:
-        case Op::SUB:
-        case Op::MUL:
-        case Op::DIV:
-          if (node->op == Op::DIV && node->src[1]->op == Op::CONST) {
-            value = ConstantDivision::expression(args[0], std::get<float>(node->src[1]->arg));
-            break;
-          }
-          value = std::string(node->op == Op::ADD   ? "__fadd_rn"
-                              : node->op == Op::SUB ? "__fsub_rn"
-                              : node->op == Op::MUL ? "__fmul_rn"
-                                                    : "__fdiv_rn") +
-                  "(" + args[0] + ", " + args[1] + ")";
-          break;
-        case Op::MINIMUM:
-        case Op::MAXIMUM:
-          value = "(" + args[0] + (node->op == Op::MINIMUM ? " < " : " > ") + args[1] +
-                  " || " + args[0] + " != " + args[0] + ") ? " + args[0] + " : " + args[1];
-          break;
-        case Op::CMPLT:
-        case Op::CMPEQ:
-          value = "(" + args[0] + (node->op == Op::CMPLT ? " < " : " == ") + args[1] +
-                  ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
-          break;
-        case Op::WHERE:
-          value = "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
-          break;
-        case Op::EXP:
-        case Op::LOG:
-        case Op::SQRT:
-        case Op::ABS:
-        case Op::TANH:
-          value = std::string(node->op == Op::EXP    ? "expf"
-                              : node->op == Op::LOG  ? "logf"
-                              : node->op == Op::SQRT ? "__fsqrt_rn"
-                              : node->op == Op::ABS  ? "fabsf"
-                                                     : "tanhf") +
-                  "(" + args[0] + ")";
-          break;
-        default:
-          throw std::logic_error("CUDA: row stage cannot evaluate " + op_to_str(node->op));
-        }
+        value = elementwise_expression(*node, args);
       }
       std::string name = "v" + std::to_string(next++);
       lines[scope].push_back("const float " + name + " = " + value + ";");
@@ -767,36 +741,66 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     out << "  }\n";
   };
 
+  auto emit = [&](const auto &...parts) {
+    out << "    ";
+    (out << ... << parts);
+    out << "\n";
+  };
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
   out << ") {\n"
       << "  __shared__ float row_terms[" << columns << "];\n"
       << "  __shared__ float row_stats[" << group.reductions.size() << "];\n"
+      << "  const unsigned lane = threadIdx.x;\n"
       << "  const int row = (int)blockIdx.x;\n";
   for (const auto &reduce : group.reductions) {
     const std::string stat = "row_stats[" + std::to_string(stats.size()) + "]";
     phase(reduce->src[0], true, "row_terms[j]");
     const auto kind = reduce->reduction.kind;
-    out << "  __syncthreads();\n  if (threadIdx.x == 0u) {\n";
+    out << "  __syncthreads();\n";
     if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
-      out << "    float acc = row_terms[0];\n"
-          << "    for (int j = 1; j < " << columns << "; j++) {\n"
-          << "      const float term = row_terms[j];\n"
-          << "      acc = (acc" << (kind == ReduceKind::Min ? " < " : " > ")
-          << "term || acc != acc) ? acc : term;\n"
-          << "    }\n"
-          << "    " << stat << " = acc;\n";
+      // Each thread folds its strided columns from term 0, as scalar tree lanes
+      // do, and tracks the column of its selection; tree_combine then picks the
+      // sequential result. The braces scope the combine's shared arrays.
+      const Op op = kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM;
+      out << "  {\n";
+      emit("float acc = row_terms[0];");
+      emit("int at = 0;");
+      emit("for (int j = 1 + (int)lane; j < ", columns, "; j += (int)blockDim.x) {");
+      emit("  const float term = row_terms[j];");
+      emit("  if (!", keeps_left(op, "acc", "term"), ") {");
+      emit("    acc = term;");
+      emit("    at = j;");
+      emit("  }");
+      emit("}");
+      tree_combine("acc", "at", op, stage.schedule.reduction_chunk, 1, launch.entry_name, emit);
+      emit("if (lane == 0u) ", stat, " = acc;");
+      out << "  }\n";
     } else {
-      out << "    float acc = __uint_as_float(0u);\n"
-          << "    for (int j = 0; j < " << columns << "; j++)\n"
-          << "      acc = __fadd_rn(acc, row_terms[j]);\n"
-          << "    " << stat << " = "
-          << (kind == ReduceKind::Mean
-                  ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
-                  : std::string("acc"))
-          << ";\n";
+      const std::string total =
+          kind == ReduceKind::Mean
+              ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
+              : std::string("acc");
+      if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
+        // Reassociated: each thread sums its strided columns from +0, then the
+        // block adds the partials in tree_combine's fixed order.
+        out << "  {\n";
+        emit("float acc = __uint_as_float(0u);");
+        emit("for (int j = (int)lane; j < ", columns, "; j += (int)blockDim.x)");
+        emit("  acc = __fadd_rn(acc, row_terms[j]);");
+        tree_combine("acc", "", Op::ADD, stage.schedule.reduction_chunk, 1, launch.entry_name,
+                     emit);
+        emit("if (lane == 0u) ", stat, " = ", total, ";");
+        out << "  }\n";
+      } else {
+        out << "  if (threadIdx.x == 0u) {\n"
+            << "    float acc = __uint_as_float(0u);\n"
+            << "    for (int j = 0; j < " << columns << "; j++)\n"
+            << "      acc = __fadd_rn(acc, row_terms[j]);\n"
+            << "    " << stat << " = " << total << ";\n  }\n";
+      }
     }
-    out << "  }\n  __syncthreads();\n";
+    out << "  __syncthreads();\n";
     stats.emplace(reduce.get(), stat);
   }
   const auto destination = param_name(info, stage.destination_buffer);
@@ -847,7 +851,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaRow)))
+        (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
     if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
@@ -889,7 +893,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported tree reduction split");
       grid = (static_cast<uint64_t>(count) + s.output_block - 1) / s.output_block * b;
       launch.block_x = static_cast<uint32_t>(s.output_block * t);
-    } else if (s.kind == ScheduleKind::CudaRow) {
+    } else if (is_row_kind(s.kind)) {
       group = row_group(stage.value, materialized);
       const int t = s.reduction_chunk;
       if (!group || stage.compute || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 ||

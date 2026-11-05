@@ -7,6 +7,7 @@
 #include "support/schedule_cases.hpp"
 #include <climits>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 class ConstantDivisionSourceTests {
@@ -212,50 +213,122 @@ static void reduction_sources() {
     }
   check(scalar > 100 && staged > 50, "reduction sources exercised");
 }
-// A row stage folds each reduction on thread 0 in index order with the scalar
-// stage's operations, and keeps every thread on the path to each barrier.
+// A row stage sums on thread 0 in index order with the scalar stage's
+// operations, or across the block under Fast; it folds min/max across the
+// block with the exact tree combine and keeps every thread on the path to each
+// barrier.
 static void row_sources() {
   auto ramp = [](std::vector<int> shape) {
     std::vector<float> values(checked_numel(shape));
     for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 7);
     return tensor(std::move(shape), std::move(values));
   };
-  for (int columns : {33, 64}) {
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast})
+  for (int columns : {32, 33, 64}) {
     auto x = ramp({3, columns});
     auto centered = x - mean(x, {1}, true);
     auto norm = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
     const std::string c = std::to_string(columns);
-    for (const auto &[name, root, reductions] :
-         {std::tuple{std::string("norm"), norm, 2}, {"softmax", nn::softmax(x), 2},
-          {"max_rows", x - (max)(x, {1}, true), 1}}) {
+    const size_t threads = columns == 32 ? 32 : 64;
+    const bool fast = mode == ScheduleMode::Fast;
+    for (const auto &[label, root, sums, selections] :
+         {std::tuple{std::string("norm"), norm, size_t{2}, size_t{0}},
+          {"softmax", nn::softmax(x), 1, 1},
+          {"max_rows", x - (max)(x, {1}, true), 0, 1},
+          {"min_max_rows", x - (min)(x, {1}, true) + (max)(x, {1}, true), 0, 2}}) {
+      const auto name = label + (fast ? " Fast " : " Default ") + c;
       GenerateOptions options{genType::CUDA};
-      options.schedule = ScheduleMode::Default;
+      options.schedule = mode;
       auto g = generate(root, options);
-      check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaRow,
-            name + " one row launch");
+      check(g.launches.size() == 1 &&
+            g.launches[0].schedule.kind == (fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow) &&
+            g.launches[0].block_x == threads, name + " one row launch");
       input_qualifiers(g);
       const auto body = entry_body(g.source, g.launches[0].entry_name);
       check(body.find("__shared__ float row_terms[" + c + "];") != std::string::npos &&
-            body.find("__shared__ float row_stats[" + std::to_string(reductions) + "];") !=
+            body.find("__shared__ float row_stats[" + std::to_string(sums + selections) + "];") !=
                 std::string::npos, name + " static row buffers");
-      check(occurrences(body, "__syncthreads();") == 2u * reductions, name + " two barriers per reduction");
-      check(occurrences(body, "if (threadIdx.x == 0u)") == static_cast<size_t>(reductions),
-            name + " thread 0 folds each reduction");
+      const size_t block_folds = selections + (fast ? sums : 0);
+      // Two barriers per reduction, plus the combine's own past one warp.
+      check(occurrences(body, "__syncthreads();") ==
+                2 * (sums + selections) + (threads > 32 ? block_folds : 0), name + " barriers");
+      check(occurrences(body, "__shared__ float tree_value[") == (threads > 32 ? block_folds : 0),
+            name + " each block fold owns its shared partials");
+      check(occurrences(body, "if (threadIdx.x == 0u)") == (fast ? 0 : sums), name + " thread 0 sums");
+      check(occurrences(body, "for (int j = (int)lane; j < " + c + "; j += (int)blockDim.x)") ==
+                (fast ? sums : 0), name + " Fast sums stride the block");
+      check(occurrences(body, "for (int j = 1 + (int)lane; j < " + c + "; j += (int)blockDim.x) {") ==
+                selections, name + " each thread folds its strided columns after term 0");
+      check((body.find("__shfl_down_sync") != std::string::npos) == (block_folds > 0),
+            name + " only block folds combine across threads");
       check(body.find("return") == std::string::npos, name + " no early exit around barriers");
-      check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
-            body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
-      if (name == "norm") {
-        check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == 2 &&
-              occurrences(body, "float acc = __uint_as_float(0u);") == 2, name + " sums from +0 in order");
+      check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos,
+            name + " no fused arithmetic or atomics");
+      check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == sums &&
+            occurrences(body, "float acc = __uint_as_float(0u);") == sums, name + " sums from +0");
+      if (label == "norm") {
         // Mean divides by its count exactly as the scalar stage does.
-        check(occurrences(body, columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
-                                              : "__fdiv_rn(acc, __uint_as_float(0x42040000u))") == 2,
-              name + " mean division");
+        const char *division = columns == 32   ? "__fmul_rn(acc, __uint_as_float(0x3d000000u))"
+                               : columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
+                                               : "__fdiv_rn(acc, __uint_as_float(0x42040000u))";
+        check(occurrences(body, division) == 2, name + " mean division");
       } else {
-        check(body.find("acc = (acc > term || acc != acc) ? acc : term;") != std::string::npos &&
-              body.find("float acc = row_terms[0];") != std::string::npos, name + " max seeds and keeps NaN");
+        check(body.find("if (!(acc > term || acc != acc)) {") != std::string::npos &&
+              occurrences(body, "float acc = row_terms[0];") == selections,
+              name + " max seeds with term 0 and keeps NaN");
       }
     }
+  }
+}
+// row_group's elementwise inventory, probed with every Op value over a row sum,
+// must equal the ops of one generated row group. An op that the row predicate
+// starts accepting fails here until a case below makes a row stage render it.
+static void row_elementwise_ops() {
+  auto node = [](Op op, std::vector<IOpPtr> sources, std::vector<int> shape) {
+    auto n = std::make_shared<IOp>();
+    n->op = op;
+    n->dtype = Dtype::FLOAT;
+    n->src = std::move(sources);
+    n->shape = std::move(shape);
+    return n;
+  };
+  auto x = node(Op::ARRAY, {}, {3, 40});
+  auto row_sum = node(Op::REDUCE, {x}, {3, 1});
+  row_sum->reduction = {ReduceKind::Sum, {1}, true};
+  std::set<Op> grouped;
+  for (int value = 0; value < 256; ++value)
+    if (row_group(node(static_cast<Op>(value), {row_sum, x, x}, {3, 40}), {}))
+      grouped.insert(static_cast<Op>(value));
+
+  auto ramp = [](float offset) {
+    std::vector<float> values(120);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = offset + static_cast<float>(i % 7);
+    return tensor({3, 40}, std::move(values));
+  };
+  auto a = ramp(0.5f), b = ramp(1.25f);
+  auto t = a + sum(a, {1}, true);
+  t = (t - b) * b / b / tensor(4.0f);
+  t = minimum(maximum(t, b), a);
+  t = where(less(t, b), t, b) + equal(t, a);
+  auto root = tanh(abs(sqrt(log(exp(t)))));
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    GenerateOptions options{genType::CUDA};
+    options.schedule = mode;
+    options.optimize = false;
+    auto g = generate(root, options);
+    input_qualifiers(g);
+    if (mode == ScheduleMode::Baseline) continue;
+    check(g.launches.size() == 1 && is_row_kind(g.launches[0].schedule.kind),
+          "every elementwise op in one row launch");
+    std::set<Op> present;
+    std::vector<IOpPtr> pending{g.plan.root};
+    while (!pending.empty()) {
+      auto n = pending.back();
+      pending.pop_back();
+      if (n->op != Op::ARRAY && n->op != Op::CONST && n->op != Op::REDUCE) present.insert(n->op);
+      pending.insert(pending.end(), n->src.begin(), n->src.end());
+    }
+    check(present == grouped, "the row group renders every op row_group accepts");
   }
 }
 int main() {
@@ -328,6 +401,7 @@ int main() {
     scheduled_sources();
     reduction_sources();
     row_sources();
+    row_elementwise_ops();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

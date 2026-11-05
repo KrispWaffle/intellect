@@ -40,6 +40,10 @@ bool is_elementwise(const IOp &node) {
 // shared row buffer stays at 16 KiB or less.
 constexpr int cuda_row_min_columns = 32;
 constexpr int cuda_row_max_columns = 4096;
+// Each reduction's pass evaluates its operand again from the stage's inputs,
+// so a group's work and source grow with the square of its reductions. Norm,
+// softmax, log-softmax and logsumexp need 2.
+constexpr size_t cuda_row_max_reductions = 4;
 
 // A keepdims reduction over the last axis of a nonempty rank >= 2 operand.
 bool row_reduction(const IOp &node) {
@@ -808,7 +812,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA tree reduction schedule needs a reduction stage");
     return;
   }
-  if (s.kind == ScheduleKind::CudaRow) {
+  if (is_row_kind(s.kind)) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
     const int t = s.reduction_chunk;
@@ -878,11 +882,13 @@ struct Partition {
   Views views;
 };
 
-// On CUDA every row reduction starts inline. A stage that evaluates some but
-// is not a legal row group either stores a prologue's operand, when that
-// operand alone is a row group of two or more reductions, or materializes
-// them again. The graph is partitioned again until every stage passes; both
-// sets only shrink.
+// On CUDA every row reduction starts inline. A legal group above
+// cuda_row_max_reductions stores its earliest reduction. A stage that
+// evaluates some but is not a legal row group either stores a prologue's
+// operand, when that operand alone is a row group of two or more reductions,
+// or materializes the reductions whose operand shape differs from that of
+// its latest reduction in graph order, or all of them when none differs. The
+// graph is partitioned again until every stage passes; both sets only shrink.
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
@@ -891,10 +897,13 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     return result;
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
   auto prologues = fusions.prologues;
+  std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
   if (backend == genType::CUDA)
-    for (const auto &node : graph.order)
-      if (row_reduction(*node))
-        result.rows.insert(node.get());
+    for (size_t i = 0; i < graph.order.size(); i++)
+      if (row_reduction(*graph.order[i])) {
+        result.rows.insert(graph.order[i].get());
+        position.emplace(graph.order[i].get(), i);
+      }
   auto inline_rows = [&](const RowGroup &group) {
     return std::all_of(group.reductions.begin(), group.reductions.end(),
                        [&](const IOpPtr &reduce) { return result.rows.count(reduce.get()) != 0; });
@@ -919,8 +928,13 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
         continue;
       // A reduction outside rows is an epilogue or prologue compute here.
       const auto group = row_group(value, materialized);
-      if (group && inline_rows(*group))
+      if (group && inline_rows(*group)) {
+        if (group->reductions.size() > cuda_row_max_reductions) {
+          result.rows.erase(group->reductions.front().get());
+          changed = true;
+        }
         continue;
+      }
       // A prologue yields to a row group of two or more reductions in its
       // operand: storing those reductions costs more launches than the
       // prologue saves. With one, both cost the same and the prologue stores
@@ -935,9 +949,20 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
           yielded = true;
         }
       }
-      if (!yielded)
+      if (!yielded) {
+        const IOp *latest = *std::max_element(
+            rows.begin(), rows.end(),
+            [&](const IOp *a, const IOp *b) { return position.at(a) < position.at(b); });
+        bool differs = false;
         for (const auto *reduce : rows)
-          result.rows.erase(reduce);
+          if (reduce->src[0]->shape != latest->src[0]->shape) {
+            result.rows.erase(reduce);
+            differs = true;
+          }
+        if (!differs)
+          for (const auto *reduce : rows)
+            result.rows.erase(reduce);
+      }
       changed = true;
     }
     if (!changed)
@@ -945,11 +970,14 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
-StageSchedule row_schedule(int columns) {
+// Fast reassociates row sums as it does tree sums; Default keeps them strict.
+StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) {
   int threads = 32;
   while (threads < 256 && threads < columns)
     threads *= 2;
-  return {ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
+  const bool tree = mode == ScheduleMode::Fast;
+  reason = tree ? "row group with tree sums" : "strict row group";
+  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
 }
 } // namespace
 
@@ -1133,8 +1161,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                                : BufferRole::Scratch,
                                  value->shape, value});
     if (!selected.rows.empty() && !reached(value, materialized, selected.rows).empty()) {
-      stage.schedule = row_schedule(row_group(value, materialized)->columns);
-      stage.reason = "strict row group";
+      stage.schedule = row_schedule(row_group(value, materialized)->columns, mode, stage.reason);
       plan.stages.push_back(std::move(stage));
       continue;
     }
@@ -1187,7 +1214,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   for (const auto &stage : plan.stages) {
     if (!stage.value || !members.count(stage.value.get()))
       throw std::invalid_argument("stage value is not in the root graph");
-    if (stage.schedule.kind == ScheduleKind::CudaRow) {
+    if (is_row_kind(stage.schedule.kind)) {
       const auto group = row_group(stage.value, materialized);
       if (!group)
         throw std::invalid_argument("CUDA row stage is not a legal row group");
@@ -1303,6 +1330,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_tree_reduction";
   case ScheduleKind::CudaRow:
     return "cuda_row";
+  case ScheduleKind::CudaTreeRow:
+    return "cuda_tree_row";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

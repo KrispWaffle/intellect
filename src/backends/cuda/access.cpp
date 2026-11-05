@@ -68,8 +68,11 @@ bool validate_metadata(const GeneratedKernel &k) {
   }
   bool has_plan = k.plan.root || !k.plan.buffer_specs.empty() || !k.plan.stages.empty();
   std::vector<const StagePlan *> planned;
+  std::unordered_set<const IOp *> materialized;
   if (has_plan) {
     validate_plan(k.plan, genType::CUDA);
+    for (const auto &stage : k.plan.stages)
+      materialized.insert(stage.value.get());
     if (k.plan.buffer_specs.size() != k.bindings.size())
       reject("plan and binding counts disagree");
     for (size_t i = 0; i < k.bindings.size(); ++i) {
@@ -135,7 +138,7 @@ bool validate_metadata(const GeneratedKernel &k) {
     if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
       reject("only a tiled matmul launch has operand shapes");
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaRow)))
+        (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
       reject("unexpected reduction block split");
@@ -189,13 +192,10 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != outputs * t ||
           (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs * split != l.grid_x)
         reject("invalid CUDA tree reduction schedule or grid");
-    } else if (s.kind == ScheduleKind::CudaRow) {
+    } else if (is_row_kind(s.kind)) {
       // The row count comes from the plan's row group.
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
-      std::unordered_set<const IOp *> materialized;
-      for (const auto &stage : k.plan.stages)
-        materialized.insert(stage.value.get());
       const auto group = row_group(planned[i]->value, materialized);
       uint64_t t = s.reduction_chunk;
       if (!group || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 || (t & (t - 1)) ||
