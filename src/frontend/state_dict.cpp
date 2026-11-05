@@ -1,5 +1,5 @@
 #include "frontend/state_dict.hpp"
-#include "cli/json.hpp"
+#include "support/json.hpp"
 #include "compiler/graph.hpp"
 #include <algorithm>
 #include <bit>
@@ -47,9 +47,9 @@ public:
     const std::string_view header(bytes.data() + 8, length);
     if (header.empty() || header.front() != '{')
       fail("the header is not a JSON object");
-    cli_json::Value root;
+    json::Value root;
     try {
-      root = cli_json::parse(header);
+      root = json::parse(header);
     } catch (const std::runtime_error &error) {
       fail(std::string("header: ") + error.what());
     }
@@ -98,15 +98,15 @@ private:
     throw std::invalid_argument("load: " + path.string() + ": " + what);
   }
 
-  std::uint64_t whole(const cli_json::Value &value, const std::string &what) const {
-    if (!value.is(cli_json::Value::Kind::Number) || !value.integer || value.number < 0 ||
+  std::uint64_t whole(const json::Value &value, const std::string &what) const {
+    if (!value.is(json::Value::Kind::Number) || !value.integer || value.number < 0 ||
         value.number > max_exact_integer_double)
       fail(what + " is not a nonnegative integer");
     return static_cast<std::uint64_t>(value.number);
   }
 
-  Entry entry(const std::string &name, const cli_json::Value &info) const {
-    using Kind = cli_json::Value::Kind;
+  Entry entry(const std::string &name, const json::Value &info) const {
+    using Kind = json::Value::Kind;
     const auto *dtype = info.find("dtype"), *shape = info.find("shape");
     const auto *offsets = info.find("data_offsets");
     if (!info.is(Kind::Object) || !dtype || !dtype->is(Kind::String) || !shape ||
@@ -164,7 +164,7 @@ void save(const StateDict &dict, const fs::path &path) {
     for (int d : value->shape)
       dims += (dims.empty() ? "" : ",") + std::to_string(d);
     const std::uint64_t end = offset + 4 * data.back().size();
-    header += (header.size() > 1 ? "," : "") + cli_json::quote(key) +
+    header += (header.size() > 1 ? "," : "") + json::quote(key) +
               ":{\"dtype\":\"F32\",\"shape\":[" + dims + "],\"data_offsets\":[" +
               std::to_string(offset) + "," + std::to_string(end) + "]}";
     offset = end;
