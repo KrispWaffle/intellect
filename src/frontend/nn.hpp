@@ -212,7 +212,7 @@ public:
   // torch.optim's state_dict() for one parameter group, flattened with dots:
   // state.<i>.<name> for parameter i and param_groups.0.<name>, including
   // params, the indices 0 to n - 1. SGD, Adam
-  // and AdamW only; others throw std::logic_error. Both throw
+  // and AdamW with one parameter group only; others throw std::logic_error. Both throw
   // std::logic_error mid-accumulation, state_dict() while a resident
   // session's state differs from the host's, and load_state_dict() while a
   // resident session owns the state. state_dict() returns copies,
@@ -246,13 +246,23 @@ private:
 // momentum b = momentum * b + d and d = b, or d + momentum * b for Nesterov.
 // Momentum adds one buffer per parameter; momentum 0 and weight_decay 0 keep
 // plain SGD.
+//
+// Each built-in optimizer also takes torch.optim's param groups: groups[g]
+// trains at lr[g], and parameters() is the groups joined in order.
 class SGD : public Optimizer {
+  // Constructed before lr, which refers into it.
+  std::shared_ptr<detail::BuiltinState> state;
+
 public:
   explicit SGD(std::vector<TensorPtr> parameters, float lr = 0.001f, float momentum = 0.0f,
                float weight_decay = 0.0f, bool nesterov = false);
-  ~SGD() override;
-  // Read on every host or resident step; changing it does not recompile.
-  float lr;
+  SGD(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float momentum = 0.0f,
+      float weight_decay = 0.0f, bool nesterov = false);
+  // Group 0's rate, lrs()[0]. Rates are read on every host or resident step;
+  // changing them does not recompile. The group count is fixed.
+  float &lr;
+  std::span<float> lrs();
+  std::span<const float> lrs() const;
   // Momentum buffers in parameter order, empty without momentum. A resident
   // session updates them on download_state().
   const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
@@ -269,16 +279,22 @@ private:
   float momentum, weight_decay;
   bool nesterov;
   std::vector<TensorPtr> buffers;
-  std::shared_ptr<detail::BuiltinState> state;
 };
 
 class Adam : public Optimizer {
+  struct State;
+  // Constructed before lr, which refers into it.
+  std::shared_ptr<State> state;
+
 public:
   explicit Adam(std::vector<TensorPtr> parameters, float lr = 0.001f,
                 float b1 = 0.9f, float b2 = 0.999f, float eps = 1e-8f);
-  ~Adam() override;
-  // Read on every host or resident step; changing it does not recompile.
-  float lr;
+  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1 = 0.9f,
+       float b2 = 0.999f, float eps = 1e-8f);
+  // As SGD's.
+  float &lr;
+  std::span<float> lrs();
+  std::span<const float> lrs() const;
   int steps() const;
   // First and second moments in parameter order, as host arrays. A resident
   // session updates them on download_state().
@@ -291,8 +307,8 @@ public:
   void load_state_dict(const StateDict &) override;
 
 protected:
-  Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
-       float weight_decay);
+  Adam(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1, float b2,
+       float eps, float weight_decay);
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
   void before_update() override;
@@ -301,17 +317,17 @@ private:
   float b1, b2, eps;
   // AdamW's decoupled weight decay; 0 for Adam.
   float weight_decay;
-  struct State;
-  std::shared_ptr<State> state;
 };
 
 // torch.optim.AdamW: before Adam's update, every parameter is multiplied by
-// 1 - lr * weight_decay, with lr read on every step. Like PyTorch, weight_decay
-// 0 skips the factor, so the step is Adam's.
+// 1 - lr * weight_decay, with its group's lr read on every step. Like PyTorch,
+// weight_decay 0 skips the factor, so the step is Adam's.
 class AdamW : public Adam {
 public:
   explicit AdamW(std::vector<TensorPtr> parameters, float lr = 0.001f, float b1 = 0.9f,
                  float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
+  AdamW(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float b1 = 0.9f,
+        float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
 };
 
 // torch.optim.RMSprop: d = g + weight_decay * p, v = alpha * v + (1 - alpha) * d^2,
@@ -319,13 +335,20 @@ public:
 // (1 - alpha) * d. Then b = momentum * b + d / s and p -= lr * b, or without
 // momentum p -= lr * d / s. Buffers start at zero, as in PyTorch.
 class RMSprop : public Optimizer {
+  // Constructed before lr, which refers into it.
+  std::shared_ptr<detail::BuiltinState> state;
+
 public:
   explicit RMSprop(std::vector<TensorPtr> parameters, float lr = 0.01f, float alpha = 0.99f,
                    float eps = 1e-8f, float weight_decay = 0.0f, float momentum = 0.0f,
                    bool centered = false);
-  ~RMSprop() override;
-  // Read on every host or resident step; changing it does not recompile.
-  float lr;
+  RMSprop(std::vector<std::vector<TensorPtr>> groups, std::vector<float> lr, float alpha = 0.99f,
+          float eps = 1e-8f, float weight_decay = 0.0f, float momentum = 0.0f,
+          bool centered = false);
+  // As SGD's.
+  float &lr;
+  std::span<float> lrs();
+  std::span<const float> lrs() const;
   // State in parameter order, as host arrays. momentum_buffer() is empty without
   // momentum and grad_avg() unless centered. A resident session updates them on
   // download_state().
@@ -341,7 +364,6 @@ private:
   float alpha, eps, weight_decay, momentum;
   bool centered;
   std::vector<TensorPtr> square_avgs, buffers, grad_avgs;
-  std::shared_ptr<detail::BuiltinState> state;
 };
 } // namespace nn
 

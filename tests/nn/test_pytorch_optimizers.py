@@ -47,6 +47,10 @@ def configure(torch):
 
 
 def optimizer(torch, config, parameters):
+    if config["lr2"] is not None:
+        # The first half of the parameters trains at lr, the second half at lr2.
+        half = len(parameters) // 2
+        parameters = [{"params": parameters[:half]}, {"params": parameters[half:], "lr": float32(config["lr2"])}]
     if config["optimizer"] == "sgd":
         return torch.optim.SGD(parameters, lr=float32(config["lr"]), momentum=float32(config["momentum"]),
                                dampening=0, weight_decay=float32(config["weight_decay"]),
@@ -104,6 +108,8 @@ def reference(torch, meta, directory):
             loss.backward()
             expected["loss"].append(loss.detach().clone())
             expected["lr"].append(torch.tensor(optim.param_groups[0]["lr"], dtype=torch.float32))
+            if "lr.1" in expected:
+                expected["lr.1"].append(torch.tensor(optim.param_groups[1]["lr"], dtype=torch.float32))
             if (call + 1) % accumulation == 0:
                 if config["max_grad_norm"] is not None:
                     norm = torch.nn.utils.clip_grad_norm_(parameters, float32(config["max_grad_norm"]),

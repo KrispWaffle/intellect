@@ -17,12 +17,13 @@ namespace fs = std::filesystem;
 using nn::TensorPtr;
 
 namespace {
-// Independent reference for the old constant-LR graphs. Recompiling changes
-// only the LR constant; the same moments and correction arrays retain history.
+// Independent reference for the old constant-LR graphs, with one rate per
+// parameter. Recompiling changes only the LR constants; the same moments and
+// correction arrays retain history.
 class ConstantOptimizer : public nn::Optimizer {
 public:
-  ConstantOptimizer(std::vector<TensorPtr> parameters, bool adam, float rate)
-      : Optimizer(std::move(parameters)), lr(rate), adam(adam) {
+  ConstantOptimizer(std::vector<TensorPtr> parameters, bool adam, std::vector<float> rates)
+      : Optimizer(std::move(parameters)), lr(std::move(rates)), adam(adam) {
     for (const auto &parameter : this->parameters()) {
       m.push_back(zeros(parameter->shape));
       v.push_back(zeros(parameter->shape));
@@ -41,17 +42,17 @@ public:
     return result;
   }
 
-  float lr;
+  std::vector<float> lr;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override {
-    if (!adam) return {{parameter, parameter - gradient * tensor(lr)}};
     const auto &ps = parameters();
     const size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
+    if (!adam) return {{parameter, parameter - gradient * tensor(lr[i])}};
     auto next_m = m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
     auto next_v = v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
-    auto next_p = parameter - tensor(lr) * (next_m * correction1) /
+    auto next_p = parameter - tensor(lr[i]) * (next_m * correction1) /
                                   (sqrt(next_v * correction2) + tensor(eps));
     return {{m[i], next_m}, {v[i], next_v}, {parameter, next_p}};
   }
@@ -92,10 +93,13 @@ public:
     // specialize the compiled graph. The final edit is made before destruction.
     const std::vector<float> schedule{0, 0.03125f, 0.03125f, 0, 1, 0.0078125f};
     for (bool resident : {false, true}) {
-      parity<nn::SGD>(resident, fixed, false);
-      parity<nn::Adam>(resident, fixed, false);
-      parity<nn::SGD>(resident, schedule, true);
-      parity<nn::Adam>(resident, schedule, true);
+      parity<nn::SGD>(resident, fixed, false, false);
+      parity<nn::Adam>(resident, fixed, false, false);
+      parity<nn::SGD>(resident, schedule, true, false);
+      parity<nn::Adam>(resident, schedule, true, false);
+      // p and q as two groups, q on the schedule reversed.
+      parity<nn::SGD>(resident, schedule, true, true);
+      parity<nn::Adam>(resident, schedule, true, true);
     }
   }
 
@@ -131,19 +135,29 @@ private:
   }
 
   template <class Optimizer>
-  void parity(bool resident, std::span<const float> rates, bool retire_owner) {
+  void parity(bool resident, std::span<const float> rates, bool retire_owner, bool grouped) {
     constexpr bool adam = std::is_same_v<Optimizer, nn::Adam>;
     const std::string name = std::string(adam ? "Adam " : "SGD ") +
                              (resident ? "resident " : "host ") +
-                             (retire_owner ? "scheduled" : "fixed");
+                             (retire_owner ? "scheduled" : "fixed") + (grouped ? " groups" : "");
+    // Each parameter's rate per step: p, then q.
+    const std::vector<float> reversed(rates.rbegin(), rates.rend());
+    auto rates_at = [&](size_t step) {
+      return std::vector<float>{rates[step], grouped ? reversed[step] : rates[step]};
+    };
     Model actual, reference;
-    auto owner = std::make_unique<Optimizer>(actual.parameters(), rates.front());
-    ConstantOptimizer oracle(reference.parameters(), adam, rates.front());
+    auto owner = grouped ? std::make_unique<Optimizer>(
+                               std::vector<std::vector<TensorPtr>>{{actual.p}, {actual.q}},
+                               std::vector<float>{rates.front(), reversed.front()})
+                         : std::make_unique<Optimizer>(actual.parameters(), rates.front());
+    ConstantOptimizer oracle(reference.parameters(), adam, rates_at(0));
     const auto recipe = nn::detail::prepare_recipe(*owner, actual.loss, false);
-    check(recipe.step_inputs.size() == (adam ? 3u : 1u), name + " scalar step inputs");
-    const auto rate_input = recipe.step_inputs.back();
-    check(rate_input->op == Op::ARRAY && rate_input->shape.empty() && rate_input->numel == 1,
-          name + " LR is a scalar ARRAY");
+    const size_t groups = grouped ? 2 : 1;
+    check(recipe.step_inputs.size() == (adam ? 2 : 0) + groups, name + " scalar step inputs");
+    const std::vector rate_inputs(recipe.step_inputs.end() - groups, recipe.step_inputs.end());
+    for (const auto &rate_input : rate_inputs)
+      check(rate_input->op == Op::ARRAY && rate_input->shape.empty() && rate_input->numel == 1,
+            name + " LR is a scalar ARRAY");
     const auto repeated = nn::detail::prepare_recipe(*owner, actual.loss, true);
     check(repeated.step_inputs == recipe.step_inputs, name + " persistent step input identities");
 
@@ -166,8 +180,9 @@ private:
     check(recipe.updates.size() == expected_targets.size(), name + " state target count");
     for (size_t step = 0; step < rates.size(); ++step) {
       owner->lr = rates[step];
-      if (!expected || oracle.lr != rates[step]) {
-        oracle.lr = rates[step];
+      if (grouped) owner->lrs()[1] = reversed[step];
+      if (!expected || oracle.lr != rates_at(step)) {
+        oracle.lr = rates_at(step);
         expected.emplace(oracle.compile(reference.loss, oracle_options));
       }
       if (retire_owner && step + 1 == rates.size()) owner.reset();
@@ -175,7 +190,9 @@ private:
       const float loss = resident ? (*session)() : (*host)();
       if (resident) session->download_state();
       check(compile_count(work) == compiled, name + " no step compilation or specialization");
-      equal_bits(rate_input->values()[0], rates[step], name + " refreshes LR input");
+      for (size_t g = 0; g < groups; ++g)
+        equal_bits(rate_inputs[g]->values()[0], rates_at(step)[g],
+                   name + " refreshes LR input " + std::to_string(g));
       equal_bits(loss, (*expected)(), name + " pre-update loss step " + std::to_string(step));
       for (size_t i = 0; i < recipe.updates.size(); ++i)
         equal_bits(recipe.updates[i].target->values(), expected_targets[i]->values(),

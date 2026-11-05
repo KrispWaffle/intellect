@@ -372,17 +372,29 @@ void StepState::release_resident() noexcept {
   host_current_ = true;
 }
 
-// Learning rate and gradient accumulation shared by the built-in optimizers.
+// Learning rates and gradient accumulation shared by the built-in optimizers.
+// Compiled steps share this state, so they keep the last rates after their
+// optimizer is destroyed.
 class BuiltinState : public StepState {
 public:
-  BuiltinState(std::weak_ptr<void> lifetime, const float &lr)
-      : learning_rate(scalar_array(lr)), lifetime(std::move(lifetime)), source(&lr) {}
-  std::vector<TensorPtr> step_inputs() const override { return {learning_rate}; }
+  BuiltinState(const std::vector<std::vector<TensorPtr>> &groups, std::vector<float> lr)
+      : rates(std::move(lr)) {
+    if (groups.empty() || groups.size() != rates.size())
+      throw std::invalid_argument("Optimizer: need one learning rate per parameter group, "
+                                  "and at least one group");
+    for (size_t g = 0; g < groups.size(); ++g) {
+      learning_rates.push_back(scalar_array(rates[g]));
+      group_of.insert(group_of.end(), groups[g].size(), g);
+    }
+  }
+  std::vector<TensorPtr> step_inputs() const override { return learning_rates; }
   void fix_accumulation(int steps) noexcept { accumulation = steps; }
-  void refresh_inputs() noexcept override {
-    // Compiled steps retain the last rate after their optimizer is destroyed.
-    if (!lifetime.expired())
-      *value = *source;
+  void refresh_inputs() override {
+    for (size_t g = 0; g < rates.size(); ++g)
+      learning_rates[g]->values()[0] = rates[g];
+  }
+  const TensorPtr &learning_rate(size_t parameter) const {
+    return learning_rates[group_of[parameter]];
   }
   // The first successfully compiled step fixes the count, because all steps
   // share one microstep counter and one set of accumulated gradients.
@@ -404,6 +416,7 @@ public:
   // part of it, as PyTorch keeps them in .grad.
   void check_saveable() const {
     check_host_readable();
+    check_one_group();
     check_between_updates();
   }
   void check_loadable() const {
@@ -411,7 +424,14 @@ public:
       throw std::logic_error("Optimizer: a resident session owns this state; destroy the session, "
                              "load, then compile a new one");
     check_host_writable();
+    check_one_group();
     check_between_updates();
+  }
+  // The dict format has one param_groups entry, so it cannot hold per-group rates.
+  void check_one_group() const {
+    if (rates.size() != 1)
+      throw std::logic_error("Optimizer: state dicts support one parameter group, not " +
+                             std::to_string(rates.size()));
   }
   void check_between_updates() const {
     if (microsteps != 0)
@@ -419,7 +439,7 @@ public:
                              std::to_string(microsteps) + " of " + std::to_string(accumulation) +
                              " accumulation steps");
   }
-  TensorPtr learning_rate;
+  std::vector<float> rates;
   // 1 on the call that updates, 0 on calls that only accumulate.
   TensorPtr apply = scalar_array(1.0f);
   std::vector<TensorPtr> accumulated;
@@ -435,9 +455,10 @@ protected:
   void on_restore_checkpoint() noexcept override { microsteps = checkpoint_microsteps; }
 
 private:
-  std::weak_ptr<void> lifetime;
-  const float *source;
-  float *value = learning_rate->values().data(), *apply_value = apply->values().data();
+  std::vector<TensorPtr> learning_rates;
+  // Group index of each parameter, in parameters() order.
+  std::vector<size_t> group_of;
+  float *apply_value = apply->values().data();
   int next_microsteps = 0, checkpoint_microsteps = 0;
 };
 } // namespace detail
@@ -574,6 +595,19 @@ OptimizerLayout sgd_layout(float momentum, float weight_decay, bool nesterov,
                   {group_key + "weight_decay", scalar_array(weight_decay)},
                   {group_key + "nesterov", scalar_array(nesterov ? 1.0f : 0.0f)}};
   return layout;
+}
+
+using Groups = std::vector<std::vector<TensorPtr>>;
+
+std::vector<TensorPtr> join(const Groups &groups) {
+  std::vector<TensorPtr> parameters;
+  for (const auto &group : groups)
+    parameters.insert(parameters.end(), group.begin(), group.end());
+  return parameters;
+}
+
+size_t index_of(const std::vector<TensorPtr> &parameters, const TensorPtr &parameter) {
+  return std::find(parameters.begin(), parameters.end(), parameter) - parameters.begin();
 }
 
 struct PendingUpdate {
@@ -887,9 +921,13 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
          bool nesterov)
-    : Optimizer(std::move(parameters)), lr(lr), momentum(momentum),
-      weight_decay(weight_decay), nesterov(nesterov),
-      state(std::make_shared<detail::BuiltinState>(lifetime, this->lr)) {
+    : SGD(Groups{std::move(parameters)}, std::vector<float>{lr}, momentum, weight_decay,
+          nesterov) {}
+
+SGD::SGD(Groups groups, std::vector<float> lr, float momentum, float weight_decay, bool nesterov)
+    : Optimizer(join(groups)),
+      state(std::make_shared<detail::BuiltinState>(groups, std::move(lr))),
+      lr(state->rates[0]), momentum(momentum), weight_decay(weight_decay), nesterov(nesterov) {
   if (!(std::isfinite(momentum) && momentum >= 0.0f) ||
       !(std::isfinite(weight_decay) && weight_decay >= 0.0f))
     throw std::invalid_argument("SGD: momentum and weight_decay must be finite and nonnegative");
@@ -901,7 +939,8 @@ SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weig
   execution_state = state;
 }
 
-SGD::~SGD() { state->refresh_inputs(); }
+std::span<float> SGD::lrs() { return state->rates; }
+std::span<const float> SGD::lrs() const { return state->rates; }
 
 StateDict Optimizer::state_dict() const {
   throw std::logic_error("Optimizer: state_dict() requires a built-in SGD, Adam or AdamW");
@@ -923,23 +962,30 @@ void SGD::load_state_dict(const StateDict &dict) {
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
                                                     const TensorPtr &gradient) {
+  const size_t i = index_of(parameters(), parameter);
+  const auto &rate = state->learning_rate(i);
   auto direction = weight_decay != 0.0f ? gradient + parameter * tensor(weight_decay) : gradient;
   if (momentum == 0.0f)
-    return {{parameter, parameter - direction * state->learning_rate}};
-  const auto &ps = parameters();
-  const auto &buffer = buffers[std::find(ps.begin(), ps.end(), parameter) - ps.begin()];
+    return {{parameter, parameter - direction * rate}};
+  const auto &buffer = buffers[i];
   // A zero buffer makes the first step b = 0 * momentum + d, PyTorch's initial
   // clone of d except that a -0 becomes +0.
   auto next = buffer * tensor(momentum) + direction;
   direction = nesterov ? direction + next * tensor(momentum) : next;
-  return {{buffer, next}, {parameter, parameter - direction * state->learning_rate}};
+  return {{buffer, next}, {parameter, parameter - direction * rate}};
 }
 
 RMSprop::RMSprop(std::vector<TensorPtr> parameters, float lr, float alpha, float eps,
                  float weight_decay, float momentum, bool centered)
-    : Optimizer(std::move(parameters)), lr(lr), alpha(alpha), eps(eps),
-      weight_decay(weight_decay), momentum(momentum), centered(centered),
-      state(std::make_shared<detail::BuiltinState>(lifetime, this->lr)) {
+    : RMSprop(Groups{std::move(parameters)}, std::vector<float>{lr}, alpha, eps, weight_decay,
+              momentum, centered) {}
+
+RMSprop::RMSprop(Groups groups, std::vector<float> lr, float alpha, float eps,
+                 float weight_decay, float momentum, bool centered)
+    : Optimizer(join(groups)),
+      state(std::make_shared<detail::BuiltinState>(groups, std::move(lr))),
+      lr(state->rates[0]), alpha(alpha), eps(eps), weight_decay(weight_decay),
+      momentum(momentum), centered(centered) {
   for (float value : {alpha, eps, weight_decay, momentum})
     if (!(std::isfinite(value) && value >= 0.0f))
       throw std::invalid_argument(
@@ -952,12 +998,13 @@ RMSprop::RMSprop(std::vector<TensorPtr> parameters, float lr, float alpha, float
   execution_state = state;
 }
 
-RMSprop::~RMSprop() { state->refresh_inputs(); }
+std::span<float> RMSprop::lrs() { return state->rates; }
+std::span<const float> RMSprop::lrs() const { return state->rates; }
 
 std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &parameter,
                                                         const TensorPtr &gradient) {
-  const auto &ps = parameters();
-  const size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
+  const size_t i = index_of(parameters(), parameter);
+  const auto &rate = state->learning_rate(i);
   const auto d = weight_decay != 0.0f ? gradient + parameter * tensor(weight_decay) : gradient;
   // PyTorch's addcmul and addcdiv orders: ((1 - alpha) * d) * d and
   // (lr * d) / s. Its weight decay, centered lerp and momentum step use FMA,
@@ -971,12 +1018,12 @@ std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &paramet
   }
   const auto denominator = sqrt(v) + tensor(eps);
   if (momentum == 0.0f) {
-    result.push_back({parameter, parameter - state->learning_rate * d / denominator});
+    result.push_back({parameter, parameter - rate * d / denominator});
     return result;
   }
   auto b = buffers[i] * tensor(momentum) + d / denominator;
   result.push_back({buffers[i], b});
-  result.push_back({parameter, parameter - state->learning_rate * b});
+  result.push_back({parameter, parameter - rate * b});
   return result;
 }
 
@@ -990,9 +1037,9 @@ struct Adam::State : detail::BuiltinState {
   float *c1 = correction1->values().data(), *c2 = correction2->values().data();
   bool saved = false;
 
-  State(const std::vector<TensorPtr> &parameters, float b1, float b2,
-        std::weak_ptr<void> lifetime, const float &lr)
-      : BuiltinState(std::move(lifetime), lr), b1(b1), b2(b2) {
+  State(const Groups &groups, std::vector<float> lr, const std::vector<TensorPtr> &parameters,
+        float b1, float b2)
+      : BuiltinState(groups, std::move(lr)), b1(b1), b2(b2) {
     for (const auto &p : parameters) {
       m.push_back(zeros(p->shape));
       v.push_back(zeros(p->shape));
@@ -1042,24 +1089,29 @@ struct Adam::State : detail::BuiltinState {
 
 Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2,
            float eps)
-    : Adam(std::move(parameters), lr, b1, b2, eps, 0.0f) {}
+    : Adam(Groups{std::move(parameters)}, std::vector<float>{lr}, b1, b2, eps, 0.0f) {}
 
-Adam::Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
+Adam::Adam(Groups groups, std::vector<float> lr, float b1, float b2, float eps)
+    : Adam(std::move(groups), std::move(lr), b1, b2, eps, 0.0f) {}
+
+Adam::Adam(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
            float weight_decay)
-    : Optimizer(std::move(parameters)), lr(lr), b1(b1), b2(b2), eps(eps),
-      weight_decay(weight_decay),
-      state(std::make_shared<State>(this->parameters(), b1, b2, lifetime, this->lr)) {
+    : Optimizer(join(groups)),
+      state(std::make_shared<State>(groups, std::move(lr), parameters(), b1, b2)),
+      lr(state->rates[0]), b1(b1), b2(b2), eps(eps), weight_decay(weight_decay) {
   execution_state = state;
 }
 
 AdamW::AdamW(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,
              float weight_decay)
-    : Adam(std::move(parameters), lr, b1, b2, eps, weight_decay) {
+    : AdamW(Groups{std::move(parameters)}, std::vector<float>{lr}, b1, b2, eps, weight_decay) {}
+
+AdamW::AdamW(Groups groups, std::vector<float> lr, float b1, float b2, float eps,
+             float weight_decay)
+    : Adam(std::move(groups), std::move(lr), b1, b2, eps, weight_decay) {
   if (!(weight_decay >= 0.0f))
     throw std::invalid_argument("AdamW: weight_decay must be nonnegative");
 }
-
-Adam::~Adam() { state->refresh_inputs(); }
 
 const std::vector<TensorPtr> &Optimizer::accumulated_gradients() const {
   static const std::vector<TensorPtr> none;
@@ -1099,21 +1151,23 @@ void Adam::load_state_dict(const StateDict &dict) {
   state->load_steps(loaded.steps);
 }
 
+std::span<float> Adam::lrs() { return state->rates; }
+std::span<const float> Adam::lrs() const { return state->rates; }
 int Adam::steps() const { return state->t; }
 const std::vector<TensorPtr> &Adam::exp_avg() const { return state->m; }
 const std::vector<TensorPtr> &Adam::exp_avg_sq() const { return state->v; }
 
 std::vector<Optimizer::Assignment>
 Adam::assignments(const TensorPtr &parameter, const TensorPtr &gradient) {
-  const auto &ps = parameters();
-  size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
+  const size_t i = index_of(parameters(), parameter);
+  const auto &rate = state->learning_rate(i);
   auto next_m = state->m[i] * tensor(b1) + gradient * tensor(1.0f - b1);
   auto next_v = state->v[i] * tensor(b2) + gradient * gradient * tensor(1.0f - b2);
   // PyTorch decays the parameter first, then applies Adam's step to the result.
   const auto decayed = weight_decay != 0.0f
-      ? parameter * (tensor(1.0f) - state->learning_rate * tensor(weight_decay))
+      ? parameter * (tensor(1.0f) - rate * tensor(weight_decay))
       : parameter;
-  auto next_p = decayed - state->learning_rate * (next_m * state->correction1) /
+  auto next_p = decayed - rate * (next_m * state->correction1) /
                               (sqrt(next_v * state->correction2) + tensor(eps));
   return {{state->m[i], next_m}, {state->v[i], next_v}, {parameter, next_p}};
 }

@@ -1373,6 +1373,14 @@ void optimizer_state_dict_timing() {
   rejects_exactly<std::logic_error>([&] { plain.state_dict(); }, "a custom optimizer's state_dict", "Optimizer:");
   rejects_exactly<std::logic_error>([&] { plain.load_state_dict({}); }, "a custom optimizer's load_state_dict",
                                     "Optimizer:");
+
+  const auto ps = s.model->parameters();
+  nn::Adam grouped({{ps[0]}, std::vector<TensorPtr>(ps.begin() + 1, ps.end())}, {0.1f, 0.01f});
+  const auto fresh = s.optim->state_dict();
+  rejects_exactly<std::logic_error>([&] { grouped.state_dict(); }, "saving several parameter groups",
+                                    "Optimizer:");
+  rejects_exactly<std::logic_error>([&] { grouped.load_state_dict(fresh); }, "loading several parameter groups",
+                                    "Optimizer:");
 }
 
 void describe(std::ostream &out, const Config &c) {
