@@ -6,6 +6,8 @@
 #include <cmath>
 #include <chrono>
 #include <iostream>
+#include <memory>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -98,91 +100,57 @@ namespace
     if (source) std::cout << "\nGenerated source for " << name << ":\n" << g.source << '\n';
   }
 
-  // Pre-normalization blocks with multi-head causal attention, residuals and
-  // a ReLU feed-forward network. Each head has its own query, key, value and
-  // output weights, which equals splitting one wide projection into heads.
-  struct Transformer
+  // A pre-norm block with the child names of torch.nn.TransformerEncoderLayer
+  // (norm_first=True, no dropout): x + self_attn(norm1(x)) with causal
+  // attention, then x + linear2(relu(linear1(norm2(x)))).
+  struct Block : nn::Module
   {
-    struct Block
+    std::shared_ptr<nn::MultiheadAttention> self_attn;
+    std::shared_ptr<nn::Linear> linear1, linear2;
+    std::shared_ptr<nn::LayerNorm> norm1, norm2;
+    Block(int width, int heads)
+        : self_attn(register_module("self_attn", std::make_shared<nn::MultiheadAttention>(width, heads))),
+          linear1(register_module("linear1", std::make_shared<nn::Linear>(width, 4 * width))),
+          linear2(register_module("linear2", std::make_shared<nn::Linear>(4 * width, width))),
+          norm1(register_module("norm1", std::make_shared<nn::LayerNorm>(width))),
+          norm2(register_module("norm2", std::make_shared<nn::LayerNorm>(width)))
     {
-      std::vector<T> q, k, v, out;
-      T ff1, ff2, gain1, bias1, gain2, bias2;
-    };
-    Config config;
-    std::vector<T> parameters;
-    T embedding, position, output, gain, bias, mask;
-    std::vector<Block> blocks;
+    }
+    T forward(const T &x) const
+    {
+      auto n = norm1->forward(x);
+      auto attended = x + self_attn->forward(n, n, n, nullptr, true);
+      return attended + linear2->forward(relu(linear1->forward(norm2->forward(attended))));
+    }
+  };
 
-    T weight(int in, int out)
+  // Token plus position embeddings, the blocks, then a final LayerNorm and a
+  // readout to the vocabulary.
+  struct Transformer : nn::Module
+  {
+    std::shared_ptr<nn::Embedding> token, position;
+    std::vector<std::shared_ptr<Block>> blocks;
+    std::shared_ptr<nn::LayerNorm> norm;
+    std::shared_ptr<nn::Linear> output;
+    T positions;
+    Transformer(int vocab, const Config &c)
+        : token(register_module("token", std::make_shared<nn::Embedding>(vocab, c.width))),
+          position(register_module("position", std::make_shared<nn::Embedding>(c.context, c.width)))
     {
-      float bound = std::sqrt(3.0f / in);
-      auto w = nn::uniform({in, out}, -bound, bound);
-      parameters.push_back(w);
-      return w;
-    }
-    T affine(float value)
-    {
-      auto p = tensor({config.width}, std::vector<float>(config.width, value));
-      parameters.push_back(p);
-      return p;
-    }
-    Transformer(int vocab, Config c) : config(c)
-    {
-      const int width = c.width, head = c.width / c.heads;
-      embedding = weight(vocab, width);
-      position = weight(c.context, width);
       for (int l = 0; l < c.layers; ++l)
-      {
-        Block b;
-        b.gain1 = affine(1);
-        b.bias1 = affine(0);
-        for (int h = 0; h < c.heads; ++h)
-        {
-          b.q.push_back(weight(width, head));
-          b.k.push_back(weight(width, head));
-          b.v.push_back(weight(width, head));
-          b.out.push_back(weight(head, width));
-        }
-        b.gain2 = affine(1);
-        b.bias2 = affine(0);
-        b.ff1 = weight(width, 4 * width);
-        b.ff2 = weight(4 * width, width);
-        blocks.push_back(b);
-      }
-      gain = affine(1);
-      bias = affine(0);
-      output = weight(width, vocab);
-      std::vector<float> causal(c.context * c.context, 0);
-      for (int i = 0; i < c.context; ++i)
-        for (int j = i + 1; j < c.context; ++j)
-          causal[i * c.context + j] = -1e9f;
-      mask = tensor({c.context, c.context}, causal);
+        blocks.push_back(register_module("block" + std::to_string(l), std::make_shared<Block>(c.width, c.heads)));
+      norm = register_module("norm", std::make_shared<nn::LayerNorm>(c.width));
+      output = register_module("output", std::make_shared<nn::Linear>(c.width, vocab));
+      std::vector<float> ids(c.context);
+      std::iota(ids.begin(), ids.end(), 0.0f);
+      positions = tensor({c.context}, ids);
     }
-    T norm(const T &x, const T &g, const T &b) const
+    T forward(const T &tokens) const
     {
-      auto centered = x - mean(x, {-1}, true);
-      return centered / sqrt(mean(centered * centered, {-1}, true) + tensor(1e-5f)) * g + b;
-    }
-    T operator()(const T &tokens) const
-    {
-      auto scale = tensor(std::sqrt(float(config.width / config.heads)));
-      auto x = gather(embedding, tokens) + position;
-      for (const auto &b : blocks)
-      {
-        auto n = norm(x, b.gain1, b.bias1);
-        T attended;
-        for (int h = 0; h < config.heads; ++h)
-        {
-          auto scores = matmul(matmul(n, b.q[h]), transpose(matmul(n, b.k[h]))) / scale + mask;
-          auto attention = nn::softmax(scores, -1);
-          auto head = matmul(matmul(attention, matmul(n, b.v[h])), b.out[h]);
-          attended = attended ? attended + head : head;
-        }
-        x = x + attended;
-        n = norm(x, b.gain2, b.bias2);
-        x = x + matmul(relu(matmul(n, b.ff1)), b.ff2);
-      }
-      return matmul(norm(x, gain, bias), output);
+      auto x = token->forward(tokens) + position->forward(positions);
+      for (const auto &block : blocks)
+        x = block->forward(x);
+      return output->forward(norm->forward(x));
     }
   };
 } // namespace
@@ -264,7 +232,7 @@ int main(int argc, char **argv)
       }
     };
     Transformer model(vocab, config);
-    auto logits = model(x);
+    auto logits = model.forward(x);
     auto loss = nn::sparse_categorical_crossentropy(logits, y);
     CompileOptions options{cuda ? Device::cuda(0) : Device::cpu()};
     // Share one context across loss, gradients, updates, and inference.
@@ -273,7 +241,7 @@ int main(int argc, char **argv)
     std::cout << "Transformer: " << (cuda ? "CUDA" : "CPU") << ", context " << context
               << ", width " << config.width << ", " << config.heads << " heads, "
               << config.layers << " layers, vocabulary " << vocab << ", "
-              << model.parameters.size() << " parameter tensors\nCompiling kernels..." << std::endl;
+              << model.parameters().size() << " parameter tensors\nCompiling kernels..." << std::endl;
     auto predict = Kernel::compile(logits, options);
     auto measure = Kernel::compile(loss, options);
     // Changing the last token must not affect any earlier position.
@@ -305,7 +273,7 @@ int main(int argc, char **argv)
       return total / corpus.size();
     };
     float initial = average_loss();
-    nn::Adam optimizer(model.parameters, lr);
+    nn::Adam optimizer(model.parameters(), lr);
     auto train = optimizer.compile(loss, options);
     for (int i = 0; i < steps; ++i)
     {
