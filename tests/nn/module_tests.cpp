@@ -14,6 +14,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(__unix__) || defined(__APPLE__)
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 namespace fs = std::filesystem;
 using nn::TensorPtr;
@@ -220,6 +224,45 @@ void files_stream_their_data() {
     check(loaded.at(key)->shape == value->shape &&
               std::memcmp(loaded.at(key)->values().data(), value->values().data(), 4LL * floats) == 0,
           "a streamed file round trip keeps " + key);
+#endif
+}
+
+// A save that fails while writing leaves the previous checkpoint and no
+// temporary file. A file size limit makes the write fail part way through.
+void failed_save_keeps_the_old_file() {
+#if defined(__unix__) || defined(__APPLE__)
+  struct FileSizeLimit {
+    rlimit old{};
+    void (*handler)(int);
+    explicit FileSizeLimit(rlim_t bytes) : handler(std::signal(SIGXFSZ, SIG_IGN)) {
+      getrlimit(RLIMIT_FSIZE, &old);
+      rlimit limited = old;
+      limited.rlim_cur = bytes;
+      setrlimit(RLIMIT_FSIZE, &limited);
+    }
+    ~FileSizeLimit() {
+      setrlimit(RLIMIT_FSIZE, &old);
+      std::signal(SIGXFSZ, handler);
+    }
+  };
+  const auto dir = files / "atomic";
+  fs::create_directories(dir);
+  const auto path = dir / "model.safetensors";
+  const nn::StateDict previous{{"a", tensor({2}, {1, 2})}};
+  nn::save(previous, path);
+  {
+    FileSizeLimit limit(4096);
+    rejects_exactly<std::runtime_error>([&] { nn::save({{"big", zeros({1 << 16})}}, path); },
+                                        "a save past the file size limit", "save: ");
+  }
+  same_dicts(previous, nn::load(path), "a failed save keeps the previous checkpoint");
+  check(std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a failed save leaves no temporary file");
+  nn::save({{"b", scalar(3)}}, path);
+  check(nn::load(path).contains("b") && std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a save replaces the previous checkpoint");
+#else
+  std::cout << "failed-save check skipped (no file size limit)\n";
 #endif
 }
 
@@ -874,6 +917,7 @@ int main(int argc, char **argv) {
     file_accepts_valid_layouts();
     file_rejections();
     files_stream_their_data();
+    failed_save_keeps_the_old_file();
     key_names_and_order();
     linear_values();
     module_round_trip();

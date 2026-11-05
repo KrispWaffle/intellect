@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -269,16 +270,32 @@ void save(const StateDict &dict, const fs::path &path) {
   header.append((8 - header.size() % 8) % 8, ' ');
   char prefix[8];
   put_le(prefix, header.size(), 8);
-  std::ofstream out(path, std::ios::binary | std::ios::trunc);
-  if (!out)
-    throw std::runtime_error("save: cannot open " + path.string());
-  out.write(prefix, sizeof prefix);
-  out.write(header.data(), static_cast<std::streamsize>(header.size()));
-  for (const auto &values : data)
-    write_floats(out, values);
-  out.close();
-  if (!out)
-    throw std::runtime_error("save: cannot write " + path.string());
+  // Written beside the target and renamed over it only once complete, so a
+  // failed save leaves any previous checkpoint whole.
+  std::random_device random;
+  char suffix[24];
+  std::snprintf(suffix, sizeof suffix, ".%08x%08x.tmp", random(), random());
+  const fs::path temporary = path.string() + suffix;
+  try {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out)
+      throw std::runtime_error("save: cannot open " + path.string());
+    out.write(prefix, sizeof prefix);
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    for (const auto &values : data)
+      write_floats(out, values);
+    out.close();
+    if (!out)
+      throw std::runtime_error("save: cannot write " + path.string());
+    std::error_code error;
+    fs::rename(temporary, path, error);
+    if (error)
+      throw std::runtime_error("save: cannot replace " + path.string() + ": " + error.message());
+  } catch (...) {
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    throw;
+  }
 }
 
 StateDict load(const fs::path &path) {

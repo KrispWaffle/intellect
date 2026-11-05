@@ -544,7 +544,9 @@ float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
 open with `nn::load`, as long as every tensor is float32. Neither holds the
 file in memory: `save` writes each tensor from its own storage and `load`
-reads each into its new storage. `load` rejects any
+reads each into its new storage. `save` writes a temporary file beside `path`
+and renames it over `path` once it is complete, so a save that fails leaves
+the previous file whole. `load` rejects any
 other dtype with an error naming the tensor and its dtype; convert such tensors
 with `.float()` before saving. It also rejects a name repeated in the header or
 in any object inside it, such as two `dtype` keys in one tensor's entry, data
