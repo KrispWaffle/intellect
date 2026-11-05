@@ -1,10 +1,13 @@
 // New ops, autograd and nn. --clang adds LLVM; ASM and CUDA are source only.
 #include "intellect.hpp"
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -364,6 +367,44 @@ void nn_module() {
     check(close({zero_x}, {9 + 1}, 1e-6f), "step reads updated inputs");
   }
 }
+
+// Losses and parameters after six clipped, accumulated MLP steps.
+std::vector<float> training_run(const CompileOptions &options, bool adam) {
+  nn::manual_seed(5);
+  auto x = nn::uniform({4, 3}, -1, 1);
+  auto y = tensor({4}, {0, 2, 1, 2});
+  auto w1 = nn::uniform({3, 5}, -0.5f, 0.5f), b1 = nn::uniform({5}, -0.1f, 0.1f);
+  auto w2 = nn::uniform({5, 3}, -0.5f, 0.5f);
+  const std::vector<TensorPtr> parameters{w1, b1, w2};
+  auto loss = nn::sparse_categorical_crossentropy(matmul(relu(matmul(x, w1) + b1), w2), y);
+  std::unique_ptr<nn::Optimizer> optimizer;
+  if (adam) optimizer = std::make_unique<nn::Adam>(parameters, 0.01f);
+  else optimizer = std::make_unique<nn::SGD>(parameters, 0.1f, 0.9f);
+  optimizer->max_grad_norm = 0.5f;
+  optimizer->accumulation_steps = 2;
+  auto step = optimizer->compile(loss, options);
+  std::vector<float> result;
+  for (int i = 0; i < 6; i++)
+    result.push_back(step());
+  for (const auto &p : parameters)
+    result.insert(result.end(), p->values().begin(), p->values().end());
+  return result;
+}
+
+// C host steps run as one program and LLVM host steps as a kernel per output.
+void host_step_paths(const std::string &clang) {
+  CompileOptions llvm = base_options;
+  llvm.backend = Backend::LLVM;
+  llvm.native.compiler = clang;
+  for (bool adam : {false, true}) {
+    const auto program = training_run(base_options, adam), kernels = training_run(llvm, adam);
+    bool same = program.size() == kernels.size();
+    for (size_t i = 0; same && i < program.size(); i++)
+      same = std::bit_cast<std::uint32_t>(program[i]) == std::bit_cast<std::uint32_t>(kernels[i]);
+    check(same, std::string(adam ? "Adam" : "SGD") +
+                    " host steps give the same bits as a C program and as LLVM kernels");
+  }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -396,6 +437,7 @@ int main(int argc, char **argv) {
       ops(Backend::LLVM);
       crossentropy(Backend::LLVM);
       base_options = keep;
+      host_step_paths(clang);
     } else {
       std::puts("LLVM checks skipped (no --clang)");
     }

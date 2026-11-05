@@ -123,11 +123,11 @@ void transactional_failure() {
   const auto correction1 = values(recipe.step_inputs[0]);
   const auto correction2 = values(recipe.step_inputs[1]);
 
-  // This control is read only by the final parameter update, after prepare()
-  // changed the candidate corrections and both moment kernels executed.
+  // The step rejects this control after prepare() changed the candidate
+  // corrections, so the rollback must restore them.
   recipe.step_inputs[0]->shape = {1};
   recipe.step_inputs[0]->strides = {1};
-  rejects_exactly<std::invalid_argument>([&] { step(); }, "late Adam kernel failure", "jit:");
+  rejects_exactly<std::invalid_argument>([&] { step(); }, "late Adam input failure", "Optimizer:");
   recipe.step_inputs[0]->shape.clear();
   recipe.step_inputs[0]->strides.clear();
   check(owner.steps() == 1, "failed update does not advance Adam counter");

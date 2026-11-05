@@ -107,8 +107,8 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
-  // Host steps compute these in order before the updates: each gradient into
-  // its buffer, then the clipping scale.
+  // Kernel-per-output host steps compute these in order before the updates:
+  // each gradient into its buffer, then the clipping scale.
   std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
@@ -117,8 +117,8 @@ struct TrainingRecipe {
   int accumulation_steps = 1;
 };
 
-// Materialized gradients feed the legacy separate kernels. Symbolic gradients
-// let the program compiler share their graph with the loss and assignments.
+// Materialized gradients feed separate kernels. Symbolic gradients let the
+// program compiler share their graph with the loss and assignments.
 TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
 // Call once a step compiled from the recipe exists. A compile that fails
@@ -128,27 +128,20 @@ void recipe_compiled(const TrainingRecipe &) noexcept;
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
 // or AdamW instances retain the optimizer state. Custom subclass hooks require a live
-// optimizer and reject expired owners before execution. Calls are not concurrent.
+// optimizer and reject expired owners before execution; before_update() runs
+// before the step reads any array. Calls are not concurrent.
 class TrainStep {
 public:
+  ~TrainStep();
+  TrainStep(TrainStep &&) noexcept;
+  TrainStep &operator=(TrainStep &&) noexcept;
   float operator()();
 
 private:
   friend class Optimizer;
-  struct Update {
-    TensorPtr target;
-    Kernel kernel;
-    std::vector<float> next;
-  };
-  std::shared_ptr<detail::StepState> state;
-  Kernel loss;
-  struct Materialized {
-    TensorPtr buffer;
-    Kernel kernel;
-  };
-  std::vector<Materialized> materialized;
-  std::vector<Update> updates;
-  TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit TrainStep(std::unique_ptr<Impl>) noexcept;
 };
 
 class Optimizer {

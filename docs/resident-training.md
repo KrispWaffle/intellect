@@ -13,6 +13,8 @@ metadata for intermediate arrays without allocating unused host arrays.
 
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
+On CPU/C that step runs the same program, but copies every host array in and
+every updated target out on each call.
 Existing single-output kernel source and binding metadata keep their meanings.
 
 ```cpp
@@ -147,10 +149,10 @@ always refreshes all state targets together, including after a buffer swap.
 Floating-point operation and reduction order remain part of the selected
 schedule's correctness contract. Only explicit `Fast` CUDA sum/mean reductions
 permit reassociation; no mode enables fast math or FMA contraction. Performance
-depends on the amount of shared work and transfer overhead; small programs may
-cost more than the existing host path. Measure warmed complete calls in the
-target environment, and include explicit checkpoint costs when the application
-needs a checkpoint every step.
+depends on the amount of shared work and transfer overhead; on CUDA, small
+programs may cost more than the host path's separate kernels. Measure warmed
+complete calls in the target environment, and include explicit checkpoint
+costs when the application needs a checkpoint every step.
 
 ## Optimizers and PyTorch
 
@@ -194,9 +196,9 @@ Clipping follows PyTorch's formula choices. The epsilon 1e-6 is added to the
 norm, not to its square, and the coefficient is clamped to at most 1 and then
 always applied. intellect sums every squared gradient element and takes one
 square root; PyTorch takes the norm of the per-parameter norms, which is equal
-in exact arithmetic. Resident steps compute the norm inside the program. Host
-steps compute it in one kernel after the gradient kernels, so the update
-kernels share it.
+in exact arithmetic. Resident steps and CPU/C host steps compute the norm
+inside the program. Other host steps compute it in one kernel after the
+gradient kernels, so the update kernels share it.
 
 AdamW places the decay as PyTorch does: `p *= 1 - lr * weight_decay` before the
 moment-based step, not added to the gradient and not scaled by the bias

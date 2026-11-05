@@ -196,7 +196,7 @@ The function sees placeholder inputs while it is traced:
   constants of the trace.
 - On CPU, LLVM and ASM, outputs compile as separate kernels. By default a
   subexpression shared by two outputs runs once per output, the same tradeoff
-  as `Optimizer::compile`. `reuse_outputs` enables only the limited CPU
+  as `Optimizer::compile` with the LLVM or assembly backend. `reuse_outputs` enables only the limited CPU
   reduction reuse described above.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
@@ -416,8 +416,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 `optimizer.compile(loss, options)` returns a `TrainStep`. Calling it runs one
 step: it computes the loss, every gradient and every update, writes the new
 parameters (and Adam's moments) into the parameters' own storage, and returns
-the loss from before the update. Kernels read inputs on every call, so you feed
-a batch by writing into its tensor's `values()` between steps:
+the loss from before the update. Each call reads the current input values, so
+you feed a batch by writing into its tensor's `values()` between steps:
 
 ```cpp
 auto l1 = nn::kaiming_uniform({784, 128});
@@ -434,27 +434,32 @@ for (int i = 0; i < steps; i++) {
 }
 ```
 
-The step is a set of single-output kernels compiled once: one for the loss,
-one per gradient, one for the clipping scale when clipping is on, and one per
-updated buffer (Adam has three per parameter, SGD with momentum two, and
-accumulation adds one gradient sum per parameter).
-Each gradient kernel recomputes the forward pass it needs. Update kernels write
-into separate buffers that are copied into the parameters after every update
-ran, because a kernel's output may not alias its inputs. The learning rate and
-Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
-change the next update without recompiling, including with `compile_resident`.
+On the CPU with the C backend, the default, the step compiles as one program.
+The loss, the gradients and the updates share one forward pass. Each call copies the current host arrays into the program, runs it and
+copies the updated values back. With the LLVM or assembly backend, or on CUDA,
+the step is a set of single-output kernels instead: one for the loss, one per
+gradient, one for the clipping scale when clipping is on, and one per updated
+buffer (Adam has three per parameter, SGD with momentum two, and accumulation
+adds one gradient sum per parameter). Each gradient kernel recomputes the
+forward pass it needs. On every path, the step copies new values into the
+parameters only after it has computed every update, so each update reads the
+old state. The learning rate and Adam's bias corrections are scalar inputs.
+Set `optim.lr` between calls to change the next update without recompiling,
+including with `compile_resident`.
 Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
-rejected before execution. Failed built-in Adam updates leave parameters,
-moments and step count unchanged.
-`CompileOptions` apply to every kernel, so
+rejected before execution. A subclass's `before_update()` runs before the step
+reads any array. Failed built-in Adam updates leave parameters, moments and
+step count unchanged.
+`CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.
 
-For shared forward computation and persistent device state, opt into
+For persistent state, and for a shared forward pass on CUDA, opt into
 `nn::compile_resident(optim, loss, options)`. It compiles loss, gradients and
-updates together and keeps parameters and Adam moments in owned buffers.
+updates together and keeps parameters and Adam moments in owned buffers, so
+they are not copied on every call.
 Call `download_state()` to export a host checkpoint and `upload_state()` to
 restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps

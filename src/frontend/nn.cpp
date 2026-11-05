@@ -1,6 +1,7 @@
 #include "frontend/nn.hpp"
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
+#include "runtime/program.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <typeinfo>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace nn {
 namespace {
@@ -471,48 +473,88 @@ struct PendingUpdate {
   ~PendingUpdate() { state.rollback(); }
 };
 
-std::span<float> update_storage(const TensorPtr &target, const Kernel &kernel) {
-  const auto &output = kernel.generated().bindings.back();
-  if (target->op != Op::ARRAY || target->shape != output.shape ||
-      target->numel < 0 || static_cast<size_t>(target->numel) != output.numel ||
-      target->strides != contiguous_strides(target->shape) ||
-      !std::holds_alternative<float *>(target->data))
-    throw std::invalid_argument("Optimizer: update target storage changed after compile");
-  float *data = std::get<float *>(target->data);
-  if (!data && output.numel)
-    throw std::invalid_argument("Optimizer: update target has no storage");
-  return {data, output.numel};
+// Checked on every call, after before_update(), which may change any array.
+std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape) {
+  const int count = checked_numel(shape);
+  if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
+      array.strides != contiguous_strides(shape) ||
+      !std::holds_alternative<float *>(array.data))
+    throw std::invalid_argument("Optimizer: array storage changed after compile");
+  float *data = std::get<float *>(array.data);
+  if (!data && count)
+    throw std::invalid_argument("Optimizer: array has no storage");
+  return {data, static_cast<size_t>(count)};
 }
 } // namespace
 
-TrainStep::TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept
-    : state(std::move(state)), loss(std::move(loss)) {}
+struct TrainStep::Impl {
+  struct Target {
+    TensorPtr tensor;
+    std::vector<int> shape;
+    // Holds the new value until every update has been computed.
+    std::vector<float> next;
+  };
+  // CPU/C: the loss, gradients and updates are one program, so they share one
+  // forward pass. Each call copies the current host arrays in.
+  struct Program {
+    program_detail::ProgramExecutor executor;
+    size_t first_update;
+    float run(std::vector<Target> &targets) {
+      const auto &plan = executor.plan();
+      std::vector<program_detail::ProgramUpload> uploads;
+      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+        if (const auto &input = plan.values[id].input)
+          uploads.push_back({id, host_storage(*input, plan.values[id].shape)});
+      executor.upload_inputs(uploads);
+      executor.run();
+      float loss = 0;
+      executor.download(plan.results.front(), std::span<float>(&loss, 1));
+      for (size_t i = 0; i < targets.size(); ++i)
+        executor.download(plan.results[first_update + i], targets[i].next);
+      return loss;
+    }
+  };
+  // Other backends: a kernel per output. Each gradient kernel recomputes the
+  // forward pass it needs.
+  struct Kernels {
+    Kernel loss;
+    std::vector<std::pair<TensorPtr, Kernel>> materialized;
+    std::vector<Kernel> updates;
+    float run(std::vector<Target> &targets) {
+      const float value = loss.run().at(0);
+      for (auto &[buffer, kernel] : materialized)
+        kernel.run_into(buffer->values());
+      for (size_t i = 0; i < updates.size(); ++i)
+        updates[i].run_into(targets[i].next);
+      return value;
+    }
+  };
+  std::shared_ptr<detail::StepState> state;
+  std::vector<Target> targets;
+  std::variant<Program, Kernels> executor;
+};
+
+TrainStep::TrainStep(std::unique_ptr<Impl> impl) noexcept : impl(std::move(impl)) {}
+TrainStep::~TrainStep() = default;
+TrainStep::TrainStep(TrainStep &&) noexcept = default;
+TrainStep &TrainStep::operator=(TrainStep &&) noexcept = default;
 
 float TrainStep::operator()() {
   viz::Scope scope("train step");
-  if (!state)
+  if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  state->check();
-  std::vector<std::span<float>> destinations;
-  destinations.reserve(updates.size());
-  for (const auto &update : updates)
-    destinations.push_back(update_storage(update.target, update.kernel));
-  float value = loss.run().at(0);
-  for (auto &[buffer, kernel] : materialized)
-    kernel.run_into(buffer->values());
+  auto &[state, targets, executor] = *impl;
   PendingUpdate pending{*state};
   state->prepare();
-  // A legacy subclass hook may have changed target metadata. Validate every
-  // destination before executing updates or committing any target.
-  for (size_t i = 0; i < updates.size(); ++i)
-    destinations[i] = update_storage(updates[i].target, updates[i].kernel);
-  // Outputs may not alias inputs, and every update reads the old state.
-  for (auto &update : updates)
-    update.kernel.run_into(update.next);
-  for (size_t i = 0; i < updates.size(); ++i)
-    std::copy(updates[i].next.begin(), updates[i].next.end(), destinations[i].begin());
+  std::vector<std::span<float>> destinations;
+  destinations.reserve(targets.size());
+  for (const auto &target : targets)
+    destinations.push_back(host_storage(*target.tensor, target.shape));
+  const float loss = std::visit([&](auto &compiled) { return compiled.run(targets); }, executor);
+  for (size_t i = 0; i < targets.size(); ++i)
+    std::copy(targets[i].next.begin(), targets[i].next.end(), destinations[i].begin());
   state->commit();
-  return value;
+  return loss;
 }
 
 Optimizer::Optimizer(std::vector<TensorPtr> parameters)
@@ -620,26 +662,43 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
-  auto compile = [&](const TensorPtr &output, const std::string &label) {
-    viz::Scope scope(label);
-    return Kernel::compile(output, options);
-  };
-  auto loss_kernel = compile(loss, "loss");
-  auto recipe = detail::prepare_recipe(*this, loss, true);
-  TrainStep step(recipe.state, std::move(loss_kernel));
-  for (size_t i = 0; i < recipe.materialized.size(); i++) {
-    const auto &[buffer, value] = recipe.materialized[i];
-    const std::string label = i < recipe.gradients.size()
-                                  ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
-    step.materialized.push_back({buffer, compile(value, label)});
-  }
-  for (size_t i = 0; i < recipe.updates.size(); ++i) {
-    auto &[target, value] = recipe.updates[i];
-    step.updates.push_back({target, compile(value, recipe.update_labels[i]),
-                            std::vector<float>(target->numel)});
-  }
+  // Programs run only C and CUDA stages, and CUDA host steps keep a kernel per output.
+  const bool program = options.device.value_or(Device::cpu()).kind() == Device::Kind::CPU &&
+                       options.backend.value_or(Backend::C) == Backend::C;
+  auto recipe = detail::prepare_recipe(*this, loss, !program);
+  using Impl = TrainStep::Impl;
+  std::vector<Impl::Target> targets;
+  for (const auto &[target, value] : recipe.updates)
+    targets.push_back({target, target->shape, std::vector<float>(target->numel)});
+  auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
+    if (program) {
+      // The outputs compile_resident uses, so both paths run the same stages.
+      std::vector<TensorPtr> roots{recipe.loss};
+      roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
+      for (const auto &update : recipe.updates)
+        roots.push_back(update.value);
+      auto plan = program_detail::plan_program(roots, program_detail::generate_options(options));
+      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options),
+                           1 + recipe.gradients.size()};
+    }
+    auto compile = [&](const TensorPtr &output, const std::string &label) {
+      viz::Scope scope(label);
+      return Kernel::compile(output, options);
+    };
+    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}};
+    for (size_t i = 0; i < recipe.materialized.size(); i++) {
+      const auto &[buffer, value] = recipe.materialized[i];
+      const std::string label = i < recipe.gradients.size()
+                                    ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
+      kernels.materialized.emplace_back(buffer, compile(value, label));
+    }
+    for (size_t i = 0; i < recipe.updates.size(); ++i)
+      kernels.updates.push_back(compile(recipe.updates[i].value, recipe.update_labels[i]));
+    return kernels;
+  }();
   detail::recipe_compiled(recipe);
-  return step;
+  return TrainStep(std::make_unique<Impl>(
+      Impl{recipe.state, std::move(targets), std::move(executor)}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
