@@ -1,11 +1,11 @@
-#include "cli/json.hpp"
+#include "support/json.hpp"
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 
-namespace cli_json {
+namespace json {
 namespace {
 class Parser {
 public:
@@ -210,4 +210,4 @@ std::string quote(std::string_view text) {
   }
   return out + '"';
 }
-} // namespace cli_json
+} // namespace json

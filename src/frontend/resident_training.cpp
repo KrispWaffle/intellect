@@ -18,27 +18,6 @@ using program_detail::ValueId;
   throw std::invalid_argument("resident training: " + message);
 }
 
-std::span<float> storage(const Tensor &tensor, const std::vector<int> &shape) {
-  const int count = checked_numel(shape);
-  if (tensor.op != Op::ARRAY || tensor.shape != shape || tensor.numel != count ||
-      tensor.strides != contiguous_strides(shape) ||
-      !std::holds_alternative<float *>(tensor.data))
-    invalid("host ARRAY metadata changed after compilation");
-  float *data = std::get<float *>(tensor.data);
-  if (!data && count)
-    invalid("host ARRAY has no storage");
-  return {data, static_cast<size_t>(count)};
-}
-
-bool overlaps(std::span<const float> a, std::span<const float> b) {
-  if (a.empty() || b.empty())
-    return false;
-  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
-  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
-  // Subtraction avoids overflowing an address when validating public metadata.
-  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
-}
-
 struct ResidentLease {
   std::shared_ptr<detail::StepState> state;
   explicit ResidentLease(std::shared_ptr<detail::StepState> value)
@@ -69,11 +48,7 @@ struct ResidentTrainStep::Impl {
        const GenerateOptions &generate)
       : recipe(std::move(prepared)), lease(recipe.state),
         selected_device(options.device.value_or(Device::cpu())) {
-    std::vector<TensorPtr> roots{recipe.loss};
-    roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
-    for (const auto &update : recipe.updates)
-      roots.push_back(update.value);
-    auto plan = program_detail::plan_program(roots, generate);
+    auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
     std::unordered_map<const Tensor *, ValueId> input_ids;
     for (ValueId id = 0; id < plan.values.size(); ++id)
       if (plan.values[id].input)
@@ -136,12 +111,12 @@ struct ResidentTrainStep::Impl {
     std::vector<std::span<float>> spans(values.size());
     for (ValueId id = 0; id < values.size(); ++id)
       if (values[id].input)
-        spans[id] = storage(*values[id].input, values[id].shape);
+        spans[id] = detail::host_storage(*values[id].input, values[id].shape);
     for (size_t index = 0; index < state_bindings.size(); ++index) {
       const auto &binding = state_bindings[index];
-      const auto target = storage(*binding.target, binding.shape);
+      const auto target = detail::host_storage(*binding.target, binding.shape);
       for (size_t other = 0; other < index; ++other)
-        if (overlaps(target, spans[state_bindings[other].value]))
+        if (detail::overlaps(target, spans[state_bindings[other].value]))
           invalid("optimizer assignment targets overlap");
     }
     return spans;

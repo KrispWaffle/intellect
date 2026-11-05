@@ -6,6 +6,7 @@
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -356,11 +357,7 @@ void StepState::check_host_readable() const {
   check_host_writable();
   if (resident_ && !host_current_)
     throw std::logic_error("Optimizer: the host state is not the resident session's; call "
-                           "download_state() to export the session or upload_state() to apply a load");
-}
-
-void StepState::mark_host_ahead() noexcept {
-  if (resident_) host_current_ = false;
+                           "download_state() to export the session");
 }
 
 void StepState::release_resident() noexcept {
@@ -406,6 +403,9 @@ public:
     check_between_updates();
   }
   void check_loadable() const {
+    if (resident())
+      throw std::logic_error("Optimizer: a resident session owns this state; destroy the session, "
+                             "load, then compile a new one");
     check_host_writable();
     check_between_updates();
   }
@@ -414,12 +414,6 @@ public:
       throw std::logic_error("Optimizer: state dicts are saved and loaded between updates, not after " +
                              std::to_string(microsteps) + " of " + std::to_string(accumulation) +
                              " accumulation steps");
-  }
-  void discard_accumulation_after_load() noexcept {
-    for (const auto &sum : accumulated)
-      std::fill(sum->values().begin(), sum->values().end(), 0.0f);
-    if (resident()) checkpoint_microsteps = 0;
-    mark_host_ahead();
   }
   TensorPtr learning_rate;
   // 1 on the call that updates, 0 on calls that only accumulate.
@@ -582,6 +576,7 @@ struct PendingUpdate {
   detail::StepState &state;
   ~PendingUpdate() { state.rollback(); }
 };
+} // namespace
 
 std::vector<TensorPtr> resampled_arrays(const TensorPtr &root) {
   std::vector<TensorPtr> found, pending{root};
@@ -598,8 +593,7 @@ std::vector<TensorPtr> resampled_arrays(const TensorPtr &root) {
   return found;
 }
 
-// Checked on every call, after before_update(), which may change any array.
-std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape) {
+std::span<float> detail::host_storage(const Tensor &array, const std::vector<int> &shape) {
   const int count = checked_numel(shape);
   if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
       array.strides != contiguous_strides(shape) ||
@@ -610,33 +604,43 @@ std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape
     throw std::invalid_argument("Optimizer: array has no storage");
   return {data, static_cast<size_t>(count)};
 }
-} // namespace
+
+bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
+  if (a.empty() || b.empty())
+    return false;
+  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
+  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
+  // Subtraction avoids overflowing an address when validating public metadata.
+  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
+}
 
 struct TrainStep::Impl {
-  struct Target {
-    TensorPtr tensor;
+  struct Array {
+    std::shared_ptr<const Tensor> tensor;
     std::vector<int> shape;
-    // Holds the new value until every update has been computed.
-    std::vector<float> next;
   };
+  using Spans = std::span<const std::span<float>>;
   // CPU/C: the loss, gradients and updates are one program, so they share one
-  // forward pass. Each call copies the current host arrays in.
+  // forward pass. It reads the host arrays in place.
   struct Program {
     program_detail::ProgramExecutor executor;
-    size_t first_update;
-    float run(std::vector<Target> &targets) {
-      const auto &plan = executor.plan();
-      std::vector<program_detail::ProgramUpload> uploads;
-      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
-        if (const auto &input = plan.values[id].input)
-          uploads.push_back({id, host_storage(*input, plan.values[id].shape)});
-      executor.upload_inputs(uploads);
-      executor.run();
-      float loss = 0;
-      executor.download(plan.results.front(), std::span<float>(&loss, 1));
-      for (size_t i = 0; i < targets.size(); ++i)
-        executor.download(plan.results[first_update + i], targets[i].next);
-      return loss;
+    // One per Impl::reads, in order; each call points them at its storage.
+    std::vector<program_detail::ProgramUpload> inputs;
+    // Produced values: the loss and each target's new value.
+    program_detail::ValueId loss;
+    std::vector<program_detail::ValueId> updates;
+    float run(Spans reads, Spans destinations) {
+      for (size_t i = 0; i < inputs.size(); ++i)
+        inputs[i].data = reads[i];
+      executor.run(inputs);
+      float value = 0;
+      executor.download(loss, std::span<float>(&value, 1));
+      // Straight into the targets: a CPU download cannot fail after a
+      // successful run, and no update is a host input that a later download
+      // would read after an earlier one overwrote it.
+      for (size_t i = 0; i < updates.size(); ++i)
+        executor.download(updates[i], destinations[i]);
+      return value;
     }
   };
   // Other backends: a kernel per output. Each gradient kernel recomputes the
@@ -645,17 +649,24 @@ struct TrainStep::Impl {
     Kernel loss;
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
     std::vector<Kernel> updates;
-    float run(std::vector<Target> &targets) {
+    // Each new value, held until every update kernel has read the old state.
+    std::vector<std::vector<float>> next;
+    float run(Spans, Spans destinations) {
       const float value = loss.run().at(0);
       for (auto &[buffer, kernel] : materialized)
         kernel.run_into(buffer->values());
       for (size_t i = 0; i < updates.size(); ++i)
-        updates[i].run_into(targets[i].next);
+        updates[i].run_into(next[i]);
+      for (size_t i = 0; i < updates.size(); ++i)
+        std::copy(next[i].begin(), next[i].end(), destinations[i].begin());
       return value;
     }
   };
   std::shared_ptr<detail::StepState> state;
-  std::vector<Target> targets;
+  // Every ARRAY the step reads: the program's inputs, or every kernel's.
+  std::vector<Array> reads;
+  // Every ARRAY it writes, in recipe order.
+  std::vector<Array> targets;
   std::variant<Program, Kernels> executor;
   std::vector<TensorPtr> resampled;
 };
@@ -669,20 +680,29 @@ float TrainStep::operator()() {
   viz::Scope scope("train step");
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  auto &[state, targets, executor, resampled] = *impl;
+  auto &[state, reads, targets, executor, resampled] = *impl;
+  // Before PendingUpdate exists: a nested call from a hook must not roll back
+  // the outer call's pending update.
+  state->check();
+  auto storage = [](const auto &arrays) {
+    std::vector<std::span<float>> spans;
+    spans.reserve(arrays.size());
+    for (const auto &array : arrays)
+      spans.push_back(detail::host_storage(*array.tensor, array.shape));
+    return spans;
+  };
+  // Checked before prepare(), so a step rejected for a changed array has not
+  // run before_update(), and again after it, because a hook may change any.
+  storage(reads);
+  storage(targets);
   PendingUpdate pending{*state};
   state->prepare();
   // After before_update() and before anything runs, so the whole call reads
   // one fresh draw, which the arrays keep afterwards.
   for (const auto &array : resampled)
     array->resample(array->values());
-  std::vector<std::span<float>> destinations;
-  destinations.reserve(targets.size());
-  for (const auto &target : targets)
-    destinations.push_back(host_storage(*target.tensor, target.shape));
-  const float loss = std::visit([&](auto &compiled) { return compiled.run(targets); }, executor);
-  for (size_t i = 0; i < targets.size(); ++i)
-    std::copy(targets[i].next.begin(), targets[i].next.end(), destinations[i].begin());
+  const auto inputs = storage(reads), destinations = storage(targets);
+  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
   state->commit();
   return loss;
 }
@@ -789,6 +809,14 @@ void detail::recipe_compiled(const TrainingRecipe &recipe) noexcept {
     static_cast<BuiltinState &>(*recipe.state).fix_accumulation(recipe.accumulation_steps);
 }
 
+std::vector<TensorPtr> detail::program_roots(const TrainingRecipe &recipe) {
+  std::vector<TensorPtr> roots{recipe.loss};
+  roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
+  for (const auto &update : recipe.updates)
+    roots.push_back(update.value);
+  return roots;
+}
+
 TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
@@ -798,38 +826,58 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                        options.backend.value_or(Backend::C) == Backend::C;
   auto recipe = detail::prepare_recipe(*this, loss, !program);
   using Impl = TrainStep::Impl;
-  std::vector<Impl::Target> targets;
-  for (const auto &[target, value] : recipe.updates)
-    targets.push_back({target, target->shape, std::vector<float>(target->numel)});
+  std::vector<Impl::Array> reads, targets;
+  for (const auto &update : recipe.updates)
+    targets.push_back({update.target, update.target->shape});
   auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
     if (program) {
-      // The outputs compile_resident uses, so both paths run the same stages.
-      std::vector<TensorPtr> roots{recipe.loss};
-      roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
-      for (const auto &update : recipe.updates)
-        roots.push_back(update.value);
-      auto plan = program_detail::plan_program(roots, program_detail::generate_options(options));
-      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options),
-                           1 + recipe.gradients.size()};
+      using program_detail::ValueId;
+      const auto generate = program_detail::generate_options(options);
+      auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
+      std::vector<program_detail::ProgramUpload> inputs;
+      for (ValueId id = 0; id < plan.values.size(); ++id)
+        if (plan.values[id].input) {
+          reads.push_back({plan.values[id].input, plan.values[id].shape});
+          inputs.push_back({id, {}});
+        }
+      // A result can be an input itself, which a program cannot download from
+      // borrowed storage.
+      auto produced = [&](ValueId id) {
+        return plan.values[id].input ? program_detail::append_program_copy(plan, id, generate) : id;
+      };
+      const ValueId loss = produced(plan.results.front());
+      std::vector<ValueId> updates;
+      for (size_t i = 0; i < recipe.updates.size(); ++i)
+        updates.push_back(produced(plan.results[1 + recipe.gradients.size() + i]));
+      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options, {},
+                                                           program_detail::InputStorage::Borrowed),
+                           std::move(inputs), loss, std::move(updates)};
     }
+    std::unordered_set<const Tensor *> seen;
     auto compile = [&](const TensorPtr &output, const std::string &label) {
       viz::Scope scope(label);
-      return Kernel::compile(output, options);
+      auto kernel = Kernel::compile(output, options);
+      for (const auto &binding : kernel.generated().bindings)
+        if (binding.role == BufferRole::Input && seen.insert(binding.input.get()).second)
+          reads.push_back({binding.input, binding.shape});
+      return kernel;
     };
-    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}};
+    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
       const auto &[buffer, value] = recipe.materialized[i];
       const std::string label = i < recipe.gradients.size()
                                     ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
       kernels.materialized.emplace_back(buffer, compile(value, label));
     }
-    for (size_t i = 0; i < recipe.updates.size(); ++i)
+    for (size_t i = 0; i < recipe.updates.size(); ++i) {
       kernels.updates.push_back(compile(recipe.updates[i].value, recipe.update_labels[i]));
+      kernels.next.emplace_back(recipe.updates[i].target->numel);
+    }
     return kernels;
   }();
   detail::recipe_compiled(recipe);
   return TrainStep(std::make_unique<Impl>(
-      Impl{recipe.state, std::move(targets), std::move(executor), recipe.resampled}));
+      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor), recipe.resampled}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
@@ -866,7 +914,6 @@ StateDict SGD::state_dict() const {
 void SGD::load_state_dict(const StateDict &dict) {
   state->check_loadable();
   lr = load_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, dict).lr;
-  state->discard_accumulation_after_load();
 }
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
@@ -921,9 +968,9 @@ struct Adam::State : detail::BuiltinState {
     *c1 = next1; *c2 = next2;
   }
   void load_steps(int steps) noexcept {
-    const float first = bias_correction(b1, steps), second = bias_correction(b2, steps);
-    if (resident()) { checkpoint_t = steps; checkpoint1 = first; checkpoint2 = second; }
-    else { t = steps; *c1 = first; *c2 = second; }
+    t = steps;
+    *c1 = bias_correction(b1, steps);
+    *c2 = bias_correction(b2, steps);
   }
   void on_commit() noexcept override {
     BuiltinState::on_commit();
@@ -1000,7 +1047,6 @@ void Adam::load_state_dict(const StateDict &dict) {
       load_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), dict);
   lr = loaded.lr;
   state->load_steps(loaded.steps);
-  state->discard_accumulation_after_load();
 }
 
 int Adam::steps() const { return state->t; }

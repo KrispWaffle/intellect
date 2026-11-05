@@ -112,6 +112,12 @@ when the configured Python (`-DPython3_EXECUTABLE`) cannot import PyTorch,
 even with that option. Verbose output
 (`ctest --preset debug -V`) shows skip reasons.
 
+The PyTorch checks need a minimum torch version and exit 77 with a message on
+an older one. `nn.pytorch_state` and `nn.pytorch_optimizers` need torch 2.3,
+the first whose `torch.optim.SGD` takes `fused=False`. `nn.pytorch` needs torch
+2.14: before it, PyTorch gives `clamp` a gradient of 1 at a value equal to a
+bound, where intellect gives 0.
+
 ## Adding a test
 
 1. Put the source in the directory of the area that owns the behavior. C++
@@ -219,7 +225,8 @@ that the helpers reject bad registrations and set the documented properties.
   op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
   NaN must match NaN and infinities must match exactly.
   An op joins with one case in the C++ file and one reference in the script.
-  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
+  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch` 2.14 or
+  later.
 - `nn.pytorch_modules`: each module in `test_pytorch_modules.py` against the
   float32 torch module of the same name. The script draws parameters and
   inputs; `intellect_module_tests --module-worker` loads them by strict
@@ -227,8 +234,7 @@ that the helpers reject bad registrations and set the documented properties.
   values must equal torch's constants or pass a two-sample Kolmogorov-Smirnov
   test against torch's random init. A module joins with one entry in each file;
   the two lists must match, and a missing output file fails.
-  It and `nn.pytorch` need torch 2.4 or later, for `RMSNorm`; an older torch
-  skips with 77.
+  It needs torch 2.4 or later, for `RMSNorm`; an older torch skips with 77.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and

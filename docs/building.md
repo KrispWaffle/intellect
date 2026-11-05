@@ -89,9 +89,9 @@ Developer Command Prompt. CUDA libraries keep their recorded toolkit paths.
   test compiler discovery, including with `BUILD_TESTING=OFF`.
 - `-DINTELLECT_TORCH_PYTHON=/path/to/python` selects the interpreter for the
   `nn.pytorch`, `nn.pytorch_state` and `nn.pytorch_modules` tests, which
-  compare with PyTorch and skip when that interpreter cannot import `torch`. It
-  defaults to the Python CMake found, so a separate environment with PyTorch
-  serves these tests alone.
+  compare with PyTorch and skip when that interpreter lacks the torch version they need (see
+  [testing](testing.md#exit-codes-and-skips)). It defaults to the Python CMake
+  found, so a separate environment with PyTorch serves these tests alone.
 - `-DINTELLECT_BUILD_EXAMPLES=OFF` skips the programs in `examples/`.
 - `-DINTELLECT_BUILD_CLI=OFF` skips the `intellect` executable and the libraries
   it links into C++ files, which also skips the tests. It defaults to on in this

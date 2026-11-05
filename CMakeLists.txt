@@ -65,7 +65,7 @@ add_library(intellect_core STATIC
     src/backends/cuda/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp
-    src/cli/json.cpp
+    src/support/json.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")

@@ -152,6 +152,33 @@ void edges() {
                                  "cannot upload produced value");
   rejects<std::logic_error>([&] { program.cuda_timings(); }, "CPU timing query");
 }
+// Borrowed inputs are read from the caller's spans in place, so every run
+// names each input once and no input can be uploaded or downloaded.
+void borrowed_inputs() {
+  auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
+  auto plan = plan_program({p * q, sum(p)}, generate_options(options));
+  const auto p_id = input_id(plan, p), q_id = input_id(plan, q);
+  const auto results = plan.results;
+  rejects<std::invalid_argument>(
+      [&] { ProgramExecutor bad(plan, options, {{p_id, results[0]}}, InputStorage::Borrowed); },
+      "borrowed inputs take no state swaps");
+  ProgramExecutor program(std::move(plan), options, {}, InputStorage::Borrowed);
+  std::vector<float> first{3, 4}, second{5, 6};
+  const std::array<ProgramUpload, 2> inputs{{{p_id, first}, {q_id, second}}};
+  program.run(inputs);
+  same(read(program, results[0]), {15, 24}, "a run reads the caller's spans");
+  first[0] = -1;
+  program.run(inputs);
+  same(read(program, results[1]), {3}, "the next run reads them again");
+  rejects<std::invalid_argument>([&] { program.run(); }, "a borrowing run without inputs");
+  rejects<std::logic_error>([&] { program.run(std::span(inputs).first(1)); }, "a missing input");
+  const std::array<ProgramUpload, 2> duplicate{{{p_id, first}, {p_id, first}}};
+  rejects<std::invalid_argument>([&] { program.run(duplicate); }, "a duplicate input");
+  rejects<std::invalid_argument>([&] { program.upload(p_id, first); }, "an upload");
+  rejects<std::invalid_argument>([&] { read(program, p_id); }, "an input download");
+  ProgramExecutor owned(plan_program({sum(p)}, generate_options(options)), options);
+  rejects<std::invalid_argument>([&] { owned.run(inputs); }, "caller spans for owned inputs");
+}
 void combined_module() {
   auto x = tensor({2}, {2, 3});
   auto shared = x * x;
@@ -229,7 +256,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); combined_module();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;
