@@ -7,6 +7,7 @@
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -72,6 +73,47 @@ public:
   TensorPtr forward(const TensorPtr &x) const;
   const TensorPtr weight;
   const TensorPtr bias; // null without bias
+};
+
+// torch.nn.Embedding without padding_idx, max_norm or sparse gradients:
+// weight [num_embeddings, embedding_dim] starts N(0, 1), drawn with
+// nn::normal, and forward(ids) holds the rows that float ids name, shaped
+// ids + [embedding_dim]. An id outside [0, num_embeddings), which PyTorch
+// rejects, gives a row of NaN.
+class Embedding : public Module {
+public:
+  Embedding(int num_embeddings, int embedding_dim);
+  TensorPtr forward(const TensorPtr &ids) const;
+  const TensorPtr weight;
+};
+
+// torch.nn.LayerNorm over the last normalized_shape.size() axes; see
+// nn::layer_norm. weight starts at ones and bias at zeros, both shaped
+// normalized_shape. Without elementwise_affine there are neither, and without
+// bias there is no bias.
+class LayerNorm : public Module {
+public:
+  explicit LayerNorm(std::vector<int> normalized_shape, float eps = 1e-5f, bool elementwise_affine = true,
+                     bool bias = true);
+  explicit LayerNorm(int normalized_shape, float eps = 1e-5f, bool elementwise_affine = true, bool bias = true);
+  TensorPtr forward(const TensorPtr &x) const;
+  const std::vector<int> normalized_shape;
+  const float eps;
+  const TensorPtr weight, bias; // null when absent
+};
+
+// torch.nn.RMSNorm; see nn::rms_norm. eps nullopt is float32's epsilon, and
+// weight starts at ones, shaped normalized_shape, unless elementwise_affine is
+// false.
+class RMSNorm : public Module {
+public:
+  explicit RMSNorm(std::vector<int> normalized_shape, std::optional<float> eps = std::nullopt,
+                   bool elementwise_affine = true);
+  explicit RMSNorm(int normalized_shape, std::optional<float> eps = std::nullopt, bool elementwise_affine = true);
+  TensorPtr forward(const TensorPtr &x) const;
+  const std::vector<int> normalized_shape;
+  const std::optional<float> eps;
+  const TensorPtr weight; // null without elementwise_affine
 };
 
 // Applies its layers in order. Layer i is registered as child "i" when it is

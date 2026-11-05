@@ -220,13 +220,13 @@ that the helpers reject bad registrations and set the documented properties.
   NaN must match NaN and infinities must match exactly.
   An op joins with one case in the C++ file and one reference in the script.
   It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
-- `nn.pytorch_modules`: models against the same float32 PyTorch modules. For
-  each case, PyTorch saves its `state_dict`, an input and an upstream gradient;
-  `tests/nn/pytorch_modules.cpp` loads them with strict keys and saves the
-  forward output and every parameter's gradient, which `test_pytorch_modules.py`
-  compares within `rtol=1e-5, atol=5e-7`. A model joins with one case in each
-  file; a case either file lacks, or an output the worker does not write,
-  fails. It skips with 77 without `torch` or `safetensors`.
+- `nn.pytorch_modules`: each module in `test_pytorch_modules.py` against the
+  float32 torch module of the same name. The script draws parameters and
+  inputs; `intellect_module_tests --module-worker` loads them by strict
+  `state_dict` and saves its initial parameters, output and gradients. Initial
+  values must equal torch's constants or pass a two-sample Kolmogorov-Smirnov
+  test against torch's random init. A module joins with one entry in each file;
+  the two lists must match, and a missing output file fails.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and

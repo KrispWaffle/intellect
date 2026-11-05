@@ -118,6 +118,54 @@ TensorPtr Linear::forward(const TensorPtr &x) const {
   return bias ? y + bias : y;
 }
 
+Embedding::Embedding(int num_embeddings, int embedding_dim)
+    : weight(normal({num_embeddings, embedding_dim})) {
+  register_parameter("weight", weight);
+}
+
+TensorPtr Embedding::forward(const TensorPtr &ids) const {
+  if (!ids)
+    throw std::invalid_argument("Embedding: ids are null");
+  return gather(weight, ids, 0);
+}
+
+namespace {
+TensorPtr filled(const std::vector<int> &shape, float value) {
+  return tensor(shape, std::vector<float>(checked_numel(shape), value));
+}
+} // namespace
+
+LayerNorm::LayerNorm(std::vector<int> normalized_shape, float eps, bool elementwise_affine, bool bias)
+    : normalized_shape(std::move(normalized_shape)), eps(eps),
+      weight(elementwise_affine ? filled(this->normalized_shape, 1.0f) : nullptr),
+      bias(elementwise_affine && bias ? filled(this->normalized_shape, 0.0f) : nullptr) {
+  if (weight)
+    register_parameter("weight", weight);
+  if (this->bias)
+    register_parameter("bias", this->bias);
+}
+
+LayerNorm::LayerNorm(int normalized_shape, float eps, bool elementwise_affine, bool bias)
+    : LayerNorm(std::vector<int>{normalized_shape}, eps, elementwise_affine, bias) {}
+
+TensorPtr LayerNorm::forward(const TensorPtr &x) const {
+  return layer_norm(x, normalized_shape, weight, bias, eps);
+}
+
+RMSNorm::RMSNorm(std::vector<int> normalized_shape, std::optional<float> eps, bool elementwise_affine)
+    : normalized_shape(std::move(normalized_shape)), eps(eps),
+      weight(elementwise_affine ? filled(this->normalized_shape, 1.0f) : nullptr) {
+  if (weight)
+    register_parameter("weight", weight);
+}
+
+RMSNorm::RMSNorm(int normalized_shape, std::optional<float> eps, bool elementwise_affine)
+    : RMSNorm(std::vector<int>{normalized_shape}, eps, elementwise_affine) {}
+
+TensorPtr RMSNorm::forward(const TensorPtr &x) const {
+  return rms_norm(x, normalized_shape, weight, eps);
+}
+
 Sequential::Sequential(std::initializer_list<Layer> list) {
   for (const auto &layer : list) {
     if (layer.module)

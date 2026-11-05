@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <bit>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -362,6 +363,104 @@ void normal_values() {
   for (float bad : {-1.0f, std::numeric_limits<float>::quiet_NaN()})
     rejects_exactly<std::invalid_argument>([&] { nn::normal({2}, 0.0f, bad); }, "a negative or NaN std",
                                            "normal:");
+}
+
+void embedding_values() {
+  nn::manual_seed(7);
+  nn::Embedding table(1000, 16);
+  check(keys(table.state_dict()) == std::vector<std::string>{"weight"} &&
+            table.weight->shape == std::vector<int>{1000, 16},
+        "Embedding has weight [num_embeddings, embedding_dim]");
+  double total = 0, squares = 0;
+  for (float v : table.weight->values()) total += v, squares += double(v) * v;
+  const double n = 16000;
+  check(std::abs(total / n) < 6 / std::sqrt(n) && std::abs(squares / n - 1) < 6 * std::sqrt(2 / n),
+        "Embedding starts N(0, 1)");
+  nn::manual_seed(7);
+  same_bits(nn::Embedding(1000, 16).weight->values(), table.weight->values(), "manual_seed repeats Embedding");
+
+  nn::Embedding small(3, 2);
+  small.load_state_dict({{"weight", tensor({3, 2}, {1, 2, 3, 4, -0.0f, 6})}});
+  const auto ids = tensor({2, 2}, {2, 0, 2, -0.0f});
+  const auto rows = small.forward(ids);
+  check(rows->shape == std::vector<int>{2, 2, 2}, "Embedding output is ids + [embedding_dim]");
+  same_bits(run(rows), std::vector<float>{-0.0f, 6, 1, 2, -0.0f, 6, 1, 2}, "Embedding gathers rows by id");
+  same_bits(run(small.forward(tensor(1.0f))), std::vector<float>{3, 4}, "a scalar id gives one row");
+  const auto upstream = tensor({2, 2, 2}, {1, 2, 3, 4, 5, 6, 7, 8});
+  same_bits(run(gradients(sum(rows * upstream), {small.weight})[0]), std::vector<float>{10, 12, 0, 0, 6, 8},
+            "Embedding's weight gradient sums repeated ids");
+  for (const float bad : run(small.forward(tensor({2}, {3, 0.5f}))))
+    check(std::isnan(bad), "an id outside the table gives a NaN row");
+  rejects_exactly<std::invalid_argument>([] { nn::Embedding(-1, 2); }, "negative num_embeddings");
+}
+
+void layer_norm_values() {
+  check(keys(nn::LayerNorm(4).state_dict()) == std::vector<std::string>{"bias", "weight"} &&
+            keys(nn::LayerNorm(4, 1e-5f, true, false).state_dict()) == std::vector<std::string>{"weight"} &&
+            nn::LayerNorm(4, 1e-5f, false).state_dict().empty() &&
+            nn::LayerNorm(4, 1e-5f, false, true).bias == nullptr,
+        "LayerNorm's keys follow elementwise_affine and bias");
+  nn::LayerNorm grid({2, 3});
+  check(grid.normalized_shape == std::vector<int>{2, 3} && grid.eps == 1e-5f, "LayerNorm keeps its arguments");
+  same_bits(grid.weight->values(), std::vector<float>(6, 1.0f), "LayerNorm's weight starts at ones");
+  same_bits(grid.bias->values(), std::vector<float>(6, 0.0f), "LayerNorm's bias starts at +0");
+
+  nn::LayerNorm exact(2, 0.0f);
+  exact.load_state_dict({{"weight", tensor({2}, {2, 3})}, {"bias", tensor({2}, {0.5f, -1})}});
+  same_bits(run(exact.forward(tensor({2, 2}, {1, 3, -4, -2}))), std::vector<float>{-1.5f, 2, -1.5f, 2},
+            "LayerNorm divides by the biased standard deviation, then scales and shifts");
+  same_bits(run(nn::LayerNorm(std::vector<int>{2, 2}, 0.0f, false).forward(
+                tensor({2, 2, 2}, {1, 3, 1, 3, 5, 5, 7, 7}))),
+            std::vector<float>{-1, 1, -1, 1, -1, -1, 1, 1}, "LayerNorm over two axes");
+
+  nn::LayerNorm seven(7);
+  const std::vector<float> bias{0.5f, -0.25f, 1, 0.75f, 2, 3, -4};
+  seven.load_state_dict({{"weight", tensor({7}, std::vector<float>(7, 3))}, {"bias", tensor({7}, bias)}});
+  same_bits(run(seven.forward(tensor({1, 7}, std::vector<float>(7, 0.1f)))), bias,
+            "a constant row gives the bias");
+  same_bits(run(seven.forward(tensor({1, 7}, std::vector<float>(7, 1e4f + 0.3f)))), bias,
+            "a large constant row gives the bias");
+  same_bits(run(nn::LayerNorm(1).forward(tensor({2, 1}, {3, -7}))), std::vector<float>{0, 0},
+            "a single normalized element gives the bias");
+  nn::LayerNorm four(4);
+  four.load_state_dict({{"weight", tensor({4}, {2, 2, 2, 2})}, {"bias", tensor({4}, {1, -1, 0.5f, 3})}});
+  same_bits(run(four.forward(tensor({4}, {1e20f, -1e20f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
+            "a row whose float32 variance overflows gives the bias");
+  check(run(nn::LayerNorm(4).forward(zeros({0, 4}))).empty() &&
+            run(nn::LayerNorm(0).forward(zeros({2, 0}))).empty(),
+        "LayerNorm of an empty batch or an empty row is empty");
+
+  rejects_exactly<std::invalid_argument>([] { nn::LayerNorm(4).forward(zeros({2, 5})); },
+                                         "an input that does not end in normalized_shape", "layer_norm:");
+  rejects_exactly<std::invalid_argument>([] { nn::LayerNorm(std::vector<int>{}).forward(zeros({2})); },
+                                         "an empty normalized_shape", "layer_norm:");
+  rejects_exactly<std::invalid_argument>([] { nn::layer_norm(zeros({2, 4}), {4}, nullptr, zeros({3})); },
+                                         "a bias of the wrong shape", "layer_norm:");
+}
+
+void rms_norm_values() {
+  check(keys(nn::RMSNorm(4).state_dict()) == std::vector<std::string>{"weight"} &&
+            nn::RMSNorm(4, std::nullopt, false).state_dict().empty(),
+        "RMSNorm's keys follow elementwise_affine");
+  nn::RMSNorm grid({2, 3});
+  check(grid.normalized_shape == std::vector<int>{2, 3} && !grid.eps, "RMSNorm keeps its arguments");
+  same_bits(grid.weight->values(), std::vector<float>(6, 1.0f), "RMSNorm's weight starts at ones");
+
+  nn::RMSNorm exact(4, 0.0f);
+  exact.load_state_dict({{"weight", tensor({4}, {2, 3, -1, 0.5f})}});
+  same_bits(run(exact.forward(tensor({4}, {1, -1, -1, 1}))), std::vector<float>{2, -3, 1, 0.5f},
+            "RMSNorm divides by the root mean square, then scales");
+  same_bits(run(nn::RMSNorm(4).forward(zeros({1, 4}))), std::vector<float>(4, 0.0f), "a zero row stays zero");
+  same_bits(run(exact.forward(tensor({4}, {1e20f, -1e20f, 1, 0}))), std::vector<float>{0, -0.0f, -0.0f, 0},
+            "a row whose float32 mean square overflows gives zeros");
+  const auto x = tensor({1, 4}, {1e-4f, -3e-4f, 2e-4f, 0});
+  same_bits(run(nn::RMSNorm(4).forward(x)), run(nn::rms_norm(x, {4}, nullptr, FLT_EPSILON)),
+            "RMSNorm's default eps is float32's epsilon");
+  check(run(nn::RMSNorm(4).forward(x)) != run(nn::rms_norm(x, {4}, nullptr, 1e-6f)), "eps changes small rows");
+  same_bits(run(nn::RMSNorm(4, 1e-6f).forward(x)), run(nn::rms_norm(x, {4}, nullptr, 1e-6f)),
+            "RMSNorm passes its eps");
+  rejects_exactly<std::invalid_argument>([] { nn::RMSNorm(4).forward(zeros({4, 2})); },
+                                         "an input that does not end in normalized_shape", "rms_norm:");
 }
 
 void module_round_trip() {
@@ -822,6 +921,70 @@ void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at,
             {"fresh", tensor({steps}, from_start)}},
            dir / "losses.safetensors");
 }
+
+struct BuiltModule {
+  std::shared_ptr<nn::Module> module;
+  std::function<TensorPtr(const TensorPtr &)> forward;
+};
+
+template <class M, class... Args> BuiltModule built(Args &&...args) {
+  auto module = std::make_shared<M>(std::forward<Args>(args)...);
+  return {module, [module](const TensorPtr &x) { return module->forward(x); }};
+}
+
+// test_pytorch_modules.py builds the torch module of the same name.
+const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_cases() {
+  static const std::vector<std::pair<std::string, std::function<BuiltModule()>>> cases{
+      {"embedding", [] { return built<nn::Embedding>(1000, 64); }},
+      {"layer_norm", [] { return built<nn::LayerNorm>(8); }},
+      {"layer_norm_two_axes", [] { return built<nn::LayerNorm>(std::vector<int>{4, 5}, 1e-3f); }},
+      {"layer_norm_no_bias", [] { return built<nn::LayerNorm>(6, 1e-5f, true, false); }},
+      {"layer_norm_no_affine", [] { return built<nn::LayerNorm>(6, 1e-5f, false); }},
+      {"rms_norm", [] { return built<nn::RMSNorm>(8); }},
+      {"rms_norm_two_axes", [] { return built<nn::RMSNorm>(std::vector<int>{4, 5}, 1e-3f); }},
+      {"rms_norm_no_affine", [] { return built<nn::RMSNorm>(6, std::nullopt, false); }},
+      {"sequential", [] {
+         return built<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+             std::make_shared<nn::Embedding>(50, 8), std::make_shared<nn::LayerNorm>(8),
+             std::make_shared<nn::Linear>(8, 8), std::make_shared<nn::RMSNorm>(8)});
+       }},
+      {"activations", [] {
+         return built<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+             std::make_shared<nn::Linear>(4, 8), [](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); },
+             std::make_shared<nn::Linear>(8, 8), nn::gelu, std::make_shared<nn::Linear>(8, 3)});
+       }},
+  };
+  return cases;
+}
+
+// Per case, reads <name>.in.safetensors (param.<key>, upstream, and input or
+// ids) and writes <name>.out.safetensors: init.<key> before the load, output,
+// and grad.<key> and grad.input of sum(output * upstream).
+void module_worker(const fs::path &dir) {
+  std::uint64_t seed = 100;
+  for (const auto &[name, make] : module_cases()) {
+    nn::manual_seed(seed++);
+    const auto [module, forward] = make();
+    const auto in = nn::load(dir / (name + ".in.safetensors"));
+    nn::StateDict out, parameters;
+    for (const auto &[key, value] : snapshot(module->state_dict())) out["init." + key] = value;
+    for (const auto &[key, value] : in)
+      if (key.starts_with("param.")) parameters[key.substr(6)] = value;
+    module->load_state_dict(parameters);
+    const bool ids = in.contains("ids");
+    const auto x = in.at(ids ? "ids" : "input");
+    const auto y = forward(x);
+    auto named = module->named_parameters();
+    if (!ids) named.emplace_back("input", x);
+    std::vector<TensorPtr> wanted;
+    for (const auto &[key, tensor] : named) wanted.push_back(tensor);
+    const auto grads = gradients(sum(y * in.at("upstream")), wanted);
+    out["output"] = tensor(y->shape, run(y));
+    for (size_t i = 0; i < named.size(); ++i)
+      out["grad." + named[i].first] = tensor(named[i].second->shape, run(grads[i]));
+    nn::save(out, dir / (name + ".out.safetensors"));
+  }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -829,7 +992,7 @@ int main(int argc, char **argv) {
     fs::path root, dir;
     std::string compiler, worker;
     int resume_at = 0, steps = 0;
-    bool list = false;
+    bool list = false, module_list = false, modules = false;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") root = argv[++i];
@@ -839,6 +1002,8 @@ int main(int argc, char **argv) {
       else if (i + 1 < argc && arg == "--resume-at") resume_at = std::stoi(argv[++i]);
       else if (i + 1 < argc && arg == "--steps") steps = std::stoi(argv[++i]);
       else if (arg == "--list") list = true;
+      else if (arg == "--module-list") module_list = true;
+      else if (arg == "--module-worker") modules = true;
       else throw std::invalid_argument("unknown/incomplete argument: " + arg);
     }
     if (list) {
@@ -850,6 +1015,13 @@ int main(int argc, char **argv) {
       std::cout << ']' << std::endl;
       return 0;
     }
+    if (module_list) {
+      std::cout << '[';
+      for (size_t i = 0; i < module_cases().size(); ++i)
+        std::cout << (i ? "," : "") << '"' << module_cases()[i].first << '"';
+      std::cout << ']' << std::endl;
+      return 0;
+    }
     check(!root.empty() && !compiler.empty(), "required test arguments --work-root and --cc");
     root = fs::absolute(root);
     fs::remove_all(root);
@@ -858,6 +1030,12 @@ int main(int argc, char **argv) {
     options = CompileOptions{Device::cpu()};
     options.native.compiler = compiler;
     options.native.work_root = root / "jit";
+    if (modules) {
+      check(!dir.empty(), "--module-worker needs --dir");
+      module_worker(dir);
+      fs::remove_all(root);
+      return 0;
+    }
     if (!worker.empty()) {
       check(!dir.empty() && resume_at > 0 && steps > 0, "--pytorch-worker needs --dir, --resume-at and --steps");
       pytorch_worker(worker, dir, resume_at, steps);
@@ -871,6 +1049,9 @@ int main(int argc, char **argv) {
     sequential_callables();
     linear_values();
     normal_values();
+    embedding_values();
+    layer_norm_values();
+    rms_norm_values();
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();

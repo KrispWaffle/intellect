@@ -502,6 +502,23 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `+-1/sqrt(in)`, PyTorch's distribution, drawn with `nn::uniform`, so
   `nn::manual_seed` repeats them but the values differ from PyTorch's.
   `in` 0 gives an empty weight and a zero bias.
+- `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
+  without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
+  `weight` is `[num_embeddings, embedding_dim]` and starts N(0, 1), drawn with
+  `nn::normal`. `forward(ids)` takes float ids of any shape, a scalar included,
+  and returns `ids.shape + [embedding_dim]`; its gradient sums the rows of
+  repeated ids. An id outside `[0, num_embeddings)`, which PyTorch rejects,
+  gives a row of NaN, because kernels have no error channel (see
+  [gather](operations.md#gather)).
+- `nn::LayerNorm(normalized_shape, eps = 1e-5, elementwise_affine = true, bias = true)`
+  and `nn::RMSNorm(normalized_shape, eps = nullopt, elementwise_affine = true)`
+  are `torch.nn.LayerNorm` and `torch.nn.RMSNorm`, applying `nn::layer_norm`
+  and `nn::rms_norm`. `normalized_shape` is an `int` or a `std::vector<int>`,
+  such as `nn::LayerNorm({4, 5})`. `weight` starts at ones and LayerNorm's
+  `bias` at zeros, both shaped `normalized_shape`. As in PyTorch, without
+  `elementwise_affine` there are no parameters, and LayerNorm without `bias`
+  has `weight` only. `eps` nullopt is float32's epsilon, PyTorch's default for
+  float32 input.
 - `nn::Sequential{layers...}` applies its layers in order. A layer is a module
   with a unary `forward`, held by `shared_ptr`, or any other callable from
   `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
