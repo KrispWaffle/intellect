@@ -76,15 +76,16 @@ intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY 
     COMMAND example_jit "${jit_dir}" "${INTELLECT_TEST_CC}"
     PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "55 118")
 
-# CPU benchmarks, at smoke sizes.
+# CPU benchmarks, at smoke sizes. PASS_REGULAR_EXPRESSION ignores the exit code, so
+# it names the line printed after the timed outputs are checked.
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
         --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
-    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s.*Timed results verified")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
-    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s.*Timed results verified")
 set(cpu_bench_clang)
 if(INTELLECT_CLANG)
     list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
