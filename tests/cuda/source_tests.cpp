@@ -7,6 +7,7 @@
 #include "support/schedule_cases.hpp"
 #include <climits>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 class ConstantDivisionSourceTests {
@@ -258,6 +259,57 @@ static void row_sources() {
     }
   }
 }
+// row_group's elementwise inventory, probed with every Op value over a row sum,
+// must equal the ops of one generated row group. An op that the row predicate
+// starts accepting fails here until a case below makes a row stage render it.
+static void row_elementwise_ops() {
+  auto node = [](Op op, std::vector<IOpPtr> sources, std::vector<int> shape) {
+    auto n = std::make_shared<IOp>();
+    n->op = op;
+    n->dtype = Dtype::FLOAT;
+    n->src = std::move(sources);
+    n->shape = std::move(shape);
+    return n;
+  };
+  auto x = node(Op::ARRAY, {}, {3, 40});
+  auto row_sum = node(Op::REDUCE, {x}, {3, 1});
+  row_sum->reduction = {ReduceKind::Sum, {1}, true};
+  std::set<Op> grouped;
+  for (int value = 0; value < 256; ++value)
+    if (row_group(node(static_cast<Op>(value), {row_sum, x, x}, {3, 40}), {}))
+      grouped.insert(static_cast<Op>(value));
+
+  auto ramp = [](float offset) {
+    std::vector<float> values(120);
+    for (size_t i = 0; i < values.size(); ++i) values[i] = offset + static_cast<float>(i % 7);
+    return tensor({3, 40}, std::move(values));
+  };
+  auto a = ramp(0.5f), b = ramp(1.25f);
+  auto t = a + sum(a, {1}, true);
+  t = (t - b) * b / b / tensor(4.0f);
+  t = minimum(maximum(t, b), a);
+  t = where(less(t, b), t, b) + equal(t, a);
+  auto root = tanh(abs(sqrt(log(exp(t)))));
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    GenerateOptions options{genType::CUDA};
+    options.schedule = mode;
+    options.optimize = false;
+    auto g = generate(root, options);
+    input_qualifiers(g);
+    if (mode == ScheduleMode::Baseline) continue;
+    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaRow,
+          "every elementwise op in one row launch");
+    std::set<Op> present;
+    std::vector<IOpPtr> pending{g.plan.root};
+    while (!pending.empty()) {
+      auto n = pending.back();
+      pending.pop_back();
+      if (n->op != Op::ARRAY && n->op != Op::CONST && n->op != Op::REDUCE) present.insert(n->op);
+      pending.insert(pending.end(), n->src.begin(), n->src.end());
+    }
+    check(present == grouped, "the row group renders every op row_group accepts");
+  }
+}
 int main() {
   try {
     ConstantDivisionSourceTests::run();
@@ -328,6 +380,7 @@ int main() {
     scheduled_sources();
     reduction_sources();
     row_sources();
+    row_elementwise_ops();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -44,6 +44,56 @@ public:
   }
 };
 
+// MINIMUM/MAXIMUM keep a when it is better or NaN and otherwise take b, so NaN
+// propagates and a tie takes the right operand, as the scalar recurrence does.
+std::string keeps_left(Op op, const std::string &a, const std::string &b) {
+  return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
+}
+
+// The one CUDA spelling of each elementwise operation, over its operands'
+// expressions. Scalar and row stages both emit through it.
+std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args) {
+  auto call = [&](const char *function) {
+    std::string text = std::string(function) + "(" + args[0];
+    for (size_t i = 1; i < args.size(); i++)
+      text += ", " + args[i];
+    return text + ")";
+  };
+  switch (node.op) {
+  case Op::ADD:
+    return call("__fadd_rn");
+  case Op::SUB:
+    return call("__fsub_rn");
+  case Op::MUL:
+    return call("__fmul_rn");
+  case Op::DIV:
+    if (node.src[1]->op == Op::CONST)
+      return ConstantDivision::expression(args[0], std::get<float>(node.src[1]->arg));
+    return call("__fdiv_rn");
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+    return keeps_left(node.op, args[0], args[1]) + " ? " + args[0] + " : " + args[1];
+  case Op::CMPLT:
+  case Op::CMPEQ:
+    return "(" + args[0] + (node.op == Op::CMPLT ? " < " : " == ") + args[1] +
+           ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
+  case Op::WHERE:
+    return "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
+  case Op::EXP:
+    return call("expf");
+  case Op::LOG:
+    return call("logf");
+  case Op::SQRT:
+    return call("__fsqrt_rn");
+  case Op::ABS:
+    return call("fabsf");
+  case Op::TANH:
+    return call("tanhf");
+  default:
+    throw std::logic_error("CUDA: no elementwise spelling for " + op_to_str(node.op));
+  }
+}
+
 void parameters(const KernelInfo &info, CudaText &out) {
   // The kernel ABI keeps inputs disjoint from writable storage. Read-only
   // inputs may alias each other; scratch slots may be reused across stages.
@@ -309,61 +359,33 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       emit(val(u->src[0]), " = ", val(u->src[1]), ";");
       break;
     case Op::MINIMUM:
-    case Op::MAXIMUM: {
-      std::string a = val(u->src[0]), b = val(u->src[1]);
-      std::string keep = "(" + a + (u->op == Op::MINIMUM ? " < " : " > ") + b +
-                         " || " + a + " != " + a + ")";
+    case Op::MAXIMUM:
       if (!at.empty() && u->src[0]->op == Op::READ_ACC && u->src[0]->src[0] == tree_acc) {
+        const std::string a = val(u->src[0]), b = val(u->src[1]);
         // Taking the right operand moves the selection to this step.
-        emit("const bool ", name, "_keep = ", keep, ";");
+        emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
         emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
         emit("if (!", name, "_keep) ", at, " = ", val(tree_loop), ";");
-      } else {
-        emit("float ", name, " = ", keep, " ? ", a, " : ", b, ";");
+        val_map[u->id] = name;
+        break;
       }
-      val_map[u->id] = name;
-      break;
-    }
+      [[fallthrough]];
     case Op::CMPLT:
     case Op::CMPEQ:
-      emit("float ", name, " = (", val(u->src[0]),
-           (u->op == Op::CMPLT ? " < " : " == "), val(u->src[1]),
-           ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u);");
-      val_map[u->id] = name;
-      break;
     case Op::WHERE:
-      emit("float ", name, " = (", val(u->src[0]), " != 0.0f) ? ",
-           val(u->src[1]), " : ", val(u->src[2]), ";");
-      val_map[u->id] = name;
-      break;
     case Op::EXP:
     case Op::LOG:
     case Op::SQRT:
     case Op::ABS:
-    case Op::TANH: {
-      const char *fn = u->op == Op::EXP    ? "expf"
-                       : u->op == Op::LOG  ? "logf"
-                       : u->op == Op::SQRT ? "__fsqrt_rn"
-                       : u->op == Op::ABS  ? "fabsf" : "tanhf";
-      emit("float ", name, " = ", fn, "(", val(u->src[0]), ");");
-      val_map[u->id] = name;
-      break;
-    }
+    case Op::TANH:
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:
     case Op::DIV: {
-      if (u->op == Op::DIV && u->src[1]->op == Op::CONST) {
-        emit("float ", name, " = ", ConstantDivision::expression(
-             val(u->src[0]), std::get<float>(u->src[1]->arg)), ";");
-        val_map[u->id] = name;
-        break;
-      }
-      const char *intrinsic = u->op == Op::ADD ? "__fadd_rn"
-                              : u->op == Op::SUB ? "__fsub_rn"
-                              : u->op == Op::MUL ? "__fmul_rn" : "__fdiv_rn";
-      emit("float ", name, " = ", intrinsic, "(", val(u->src[0]), ", ",
-           val(u->src[1]), ");");
+      std::vector<std::string> args;
+      for (const auto &operand : u->src)
+        args.push_back(val(operand));
+      emit("float ", name, " = ", elementwise_expression(*u, args), ";");
       val_map[u->id] = name;
       break;
     }
@@ -688,49 +710,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
-        switch (node->op) {
-        case Op::ADD:
-        case Op::SUB:
-        case Op::MUL:
-        case Op::DIV:
-          if (node->op == Op::DIV && node->src[1]->op == Op::CONST) {
-            value = ConstantDivision::expression(args[0], std::get<float>(node->src[1]->arg));
-            break;
-          }
-          value = std::string(node->op == Op::ADD   ? "__fadd_rn"
-                              : node->op == Op::SUB ? "__fsub_rn"
-                              : node->op == Op::MUL ? "__fmul_rn"
-                                                    : "__fdiv_rn") +
-                  "(" + args[0] + ", " + args[1] + ")";
-          break;
-        case Op::MINIMUM:
-        case Op::MAXIMUM:
-          value = "(" + args[0] + (node->op == Op::MINIMUM ? " < " : " > ") + args[1] +
-                  " || " + args[0] + " != " + args[0] + ") ? " + args[0] + " : " + args[1];
-          break;
-        case Op::CMPLT:
-        case Op::CMPEQ:
-          value = "(" + args[0] + (node->op == Op::CMPLT ? " < " : " == ") + args[1] +
-                  ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
-          break;
-        case Op::WHERE:
-          value = "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
-          break;
-        case Op::EXP:
-        case Op::LOG:
-        case Op::SQRT:
-        case Op::ABS:
-        case Op::TANH:
-          value = std::string(node->op == Op::EXP    ? "expf"
-                              : node->op == Op::LOG  ? "logf"
-                              : node->op == Op::SQRT ? "__fsqrt_rn"
-                              : node->op == Op::ABS  ? "fabsf"
-                                                     : "tanhf") +
-                  "(" + args[0] + ")";
-          break;
-        default:
-          throw std::logic_error("CUDA: row stage cannot evaluate " + op_to_str(node->op));
-        }
+        value = elementwise_expression(*node, args);
       }
       std::string name = "v" + std::to_string(next++);
       lines[scope].push_back("const float " + name + " = " + value + ";");
