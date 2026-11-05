@@ -380,9 +380,9 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `adam.exp_avg_sq()` return the moment arrays in parameter order.
 - `AdamW(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8, weight_decay = 0.01)`
   is Adam with PyTorch's decoupled weight decay. Each step first multiplies the
-  parameter by `1 - lr * weight_decay`, using the step's `lr`, then applies
-  Adam's update to the decayed value. As in PyTorch, `weight_decay` 0 skips the
-  factor and steps exactly like Adam. It shares Adam's moments, step count,
+  parameter by `1 - lr * weight_decay`, using the step's `lr` for the
+  parameter's group, then applies Adam's update to the decayed value. As in
+  PyTorch, `weight_decay` 0 skips the factor and steps exactly like Adam. It shares Adam's moments, step count,
   `steps()` and accessors. `weight_decay` must be nonnegative.
 - `RMSprop(params, lr = 0.01, alpha = 0.99, eps = 1e-8, weight_decay = 0, momentum = 0, centered = false)`
   follows `torch.optim.RMSprop`, with the same defaults and order. Weight decay
@@ -394,6 +394,15 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   and `momentum` must be finite and nonnegative. `rmsprop.square_avg()`,
   `rmsprop.momentum_buffer()` (empty without momentum) and `rmsprop.grad_avg()`
   (empty unless `centered`) return the state in parameter order.
+- Each built-in optimizer also takes `torch.optim` param groups in place of
+  `params` and `lr`, as in `SGD({g0, g1}, {lr0, lr1}, momentum)`: the
+  parameters in `groups[g]` train at `lr[g]`, and every later argument keeps
+  its position. There must be one rate per group and at least one group. A
+  tensor may appear in only one group. `parameters()` and the state accessors
+  list the groups joined in order. `optim.lrs()` holds one rate per group, and
+  `optim.lr` is group 0's rate, so with several groups assign `optim.lrs()[g]`.
+  Clipping and accumulation cover all groups together, as `clip_grad_norm_`
+  over every parameter does.
 - `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)`,
   `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` and
   `step_lr(base_lr, step, step_size, gamma = 0.1)` return the learning
@@ -401,7 +410,9 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `LinearLR`, `CosineAnnealingLR` and `StepLR`, computed in double. `step_lr`
   is `base_lr * gamma^(step / step_size)` with integer division, so the rate
   drops by `gamma` every `step_size` updates. Assign the result to
-  `optim.lr` before each step. A warmup followed by cosine annealing, like
+  `optim.lr` before each step, or to each `optim.lrs()[g]` from that group's
+  own `base_lr`, as PyTorch's schedulers step every group from its initial
+  rate. A warmup followed by cosine annealing, like
   `SequentialLR(LinearLR, CosineAnnealingLR, milestones=[warmup])`, is
   `step < warmup ? linear_lr(lr, step, warmup, f) : cosine_annealing_lr(lr, step - warmup, t_max)`.
 - `optim.max_grad_norm` clips by global norm before every update, as
@@ -454,11 +465,11 @@ updated buffer (Adam has three per parameter, SGD with momentum two, and
 accumulation adds one gradient sum per parameter).
 Each gradient kernel recomputes the forward pass it needs. Update kernels write
 into separate buffers that are copied into the parameters after every update
-ran, because a kernel's output may not alias its inputs. The learning rate and
-Adam's bias corrections are scalar inputs. Set `optim.lr` between calls to
-change the next update without recompiling, including with `compile_resident`.
-Steps from exact `SGD`, `Adam`, `AdamW` and `RMSprop` instances retain their optimizer state and may
-outlive the optimizer object, keeping its last learning rate. Custom subclasses
+ran, because a kernel's output may not alias its inputs. The learning rates and
+Adam's bias corrections are scalar inputs. Set `optim.lr` or `optim.lrs()[g]`
+between calls to change the next update without recompiling, including with
+`compile_resident`. Steps from exact `SGD`, `Adam`, `AdamW` and `RMSprop` instances retain their optimizer state and may
+outlive the optimizer object, keeping its last learning rates. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
 rejected before execution. Failed built-in Adam updates leave parameters,
 moments and step count unchanged.

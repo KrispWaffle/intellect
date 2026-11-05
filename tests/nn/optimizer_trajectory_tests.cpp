@@ -29,7 +29,11 @@ constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
 
 struct Config {
   std::string name, optimizer = "sgd";
-  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, alpha = 0.99f, eps = 1e-8f, weight_decay = 0.0f,
+  float lr = 0.1f;
+  // With a second rate, the first half of the parameters is group 0 at lr and
+  // the second half group 1 at lr2, both on the same schedule.
+  std::optional<float> lr2;
+  float b1 = 0.9f, b2 = 0.999f, alpha = 0.99f, eps = 1e-8f, weight_decay = 0.0f,
         momentum = 0.0f;
   bool nesterov = false, centered = false;
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
@@ -82,12 +86,24 @@ std::vector<Config> cases() {
        .eps = 1e-3f, .weight_decay = 0.01f, .momentum = 0.9f, .centered = true},
       {.name = "rmsprop-step-clip-accumulate-2", .optimizer = "rmsprop", .lr = 0.01f,
        .step_size = 6, .gamma = 0.5f, .max_grad_norm = 0.5f, .accumulation = 2},
+      // A nonzero eta_min makes per-group cosine rates differ from a scaled rate.
+      {.name = "sgd-momentum-weight-decay-groups-warmup-cosine", .optimizer = "sgd", .lr = 0.1f,
+       .lr2 = 0.03f, .weight_decay = 0.01f, .momentum = 0.9f, .warmup = 4, .t_max = 16,
+       .start_factor = 0.25f, .eta_min = 0.01f},
+      {.name = "adamw-groups-warmup-cosine-clip", .optimizer = "adamw", .lr = 0.02f,
+       .lr2 = 0.005f, .weight_decay = 0.05f, .warmup = 5, .t_max = 15, .start_factor = 0.1f,
+       .eta_min = 0.002f, .max_grad_norm = 0.5f},
+      {.name = "rmsprop-groups-step-accumulate-2", .optimizer = "rmsprop", .lr = 0.01f,
+       .lr2 = 0.003f, .step_size = 6, .gamma = 0.5f, .accumulation = 2},
   };
 }
 
 void describe(std::ostream &out, const Config &c) {
   out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
-      << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
+      << c.optimizer << "\",\"lr\":" << c.lr << ",\"lr2\":";
+  if (c.lr2) out << *c.lr2;
+  else out << "null";
+  out << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
       << ",\"alpha\":" << c.alpha << ",\"eps\":" << c.eps << ",\"weight_decay\":" << c.weight_decay
       << ",\"momentum\":" << c.momentum << ",\"nesterov\":" << (c.nesterov ? "true" : "false")
       << ",\"centered\":" << (c.centered ? "true" : "false")
@@ -100,11 +116,28 @@ void describe(std::ostream &out, const Config &c) {
   out << ",\"accumulation\":" << c.accumulation << ",\"updates\":" << updates << '}';
 }
 
-float learning_rate(const Config &c, int step) {
-  if (c.step_size > 0) return nn::step_lr(c.lr, step, c.step_size, c.gamma);
-  if (c.t_max == 0) return c.lr;
-  return step < c.warmup ? nn::linear_lr(c.lr, step, c.warmup, c.start_factor)
-                         : nn::cosine_annealing_lr(c.lr, step - c.warmup, c.t_max, c.eta_min);
+float learning_rate(const Config &c, float base, int step) {
+  if (c.step_size > 0) return nn::step_lr(base, step, c.step_size, c.gamma);
+  if (c.t_max == 0) return base;
+  return step < c.warmup ? nn::linear_lr(base, step, c.warmup, c.start_factor)
+                         : nn::cosine_annealing_lr(base, step - c.warmup, c.t_max, c.eta_min);
+}
+
+std::vector<float> learning_rates(const Config &c, int step) {
+  std::vector<float> rates{learning_rate(c, c.lr, step)};
+  if (c.lr2) rates.push_back(learning_rate(c, *c.lr2, step));
+  return rates;
+}
+
+// The single-group constructor without lr2, the grouped one with it.
+template <class Optimizer, class... Hyperparameters>
+std::unique_ptr<Optimizer> create(const Config &c, const std::vector<TensorPtr> &parameters,
+                                  Hyperparameters... hyperparameters) {
+  if (!c.lr2) return std::make_unique<Optimizer>(parameters, c.lr, hyperparameters...);
+  const auto half = parameters.begin() + parameters.size() / 2;
+  return std::make_unique<Optimizer>(
+      std::vector<std::vector<TensorPtr>>{{parameters.begin(), half}, {half, parameters.end()}},
+      std::vector<float>{c.lr, *c.lr2}, hyperparameters...);
 }
 
 // Independent plain SGD with a constant rate. Custom optimizers run on host
@@ -207,31 +240,30 @@ public:
     }
 
     std::unique_ptr<nn::Optimizer> optimizer;
-    float *lr = nullptr;
+    std::span<float> lrs;
     nn::Adam *adam = nullptr;
     nn::SGD *sgd = nullptr;
     nn::RMSprop *rmsprop = nullptr;
     if (c.optimizer == "sgd") {
-      auto created = std::make_unique<nn::SGD>(parameters, c.lr, c.momentum, c.weight_decay,
-                                               c.nesterov);
-      lr = &created->lr;
+      auto created = create<nn::SGD>(c, parameters, c.momentum, c.weight_decay, c.nesterov);
+      lrs = created->lrs();
       sgd = created.get();
       optimizer = std::move(created);
     } else if (c.optimizer == "reference-sgd") {
       auto created = std::make_unique<ReferenceSGD>(parameters, c.lr);
-      lr = &created->lr;
+      lrs = {&created->lr, 1};
       optimizer = std::move(created);
     } else if (c.optimizer == "adam" || c.optimizer == "adamw") {
-      auto created = c.optimizer == "adam"
-          ? std::make_unique<nn::Adam>(parameters, c.lr, c.b1, c.b2, c.eps)
-          : std::make_unique<nn::AdamW>(parameters, c.lr, c.b1, c.b2, c.eps, c.weight_decay);
-      lr = &created->lr;
+      std::unique_ptr<nn::Adam> created;
+      if (c.optimizer == "adam") created = create<nn::Adam>(c, parameters, c.b1, c.b2, c.eps);
+      else created = create<nn::AdamW>(c, parameters, c.b1, c.b2, c.eps, c.weight_decay);
+      lrs = created->lrs();
       adam = created.get();
       optimizer = std::move(created);
     } else if (c.optimizer == "rmsprop") {
-      auto created = std::make_unique<nn::RMSprop>(parameters, c.lr, c.alpha, c.eps,
-                                                   c.weight_decay, c.momentum, c.centered);
-      lr = &created->lr;
+      auto created = create<nn::RMSprop>(c, parameters, c.alpha, c.eps, c.weight_decay,
+                                         c.momentum, c.centered);
+      lrs = created->lrs();
       rmsprop = created.get();
       optimizer = std::move(created);
     } else throw std::invalid_argument("unknown optimizer: " + c.optimizer);
@@ -300,10 +332,11 @@ public:
       std::copy_n(batches.begin() + size_t(call) * rows * features, rows * features,
                   x->values().begin());
       std::copy_n(labels.begin() + size_t(call) * rows, rows, y->values().begin());
-      *lr = learning_rate(c, call / c.accumulation);
+      std::ranges::copy(learning_rates(c, call / c.accumulation), lrs.begin());
       const float value = resident ? (*resident)() : (*host)();
       result.at("loss", {}).rows.push_back({value});
-      result.at("lr", {}).rows.push_back({*lr});
+      result.at("lr", {}).rows.push_back({lrs[0]});
+      if (c.lr2) result.at("lr.1", {}).rows.push_back({lrs[1]});
       if (run.every_step) record();
     }
     if (!run.every_step) record();
@@ -360,8 +393,9 @@ Trajectory formula(const Config &c) {
   int t = 0;
   Trajectory result;
   result.calls = calls;
-  auto record = [&](int call, float lr) {
-    result.at("lr", {}).rows.push_back({lr});
+  auto record = [&](int call, const std::vector<float> &lr) {
+    result.at("lr", {}).rows.push_back({lr[0]});
+    if (c.lr2) result.at("lr.1", {}).rows.push_back({lr[1]});
     for (size_t k = 0; k < p.size(); ++k) {
       const std::vector<int> shape{int(p[k].size())};
       result.at(names[k], shape).rows.push_back(p[k]);
@@ -390,10 +424,10 @@ Trajectory formula(const Config &c) {
     // The update sees the earlier sum plus this call's gradient.
     for (size_t k = 0; k < g.size(); ++k)
       for (size_t i = 0; i < g[k].size(); ++i) g[k][i] = sums[k][i] + g[k][i];
-    const float lr = learning_rate(c, call / c.accumulation);
+    const auto rates = learning_rates(c, call / c.accumulation);
     if ((call + 1) % c.accumulation != 0) {
       sums = g;
-      record(call, lr);
+      record(call, rates);
       continue;
     }
     for (auto &values : sums) std::fill(values.begin(), values.end(), 0.0f);
@@ -416,6 +450,8 @@ Trajectory formula(const Config &c) {
     const float c2 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b2), t)));
     for (size_t k = 0; k < p.size(); ++k)
       for (size_t i = 0; i < p[k].size(); ++i) {
+        // With lr2, p and q are groups 0 and 1.
+        const float lr = rates[c.lr2 ? k : 0];
         // SGD and RMSprop add coupled weight decay to the gradient.
         const float d = !adam && c.weight_decay != 0.0f ? g[k][i] + p[k][i] * c.weight_decay
                                                         : g[k][i];
@@ -450,7 +486,7 @@ Trajectory formula(const Config &c) {
           p[k][i] = p[k][i] - step * lr;
         }
       }
-    record(call, lr);
+    record(call, rates);
   }
   return result;
 }
@@ -574,6 +610,49 @@ void exact_rmsprop() {
                                  "negative RMSprop momentum");
   rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, 1e-8f, 0.0f, inf); },
                                  "infinite RMSprop momentum");
+}
+
+bool constant(const Trajectory::Series &series) {
+  return std::all_of(series.rows.begin(), series.rows.end(),
+                     [&](const auto &row) { return row == series.rows[0]; });
+}
+
+void exact_groups(const Trainer &trainer, const std::string &device) {
+  for (bool resident : {false, true}) {
+    const std::string label = device + (resident ? " resident" : " host");
+    const Run run{.resident = resident, .every_step = true};
+    const Config one{.name = "adamw", .optimizer = "adamw", .lr = 0.01f, .weight_decay = 0.1f};
+    Config two = one;
+    two.lr2 = one.lr;
+    same_state(trainer.train(two, run), trainer.train(one, run),
+               label + " two groups at one rate equal one group");
+    const Config frozen{.name = "frozen", .optimizer = "adam", .lr = 0.01f, .lr2 = 0.0f};
+    for (const auto &series : trainer.train(frozen, run).series) {
+      if (series.name == "w2" || series.name == "b2")
+        check(constant(series), label + " a group at rate 0 keeps " + series.name);
+      if (series.name == "w1" || series.name.starts_with("exp_avg."))
+        check(!constant(series), label + " " + series.name + " advances beside a group at rate 0");
+    }
+  }
+  const std::vector<TensorPtr> a{tensor({1}, {1.0f})}, b{tensor({1}, {2.0f})};
+  const std::vector<std::vector<TensorPtr>> groups{a, b};
+  auto aliases = [](auto &&optimizer, const std::string &name) {
+    check(optimizer.lrs().size() == 2 && &optimizer.lr == &optimizer.lrs()[0],
+          name + " lr is lrs()[0]");
+    optimizer.lr = 0.5f;
+    check(optimizer.lrs()[0] == 0.5f && optimizer.lrs()[1] == 0.2f,
+          name + " writing lr leaves group 1");
+  };
+  aliases(nn::SGD(groups, {0.1f, 0.2f}), "SGD");
+  aliases(nn::Adam(groups, {0.1f, 0.2f}), "Adam");
+  aliases(nn::AdamW(groups, {0.1f, 0.2f}), "AdamW");
+  aliases(nn::RMSprop(groups, {0.1f, 0.2f}), "RMSprop");
+  rejects<std::invalid_argument>([&] { nn::SGD(groups, {0.1f}); }, "two groups with one rate");
+  rejects<std::invalid_argument>([&] { nn::SGD(std::vector<std::vector<TensorPtr>>{a}, {0.1f, 0.2f}); },
+                                 "one group with two rates");
+  rejects<std::invalid_argument>(
+      [&] { nn::SGD(std::vector<std::vector<TensorPtr>>{}, std::vector<float>{}); }, "no groups");
+  rejects<std::invalid_argument>([&] { nn::SGD({a, a}, {0.1f, 0.2f}); }, "a tensor in two groups");
 }
 
 void exact_accumulation(const Trainer &trainer, const std::string &device) {
@@ -757,6 +836,7 @@ int main(int argc, char **argv) {
     exact_adamw(trainer, device);
     exact_sgd(trainer, device);
     exact_rmsprop();
+    exact_groups(trainer, device);
     exact_accumulation(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";

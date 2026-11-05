@@ -123,9 +123,10 @@ and scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
 throw for a CPU session. The returned references belong to the session.
 
 Returning a scalar loss requires synchronization and a small readback on every
-step. Batch inputs, the learning rate and Adam's correction scalars are refreshed
-as needed. Setting `optimizer.lr` changes the next step without recompiling or
-recapturing CUDA graphs; the learning rate is independent of host checkpoints.
+step. Batch inputs, the learning rates and Adam's correction scalars are refreshed
+as needed. Setting `optimizer.lr` or `optimizer.lrs()[g]` changes the next step
+without recompiling or recapturing CUDA graphs; learning rates are independent of
+host checkpoints.
 Parameters, gradients and moment arrays do not round-trip through the host
 between steps. Programs can contain several kernels because dependent global
 reductions and matrix operations require execution boundaries. Sharing the
@@ -164,7 +165,7 @@ model the examples train.
   with float32 `torch.optim` (`foreach=False`, `fused=False`, TF32 off) from the
   same initial weights and batches. Each run switches between the host and
   resident paths through a host checkpoint. Every step's parameters, optimizer
-  state, learning rate and loss must be within `rtol=1e-5, atol=5e-7`. When a
+  state, learning rate of each group and loss must be within `rtol=1e-5, atol=5e-7`. When a
   state series' largest reference magnitude exceeds 1, `atol` is multiplied by it:
   RMSprop's momentum buffers sum normalized steps near 10, where float32
   spacing alone exceeds `5e-7`. That is
@@ -185,6 +186,7 @@ model the examples train.
 | `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
 | `optimizer.accumulation_steps = k` | `k` calls of `backward()`, then `step()` and `zero_grad()` |
 | `nn::RMSprop(params, lr, alpha, eps, wd, momentum, centered)` | `torch.optim.RMSprop(params, lr, alpha, eps, wd, momentum, centered)` |
+| `nn::SGD({g0, g1}, {lr0, lr1}, ...)`, each `lrs()[g]` scheduled from its own rate | `torch.optim.SGD([{"params": g0, "lr": lr0}, {"params": g1, "lr": lr1}], ...)` with one scheduler |
 
 The schedule helpers use the closed forms in double. PyTorch steps its
 schedulers with a recursive form that is equal in exact arithmetic.
