@@ -117,14 +117,15 @@ std::ofstream file(const std::filesystem::path &path) {
 }
 // exact also distinguishes NaN payloads: Min/Max must select the same element as scalar.
 void check(const std::vector<float> &actual, const std::vector<float> &expected,
-           const std::string &name, bool exact = false) {
+           const std::string &name, bool exact = false, float tolerance = 0) {
   if (actual.size() != expected.size())
     throw std::runtime_error(name + ": incorrect output size");
   for (size_t i = 0; i < actual.size(); ++i)
-    if ((exact || !(std::isnan(actual[i]) && std::isnan(expected[i]))) &&
-        std::bit_cast<uint32_t>(actual[i]) != std::bit_cast<uint32_t>(expected[i])) {
+    if (exact ? std::bit_cast<uint32_t>(actual[i]) != std::bit_cast<uint32_t>(expected[i])
+              : !host_matches(actual[i], expected[i], tolerance)) {
       std::ostringstream message;
-      message << name << ": bitwise mismatch at " << i << ", actual=0x" << std::hex
+      message << name << (tolerance ? ": mismatch beyond tolerance at " : ": bitwise mismatch at ")
+              << i << ", actual=0x" << std::hex
               << std::bit_cast<uint32_t>(actual[i]) << ", expected=0x"
               << std::bit_cast<uint32_t>(expected[i]);
       throw std::runtime_error(message.str());
@@ -155,6 +156,7 @@ const char *block_illegal(const StagePlan &s) {
     if (a.size() != 2 || b.size() != 2) return "batched or vector matmul";
     return a.back() == 0 ? "zero K" : nullptr;
   }
+  if (m->op != Op::REDUCE) return "not a matmul or reduction";
   const auto &axes = m->reduction.axes;
   for (size_t i = 1; i < axes.size(); ++i)
     if (axes[i] != axes[i - 1] + 1) return "nonadjacent reduction axes";
@@ -394,7 +396,7 @@ size_t verify(const std::vector<NumericCase> &cases, const Options &o, bool corp
           const bool exact = s && selects(v.g.plan);
           for (int run = 0; run < 2; ++run) {
             auto output = kernel.run();
-            check(output, expected.values, name);
+            check(output, expected.values, name, false, c.tolerance());
             if (exact) check(output, scalar, name + " against scalar", true);
             if (!s) scalar = std::move(output);
           }

@@ -1,5 +1,6 @@
 #include "support/check.hpp"
 #include "backends/cuda/tune_cache.hpp"
+#include "frontend/autograd.hpp"
 #include <atomic>
 #include <bit>
 #include <climits>
@@ -160,6 +161,15 @@ static void semantics() {
   check(key(neg).bytes != key(nodims).bytes,"reduction keepdims");
   auto axis = fixture(sum(data,{1},true));
   check(key(neg).bytes != key(axis).bytes,"reduction axes");
+  auto table = std::make_shared<Tensor>(std::vector<int>{3,3},std::vector<float>(9,1));
+  auto ids = std::make_shared<Tensor>(std::vector<int>{3},std::vector<float>{0,2,1});
+  auto rows = fixture(gather(table,ids,0)), columns = fixture(gather(table,ids,1));
+  check(rows.plan.root->shape == columns.plan.root->shape &&
+        rows.plan.stages.size() == columns.plan.stages.size(), "gather axis fixture");
+  check(key(rows).bytes != key(columns).bytes,"gather axis");
+  check(key(rows).bytes == key(fixture(gather(table,ids,-2))).bytes,"normalized gather axis");
+  auto table_grad = [&](int a) { return fixture(gradients(sum(gather(table,ids,a)),{table})[0]); };
+  check(key(table_grad(0)).bytes != key(table_grad(1)).bytes,"scatter-add axis");
   auto scalar256 = neg, chunk0 = neg, chunk32 = neg;
   scalar256.plan.stages[0].schedule = {};
   chunk0.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0};

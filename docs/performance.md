@@ -108,8 +108,8 @@ Default:
 stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=16x16x16 compute=%6 reads=[0,1,2] strict 16x16x16 matmul; fused matmul bias
 ```
 
-Each `StagePlan` holds the stored `value`, the `compute` matmul or reduction
-(different from `value` only when fused), the destination buffer, the exact
+Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
+gather or scatter-add (different from `value` only when fused), the destination buffer, the exact
 sorted buffers it reads, its `StageSchedule` and a `reason`. The reason says
 why a stage is scalar:
 
@@ -117,6 +117,7 @@ why a stage is scalar:
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
 | `scalar elementwise or reduction stage` | not a matmul stage |
+| `scalar gather or scatter-add stage` | a gather or its table gradient |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -488,7 +489,7 @@ device-resident GPU execution medians in ms:
 |---|---:|---:|---:|
 | loss | 1.766 | 1.723 | 0.057 |
 | norm | 0.115 | 0.115 | 0.027 |
-| attention | 0.431 | 0.297 | 0.252 |
+| attention_exp_log_softmax | 0.431 | 0.297 | 0.252 |
 
 Per stage, the loss's full sum over 512x512 terms fell from 1.640 ms on one
 thread to 0.008 ms as a 32-block split of 1024 lanes. Row max over 512 terms fell

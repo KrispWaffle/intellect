@@ -64,16 +64,21 @@ void expect(const std::string &name, Backend backend, const TensorPtr &e,
 void ops(Backend be) {
   auto a = tensor({2, 3}, {1, -2, 3, 0, 5, -6});
   auto p = tensor({2, 3}, {1, 2, 4, 8, 16, 0.5f});
-  std::vector<float> e, l, s;
+  std::vector<float> e, l, s, t;
   for (float v : {1.f, 2.f, 4.f, 8.f, 16.f, .5f}) {
     e.push_back(std::exp(v));
     l.push_back(std::log(v));
     s.push_back(std::sqrt(v));
   }
+  for (float v : {1.f, -2.f, 3.f, 0.f, 5.f, -6.f})
+    t.push_back(std::tanh(v));
   expect("exp", be, exp(p), e, 1e-6f);
   expect("log", be, log(p), l, 1e-6f);
   expect("sqrt", be, sqrt(p), s);
+  expect("abs", be, abs(a), {1, 2, 3, 0, 5, 6});
+  expect("tanh", be, tanh(a), t, 1e-6f);
   expect("relu", be, relu(a), {1, 0, 3, 0, 5, 0});
+  expect("clamp", be, clamp(a, -1.5f, 3.0f), {1, -1.5f, 3, 0, 3, -1.5f});
   expect("maximum broadcast", be, maximum(a, tensor({3}, {0, 0, 4})), {1, 0, 4, 0, 5, 4});
   expect("minimum", be, minimum(a, tensor(0.0f)), {0, -2, 0, 0, 0, -6});
   expect("less", be, less(a, tensor(1.0f)), {0, 1, 0, 1, 0, 1});
@@ -103,8 +108,30 @@ void source_only() {
   auto asm_source = generate(sqrt(x) + less(x, tensor(5.0f)) + equal(x, tensor(4.0f)), g).source;
   check(asm_source.find("sqrtss") != std::string::npos, "asm sqrt uses sqrtss");
   check(asm_source.find("seta") != std::string::npos, "asm less uses seta");
+  check(generate(abs(x), g).source.find("andl $0x7fffffff") != std::string::npos,
+        "asm abs clears the sign bit");
+  check(generate(clamp(x, 2.0f, 5.0f), g).source.find("minss") != std::string::npos,
+        "asm clamp uses minss");
   expect_throw([&] { generate(exp(x), g); }, "asm exp");
   expect_throw([&] { generate(log(x), g); }, "asm log");
+  for (const auto &[name, expression] : {std::pair{"softmax", nn::softmax(x)},
+                                         std::pair{"logsumexp", nn::logsumexp(x)},
+                                         std::pair{"tanh", tanh(x)},
+                                         std::pair{"sigmoid", nn::sigmoid(x)},
+                                         std::pair{"silu", nn::silu(x)},
+                                         std::pair{"gelu_tanh", nn::gelu_tanh(x)}}) {
+    try {
+      generate(expression, g);
+      check(false, std::string("asm ") + name + " did not throw");
+    } catch (const std::exception &e) {
+      check(std::string(e.what()).find("use the C or LLVM backend") != std::string::npos,
+            std::string("asm ") + name + " names the C and LLVM backends: " + e.what());
+    }
+  }
+  auto no_classes = tensor({2, 0}, std::vector<float>{});
+  check(!generate(nn::logsumexp(no_classes), g).source.empty() &&
+            !generate(nn::softmax(no_classes), g).source.empty(),
+        "asm generates softmax and logsumexp over an empty axis, which need no exp or log");
 
   g.backend = genType::CUDA;
   auto cuda = generate(transpose(exp(tensor({2, 2}, {1, 2, 3, 4}))) +
@@ -121,6 +148,30 @@ void errors() {
   expect_throw([&] { expand(a, {3, 3}); }, "expand to an incompatible shape");
   expect_throw([&] { (a + a)->values(); }, "values() of an expression");
   expect_throw([&] { gradients(a + a, {a}); }, "gradients of a non-scalar");
+  auto ids = tensor({2}, {1, 0});
+  expect_throw([&] { gather(a, ids, 2); }, "gather axis past the table rank");
+  expect_throw([&] { gather(a, ids, -3); }, "negative gather axis past the table rank");
+  expect_throw([&] { gather(tensor(1.0f), ids); }, "gather from a scalar table");
+  expect_throw([&] { gather(nullptr, ids); }, "gather from a null table");
+  expect_throw([&] { gather(a, nullptr); }, "gather with null ids");
+  auto unallocated_table = expand(tensor(1.0f), {max_gather_rows, 2});
+  check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
+  expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
+               "gather rejects more than 2^24 rows");
+  expect_throw([&] { abs(nullptr); }, "abs of null");
+  expect_throw([&] { tanh(nullptr); }, "tanh of null");
+  expect_throw([&] { clamp(nullptr, 0.0f, 1.0f); }, "clamp of null");
+  expect_throw([&] { nn::sigmoid(nullptr); }, "sigmoid of null");
+  expect_throw([&] { nn::silu(nullptr); }, "silu of null");
+  expect_throw([&] { nn::gelu_tanh(nullptr); }, "gelu_tanh of null");
+  expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
+  expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
+  expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
+  expect_throw([&] { nn::logsumexp(a, -3); }, "logsumexp axis past the rank");
+  auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
+  check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
+  expect_throw([&] { gradients(sum(table_grad), {ids}); },
+               "a scatter-add is not differentiable again");
 }
 
 // Central differences against the analytic gradient.
@@ -157,6 +208,10 @@ void autograd() {
   gradcheck("matmul", {a, w}, sum(matmul(a, w) * matmul(a, w)));
   gradcheck("vector matmul", {b, w}, sum(matmul(b, w)));
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
+  gradcheck("abs/tanh", {a}, sum(abs(a) * tanh(a) + tanh(a * b)));
+  gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
+  gradcheck("sigmoid/silu/gelu_tanh", {a},
+            sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b)));
   gradcheck("relu", {a}, sum(relu(a) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));
@@ -168,6 +223,14 @@ void autograd() {
             sum(permute(expand(b, {2, 3}), {1, 0}) * tensor({3, 2}, {1, 2, 3, 4, 5, 6})));
   auto labels = tensor({2}, {1, 2});
   gradcheck("cross-entropy", {a}, nn::sparse_categorical_crossentropy(a, labels));
+  auto weights = tensor({2, 3}, {1, -2, 3, 0.5f, 2, -1});
+  gradcheck("softmax", {a}, sum(nn::softmax(a) * weights));
+  gradcheck("softmax axis 0", {a}, sum(nn::softmax(a, 0) * weights));
+  gradcheck("logsumexp", {a}, sum(nn::logsumexp(a, 0) * b));
+  auto rows = tensor({3}, {1, 0, 1});
+  gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
+  check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
+        "gather ids get a zero gradient");
 
   check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
         "unused parameter gets a zero gradient");
@@ -193,6 +256,19 @@ void crossentropy(Backend be) {
   auto logits = tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2});
   auto rows = run(sum(exp(nn::log_softmax(logits)), {1}), be);
   check(close(rows, {1, 1, 1}, 1e-6f), "log_softmax rows normalize:" + show(rows));
+  const float inf = std::numeric_limits<float>::infinity();
+  auto no_classes = tensor({2, 0}, std::vector<float>{});
+  check(run(nn::logsumexp(no_classes), be) == std::vector<float>{-inf, -inf},
+        "logsumexp over an empty axis is -inf");
+  auto kept = nn::logsumexp(no_classes, -1, true);
+  check(kept->shape == std::vector<int>{2, 1} && run(kept, be) == std::vector<float>{-inf, -inf},
+        "logsumexp over an empty axis keeps it as 1");
+  auto none = nn::logsumexp(tensor({0}, std::vector<float>{}), 0);
+  check(none->shape.empty() && run(none, be) == std::vector<float>{-inf},
+        "logsumexp of an empty vector is a -inf scalar");
+  auto no_class_grad = gradients(sum(nn::log_softmax(no_classes) * no_classes), {no_classes})[0];
+  check(no_class_grad->shape == std::vector<int>{2, 0} && run(no_class_grad, be).empty(),
+        "log_softmax gradient over an empty axis is empty");
   auto labels = tensor({3}, {3, 0, 2});
   float want = (host_nll({1, 2, 3, 4}, 3) + host_nll({-1, 0, 1, 0}, 0) +
                 host_nll({2, 2, 2, 2}, 2)) / 3;

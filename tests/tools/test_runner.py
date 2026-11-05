@@ -318,7 +318,8 @@ class GroupCompilation(unittest.TestCase):
                     if args[0] == compiler:
                         response, expanded = self.response_args(args, workdir)
                         responses.append(response)
-                        self.assertEqual(expanded, [*flags, "-O2", drivers[0], *sources, "-o", exe.name])
+                        self.assertEqual(expanded, [*flags, "-O2", drivers[0], *sources,
+                                                    *runner.MATH_LIBRARY, "-o", exe.name])
                         self.assertLess(len(runner.subprocess.list2cmdline(args)), 1024)
                         return ok()
                     self.assertEqual(args, [str(exe)])
@@ -350,8 +351,9 @@ class GroupCompilation(unittest.TestCase):
                     if args[0] in ("gcc", "clang"):
                         response, expanded = self.response_args(args, cwd)
                         responses.append(response)
-                        self.assertEqual(expanded[-3:], ["first.c" if args[0] == "gcc" else "last.ll",
-                                                         "-o", "run" + runner.EXE])
+                        tail = ["first.c" if args[0] == "gcc" else "last.ll",
+                                *runner.MATH_LIBRARY, "-o", "run" + runner.EXE]
+                        self.assertEqual(expanded[-len(tail):], tail)
                         if args[0] == "gcc":
                             content = response.read_bytes()
                             runner.run_group(report, "llvm", "clang", [], ["last.ll"], second)

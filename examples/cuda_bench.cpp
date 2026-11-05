@@ -130,14 +130,14 @@ std::ofstream file(const std::filesystem::path &path) {
   return out;
 }
 void check(const std::vector<float> &actual, const std::vector<float> &expected,
-           const std::string &name) {
+           const std::string &name, float tolerance = 0) {
   if (actual.size() != expected.size())
     throw std::runtime_error(name + ": incorrect output size");
   for (size_t i = 0; i < actual.size(); ++i)
-    if (!(std::isnan(actual[i]) && std::isnan(expected[i])) &&
-        std::bit_cast<uint32_t>(actual[i]) != std::bit_cast<uint32_t>(expected[i])) {
+    if (!host_matches(actual[i], expected[i], tolerance)) {
       std::ostringstream message;
-      message << name << ": bitwise mismatch at " << i << ", actual=0x" << std::hex
+      message << name << (tolerance ? ": mismatch beyond tolerance at " : ": bitwise mismatch at ")
+              << i << ", actual=0x" << std::hex
               << std::bit_cast<uint32_t>(actual[i]) << ", expected=0x"
               << std::bit_cast<uint32_t>(expected[i]);
       throw std::runtime_error(message.str());
@@ -987,7 +987,7 @@ size_t verify_corpus(const Options &o, std::ostream *report) {
         for (bool reuse : modes(o)) {
           auto kernel = CudaJitKernel::compile(v.g, BenchmarkOptions::jit(o, reuse));
           for (int i = 0; i < 2; ++i)
-            check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy);
+            check(kernel.run(), expected.values, "corpus/" + c.name + "/" + policy, c.tolerance());
           if (report)
             *report << c.name << ',' << policy << ',' << optimize << ',' << (reuse ? "reuse" : "allocate")
                     << ',' << expected.values.size() << ",2," << v.tiled << ",passed," << v.reduced << '\n';

@@ -4,6 +4,8 @@
 // Independent numeric reference: computes shapes and indices without library helpers.
 
 #include "frontend/tensor.hpp"
+#include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +105,15 @@ inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b)
 }
 
 inline HostTensor host_scalar(float value) { return {{}, {value}}; }
+
+inline bool host_matches(float got, float want, float tolerance) {
+  if (std::isnan(want))
+    return std::isnan(got);
+  if (tolerance == 0 || std::isinf(want))
+    return std::bit_cast<uint32_t>(got) == std::bit_cast<uint32_t>(want);
+  double scale = std::max(1.0, std::fabs(static_cast<double>(want)));
+  return std::fabs(static_cast<double>(got) - want) <= tolerance * scale;
+}
 
 // NaN in either operand gives NaN; on a tie the right-hand value wins, so
 // min(+0, -0) is -0 and min(-0, +0) is +0.
@@ -232,6 +243,143 @@ inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &orde
       source[order[d]] = coord[d];
     out.values.push_back(a.values[host_offset(source, a.shape)]);
   });
+  return out;
+}
+
+inline bool host_valid_id(float id, int rows) {
+  return id >= 0.0f && id < static_cast<float>(rows) && std::floor(id) == id;
+}
+
+inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, int axis) {
+  const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
+  HostTensor out{{table.shape.begin(), table.shape.begin() + axis}, {}};
+  out.shape.insert(out.shape.end(), ids.shape.begin(), ids.shape.end());
+  out.shape.insert(out.shape.end(), table.shape.begin() + axis + 1, table.shape.end());
+  std::vector<int> source(table.shape.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> at(coord.begin() + axis, coord.begin() + axis + rank);
+    float id = ids.values[host_offset(at, ids.shape)];
+    if (!host_valid_id(id, table.shape[a])) {
+      out.values.push_back(std::numeric_limits<float>::quiet_NaN());
+      return;
+    }
+    for (size_t d = 0; d < source.size(); d++)
+      source[d] = d < a ? coord[d] : d == a ? static_cast<int>(id) : coord[d - 1 + rank];
+    out.values.push_back(table.values[host_offset(source, table.shape)]);
+  });
+  return out;
+}
+
+// Skips an id that differs from the row instead of adding +0, so a kernel that
+// matches it shows the dense where+sum form equals the owner-computes sum.
+inline HostTensor host_scatter_add(const HostTensor &ids, const HostTensor &values,
+                                   int axis, int rows) {
+  const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
+  HostTensor out{{values.shape.begin(), values.shape.begin() + axis}, {}};
+  out.shape.push_back(rows);
+  out.shape.insert(out.shape.end(), values.shape.begin() + axis + rank, values.shape.end());
+  std::vector<int> source(values.shape.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    float acc = 0.0f;
+    size_t p = 0;
+    host_each(ids.shape, [&](const std::vector<int> &position) {
+      if (ids.values[p++] != static_cast<float>(coord[a]))
+        return;
+      for (size_t d = 0; d < source.size(); d++)
+        source[d] = d < a ? coord[d] : d < a + rank ? position[d - a] : coord[d - rank + 1];
+      acc = acc + values.values[host_offset(source, values.shape)];
+    });
+    out.values.push_back(acc);
+  });
+  return out;
+}
+
+// Row r holds the flat offsets that output r of a reduction over axis combines.
+inline std::vector<std::vector<size_t>> host_rows(const std::vector<int> &shape, int axis) {
+  size_t outer = 1, inner = 1, n = static_cast<size_t>(shape[axis]);
+  for (int d = 0; d < axis; d++)
+    outer *= static_cast<size_t>(shape[d]);
+  for (size_t d = static_cast<size_t>(axis) + 1; d < shape.size(); d++)
+    inner *= static_cast<size_t>(shape[d]);
+  std::vector<std::vector<size_t>> rows;
+  for (size_t o = 0; o < outer; o++)
+    for (size_t i = 0; i < inner; i++) {
+      rows.emplace_back();
+      for (size_t k = 0; k < n; k++)
+        rows.back().push_back((o * n + k) * inner + i);
+    }
+  return rows;
+}
+
+inline double host_row_max(const HostTensor &x, const std::vector<size_t> &row) {
+  double m = -std::numeric_limits<double>::infinity();
+  for (size_t i : row)
+    if (std::isnan(x.values[i]) || x.values[i] > m)
+      m = x.values[i];
+  return m;
+}
+
+inline double host_exp_sum(const HostTensor &x, const std::vector<size_t> &row, double shift) {
+  double total = 0;
+  for (size_t i : row)
+    total += std::exp(x.values[i] - shift);
+  return total;
+}
+
+inline HostTensor host_softmax(const HostTensor &x, int axis, bool log) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  for (const auto &row : host_rows(x.shape, axis)) {
+    double m = host_row_max(x, row), total = host_exp_sum(x, row, m);
+    for (size_t i : row) {
+      double shifted = x.values[i] - m;
+      out.values[i] = static_cast<float>(log ? shifted - std::log(total) : std::exp(shifted) / total);
+    }
+  }
+  return out;
+}
+
+inline HostTensor host_softmax_grad(const HostTensor &x, const HostTensor &w, int axis, bool log) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  for (const auto &row : host_rows(x.shape, axis)) {
+    double m = host_row_max(x, row), total = host_exp_sum(x, row, m), dot = 0, sum = 0;
+    for (size_t i : row) {
+      dot += w.values[i] * (std::exp(x.values[i] - m) / total);
+      sum += w.values[i];
+    }
+    for (size_t i : row) {
+      double y = std::exp(x.values[i] - m) / total;
+      out.values[i] = static_cast<float>(log ? w.values[i] - y * sum : y * (w.values[i] - dot));
+    }
+  }
+  return out;
+}
+
+inline double host_logsumexp_row(const HostTensor &x, const std::vector<size_t> &row) {
+  double m = host_row_max(x, row), shift = std::isinf(m) ? 0.0 : m;
+  return std::log(host_exp_sum(x, row, shift)) + shift;
+}
+
+inline HostTensor host_logsumexp(const HostTensor &x, int axis, bool keepdims) {
+  HostTensor out{x.shape, {}};
+  if (keepdims)
+    out.shape[axis] = 1;
+  else
+    out.shape.erase(out.shape.begin() + axis);
+  auto rows = host_rows(x.shape, axis);
+  out.values.resize(rows.size());
+  for (size_t r = 0; r < rows.size(); r++)
+    out.values[r] = static_cast<float>(host_logsumexp_row(x, rows[r]));
+  return out;
+}
+
+inline HostTensor host_logsumexp_grad(const HostTensor &x, const HostTensor &w, int axis) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  auto rows = host_rows(x.shape, axis);
+  for (size_t r = 0; r < rows.size(); r++) {
+    double total = host_logsumexp_row(x, rows[r]);
+    for (size_t i : rows[r])
+      out.values[i] = static_cast<float>(w.values[r] * std::exp(x.values[i] - total));
+  }
   return out;
 }
 

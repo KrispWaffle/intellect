@@ -22,6 +22,37 @@ inserted dimensions are squeezed. Multiplying two vectors gives a rank-zero resu
 When K is 0, the result is +0 without reading the inputs. Products and additions
 round separately in float32, without FMA or fast math.
 
+## Gather
+
+`gather(table, ids, axis = 0)` looks up rows of `table` along `axis`, like
+`numpy.take`, so an embedding lookup is `gather(embedding, tokens)`. The result
+shape is `table.shape[:axis] + ids.shape + table.shape[axis+1:]`. `ids` may have
+any shape, including rank 0, and a negative axis counts from the end. Ids are
+float32 values, so a table with more than 2^24 rows on `axis` is rejected:
+float32 represents every integer only up to 2^24.
+
+An id selects row `k` when it equals `k`, an integer in `[0, rows)`; `-0`
+selects row 0. Any other id, such as NaN, an infinity, a fraction, a negative
+value or `rows` itself, selects a row of quiet NaN. Kernels have no error
+channel, so a bad id shows up the way other invalid arithmetic does. Every
+backend checks the id before it loads, so no id reads out of bounds. A lookup
+copies the table's bits, including NaN, infinities and `-0`. With a table of
+zero rows, every id is invalid; empty ids or an empty row give an empty result.
+
+The table gradient is a scatter-add. Each table element starts at +0 and adds,
+in ascending id order (row-major over `ids`), the upstream gradient at every
+position whose id selects its row. An invalid id adds nothing to any row, and
+the ids get zero gradient. The result is bit-identical to the dense
+`sum(where(equal(ids, k), g, 0))` over id positions, NaN and infinities
+included: a position whose id differs adds +0 there, which leaves the sum
+unchanged because a sum that starts at +0 is never -0. Each table-gradient
+element is computed by its own loop iteration or CUDA thread, without atomics or
+sorting, so the gradient does one comparison per table element and id position.
+
+A gather reads its table and ids from buffers, like a matmul's operands: an
+expression in either position takes a stage of its own first, and the gather's
+result is stored for its consumers.
+
 ## Reductions
 
 Free functions and matching Tensor members provide `sum`, `mean`, `min`, `max`,
@@ -43,22 +74,92 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 
 ## Math and comparisons
 
-`exp`, `log`, `sqrt`, `relu` and unary `-` apply elementwise and keep the shape.
-`relu(x)` is `maximum(x, 0)` and `-x` is `x * -1`. `maximum` and `minimum`
+`exp`, `log`, `tanh`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
+elementwise and keep the shape. `relu(x)` is `maximum(x, 0)`, `clamp(x, lo, hi)`
+is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
 `less(a, b)` and `equal(a, b)` return `1.0f` where the comparison holds and
 `0.0f` elsewhere, so they can be used as masks. A NaN operand compares false.
+
+Because ties select the rhs, `clamp` returns the bound for a value equal to it,
+so `clamp(-0, 0, hi)` is `+0` where PyTorch returns `-0`. NaN stays NaN,
+`clamp(x, 0, inf)` equals `relu(x)` bit for bit, and with `lo > hi` every other
+value becomes `hi`, as in PyTorch. `abs` clears the sign bit, so `abs(-0)` is
+`+0`.
 
 `where(condition, a, b)` broadcasts all three inputs and selects `a` for a
 nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
 Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
-`sqrt` is correctly rounded on every backend. `exp` and `log` call the target's
-math library (`expf`/`logf` in C and CUDA, `llvm.exp`/`llvm.log` in LLVM IR),
-so their results can differ by an ulp between backends and from the host. The
-bit-for-bit guarantees below do not cover them. The x86 assembly backend has no
-`exp` or `log` and rejects them with an error naming the C or LLVM backend.
+`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`
+and `tanh` call the target's math library: `expf`, `logf` and `tanhf` in C and
+CUDA, and `llvm.exp`, `llvm.log` and a call to `tanhf` in LLVM IR, because LLVM
+before 19 has no `llvm.tanh` intrinsic. Their results can differ by an ulp
+between backends and from the host. The bit-for-bit guarantees below do not
+cover them. `tanh` returns `+-1` for large `|x|` without overflow, stays
+accurate near zero (including subnormals) and keeps the sign of `-0`. The x86
+assembly backend has no `exp`, `log` or `tanh` and rejects them with an error
+naming the C or LLVM backend.
+
+## Softmax and logsumexp
+
+`nn::softmax(x, axis = -1)`, `nn::log_softmax(x, axis = -1)` and
+`nn::logsumexp(x, axis = -1, keepdims = false)` are expressions of `max`, `exp`,
+`sum`, `log` and division over one axis. They run on C, LLVM IR and CUDA, and
+the x86 assembly backend rejects them like `exp` and `log`. They follow PyTorch,
+including rows of infinities and NaN:
+
+- `softmax` and `log_softmax` subtract the row max before `exp`. A row whose
+  max is infinite or NaN is NaN everywhere: an all `-inf` row, a row holding
+  `+inf`, or a row holding NaN. A `-inf` entry in a row with a finite max gives
+  softmax `+0` and log_softmax `-inf`.
+- `logsumexp` subtracts a finite shift, then adds it back. The shift is the
+  row max when finite, `FLT_MAX` for a `+inf` max and zero for a `-inf` max.
+  This keeps finite entries from overflowing in `exp`, including their backward
+  path beside `+inf`. A row holding NaN gives NaN. Otherwise an all `-inf` row
+  gives `-inf` and a row holding `+inf` gives `+inf`.
+- Over an empty axis, `softmax` and `log_softmax` return the empty input and
+  `logsumexp` returns `-inf`. These results call neither `exp` nor `log`, so the
+  assembly backend accepts them.
+
+Gradients come from the same expressions and also match PyTorch on those rows.
+They are NaN for the softmax and log_softmax rows above. The logsumexp gradient
+is the upstream gradient times `exp(x - logsumexp(x))`, so `[1000, +inf, FLT_MAX]` gets
+`[0, NaN, 0]` and an all `-inf` row gets NaN. The max is detached and gets no
+gradient, because the result does not depend on the shift in exact arithmetic.
+
+Each step rounds in float32, and `exp` and `log` round as described above, so
+results can differ by an ulp or so between backends. The tests hold C, LLVM and
+CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
+
+## Activations
+
+`nn::sigmoid(x)`, `nn::silu(x)` and `nn::gelu_tanh(x)` are elementwise
+expressions of `exp`, `tanh`, `where` and arithmetic. They run on C, LLVM IR
+and CUDA, and the x86 assembly backend rejects them like `exp`.
+
+- `sigmoid(x)` is `1 / (1 + exp(-x))`. It is computed as `1 / (1 + e)` for
+  `x >= 0` and `e / (1 + e)` for `x < 0`, with `e = exp(-|x|)`. `e` stays in
+  `(0, 1]`, so no forward or backward step overflows for any finite `x`. Large
+  negative values give `+0` or a subnormal, large positive values give 1, and
+  the gradient there is 0. `sigmoid(-inf)` is 0 and `sigmoid(inf)` is 1.
+- `silu(x)` is `x * sigmoid(x)`. As in PyTorch, `silu(-inf)` is NaN
+  (`-inf * 0`) and the gradient is NaN at both infinities. Unlike PyTorch, the
+  gradient is also not finite when the float32 product of `x` and the upstream
+  gradient overflows, which for an upstream gradient near 1 takes `|x|` near
+  `FLT_MAX`.
+- `gelu_tanh(x)` is `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, which
+  is PyTorch's `gelu(x, approximate="tanh")`. Large positive values return `x`
+  and large negative values return `-0`. As in PyTorch, `gelu_tanh(-inf)` is
+  NaN and the gradient is NaN at both infinities. The gradient is also NaN
+  once the float32 `x * x` overflows (`|x|` above about `1.8e19`), as in
+  PyTorch's float32 kernel.
+
+NaN inputs give NaN values and gradients. Each step rounds in float32, and
+`exp` and `tanh` round as described above. The tests hold C, LLVM and CUDA
+within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
+within `4 * 2^-23 * max(1, |reference|)` of PyTorch in float64.
 
 ## Shape operations
 

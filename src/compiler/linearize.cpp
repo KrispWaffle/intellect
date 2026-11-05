@@ -12,7 +12,8 @@ static bool is_binary_op(Op op) {
 }
 
 static bool is_unary_op(Op op) {
-  return op == Op::EXP || op == Op::LOG || op == Op::SQRT;
+  return op == Op::EXP || op == Op::LOG || op == Op::SQRT || op == Op::ABS ||
+         op == Op::TANH;
 }
 
 // Fused loads already broadcast.
@@ -20,6 +21,12 @@ static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
 static bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+}
+
+// The gather output dim holding table dim d (d != axis): the ids' dims replace
+// axis. A scatter-add's values relate to its table-shaped output the same way.
+static int gathered_dim(int d, int axis, int ids_rank) {
+  return d < axis ? d : d - 1 + ids_rank;
 }
 
 // A REDUCE over no axes is the identity and fuses like an elementwise op.
@@ -525,6 +532,76 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   return read_acc(acc);
 }
 
+IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
+  const IOpPtr &table = node->src[0], &ids = node->src[1];
+  const int axis = node->axis, rank = static_cast<int>(ids->shape.size());
+  const int rows = table->shape[axis];
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  if (rows == 0)
+    return emit(Op::CONST, Dtype::FLOAT, nan);
+  auto id_strides = contiguous_strides(ids->shape);
+  IOpPtr position;
+  for (int j = 0; j < rank; j++)
+    if (ids->shape[j] != 1)
+      position = add_term(position, scale(coordinate(axis + j), id_strides[j]));
+  IOpPtr id = read(ids, position ? position : iconst(0));
+  auto row = emit(Op::INDEX, Dtype::INT, rows);
+  row->src = {id};
+  auto round_trip = emit(Op::ITOF, Dtype::FLOAT);
+  round_trip->src = {row};
+  auto valid = emit(Op::CMPEQ, Dtype::FLOAT);
+  valid->src = {round_trip, id};
+  auto strides = contiguous_strides(table->shape);
+  IOpPtr index;
+  for (int d = 0; d < static_cast<int>(table->shape.size()); d++) {
+    if (d == axis)
+      index = add_term(index, scale(row, strides[d]));
+    else if (table->shape[d] != 1)
+      index = add_term(index, scale(coordinate(gathered_dim(d, axis, rank)), strides[d]));
+  }
+  auto value = read(table, index);
+  auto missing = emit(Op::CONST, Dtype::FLOAT, nan);
+  auto result = emit(Op::WHERE, Dtype::FLOAT);
+  result->src = {valid, value, missing};
+  return result;
+}
+
+// One element of a SCATTER_ADD, the table gradient of a gather: from +0, for
+// every id position in ascending order, acc + (id == row ? value : +0). That
+// is the dense sum(where(equal(ids, row), values, 0)) arithmetic. A position
+// whose id differs adds +0, which changes nothing because acc is never -0.
+IOpPtr Linearizer::emit_scatter_add(const IOpPtr &node) {
+  const IOpPtr &ids = node->src[0], &values = node->src[1];
+  const int axis = node->axis, rank = static_cast<int>(ids->shape.size());
+  const int count = checked_numel(ids->shape);
+  if (count == 0)
+    return emit(Op::CONST, Dtype::FLOAT, 0.0f);
+  auto k = coordinate(axis);
+  auto row = emit(Op::ITOF, Dtype::FLOAT);
+  row->src = {k};
+  auto strides = contiguous_strides(values->shape);
+  IOpPtr base;
+  for (int d = 0; d < static_cast<int>(node->shape.size()); d++)
+    if (d != axis && node->shape[d] != 1)
+      base = add_term(base, scale(coordinate(d), strides[gathered_dim(d, axis, rank)]));
+  int inner = 1;
+  for (int d = axis + rank; d < static_cast<int>(values->shape.size()); d++)
+    inner *= values->shape[d];
+  auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+  auto p = open_loop(0, count);
+  auto id = read(ids, p);
+  auto match = emit(Op::CMPEQ, Dtype::FLOAT);
+  match->src = {id, row};
+  IOpPtr step = scale(p, inner);
+  auto value = read(values, base ? ibinary(Op::IADD, base, step) : step);
+  auto zero = emit(Op::CONST, Dtype::FLOAT, 0.0f);
+  auto term = emit(Op::WHERE, Dtype::FLOAT);
+  term->src = {match, value, zero};
+  accumulate(Op::ADD, acc, term);
+  close_loop(p);
+  return read_acc(acc);
+}
+
 // Writes every element of node's result to global; nothing for empty results.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
@@ -543,8 +620,23 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
 
   IOpPtr value;
   if (plan.compute) {
-    value = plan.compute->op == Op::MATMUL ? emit_matmul(plan.compute)
-                                           : emit_reduce(plan.compute);
+    switch (plan.compute->op) {
+    case Op::MATMUL:
+      value = emit_matmul(plan.compute);
+      break;
+    case Op::GATHER:
+      value = emit_gather(plan.compute);
+      break;
+    case Op::SCATTER_ADD:
+      value = emit_scatter_add(plan.compute);
+      break;
+    case Op::REDUCE:
+      value = emit_reduce(plan.compute);
+      break;
+    default:
+      throw std::logic_error(op_to_str(plan.compute->op) + " id " +
+                             std::to_string(plan.compute->id) + " is not a compute node");
+    }
     if (plan.compute != node) {
       // Vector promotion changes matmul's coordinates, not the epilogue's.
       dest_shape = node->shape;

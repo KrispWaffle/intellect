@@ -28,6 +28,10 @@ float unit() {
 TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
 }
+
+bool empty_axis(const TensorPtr &x, int axis) {
+  return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
+}
 } // namespace
 
 void manual_seed(std::uint64_t seed) { generator().seed(seed); }
@@ -57,8 +61,58 @@ TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
   if (!x)
     throw std::invalid_argument("log_softmax: input is null");
+  if (empty_axis(x, axis))
+    return x;
   auto shifted = x - detach(max(x, {axis}, true));
   return shifted - log(sum(exp(shifted), {axis}, true));
+}
+
+TensorPtr softmax(const TensorPtr &x, int axis) {
+  if (!x)
+    throw std::invalid_argument("softmax: input is null");
+  if (empty_axis(x, axis))
+    return x;
+  auto e = exp(x - detach(max(x, {axis}, true)));
+  return e / sum(e, {axis}, true);
+}
+
+TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
+  if (!x)
+    throw std::invalid_argument("logsumexp: input is null");
+  const float inf = std::numeric_limits<float>::infinity();
+  auto axes = normalize_axes(x->shape, std::vector<int>{axis});
+  if (x->shape[axes[0]] == 0)
+    return expand(tensor(-inf), reduction_shape(x->shape, axes, keepdims));
+  auto m = detach(max(x, {axis}, true));
+  // Cap +inf so finite neighbors cannot overflow exp during backward.
+  auto finite_max = minimum(m, tensor(std::numeric_limits<float>::max()));
+  auto shift = where(equal(m, tensor(-inf)), tensor(0.0f), finite_max);
+  auto total = sum(exp(x - shift), {axis}, keepdims);
+  return log(total) + (keepdims ? shift : reshape(shift, total->shape));
+}
+
+TensorPtr sigmoid(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("sigmoid: input is null");
+  auto negative = less(x, tensor(0.0f));
+  // -|x|. -abs(x) would have gradient 0 at x = 0, where sigmoid's is 0.25.
+  auto e = exp(where(negative, x, -x));
+  auto denominator = tensor(1.0f) + e;
+  return where(negative, e / denominator, tensor(1.0f) / denominator);
+}
+
+TensorPtr silu(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("silu: input is null");
+  return x * sigmoid(x);
+}
+
+TensorPtr gelu_tanh(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("gelu_tanh: input is null");
+  const float sqrt_2_over_pi = 0.7978845608f;
+  auto inner = tensor(sqrt_2_over_pi) * (x + tensor(0.044715f) * (x * x * x));
+  return tensor(0.5f) * x * (tensor(1.0f) + tanh(inner));
 }
 
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,

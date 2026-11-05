@@ -50,7 +50,7 @@ std::string CodegenX86::element(const IOp &buffer, const IOp &index) {
 
 static bool is_int_slot(const IOp &u) {
   return u.op == Op::LOOP || u.op == Op::IADD || u.op == Op::IMUL ||
-         u.op == Op::IDIV || u.op == Op::IREM;
+         u.op == Op::IDIV || u.op == Op::IREM || u.op == Op::INDEX;
 }
 
 static bool is_float_slot(const IOp &u) {
@@ -68,8 +68,10 @@ static bool is_float_slot(const IOp &u) {
   case Op::CMPEQ:
   case Op::WHERE:
   case Op::SQRT:
+  case Op::ABS:
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
+  case Op::ITOF:
     return true;
   default:
     return false;
@@ -81,11 +83,6 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
   if (!known_abi(abi))
     throw std::runtime_error("codegen: unsupported x86 ABI value " +
                              std::to_string(static_cast<int>(abi)));
-  for (auto &u : lin.iops)
-    if (u->op == Op::EXP || u->op == Op::LOG)
-      throw std::runtime_error("codegen: the x86 assembly backend does not "
-                               "support " + op_to_str(u->op) +
-                               "; use the C or LLVM backend");
   reset();
   slots.clear();
   buffer_slots.clear();
@@ -228,6 +225,32 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
            slot(slots.at(u->id)));
       break;
 
+    case Op::INDEX: {
+      // ucomiss sets CF for less-than and for NaN, so both branches skip the
+      // truncation and leave 0 for any value outside [0, bound).
+      std::string zero = label("index", u->id);
+      emit("movss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
+      emit("xorl %eax, %eax");
+      emit("xorps %xmm1, %xmm1");
+      emit("ucomiss %xmm1, %xmm0");
+      emit("jb " + zero);
+      emit("movl $" + hex32(float_bits(static_cast<float>(std::get<int>(u->arg)))) +
+           ", %edx");
+      emit("movd %edx, %xmm1");
+      emit("ucomiss %xmm1, %xmm0");
+      emit("jae " + zero);
+      emit("cvttss2si %xmm0, %eax");
+      emit_label(zero);
+      emit("movq %rax, " + slot(slots.at(u->id)));
+      break;
+    }
+
+    case Op::ITOF:
+      emit("movq " + int_operand(*u->src[0]) + ", %rax");
+      emit("cvtsi2ssq %rax, %xmm0");
+      emit("movss %xmm0, " + slot(slots.at(u->id)));
+      break;
+
     case Op::LOAD: {
       std::string elem = element(*u->src[0], *u->src[1]);
       emit("movl " + elem + ", %edx");
@@ -281,6 +304,12 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
 
+    case Op::ABS:
+      emit("movl " + slot(slots.at(u->src[0]->id)) + ", %eax");
+      emit("andl $0x7fffffff, %eax");
+      emit("movl %eax, " + slot(slots.at(u->id)));
+      break;
+
     case Op::CMPLT:
     case Op::CMPEQ:
       // Unordered compares set ZF, PF and CF, so NaN is never less or equal.
@@ -300,7 +329,17 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
 
-    default: {
+    case Op::EXP:
+    case Op::LOG:
+    case Op::TANH:
+      throw std::runtime_error("codegen: the x86 assembly backend does not "
+                               "support " + op_to_str(u->op) +
+                               "; use the C or LLVM backend");
+
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV: {
       const char *inst = u->op == Op::ADD   ? "addss "
                          : u->op == Op::SUB ? "subss "
                          : u->op == Op::MUL ? "mulss "
@@ -310,6 +349,19 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }
+
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
+    case Op::GATHER:
+    case Op::SCATTER_ADD:
+      throw std::logic_error("x86: " + op_to_str(u->op) +
+                             " is not a kernel instruction");
     }
   }
 

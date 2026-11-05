@@ -182,7 +182,13 @@ that the helpers reject bad registrations and set the documented properties.
 
 - `unit`: in-process assertions on the API, bindings and ownership, rejected
   shapes/names/IR, lowering lifetime, `render` compatibility and source hygiene.
-  This also generates the numeric test inputs as a CTest setup fixture.
+  For every `Op`, each renderer (C, LLVM, both assembly ABIs and CUDA) renders
+  it with its own operand count or throws, and never renders it as DIV. The
+  `INDEX` and `ITOF` conversions, which change dtype, render in a well-typed
+  program of their own. The
+  library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
+  new `Op` fails the build until every renderer switch and `value_arity` name
+  it. This also generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
   `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
   300-second timeouts. Generation cases use 20000-step graphs, emit all three
@@ -191,10 +197,15 @@ that the helpers reject bad registrations and set the documented properties.
 - `c`, `asm-windows`, `asm-sysv`, `llvm`: numeric cases, each generated
   with and without optimization. Each group compiles its kernels at `-O2` and
   links them with the generated C driver, compiled at `-O0` because it only
-  compares bits. It compares every output bit-for-bit against a host reference
-  (any NaN matches NaN). It checks output bounds and unchanged inputs, calls
-  empty kernels with NULL buffers, and checks callee-saved registers and the
-  stack pointer through a raw ABI harness for assembly.
+  compares outputs. It compares every output bit-for-bit against a host reference
+  (any NaN matches NaN). Cases that call `exp`, `log` or `tanh` match a float64
+  reference within `1e-6 * max(1, |reference|)` instead, with NaN and
+  infinities still exact, because each math library rounds those functions its
+  own way; the assembly groups check that the assembly backend rejects them
+  with an error naming the C and LLVM backends. It checks output bounds and
+  unchanged inputs, calls empty kernels with NULL buffers, and checks
+  callee-saved registers and the stack pointer through a raw ABI harness for
+  assembly.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
@@ -204,6 +215,11 @@ that the helpers reject bad registrations and set the documented properties.
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
   (losses, initializers, and SGD and Adam steps against a host reference).
+- `nn.pytorch`: op values and input gradients against PyTorch in float64, per
+  op tolerances, from `tests/nn/pytorch_cases.cpp` and `test_pytorch_ops.py`.
+  NaN must match NaN and infinities must match exactly.
+  An op joins with one case in the C++ file and one reference in the script.
+  It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch`.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and

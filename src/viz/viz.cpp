@@ -185,6 +185,8 @@ std::string iop_arg(const IOp &n) {
     return reduce_text(n.reduction);
   if (n.op == Op::PERMUTE)
     return "order=" + shape_to_str(n.permutation);
+  if (n.op == Op::GATHER || n.op == Op::SCATTER_ADD)
+    return "axis=" + std::to_string(n.axis);
   if (std::holds_alternative<float>(n.arg))
     return float_text(std::get<float>(n.arg));
   if (std::holds_alternative<int>(n.arg)) {
@@ -339,6 +341,8 @@ struct KernelRecord {
         node.arg = reduce_text(t->reduction);
       else if (t->op == Op::PERMUTE)
         node.arg = "order=" + shape_to_str(t->permutation);
+      else if (t->op == Op::GATHER || t->op == Op::SCATTER_ADD)
+        node.arg = "axis=" + std::to_string(t->axis);
       node.detail = preview(t);
       node.shape = t->shape;
       node.id = t->id;

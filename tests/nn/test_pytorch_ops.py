@@ -1,0 +1,134 @@
+"""Cross-check intellect ops and their gradients against PyTorch in float64.
+
+Runs intellect_pytorch_cases, which prints each case's inputs, forward values
+and input gradients, recomputes them with the PyTorch reference in OPS, and
+fails when an error exceeds that op's tolerance. Errors are
+|intellect - torch| / max(1, |torch|), the nn_tests convention. NaN must match
+NaN and infinities must match exactly, or the error is infinite. Exits 77 when
+PyTorch cannot be imported. To add an op, add a case to pytorch_cases.cpp and
+its reference here; a case without a reference, or a reference without a case,
+fails.
+"""
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+from typing import Callable, NamedTuple
+
+try:
+    import torch
+except ImportError as error:
+    print(f"skipped: PyTorch is not importable ({error})")
+    sys.exit(77)
+
+
+def take(table, ids, axis):
+    rows = torch.index_select(table, axis, ids.reshape(-1).long())
+    return rows.reshape(table.shape[:axis] + ids.shape + table.shape[axis + 1:])
+
+
+class Op(NamedTuple):
+    reference: Callable
+    forward_tolerance: float
+    gradient_tolerance: float
+
+
+FLOAT32_ULP_AT_1 = 2.0 ** -23
+
+
+def math_library(reference, ulps=4):
+    return Op(reference, forward_tolerance=ulps * FLOAT32_ULP_AT_1,
+              gradient_tolerance=ulps * FLOAT32_ULP_AT_1)
+
+
+OPS = {
+    "gather": Op(lambda table, ids: take(table, ids, 0),
+                 forward_tolerance=0.0, gradient_tolerance=1e-7),
+    "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
+                             forward_tolerance=0.0, gradient_tolerance=1e-7),
+    "softmax": math_library(lambda x: torch.softmax(x, -1)),
+    "softmax_middle_axis": math_library(lambda x: torch.softmax(x, 1)),
+    "softmax_edges": math_library(lambda x: torch.softmax(x, -1)),
+    "softmax_empty_axis": math_library(lambda x: torch.softmax(x, -1)),
+    "log_softmax": math_library(lambda x: torch.log_softmax(x, -1)),
+    "log_softmax_axis0": math_library(lambda x: torch.log_softmax(x, 0)),
+    "log_softmax_edges": math_library(lambda x: torch.log_softmax(x, -1)),
+    "logsumexp": math_library(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_axis0_keepdims": math_library(lambda x: torch.logsumexp(x, 0, keepdim=True)),
+    "logsumexp_edges": math_library(lambda x: torch.logsumexp(x, -1)),
+    "logsumexp_empty_axis": math_library(lambda x: torch.logsumexp(x, -1)),
+    "abs": Op(torch.abs, forward_tolerance=0.0, gradient_tolerance=0.0),
+    "clamp": Op(lambda x: torch.clamp(x, -0.5, 1.0), forward_tolerance=0.0,
+                gradient_tolerance=0.0),
+    "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
+                           gradient_tolerance=0.0),
+    "tanh": math_library(torch.tanh, ulps=1),
+    "sigmoid": math_library(torch.sigmoid, ulps=2),
+    "silu": math_library(torch.nn.functional.silu),
+    "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
+}
+
+
+def max_error(got, want):
+    got = torch.tensor(got, dtype=torch.float64).reshape(want.shape)
+    special = ~torch.isfinite(want)
+    same = torch.where(torch.isnan(want), torch.isnan(got), got == want)
+    if not bool(same[special].all()) or not bool(torch.isfinite(got[~special]).all()):
+        return math.inf
+    finite = ~special
+    if not bool(finite.any()):
+        return 0.0
+    return ((got - want).abs()[finite] / want.abs()[finite].clamp(min=1.0)).max().item()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cases", required=True, help="intellect_pytorch_cases executable")
+    parser.add_argument("--work-root", required=True)
+    parser.add_argument("--cc")
+    args = parser.parse_args()
+    command = [args.cases, "--work-root", args.work_root]
+    if args.cc:
+        command += ["--cc", args.cc]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(result.stdout + result.stderr)
+        return 1
+    cases = json.loads(result.stdout)["cases"]
+    names = [case["name"] for case in cases]
+    failures = [f"{name}: no PyTorch reference" for name in names if name not in OPS]
+    failures += [f"{name}: no intellect case" for name in OPS if name not in names]
+    print(f"torch {torch.__version__}, float64 references")
+    for case in cases:
+        if case["name"] not in OPS:
+            continue
+        reference, forward_tolerance, gradient_tolerance = OPS[case["name"]]
+        inputs = [torch.tensor(i["values"], dtype=torch.float64).reshape(i["shape"])
+                  .requires_grad_(i["differentiable"]) for i in case["inputs"]]
+        out = reference(*inputs)
+        forward = max_error(case["forward"], out.detach())
+        upstream = torch.tensor(case["upstream"], dtype=torch.float64).reshape(out.shape)
+        (out * upstream).sum().backward()
+        wanted = [x for x in inputs if x.requires_grad]
+        if len(wanted) != len(case["gradients"]):
+            failures.append(f"{case['name']}: {len(case['gradients'])} gradients for "
+                            f"{len(wanted)} differentiable inputs")
+            continue
+        gradient = max((max_error(g, x.grad) for g, x in zip(case["gradients"], wanted)),
+                       default=0.0)
+        print(f"{case['name']}: forward max error {forward:.3g} (tolerance "
+              f"{forward_tolerance:g}), gradient max error {gradient:.3g} "
+              f"(tolerance {gradient_tolerance:g})")
+        if forward > forward_tolerance:
+            failures.append(f"{case['name']}: forward error {forward:.3g}")
+        if gradient > gradient_tolerance:
+            failures.append(f"{case['name']}: gradient error {gradient:.3g}")
+    for failure in failures:
+        print(f"FAIL {failure}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

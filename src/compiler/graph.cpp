@@ -73,6 +73,18 @@ std::string op_to_str(Op op) {
     return "WHERE";
   case Op::DETACH:
     return "DETACH";
+  case Op::INDEX:
+    return "INDEX";
+  case Op::ITOF:
+    return "ITOF";
+  case Op::GATHER:
+    return "GATHER";
+  case Op::SCATTER_ADD:
+    return "SCATTER_ADD";
+  case Op::ABS:
+    return "ABS";
+  case Op::TANH:
+    return "TANH";
   default:
     return "UNK";
   }
@@ -165,6 +177,8 @@ std::string hash_node(const IOpPtr &node) {
         << (node->reduction.keepdims ? "k" : "") << "_";
   if (node->op == Op::PERMUTE)
     oss << shape_to_str(node->permutation) << "_";
+  if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD)
+    oss << "axis" << node->axis << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
   }
@@ -250,6 +264,8 @@ std::string intern_key(const IOpPtr &node) {
         << (node->reduction.keepdims ? 'k' : 'd');
   if (node->op == Op::PERMUTE)
     oss << 'p' << shape_to_str(node->permutation);
+  if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD)
+    oss << 'x' << node->axis;
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
   return oss.str();
@@ -274,11 +290,15 @@ static size_t source_count(Op op) {
   case Op::MAXIMUM:
   case Op::CMPLT:
   case Op::CMPEQ:
+  case Op::GATHER:
+  case Op::SCATTER_ADD:
     return 2;
   case Op::REDUCE:
   case Op::EXP:
   case Op::LOG:
   case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -399,6 +419,28 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {lhs, rhs};
     break;
   }
+  case Op::GATHER:
+  case Op::SCATTER_ADD: {
+    auto first = lowered.at(t->src[0].get());
+    auto second = lowered.at(t->src[1].get());
+    try {
+      if (t->op == Op::GATHER) {
+        node->shape = gather_shape(first->shape, second->shape, t->axis);
+      } else {
+        if (t->axis < 0 || t->axis >= static_cast<int>(t->shape.size()))
+          throw std::invalid_argument("axis " + std::to_string(t->axis) +
+                                      " is out of range for its shape");
+        node->shape = scatter_add_shape(first->shape, second->shape, t->axis,
+                                        t->shape[t->axis]);
+      }
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument(where + ": " + e.what());
+    }
+    check_recorded_shape(t, node->shape, where);
+    node->axis = t->axis;
+    node->src = {first, second};
+    break;
+  }
   case Op::REDUCE: {
     auto operand = lowered.at(t->src[0].get());
     try {
@@ -418,7 +460,9 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   }
   case Op::EXP:
   case Op::LOG:
-  case Op::SQRT: {
+  case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH: {
     auto operand = lowered.at(t->src[0].get());
     node->shape = operand->shape;
     check_recorded_shape(t, node->shape, where);
@@ -475,8 +519,9 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
-                                "CMPEQ, WHERE, EXP, LOG, SQRT, MATMUL, REDUCE, "
-                                "RESHAPE, PERMUTE, EXPAND and DETACH");
+                                "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, MATMUL, "
+                                "REDUCE, RESHAPE, PERMUTE, EXPAND, DETACH, GATHER "
+                                "and SCATTER_ADD");
   }
   return intern(node, interned);
 }
@@ -729,6 +774,8 @@ std::string ComputationGraph::pretty_print(
            (x->reduction.keepdims ? " keepdims" : "");
   if (x->op == Op::PERMUTE)
     out += ", order=" + shape_to_str(x->permutation);
+  if (x->op == Op::GATHER || x->op == Op::SCATTER_ADD)
+    out += ", axis=" + std::to_string(x->axis);
   if (std::holds_alternative<float>(x->arg))
     out += ", arg=" + std::to_string(std::get<float>(x->arg));
   else if (std::holds_alternative<std::string>(x->arg))

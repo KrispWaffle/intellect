@@ -85,6 +85,8 @@ static std::string backend_name(genType backend) {
     return "llvm";
   case genType::ASM:
     return "asm";
+  case genType::CUDA:
+    return "cuda";
   }
   return "?";
 }
@@ -260,6 +262,15 @@ static int same_bits(uint32_t got, uint32_t want) {
   return want_nan ? got_nan : got == want;
 }
 
+static int host_matches(uint32_t got, uint32_t want, double tolerance) {
+  float g, w; double difference, scale;
+  if (tolerance == 0 || (want & 0x7f800000u) == 0x7f800000u) return same_bits(got, want);
+  memcpy(&g, &got, 4); memcpy(&w, &want, 4);
+  difference = (double)g - (double)w;
+  scale = w < 0 ? -(double)w : (double)w;
+  return (difference < 0 ? -difference : difference) <= tolerance * (scale > 1 ? scale : 1);
+}
+
 static void prepare(float **storage, const uint32_t **bits, const unsigned long *sizes, int nargs) {
   int j; unsigned long i; uint32_t g = GUARD;
   for (j = 0; j < nargs; j++) {
@@ -269,7 +280,8 @@ static void prepare(float **storage, const uint32_t **bits, const unsigned long 
 }
 
 static int verify(const char *name, float **storage, const uint32_t **bits,
-                  const unsigned long *sizes, int nargs, const uint32_t *expect) {
+                  const unsigned long *sizes, int nargs, const uint32_t *expect,
+                  double tolerance) {
   int bad = 0, j; unsigned long i; uint32_t u;
   for (j = 0; j < nargs; j++) {
     memcpy(&u, storage[j], 4);
@@ -283,7 +295,7 @@ static int verify(const char *name, float **storage, const uint32_t **bits,
   j = nargs - 1;
   for (i = 0; i < sizes[j]; i++) {
     memcpy(&u, storage[j] + i + 1, 4);
-    if (!same_bits(u, expect[i])) {
+    if (!host_matches(u, expect[i], tolerance)) {
       if (bad < 4) printf("FAIL %s: out[%lu] = 0x%08x expected 0x%08x\n", name, i, (unsigned)u, (unsigned)expect[i]);
       bad++;
     }
@@ -377,6 +389,17 @@ static bool check_bindings(const NumericCase &c, const HostTensor &expected,
   return failures == before;
 }
 
+static void check_assembly_rejects_math(const NumericCase &c, const Tensors &inputs,
+                                 const GenerateOptions &options, const std::string &tag) {
+  try {
+    generate(c.build(inputs), options);
+    check(false, tag + ": the assembly backend accepted a math-library op");
+  } catch (const std::exception &e) {
+    check(contains(e.what(), "use the C or LLVM backend"),
+          tag + ": the rejection names the C and LLVM backends, got: " + e.what());
+  }
+}
+
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expected,
                         bool optimize, const std::filesystem::path &root, int block) {
@@ -386,6 +409,10 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   Tensors inputs;
   for (const auto &input : c.inputs)
     inputs.push_back(array(input.shape, input.values));
+  if (is_asm(g) && c.calls_math_library) {
+    check_assembly_rejects_math(c, inputs, options_for(g.backend, name, optimize, g.abi), tag);
+    return;
+  }
   GeneratedKernel k;
   try {
     k = generate(c.build(inputs), options_for(g.backend, name, optimize, g.abi));
@@ -440,7 +467,10 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   b << "};\n    const unsigned long sizes[] = {";
   for (size_t i = 0; i < nargs; i++) b << (i ? ", " : "") << k.bindings[i].numel << "ul";
   b << "};\n";
-  std::string verify_call = "verify(\"" + name + "\", storage, bits, sizes, " + std::to_string(nargs) + ", e)";
+  char tolerance[32];
+  std::snprintf(tolerance, sizeof tolerance, "%.9g", c.tolerance());
+  std::string verify_call = "verify(\"" + name + "\", storage, bits, sizes, " +
+                            std::to_string(nargs) + ", e, " + tolerance + ")";
   b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
   b << "    " << name << "(";
   for (size_t i = 0; i < nargs; i++)
@@ -662,7 +692,7 @@ static void test_kernel_names() {
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     // main: the generated void function cannot be a hosted C entry point.
     for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
-                            "x\n", "caf\xc3\xa9", "main"}) {
+                            "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
@@ -828,7 +858,35 @@ static size_t index_of(Linearizer &lin, Op op) {
   return lin.iops.size();
 }
 
+static Linearizer indexed_program(int bound) {
+  auto lin = valid_program();
+  auto a = find_op(lin, Op::LOAD), b = find_op(lin, Op::LOAD, 1);
+  auto row = std::make_shared<IOp>();
+  row->op = Op::INDEX;
+  row->dtype = Dtype::INT;
+  row->arg = bound;
+  row->src = {a};
+  lin.iops.insert(lin.iops.begin() + index_of(lin, Op::LOAD) + 1, row);
+  lin.stage_specs.at(0).instruction_end++;
+  b->src[1] = row;
+  renumber(lin);
+  return lin;
+}
+
 static void test_ir_validation() {
+  for (int bound : {1, 4}) {
+    auto lin = indexed_program(bound);
+    try {
+      CodegenC().generate(lin, "k");
+      CodegenLLVM().generate(lin, "k");
+      CodegenX86().generate(lin, "k");
+      CodegenCUDA().generate(lin, "k");
+      check(true, "ir: renderers accept a load at INDEX bound " + std::to_string(bound));
+    } catch (const std::exception &e) {
+      check(false, "ir: load at INDEX bound " + std::to_string(bound) +
+                       " rejected: " + e.what());
+    }
+  }
   {
     auto lin = valid_program();
     check(find_op(lin, Op::LOOP) && find_op(lin, Op::ENDLOOP) &&
@@ -939,6 +997,36 @@ static void test_ir_validation() {
          store->src[2] = find_op(l, Op::LOOP);
        }},
       {"no globals", [](Linearizer &l) { l.iops.clear(); }},
+      {"INDEX bound past the buffer it indexes",
+       [](Linearizer &l) { l = indexed_program(5); }},
+      {"INDEX without a positive bound",
+       [](Linearizer &l) { l = indexed_program(0); }},
+      {"INDEX bound past 2^24",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->arg = max_gather_rows + 1;
+       }},
+      {"INDEX of an int",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->src[0] = find_op(l, Op::LOOP);
+       }},
+      {"INDEX with dtype float",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::INDEX)->dtype = Dtype::FLOAT;
+       }},
+      {"ITOF of a float",
+       [](Linearizer &l) {
+         auto add = find_op(l, Op::ADD);
+         add->op = Op::ITOF;
+         add->src.pop_back();
+       }},
+      {"stored INDEX",
+       [](Linearizer &l) {
+         l = indexed_program(4);
+         find_op(l, Op::STORE)->src[2] = find_op(l, Op::INDEX);
+       }},
   };
   for (auto &[name, mutate] : mutations) {
     std::vector<std::pair<std::string, std::function<void(const Linearizer &)>>>
@@ -951,6 +1039,124 @@ static void test_ir_validation() {
       auto lin = valid_program();
       mutate(lin);
       expect_throw([&] { render(lin); }, "ir: " + rname + " rejects " + name);
+    }
+  }
+}
+
+static std::optional<size_t> value_arity(Op op) {
+  switch (op) {
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH:
+    return 1;
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+    return 2;
+  case Op::WHERE:
+    return 3;
+  case Op::CONST:
+  case Op::STORE:
+  case Op::BUFFER:
+  case Op::ARRAY:
+  case Op::DEFINE_GLOBAL:
+  case Op::LOAD:
+  case Op::LOOP:
+  case Op::ENDLOOP:
+  case Op::DEFINE_ACC:
+  case Op::REDUCE:
+  case Op::MATMUL:
+  case Op::IADD:
+  case Op::IMUL:
+  case Op::IDIV:
+  case Op::IREM:
+  case Op::READ_ACC:
+  case Op::WRITE_ACC:
+  case Op::RESHAPE:
+  case Op::PERMUTE:
+  case Op::EXPAND:
+  case Op::DETACH:
+  case Op::GATHER:
+  case Op::SCATTER_ADD:
+  case Op::INDEX:
+  case Op::ITOF:
+    return 0;
+  }
+  return std::nullopt;
+}
+
+static void test_renderer_op_coverage() {
+  struct Renderer {
+    std::string name;
+    std::function<std::string(const Linearizer &)> render;
+    const char *division;
+    bool x86;
+  };
+  const Renderer renderers[] = {
+      {"c", [](const Linearizer &l) { return CodegenC().generate(l, "k"); }, " / ",
+       false},
+      {"llvm", [](const Linearizer &l) { return CodegenLLVM().generate(l, "k"); },
+       "fdiv", false},
+      {"asm-sysv",
+       [](const Linearizer &l) { return CodegenX86(X86ABI::SystemV).generate(l, "k"); },
+       "divss", true},
+      {"asm-windows",
+       [](const Linearizer &l) { return CodegenX86(X86ABI::Windows).generate(l, "k"); },
+       "divss", true},
+      {"cuda", [](const Linearizer &l) { return CodegenCUDA().generate(l, "k"); },
+       "__fdiv_rn", false},
+  };
+  auto add_replaced_by = [](Op op, size_t arity) {
+    auto lin = valid_program();
+    auto u = find_op(lin, Op::ADD);
+    auto loads = u->src;
+    u->op = op;
+    u->src.clear();
+    for (size_t i = 0; i < arity; i++)
+      u->src.push_back(loads[i % loads.size()]);
+    return lin;
+  };
+  for (const auto &r : renderers) {
+    const std::string division = r.render(add_replaced_by(Op::DIV, 2));
+    check(contains(division, r.division),
+          "coverage: " + r.name + " renders DIV as " + r.division);
+    // Op is numbered from 0 without gaps, so the first nullopt is past the end.
+    for (int i = 0; auto arity = value_arity(static_cast<Op>(i)); i++) {
+      Op op = static_cast<Op>(i);
+      bool needs_math = r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH);
+      for (size_t n = 1; n <= 3; n++) {
+        std::string what = "coverage: " + r.name + " " + op_to_str(op) + " with " +
+                           std::to_string(n) + " operand(s)";
+        bool renders = n == *arity && !needs_math;
+        try {
+          std::string source = r.render(add_replaced_by(op, n));
+          check(renders, what + " is rejected");
+          check(op == Op::DIV || source != division, what + " is not rendered as DIV");
+        } catch (const std::exception &e) {
+          check(!renders, what + " renders, got: " + e.what());
+          if (needs_math && n == 1)
+            check(contains(e.what(), "use the C or LLVM backend"),
+                  what + " names the C and LLVM backends");
+        }
+      }
+    }
+    auto converted = indexed_program(4);
+    auto add = find_op(converted, Op::ADD);
+    add->op = Op::ITOF;
+    add->src = {find_op(converted, Op::INDEX)};
+    try {
+      std::string source = r.render(converted);
+      check(source != division && !contains(source, r.division),
+            "coverage: " + r.name + " INDEX and ITOF are not rendered as DIV");
+    } catch (const std::exception &e) {
+      check(false, "coverage: " + r.name + " INDEX and ITOF render, got: " + e.what());
     }
   }
 }
@@ -1219,9 +1425,21 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::SUB: f[pc] = in(0)-in(1); break;
     case Op::MUL: f[pc] = in(0)*in(1); break;
     case Op::DIV: f[pc] = in(0)/in(1); break;
+    case Op::EXP: f[pc] = std::exp(in(0)); break;
+    case Op::LOG: f[pc] = std::log(in(0)); break;
+    case Op::TANH: f[pc] = std::tanh(in(0)); break;
+    case Op::ABS: f[pc] = std::fabs(in(0)); break;
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
     case Op::WHERE: f[pc] = in(0) != 0.0f ? in(1) : in(2); break;
+    case Op::CMPLT: f[pc] = in(0) < in(1) ? 1.0f : 0.0f; break;
+    case Op::CMPEQ: f[pc] = in(0) == in(1) ? 1.0f : 0.0f; break;
+    case Op::INDEX: {
+      float x = in(0);
+      v[pc] = x >= 0.0f && x < static_cast<float>(std::get<int>(u.arg)) ? static_cast<int64_t>(x) : 0;
+      break;
+    }
+    case Op::ITOF: f[pc] = static_cast<float>(iv(0)); break;
     default: throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
     }
   }
@@ -1245,7 +1463,8 @@ static void test_numeric_ir() {
       check(out->shape == expected.shape, tag + ": shape");
       auto got = interpret(linearize_tensor(out, opt), expected.values.size());
       for (size_t i = 0; i < got.size(); i++)
-        check(same_float(got[i], expected.values[i]), tag + ": value " + std::to_string(i));
+        check(host_matches(got[i], expected.values[i], c.tolerance()),
+              tag + ": value " + std::to_string(i));
     }
   }
 }
@@ -1324,8 +1543,13 @@ static void test_cpu_schedules() {
           semantic.linearize(forced.plan);
           auto got = interpret(semantic, expected.values.size());
           for (size_t i = 0; i < got.size(); i++)
-            check(same_float(got[i], expected.values[i]), wtag + ": scalar semantics " + std::to_string(i));
+            check(host_matches(got[i], expected.values[i], c.tolerance()),
+                  wtag + ": scalar semantics " + std::to_string(i));
         }
+      }
+      if (c.calls_math_library) {
+        check_assembly_rejects_math(c, inputs, options_for(genType::ASM, "blk", opt), c.name);
+        continue;
       }
       auto native_asm = generate(c.build(inputs), options_for(genType::ASM, "blk", opt));
       check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");
@@ -1667,6 +1891,7 @@ int main(int argc, char **argv) {
       {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},
       {"ir_validation", test_ir_validation},
+      {"renderer_op_coverage", test_renderer_op_coverage},
       {"lowering_lifetime", test_lowering_lifetime},
       {"lowering_address_reuse", test_lowering_address_reuse},
       {"rewired_constness", test_rewired_constness},

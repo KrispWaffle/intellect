@@ -317,9 +317,19 @@ parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
-reductions split it evenly between tied elements.
+reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
+from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
+a finite upstream gradient. As with `relu`, an infinite upstream gradient times
+the 0 mask gives NaN, where PyTorch gives 0.
+`abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
+PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
 `where` sends the gradient only to the selected value, with zero gradient for
-the condition.
+the condition. `gather` sends each position's gradient to the table row its id
+selects, summing repeated ids in ascending id order; invalid ids send nothing,
+and the ids get zero gradient (see [gather](operations.md#gather)). That
+table gradient is a `SCATTER_ADD` node, which `gradients()` cannot
+differentiate again.
 
 `detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
@@ -342,14 +352,21 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
   seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
   product of every dimension but the last, which is the input size for `x @ W`.
-- `log_softmax(x, axis = -1)` and `sparse_categorical_crossentropy(logits, labels)`.
+- `sigmoid(x)`, `silu(x)` and `gelu_tanh(x)` (PyTorch's `gelu` with
+  `approximate="tanh"`). Their gradients come from the same expressions; see
+  [activations](operations.md#activations) for overflow, NaN and infinities.
+- `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
+  `logsumexp(x, axis = -1, keepdims = false)` and
+  `sparse_categorical_crossentropy(logits, labels)`. The first three follow
+  PyTorch on rows of infinities, NaN and empty axes (see
+  [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
   The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
   and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
   gradient is now exactly 0, including at ties. Its backward graph omits the
   max tie mask, tie-count sum and division; ordinary max gradients still split
-  ties evenly.
+  ties evenly. `softmax` and `logsumexp` detach their shift the same way.
 - `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with

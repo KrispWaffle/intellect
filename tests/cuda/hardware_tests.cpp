@@ -69,6 +69,12 @@ static void equal_bits(const std::vector<float> &a,const std::vector<float> &b,c
     check((std::isnan(a[i])&&std::isnan(b[i])) ||
           std::bit_cast<uint32_t>(a[i])==std::bit_cast<uint32_t>(b[i]),name+" element "+std::to_string(i));
 }
+static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
+                    const std::string &name) {
+  check(got.size() == want.size(), name + " size");
+  for (size_t i = 0; i < got.size(); ++i)
+    check(host_matches(got[i], want[i], tolerance), name + " element " + std::to_string(i));
+}
 static void driver(CUresult result, const char *api) {
   if(result==CUDA_SUCCESS) return;
   const char *name=nullptr; cuGetErrorName(result,&name);
@@ -451,8 +457,8 @@ static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reus
     CudaJitOptions options; options.reuse_device_buffers = reuse;
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
-    equal_bits(kernel.run(), expected, c.name + " forced reduction");
-    equal_bits(kernel.run(), expected, c.name + " forced reduction repeat");
+    matches(kernel.run(), expected, c.tolerance(), c.name + " forced reduction");
+    matches(kernel.run(), expected, c.tolerance(), c.name + " forced reduction repeat");
     ++runs;
   }
   return runs;
@@ -628,7 +634,8 @@ static size_t tree_exact(bool reuse) {
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
     for (int call = 0; call < 3; ++call)
-      equal_bits(kernel.run(), expected, c.name + " " + tree_label(s) + " call " + std::to_string(call));
+      matches(kernel.run(), expected, c.tolerance(),
+              c.name + " " + tree_label(s) + " call " + std::to_string(call));
   }
   return forced;
 }
@@ -1070,8 +1077,8 @@ int main(int argc,char **argv) {
         CudaJitOptions options; options.reuse_device_buffers=reuse;
         auto k=CudaJitKernel::compile(c.build(inputs),go,options);
         auto expected=c.ref(c.inputs);
-        equal_bits(k.run(),expected.values,c.name);
-        equal_bits(k.run(),expected.values,c.name+" repeat");
+        matches(k.run(),expected.values,c.tolerance(),c.name);
+        matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
         ++runs;
       }
       automatic_tile(reuse);

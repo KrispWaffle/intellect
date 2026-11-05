@@ -268,6 +268,20 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     }
+    case Op::INDEX: {
+      const std::string &x = val(u->src[0]);
+      char bound[16];
+      std::snprintf(bound, sizeof(bound), "0x%08xu",
+                    float_bits(static_cast<float>(std::get<int>(u->arg))));
+      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < __uint_as_float(", bound,
+           ")) ? __float2int_rz(", x, ") : 0;");
+      val_map[u->id] = name;
+      break;
+    }
+    case Op::ITOF:
+      emit("float ", name, " = __int2float_rn(", val(u->src[0]), ");");
+      val_map[u->id] = name;
+      break;
     case Op::LOAD:
       emit("float ", name, " = ", val(u->src[0]), "[", val(u->src[1]), "];");
       val_map[u->id] = name;
@@ -320,9 +334,13 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::EXP:
     case Op::LOG:
-    case Op::SQRT: {
-      const char *fn = u->op == Op::EXP   ? "expf"
-                       : u->op == Op::LOG ? "logf" : "__fsqrt_rn";
+    case Op::SQRT:
+    case Op::ABS:
+    case Op::TANH: {
+      const char *fn = u->op == Op::EXP    ? "expf"
+                       : u->op == Op::LOG  ? "logf"
+                       : u->op == Op::SQRT ? "__fsqrt_rn"
+                       : u->op == Op::ABS  ? "fabsf" : "tanhf";
       emit("float ", name, " = ", fn, "(", val(u->src[0]), ");");
       val_map[u->id] = name;
       break;
@@ -345,7 +363,17 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     }
-    default:
+    case Op::DEFINE_GLOBAL:
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
+    case Op::GATHER:
+    case Op::SCATTER_ADD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     }
   }

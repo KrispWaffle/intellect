@@ -52,7 +52,14 @@ enum class Op {
   PERMUTE,
   EXPAND,
   WHERE,
-  DETACH
+  DETACH,
+  // INDEX converts a float to an int index: (int)x for 0 <= x < arg, else 0.
+  INDEX,
+  ITOF,
+  GATHER,
+  SCATTER_ADD,
+  ABS,
+  TANH
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -85,6 +92,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   ReduceSpec reduction; // REDUCE only
   // PERMUTE only
   std::vector<int> permutation;
+  // GATHER and SCATTER_ADD only: the table axis the ids index.
+  int axis = 0;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
 
@@ -114,10 +123,14 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> exp();
   std::shared_ptr<Tensor> log();
   std::shared_ptr<Tensor> sqrt();
+  std::shared_ptr<Tensor> abs();
+  std::shared_ptr<Tensor> tanh();
   // Forward identity; gradients do not propagate to this operand.
   std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
   std::shared_ptr<Tensor> relu();
+  // minimum(maximum(x, lo), hi)
+  std::shared_ptr<Tensor> clamp(float lo, float hi);
   // One dimension may be -1.
   std::shared_ptr<Tensor> reshape(std::vector<int> new_shape);
   // Like torch.flatten.
@@ -172,6 +185,18 @@ ReduceSpec checked_reduce_spec(const std::vector<int> &shape,
 // dropped from the result (vector @ vector is rank 0).
 std::vector<int> matmul_shape(const std::vector<int> &lhs,
                               const std::vector<int> &rhs);
+// float32 represents every integer up to 2^24, so a float id names any row of
+// a table this long.
+constexpr int max_gather_rows = 1 << 24;
+// table[:axis] + ids + table[axis+1:] for a normalized axis. Throws when the
+// axis is out of range or the table has more than max_gather_rows rows on it.
+std::vector<int> gather_shape(const std::vector<int> &table,
+                              const std::vector<int> &ids, int axis);
+// The shape of gather's table gradient: values[:axis] + [rows] +
+// values[axis+rank(ids):], where values[axis:axis+rank(ids)] must equal ids.
+std::vector<int> scatter_add_shape(const std::vector<int> &ids,
+                                   const std::vector<int> &values, int axis,
+                                   int rows);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
@@ -222,14 +247,26 @@ std::shared_ptr<Tensor> equal(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
                               const std::shared_ptr<Tensor> &a,
                               const std::shared_ptr<Tensor> &b);
+// The table rows along axis that float ids name, shaped gather_shape(). An id
+// that is not an integer in [0, rows) gives a row of quiet NaN.
+std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
+                               const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
-// exp and log can differ by an ulp between backends.
+// exp, log and tanh round as the target's math library does, so they can
+// differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
+// Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
+// at both zeros and at NaN.
+std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
+// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
+// The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
+std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi);
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> shape);
 std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,

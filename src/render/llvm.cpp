@@ -3,6 +3,12 @@
 #include <cstdio>
 #include <stdexcept>
 
+// LLVM before 19 has no llvm.tanh intrinsic, so TANH calls the C library.
+static const std::pair<Op, const char *> math_functions[] = {
+    {Op::EXP, "llvm.exp.f32"},   {Op::LOG, "llvm.log.f32"},
+    {Op::SQRT, "llvm.sqrt.f32"}, {Op::ABS, "llvm.fabs.f32"},
+    {Op::TANH, "tanhf"}};
+
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
   // from the bits: a hardware conversion would quiet a signaling NaN.
@@ -106,12 +112,10 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
   emit("ret void");
   out << "}\n";
-  const std::pair<Op, const char *> intrinsics[] = {
-      {Op::EXP, "exp"}, {Op::LOG, "log"}, {Op::SQRT, "sqrt"}};
-  for (const auto &[op, name] : intrinsics)
+  for (const auto &[op, name] : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
                     [op](const IOpPtr &u) { return u->op == op; }))
-      out << "declare float @llvm." << name << ".f32(float)\n";
+      out << "declare float @" << name << "(float)\n";
 
   return out.str();
 }
@@ -169,6 +173,24 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       val_map[u.id] = res;
       break;
     }
+
+    case Op::INDEX: {
+      std::string x = get_val(*u.src[0]);
+      emit(res + ".lo = fcmp oge float " + x + ", " + float_constant(0.0f));
+      emit(res + ".hi = fcmp olt float " + x + ", " +
+           float_constant(static_cast<float>(std::get<int>(u.arg))));
+      emit(res + ".in = and i1 " + res + ".lo, " + res + ".hi");
+      emit(res + ".x = select i1 " + res + ".in, float " + x + ", float " +
+           float_constant(0.0f));
+      emit(res + " = fptosi float " + res + ".x to i64");
+      val_map[u.id] = res;
+      break;
+    }
+
+    case Op::ITOF:
+      emit(res + " = sitofp i64 " + get_val(*u.src[0]) + " to float");
+      val_map[u.id] = res;
+      break;
 
     case Op::LOAD:
     case Op::STORE: {
@@ -231,15 +253,22 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::EXP:
     case Op::LOG:
-    case Op::SQRT: {
-      const char *name = u.op == Op::EXP ? "exp" : u.op == Op::LOG ? "log" : "sqrt";
-      emit(res + " = call float @llvm." + name + ".f32(float " +
-           get_val(*u.src[0]) + ")");
+    case Op::SQRT:
+    case Op::ABS:
+    case Op::TANH: {
+      const char *name =
+          std::find_if(std::begin(math_functions), std::end(math_functions),
+                       [&](const auto &f) { return f.first == u.op; })
+              ->second;
+      emit(res + " = call float @" + name + "(float " + get_val(*u.src[0]) + ")");
       val_map[u.id] = res;
       break;
     }
 
-    default: {
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV: {
       const char *inst = u.op == Op::ADD   ? "fadd"
                          : u.op == Op::SUB ? "fsub"
                          : u.op == Op::MUL ? "fmul"
@@ -249,6 +278,19 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       val_map[u.id] = res;
       break;
     }
+
+    case Op::BUFFER:
+    case Op::ARRAY:
+    case Op::REDUCE:
+    case Op::MATMUL:
+    case Op::RESHAPE:
+    case Op::PERMUTE:
+    case Op::EXPAND:
+    case Op::DETACH:
+    case Op::GATHER:
+    case Op::SCATTER_ADD:
+      throw std::logic_error("LLVM: " + op_to_str(u.op) +
+                             " is not a kernel instruction");
   }
 }
 
