@@ -1,6 +1,7 @@
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/source_text.hpp"
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cstdio>
 #include <limits>
@@ -14,6 +15,12 @@ cuda_detail::CudaSourceLimit::CudaSourceLimit()
 
 namespace {
 using cuda_detail::CudaText;
+
+std::string float_literal(float value) {
+  char bits[32];
+  std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)", float_bits(value));
+  return bits;
+}
 
 class ConstantDivision {
 public:
@@ -32,9 +39,8 @@ public:
              (half_min_normal ? 0x7f000000u : (254u - exponent) << 23);
       intrinsic = "__fmul_rn";
     }
-    char literal[32];
-    std::snprintf(literal, sizeof(literal), "__uint_as_float(0x%08xu)", bits);
-    return std::string(intrinsic) + "(" + lhs + ", " + literal + ")";
+    return std::string(intrinsic) + "(" + lhs + ", " + float_literal(std::bit_cast<float>(bits)) +
+           ")";
   }
 };
 
@@ -145,9 +151,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
   auto constant = [&](const IOpPtr &u) {
     if (u->dtype == Dtype::FLOAT) {
-      char bits[16];
-      std::snprintf(bits, sizeof(bits), "0x%08xu", float_bits(std::get<float>(u->arg)));
-      val_map[u->id] = "__uint_as_float(" + std::string(bits) + ")";
+      val_map[u->id] = float_literal(std::get<float>(u->arg));
     } else {
       val_map[u->id] = int_literal(std::get<int>(u->arg));
     }
@@ -272,11 +276,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     }
     case Op::INDEX: {
       const std::string &x = val(u->src[0]);
-      char bound[16];
-      std::snprintf(bound, sizeof(bound), "0x%08xu",
-                    float_bits(static_cast<float>(std::get<int>(u->arg))));
-      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < __uint_as_float(", bound,
-           ")) ? __float2int_rz(", x, ") : 0;");
+      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
+           float_literal(static_cast<float>(std::get<int>(u->arg))), ") ? __float2int_rz(", x,
+           ") : 0;");
       val_map[u->id] = name;
       break;
     }
@@ -491,10 +493,7 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
     const auto &bias = stage.value->src[left ? 0 : 1];
     auto bias_value = [&] {
       if (bias->op == Op::CONST) {
-        char bits[32];
-        std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)",
-                      float_bits(std::get<float>(bias->arg)));
-        out << bits;
+        out << float_literal(std::get<float>(bias->arg));
       } else {
         out << name(buffer_index(plan, bias)) << "[";
         broadcast_offset(bias->shape, shape, out);
@@ -567,12 +566,6 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
   out << "  if (owner)\n"
       << "    " << param_name(info, stage.destination_buffer) << "[first + t] = "
       << value << ";\n}\n";
-}
-
-std::string float_literal(float value) {
-  char bits[32];
-  std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)", float_bits(value));
-  return bits;
 }
 
 // One block per row of group.shape. Each reduction, in dependency order,
