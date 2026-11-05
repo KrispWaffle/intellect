@@ -4,6 +4,7 @@
 #include "compiler/graph.hpp"
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 enum class BufferRole { Input, Scratch, Output };
@@ -17,10 +18,18 @@ struct BufferDescriptor {
 };
 
 // Baseline and Default keep the scalar evaluation order bit for bit. Fast is
-// Default plus CUDA tree sum/mean reductions, which reassociate additions.
+// Default plus CUDA tree sum/mean reductions, inside row groups too, which
+// reassociate additions.
 enum class ScheduleMode { Baseline, Default, Fast };
+// CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
+// on one thread in index order; CudaTreeRow sums across the block, as
+// CudaTreeReduction does.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
-                          CudaTreeReduction };
+                          CudaTreeReduction, CudaRow, CudaTreeRow };
+
+inline bool is_row_kind(ScheduleKind kind) {
+  return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;
+}
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
@@ -28,7 +37,7 @@ struct StageSchedule {
   int tile_n = 0;
   int tile_k = 0;
   int output_block = 0;
-  int reduction_chunk = 0;
+  int reduction_chunk = 0;  // row kinds: threads per block
   int reduction_blocks = 0; // CudaTreeReduction only
 };
 
@@ -70,6 +79,26 @@ std::optional<StridedView> strided_view(const IOpPtr &node);
 // in place through its fused RESHAPE/PERMUTE chain.
 StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
                            const IOpPtr &operand);
+
+// A CUDA row stage launches one block per row of shape [lead..., columns] and
+// evaluates value's unmaterialized reductions in that block, each over the
+// last axis of shape. Terminals are constants, inputs, materialized values and
+// in-place views of inputs or materialized values; they may have any shape.
+// Every other node has shape or [lead..., 1], so each block reads only its own
+// row of anything this stage computes. reductions is in dependency order and
+// includes value when it is a reduction.
+struct RowGroup {
+  std::vector<int> shape;
+  int rows;
+  int columns;
+  std::vector<IOpPtr> reductions;
+};
+// nullopt unless value's expression, down to the materialized nodes, is a row
+// group with at least one reduction that also either holds two reductions or
+// writes the full row shape. One reduction with a per-row value is left to the
+// reduction epilogue schedules.
+std::optional<RowGroup> row_group(const IOpPtr &value,
+                                  const std::unordered_set<const IOp *> &materialized);
 
 // A CUDA tree reduction gives each output reduction_chunk threads, a power of
 // two from 32 to 1024. One-warp outputs pack output_block = 8 to a block; wider

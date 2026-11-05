@@ -1,5 +1,6 @@
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
@@ -175,6 +176,9 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     }
     case Op::TANH:
       contribute(a, g * (tensor(1.0f) - out * out));
+      break;
+    case Op::ERF:
+      contribute(a, g * (tensor(2 * std::numbers::inv_sqrtpi_v<float>) * exp(-(a * a))));
       break;
     case Op::MATMUL: {
       auto A = a->shape.size() == 1 ? reshape(a, {1, a->shape[0]}) : a;

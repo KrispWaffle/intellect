@@ -50,6 +50,8 @@ private:
   std::unordered_map<IOp *, IOpPtr> stage_global; // stage node → DEFINE_GLOBAL
   // Caches are local to a stage because index maps depend on its destination.
   std::unordered_map<IOp *, IOpPtr> expr_cache;
+  // A CUDA row stage's reductions, computed once at the top of each element.
+  std::unordered_map<const IOp *, IOpPtr> row_reductions;
   std::map<std::vector<int>, IOpPtr> index_cache; // source shape → flat index
   std::vector<IOpPtr> coords;                     // destination coordinates
   std::vector<int> dest_shape;

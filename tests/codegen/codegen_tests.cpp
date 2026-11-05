@@ -34,7 +34,8 @@
 //        intellect_tests --deep CASE DEPTH
 // Runs in-process assertions. With --artifacts, also writes every numeric
 // case as generated kernels plus a self-checking C driver per backend group
-// into DIR/<group>/; tools/run_tests.py compiles and runs those. --deep runs one
+// into DIR/<group>/, with the driver's check count in driver-checks.txt;
+// tools/run_tests.py compiles and runs those. --deep runs one
 // deep-graph case alone (see deep_cases).
 
 static int checks = 0;
@@ -151,6 +152,7 @@ struct Group {
   std::ostringstream body;
   std::set<size_t> harness_arities;
   int kernels = 0;
+  int records = 0; // record() calls in the driver, each one passing check
 };
 
 static const uint32_t guard_bits = 0xdeadbeef;
@@ -477,12 +479,14 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << (i ? ", " : "") << "args[" << i << "]";
   b << ");\n";
   b << "    record(\"" << name << "\", " << verify_call << ");\n";
+  g.records++;
   b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
   b << "    " << name << "(";
   for (size_t i = 0; i < nargs; i++)
     b << (i ? ", " : "") << "args[" << i << "]";
   b << ");\n";
   b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
+  g.records++;
   if (is_asm(g)) {
     g.harness_arities.insert(nargs);
     auto regs = callee_saved(g.abi);
@@ -494,6 +498,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << "    record(\"" << name << "[abi]\", " << verify_call
       << " + verify_abi(\"" << name << "\", saved_regs, " << regs.size() << ", "
       << (g.abi == X86ABI::Windows ? 10 : 0) << "));\n";
+    g.records++;
   }
   b << "  }\n";
 }
@@ -526,6 +531,8 @@ static void write_driver(Group &g, const std::filesystem::path &root) {
   d << "  printf(\"%d passed, %d failed\\n\", passed, failed);\n"
        "  return failed != 0;\n}\n";
   write_text(root / g.dir / "driver.c", d.str());
+  // tools/run_tests.py requires exactly this many passes from the driver.
+  write_text(root / g.dir / "driver-checks.txt", std::to_string(g.records) + "\n");
 }
 
 static void write_artifacts(const std::filesystem::path &root) {
@@ -692,7 +699,7 @@ static void test_kernel_names() {
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     // main: the generated void function cannot be a hosted C entry point.
     for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
-                            "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf"}) {
+                            "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
@@ -1050,6 +1057,7 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
+  case Op::ERF:
     return 1;
   case Op::ADD:
   case Op::SUB:
@@ -1130,7 +1138,8 @@ static void test_renderer_op_coverage() {
     // Op is numbered from 0 without gaps, so the first nullopt is past the end.
     for (int i = 0; auto arity = value_arity(static_cast<Op>(i)); i++) {
       Op op = static_cast<Op>(i);
-      bool needs_math = r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH);
+      bool needs_math =
+          r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH || op == Op::ERF);
       for (size_t n = 1; n <= 3; n++) {
         std::string what = "coverage: " + r.name + " " + op_to_str(op) + " with " +
                            std::to_string(n) + " operand(s)";
@@ -1428,6 +1437,7 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::EXP: f[pc] = std::exp(in(0)); break;
     case Op::LOG: f[pc] = std::log(in(0)); break;
     case Op::TANH: f[pc] = std::tanh(in(0)); break;
+    case Op::ERF: f[pc] = std::erf(in(0)); break;
     case Op::ABS: f[pc] = std::fabs(in(0)); break;
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
@@ -1450,6 +1460,22 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
 
 static bool same_float(float got, float want) {
   return std::isnan(want) ? std::isnan(got) : bits_of(got) == bits_of(want);
+}
+
+// The benchmark validator counts CUDA corpus coverage against this checked-in
+// inventory, so it must not drift from numeric_cases().
+static void test_numeric_case_inventory() {
+  std::ifstream file(INTELLECT_NUMERIC_CASE_NAMES);
+  check(file.good(), "inventory: cannot read " INTELLECT_NUMERIC_CASE_NAMES);
+  std::set<std::string> listed, built;
+  for (std::string name; file >> name;)
+    check(listed.insert(name).second, "inventory: duplicate " + name);
+  for (const auto &c : numeric_cases())
+    check(built.insert(c.name).second, "inventory: numeric_cases() repeats " + c.name);
+  for (const auto &name : built)
+    check(listed.count(name), "inventory: add " + name + " to tests/support/numeric_case_names.txt");
+  for (const auto &name : listed)
+    check(built.count(name), "inventory: remove " + name + " from tests/support/numeric_case_names.txt");
 }
 
 static void test_numeric_ir() {
@@ -1555,7 +1581,12 @@ static void test_cpu_schedules() {
       check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");
     }
   }
-  check(blocked > 200, "blocks: forced kernels exercised");
+  // Exact inventory over the case corpus: a case that disappears or stops
+  // blocking fails here. Update the counts when the corpus changes. Default
+  // fuses some stages, leaving fewer to block.
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 896 : 992;
+  check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
+        " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }
 
 static size_t arithmetic_ops(const Linearizer &lin) {
@@ -1886,6 +1917,7 @@ int main(int argc, char **argv) {
       {"kernel_names", test_kernel_names},
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
+      {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},

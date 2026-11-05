@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 
@@ -13,6 +14,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--scratch", required=True, type=Path)
+    parser.add_argument("--cuda", action="store_true",
+                        help="probe a CUDA device too; skip with 77 when none is found")
+    parser.add_argument("--require", action="store_true", help="fail instead of skipping")
     args = parser.parse_args()
     cli = str(args.cli.resolve())
     args.scratch.mkdir(parents=True, exist_ok=True)
@@ -33,6 +37,12 @@ def main():
         assert {row["backend"] for row in cpu} == {"c", "llvm", "asm"}
         cuda = [row for row in devices if row["backend"] == "cuda"]
         assert cuda, "disabled or unavailable CUDA must be reported explicitly"
+        found = [row for row in cuda if row["status"] == "device found"]
+        if args.cuda and not found:
+            print(f"no CUDA device: {cuda[0]['details']}", file=sys.stderr)
+            sys.exit(1 if args.require else 77)
+        # Probing a device needs the GPU lock, which only the --cuda test holds.
+        assert args.cuda or not found, "hide the GPU (CUDA_VISIBLE_DEVICES=-1) or pass --cuda"
         for row in devices:
             assert row["status"] in {"compiler found", "device found", "unavailable"}
             assert row["details"]

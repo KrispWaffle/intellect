@@ -3,6 +3,7 @@
 #error "intellect.hpp must provide the function JIT"
 #endif
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -354,7 +355,7 @@ void reuse_replay() {
         traced[2]->src.at(0) == traced[0] && traced[4]->src.at(0) == traced[2],
         "reuse leaves the caller's graph intact");
   auto original = traced[1];
-  equal_bits(Kernel::compile(original, cpu().compile).run(), {0},
+  equal_bits(run_poisoned(Kernel::compile(original, cpu().compile), "original graph"), {0},
              "original graph still compiles with its zero trace inputs");
 
   x->values()[0] = -10;

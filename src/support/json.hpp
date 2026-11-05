@@ -1,12 +1,11 @@
-#ifndef INTELLECT_CLI_JSON_HPP
-#define INTELLECT_CLI_JSON_HPP
+#ifndef INTELLECT_SUPPORT_JSON_HPP
+#define INTELLECT_SUPPORT_JSON_HPP
 
 #include <string>
 #include <string_view>
 #include <vector>
 
-// The JSON the CLI reads: build manifests, cache metadata, and saved traces.
-namespace cli_json {
+namespace json {
 struct Member;
 
 struct Value {
@@ -33,6 +32,6 @@ struct Member {
 
 Value parse(std::string_view text);
 std::string quote(std::string_view text);
-} // namespace cli_json
+} // namespace json
 
 #endif

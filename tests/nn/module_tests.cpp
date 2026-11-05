@@ -1,0 +1,1692 @@
+#include "intellect.hpp"
+#include "support/check.hpp"
+#include <bit>
+#include <cfloat>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <algorithm>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <unordered_set>
+#include <vector>
+#if defined(__unix__) || defined(__APPLE__)
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
+namespace fs = std::filesystem;
+using nn::TensorPtr;
+
+namespace {
+CompileOptions options;
+fs::path files;
+
+void same_bits(std::span<const float> a, std::span<const float> b, const std::string &what) {
+  check(a.size() == b.size(), what + ": size " + std::to_string(a.size()) + " versus " +
+                                  std::to_string(b.size()));
+  for (size_t i = 0; i < a.size(); ++i)
+    check(std::bit_cast<std::uint32_t>(a[i]) == std::bit_cast<std::uint32_t>(b[i]),
+          what + ": element " + std::to_string(i) + " differs");
+}
+
+void same_dicts(const nn::StateDict &a, const nn::StateDict &b, const std::string &what) {
+  check(a.size() == b.size(), what + ": key count");
+  for (const auto &[key, value] : a) {
+    const auto found = b.find(key);
+    check(found != b.end(), what + ": missing " + key);
+    check(found->second->shape == value->shape, what + ": shape of " + key);
+    same_bits(value->values(), found->second->values(), what + " " + key);
+  }
+}
+
+TensorPtr scalar(float value) { return tensor(std::vector<int>{}, std::vector<float>{value}); }
+
+fs::path raw_file(const std::string &name, const std::string &header,
+                  const std::vector<float> &data, std::uint64_t length = UINT64_MAX) {
+  if (length == UINT64_MAX) length = header.size();
+  std::string bytes;
+  for (int b = 0; b < 8; ++b) bytes += static_cast<char>(length >> (8 * b));
+  bytes += header;
+  for (float value : data) {
+    const auto bits = std::bit_cast<std::uint32_t>(value);
+    for (int b = 0; b < 4; ++b) bytes += static_cast<char>(bits >> (8 * b));
+  }
+  const auto path = files / name;
+  std::ofstream(path, std::ios::binary).write(bytes.data(), std::streamsize(bytes.size()));
+  return path;
+}
+
+std::string info(const std::string &dtype, const std::string &shape, int begin, int end) {
+  return "{\"dtype\":\"" + dtype + "\",\"shape\":" + shape + ",\"data_offsets\":[" +
+         std::to_string(begin) + "," + std::to_string(end) + "]}";
+}
+
+void file_round_trip() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const nn::StateDict dict{
+      {"scalar", scalar(-0.0f)},
+      {"empty", zeros({0, 3})},
+      {"special", tensor({6}, {std::numeric_limits<float>::quiet_NaN(), -0.0f, inf, -inf,
+                               std::numeric_limits<float>::denorm_min(), -1.5f})},
+      {"matrix", tensor({2, 3}, {1, 2, 3, 4, 5, 6})},
+      {"quote \"and\" unicode \xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80", tensor({1}, {7})}};
+  const auto path = files / "round_trip.safetensors";
+  nn::save(dict, path);
+  same_dicts(dict, nn::load(path), "file round trip");
+  nn::save({}, path);
+  check(nn::load(path).empty(), "an empty state dict round-trips");
+}
+
+void file_accepts_valid_layouts() {
+  const std::string header = "{\"b\":" + info("F32", "[2]", 4, 12) +
+                             ",\"__metadata__\":{\"format\":\"pt\"},\"a\":" + info("F32", "[]", 0, 4) +
+                             ",\"z\":" + info("F32", "[0,2]", 4, 4) + "}    ";
+  const auto loaded = nn::load(raw_file("valid.safetensors", header, {-2, 3, 4}));
+  check(loaded.size() == 3 && !loaded.contains("__metadata__"), "metadata is not a tensor");
+  same_bits(loaded.at("a")->values(), std::vector<float>{-2}, "rank-0 tensor");
+  check(loaded.at("a")->shape.empty(), "rank-0 shape");
+  same_bits(loaded.at("b")->values(), std::vector<float>{3, 4}, "tensor stored second");
+  check(loaded.at("z")->shape == std::vector<int>{0, 2}, "zero-size tensor shape");
+}
+
+void file_rejections() {
+  auto rejected = [](const fs::path &path, const std::string &what) {
+    return rejects_exactly<std::invalid_argument>([&] { nn::load(path); }, what, "load: ");
+  };
+  const auto dtype = rejected(
+      raw_file("f16.safetensors", "{\"half\":" + info("F16", "[2]", 0, 4) + "}", {0}),
+      "a non-F32 dtype");
+  check(dtype.find("half") != std::string::npos && dtype.find("F16") != std::string::npos &&
+            dtype.find("float32") != std::string::npos,
+        "the dtype error names the tensor and dtype and asks for float32: " + dtype);
+  check(rejected(raw_file("truncated.safetensors", "{\"a\":" + info("F32", "[2]", 0, 8) + "}", {1}),
+                 "truncated data").find("truncated") != std::string::npos,
+        "the error says the file may be truncated");
+  rejected(raw_file("overlap.safetensors",
+                    "{\"a\":" + info("F32", "[2]", 0, 8) + ",\"b\":" + info("F32", "[2]", 4, 12) + "}",
+                    {1, 2, 3}),
+           "overlapping offsets");
+  rejected(raw_file("hole.safetensors",
+                    "{\"a\":" + info("F32", "[1]", 0, 4) + ",\"b\":" + info("F32", "[1]", 8, 12) + "}",
+                    {1, 2, 3}),
+           "a hole between tensors");
+  rejected(raw_file("trailing.safetensors", "{\"a\":" + info("F32", "[1]", 0, 4) + "}", {1, 2}),
+           "data no tensor covers");
+  rejected(raw_file("reversed.safetensors", "{\"a\":" + info("F32", "[1]", 4, 0) + "}", {1}),
+           "an end offset before its begin");
+  rejected(raw_file("shape.safetensors", "{\"a\":" + info("F32", "[3]", 0, 8) + "}", {1, 2}),
+           "offsets disagreeing with the shape");
+  check(rejected(raw_file("duplicate.safetensors",
+                          "{\"a\":" + info("F32", "[1]", 0, 4) + ",\"a\":" + info("F32", "[1]", 4, 8) + "}",
+                          {1, 2}),
+                 "a duplicate name").find("duplicate name 'a'") != std::string::npos,
+        "the error names the duplicate");
+  check(rejected(raw_file("duplicate_dtype.safetensors",
+                          "{\"a\":{\"dtype\":\"F16\",\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}",
+                          {1}),
+                 "a duplicate name inside a tensor's info").find("duplicate name 'dtype'") != std::string::npos,
+        "the error names the duplicate inside the info");
+  check(rejected(raw_file("past_eof.safetensors", "{}", {}, 1000),
+                 "a header length past the end of the file").find("header length") != std::string::npos,
+        "the error names the header length");
+  rejected(raw_file("not_json.safetensors", "{\"a\":", {}), "a malformed header");
+  rejected(raw_file("array.safetensors", "[]", {}), "a header that is not an object");
+  rejected(raw_file("fraction.safetensors", "{\"a\":" + info("F32", "[1.5]", 0, 4) + "}", {1}),
+           "a fractional dimension");
+  {
+    std::ofstream(files / "short.safetensors", std::ios::binary) << "abc";
+  }
+  rejected(files / "short.safetensors", "a file shorter than the header length");
+  rejects_exactly<std::runtime_error>([&] { nn::load(files / "missing.safetensors"); },
+                                      "a missing file", "load: ");
+  rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"x", tensor({1}, {1}) + tensor({1}, {2})}}, files / "expr.safetensors"); },
+      "saving an expression", "save: ");
+  rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"x", nullptr}}, files / "null.safetensors"); }, "saving a null tensor", "save: ");
+  rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"__metadata__", scalar(1)}}, files / "reserved.safetensors"); },
+      "saving the reserved metadata name", "save: ");
+  const auto latin1 = rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"caf\xe9", scalar(1)}}, files / "latin1.safetensors"); }, "saving a lone \\xe9",
+      "save: ");
+  check(latin1.find("caf\\xe9") != std::string::npos, "the error names the key: " + latin1);
+  for (const std::string name : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe2\x82", "\x80"})
+    rejects_exactly<std::invalid_argument>([&] { nn::save({{name, scalar(1)}}, files / "utf8.safetensors"); },
+                                           "saving a malformed UTF-8 name", "save: ");
+  check(!fs::exists(files / "latin1.safetensors") && !fs::exists(files / "utf8.safetensors"),
+        "a rejected name writes no file");
+  rejects_exactly<std::runtime_error>(
+      [&] { nn::save({}, files / "no-such-directory" / "x.safetensors"); },
+      "saving into a missing directory", "save: ");
+}
+
+// Resident memory now and its peak since reset_peak(), in bytes, read from
+// Linux's /proc/self/status; -1 elsewhere.
+long long memory(const std::string &field) {
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind(field + ":", 0) == 0)
+      return 1024 * std::stoll(line.substr(field.size() + 1));
+  return -1;
+}
+
+bool reset_peak() {
+  std::ofstream clear("/proc/self/clear_refs");
+  return clear << "5" && clear.flush() && memory("VmHWM") >= 0;
+}
+
+#if defined(__SANITIZE_ADDRESS__)
+#define ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ADDRESS_SANITIZER 1
+#endif
+#endif
+
+// Save writes each tensor from its own storage and load reads each into its
+// new storage, so neither holds the file in memory.
+void files_stream_their_data() {
+#ifdef ADDRESS_SANITIZER
+  std::cout << "file memory checks skipped (AddressSanitizer keeps freed memory resident)\n";
+#else
+  if (!reset_peak()) {
+    std::cout << "file memory checks skipped (no Linux peak-memory reset)\n";
+    return;
+  }
+  const int tensors = 32, floats = 1 << 20;
+  const long long bytes = 4LL * tensors * floats;
+  nn::StateDict dict;
+  for (int i = 0; i < tensors; ++i) {
+    dict["t" + std::to_string(i)] = zeros({floats});
+    dict["t" + std::to_string(i)]->values()[i] = static_cast<float>(i);
+  }
+  const auto path = files / "large.safetensors";
+  reset_peak();
+  long long before = memory("VmRSS");
+  nn::save(dict, path);
+  const long long saving = memory("VmHWM") - before;
+  check(saving < bytes / 4, "saving " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                std::to_string(saving >> 20) + " MiB");
+  reset_peak();
+  before = memory("VmRSS");
+  const auto loaded = nn::load(path);
+  const long long loading = memory("VmHWM") - before;
+  check(loading < bytes + bytes / 4, "loading " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                         std::to_string(loading >> 20) + " MiB");
+  check(loaded.size() == dict.size(), "a streamed file round trip keeps every tensor");
+  for (const auto &[key, value] : dict)
+    check(loaded.at(key)->shape == value->shape &&
+              std::memcmp(loaded.at(key)->values().data(), value->values().data(), 4LL * floats) == 0,
+          "a streamed file round trip keeps " + key);
+#endif
+}
+
+// A save that fails while writing leaves the previous checkpoint and no
+// temporary file. A file size limit makes the write fail part way through.
+void failed_save_keeps_the_old_file() {
+#if defined(__unix__) || defined(__APPLE__)
+  struct FileSizeLimit {
+    rlimit old{};
+    void (*handler)(int);
+    explicit FileSizeLimit(rlim_t bytes) : handler(std::signal(SIGXFSZ, SIG_IGN)) {
+      getrlimit(RLIMIT_FSIZE, &old);
+      rlimit limited = old;
+      limited.rlim_cur = bytes;
+      setrlimit(RLIMIT_FSIZE, &limited);
+    }
+    ~FileSizeLimit() {
+      setrlimit(RLIMIT_FSIZE, &old);
+      std::signal(SIGXFSZ, handler);
+    }
+  };
+  const auto dir = files / "atomic";
+  fs::create_directories(dir);
+  const auto path = dir / "model.safetensors";
+  const nn::StateDict previous{{"a", tensor({2}, {1, 2})}};
+  nn::save(previous, path);
+  {
+    FileSizeLimit limit(4096);
+    rejects_exactly<std::runtime_error>([&] { nn::save({{"big", zeros({1 << 16})}}, path); },
+                                        "a save past the file size limit", "save: ");
+  }
+  same_dicts(previous, nn::load(path), "a failed save keeps the previous checkpoint");
+  check(std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a failed save leaves no temporary file");
+  nn::save({{"b", scalar(3)}}, path);
+  check(nn::load(path).contains("b") && std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a save replaces the previous checkpoint");
+#else
+  std::cout << "failed-save check skipped (no file size limit)\n";
+#endif
+}
+
+std::vector<std::string> names(const std::vector<std::pair<std::string, TensorPtr>> &named) {
+  std::vector<std::string> result;
+  for (const auto &entry : named) result.push_back(entry.first);
+  return result;
+}
+
+std::vector<std::string> keys(const nn::StateDict &dict) {
+  std::vector<std::string> result;
+  for (const auto &entry : dict) result.push_back(entry.first);
+  return result;
+}
+
+nn::StateDict snapshot(const nn::StateDict &dict) {
+  nn::StateDict copy;
+  for (const auto &[key, value] : dict)
+    copy[key] = tensor(value->shape, std::vector<float>(value->values().begin(), value->values().end()));
+  return copy;
+}
+
+struct Block : nn::Module {
+  TensorPtr scale = register_parameter("scale", tensor({2}, {1, 2}));
+  std::shared_ptr<nn::Linear> first = register_module("first", std::make_shared<nn::Linear>(2, 3));
+  TensorPtr shift = register_parameter("shift", zeros({3}));
+  std::shared_ptr<nn::Linear> second = register_module("second", std::make_shared<nn::Linear>(3, 1, false));
+};
+
+struct Outer : nn::Module {
+  std::shared_ptr<Block> block = register_module("block", std::make_shared<Block>());
+  TensorPtr gain = register_parameter("gain", scalar(1));
+};
+
+struct Tied : nn::Module {
+  std::shared_ptr<nn::Linear> encoder = register_module("encoder", std::make_shared<nn::Linear>(3, 3));
+  std::shared_ptr<nn::Linear> decoder = register_module("decoder", std::make_shared<nn::Linear>(3, 3));
+  TensorPtr tied = register_parameter("tied", encoder->weight);
+};
+
+struct Open : nn::Module {
+  using Module::register_module;
+  using Module::register_parameter;
+};
+
+std::unique_ptr<nn::Sequential> classifier(std::uint64_t seed) {
+  nn::manual_seed(seed);
+  return std::unique_ptr<nn::Sequential>(new nn::Sequential{
+      std::make_shared<nn::Linear>(4, 8), relu, std::make_shared<nn::Linear>(8, 3)});
+}
+
+constexpr int rows = 6;
+
+std::pair<std::vector<float>, std::vector<float>> batch(int step) {
+  std::vector<float> x(rows * 4), y(rows);
+  std::uint32_t state = 2654435761u * static_cast<std::uint32_t>(step + 1);
+  auto next = [&] {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<float>(state >> 8) * 0x1p-24f;
+  };
+  for (float &value : x) value = 4 * next() - 2;
+  for (float &label : y) label = static_cast<float>(static_cast<int>(3 * next()));
+  return {x, y};
+}
+
+void key_names_and_order() {
+  nn::manual_seed(1);
+  Block block;
+  const std::vector<std::string> block_names{"scale", "shift", "first.weight", "first.bias",
+                                             "second.weight"};
+  check(names(block.named_parameters()) == block_names, "own parameters precede children's, in registration order");
+  check(block.parameters() == std::vector<TensorPtr>{block.scale, block.shift, block.first->weight,
+                                                     block.first->bias, block.second->weight},
+        "parameters() follows named_parameters()");
+  check(block.second->bias == nullptr && block.second->weight->shape == std::vector<int>{1, 3},
+        "Linear without bias has weight [out, in] and no bias");
+  Outer outer;
+  check(names(outer.named_parameters()) ==
+            std::vector<std::string>{"gain", "block.scale", "block.shift", "block.first.weight",
+                                     "block.first.bias", "block.second.weight"},
+        "nested names are prefixed and own parameters still come first");
+  check(keys(outer.state_dict()) ==
+            std::vector<std::string>{"block.first.bias", "block.first.weight", "block.scale",
+                                     "block.second.weight", "block.shift", "gain"},
+        "state_dict holds every nested name");
+  check(outer.state_dict().at("block.scale") == outer.block->scale, "state_dict holds the live tensors");
+
+  Tied tied;
+  check(names(tied.named_parameters()) ==
+            std::vector<std::string>{"tied", "encoder.bias", "decoder.weight", "decoder.bias"},
+        "a tied tensor is listed once, under its first name");
+  check(keys(tied.state_dict()) ==
+            std::vector<std::string>{"decoder.bias", "decoder.weight", "encoder.bias", "encoder.weight", "tied"},
+        "state_dict keeps every tied name");
+
+  const auto net = classifier(1);
+  const auto dict = net->state_dict();
+  check(keys(dict) == std::vector<std::string>{"0.bias", "0.weight", "2.bias", "2.weight"},
+        "Sequential{Linear, relu, Linear} has PyTorch's keys");
+  check(dict.at("0.weight")->shape == std::vector<int>{8, 4} && dict.at("2.bias")->shape == std::vector<int>{3},
+        "Sequential layer shapes");
+  check(names(net->named_parameters()) == std::vector<std::string>{"0.weight", "0.bias", "2.weight", "2.bias"},
+        "Sequential parameter order");
+  const auto shared = std::make_shared<nn::Linear>(2, 2);
+  nn::Sequential twice{shared, relu, shared};
+  check(names(twice.named_parameters()) == std::vector<std::string>{"0.weight", "0.bias"} &&
+            keys(twice.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "2.bias", "2.weight"},
+        "a shared layer is listed once but saved under both indices");
+  nn::Sequential functions{std::make_shared<nn::Linear>(2, 2), tanh, nn::silu, nn::sigmoid,
+                           std::make_shared<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+                               std::make_shared<nn::Linear>(2, 1)})};
+  check(keys(functions.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.0.bias", "4.0.weight"},
+        "functions take an index and nested Sequentials prefix theirs");
+
+  Open open;
+  open.register_parameter("p", scalar(1));
+  open.register_module("child", std::make_shared<nn::Linear>(1, 1));
+  for (const std::string name : {"", "a.b", "p", "child"})
+    rejects_exactly<std::invalid_argument>([&] { open.register_parameter(name, scalar(1)); },
+                                           "parameter name '" + name + "'", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { open.register_module("p", std::make_shared<nn::Linear>(1, 1)); }, "child named like a parameter", "Module:");
+  rejects_exactly<std::invalid_argument>([&] { open.register_parameter("sum", sum(scalar(1))); },
+                                         "an expression parameter", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { open.register_module("null", std::shared_ptr<nn::Linear>()); }, "a null child", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { nn::Sequential{std::shared_ptr<nn::Linear>()}; }, "a null Sequential layer", "Sequential:");
+  check(names(open.named_parameters()) == std::vector<std::string>{"p", "child.weight", "child.bias"},
+        "rejected registrations add nothing");
+}
+
+void sequential_callables() {
+  auto first = std::make_shared<nn::Linear>(2, 2), last = std::make_shared<nn::Linear>(2, 1);
+  first->load_state_dict({{"weight", tensor({2, 2}, {1, 0, 0, -1})}, {"bias", tensor({2}, {0, 0})}});
+  last->load_state_dict({{"weight", tensor({1, 2}, {1, 1})}, {"bias", tensor({1}, {0})}});
+  const float scale = 3;
+  const std::function<TensorPtr(const TensorPtr &)> halve = [](const TensorPtr &x) { return x / tensor(2.0f); };
+  nn::Sequential model{first, [](const TensorPtr &x) { return nn::leaky_relu(x, 0.25f); },
+                       [scale](const TensorPtr &x) { return x * tensor(scale); }, halve, last};
+  check(keys(model.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.bias", "4.weight"} &&
+            model.parameters().size() == 4,
+        "lambdas and std::functions take an index and register nothing");
+  same_bits(Kernel::compile(model.forward(tensor({1, 2}, {2, 3})), options).run(), std::vector<float>{1.875f},
+            "Sequential applies each callable in order");
+  rejects_exactly<std::invalid_argument>(
+      [] { nn::Sequential{std::function<TensorPtr(const TensorPtr &)>()}; }, "an empty std::function layer",
+      "Sequential:");
+  rejects_exactly<std::invalid_argument>(
+      [] { nn::Sequential{static_cast<TensorPtr (*)(const TensorPtr &)>(nullptr)}; }, "a null function layer",
+      "Sequential:");
+}
+
+void training_modes() {
+  nn::manual_seed(2);
+  Outer outer;
+  auto modes = [&] {
+    return std::vector<bool>{outer.is_training(), outer.block->is_training(),
+                             outer.block->first->is_training(), outer.block->second->is_training()};
+  };
+  check(modes() == std::vector<bool>(4, true), "modules start in training mode");
+  outer.eval();
+  check(modes() == std::vector<bool>(4, false), "eval() reaches every descendant");
+  outer.block->train();
+  check(modes() == std::vector<bool>{false, true, true, true}, "train() sets a subtree, not its parent");
+  outer.train(false);
+  check(modes() == std::vector<bool>(4, false), "train(false) is eval()");
+  outer.train();
+  check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
+}
+
+std::vector<TensorPtr> resampled(const TensorPtr &root) {
+  std::vector<TensorPtr> found, pending{root};
+  std::unordered_set<const Tensor *> seen;
+  while (!pending.empty()) {
+    const auto node = pending.back();
+    pending.pop_back();
+    if (!seen.insert(node.get()).second) continue;
+    if (node->op == Op::ARRAY && node->resample) found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
+std::vector<float> copied(const TensorPtr &array) {
+  return {array->values().begin(), array->values().end()};
+}
+
+TensorPtr counting_array(int &refills, std::vector<int> shape) {
+  auto array = zeros(std::move(shape));
+  array->resample = [&refills](std::span<float> values) {
+    ++refills;
+    std::fill(values.begin(), values.end(), static_cast<float>(refills));
+  };
+  return array;
+}
+
+void resampled_inputs() {
+  for (const bool resident : {false, true})
+    for (const int accumulation : {1, 2}) {
+      const std::string what = std::string(resident ? "resident" : "host") + " steps accumulating " +
+                               std::to_string(accumulation);
+      int refills = 0;
+      auto w = tensor({3}, {1, 2, 3});
+      const auto r = counting_array(refills, {3});
+      const auto loss = sum(w * r);
+      nn::SGD sgd({w}, 1.0f);
+      sgd.accumulation_steps = accumulation;
+      std::vector<float> expected = copied(w);
+      float summed = 0;
+      auto train = [&](auto &step, auto &&download) {
+        for (int call = 1; call <= 4; ++call) {
+          const float total = expected[0] + expected[1] + expected[2];
+          const float value = step();
+          download();
+          check(refills == call, what + ": one refill per call, including calls that only accumulate");
+          check(value == call * total, what + ": call " + std::to_string(call) + "'s loss reads its own refill");
+          summed += static_cast<float>(call);
+          if (call % accumulation == 0) {
+            for (float &v : expected) v -= summed;
+            summed = 0;
+          }
+          same_bits(w->values(), expected, what + ": call " + std::to_string(call) + "'s gradient reads its own refill");
+        }
+      };
+      if (resident) {
+        auto step = nn::compile_resident(sgd, loss, options);
+        train(step, [&] { step.download_state(); });
+      } else {
+        auto step = sgd.compile(loss, options);
+        train(step, [] {});
+      }
+    }
+  int refills = 0;
+  auto kernel = Kernel::compile(sum(counting_array(refills, {2})), options);
+  kernel.run();
+  kernel.run();
+  check(refills == 0, "a kernel from Kernel::compile never refills");
+}
+
+void dropout_values() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  for (const float p : {-0.25f, 1.5f, nan}) {
+    rejects_exactly<std::invalid_argument>([&] { nn::Dropout{p}; }, "Dropout with p " + std::to_string(p),
+                                           "Dropout:");
+    rejects_exactly<std::invalid_argument>([&] { nn::dropout(scalar(1), p); },
+                                           "dropout with p " + std::to_string(p), "dropout:");
+  }
+  const auto x = tensor({4}, {1, -2, 3, -4});
+  nn::Dropout half;
+  half.eval();
+  check(half.forward(x) == x, "Dropout in evaluation mode returns its input");
+  check(nn::Dropout(0.0f).forward(x) == x && nn::dropout(x, 0.0f) == x && nn::dropout(x, 0.5f, false) == x,
+        "p = 0 or no training returns the input");
+  const auto zeroed = Kernel::compile(nn::dropout(tensor({5}, {2, -3, -0.0f, inf, nan}), 1.0f), options).run();
+  same_bits(std::vector<float>(zeroed.begin(), zeroed.begin() + 3), std::vector<float>{0.0f, -0.0f, -0.0f},
+            "p = 1 multiplies by 0, keeping the sign");
+  check(std::isnan(zeroed[3]) && std::isnan(zeroed[4]), "p = 1 gives NaN for infinities and NaN, as x * 0 does");
+
+  constexpr int n = 1 << 20;
+  std::vector<float> values(n);
+  for (int i = 0; i < n; ++i) values[i] = static_cast<float>(i % 13) - 6.5f;
+  const auto many = tensor({n}, values);
+  for (const float p : {0.3f, 0.5f, 0.75f}) {
+    nn::manual_seed(17);
+    const auto y = Kernel::compile(nn::dropout(many, p), options).run();
+    int dropped = 0;
+    double worst = 0;
+    bool exact = true;
+    for (int i = 0; i < n; ++i) {
+      if (y[i] == 0) {
+        ++dropped;
+        continue;
+      }
+      const double survivor = values[i] / (1.0 - p);
+      worst = std::max(worst, std::abs(y[i] - survivor) / std::abs(survivor));
+      exact = exact && y[i] == values[i] / (1.0f - p);
+    }
+    const std::string what = "dropout with p " + std::to_string(p);
+    // Hoeffding: P(|dropped - n p| >= t) <= 2 exp(-2 t^2 / n), which is 2e^-72
+    // for t = 6144 and n = 2^20, so no seed fails.
+    check(std::abs(dropped - static_cast<double>(n) * p) < 6144, what + " drops a fraction near p");
+    // x * float(1 / float(1 - p)) rounds three times, each within 2^-24.
+    check(worst <= 0x1p-22, what + " scales survivors by 1 / (1 - p)");
+    check(exact || p == 0.3f, what + " gives survivors x / (1 - p) exactly when 1 / (1 - p) is a power of two");
+  }
+
+  const auto ones = tensor({64}, std::vector<float>(64, 1.0f));
+  nn::manual_seed(23);
+  const auto first = Kernel::compile(nn::dropout(ones), options).run();
+  const auto second = Kernel::compile(nn::dropout(ones), options).run();
+  nn::manual_seed(23);
+  same_bits(Kernel::compile(nn::dropout(ones), options).run(), first, "manual_seed repeats a mask");
+  check(first != second, "each call makes its own mask");
+
+  nn::manual_seed(4);
+  const auto hidden = std::make_shared<nn::Linear>(4, 8), out = std::make_shared<nn::Linear>(8, 3);
+  const auto dropout = std::make_shared<nn::Dropout>(0.25f);
+  nn::Sequential net{hidden, relu, dropout, out};
+  check(keys(net.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "3.bias", "3.weight"},
+        "Dropout has no parameters but takes its Sequential index, as in PyTorch");
+  const auto input = tensor({2, 4}, {1, -2, 0.5f, 3, -1, 0.25f, 2, -0.5f});
+  check(resampled(net.forward(input)).size() == 1, "a training-mode Sequential masks its Dropout layer");
+  net.eval();
+  check(!dropout->is_training(), "Sequential's eval() reaches its Dropout layer");
+  same_bits(Kernel::compile(net.forward(input), options).run(),
+            Kernel::compile(out->forward(relu(hidden->forward(input))), options).run(),
+            "an evaluation-mode Sequential skips its Dropout layer");
+}
+
+struct DropoutRun {
+  std::vector<float> losses;
+  std::vector<std::vector<float>> masks;
+};
+
+DropoutRun dropout_steps(bool resident, int accumulation) {
+  const std::string what = std::string(resident ? "resident" : "host") + " dropout steps accumulating " +
+                           std::to_string(accumulation);
+  nn::manual_seed(29);
+  std::vector<float> expected(64);
+  for (int i = 0; i < 64; ++i) expected[i] = static_cast<float>(i + 1);
+  const auto w = tensor({64}, expected);
+  const auto loss = sum(nn::Dropout().forward(w));
+  const auto masks = resampled(loss);
+  check(masks.size() == 1, what + ": the loss reads one mask");
+  nn::SGD sgd({w}, 1.0f);
+  sgd.accumulation_steps = accumulation;
+  DropoutRun run;
+  std::vector<float> summed(64, 0.0f);
+  auto train = [&](auto &step, auto &&download) {
+    for (int call = 1; call <= 4; ++call) {
+      const float value = step();
+      download();
+      const auto mask = copied(masks[0]);
+      float total = 0;
+      for (int i = 0; i < 64; ++i) {
+        total += expected[i] * mask[i];
+        summed[i] += mask[i];
+      }
+      const std::string at = what + ", call " + std::to_string(call);
+      check(value == total, at + ": the loss reads the mask the call leaves behind");
+      if (call % accumulation == 0) {
+        for (int i = 0; i < 64; ++i) expected[i] -= summed[i];
+        std::fill(summed.begin(), summed.end(), 0.0f);
+      }
+      same_bits(w->values(), expected, at + ": the gradient reads the loss's mask");
+      run.losses.push_back(value);
+      run.masks.push_back(mask);
+    }
+  };
+  if (resident) {
+    auto step = nn::compile_resident(sgd, loss, options);
+    train(step, [&] { step.download_state(); });
+  } else {
+    auto step = sgd.compile(loss, options);
+    train(step, [] {});
+  }
+  return run;
+}
+
+void dropout_training() {
+  const auto host = dropout_steps(false, 1);
+  for (const auto &run : {host, dropout_steps(true, 1), dropout_steps(false, 2), dropout_steps(true, 2)}) {
+    for (size_t call = 0; call < run.masks.size(); ++call) {
+      const auto &mask = run.masks[call];
+      const auto dropped = std::count(mask.begin(), mask.end(), 0.0f);
+      const auto kept = std::count(mask.begin(), mask.end(), 2.0f);
+      check(dropped > 0 && kept > 0 && dropped + kept == 64, "a mask holds 0 and 1 / (1 - p) = 2");
+      check(call == 0 || mask != run.masks[call - 1], "each call draws a new mask");
+    }
+    check(run.masks == host.masks, "manual_seed repeats the masks of every step path");
+  }
+}
+
+void linear_values() {
+  nn::manual_seed(3);
+  nn::Linear layer(4, 2);
+  const float bound = 0.5f;
+  for (const auto &tensor : {layer.weight, layer.bias})
+    for (float value : tensor->values())
+      check(-bound <= value && value <= bound, "Linear(4, 2) draws within 1/sqrt(4)");
+  nn::manual_seed(3);
+  nn::Linear again(4, 2);
+  same_bits(again.weight->values(), layer.weight->values(), "manual_seed repeats Linear's weight");
+  nn::Linear empty(0, 3);
+  check(empty.weight->shape == std::vector<int>{3, 0}, "in_features 0 gives an empty weight");
+  same_bits(empty.bias->values(), std::vector<float>{0, 0, 0}, "in_features 0 gives a +0 bias");
+  rejects_exactly<std::invalid_argument>([] { nn::Linear(-1, 2); }, "negative in_features");
+
+  layer.load_state_dict({{"weight", tensor({2, 4}, {1, 2, 3, 4, -1, 0, 0.5f, 2})},
+                         {"bias", tensor({2}, {0.25f, -3})}});
+  auto x = tensor({2, 4}, {1, 0, -1, 2, 0.5f, 0.5f, 0.5f, 0.5f});
+  same_bits(Kernel::compile(layer.forward(x), options).run(),
+            std::vector<float>{6.25f, -0.5f, 5.25f, -2.25f}, "Linear computes x @ weight^T + bias");
+  same_bits(Kernel::compile(layer.forward(tensor({4}, {1, 1, 1, 1})), options).run(),
+            std::vector<float>{10.25f, -1.5f}, "Linear maps a vector");
+  nn::Linear plain(2, 1, false);
+  plain.load_state_dict({{"weight", tensor({1, 2}, {2, -1})}});
+  same_bits(Kernel::compile(plain.forward(tensor({1, 2}, {3, 4})), options).run(),
+            std::vector<float>{2}, "Linear without bias");
+}
+
+std::vector<float> run(const TensorPtr &e) { return Kernel::compile(e, options).run(); }
+
+void normal_values() {
+  nn::manual_seed(5);
+  const auto first = nn::normal({3, 4});
+  nn::manual_seed(5);
+  same_bits(nn::normal({3, 4})->values(), first->values(), "manual_seed repeats normal");
+  check(first->op == Op::ARRAY && first->shape == std::vector<int>{3, 4}, "normal makes an ARRAY of its shape");
+
+  // A correct generator lands outside these 6-sigma bounds with probability
+  // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about
+  // std/sqrt(2n), and the fraction within one std, p = 0.6827, sqrt(p(1-p)/n).
+  constexpr int n = 200000;
+  const float mean = 2.0f, std = 0.5f;
+  const auto drawn = nn::normal({n}, mean, std);
+  const auto sample = drawn->values();
+  double total = 0, squares = 0;
+  int within = 0, finite = 0;
+  for (float v : sample) {
+    finite += std::isfinite(v);
+    total += v;
+    within += std::abs(v - mean) < std;
+  }
+  check(finite == n, "normal draws finite values");
+  const double sample_mean = total / n;
+  for (float v : sample) squares += (v - sample_mean) * (v - sample_mean);
+  const double sample_std = std::sqrt(squares / n), p = 0.682689492137;
+  check(std::abs(sample_mean - mean) < 6 * std / std::sqrt(double(n)), "normal's sample mean");
+  check(std::abs(sample_std - std) < 6 * std / std::sqrt(2.0 * n), "normal's sample std");
+  check(std::abs(double(within) / n - p) < 6 * std::sqrt(p * (1 - p) / n), "normal's fraction within one std");
+
+  same_bits(nn::normal({3}, -1.5f, 0.0f)->values(), std::vector<float>{-1.5f, -1.5f, -1.5f},
+            "std 0 gives the mean");
+  for (float bad : {-1.0f, std::numeric_limits<float>::quiet_NaN()})
+    rejects_exactly<std::invalid_argument>([&] { nn::normal({2}, 0.0f, bad); }, "a negative or NaN std",
+                                           "normal:");
+}
+
+void embedding_values() {
+  nn::manual_seed(7);
+  nn::Embedding table(1000, 16);
+  check(keys(table.state_dict()) == std::vector<std::string>{"weight"} &&
+            table.weight->shape == std::vector<int>{1000, 16},
+        "Embedding has weight [num_embeddings, embedding_dim]");
+  double total = 0, squares = 0;
+  for (float v : table.weight->values()) total += v, squares += double(v) * v;
+  const double n = 16000;
+  check(std::abs(total / n) < 6 / std::sqrt(n) && std::abs(squares / n - 1) < 6 * std::sqrt(2 / n),
+        "Embedding starts N(0, 1)");
+  nn::manual_seed(7);
+  same_bits(nn::Embedding(1000, 16).weight->values(), table.weight->values(), "manual_seed repeats Embedding");
+
+  nn::Embedding small(3, 2);
+  small.load_state_dict({{"weight", tensor({3, 2}, {1, 2, 3, 4, -0.0f, 6})}});
+  const auto ids = tensor({2, 2}, {2, 0, 2, -0.0f});
+  const auto rows = small.forward(ids);
+  check(rows->shape == std::vector<int>{2, 2, 2}, "Embedding output is ids + [embedding_dim]");
+  same_bits(run(rows), std::vector<float>{-0.0f, 6, 1, 2, -0.0f, 6, 1, 2}, "Embedding gathers rows by id");
+  same_bits(run(small.forward(tensor(1.0f))), std::vector<float>{3, 4}, "a scalar id gives one row");
+  const auto upstream = tensor({2, 2, 2}, {1, 2, 3, 4, 5, 6, 7, 8});
+  same_bits(run(gradients(sum(rows * upstream), {small.weight})[0]), std::vector<float>{10, 12, 0, 0, 6, 8},
+            "Embedding's weight gradient sums repeated ids");
+  for (const float bad : run(small.forward(tensor({2}, {3, 0.5f}))))
+    check(std::isnan(bad), "an id outside the table gives a NaN row");
+  rejects_exactly<std::invalid_argument>([] { nn::Embedding(-1, 2); }, "negative num_embeddings");
+}
+
+void layer_norm_values() {
+  check(keys(nn::LayerNorm(4).state_dict()) == std::vector<std::string>{"bias", "weight"} &&
+            keys(nn::LayerNorm(4, 1e-5f, true, false).state_dict()) == std::vector<std::string>{"weight"} &&
+            nn::LayerNorm(4, 1e-5f, false).state_dict().empty() &&
+            nn::LayerNorm(4, 1e-5f, false, true).bias == nullptr,
+        "LayerNorm's keys follow elementwise_affine and bias");
+  nn::LayerNorm grid({2, 3});
+  check(grid.normalized_shape == std::vector<int>{2, 3} && grid.eps == 1e-5f, "LayerNorm keeps its arguments");
+  same_bits(grid.weight->values(), std::vector<float>(6, 1.0f), "LayerNorm's weight starts at ones");
+  same_bits(grid.bias->values(), std::vector<float>(6, 0.0f), "LayerNorm's bias starts at +0");
+
+  nn::LayerNorm exact(2, 0.0f);
+  exact.load_state_dict({{"weight", tensor({2}, {2, 3})}, {"bias", tensor({2}, {0.5f, -1})}});
+  same_bits(run(exact.forward(tensor({2, 2}, {1, 3, -4, -2}))), std::vector<float>{-1.5f, 2, -1.5f, 2},
+            "LayerNorm divides by the biased standard deviation, then scales and shifts");
+  same_bits(run(nn::LayerNorm(std::vector<int>{2, 2}, 0.0f, false).forward(
+                tensor({2, 2, 2}, {1, 3, 1, 3, 5, 5, 7, 7}))),
+            std::vector<float>{-1, 1, -1, 1, -1, -1, 1, 1}, "LayerNorm over two axes");
+
+  nn::LayerNorm seven(7);
+  const std::vector<float> bias{0.5f, -0.25f, 1, 0.75f, 2, 3, -4};
+  seven.load_state_dict({{"weight", tensor({7}, std::vector<float>(7, 3))}, {"bias", tensor({7}, bias)}});
+  same_bits(run(seven.forward(tensor({1, 7}, std::vector<float>(7, 0.1f)))), bias,
+            "a constant row gives the bias");
+  same_bits(run(seven.forward(tensor({1, 7}, std::vector<float>(7, 1e4f + 0.3f)))), bias,
+            "a large constant row gives the bias");
+  same_bits(run(nn::LayerNorm(1).forward(tensor({2, 1}, {3, -7}))), std::vector<float>{0, 0},
+            "a single normalized element gives the bias");
+  nn::LayerNorm four(4);
+  four.load_state_dict({{"weight", tensor({4}, {2, 2, 2, 2})}, {"bias", tensor({4}, {1, -1, 0.5f, 3})}});
+  same_bits(run(four.forward(tensor({4}, {1e20f, -1e20f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
+            "a row whose float32 variance overflows gives the bias");
+  same_bits(run(four.forward(tensor({4}, {3e38f, -1e38f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
+            "a row whose range exceeds FLT_MAX gives the bias");
+  check(run(nn::LayerNorm(4).forward(zeros({0, 4}))).empty() &&
+            run(nn::LayerNorm(0).forward(zeros({2, 0}))).empty(),
+        "LayerNorm of an empty batch or an empty row is empty");
+
+  rejects_exactly<std::invalid_argument>([] { nn::LayerNorm(4).forward(zeros({2, 5})); },
+                                         "an input that does not end in normalized_shape", "layer_norm:");
+  rejects_exactly<std::invalid_argument>([] { nn::LayerNorm(std::vector<int>{}).forward(zeros({2})); },
+                                         "an empty normalized_shape", "layer_norm:");
+  rejects_exactly<std::invalid_argument>([] { nn::layer_norm(zeros({2, 4}), {4}, nullptr, zeros({3})); },
+                                         "a bias of the wrong shape", "layer_norm:");
+}
+
+void rms_norm_values() {
+  check(keys(nn::RMSNorm(4).state_dict()) == std::vector<std::string>{"weight"} &&
+            nn::RMSNorm(4, std::nullopt, false).state_dict().empty(),
+        "RMSNorm's keys follow elementwise_affine");
+  nn::RMSNorm grid({2, 3});
+  check(grid.normalized_shape == std::vector<int>{2, 3} && !grid.eps, "RMSNorm keeps its arguments");
+  same_bits(grid.weight->values(), std::vector<float>(6, 1.0f), "RMSNorm's weight starts at ones");
+
+  nn::RMSNorm exact(4, 0.0f);
+  exact.load_state_dict({{"weight", tensor({4}, {2, 3, -1, 0.5f})}});
+  same_bits(run(exact.forward(tensor({4}, {1, -1, -1, 1}))), std::vector<float>{2, -3, 1, 0.5f},
+            "RMSNorm divides by the root mean square, then scales");
+  same_bits(run(nn::RMSNorm(4).forward(zeros({1, 4}))), std::vector<float>(4, 0.0f), "a zero row stays zero");
+  same_bits(run(exact.forward(tensor({4}, {1e20f, -1e20f, 1, 0}))), std::vector<float>{0, -0.0f, -0.0f, 0},
+            "a row whose float32 mean square overflows gives zeros");
+  const auto x = tensor({1, 4}, {1e-4f, -3e-4f, 2e-4f, 0});
+  same_bits(run(nn::RMSNorm(4).forward(x)), run(nn::rms_norm(x, {4}, nullptr, FLT_EPSILON)),
+            "RMSNorm's default eps is float32's epsilon");
+  check(run(nn::RMSNorm(4).forward(x)) != run(nn::rms_norm(x, {4}, nullptr, 1e-6f)), "eps changes small rows");
+  same_bits(run(nn::RMSNorm(4, 1e-6f).forward(x)), run(nn::rms_norm(x, {4}, nullptr, 1e-6f)),
+            "RMSNorm passes its eps");
+  rejects_exactly<std::invalid_argument>([] { nn::RMSNorm(4).forward(zeros({4, 2})); },
+                                         "an input that does not end in normalized_shape", "rms_norm:");
+}
+
+TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
+  auto shape = x->shape;
+  const auto width = x->values().size() / shape[0];
+  shape[0] = end - begin;
+  return tensor(shape, std::vector<float>(x->values().begin() + begin * width, x->values().begin() + end * width));
+}
+
+TensorPtr batch_of(const TensorPtr &x, int n, bool batch_first) {
+  const int length = x->shape[batch_first ? 1 : 0], batch = x->shape[batch_first ? 0 : 1], width = x->shape[2];
+  std::vector<float> values;
+  for (int l = 0; l < length; ++l) {
+    const auto row = x->values().begin() + ((batch_first ? n * length + l : l * batch + n) * width);
+    values.insert(values.end(), row, row + width);
+  }
+  return tensor({length, width}, values);
+}
+
+void attention_values() {
+  const float inf = std::numeric_limits<float>::infinity();
+  nn::manual_seed(31);
+  nn::MultiheadAttention wide(64, 4);
+  check(names(wide.named_parameters()) ==
+            std::vector<std::string>{"in_proj_weight", "in_proj_bias", "out_proj.weight", "out_proj.bias"},
+        "MultiheadAttention's parameters in PyTorch's order");
+  check(wide.in_proj_weight->shape == std::vector<int>{192, 64} && wide.in_proj_bias->shape == std::vector<int>{192} &&
+            wide.out_proj->weight->shape == std::vector<int>{64, 64},
+        "MultiheadAttention's shapes");
+  check(wide.embed_dim == 64 && wide.num_heads == 4 && wide.dropout == 0 && !wide.batch_first,
+        "MultiheadAttention keeps its arguments");
+  same_bits(wide.in_proj_bias->values(), std::vector<float>(192, 0.0f), "in_proj_bias starts at +0");
+  same_bits(wide.out_proj->bias->values(), std::vector<float>(64, 0.0f), "out_proj.bias starts at +0");
+  auto largest = [](const TensorPtr &t) {
+    float top = 0;
+    for (const float value : t->values()) top = std::max(top, std::abs(value));
+    return top;
+  };
+  // 12288 draws all stay below 0.99 of the bound with probability 0.99^12288.
+  const float xavier = std::sqrt(6.0f / (64 + 192));
+  check(largest(wide.in_proj_weight) <= xavier && largest(wide.in_proj_weight) > 0.99f * xavier,
+        "in_proj_weight is xavier-uniform over fan_in 64 and fan_out 192");
+  check(largest(wide.out_proj->weight) <= 0.125f, "out_proj.weight starts as Linear(64, 64)'s");
+  nn::manual_seed(31);
+  same_bits(nn::MultiheadAttention(64, 4).in_proj_weight->values(), wide.in_proj_weight->values(),
+            "manual_seed repeats in_proj_weight");
+  nn::MultiheadAttention plain(4, 2, 0.0f, false);
+  check(names(plain.named_parameters()) == std::vector<std::string>{"in_proj_weight", "out_proj.weight"} &&
+            !plain.in_proj_bias && !plain.out_proj->bias,
+        "without bias there are neither in_proj_bias nor out_proj.bias");
+
+  for (const auto &[embed_dim, heads] : std::vector<std::pair<int, int>>{{6, 4}, {0, 1}, {4, 0}, {-4, 2}})
+    rejects_exactly<std::invalid_argument>([&] { nn::MultiheadAttention(embed_dim, heads); },
+                                           "embed_dim " + std::to_string(embed_dim) + " with " +
+                                               std::to_string(heads) + " heads",
+                                           "MultiheadAttention:");
+  for (const float p : {-0.25f, 1.5f, std::numeric_limits<float>::quiet_NaN()})
+    rejects_exactly<std::invalid_argument>([&] { nn::MultiheadAttention(4, 2, p); },
+                                           "dropout " + std::to_string(p), "MultiheadAttention:");
+
+  nn::MultiheadAttention mean(2, 2);
+  mean.load_state_dict({{"in_proj_weight", tensor({6, 2}, {0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1})},
+                        {"in_proj_bias", zeros({6})},
+                        {"out_proj.weight", tensor({2, 2}, {1, 0, 0, 1})},
+                        {"out_proj.bias", tensor({2}, {0.5f, -1})}});
+  const auto query = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+  const auto values = tensor({4, 2}, {1, 2, 3, -4, 5, 6, -1, 0});
+  same_bits(run(mean.forward(query, values, values)), std::vector<float>{2.5f, 0, 2.5f, 0, 2.5f, 0},
+            "equal scores average every value row");
+  const auto mask = tensor({3, 4}, {0, -inf, -inf, -inf, 0, 0, -inf, -inf, -inf, -inf, -inf, -inf});
+  same_bits(run(mean.forward(query, values, values, mask)), std::vector<float>{1.5f, 1, 2.5f, -2, 0.5f, -1},
+            "attn_mask is added to the scores, and a query masked from every key gives out_proj.bias");
+  same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
+            "is_causal lets query i see keys 0 to i");
+
+  nn::manual_seed(32);
+  nn::MultiheadAttention causal(8, 2);
+  const auto x = nn::normal({5, 8}), key = nn::normal({7, 8}), value = nn::normal({7, 8});
+  const auto seen = run(causal.forward(x, key, value, nullptr, true));
+  for (int i = 0; i < 5; ++i)
+    same_bits(std::vector<float>(seen.begin() + i * 8, seen.begin() + (i + 1) * 8),
+              run(causal.forward(rows_of(x, i, i + 1), rows_of(key, 0, i + 1), rows_of(value, 0, i + 1))),
+              "causal query " + std::to_string(i) + " attends as if later keys did not exist");
+  same_bits(run(causal.forward(x, key, value, zeros({5, 7}), true)), seen,
+            "is_causal with a zero attn_mask is is_causal alone");
+
+  std::vector<float> blocked(5 * 7, 0.0f);
+  std::fill(blocked.begin() + 3 * 7, blocked.begin() + 4 * 7, -inf);
+  const auto grads = gradients(sum(causal.forward(x, key, value, tensor({5, 7}, blocked)) * nn::normal({5, 8})),
+                               {x, key, value, causal.in_proj_weight});
+  for (const auto &grad : grads)
+    for (const float g : run(grad)) check(std::isfinite(g), "a fully masked query keeps every gradient finite");
+  const auto x_grad = run(grads[0]);
+  check(std::all_of(x_grad.begin() + 3 * 8, x_grad.begin() + 4 * 8, [](float g) { return g == 0; }) &&
+            std::any_of(x_grad.begin(), x_grad.begin() + 3 * 8, [](float g) { return g != 0; }),
+        "a fully masked query gets zero gradient, and the others do not");
+
+  for (const bool batch_first : {false, true}) {
+    nn::manual_seed(33);
+    nn::MultiheadAttention batched(8, 4, 0.0f, true, batch_first);
+    const auto q = nn::normal(batch_first ? std::vector<int>{2, 3, 8} : std::vector<int>{3, 2, 8});
+    const auto kv = nn::normal(batch_first ? std::vector<int>{2, 5, 8} : std::vector<int>{5, 2, 8});
+    const auto out = batched.forward(q, kv, kv);
+    check(out->shape == q->shape, "batched output keeps the query's layout");
+    const auto y = tensor(out->shape, run(out));
+    for (int n = 0; n < 2; ++n)
+      same_bits(batch_of(y, n, batch_first)->values(),
+                run(batched.forward(batch_of(q, n, batch_first), batch_of(kv, n, batch_first),
+                                    batch_of(kv, n, batch_first))),
+                std::string(batch_first ? "batch_first" : "sequence-first") + " batch element " +
+                    std::to_string(n) + " attends alone");
+  }
+
+  same_bits(run(mean.forward(query, zeros({0, 2}), zeros({0, 2}))), std::vector<float>{0.5f, -1, 0.5f, -1, 0.5f, -1},
+            "no keys gives out_proj.bias");
+  const auto none = mean.forward(zeros({0, 2}), values, values);
+  check(none->shape == std::vector<int>{0, 2} && run(none).empty(), "no queries gives an empty output");
+
+  nn::manual_seed(34);
+  nn::MultiheadAttention dropped(4, 2, 0.5f);
+  const auto heads = nn::normal({3, 2, 4}), keys_values = nn::normal({5, 2, 4});
+  const auto trained = resampled(dropped.forward(heads, keys_values, keys_values));
+  check(trained.size() == 1 && trained[0]->shape == std::vector<int>{2, 2, 3, 5},
+        "training-mode dropout masks the [N, heads, L, S] weights");
+  nn::MultiheadAttention kept(4, 2);
+  kept.load_state_dict(dropped.state_dict());
+  check(resampled(kept.forward(heads, keys_values, keys_values)).empty(), "dropout 0 draws no mask");
+  dropped.eval();
+  check(!dropped.out_proj->is_training(), "eval() reaches out_proj");
+  same_bits(run(dropped.forward(heads, keys_values, keys_values)), run(kept.forward(heads, keys_values, keys_values)),
+            "evaluation mode skips attention dropout");
+  dropped.train();
+  const auto loss = sum(dropped.forward(heads, keys_values, keys_values));
+  nn::SGD sgd(dropped.parameters(), 0.01f);
+  auto step = sgd.compile(loss, options);
+  step();
+  const auto first_mask = copied(resampled(loss)[0]);
+  step();
+  check(copied(resampled(loss)[0]) != first_mask, "each optimizer step draws a new attention mask");
+
+  rejects_exactly<std::invalid_argument>([&] { mean.forward(nullptr, values, values); }, "a null query",
+                                         "MultiheadAttention:");
+  for (const auto &[q, k, v] : std::vector<std::tuple<TensorPtr, TensorPtr, TensorPtr>>{
+           {zeros({2}), zeros({2}), zeros({2})},
+           {zeros({1, 1, 3, 2}), zeros({1, 1, 3, 2}), zeros({1, 1, 3, 2})},
+           {zeros({3, 4}), zeros({4, 4}), zeros({4, 4})},
+           {query, zeros({4, 2}), zeros({5, 2})},
+           {query, zeros({4, 2, 2}), zeros({4, 2, 2})},
+           {zeros({3, 2, 2}), zeros({4, 1, 2}), zeros({4, 1, 2})}})
+    rejects_exactly<std::invalid_argument>([&] { mean.forward(q, k, v); },
+                                           "query " + shape_to_str(q->shape) + ", key " + shape_to_str(k->shape) +
+                                               ", value " + shape_to_str(v->shape),
+                                           "MultiheadAttention:");
+  rejects_exactly<std::invalid_argument>([&] { mean.forward(query, values, values, zeros({4, 3})); },
+                                         "an attn_mask that is not [L, S]", "MultiheadAttention:");
+}
+
+void module_round_trip() {
+  const auto source = classifier(11), target = classifier(12);
+  const float inf = std::numeric_limits<float>::infinity();
+  source->state_dict().at("2.bias")->values()[0] = -0.0f;
+  source->state_dict().at("2.bias")->values()[1] = std::numeric_limits<float>::quiet_NaN();
+  source->state_dict().at("2.bias")->values()[2] = -inf;
+  const auto path = files / "classifier.safetensors";
+  nn::save(source->state_dict(), path);
+  const auto before = target->parameters();
+  const auto keys_back = target->load_state_dict(nn::load(path));
+  check(keys_back.missing_keys.empty() && keys_back.unexpected_keys.empty(), "strict load reports nothing");
+  check(target->parameters() == before, "loading keeps the parameter tensors");
+  same_dicts(source->state_dict(), target->state_dict(), "model file round trip");
+}
+
+void load_is_in_place() {
+  const auto model = classifier(21), reference = classifier(22);
+  auto x = zeros({rows, 4}), y = zeros({rows});
+  const auto [inputs, labels] = batch(0);
+  std::copy(inputs.begin(), inputs.end(), x->values().begin());
+  std::copy(labels.begin(), labels.end(), y->values().begin());
+  nn::SGD optim(model->parameters(), 0.1f);
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model->forward(x), y), options);
+  const float expected = Kernel::compile(
+      nn::sparse_categorical_crossentropy(reference->forward(x), y), options).run().at(0);
+  model->load_state_dict(reference->state_dict());
+  same_bits(std::vector<float>{step()}, std::vector<float>{expected},
+            "a step compiled before the load trains the loaded values");
+}
+
+void strict_and_atomic_loads() {
+  const auto model = classifier(31), other = classifier(32);
+  const auto original = snapshot(model->state_dict());
+  auto with = [&](const std::string &drop, const std::string &extra, const std::string &reshape) {
+    nn::StateDict dict = snapshot(other->state_dict());
+    if (!drop.empty()) dict.erase(drop);
+    if (!extra.empty()) dict[extra] = scalar(1);
+    if (!reshape.empty()) dict[reshape] = zeros({5});
+    return dict;
+  };
+  auto unchanged = [&](const std::string &what) { same_dicts(original, model->state_dict(), what); };
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("2.bias", "", "")); },
+                                         "strict load with a missing key", "Module::load_state_dict:");
+  unchanged("a missing key leaves every parameter unchanged");
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("", "3.weight", "")); },
+                                         "strict load with an unexpected key", "Module::load_state_dict:");
+  unchanged("an unexpected key leaves every parameter unchanged");
+  for (bool strict : {true, false}) {
+    rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("", "", "2.bias"), strict); },
+                                           "a shape mismatch", "Module::load_state_dict:");
+    unchanged("a shape mismatch leaves every parameter unchanged");
+  }
+  auto expression = with("", "", "");
+  expression["2.bias"] = expression["2.bias"] + scalar(0);
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(expression); },
+                                         "an expression value", "Module::load_state_dict:");
+  unchanged("an expression value leaves every parameter unchanged");
+
+  const auto result = model->load_state_dict(with("0.bias", "extra", ""), false);
+  check(result.missing_keys == std::vector<std::string>{"0.bias"} &&
+            result.unexpected_keys == std::vector<std::string>{"extra"},
+        "non-strict load returns the missing and unexpected keys");
+  same_bits(model->state_dict().at("0.bias")->values(), original.at("0.bias")->values(),
+            "a missing key keeps its value");
+  for (const std::string key : {"0.weight", "2.weight", "2.bias"})
+    same_bits(model->state_dict().at(key)->values(), other->state_dict().at(key)->values(),
+              "non-strict load copies " + key);
+}
+
+// b's dict holds a's own layers in the other order, so each source is the
+// other target and the load must swap them.
+void load_swaps_shared_storage() {
+  nn::manual_seed(91);
+  auto l1 = std::make_shared<nn::Linear>(3, 3), l2 = std::make_shared<nn::Linear>(3, 3);
+  nn::Sequential a{l1, relu, l2}, b{l2, relu, l1};
+  const auto first = snapshot(l1->state_dict()), second = snapshot(l2->state_dict());
+  a.load_state_dict(b.state_dict());
+  same_dicts(l1->state_dict(), second, "the first layer takes the second's values");
+  same_dicts(l2->state_dict(), first, "the second layer takes the first's values");
+}
+
+struct Config {
+  std::string name, optimizer;
+  float lr, momentum = 0, weight_decay = 0;
+  bool nesterov = false;
+  float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+};
+
+const std::vector<Config> &configs() {
+  static const std::vector<Config> all{
+      {"sgd_momentum", "sgd", 0.1f, 0.9f, 0.01f},
+      {"sgd_nesterov", "sgd", 0.1f, 0.9f, 0.0f, true},
+      {"adam", "adam", 0.01f},
+      {"adamw", "adamw", 0.01f, 0.0f, 0.1f},
+  };
+  return all;
+}
+
+std::unique_ptr<nn::Optimizer> make(const Config &c, std::vector<TensorPtr> parameters) {
+  if (c.optimizer == "sgd")
+    return std::make_unique<nn::SGD>(std::move(parameters), c.lr, c.momentum, c.weight_decay, c.nesterov);
+  if (c.optimizer == "adam")
+    return std::make_unique<nn::Adam>(std::move(parameters), c.lr, c.b1, c.b2, c.eps);
+  return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, c.b1, c.b2, c.eps, c.weight_decay);
+}
+
+struct Session {
+  std::unique_ptr<nn::Sequential> model;
+  std::unique_ptr<nn::Optimizer> optim;
+  TensorPtr x = zeros({rows, 4}), y = zeros({rows});
+  TensorPtr loss;
+
+  Session(const Config &c, std::uint64_t seed)
+      : model(classifier(seed)), optim(make(c, model->parameters())),
+        loss(nn::sparse_categorical_crossentropy(model->forward(x), y)) {}
+
+  void feed(int step, const nn::StateDict *batches = nullptr) const {
+    std::vector<float> inputs, labels;
+    if (batches) {
+      const auto all_x = batches->at("x")->values(), all_y = batches->at("y")->values();
+      inputs.assign(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4);
+      labels.assign(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows);
+    } else {
+      std::tie(inputs, labels) = batch(step);
+    }
+    std::copy(inputs.begin(), inputs.end(), x->values().begin());
+    std::copy(labels.begin(), labels.end(), y->values().begin());
+  }
+  template <class Step>
+  std::vector<float> train(Step &step, int first, int last, const nn::StateDict *batches = nullptr) const {
+    std::vector<float> losses;
+    for (int i = first; i < last; ++i) {
+      feed(i, batches);
+      losses.push_back(step());
+    }
+    return losses;
+  }
+  void save(const fs::path &prefix) const {
+    nn::save(model->state_dict(), prefix.string() + ".model.safetensors");
+    nn::save(optim->state_dict(), prefix.string() + ".optim.safetensors");
+  }
+  void load(const fs::path &model_file, const fs::path &optim_file) const {
+    model->load_state_dict(nn::load(model_file));
+    optim->load_state_dict(nn::load(optim_file));
+  }
+  void load(const fs::path &prefix) const {
+    load(prefix.string() + ".model.safetensors", prefix.string() + ".optim.safetensors");
+  }
+};
+
+void same_state(const Session &a, const Session &b, const std::string &what) {
+  same_dicts(a.model->state_dict(), b.model->state_dict(), what + ": model");
+  same_dicts(a.optim->state_dict(), b.optim->state_dict(), what + ": optimizer");
+}
+
+std::vector<float> joined(std::vector<float> a, const std::vector<float> &b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+constexpr int before_save = 3, after_save = 3;
+
+void resume_host_exactly() {
+  for (const auto &c : configs()) {
+    Session whole(c, 41);
+    auto whole_step = whole.optim->compile(whole.loss, options);
+    const auto expected = whole.train(whole_step, 0, before_save + after_save);
+
+    Session first(c, 41);
+    auto first_step = first.optim->compile(first.loss, options);
+    const auto losses = first.train(first_step, 0, before_save);
+    first.save(files / (c.name + ".host"));
+    Session resumed(c, 42);
+    auto resumed_step = resumed.optim->compile(resumed.loss, options);
+    resumed.load(files / (c.name + ".host"));
+    const auto rest = resumed.train(resumed_step, before_save, before_save + after_save);
+    same_bits(joined(losses, rest), expected, c.name + " host losses across a checkpoint");
+    same_state(resumed, whole, c.name + " host state across a checkpoint");
+  }
+}
+
+void resume_resident_exactly() {
+  for (const auto &c : configs()) {
+    Session whole(c, 51);
+    std::vector<float> expected;
+    {
+      auto step = nn::compile_resident(*whole.optim, whole.loss, options);
+      expected = whole.train(step, 0, before_save + after_save);
+      step.download_state();
+    }
+    Session first(c, 51);
+    std::vector<float> losses;
+    {
+      auto step = nn::compile_resident(*first.optim, first.loss, options);
+      losses = first.train(step, 0, before_save);
+      rejects_exactly<std::logic_error>([&] { first.optim->state_dict(); },
+                                        c.name + " saving resident state before download_state()", "Optimizer:");
+      step.download_state();
+      first.save(files / (c.name + ".resident"));
+    }
+    Session resumed(c, 52);
+    resumed.load(files / (c.name + ".resident"));
+    std::vector<float> rest;
+    {
+      auto step = nn::compile_resident(*resumed.optim, resumed.loss, options);
+      rest = resumed.train(step, before_save, before_save + after_save);
+      step.download_state();
+    }
+    same_bits(joined(losses, rest), expected, c.name + " resident losses across a checkpoint");
+    same_state(resumed, whole, c.name + " resident state across a checkpoint");
+  }
+}
+
+nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
+  auto copy = snapshot(dict);
+  change(copy);
+  return copy;
+}
+
+void resident_session_rejects_optimizer_loads() {
+  for (const auto &c : configs()) {
+    Session s(c, 53);
+    const auto dict = edited(s.optim->state_dict(), [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); });
+    {
+      auto step = nn::compile_resident(*s.optim, s.loss, options);
+      s.train(step, 0, 2);
+      step.download_state();
+      const auto model = snapshot(s.model->state_dict());
+      const auto optim = s.optim->state_dict();
+      rejects_exactly<std::logic_error>([&] { s.optim->load_state_dict(dict); },
+                                        c.name + " loading into a live session", "Optimizer:");
+      same_dicts(model, s.model->state_dict(), c.name + " a rejected load leaves the parameters");
+      same_dicts(optim, s.optim->state_dict(), c.name + " a rejected load leaves lr, step and every array");
+    }
+    s.optim->load_state_dict(dict);
+    same_bits(s.optim->state_dict().at("param_groups.0.lr")->values(), std::vector<float>{0.5f},
+              c.name + " loading after the session ends");
+  }
+}
+
+std::vector<std::string> sorted(std::vector<std::string> names) {
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+void optimizer_dict_format() {
+  Session adam(configs()[2], 61);
+  auto step = adam.optim->compile(adam.loss, options);
+  const auto fresh = adam.optim->state_dict();
+  std::vector<std::string> expected{"param_groups.0.params", "param_groups.0.lr", "param_groups.0.betas",
+                                    "param_groups.0.eps", "param_groups.0.weight_decay"};
+  for (int i = 0; i < 4; ++i)
+    for (const std::string name : {"step", "exp_avg", "exp_avg_sq"})
+      expected.push_back("state." + std::to_string(i) + "." + name);
+  check(keys(fresh) == sorted(expected), "Adam's flattened torch.optim keys");
+  same_bits(fresh.at("param_groups.0.params")->values(), std::vector<float>{0, 1, 2, 3},
+            "params lists the parameter indices");
+  for (int i = 0; i < 4; ++i) {
+    const auto prefix = "state." + std::to_string(i) + ".";
+    same_bits(fresh.at(prefix + "step")->values(), std::vector<float>{0}, "step 0 before the first update");
+    check(fresh.at(prefix + "step")->shape.empty(), "the step is rank 0");
+    for (const std::string name : {"exp_avg", "exp_avg_sq"})
+      same_bits(fresh.at(prefix + name)->values(), std::vector<float>(fresh.at(prefix + name)->values().size(), 0.0f),
+                "zero moments before the first update");
+  }
+  same_bits(fresh.at("param_groups.0.betas")->values(), std::vector<float>{0.9f, 0.999f}, "betas");
+  same_bits(fresh.at("param_groups.0.eps")->values(), std::vector<float>{1e-8f}, "eps");
+  same_bits(fresh.at("param_groups.0.lr")->values(), std::vector<float>{0.01f}, "lr");
+  same_bits(fresh.at("param_groups.0.weight_decay")->values(), std::vector<float>{0}, "Adam's weight decay");
+  adam.train(step, 0, 1);
+  const auto saved = adam.optim->state_dict(), at_save = snapshot(saved);
+  same_bits(saved.at("state.3.step")->values(), std::vector<float>{1}, "the step count after one update");
+  adam.train(step, 1, 2);
+  same_dicts(at_save, saved, "a saved dict holds copies that later updates leave alone");
+
+  Session adamw(configs()[3], 62);
+  same_bits(adamw.optim->state_dict().at("param_groups.0.weight_decay")->values(), std::vector<float>{0.1f},
+            "AdamW's weight decay");
+  Session nesterov(configs()[1], 63);
+  const auto sgd = nesterov.optim->state_dict();
+  expected = {"param_groups.0.params", "param_groups.0.lr", "param_groups.0.momentum", "param_groups.0.dampening",
+              "param_groups.0.weight_decay", "param_groups.0.nesterov"};
+  const auto groups = expected;
+  for (int i = 0; i < 4; ++i)
+    expected.push_back("state." + std::to_string(i) + ".momentum_buffer");
+  check(keys(sgd) == sorted(expected), "SGD's flattened torch.optim keys");
+  same_bits(sgd.at("param_groups.0.nesterov")->values(), std::vector<float>{1}, "nesterov is 1");
+  same_bits(sgd.at("param_groups.0.dampening")->values(), std::vector<float>{0}, "dampening is 0");
+  same_bits(sgd.at("param_groups.0.momentum")->values(), std::vector<float>{0.9f}, "momentum");
+  nn::SGD plain(nesterov.model->parameters(), 0.1f);
+  check(keys(plain.state_dict()) == sorted(groups), "SGD without momentum has no state");
+}
+
+void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::StateDict &dict,
+                   const std::string &what) {
+  rejects_exactly<std::invalid_argument>([&] { optim.load_state_dict(dict); }, what,
+                                         "Optimizer::load_state_dict:");
+  same_dicts(before, optim.state_dict(), what + " leaves the state unchanged");
+}
+
+void optimizer_load_rejections() {
+  Session s(configs()[2], 71);
+  auto step = s.optim->compile(s.loss, options);
+  s.train(step, 0, 1);
+  const auto older = s.optim->state_dict();
+  s.train(step, 1, 2);
+  const auto before = s.optim->state_dict();
+  auto rejected = [&](const nn::StateDict &dict, const std::string &what) {
+    rejected_load(*s.optim, before, dict, what);
+  };
+  auto parameters = s.model->parameters();
+  parameters.pop_back();
+  rejected(nn::Adam(parameters, 0.01f).state_dict(), "a dict for three parameters");
+  parameters = s.model->parameters();
+  parameters.push_back(zeros({2}));
+  rejected(nn::Adam(parameters, 0.01f).state_dict(), "a dict for five parameters");
+  auto stateless = nn::Adam(parameters, 0.01f).state_dict();
+  std::erase_if(stateless, [](const auto &entry) { return entry.first.starts_with("state."); });
+  rejected(stateless, "a dict without state for five parameters");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.params"] = tensor({4}, {0, 1, 3, 2}); }),
+           "parameter indices out of order");
+  rejected(edited(older, [](auto &d) { d["state.2.exp_avg"] = zeros({3, 2}); }), "a state array of the wrong shape");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.betas"] = tensor({2}, {0.8f, 0.999f}); }),
+           "different betas");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.betas"] = scalar(0.9f); }), "betas of the wrong shape");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.eps"] = scalar(1e-7f); }), "a different eps");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.weight_decay"] = scalar(0.01f); }),
+           "a weight decay this Adam lacks");
+  rejected(edited(older, [](auto &d) { d["state.1.step"] = scalar(2); }), "unequal step counts");
+  for (float step_count : {2.5f, -1.0f, 3e9f})
+    rejected(edited(older, [&](auto &d) {
+               for (int i = 0; i < 4; ++i) d["state." + std::to_string(i) + ".step"] = scalar(step_count);
+             }),
+             "step " + std::to_string(step_count));
+  rejected(edited(older, [](auto &d) { d.erase("state.1.exp_avg_sq"); }), "partial state");
+  rejected(edited(older, [](auto &d) { d.erase("param_groups.0.eps"); }), "a missing hyperparameter");
+  rejected(edited(older, [](auto &d) { d["state.0.exp_avg"] = d["state.0.exp_avg"] + scalar(0); }),
+           "an expression value");
+  rejected(nn::SGD(s.model->parameters(), 0.01f, 0.9f).state_dict(), "an SGD dict into Adam");
+
+  auto &adam = static_cast<nn::Adam &>(*s.optim);
+  s.optim->load_state_dict(edited(older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); }));
+  check(adam.lr == 0.5f && adam.steps() == 1, "load_state_dict restores lr and the step count");
+  same_dicts(edited(older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); }), s.optim->state_dict(),
+             "load_state_dict restores every state array");
+
+  auto empty = before;
+  std::erase_if(empty, [](const auto &entry) { return entry.first.starts_with("state."); });
+  s.optim->load_state_dict(empty);
+  same_dicts(nn::Adam(s.model->parameters(), 0.01f).state_dict(), s.optim->state_dict(),
+             "a dict without state loads as fresh state");
+  check(adam.steps() == 0, "fresh state has step count 0");
+  Session fresh(configs()[2], 71);
+  fresh.model->load_state_dict(s.model->state_dict());
+  auto fresh_step = fresh.optim->compile(fresh.loss, options);
+  same_bits(s.train(step, 2, 4), fresh.train(fresh_step, 2, 4), "training from loaded fresh state");
+  same_state(s, fresh, "state after training from loaded fresh state");
+
+  Session g(configs()[1], 72);
+  auto sgd_step = g.optim->compile(g.loss, options);
+  g.train(sgd_step, 0, 1);
+  const auto sgd_older = g.optim->state_dict();
+  g.train(sgd_step, 1, 2);
+  const auto sgd_before = g.optim->state_dict();
+  auto sgd_rejected = [&](const std::string &key, float value) {
+    rejected_load(*g.optim, sgd_before, edited(sgd_older, [&](auto &d) { d[key] = scalar(value); }),
+                  "SGD with a different " + key);
+  };
+  sgd_rejected("param_groups.0.momentum", 0.8f);
+  sgd_rejected("param_groups.0.nesterov", 0.0f);
+  sgd_rejected("param_groups.0.dampening", 0.5f);
+  sgd_rejected("param_groups.0.weight_decay", 0.01f);
+  rejected_load(*g.optim, sgd_before, older, "an Adam dict into SGD");
+  auto sgd_empty = sgd_before;
+  std::erase_if(sgd_empty, [](const auto &entry) { return entry.first.starts_with("state."); });
+  g.optim->load_state_dict(sgd_empty);
+  for (const auto &buffer : static_cast<nn::SGD &>(*g.optim).momentum_buffer())
+    same_bits(buffer->values(), std::vector<float>(buffer->values().size(), 0.0f),
+              "a dict without state zeroes the momentum buffers");
+}
+
+class Plain : public nn::Optimizer {
+public:
+  using Optimizer::Optimizer;
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &p, const TensorPtr &g) override {
+    return {{p, p - g}};
+  }
+};
+
+void optimizer_state_dict_timing() {
+  Session s(configs()[2], 81);
+  s.optim->accumulation_steps = 2;
+  auto step = s.optim->compile(s.loss, options);
+  const auto between = s.optim->state_dict();
+  s.train(step, 0, 1);
+  rejects_exactly<std::logic_error>([&] { s.optim->state_dict(); }, "saving mid-accumulation", "Optimizer:");
+  const auto partial = snapshot({{"sum", s.optim->accumulated_gradients().at(0)}});
+  rejects_exactly<std::logic_error>([&] { s.optim->load_state_dict(between); }, "loading mid-accumulation",
+                                    "Optimizer:");
+  check(s.optim->microsteps() == 1, "a rejected load keeps the microstep count");
+  same_dicts(partial, {{"sum", s.optim->accumulated_gradients()[0]}}, "a rejected load keeps the partial sum");
+  s.train(step, 1, 2);
+  same_bits(s.optim->state_dict().at("state.0.step")->values(), std::vector<float>{1},
+            "saving after the accumulated update");
+
+  Plain plain(s.model->parameters());
+  rejects_exactly<std::logic_error>([&] { plain.state_dict(); }, "a custom optimizer's state_dict", "Optimizer:");
+  rejects_exactly<std::logic_error>([&] { plain.load_state_dict({}); }, "a custom optimizer's load_state_dict",
+                                    "Optimizer:");
+
+  const auto ps = s.model->parameters();
+  nn::Adam grouped({{ps[0]}, std::vector<TensorPtr>(ps.begin() + 1, ps.end())}, {0.1f, 0.01f});
+  const auto fresh = s.optim->state_dict();
+  rejects_exactly<std::logic_error>([&] { grouped.state_dict(); }, "saving several parameter groups",
+                                    "Optimizer:");
+  rejects_exactly<std::logic_error>([&] { grouped.load_state_dict(fresh); }, "loading several parameter groups",
+                                    "Optimizer:");
+}
+
+void describe(std::ostream &out, const Config &c) {
+  out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\"" << c.optimizer
+      << "\",\"lr\":" << c.lr << ",\"momentum\":" << c.momentum << ",\"weight_decay\":" << c.weight_decay
+      << ",\"nesterov\":" << (c.nesterov ? "true" : "false") << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
+      << ",\"eps\":" << c.eps << '}';
+}
+
+void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at, int steps) {
+  const auto found = std::find_if(configs().begin(), configs().end(),
+                                  [&](const Config &c) { return c.name == name; });
+  if (found == configs().end()) throw std::invalid_argument("unknown case: " + name);
+  const auto batches = nn::load(dir / "batches.safetensors");
+  const int total = resume_at + 2 * steps;
+  check(batches.at("x")->shape == std::vector<int>{total, rows, 4} &&
+            batches.at("y")->shape == std::vector<int>{total, rows},
+        "batches.safetensors holds x [steps, rows, 4] and y [steps, rows]");
+
+  Session resumed(*found, 1001);
+  auto step = resumed.optim->compile(resumed.loss, options);
+  resumed.load(dir / "torch.model.safetensors", dir / "torch.optim.safetensors");
+  const auto resume = resumed.train(step, resume_at, resume_at + steps, &batches);
+  resumed.save(dir / "intellect");
+  const auto more = resumed.train(step, resume_at + steps, total, &batches);
+  resumed.save(dir / "continued");
+
+  Session fresh(*found, 1002);
+  auto fresh_step = fresh.optim->compile(fresh.loss, options);
+  fresh.train(fresh_step, 0, 2, &batches);
+  fresh.load(dir / "initial.model.safetensors", dir / "torch.fresh.optim.safetensors");
+  const auto from_start = fresh.train(fresh_step, 0, steps, &batches);
+  fresh.save(dir / "fresh");
+  nn::save({{"resume", tensor({steps}, resume)}, {"continue", tensor({steps}, more)},
+            {"fresh", tensor({steps}, from_start)}},
+           dir / "losses.safetensors");
+}
+
+struct BuiltModule {
+  std::shared_ptr<nn::Module> module;
+  std::function<TensorPtr(const nn::StateDict &)> forward;
+};
+
+template <class M, class... Args> BuiltModule built(Args &&...args) {
+  auto module = std::make_shared<M>(std::forward<Args>(args)...);
+  return {module, [module](const nn::StateDict &in) {
+            return module->forward(in.at(in.contains("ids") ? "ids" : "input"));
+          }};
+}
+
+BuiltModule attention(std::shared_ptr<nn::MultiheadAttention> module, bool is_causal = false) {
+  return {module, [module, is_causal](const nn::StateDict &in) {
+            const bool self = in.contains("input");
+            return module->forward(in.at(self ? "input" : "query"), in.at(self ? "input" : "key"),
+                                   in.at(self ? "input" : "value"),
+                                   in.contains("attn_mask") ? in.at("attn_mask") : nullptr, is_causal);
+          }};
+}
+
+const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_cases() {
+  static const std::vector<std::pair<std::string, std::function<BuiltModule()>>> cases{
+      {"embedding", [] { return built<nn::Embedding>(1000, 64); }},
+      {"layer_norm", [] { return built<nn::LayerNorm>(8); }},
+      {"layer_norm_two_axes", [] { return built<nn::LayerNorm>(std::vector<int>{4, 5}, 1e-3f); }},
+      {"layer_norm_no_bias", [] { return built<nn::LayerNorm>(6, 1e-5f, true, false); }},
+      {"layer_norm_no_affine", [] { return built<nn::LayerNorm>(6, 1e-5f, false); }},
+      {"rms_norm", [] { return built<nn::RMSNorm>(8); }},
+      {"rms_norm_two_axes", [] { return built<nn::RMSNorm>(std::vector<int>{4, 5}, 1e-3f); }},
+      {"rms_norm_no_affine", [] { return built<nn::RMSNorm>(6, std::nullopt, false); }},
+      {"sequential", [] {
+         return built<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+             std::make_shared<nn::Embedding>(50, 8), std::make_shared<nn::LayerNorm>(8),
+             std::make_shared<nn::Linear>(8, 8), std::make_shared<nn::RMSNorm>(8)});
+       }},
+      {"activations", [] {
+         return built<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+             std::make_shared<nn::Linear>(4, 8), [](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); },
+             std::make_shared<nn::Linear>(8, 8), nn::gelu, std::make_shared<nn::Linear>(8, 3)});
+       }},
+      {"attention", [] { return attention(std::make_shared<nn::MultiheadAttention>(32, 4)); }},
+      {"attention_cross", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 4)); }},
+      {"attention_batch_first_mask",
+       [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2, 0.0f, true, true)); }},
+      {"attention_causal", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2), true); }},
+      {"attention_no_bias", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2, 0.0f, false)); }},
+      {"attention_eval", [] {
+         auto module = std::make_shared<nn::MultiheadAttention>(8, 2, 0.5f);
+         module->eval();
+         return attention(module);
+       }},
+      {"attention_no_keys", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2)); }},
+      {"attention_no_queries", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2)); }},
+  };
+  return cases;
+}
+
+void module_worker(const fs::path &dir) {
+  std::uint64_t seed = 100;
+  for (const auto &[name, make] : module_cases()) {
+    nn::manual_seed(seed++);
+    const auto [module, forward] = make();
+    const auto in = nn::load(dir / (name + ".in.safetensors"));
+    nn::StateDict out, parameters;
+    for (const auto &[key, value] : snapshot(module->state_dict())) out["init." + key] = value;
+    for (const auto &[key, value] : in)
+      if (key.starts_with("param.")) parameters[key.substr(6)] = value;
+    module->load_state_dict(parameters);
+    const auto y = forward(in);
+    auto named = module->named_parameters();
+    for (const std::string input : {"input", "query", "key", "value"})
+      if (in.contains(input)) named.emplace_back(input, in.at(input));
+    std::vector<TensorPtr> wanted;
+    for (const auto &[key, tensor] : named) wanted.push_back(tensor);
+    const auto grads = gradients(sum(y * in.at("upstream")), wanted);
+    out["output"] = tensor(y->shape, run(y));
+    for (size_t i = 0; i < named.size(); ++i)
+      out["grad." + named[i].first] = tensor(named[i].second->shape, run(grads[i]));
+    nn::save(out, dir / (name + ".out.safetensors"));
+  }
+}
+
+void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
+  const auto batches = nn::load(dir / "batches.safetensors");
+  check(batches.at("x")->shape == std::vector<int>{steps, rows, 4} &&
+            batches.at("y")->shape == std::vector<int>{steps, rows},
+        "batches.safetensors holds x [steps, rows, 4] and y [steps, rows]");
+  nn::manual_seed(71);
+  nn::Sequential model{std::make_shared<nn::Linear>(4, 8), relu, std::make_shared<nn::Dropout>(p),
+                       std::make_shared<nn::Linear>(8, 3)};
+  const auto initial = snapshot(model.state_dict());
+  nn::save(initial, dir / "initial.model.safetensors");
+  auto x = zeros({rows, 4}), y = zeros({rows});
+  auto feed = [&](int step) {
+    const auto all_x = batches.at("x")->values(), all_y = batches.at("y")->values();
+    std::copy(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4, x->values().begin());
+    std::copy(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows, y->values().begin());
+  };
+  auto mask_of = [](const TensorPtr &root) {
+    const auto masks = resampled(root);
+    check(masks.size() == 1, "the model reads one dropout mask");
+    return masks[0];
+  };
+  auto computed = [](const TensorPtr &value) {
+    return tensor(value->shape, Kernel::compile(value, options).run());
+  };
+
+  feed(0);
+  const auto logits = model.forward(x);
+  const auto loss = nn::sparse_categorical_crossentropy(logits, y);
+  const auto mask = mask_of(logits);
+  nn::StateDict forward{{"logits", computed(logits)}, {"mask", tensor(mask->shape, copied(mask))}};
+  const auto named = model.named_parameters();
+  const auto grads = gradients(loss, model.parameters());
+  for (size_t i = 0; i < named.size(); ++i)
+    forward["grad." + named[i].first] = computed(grads[i]);
+  nn::save(forward, dir / "forward.safetensors");
+
+  for (const bool resident : {false, true}) {
+    model.load_state_dict(initial);
+    const auto step_loss = nn::sparse_categorical_crossentropy(model.forward(x), y);
+    const auto step_mask = mask_of(step_loss);
+    nn::SGD sgd(model.parameters(), lr);
+    std::vector<float> losses, masks;
+    auto train = [&](auto &step) {
+      for (int k = 0; k < steps; ++k) {
+        feed(k);
+        losses.push_back(step());
+        const auto used = copied(step_mask);
+        masks.insert(masks.end(), used.begin(), used.end());
+      }
+    };
+    if (resident) {
+      auto step = nn::compile_resident(sgd, step_loss, options);
+      train(step);
+      step.download_state();
+    } else {
+      auto step = sgd.compile(step_loss, options);
+      train(step);
+    }
+    const std::string name = resident ? "resident" : "host";
+    nn::save({{"loss", tensor({steps}, losses)}, {"mask", tensor({steps, rows, 8}, masks)}},
+             dir / (name + ".safetensors"));
+    nn::save(model.state_dict(), dir / (name + ".model.safetensors"));
+  }
+
+  model.load_state_dict(initial);
+  model.eval();
+  feed(0);
+  nn::save({{"logits", computed(model.forward(x))}}, dir / "eval.safetensors");
+
+  nn::manual_seed(72);
+  nn::MultiheadAttention attention(8, 2, p);
+  nn::save(snapshot(attention.state_dict()), dir / "attention.model.safetensors");
+  const auto in = nn::load(dir / "attention.in.safetensors");
+  const auto input = in.at("input");
+  const auto attended = attention.forward(input, input, input);
+  const auto weights_mask = mask_of(attended);
+  nn::StateDict result{{"output", computed(attended)}, {"mask", tensor(weights_mask->shape, copied(weights_mask))}};
+  auto wanted = attention.named_parameters();
+  wanted.emplace_back("input", input);
+  std::vector<TensorPtr> targets;
+  for (const auto &[name, target] : wanted) targets.push_back(target);
+  const auto attention_grads = gradients(sum(attended * in.at("upstream")), targets);
+  for (size_t i = 0; i < wanted.size(); ++i)
+    result["grad." + wanted[i].first] = computed(attention_grads[i]);
+  nn::save(result, dir / "attention.safetensors");
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    fs::path root, dir, dropout_dir;
+    std::string compiler, worker;
+    int resume_at = 0, steps = 0;
+    bool list = false, module_list = false, modules = false;
+    float p = -1, lr = 0;
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (i + 1 < argc && arg == "--work-root") root = argv[++i];
+      else if (i + 1 < argc && arg == "--cc") compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--pytorch-worker") worker = argv[++i];
+      else if (i + 1 < argc && arg == "--dir") dir = argv[++i];
+      else if (i + 1 < argc && arg == "--resume-at") resume_at = std::stoi(argv[++i]);
+      else if (i + 1 < argc && arg == "--steps") steps = std::stoi(argv[++i]);
+      else if (i + 1 < argc && arg == "--dropout-worker") dropout_dir = argv[++i];
+      else if (i + 1 < argc && arg == "--p") p = std::stof(argv[++i]);
+      else if (i + 1 < argc && arg == "--lr") lr = std::stof(argv[++i]);
+      else if (arg == "--list") list = true;
+      else if (arg == "--module-list") module_list = true;
+      else if (arg == "--module-worker") modules = true;
+      else throw std::invalid_argument("unknown/incomplete argument: " + arg);
+    }
+    if (list) {
+      std::cout << '[';
+      for (size_t i = 0; i < configs().size(); ++i) {
+        if (i) std::cout << ',';
+        describe(std::cout, configs()[i]);
+      }
+      std::cout << ']' << std::endl;
+      return 0;
+    }
+    if (module_list) {
+      std::cout << '[';
+      for (size_t i = 0; i < module_cases().size(); ++i)
+        std::cout << (i ? "," : "") << '"' << module_cases()[i].first << '"';
+      std::cout << ']' << std::endl;
+      return 0;
+    }
+    check(!root.empty() && !compiler.empty(), "required test arguments --work-root and --cc");
+    root = fs::absolute(root);
+    fs::remove_all(root);
+    files = root / "files";
+    fs::create_directories(files);
+    options = CompileOptions{Device::cpu()};
+    options.native.compiler = compiler;
+    options.native.work_root = root / "jit";
+    if (modules) {
+      check(!dir.empty(), "--module-worker needs --dir");
+      module_worker(dir);
+      fs::remove_all(root);
+      return 0;
+    }
+    if (!worker.empty()) {
+      check(!dir.empty() && resume_at > 0 && steps > 0, "--pytorch-worker needs --dir, --resume-at and --steps");
+      pytorch_worker(worker, dir, resume_at, steps);
+      fs::remove_all(root);
+      return 0;
+    }
+    if (!dropout_dir.empty()) {
+      check(p >= 0 && lr > 0 && steps > 0, "--dropout-worker needs --p, --lr and --steps");
+      dropout_worker(dropout_dir, p, lr, steps);
+      fs::remove_all(root);
+      return 0;
+    }
+    file_round_trip();
+    file_accepts_valid_layouts();
+    file_rejections();
+    files_stream_their_data();
+    failed_save_keeps_the_old_file();
+    key_names_and_order();
+    sequential_callables();
+    training_modes();
+    resampled_inputs();
+    dropout_values();
+    dropout_training();
+    linear_values();
+    normal_values();
+    embedding_values();
+    layer_norm_values();
+    rms_norm_values();
+    attention_values();
+    module_round_trip();
+    load_is_in_place();
+    strict_and_atomic_loads();
+    load_swaps_shared_storage();
+    optimizer_dict_format();
+    optimizer_load_rejections();
+    optimizer_state_dict_timing();
+    resume_host_exactly();
+    resume_resident_exactly();
+    resident_session_rejects_optimizer_loads();
+    fs::remove_all(root);
+    std::cout << "Modules and state dicts: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "Module failure after " << checks << " checks: " << e.what() << '\n';
+    return 1;
+  }
+}

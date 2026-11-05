@@ -18,7 +18,8 @@ output on every run. The explicit synchronous resident API does not change that
 host behavior.
 
 FMA, Tensor Cores and matmul tile sizes other than 16x16x16 are outside this
-work. Reassociated reductions exist only as tree sum/mean stages.
+work. Reassociated reductions exist only as tree sum/mean stages and the sums
+of `Fast` row groups.
 
 ## Graph optimization versus schedules
 
@@ -39,11 +40,15 @@ setting makes host input values resident. The schedule modes are:
 - `Default`: fuses eligible direct matmul bias epilogues, single-consumer
   elementwise reduction inputs, and same-shape reduction epilogues. On C and LLVM,
   eligible 2D matmul output blocks take priority over bias fusion, leaving the
-  add separate. On CUDA, it selects the strict tile for large ordinary 2D matmuls
-  and exact tree reductions for min/max. Nonempty strict sums and means with few
-  outputs use 32-thread blocks on any reduction axis. Assembly stays scalar. Results match
-  `Baseline` bit for bit.
-- `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
+  add separate. On CUDA, it runs [row groups](#cuda-row-groups) such as layer
+  normalization and softmax in one launch each, selects the strict tile for large
+  ordinary 2D matmuls and for those of at least 32 output rows and columns that
+  read a transposed operand, and exact
+  tree reductions for min/max. Nonempty strict sums and means with few outputs
+  use 32-thread blocks on any reduction axis. Assembly stays scalar. Results
+  match `Baseline` bit for bit.
+- `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
+  [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
   256-thread scalar path, including a `[64,16]` axis-1 sum; it does not inherit
@@ -109,7 +114,8 @@ stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=16x16x16 comput
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
-gather or scatter-add (different from `value` only when fused), the destination buffer, the exact
+gather or scatter-add (different from `value` only when fused; empty for a CUDA
+row group, which evaluates its reductions itself), the destination buffer, the exact
 sorted buffers it reads, its `StageSchedule` and a `reason`. The reason says
 why a stage is scalar:
 
@@ -124,10 +130,13 @@ why a stage is scalar:
 | `batched matmul awaits measured tile crossover` | rank > 2 operands |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
+| `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
+| `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
+| `row group with tree sums` | a `Fast` CUDA row group |
 
 A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -188,6 +197,13 @@ policy, including the separate 1,024-output scalar cutoff.
 CPU backends retain prologue fusion without this CUDA Default cost guard, and
 `Fast` skips it except for the permute rule below.
 
+On CUDA, a prologue whose input would be a [row group](#cuda-row-groups) of two
+or more reductions stores that input as a row stage instead, as for the
+all-element sum of a cross-entropy loss: the group takes one launch, where its
+reductions stored separately would take at least three with the prologue. With
+one reduction both take two launches and the prologue stores only per-row
+values, so it keeps priority.
+
 Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
 producer joins the prologue as an index remap. On CUDA, a reduction without a
 tree schedule gives neighboring outputs to neighboring threads, so it copies a
@@ -221,6 +237,9 @@ is still division, not multiplication by a reciprocal. Baseline remains unchange
 The fused result replaces the reduction's scratch buffer. This removes a launch
 when the epilogue previously had its own stage; when it previously ran inside a
 broadcast consumer, launch count stays the same and repeated row work is removed.
+On CUDA a broadcast consumer such as `x / sqrt(mean(x, {-1}, true) + eps)` joins
+the reduction in a [row group](#cuda-row-groups) instead, when the row is 32 to
+4096 elements long.
 Scalar reductions and CUDA tree reductions support these epilogues. In a tree,
 only the final result lane evaluates the epilogue after all partials are combined.
 Explicit CPU output blocks and shared-staged CUDA reductions remain unfused.
@@ -230,14 +249,96 @@ for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
 Baseline; Fast explicitly permits reassociated CUDA sums/means in the loss,
 gradients and updates. See [resident training](resident-training.md) for an example.
 
+## CUDA row groups
+
+On CUDA, `Default` and `Fast` run a row computation such as layer
+normalization, softmax, log-softmax, `logsumexp` or the row part of a
+cross-entropy loss in one launch. A row group is a stage that evaluates its
+per-row reductions itself instead of reading them from buffers:
+`ScheduleKind::CudaRow` under `Default`, and `ScheduleKind::CudaTreeRow`, which
+reassociates its sums, under `Fast`. `row_group` in `compiler/schedule.hpp` decides
+legality for selection, validation and rendering alike:
+
+- Every reduction in the group reduces the last axis of one operand shape
+  `[lead..., C]` with `keepdims`, at rank 2 or more, with at least one row and
+  32 <= C <= 4096. Only C = 256 and 512 were measured, in a prototype of this
+  kernel; the named constants `cuda_row_min_columns` and
+  `cuda_row_max_columns` bound an unmeasured envelope around them.
+- Every other value the stage computes is unary, binary, a comparison or
+  `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
+  reduction, matmul, gather or scatter-add inside the stage ends the group.
+- The group reads inputs, constants, stored values, and `reshape` or `permute`
+  views of inputs or stored values, at any broadcast shape. A row group
+  therefore reads only its own row of anything it computes.
+- A group holds two or more reductions, or writes the full `[lead..., C]`
+  shape. One reduction with a per-row result, such as
+  `sqrt(mean(x, {-1}, true) + eps)`, keeps its
+  [reduction epilogue](#reduction-epilogues).
+
+Selection starts with every eligible reduction inside a group. Each reduction's
+pass evaluates its operand again from the stage's inputs, so a group's work and
+source grow with the square of its reductions: a legal group with more than
+four (`cuda_row_max_reductions`) stores its earliest reduction in dependency
+order until it fits. Norm, softmax, log-softmax and `logsumexp` need two, so
+three stacked norms and a softmax keep the last norm and the softmax. A stage
+that is not a legal group yields a [prologue](#reduction-prologues) when that
+forms a group, and otherwise stores the reductions whose operand shape differs
+from that of its latest reduction in graph order, such as a `[R,128]` row sum
+added into a `[R,256]` softmax, or all of its reductions when none differs. The
+graph is partitioned again until every stage passes. A reduction that another
+stage also reads is stored and read from its buffer, as in training graphs
+whose backward pass reuses the forward mean.
+
+A row stage launches one block per row with `reduction_chunk` threads, the next
+power of two at or above C from 32 to 256, and no dynamic shared memory. For
+each reduction in dependency order, all threads write its operand row to a
+static shared buffer. In a `CudaRow` stage, thread 0 then sums the row in index
+order with the scalar schedule's operations: sums and means start at +0 and add
+with `__fadd_rn`, and means divide by the count as a constant division. In a
+`CudaTreeRow` stage, each thread sums its strided columns from +0 and the block
+adds the partials in the [tree reduction](cuda.md#tree-reductions)'s fixed
+order, so sums and means round differently from `Baseline` and repeat bit for
+bit. In both kinds, min/max fold across the block as a tree reduction does:
+every thread seeds with the first term, folds its strided columns while
+tracking the column of its selection, and the block combines the partials with
+the tree's exact rule, so the first NaN and the later of tied terms, signed
+zeros included, win as in the sequential fold. Per-row values are
+computed once per pass, before the column loop; each pass evaluates its
+operand again from the stage's inputs rather than keeping it in shared memory.
+`Default` results match `Baseline` bit for bit.
+
+`kernel_analysis --cuda --size 256` reports these launch counts:
+
+| Case | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| norm | 5 | 1 | 1 |
+| attention | 8 | 3 | 3 |
+| attention_exp_log_softmax | 9 | 3 | 3 |
+| loss | 7 | 2 | 2 |
+
+An explicit plan may give a legal row group either row kind and set its
+`reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty
+and other fields stay zero.
+`validate_plan` rejects a row schedule on any other backend, on a stage that is
+not a legal group or holds no unstored reduction, and the reverse: an unstored
+reduction inside a stage without a row schedule.
+
 ## Strict tiled matmul
 
 `Default` tiles a CUDA matmul stage automatically only when both operands are
-ordinary 2D matrices with M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27.
-Smaller, batched and broadcast matmuls stay scalar with a reason. The tile
-also reads a transposed operand in place, such as `k` in
+ordinary 2D matrices and either M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27,
+or M >= 32, N >= 32 and the matmul can read a transposed operand in place.
+Batched, broadcast and other smaller matmuls stay scalar with a reason. Only
+the tile reads a transposed operand in place, such as `k` in
 `matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
-([shape operations](operations.md#shape-operations)).
+([shape operations](operations.md#shape-operations)). Taking the tile below
+the size threshold saves that copy's launch, for example before attention's
+`QK^T`. It was measured only for square attention at N = 32 to 256 with K = N,
+on an RTX 5070, where the tile ran no slower than the copy and a scalar
+`QK^T`; the named constant `cuda_transposed_tile_min_extent` keeps smaller
+outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
+transpose that is copied anyway, such as one with two consumers, leaves its
+matmul under the size threshold.
 
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
@@ -482,7 +583,8 @@ generated.launches = std::move(code.launches);
 and `default-reuse`; see [kernel analysis](kernel-analysis.md).
 
 Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC Release) with
-`kernel_analysis --cuda --size 512`, 100 interleaved samples. Values are
+`kernel_analysis --cuda --size 512`, 100 interleaved samples, before
+[row groups](#cuda-row-groups) replaced these Default and Fast plans. Values are
 device-resident GPU execution medians in ms:
 
 | Case | Baseline | Default | Fast |
@@ -903,8 +1005,10 @@ legality from recorded shapes, stage/launch identity, counts and rotation order.
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
 three older policies; reduction schedules need `--schedule reductions` or an
 explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
-artifacts. `python tests/examples/test_cuda_bench.py --unit-tests` runs artifact and
-freshness controls without a GPU.
+artifacts. `tools.benchmark_validator` runs the artifact and freshness controls
+without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
+The CUDA corpus must cover every name in `tests/support/numeric_case_names.txt`,
+not just the names its own rows contain.
 
 ### Saved captures and bare results
 

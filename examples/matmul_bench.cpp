@@ -11,6 +11,7 @@
 #include <exception>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -118,6 +119,11 @@ int main(int argc, char **argv) {
     std::vector<Kernel> kernels;
 #endif
     std::vector<std::vector<float>> outputs;
+    // These binary fractions accumulate exactly for every supported size.
+    const auto correct = [&](const std::vector<float> &output) {
+      return std::all_of(output.begin(), output.end(),
+                         [&](float value) { return value == static_cast<float>(size) * 0.125f; });
+    };
     std::cout << "Preparing " << thread_count << " workers for " << size << "x"
               << size << " float32 matmuls (C backend)..." << std::endl;
     for (int worker = 0; worker < thread_count && !stopped; ++worker) {
@@ -134,10 +140,10 @@ int main(int argc, char **argv) {
         kernels.back().run_into(outputs.back());
       if (stopped)
         return 0;
-      // These binary fractions accumulate exactly for every supported size.
-      for (float value : outputs.back())
-        if (value != static_cast<float>(size) * 0.125f)
-          throw std::runtime_error("warm-up matmul produced an incorrect result");
+      if (!correct(outputs.back()))
+        throw std::runtime_error("warm-up matmul produced an incorrect result");
+      // NaN makes the check after the timed run fail if no timed call writes.
+      std::fill(outputs.back().begin(), outputs.back().end(), std::numeric_limits<float>::quiet_NaN());
     }
     if (stopped)
       return 0;
@@ -198,6 +204,10 @@ int main(int argc, char **argv) {
     for (const auto &error : errors)
       if (error)
         std::rethrow_exception(error);
+    for (int worker = 0; worker < thread_count; ++worker)
+      if (progress[worker].completed.load() != 0 && !correct(outputs[worker]))
+        throw std::runtime_error("timed matmul produced an incorrect result");
+    std::cout << "Timed results verified.\n";
   } catch (const std::exception &e) {
     std::cerr << "matmul_bench: " << e.what() << '\n';
     return 1;

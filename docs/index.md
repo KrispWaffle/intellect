@@ -23,7 +23,8 @@ using intellect in a C++ project, or jump to the [API reference](api.md).
 - **[Function JIT](api.md#function-jit):** trace a function and reuse compiled
   kernels for later calls with the same input shapes.
 - **[Gradients and training](api.md#gradients-and-training):** differentiate
-  expressions and update model parameters with optimizers.
+  expressions, collect parameters in modules, update them with optimizers, and
+  save checkpoints PyTorch can load.
 - **[Resident training](resident-training.md):** compile a shared training
   program and keep parameters and optimizer state on the device.
 - **[Source generation](api.md#source-generation):** emit code and inspect its

@@ -1,17 +1,23 @@
 #include "frontend/nn.hpp"
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
+#include "runtime/program.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
+#include <numbers>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <typeinfo>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace nn {
 namespace {
@@ -32,6 +38,36 @@ TensorPtr scalar_array(float value) {
 bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
 }
+
+double unit_above_zero() {
+  return static_cast<double>((generator()() >> 11) + 1) * 0x1p-53;
+}
+
+std::vector<int> checked_normalized_axes(const char *op, const TensorPtr &x,
+                                 const std::vector<int> &normalized_shape,
+                                 std::initializer_list<TensorPtr> parameters) {
+  if (!x)
+    throw std::invalid_argument(std::string(op) + ": input is null");
+  const size_t rank = normalized_shape.size();
+  if (rank == 0 || x->shape.size() < rank ||
+      !std::equal(normalized_shape.begin(), normalized_shape.end(), x->shape.end() - rank))
+    throw std::invalid_argument(std::string(op) + ": input " + shape_to_str(x->shape) +
+                                " does not end in normalized_shape " +
+                                shape_to_str(normalized_shape));
+  for (const auto &parameter : parameters)
+    if (parameter && parameter->shape != normalized_shape)
+      throw std::invalid_argument(std::string(op) + ": weight and bias must have shape " +
+                                  shape_to_str(normalized_shape) + ", not " +
+                                  shape_to_str(parameter->shape));
+  std::vector<int> axes;
+  for (int axis = -static_cast<int>(rank); axis < 0; axis++)
+    axes.push_back(axis);
+  return axes;
+}
+
+float bias_correction(float b, int t) {
+  return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
+}
 } // namespace
 
 void manual_seed(std::uint64_t seed) { generator().seed(seed); }
@@ -44,6 +80,18 @@ TensorPtr uniform(std::vector<int> shape, float low, float high) {
 }
 
 TensorPtr rand(std::vector<int> shape) { return uniform(std::move(shape)); }
+
+TensorPtr normal(std::vector<int> shape, float mean, float std) {
+  if (!(std >= 0.0f))
+    throw std::invalid_argument("normal: std must be nonnegative");
+  std::vector<float> values(checked_numel(shape));
+  const double two_pi = 6.283185307179586;
+  for (float &value : values) {
+    const double radius = std::sqrt(-2.0 * std::log(unit_above_zero()));
+    value = static_cast<float>(mean + std * radius * std::cos(two_pi * unit_above_zero()));
+  }
+  return tensor(std::move(shape), std::move(values));
+}
 
 TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
   if (shape.size() < 2)
@@ -107,12 +155,80 @@ TensorPtr silu(const TensorPtr &x) {
   return x * sigmoid(x);
 }
 
+TensorPtr gelu(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("gelu: input is null");
+  // PyTorch multiplies by 1/sqrt(2) instead of dividing by sqrt(2).
+  auto scaled = x * tensor(std::numbers::sqrt2_v<float> / 2);
+  return x * tensor(0.5f) * (tensor(1.0f) + erf(scaled));
+}
+
 TensorPtr gelu_tanh(const TensorPtr &x) {
   if (!x)
     throw std::invalid_argument("gelu_tanh: input is null");
   const float sqrt_2_over_pi = 0.7978845608f;
   auto inner = tensor(sqrt_2_over_pi) * (x + tensor(0.044715f) * (x * x * x));
   return tensor(0.5f) * x * (tensor(1.0f) + tanh(inner));
+}
+
+TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
+  if (!x)
+    throw std::invalid_argument("leaky_relu: input is null");
+  // Scaling by the selected factor makes the gradient upstream * negative_slope,
+  // as in PyTorch. where(x > 0, x, negative_slope * x) would add the +0 that the
+  // unselected branch receives, which loses a -0 gradient.
+  return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
+}
+
+TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                     const TensorPtr &weight, const TensorPtr &bias, float eps) {
+  const auto axes = checked_normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
+  // Shifting by an element of the row first makes a constant row center to
+  // exactly 0, as PyTorch's kernel does, where x - mean(x) would leave its
+  // rounding times 1/sqrt(eps). The result does not depend on the shift. A row
+  // whose range overflows is not shifted, since x - max would overflow too. max
+  // rejects an empty row, and an empty x needs no shift.
+  TensorPtr shifted = x;
+  if (x->numel != 0) {
+    const auto top = detach(max(x, axes, true));
+    const auto finite_range =
+        less(top - detach(min(x, axes, true)), tensor(std::numeric_limits<float>::infinity()));
+    shifted = x - where(finite_range, top, tensor(0.0f));
+  }
+  auto centered = shifted - mean(shifted, axes, true);
+  auto y = centered / sqrt(mean(centered * centered, axes, true) + tensor(eps));
+  if (weight)
+    y = y * weight;
+  return bias ? y + bias : y;
+}
+
+TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                   const TensorPtr &weight, std::optional<float> eps) {
+  const auto axes = checked_normalized_axes("rms_norm", x, normalized_shape, {weight});
+  const float e = eps.value_or(std::numeric_limits<float>::epsilon());
+  auto y = x / sqrt(mean(x * x, axes, true) + tensor(e));
+  return weight ? y * weight : y;
+}
+
+TensorPtr dropout(const TensorPtr &x, float p, bool training) {
+  if (!x)
+    throw std::invalid_argument("dropout: input is null");
+  if (!(p >= 0.0f && p <= 1.0f))
+    throw std::invalid_argument("dropout: p must be in [0, 1], not " + std::to_string(p));
+  if (!training || p == 0.0f)
+    return x;
+  if (p == 1.0f)
+    return x * tensor(0.0f);
+  // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
+  // float32 first.
+  const float scale = 1.0f / static_cast<float>(1.0 - p);
+  auto mask = zeros(x->shape);
+  mask->resample = [p, scale](std::span<float> values) {
+    for (float &value : values)
+      value = unit() < p ? 0.0f : scale;
+  };
+  mask->resample(mask->values());
+  return x * mask;
 }
 
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
@@ -235,6 +351,19 @@ void StepState::restore_host_checkpoint() {
   host_current_ = true;
 }
 
+void StepState::check_host_writable() const {
+  check_owner();
+  if (pending_)
+    throw std::logic_error("Optimizer: an update is pending");
+}
+
+void StepState::check_host_readable() const {
+  check_host_writable();
+  if (resident_ && !host_current_)
+    throw std::logic_error("Optimizer: the host state is not the resident session's; call "
+                           "download_state() to export the session");
+}
+
 void StepState::release_resident() noexcept {
   if (!resident_) return;
   rollback();
@@ -283,6 +412,33 @@ public:
   }
   // Whether the pending call applies the update rather than only accumulating.
   bool updating() const noexcept { return next_microsteps == 0; }
+  // State dicts hold the state between updates. Accumulated gradients are not
+  // part of it, as PyTorch keeps them in .grad.
+  void check_saveable() const {
+    check_host_readable();
+    check_one_group();
+    check_between_updates();
+  }
+  void check_loadable() const {
+    if (resident())
+      throw std::logic_error("Optimizer: a resident session owns this state; destroy the session, "
+                             "load, then compile a new one");
+    check_host_writable();
+    check_one_group();
+    check_between_updates();
+  }
+  // The dict format has one param_groups entry, so it cannot hold per-group rates.
+  void check_one_group() const {
+    if (rates.size() != 1)
+      throw std::logic_error("Optimizer: state dicts support one parameter group, not " +
+                             std::to_string(rates.size()));
+  }
+  void check_between_updates() const {
+    if (microsteps != 0)
+      throw std::logic_error("Optimizer: state dicts are saved and loaded between updates, not after " +
+                             std::to_string(microsteps) + " of " + std::to_string(accumulation) +
+                             " accumulation steps");
+  }
   std::vector<float> rates;
   // 1 on the call that updates, 0 on calls that only accumulate.
   TensorPtr apply = scalar_array(1.0f);
@@ -322,6 +478,125 @@ private:
   void on_prepare() override { check_owner(); before(); }
 };
 
+struct OptimizerLayout {
+  std::vector<std::pair<std::string, const std::vector<TensorPtr> *>> arrays;
+  bool has_step_count = false;
+  StateDict compiled_hyperparameters;
+};
+
+const std::string group_key = "param_groups.0.";
+
+std::string state_key(size_t parameter, const std::string &name) {
+  return "state." + std::to_string(parameter) + "." + name;
+}
+
+std::string format(std::span<const float> values) {
+  std::ostringstream out;
+  out.precision(9);
+  for (size_t i = 0; i < values.size(); ++i)
+    out << (i ? ", " : "") << values[i];
+  return values.size() == 1 ? out.str() : "[" + out.str() + "]";
+}
+
+// PyTorch's param_groups[0]["params"], which records how many parameters a
+// dict covers even before any state exists.
+TensorPtr parameter_indices(size_t count) {
+  std::vector<float> indices(count);
+  for (size_t i = 0; i < count; ++i)
+    indices[i] = static_cast<float>(i);
+  return tensor({static_cast<int>(count)}, std::move(indices));
+}
+
+StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
+                         float lr, int steps) {
+  StateDict dict = layout.compiled_hyperparameters;
+  dict[group_key + "lr"] = scalar_array(lr);
+  dict[group_key + "params"] = parameter_indices(parameters.size());
+  for (size_t i = 0; i < parameters.size(); ++i) {
+    if (layout.has_step_count)
+      dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
+    for (const auto &[name, arrays] : layout.arrays) {
+      const auto values = (*arrays)[i]->values();
+      dict[state_key(i, name)] = tensor((*arrays)[i]->shape, std::vector<float>(values.begin(), values.end()));
+    }
+  }
+  return dict;
+}
+
+struct LoadedOptimizer {
+  float lr;
+  int steps;
+};
+
+LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
+                               const StateDict &dict) {
+  const std::string who = "Optimizer::load_state_dict";
+  const bool has_state = std::any_of(dict.begin(), dict.end(),
+                                     [](const auto &entry) { return entry.first.starts_with("state."); });
+  std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}},
+                                                 {group_key + "params", {static_cast<int>(parameters.size())}}};
+  for (const auto &[key, value] : layout.compiled_hyperparameters)
+    shapes[key] = value->shape;
+  for (size_t i = 0; has_state && i < parameters.size(); ++i) {
+    if (layout.has_step_count) shapes[state_key(i, "step")] = {};
+    for (const auto &entry : layout.arrays)
+      shapes[state_key(i, entry.first)] = parameters[i]->shape;
+  }
+  for (const auto &entry : dict)
+    if (!shapes.contains(entry.first))
+      throw std::invalid_argument(who + ": unexpected key " + entry.first);
+  std::map<std::string, std::span<const float>> values;
+  for (const auto &[key, shape] : shapes) {
+    const auto found = dict.find(key);
+    if (found == dict.end())
+      throw std::invalid_argument(who + ": missing key " + key +
+                                  (key.starts_with("state.") ? "; state must be complete, or absent for fresh state" : ""));
+    values[key] = detail::checked_entry_values(who, key, found->second, shape);
+  }
+  for (const auto &[key, value] : layout.compiled_hyperparameters) {
+    const std::span<const float> ours = value->values(), theirs = values[key];
+    for (size_t i = 0; i < ours.size(); ++i)
+      if (!(ours[i] == theirs[i] || (std::isnan(ours[i]) && std::isnan(theirs[i]))))
+        throw std::invalid_argument(who + ": " + key + " is " + format(theirs) + ", but this optimizer "
+                                    "compiled " + format(ours) + " into its kernels");
+  }
+  const auto indices = values[group_key + "params"];
+  for (size_t i = 0; i < indices.size(); ++i)
+    if (indices[i] != static_cast<float>(i))
+      throw std::invalid_argument(who + ": " + group_key + "params is " + format(indices) +
+                                  ", not the parameter indices 0 to " + std::to_string(indices.size() - 1));
+  int steps = 0;
+  if (has_state && layout.has_step_count && !parameters.empty()) {
+    const float first = values[state_key(0, "step")][0];
+    for (size_t i = 1; i < parameters.size(); ++i)
+      if (values[state_key(i, "step")][0] != first)
+        throw std::invalid_argument(who + ": the parameters' step counts differ");
+    if (!(first >= 0 && first < 0x1p31f && first == std::floor(first)))
+      throw std::invalid_argument(who + ": step " + format({&first, 1}) + " is not a nonnegative int");
+    steps = static_cast<int>(first);
+  }
+  for (const auto &[name, arrays] : layout.arrays)
+    for (size_t i = 0; i < parameters.size(); ++i) {
+      const auto target = (*arrays)[i]->values();
+      if (!has_state)
+        std::fill(target.begin(), target.end(), 0.0f);
+      else if (const auto source = values[state_key(i, name)]; source.data() != target.data())
+        std::copy(source.begin(), source.end(), target.begin());
+    }
+  return {values[group_key + "lr"][0], steps};
+}
+
+OptimizerLayout sgd_layout(float momentum, float weight_decay, bool nesterov,
+                           const std::vector<TensorPtr> &buffers) {
+  OptimizerLayout layout;
+  if (momentum != 0.0f) layout.arrays = {{"momentum_buffer", &buffers}};
+  layout.compiled_hyperparameters = {{group_key + "momentum", scalar_array(momentum)},
+                  {group_key + "dampening", scalar_array(0.0f)},
+                  {group_key + "weight_decay", scalar_array(weight_decay)},
+                  {group_key + "nesterov", scalar_array(nesterov ? 1.0f : 0.0f)}};
+  return layout;
+}
+
 using Groups = std::vector<std::vector<TensorPtr>>;
 
 std::vector<TensorPtr> join(const Groups &groups) {
@@ -339,49 +614,135 @@ struct PendingUpdate {
   detail::StepState &state;
   ~PendingUpdate() { state.rollback(); }
 };
-
-std::span<float> update_storage(const TensorPtr &target, const Kernel &kernel) {
-  const auto &output = kernel.generated().bindings.back();
-  if (target->op != Op::ARRAY || target->shape != output.shape ||
-      target->numel < 0 || static_cast<size_t>(target->numel) != output.numel ||
-      target->strides != contiguous_strides(target->shape) ||
-      !std::holds_alternative<float *>(target->data))
-    throw std::invalid_argument("Optimizer: update target storage changed after compile");
-  float *data = std::get<float *>(target->data);
-  if (!data && output.numel)
-    throw std::invalid_argument("Optimizer: update target has no storage");
-  return {data, output.numel};
-}
 } // namespace
 
-TrainStep::TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept
-    : state(std::move(state)), loss(std::move(loss)) {}
+std::vector<TensorPtr> resampled_arrays(const TensorPtr &root) {
+  std::vector<TensorPtr> found, pending{root};
+  std::unordered_set<const Tensor *> seen;
+  while (!pending.empty()) {
+    const auto node = std::move(pending.back());
+    pending.pop_back();
+    if (!node || !seen.insert(node.get()).second)
+      continue;
+    if (node->op == Op::ARRAY && node->resample)
+      found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
+std::span<float> detail::host_storage(const Tensor &array, const std::vector<int> &shape) {
+  const int count = checked_numel(shape);
+  if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
+      array.strides != contiguous_strides(shape) ||
+      !std::holds_alternative<float *>(array.data))
+    throw std::invalid_argument("Optimizer: array storage changed after compile");
+  float *data = std::get<float *>(array.data);
+  if (!data && count)
+    throw std::invalid_argument("Optimizer: array has no storage");
+  return {data, static_cast<size_t>(count)};
+}
+
+bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
+  if (a.empty() || b.empty())
+    return false;
+  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
+  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
+  // Subtraction avoids overflowing an address when validating public metadata.
+  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
+}
+
+struct TrainStep::Impl {
+  struct Array {
+    std::shared_ptr<const Tensor> tensor;
+    std::vector<int> shape;
+  };
+  using Spans = std::span<const std::span<float>>;
+  // CPU/C: the loss, gradients and updates are one program, so they share one
+  // forward pass. It reads the host arrays in place.
+  struct Program {
+    program_detail::ProgramExecutor executor;
+    // One per Impl::reads, in order; each call points them at its storage.
+    std::vector<program_detail::ProgramUpload> inputs;
+    // Produced values: the loss and each target's new value.
+    program_detail::ValueId loss;
+    std::vector<program_detail::ValueId> updates;
+    float run(Spans reads, Spans destinations) {
+      for (size_t i = 0; i < inputs.size(); ++i)
+        inputs[i].data = reads[i];
+      executor.run(inputs);
+      float value = 0;
+      executor.download(loss, std::span<float>(&value, 1));
+      // Straight into the targets: a CPU download cannot fail after a
+      // successful run, and no update is a host input that a later download
+      // would read after an earlier one overwrote it.
+      for (size_t i = 0; i < updates.size(); ++i)
+        executor.download(updates[i], destinations[i]);
+      return value;
+    }
+  };
+  // Other backends: a kernel per output. Each gradient kernel recomputes the
+  // forward pass it needs.
+  struct Kernels {
+    Kernel loss;
+    std::vector<std::pair<TensorPtr, Kernel>> materialized;
+    std::vector<Kernel> updates;
+    // Each new value, held until every update kernel has read the old state.
+    std::vector<std::vector<float>> next;
+    float run(Spans, Spans destinations) {
+      const float value = loss.run().at(0);
+      for (auto &[buffer, kernel] : materialized)
+        kernel.run_into(buffer->values());
+      for (size_t i = 0; i < updates.size(); ++i)
+        updates[i].run_into(next[i]);
+      for (size_t i = 0; i < updates.size(); ++i)
+        std::copy(next[i].begin(), next[i].end(), destinations[i].begin());
+      return value;
+    }
+  };
+  std::shared_ptr<detail::StepState> state;
+  // Every ARRAY the step reads: the program's inputs, or every kernel's.
+  std::vector<Array> reads;
+  // Every ARRAY it writes, in recipe order.
+  std::vector<Array> targets;
+  std::variant<Program, Kernels> executor;
+  std::vector<TensorPtr> resampled;
+};
+
+TrainStep::TrainStep(std::unique_ptr<Impl> impl) noexcept : impl(std::move(impl)) {}
+TrainStep::~TrainStep() = default;
+TrainStep::TrainStep(TrainStep &&) noexcept = default;
+TrainStep &TrainStep::operator=(TrainStep &&) noexcept = default;
 
 float TrainStep::operator()() {
   viz::Scope scope("train step");
-  if (!state)
+  if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
+  auto &[state, reads, targets, executor, resampled] = *impl;
+  // Before PendingUpdate exists: a nested call from a hook must not roll back
+  // the outer call's pending update.
   state->check();
-  std::vector<std::span<float>> destinations;
-  destinations.reserve(updates.size());
-  for (const auto &update : updates)
-    destinations.push_back(update_storage(update.target, update.kernel));
-  float value = loss.run().at(0);
-  for (auto &[buffer, kernel] : materialized)
-    kernel.run_into(buffer->values());
+  auto storage = [](const auto &arrays) {
+    std::vector<std::span<float>> spans;
+    spans.reserve(arrays.size());
+    for (const auto &array : arrays)
+      spans.push_back(detail::host_storage(*array.tensor, array.shape));
+    return spans;
+  };
+  // Checked before prepare(), so a step rejected for a changed array has not
+  // run before_update(), and again after it, because a hook may change any.
+  storage(reads);
+  storage(targets);
   PendingUpdate pending{*state};
   state->prepare();
-  // A legacy subclass hook may have changed target metadata. Validate every
-  // destination before executing updates or committing any target.
-  for (size_t i = 0; i < updates.size(); ++i)
-    destinations[i] = update_storage(updates[i].target, updates[i].kernel);
-  // Outputs may not alias inputs, and every update reads the old state.
-  for (auto &update : updates)
-    update.kernel.run_into(update.next);
-  for (size_t i = 0; i < updates.size(); ++i)
-    std::copy(updates[i].next.begin(), updates[i].next.end(), destinations[i].begin());
+  // After before_update() and before anything runs, so the whole call reads
+  // one fresh draw, which the arrays keep afterwards.
+  for (const auto &array : resampled)
+    array->resample(array->values());
+  const auto inputs = storage(reads), destinations = storage(targets);
+  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
   state->commit();
-  return value;
+  return loss;
 }
 
 Optimizer::Optimizer(std::vector<TensorPtr> parameters)
@@ -424,6 +785,7 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
           optimizer.execution_state->refresh_inputs();
         });
   }
+  recipe.resampled = resampled_arrays(loss);
   recipe.gradients = gradients(loss, recipe.parameters);
   std::vector<TensorPtr> used = recipe.gradients;
   if (materialize_gradients)
@@ -486,30 +848,75 @@ void detail::recipe_compiled(const TrainingRecipe &recipe) noexcept {
     static_cast<BuiltinState &>(*recipe.state).fix_accumulation(recipe.accumulation_steps);
 }
 
+std::vector<TensorPtr> detail::program_roots(const TrainingRecipe &recipe) {
+  std::vector<TensorPtr> roots{recipe.loss};
+  roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
+  for (const auto &update : recipe.updates)
+    roots.push_back(update.value);
+  return roots;
+}
+
 TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
-  auto compile = [&](const TensorPtr &output, const std::string &label) {
-    viz::Scope scope(label);
-    return Kernel::compile(output, options);
-  };
-  auto loss_kernel = compile(loss, "loss");
-  auto recipe = detail::prepare_recipe(*this, loss, true);
-  TrainStep step(recipe.state, std::move(loss_kernel));
-  for (size_t i = 0; i < recipe.materialized.size(); i++) {
-    const auto &[buffer, value] = recipe.materialized[i];
-    const std::string label = i < recipe.gradients.size()
-                                  ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
-    step.materialized.push_back({buffer, compile(value, label)});
-  }
-  for (size_t i = 0; i < recipe.updates.size(); ++i) {
-    auto &[target, value] = recipe.updates[i];
-    step.updates.push_back({target, compile(value, recipe.update_labels[i]),
-                            std::vector<float>(target->numel)});
-  }
+  // Programs run only C and CUDA stages, and CUDA host steps keep a kernel per output.
+  const bool program = options.device.value_or(Device::cpu()).kind() == Device::Kind::CPU &&
+                       options.backend.value_or(Backend::C) == Backend::C;
+  auto recipe = detail::prepare_recipe(*this, loss, !program);
+  using Impl = TrainStep::Impl;
+  std::vector<Impl::Array> reads, targets;
+  for (const auto &update : recipe.updates)
+    targets.push_back({update.target, update.target->shape});
+  auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
+    if (program) {
+      using program_detail::ValueId;
+      const auto generate = program_detail::generate_options(options);
+      auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
+      std::vector<program_detail::ProgramUpload> inputs;
+      for (ValueId id = 0; id < plan.values.size(); ++id)
+        if (plan.values[id].input) {
+          reads.push_back({plan.values[id].input, plan.values[id].shape});
+          inputs.push_back({id, {}});
+        }
+      // A result can be an input itself, which a program cannot download from
+      // borrowed storage.
+      auto produced = [&](ValueId id) {
+        return plan.values[id].input ? program_detail::append_program_copy(plan, id, generate) : id;
+      };
+      const ValueId loss = produced(plan.results.front());
+      std::vector<ValueId> updates;
+      for (size_t i = 0; i < recipe.updates.size(); ++i)
+        updates.push_back(produced(plan.results[1 + recipe.gradients.size() + i]));
+      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options, {},
+                                                           program_detail::InputStorage::Borrowed),
+                           std::move(inputs), loss, std::move(updates)};
+    }
+    std::unordered_set<const Tensor *> seen;
+    auto compile = [&](const TensorPtr &output, const std::string &label) {
+      viz::Scope scope(label);
+      auto kernel = Kernel::compile(output, options);
+      for (const auto &binding : kernel.generated().bindings)
+        if (binding.role == BufferRole::Input && seen.insert(binding.input.get()).second)
+          reads.push_back({binding.input, binding.shape});
+      return kernel;
+    };
+    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}, {}};
+    for (size_t i = 0; i < recipe.materialized.size(); i++) {
+      const auto &[buffer, value] = recipe.materialized[i];
+      const std::string label = i < recipe.gradients.size()
+                                    ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
+      kernels.materialized.emplace_back(buffer, compile(value, label));
+    }
+    for (size_t i = 0; i < recipe.updates.size(); ++i) {
+      kernels.updates.push_back(compile(recipe.updates[i].value, recipe.update_labels[i]));
+      kernels.next.emplace_back(recipe.updates[i].target->numel);
+    }
+    return kernels;
+  }();
   detail::recipe_compiled(recipe);
-  return step;
+  return TrainStep(std::make_unique<Impl>(
+      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor), recipe.resampled}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
@@ -534,6 +941,24 @@ SGD::SGD(Groups groups, std::vector<float> lr, float momentum, float weight_deca
 
 std::span<float> SGD::lrs() { return state->rates; }
 std::span<const float> SGD::lrs() const { return state->rates; }
+
+StateDict Optimizer::state_dict() const {
+  throw std::logic_error("Optimizer: state_dict() requires a built-in SGD, Adam or AdamW");
+}
+
+void Optimizer::load_state_dict(const StateDict &) {
+  throw std::logic_error("Optimizer: load_state_dict() requires a built-in SGD, Adam or AdamW");
+}
+
+StateDict SGD::state_dict() const {
+  state->check_saveable();
+  return save_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, lr, 0);
+}
+
+void SGD::load_state_dict(const StateDict &dict) {
+  state->check_loadable();
+  lr = load_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, dict).lr;
+}
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
                                                     const TensorPtr &gradient) {
@@ -635,10 +1060,14 @@ struct Adam::State : detail::BuiltinState {
     if (t == std::numeric_limits<int>::max())
       throw std::overflow_error("Adam: step count overflow");
     candidate = t + 1;
-    const float next1 = static_cast<float>(1.0 / (1.0 - std::pow(double(b1), candidate)));
-    const float next2 = static_cast<float>(1.0 / (1.0 - std::pow(double(b2), candidate)));
+    const float next1 = bias_correction(b1, candidate), next2 = bias_correction(b2, candidate);
     previous1 = *c1; previous2 = *c2; saved = true;
     *c1 = next1; *c2 = next2;
+  }
+  void load_steps(int steps) noexcept {
+    t = steps;
+    *c1 = bias_correction(b1, steps);
+    *c2 = bias_correction(b2, steps);
   }
   void on_commit() noexcept override {
     BuiltinState::on_commit();
@@ -693,6 +1122,33 @@ const std::vector<TensorPtr> &Optimizer::accumulated_gradients() const {
 int Optimizer::microsteps() const {
   const auto *builtin = dynamic_cast<const detail::BuiltinState *>(execution_state.get());
   return builtin ? builtin->microsteps : 0;
+}
+
+namespace {
+OptimizerLayout adam_layout(float b1, float b2, float eps, float weight_decay,
+                            const std::vector<TensorPtr> &m, const std::vector<TensorPtr> &v) {
+  OptimizerLayout layout;
+  layout.arrays = {{"exp_avg", &m}, {"exp_avg_sq", &v}};
+  layout.has_step_count = true;
+  layout.compiled_hyperparameters = {{group_key + "betas", tensor({2}, {b1, b2})},
+                  {group_key + "eps", scalar_array(eps)},
+                  {group_key + "weight_decay", scalar_array(weight_decay)}};
+  return layout;
+}
+} // namespace
+
+StateDict Adam::state_dict() const {
+  state->check_saveable();
+  return save_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), lr,
+                        state->t);
+}
+
+void Adam::load_state_dict(const StateDict &dict) {
+  state->check_loadable();
+  const auto loaded =
+      load_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), dict);
+  lr = loaded.lr;
+  state->load_steps(loaded.steps);
 }
 
 std::span<float> Adam::lrs() { return state->rates; }

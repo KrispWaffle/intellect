@@ -1190,6 +1190,19 @@ static void activation_cases(std::vector<NumericCase> &cases) {
       each([](double x, double) { return 1 / x; }), true);
   add("tanh_empty", {empty}, forward(tanh), each([](double x, double) { return x; }), false);
 
+  // A subnormal erf(x) cannot hold 2/sqrt(pi) x to relative precision, so these stay normal.
+  HostTensor erf_near_zero{{8}, {1e-8f, -1e-8f, 1e-20f, 1e-30f, 3e-4f, -3e-4f, FLT_MIN, -FLT_MIN}};
+  add("erf_specials", {wide}, forward(erf), each([](double x, double) { return std::erf(x); }),
+      true);
+  add("erf_grad", {wide, upstream}, input_gradient(erf), each([](double x, double w) {
+        return w * 2 / std::sqrt(std::acos(-1.0)) * std::exp(-x * x);
+      }), true);
+  add("erf_relative_error_near_zero", {erf_near_zero}, [](const Tensors &t) { return erf(t[0]) / t[0]; },
+      each([](double x, double) { return std::erf(x) / x; }), true);
+  add("erf_signed_zero", {zeros}, [](const Tensors &t) { return tensor(1.0f) / erf(t[0]); },
+      each([](double x, double) { return 1 / x; }), true);
+  add("erf_empty", {empty}, forward(erf), each([](double x, double) { return x; }), false);
+
   HostTensor bounds{{17}, {-inf, -FLT_MAX, -2.0f, -1.0f, -0.5f, -tiny, -0.0f, 0.0f, tiny, 0.5f,
                            1.0f, 2.0f, FLT_MAX, inf, nan, -1e-8f, 1e-8f}};
   HostTensor bound_upstream{{17}, {1.0f, -2.0f, 0.5f, -1.5f, 1.25f, -1.0f, 3.0f, -0.75f, 2.0f,
@@ -1225,9 +1238,28 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   add("clamp_empty", {empty}, [](const Tensors &t) { return clamp(t[0], -1.0f, 1.0f); },
       each([](double x, double) { return x; }), false);
 
+  struct Leaky {
+    std::string name;
+    Unary op;
+    float slope;
+  };
+  const Leaky leaky[] = {
+      {"leaky_relu", [](const TensorPtr &x) { return nn::leaky_relu(x); }, 0.01f},
+      {"leaky_relu_zero_slope", [](const TensorPtr &x) { return nn::leaky_relu(x, 0.0f); }, 0.0f},
+  };
+  for (const auto &[name, op, slope] : leaky) {
+    add(name + "_specials", {wide}, forward(op),
+        each([s = slope](double x, double) { return x > 0 ? x : x * s; }), false);
+    add(name + "_grad", {wide, upstream}, input_gradient(op),
+        each([s = slope](double x, double w) { return x > 0 ? w : w * s; }), false);
+  }
+  add("leaky_relu_empty", {empty}, forward(leaky[0].op), each([](double x, double) { return x; }),
+      false);
+
   auto logistic = [](double x) { return 1 / (1 + std::exp(-x)); };
   const double beta = std::sqrt(2 / std::acos(-1.0)), kappa = 0.044715;
-  auto gelu = [=](double x) { return 0.5 * x * (1 + std::tanh(beta * (x + kappa * x * x * x))); };
+  auto gelu = [=](double x) { return 0.5 * x * (1 + std::erf(x / std::sqrt(2.0))); };
+  auto gelu_tanh = [=](double x) { return 0.5 * x * (1 + std::tanh(beta * (x + kappa * x * x * x))); };
   auto float32_square_overflows = [](double x) {
     return std::isinf(static_cast<float>(x) * static_cast<float>(x));
   };
@@ -1241,7 +1273,11 @@ static void activation_cases(std::vector<NumericCase> &cases) {
        [=](double x) { return logistic(x) * (1 - logistic(x)); }},
       {"silu", nn::silu, [=](double x) { return x * logistic(x); },
        [=](double x) { return logistic(x) * (1 + x * (1 - logistic(x))); }},
-      {"gelu_tanh", nn::gelu_tanh, gelu, [=](double x) {
+      {"gelu", nn::gelu, gelu, [=](double x) {
+         return 0.5 * (1 + std::erf(x / std::sqrt(2.0))) +
+                x * std::exp(-x * x / 2) / std::sqrt(2 * std::acos(-1.0));
+       }},
+      {"gelu_tanh", nn::gelu_tanh, gelu_tanh, [=](double x) {
          if (float32_square_overflows(x))
            return std::numeric_limits<double>::quiet_NaN();
          double t = std::tanh(beta * (x + kappa * x * x * x));
@@ -1260,4 +1296,8 @@ static void activation_cases(std::vector<NumericCase> &cases) {
     add(a.name + "_empty", {empty}, forward(a.op), each([](double x, double) { return x; }),
         false);
   }
+  HostTensor erf_saturates{{3}, {-20.0f, -1e4f, -FLT_MAX}};
+  add("gelu_large_negative_signed_zero", {erf_saturates},
+      [](const Tensors &t) { return tensor(1.0f) / nn::gelu(t[0]); },
+      each([=](double x, double) { return 1 / gelu(x); }), true);
 }

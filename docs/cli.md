@@ -216,10 +216,10 @@ Reports name the line that called the public compile function:
 `Kernel::compile`, `JitKernel::compile`, `CudaJitKernel::compile`,
 `Optimizer::compile`, `nn::compile_resident`, or the call of a `jit()` function
 that traced. Kernels compiled inside those functions report the same line.
-For example, every loss, gradient, and update kernel of
-`optimizer.compile(loss)` reports that line, and so do all stages of a resident
-training step. A file below the working directory appears relative to it, with
-`/` separators; other files use their absolute path.
+For example, every stage or kernel of `optimizer.compile(loss)` reports that
+line, and so do all stages of a resident training step. A file below the
+working directory appears relative to it, with `/` separators; other files use
+their absolute path.
 
 Each of these functions takes a final `std::source_location` that defaults to
 its caller. A helper that compiles on behalf of its callers can take one too and

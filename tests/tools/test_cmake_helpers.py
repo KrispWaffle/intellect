@@ -8,6 +8,7 @@ CTest properties docs/testing.md promises.
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -74,13 +75,12 @@ class Helpers(unittest.TestCase):
     def test_properties_working_directory_and_gpu(self):
         tests, build = self.inventory("""
 intellect_add_test(plain TIMEOUT 5 LABELS alpha unit COMMAND "${PY}" --flag "a b"
-    PROPERTIES PASS_REGULAR_EXPRESSION "x \\\\(y\\\\)" FIXTURES_SETUP f)
+    PROPERTIES FIXTURES_SETUP f)
 intellect_add_test(gpu GPU TIMEOUT 7 LABELS beta WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/w" COMMAND "${PY}")
 """)
         command, props = tests["plain"]
         self.assertEqual(command[1:], ["--flag", "a b"])
         self.assertEqual((props["TIMEOUT"], props["LABELS"]), (5, ["alpha", "unit"]))
-        self.assertEqual(props["PASS_REGULAR_EXPRESSION"], ["x \\(y\\)"])
         self.assertEqual(props["FIXTURES_SETUP"], ["f"])
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve())
         self.assertNotIn("RESOURCE_LOCK", props)
@@ -88,6 +88,41 @@ intellect_add_test(gpu GPU TIMEOUT 7 LABELS beta WORKING_DIRECTORY "${CMAKE_BINA
         self.assertEqual(props["LABELS"], ["beta", "hardware"])
         self.assertEqual(props["RESOURCE_LOCK"], ["intellect_gpu"])
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve() / "w")
+
+    def test_expect_output_requires_exit_zero_and_a_match(self):
+        self.rejected('intellect_add_test(t TIMEOUT 5 LABELS alpha COMMAND "${PY}" '
+                      'PROPERTIES PASS_REGULAR_EXPRESSION x)', "use EXPECT_OUTPUT")
+        self.rejected('intellect_add_test(t TIMEOUT 5 LABELS alpha EXPECT_OUTPUT COMMAND "${PY}")',
+                      "EXPECT_OUTPUT needs a pattern")
+        _, build = self.inventory("""
+file(WRITE "${CMAKE_BINARY_DIR}/emit.py" "import sys\\nprint(sys.argv[1])\\nsys.exit(int(sys.argv[2]))\\n")
+set(emit "${CMAKE_BINARY_DIR}/emit.py")
+add_executable(prog IMPORTED)
+set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+intellect_add_test(matched TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "^x \\\\(y\\\\)\\n$"
+    COMMAND prog "${emit}" "x (y)" 0)
+intellect_add_test(failed_after_marker TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
+    COMMAND "${PY}" "${emit}" marker 1)
+intellect_add_test(no_marker TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
+    COMMAND "${PY}" "${emit}" other 0)
+intellect_add_test(skipped TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker"
+    COMMAND "${PY}" "${emit}" other 77 PROPERTIES SKIP_RETURN_CODE 77)
+""")
+        run = subprocess.run([CTEST, "--test-dir", build, "-C", "Release"], capture_output=True, text=True)
+        results = dict(re.findall(r"Test +#\d+: (\S+) \.*\s*\**(Passed|Failed|Skipped)", run.stdout))
+        self.assertEqual(results, {"matched": "Passed", "failed_after_marker": "Failed",
+                                   "no_marker": "Failed", "skipped": "Skipped"}, run.stdout)
+        # Whether the CUDA runner reaches its child depends on the machine's
+        # toolkit, so check only that the output check wraps it.
+        tests, _ = self.inventory("""
+add_executable(prog IMPORTED)
+set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker")
+""")
+        command, _ = tests["hw"]
+        self.assertEqual(Path(command[1]).name, "expect_output.py")
+        self.assertEqual(command[2:4], ["marker", "--"])
+        self.assertEqual(Path(command[5]).name, "run_cuda_test.py")
 
     def test_cuda_tests_skip_lock_and_require(self):
         body = """

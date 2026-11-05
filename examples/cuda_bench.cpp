@@ -50,7 +50,7 @@ struct Variant {
   std::string policy;
   GeneratedKernel g;
   double codegen_ms = 0;
-  size_t forced = 0, tiled = 0, fused = 0, reduced = 0;
+  size_t forced = 0, tiled = 0, fused = 0, reduced = 0, rows = 0;
 };
 struct Sample {
   double wall;
@@ -456,6 +456,8 @@ std::string stage_schedules(const KernelPlan &plan) {
       result += std::to_string(s.schedule.output_block) + "x" +
                 std::to_string(s.schedule.reduction_chunk) + "x" +
                 std::to_string(s.schedule.reduction_blocks);
+    else if (is_row_kind(s.schedule.kind))
+      result += std::to_string(s.schedule.reduction_chunk);
     else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
                 "x" + std::to_string(s.schedule.tile_k);
@@ -589,8 +591,14 @@ void launched_stages(Variant &v, const std::string &name) {
          l.grid_x != (n + s.output_block - 1) / s.output_block * s.reduction_blocks ||
          l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
+    // One block per row; a row stage writes full rows or one value per row.
+    if (is_row_kind(s.kind) &&
+        (l.block_x != uint64_t(s.reduction_chunk) || l.grid_x != n / stage.value->shape.back() ||
+         l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
+      throw std::runtime_error(name + ": row launch geometry is not canonical");
     v.tiled += s.kind == ScheduleKind::CudaMatmul;
     v.reduced += s.kind == ScheduleKind::CudaReduction;
+    v.rows += is_row_kind(s.kind);
   }
   if (next != g.launches.size()) throw std::runtime_error(name + ": launch without a stage");
 }
@@ -611,8 +619,8 @@ Variant variant(const NumericCase &c, const std::string &policy, bool optimize,
   const std::string name = c.name + "/" + policy;
   launched_stages(v, name);
   for (const auto &s : v.g.plan.stages) v.fused += fused(s);
-  if (policy == "baseline" && (v.tiled || v.fused || v.reduced))
-    throw std::runtime_error(name + ": baseline selected a tile, fusion or reduction schedule");
+  if (policy == "baseline" && (v.tiled || v.fused || v.reduced || v.rows))
+    throw std::runtime_error(name + ": baseline selected a tile, fusion, reduction or row schedule");
   if (policy == "tile16" && v.tiled != v.forced)
     throw std::runtime_error(name + ": a forced tile was not launched");
   if (policy == "scalar-reduction") {

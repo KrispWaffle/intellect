@@ -1,6 +1,6 @@
 #include "cli/source_runner.hpp"
 #include "cli/hash.hpp"
-#include "cli/json.hpp"
+#include "support/json.hpp"
 #include "cli/list.hpp"
 #include "cli/object.hpp"
 #include "cli/process.hpp"
@@ -20,7 +20,7 @@
 #include <sstream>
 
 namespace fs = std::filesystem;
-using cli_json::Value;
+using json::Value;
 using Environment = cli_process::Environment;
 
 namespace source_runner {
@@ -112,7 +112,7 @@ Manifest load_manifest(const fs::path &path) {
     auto key = line.substr(first, split - first);
     key.erase(key.find_last_not_of(" \t") + 1);
     if (values.count(key)) throw std::runtime_error("duplicate manifest key: " + key);
-    values.emplace(key, cli_json::parse(std::string_view(line).substr(split + 1)));
+    values.emplace(key, json::parse(std::string_view(line).substr(split + 1)));
   }
   auto field = [&](const char *key) -> const Value & {
     const auto found = values.find(key);
@@ -272,24 +272,24 @@ struct Record {
 std::string to_json(const Digests &digests) {
   std::string out = "{";
   for (const auto &[path, digest] : digests)
-    out += (out.size() > 1 ? ", " : "") + cli_json::quote(path) + ": " + cli_json::quote(digest);
+    out += (out.size() > 1 ? ", " : "") + json::quote(path) + ": " + json::quote(digest);
   return out + "}";
 }
 
 std::string to_json(const Record &r) {
   std::string flags = "[";
-  for (const auto &flag : r.flags) flags += (flags.size() > 1 ? ", " : "") + cli_json::quote(flag);
-  return "{\"format\": " + cli_json::quote(cache_format) + ", \"entry\": " + cli_json::quote(r.entry) +
-         ", \"kind\": " + cli_json::quote(r.kind) + ", \"source\": " + cli_json::quote(r.source) +
-         ", \"config\": " + cli_json::quote(r.config) + ", \"flags\": " + flags +
-         "], \"compiler\": {\"path\": " + cli_json::quote(r.compiler_path) + ", \"id\": " +
-         cli_json::quote(r.compiler_id) + ", \"version\": " + cli_json::quote(r.compiler_version) +
+  for (const auto &flag : r.flags) flags += (flags.size() > 1 ? ", " : "") + json::quote(flag);
+  return "{\"format\": " + json::quote(cache_format) + ", \"entry\": " + json::quote(r.entry) +
+         ", \"kind\": " + json::quote(r.kind) + ", \"source\": " + json::quote(r.source) +
+         ", \"config\": " + json::quote(r.config) + ", \"flags\": " + flags +
+         "], \"compiler\": {\"path\": " + json::quote(r.compiler_path) + ", \"id\": " +
+         json::quote(r.compiler_id) + ", \"version\": " + json::quote(r.compiler_version) +
          "}, \"inputs\": " + to_json(r.inputs) + ", \"libraries\": " + to_json(r.libraries) +
          ", \"dependencies\": " + to_json(r.dependencies) + "}\n";
 }
 
 Record parse_record(const fs::path &path) {
-  const auto value = cli_json::parse(read_file(path));
+  const auto value = json::parse(read_file(path));
   auto text = [&](const Value *field, const char *what) {
     if (!field || !field->is(Value::Kind::String)) throw std::runtime_error(std::string("missing ") + what);
     return field->text;
@@ -490,7 +490,7 @@ std::vector<std::string> make_dependencies(const fs::path &path) {
 std::vector<std::string> msvc_dependencies(const fs::path &path) {
   auto text = read_file(path);
   if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
-  const auto value = cli_json::parse(text);
+  const auto value = json::parse(text);
   const Value *data = value.find("Data");
   const Value *source = data ? data->find("Source") : nullptr;
   if (!source || !source->is(Value::Kind::String)) throw std::runtime_error("invalid compiler dependency report");
@@ -1016,7 +1016,7 @@ int list_cache(const Settings &settings, std::string_view format) {
       row.compiler = record->compiler_id + " " + record->compiler_version + " " + record->compiler_path;
       row.config = record->config;
       row.flags = "[";
-      for (const auto &flag : record->flags) row.flags += (row.flags.size() > 1 ? ", " : "") + cli_json::quote(flag);
+      for (const auto &flag : record->flags) row.flags += (row.flags.size() > 1 ? ", " : "") + json::quote(flag);
       row.flags += "]";
     } else if (row.reason.empty()) {
       row.reason = "no build metadata";

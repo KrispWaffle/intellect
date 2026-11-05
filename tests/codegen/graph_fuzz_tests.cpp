@@ -2,6 +2,7 @@
 // describes one case, independent of how many earlier cases were run.
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <charconv>
 #include <cmath>
@@ -238,7 +239,7 @@ int main(int argc, char **argv) {
             jit.work_root = directory;
             jit.compile_timeout = std::chrono::seconds(20);
             auto kernel = JitKernel::compile(std::move(generated), jit);
-            const auto actual = kernel.run();
+            const auto actual = run_poisoned(kernel, context);
             compare(actual, output.host.values, context + " reference");
             if (have_first) compare(actual, first, context + " cross-backend");
             else { first = actual; have_first = true; }
