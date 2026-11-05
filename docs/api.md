@@ -463,6 +463,65 @@ using the same optimizer until it is destroyed. See
 and CUDA graph behavior. The existing `Optimizer::compile()` behavior remains
 available.
 
+### Modules
+
+`frontend/module.hpp` collects a model's parameters the way `torch.nn.Module`
+does, so an optimizer takes `model.parameters()` instead of a hand-written list:
+
+```cpp
+nn::Sequential model{std::make_shared<nn::Linear>(784, 128), relu,
+                     std::make_shared<nn::Linear>(128, 10)};
+auto x = zeros({128, 784});
+auto y = zeros({128});
+nn::Adam optim(model.parameters(), 0.001f);
+auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), y));
+```
+
+- `nn::Linear(in, out, bias = true)` is `torch.nn.Linear`: `weight` is
+  `[out, in]`, `bias` is `[out]` (null without bias), and `forward(x)` is
+  `x @ weight^T + bias` over the last axis of `x`. Both start uniform in
+  `+-1/sqrt(in)`, PyTorch's distribution, drawn with `nn::uniform`, so
+  `nn::manual_seed` repeats them but the values differ from PyTorch's.
+  `in` 0 gives an empty weight and a zero bias.
+- `nn::Sequential{layers...}` applies its layers in order. A layer is a module
+  with a unary `forward`, held by `shared_ptr`, or a function such as `relu`,
+  `tanh`, `nn::silu` or `nn::sigmoid`. Every layer takes the next index, so
+  the model above has PyTorch's keys `0.weight`, `0.bias`, `2.weight` and
+  `2.bias`.
+- Your own module derives from `nn::Module` and registers its parameters and
+  children, usually as member initializers:
+
+  ```cpp
+  struct Mlp : nn::Module {
+    std::shared_ptr<nn::Linear> hidden = register_module("hidden", std::make_shared<nn::Linear>(4, 8));
+    TensorPtr scale = register_parameter("scale", tensor({8}, std::vector<float>(8, 1.0f)));
+    std::shared_ptr<nn::Linear> out = register_module("out", std::make_shared<nn::Linear>(8, 3));
+    TensorPtr forward(const TensorPtr &x) const { return out->forward(relu(hidden->forward(x)) * scale); }
+  };
+  ```
+
+  Parameters must be ARRAY tensors. Names must be nonempty, contain no `.` and
+  be unique among a module's parameters and children; anything else throws
+  `std::invalid_argument`. Modules are neither copyable nor movable, and
+  children are shared.
+
+`named_parameters()` lists a module's own parameters in registration order,
+then each child's under `<child>.`, recursively, which is PyTorch's order
+(`scale`, then `hidden.weight`, `hidden.bias`, `out.weight`, `out.bias` above).
+A tensor registered under two names, as in weight tying, appears once, under
+its first name, and so does a module used twice. `parameters()` is the same
+list without names. `state_dict()` maps every name, tied ones included, to the
+live parameter tensor.
+
+`load_state_dict(dict, strict = true)` copies the values into the existing
+parameter storage, so steps compiled earlier and the optimizer see them. A
+value whose shape differs from its parameter's always throws
+`std::invalid_argument`. With `strict`, so do missing and unexpected keys;
+without it they are returned as `nn::IncompatibleKeys{missing_keys,
+unexpected_keys}` and every other key is loaded. Everything is checked before
+anything is copied, so after a throw every parameter is unchanged. PyTorch
+checks as it copies and can leave part of a strict load applied.
+
 ### Checkpoint files
 
 `frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to

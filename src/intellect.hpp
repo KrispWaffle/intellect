@@ -17,6 +17,7 @@
 #include "frontend/autograd.hpp"
 #include "frontend/state_dict.hpp"
 #include "frontend/nn.hpp"
+#include "frontend/module.hpp"
 #include "frontend/resident_training.hpp"
 #include "viz/viz.hpp"
 

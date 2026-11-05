@@ -1,4 +1,4 @@
-// Exact checks (tolerance 0) for state dicts and their safetensors files.
+// Exact checks (tolerance 0) for modules, state dicts and their safetensors files.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <bit>
@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -149,6 +150,238 @@ void file_rejections() {
       [&] { nn::save({}, files / "no-such-directory" / "x.safetensors"); },
       "saving into a missing directory", "save: ");
 }
+
+std::vector<std::string> names(const std::vector<std::pair<std::string, TensorPtr>> &named) {
+  std::vector<std::string> result;
+  for (const auto &entry : named) result.push_back(entry.first);
+  return result;
+}
+
+std::vector<std::string> keys(const nn::StateDict &dict) {
+  std::vector<std::string> result;
+  for (const auto &entry : dict) result.push_back(entry.first);
+  return result;
+}
+
+// Each value's own copy, so later updates do not change it.
+nn::StateDict snapshot(const nn::StateDict &dict) {
+  nn::StateDict copy;
+  for (const auto &[key, value] : dict)
+    copy[key] = tensor(value->shape, std::vector<float>(value->values().begin(), value->values().end()));
+  return copy;
+}
+
+struct Block : nn::Module {
+  TensorPtr scale = register_parameter("scale", tensor({2}, {1, 2}));
+  std::shared_ptr<nn::Linear> first = register_module("first", std::make_shared<nn::Linear>(2, 3));
+  TensorPtr shift = register_parameter("shift", zeros({3}));
+  std::shared_ptr<nn::Linear> second = register_module("second", std::make_shared<nn::Linear>(3, 1, false));
+};
+
+struct Outer : nn::Module {
+  std::shared_ptr<Block> block = register_module("block", std::make_shared<Block>());
+  TensorPtr gain = register_parameter("gain", scalar(1));
+};
+
+struct Tied : nn::Module {
+  std::shared_ptr<nn::Linear> encoder = register_module("encoder", std::make_shared<nn::Linear>(3, 3));
+  std::shared_ptr<nn::Linear> decoder = register_module("decoder", std::make_shared<nn::Linear>(3, 3));
+  TensorPtr tied = register_parameter("tied", encoder->weight);
+};
+
+// Registers whatever a test asks, to reach the name checks.
+struct Open : nn::Module {
+  using Module::register_module;
+  using Module::register_parameter;
+};
+
+// The classifier the PyTorch cross-check trains.
+std::unique_ptr<nn::Sequential> classifier(std::uint64_t seed) {
+  nn::manual_seed(seed);
+  return std::unique_ptr<nn::Sequential>(new nn::Sequential{
+      std::make_shared<nn::Linear>(4, 8), relu, std::make_shared<nn::Linear>(8, 3)});
+}
+
+constexpr int rows = 6;
+
+// Batch `step` of a fixed sequence: inputs [rows, 4] and labels [rows].
+std::pair<std::vector<float>, std::vector<float>> batch(int step) {
+  std::vector<float> x(rows * 4), y(rows);
+  std::uint32_t state = 2654435761u * static_cast<std::uint32_t>(step + 1);
+  auto next = [&] {
+    state = state * 1664525u + 1013904223u;
+    return static_cast<float>(state >> 8) * 0x1p-24f;
+  };
+  for (float &value : x) value = 4 * next() - 2;
+  for (float &label : y) label = static_cast<float>(static_cast<int>(3 * next()));
+  return {x, y};
+}
+
+void key_names_and_order() {
+  nn::manual_seed(1);
+  Block block;
+  const std::vector<std::string> block_names{"scale", "shift", "first.weight", "first.bias",
+                                             "second.weight"};
+  check(names(block.named_parameters()) == block_names, "own parameters precede children's, in registration order");
+  check(block.parameters() == std::vector<TensorPtr>{block.scale, block.shift, block.first->weight,
+                                                     block.first->bias, block.second->weight},
+        "parameters() follows named_parameters()");
+  check(block.second->bias == nullptr && block.second->weight->shape == std::vector<int>{1, 3},
+        "Linear without bias has weight [out, in] and no bias");
+  Outer outer;
+  check(names(outer.named_parameters()) ==
+            std::vector<std::string>{"gain", "block.scale", "block.shift", "block.first.weight",
+                                     "block.first.bias", "block.second.weight"},
+        "nested names are prefixed and own parameters still come first");
+  check(keys(outer.state_dict()) ==
+            std::vector<std::string>{"block.first.bias", "block.first.weight", "block.scale",
+                                     "block.second.weight", "block.shift", "gain"},
+        "state_dict holds every nested name");
+  check(outer.state_dict().at("block.scale") == outer.block->scale, "state_dict holds the live tensors");
+
+  Tied tied;
+  check(names(tied.named_parameters()) ==
+            std::vector<std::string>{"tied", "encoder.bias", "decoder.weight", "decoder.bias"},
+        "a tied tensor is listed once, under its first name");
+  check(keys(tied.state_dict()) ==
+            std::vector<std::string>{"decoder.bias", "decoder.weight", "encoder.bias", "encoder.weight", "tied"},
+        "state_dict keeps every tied name");
+
+  const auto net = classifier(1);
+  const auto dict = net->state_dict();
+  check(keys(dict) == std::vector<std::string>{"0.bias", "0.weight", "2.bias", "2.weight"},
+        "Sequential{Linear, relu, Linear} has PyTorch's keys");
+  check(dict.at("0.weight")->shape == std::vector<int>{8, 4} && dict.at("2.bias")->shape == std::vector<int>{3},
+        "Sequential layer shapes");
+  check(names(net->named_parameters()) == std::vector<std::string>{"0.weight", "0.bias", "2.weight", "2.bias"},
+        "Sequential parameter order");
+  const auto shared = std::make_shared<nn::Linear>(2, 2);
+  nn::Sequential twice{shared, relu, shared};
+  check(names(twice.named_parameters()) == std::vector<std::string>{"0.weight", "0.bias"} &&
+            keys(twice.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "2.bias", "2.weight"},
+        "a shared layer is listed once but saved under both indices");
+  nn::Sequential functions{std::make_shared<nn::Linear>(2, 2), tanh, nn::silu, nn::sigmoid,
+                           std::make_shared<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+                               std::make_shared<nn::Linear>(2, 1)})};
+  check(keys(functions.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.0.bias", "4.0.weight"},
+        "functions take an index and nested Sequentials prefix theirs");
+
+  Open open;
+  open.register_parameter("p", scalar(1));
+  open.register_module("child", std::make_shared<nn::Linear>(1, 1));
+  for (const std::string name : {"", "a.b", "p", "child"})
+    rejects_exactly<std::invalid_argument>([&] { open.register_parameter(name, scalar(1)); },
+                                           "parameter name '" + name + "'", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { open.register_module("p", std::make_shared<nn::Linear>(1, 1)); }, "child named like a parameter", "Module:");
+  rejects_exactly<std::invalid_argument>([&] { open.register_parameter("sum", sum(scalar(1))); },
+                                         "an expression parameter", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { open.register_module("null", std::shared_ptr<nn::Linear>()); }, "a null child", "Module:");
+  rejects_exactly<std::invalid_argument>(
+      [&] { nn::Sequential{std::shared_ptr<nn::Linear>()}; }, "a null Sequential layer", "Sequential:");
+  check(names(open.named_parameters()) == std::vector<std::string>{"p", "child.weight", "child.bias"},
+        "rejected registrations add nothing");
+}
+
+void linear_values() {
+  nn::manual_seed(3);
+  nn::Linear layer(4, 2);
+  const float bound = 0.5f;
+  for (const auto &tensor : {layer.weight, layer.bias})
+    for (float value : tensor->values())
+      check(-bound <= value && value <= bound, "Linear(4, 2) draws within 1/sqrt(4)");
+  nn::manual_seed(3);
+  nn::Linear again(4, 2);
+  same_bits(again.weight->values(), layer.weight->values(), "manual_seed repeats Linear's weight");
+  nn::Linear empty(0, 3);
+  check(empty.weight->shape == std::vector<int>{3, 0}, "in_features 0 gives an empty weight");
+  same_bits(empty.bias->values(), std::vector<float>{0, 0, 0}, "in_features 0 gives a +0 bias");
+  rejects_exactly<std::invalid_argument>([] { nn::Linear(-1, 2); }, "negative in_features");
+
+  layer.load_state_dict({{"weight", tensor({2, 4}, {1, 2, 3, 4, -1, 0, 0.5f, 2})},
+                         {"bias", tensor({2}, {0.25f, -3})}});
+  auto x = tensor({2, 4}, {1, 0, -1, 2, 0.5f, 0.5f, 0.5f, 0.5f});
+  same_bits(Kernel::compile(layer.forward(x), options).run(),
+            std::vector<float>{6.25f, -0.5f, 5.25f, -2.25f}, "Linear computes x @ weight^T + bias");
+  same_bits(Kernel::compile(layer.forward(tensor({4}, {1, 1, 1, 1})), options).run(),
+            std::vector<float>{10.25f, -1.5f}, "Linear maps a vector");
+  nn::Linear plain(2, 1, false);
+  plain.load_state_dict({{"weight", tensor({1, 2}, {2, -1})}});
+  same_bits(Kernel::compile(plain.forward(tensor({1, 2}, {3, 4})), options).run(),
+            std::vector<float>{2}, "Linear without bias");
+}
+
+void module_round_trip() {
+  const auto source = classifier(11), target = classifier(12);
+  const float inf = std::numeric_limits<float>::infinity();
+  source->state_dict().at("2.bias")->values()[0] = -0.0f;
+  source->state_dict().at("2.bias")->values()[1] = std::numeric_limits<float>::quiet_NaN();
+  source->state_dict().at("2.bias")->values()[2] = -inf;
+  const auto path = files / "classifier.safetensors";
+  nn::save(source->state_dict(), path);
+  const auto before = target->parameters();
+  const auto keys_back = target->load_state_dict(nn::load(path));
+  check(keys_back.missing_keys.empty() && keys_back.unexpected_keys.empty(), "strict load reports nothing");
+  check(target->parameters() == before, "loading keeps the parameter tensors");
+  same_dicts(source->state_dict(), target->state_dict(), "model file round trip");
+}
+
+void load_is_in_place() {
+  const auto model = classifier(21), reference = classifier(22);
+  auto x = zeros({rows, 4}), y = zeros({rows});
+  const auto [inputs, labels] = batch(0);
+  std::copy(inputs.begin(), inputs.end(), x->values().begin());
+  std::copy(labels.begin(), labels.end(), y->values().begin());
+  nn::SGD optim(model->parameters(), 0.1f);
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model->forward(x), y), options);
+  const float expected = Kernel::compile(
+      nn::sparse_categorical_crossentropy(reference->forward(x), y), options).run().at(0);
+  model->load_state_dict(reference->state_dict());
+  same_bits(std::vector<float>{step()}, std::vector<float>{expected},
+            "a step compiled before the load trains the loaded values");
+}
+
+void strict_and_atomic_loads() {
+  const auto model = classifier(31), other = classifier(32);
+  const auto original = snapshot(model->state_dict());
+  auto with = [&](const std::string &drop, const std::string &extra, const std::string &reshape) {
+    nn::StateDict dict = snapshot(other->state_dict());
+    if (!drop.empty()) dict.erase(drop);
+    if (!extra.empty()) dict[extra] = scalar(1);
+    if (!reshape.empty()) dict[reshape] = zeros({5});
+    return dict;
+  };
+  auto unchanged = [&](const std::string &what) { same_dicts(original, model->state_dict(), what); };
+  // The faulty key sorts and registers last, so a load that copied as it
+  // checked would already have written the others.
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("2.bias", "", "")); },
+                                         "strict load with a missing key", "Module::load_state_dict:");
+  unchanged("a missing key leaves every parameter unchanged");
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("", "3.weight", "")); },
+                                         "strict load with an unexpected key", "Module::load_state_dict:");
+  unchanged("an unexpected key leaves every parameter unchanged");
+  for (bool strict : {true, false}) {
+    rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("", "", "2.bias"), strict); },
+                                           "a shape mismatch", "Module::load_state_dict:");
+    unchanged("a shape mismatch leaves every parameter unchanged");
+  }
+  auto expression = with("", "", "");
+  expression["2.bias"] = expression["2.bias"] + scalar(0);
+  rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(expression); },
+                                         "an expression value", "Module::load_state_dict:");
+  unchanged("an expression value leaves every parameter unchanged");
+
+  const auto result = model->load_state_dict(with("0.bias", "extra", ""), false);
+  check(result.missing_keys == std::vector<std::string>{"0.bias"} &&
+            result.unexpected_keys == std::vector<std::string>{"extra"},
+        "non-strict load returns the missing and unexpected keys");
+  same_bits(model->state_dict().at("0.bias")->values(), original.at("0.bias")->values(),
+            "a missing key keeps its value");
+  for (const std::string key : {"0.weight", "2.weight", "2.bias"})
+    same_bits(model->state_dict().at(key)->values(), other->state_dict().at(key)->values(),
+              "non-strict load copies " + key);
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -172,6 +405,11 @@ int main(int argc, char **argv) {
     file_round_trip();
     file_accepts_valid_layouts();
     file_rejections();
+    key_names_and_order();
+    linear_values();
+    module_round_trip();
+    load_is_in_place();
+    strict_and_atomic_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";
     return 0;

@@ -41,6 +41,7 @@ add_library(intellect_core STATIC
     src/frontend/nn.cpp
     src/frontend/resident_training.cpp
     src/frontend/state_dict.cpp
+    src/frontend/module.cpp
     src/compiler/graph.cpp
     src/compiler/schedule.cpp
     src/compiler/linearize.cpp
