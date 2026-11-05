@@ -238,6 +238,17 @@ static void verification() {
       auto bad = rows; mutate(bad);
       rejects([&] { prepare_cuda_access(bad,true); }, "row launch " + name);
     }
+    options.schedule = ScheduleMode::Fast;
+    auto tree_rows = generate(x - mean(x,{1},true), options);
+    check(tree_rows.launches.size() == 1 && tree_rows.launches[0].schedule.kind == ScheduleKind::CudaTreeRow &&
+          tree_rows.launches[0].grid_x == 5 && tree_rows.launches[0].block_x == 64, "tree row fixture");
+    check(prepare_cuda_access(tree_rows,true)->verified_access(), "verified tree row source");
+    for (const auto &[name, mutate] : row_mutations) {
+      auto bad = tree_rows; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, "tree row launch " + name);
+    }
+    auto relabeled = tree_rows; relabeled.launches[0].schedule.kind = ScheduleKind::CudaRow;
+    rejects([&] { prepare_cuda_access(relabeled,true); }, "row launch kind differs from its plan");
   }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));

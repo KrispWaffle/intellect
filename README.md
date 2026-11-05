@@ -153,8 +153,9 @@ normalization and softmax in one launch, gives min/max reductions parallel tree
 kernels, and uses 32-thread blocks for strict sums and means with few outputs on
 any axis.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
-`ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
-results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
+`ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
+reassociate additions: results are deterministic but round differently from
+`Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
 a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
@@ -397,8 +398,8 @@ length, output count and axis layout. The measured launch and producer-fusion
 policies are described in [launch selection](docs/performance.md#cuda-reduction-launch-selection).
 It runs min/max reductions as
 warp-shuffle trees that keep the sequential result bit for bit. The opt-in
-`ScheduleMode::Fast` adds tree sums and means, splitting large full reductions
-across blocks; these reassociate additions. Explicit plans can also request strict
+`ScheduleMode::Fast` adds tree sums and means, also inside row groups, splitting
+large full reductions across blocks; these reassociate additions. Explicit plans can also request strict
 4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
 reductions. `Baseline` stays unchanged, and shared staging remains explicit.
 See the [performance guide](docs/performance.md) for plan mutation, legality and

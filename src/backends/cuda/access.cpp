@@ -138,7 +138,7 @@ bool validate_metadata(const GeneratedKernel &k) {
     if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
       reject("only a tiled matmul launch has operand shapes");
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaRow)))
+        (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
       reject("unexpected reduction block split");
@@ -192,7 +192,7 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != outputs * t ||
           (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs * split != l.grid_x)
         reject("invalid CUDA tree reduction schedule or grid");
-    } else if (s.kind == ScheduleKind::CudaRow) {
+    } else if (is_row_kind(s.kind)) {
       // The row count comes from the plan's row group.
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");

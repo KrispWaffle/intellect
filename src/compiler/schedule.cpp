@@ -794,7 +794,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA tree reduction schedule needs a reduction stage");
     return;
   }
-  if (s.kind == ScheduleKind::CudaRow) {
+  if (is_row_kind(s.kind)) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
     const int t = s.reduction_chunk;
@@ -930,11 +930,14 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
-StageSchedule row_schedule(int columns) {
+// Fast reassociates row sums as it does tree sums; Default keeps them strict.
+StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) {
   int threads = 32;
   while (threads < 256 && threads < columns)
     threads *= 2;
-  return {ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
+  const bool tree = mode == ScheduleMode::Fast;
+  reason = tree ? "row group with tree sums" : "strict row group";
+  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
 }
 } // namespace
 
@@ -1118,8 +1121,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                                : BufferRole::Scratch,
                                  value->shape, value});
     if (!selected.rows.empty() && !reached(value, materialized, selected.rows).empty()) {
-      stage.schedule = row_schedule(row_group(value, materialized)->columns);
-      stage.reason = "strict row group";
+      stage.schedule = row_schedule(row_group(value, materialized)->columns, mode, stage.reason);
       plan.stages.push_back(std::move(stage));
       continue;
     }
@@ -1167,7 +1169,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   for (const auto &stage : plan.stages) {
     if (!stage.value || !members.count(stage.value.get()))
       throw std::invalid_argument("stage value is not in the root graph");
-    if (stage.schedule.kind == ScheduleKind::CudaRow) {
+    if (is_row_kind(stage.schedule.kind)) {
       const auto group = row_group(stage.value, materialized);
       if (!group)
         throw std::invalid_argument("CUDA row stage is not a legal row group");
@@ -1283,6 +1285,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_tree_reduction";
   case ScheduleKind::CudaRow:
     return "cuda_row";
+  case ScheduleKind::CudaTreeRow:
+    return "cuda_tree_row";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

@@ -162,7 +162,7 @@ public:
             check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch budget");
             // On CUDA a row group also evaluates its reductions' producers in place.
           check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
-                    return stage.schedule.kind == ScheduleKind::CudaRow ||
+                    return is_row_kind(stage.schedule.kind) ||
                            (stage.compute && stage.compute->op == Op::REDUCE &&
                             !materialized(fused, stage.compute->src[0]));
                   }), c.name + " short reduction prologue policy");

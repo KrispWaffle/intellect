@@ -18,7 +18,8 @@ output on every run. The explicit synchronous resident API does not change that
 host behavior.
 
 FMA, Tensor Cores and matmul tile sizes other than 16x16x16 are outside this
-work. Reassociated reductions exist only as tree sum/mean stages.
+work. Reassociated reductions exist only as tree sum/mean stages and the sums
+of `Fast` row groups.
 
 ## Graph optimization versus schedules
 
@@ -44,8 +45,8 @@ setting makes host input values resident. The schedule modes are:
   ordinary 2D matmuls and exact tree reductions for min/max. Nonempty strict sums
   and means with few outputs use 32-thread blocks on any reduction axis. Assembly
   stays scalar. Results match `Baseline` bit for bit.
-- `Fast`: `Default`, with the same strict row groups, plus CUDA tree sum/mean
-  reductions. These reassociate
+- `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
+  [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
   256-thread scalar path, including a `[64,16]` axis-1 sum; it does not inherit
@@ -131,7 +132,8 @@ why a stage is scalar:
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
-| `strict row group` | a [CUDA row group](#cuda-row-groups) |
+| `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
+| `row group with tree sums` | a `Fast` CUDA row group |
 
 A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -248,9 +250,10 @@ gradients and updates. See [resident training](resident-training.md) for an exam
 
 On CUDA, `Default` and `Fast` run a row computation such as layer
 normalization, softmax, log-softmax, `logsumexp` or the row part of a
-cross-entropy loss in one launch. A row group is a stage
-(`ScheduleKind::CudaRow`) that evaluates its per-row reductions itself instead
-of reading them from buffers. `row_group` in `compiler/schedule.hpp` decides
+cross-entropy loss in one launch. A row group is a stage that evaluates its
+per-row reductions itself instead of reading them from buffers:
+`ScheduleKind::CudaRow` under `Default`, and `ScheduleKind::CudaTreeRow`, which
+reassociates its sums, under `Fast`. `row_group` in `compiler/schedule.hpp` decides
 legality for selection, validation and rendering alike:
 
 - Every reduction in the group reduces the last axis of one operand shape
@@ -278,17 +281,20 @@ its buffer, as in training graphs whose backward pass reuses the forward mean.
 A row stage launches one block per row with `reduction_chunk` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
 each reduction in dependency order, all threads write its operand row to a
-static shared buffer. Thread 0 then sums the row in index order with the
-scalar schedule's operations: sums and means start at +0 and add with
-`__fadd_rn`, and means divide by the count as a constant division. Min/max fold
-across the block as a [tree reduction](cuda.md#tree-reductions) does: every
-thread seeds with the first term, folds its strided columns while tracking the
-column of its selection, and the block combines the partials with the tree's
-exact rule, so the first NaN and the later of tied terms, signed zeros
-included, win as in the sequential fold. Per-row values are
+static shared buffer. In a `CudaRow` stage, thread 0 then sums the row in index
+order with the scalar schedule's operations: sums and means start at +0 and add
+with `__fadd_rn`, and means divide by the count as a constant division. In a
+`CudaTreeRow` stage, each thread sums its strided columns from +0 and the block
+adds the partials in the [tree reduction](cuda.md#tree-reductions)'s fixed
+order, so sums and means round differently from `Baseline` and repeat bit for
+bit. In both kinds, min/max fold across the block as a tree reduction does:
+every thread seeds with the first term, folds its strided columns while
+tracking the column of its selection, and the block combines the partials with
+the tree's exact rule, so the first NaN and the later of tied terms, signed
+zeros included, win as in the sequential fold. Per-row values are
 computed once per pass, before the column loop; each pass evaluates its
 operand again from the stage's inputs rather than keeping it in shared memory.
-Results match `Baseline` bit for bit, and `Fast` uses the same strict groups.
+`Default` results match `Baseline` bit for bit.
 
 `kernel_analysis --cuda --size 256` reports these launch counts:
 
@@ -299,8 +305,9 @@ Results match `Baseline` bit for bit, and `Fast` uses the same strict groups.
 | attention_exp_log_softmax | 9 | 4 | 4 |
 | loss | 7 | 2 | 2 |
 
-An explicit plan may set a legal row stage's `reduction_chunk` to any power of
-two from 32 to 256; its `compute` stays empty and other fields stay zero.
+An explicit plan may give a legal row group either row kind and set its
+`reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty
+and other fields stay zero.
 `validate_plan` rejects a row schedule on any other backend, on a stage that is
 not a legal group or holds no unstored reduction, and the reverse: an unstored
 reduction inside a stage without a row schedule.

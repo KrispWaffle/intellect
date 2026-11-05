@@ -1,6 +1,8 @@
 // CUDA row groups on the GPU: Default runs each row group in one launch and
 // matches Baseline bit for bit, including NaN, infinities and signed zeros,
-// partial thread strides, rank-3 rows, broadcast terminals and training.
+// partial thread strides, rank-3 rows, broadcast terminals and training. Fast
+// reassociates row sums, so it matches host references within a tolerance and
+// repeats bit for bit; its min/max stay exact.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "support/check.hpp"
@@ -71,9 +73,9 @@ std::vector<float> host_norm(const std::vector<float> &x, int columns, const std
   return y;
 }
 
-size_t row_launches(const GeneratedKernel &g) {
-  return static_cast<size_t>(std::count_if(g.launches.begin(), g.launches.end(), [](const KernelLaunch &l) {
-    return l.schedule.kind == ScheduleKind::CudaRow;
+size_t row_launches(const GeneratedKernel &g, ScheduleKind kind) {
+  return static_cast<size_t>(std::count_if(g.launches.begin(), g.launches.end(), [&](const KernelLaunch &l) {
+    return l.schedule.kind == kind;
   }));
 }
 
@@ -84,17 +86,28 @@ GenerateOptions cuda(ScheduleMode mode, bool optimize) {
   return options;
 }
 
-// Default against Baseline on the GPU; returns Default's result.
-std::vector<float> compare(const TensorPtr &root, size_t rows, const std::string &name) {
+// Default against Baseline on the GPU, and Fast against reference (Baseline
+// when empty) within a tolerance; returns Default's result.
+std::vector<float> compare(const TensorPtr &root, size_t rows, const std::string &name,
+                           const std::vector<float> &reference = {}) {
   std::vector<float> result;
   for (bool optimize : {false, true}) {
     const auto label = name + (optimize ? " optimized" : " unoptimized");
     const auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize)).run();
     auto kernel = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize));
-    check(row_launches(kernel.generated()) == rows, label + " row launches");
+    check(row_launches(kernel.generated(), ScheduleKind::CudaRow) == rows, label + " row launches");
     result = kernel.run();
     equal_bits(result, baseline, label + " Default matches Baseline");
     equal_bits(kernel.run(), result, label + " repeat");
+
+    auto fast = CudaJitKernel::compile(root, cuda(ScheduleMode::Fast, optimize));
+    check(row_launches(fast.generated(), ScheduleKind::CudaTreeRow) == rows, label + " Fast tree row launches");
+    const auto first = fast.run();
+    const auto &expected = reference.empty() ? baseline : reference;
+    check(first.size() == expected.size(), label + " Fast size");
+    for (size_t i = 0; i < first.size(); ++i)
+      check(host_matches(first[i], expected[i], 1e-5f), label + " Fast tolerance " + std::to_string(i));
+    equal_bits(fast.run(), first, label + " Fast repeat");
   }
   return result;
 }
@@ -113,8 +126,9 @@ void rows() {
       const auto name = c + (specials ? " columns with specials" : " columns");
       const auto values = row_values(7, columns, specials);
       auto x = tensor({7, columns}, values);
-      equal_bits(compare(norm(x, gain, bias), 1, "norm " + name),
-                 host_norm(values, columns, gain_values, bias_values, [](size_t, int j) { return j; }),
+      const auto norm_reference =
+          host_norm(values, columns, gain_values, bias_values, [](size_t, int j) { return j; });
+      equal_bits(compare(norm(x, gain, bias), 1, "norm " + name, norm_reference), norm_reference,
                  "norm " + name + " host reference");
 
       const HostTensor host{{7, columns}, values};
@@ -125,9 +139,10 @@ void rows() {
       };
       for (const auto &[label, build] : cases) {
         const auto [root, reference] = build();
-        const auto actual = compare(root, 1, label + " " + name);
-        // Specials follow the Baseline comparison above; finite rows also
-        // match an independent double reference.
+        // Specials follow the Baseline comparison; finite rows also match an
+        // independent double reference.
+        const auto actual = compare(root, 1, label + " " + name,
+                                    specials ? std::vector<float>{} : reference.values);
         if (!specials)
           for (size_t i = 0; i < actual.size(); ++i)
             check(host_matches(actual[i], reference.values[i], 1e-5f),
@@ -143,10 +158,11 @@ void rows() {
       const auto cube_values = row_values(6, columns, specials);
       auto cube = tensor({2, 3, columns}, cube_values);
       std::vector<float> lead_bias{0.5f, -2.0f, 0.0f};
-      equal_bits(compare(norm(cube, gain, tensor({3, 1}, lead_bias)), 1, "rank 3 norm " + name),
-                 host_norm(cube_values, columns, gain_values, lead_bias,
-                           [](size_t r, int) { return r % 3; }),
-                 "rank 3 norm " + name + " host reference");
+      const auto cube_reference = host_norm(cube_values, columns, gain_values, lead_bias,
+                                            [](size_t r, int) { return r % 3; });
+      equal_bits(compare(norm(cube, gain, tensor({3, 1}, lead_bias)), 1, "rank 3 norm " + name,
+                         cube_reference),
+                 cube_reference, "rank 3 norm " + name + " host reference");
       compare(nn::softmax(cube), 1, "rank 3 softmax " + name);
       // Three stacked norms and a softmax: eight dependent reductions.
       auto stacked = x;
@@ -206,7 +222,8 @@ void selections() {
         const auto name = "min/max " + std::to_string(columns) + " columns mode " +
                           std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
         auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
-        check(row_launches(kernel.generated()) == (mode == ScheduleMode::Baseline ? 0u : 1u),
+        const auto kind = mode == ScheduleMode::Fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow;
+        check(row_launches(kernel.generated(), kind) == (mode == ScheduleMode::Baseline ? 0u : 1u),
               name + " row launches");
         const auto actual = kernel.run();
         check(actual.size() == expected.size(), name + " size");
@@ -277,7 +294,7 @@ void training() {
   roots.insert(roots.begin(), loss);
   const auto program = program_detail::plan_program(roots, cuda(ScheduleMode::Default, true));
   size_t row_stages = 0;
-  for (const auto &stage : program.stages) row_stages += row_launches(stage.kernel);
+  for (const auto &stage : program.stages) row_stages += row_launches(stage.kernel, ScheduleKind::CudaRow);
   check(row_stages >= 2, "training program has forward and backward row groups");
 }
 } // namespace

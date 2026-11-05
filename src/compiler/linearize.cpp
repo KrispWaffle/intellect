@@ -621,7 +621,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   size_t begin = iops.size() - 1;
 
   row_reductions.clear();
-  if (plan.schedule.kind == ScheduleKind::CudaRow) {
+  if (is_row_kind(plan.schedule.kind)) {
     // Every read in a row group stays in its own row, so each reduction has
     // one value for the whole element, including inside another reduction's
     // loop. Dependency order defines each before any use. The CUDA renderer
@@ -702,7 +702,7 @@ void Linearizer::linearize(const KernelPlan &plan) {
                             return stage.schedule.kind == ScheduleKind::CudaMatmul ||
                                    stage.schedule.kind == ScheduleKind::CudaReduction ||
                                    stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
-                                   stage.schedule.kind == ScheduleKind::CudaRow;
+                                   is_row_kind(stage.schedule.kind);
                           });
   validate_plan(plan, cuda ? genType::CUDA : genType::C);
   lowered_plan = {};

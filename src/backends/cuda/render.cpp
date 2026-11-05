@@ -592,9 +592,10 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
 
 // One block per row of group.shape. Each reduction, in dependency order,
 // stages its operand row in shared memory, then folds it with the scalar
-// stage's operations: thread 0 sums from +0 in index order with __fadd_rn,
-// and min/max fold across the block with the tree reduction's exact combine.
-// Every thread reaches every barrier, so no thread returns early.
+// stage's operations: CudaRow sums from +0 in index order with __fadd_rn on
+// thread 0, CudaTreeRow sums across the block, and min/max fold across the
+// block with the tree reduction's exact combine. Every thread reaches every
+// barrier, so no thread returns early.
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
                const KernelLaunch &launch, CudaText &out) {
@@ -776,15 +777,28 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       emit("if (lane == 0u) ", stat, " = acc;");
       out << "  }\n";
     } else {
-      out << "  if (threadIdx.x == 0u) {\n"
-          << "    float acc = __uint_as_float(0u);\n"
-          << "    for (int j = 0; j < " << columns << "; j++)\n"
-          << "      acc = __fadd_rn(acc, row_terms[j]);\n"
-          << "    " << stat << " = "
-          << (kind == ReduceKind::Mean
-                  ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
-                  : std::string("acc"))
-          << ";\n  }\n";
+      const std::string total =
+          kind == ReduceKind::Mean
+              ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
+              : std::string("acc");
+      if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
+        // Reassociated: each thread sums its strided columns from +0, then the
+        // block adds the partials in tree_combine's fixed order.
+        out << "  {\n";
+        emit("float acc = __uint_as_float(0u);");
+        emit("for (int j = (int)lane; j < ", columns, "; j += (int)blockDim.x)");
+        emit("  acc = __fadd_rn(acc, row_terms[j]);");
+        tree_combine("acc", "", Op::ADD, stage.schedule.reduction_chunk, 1, launch.entry_name,
+                     emit);
+        emit("if (lane == 0u) ", stat, " = ", total, ";");
+        out << "  }\n";
+      } else {
+        out << "  if (threadIdx.x == 0u) {\n"
+            << "    float acc = __uint_as_float(0u);\n"
+            << "    for (int j = 0; j < " << columns << "; j++)\n"
+            << "      acc = __fadd_rn(acc, row_terms[j]);\n"
+            << "    " << stat << " = " << total << ";\n  }\n";
+      }
     }
     out << "  __syncthreads();\n";
     stats.emplace(reduce.get(), stat);
@@ -837,7 +851,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaRow)))
+        (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
     if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
@@ -879,7 +893,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported tree reduction split");
       grid = (static_cast<uint64_t>(count) + s.output_block - 1) / s.output_block * b;
       launch.block_x = static_cast<uint32_t>(s.output_block * t);
-    } else if (s.kind == ScheduleKind::CudaRow) {
+    } else if (is_row_kind(s.kind)) {
       group = row_group(stage.value, materialized);
       const int t = s.reduction_chunk;
       if (!group || stage.compute || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 ||
