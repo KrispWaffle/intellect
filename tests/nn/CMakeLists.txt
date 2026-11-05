@@ -27,7 +27,8 @@ intellect_add_test(nn.detach TIMEOUT 300 LABELS nn jit schedule
 intellect_add_test_program(intellect_optimizer_state_tests STRICT_FP SOURCES optimizer_state_tests.cpp)
 intellect_test_work_dir(optimizer_state_work optimizer-state-work)
 intellect_add_test(nn.optimizer_state TIMEOUT 300 LABELS nn jit
-    COMMAND intellect_optimizer_state_tests --work-root "${optimizer_state_work}" --cc "${INTELLECT_TEST_CC}")
+    COMMAND intellect_optimizer_state_tests --work-root "${optimizer_state_work}" --cc "${INTELLECT_TEST_CC}"
+        ${nn_clang})
 
 intellect_add_test_program(intellect_learning_rate_tests STRICT_FP CUDA_TEST_HOOKS SOURCES learning_rate_tests.cpp)
 intellect_test_work_dir(learning_rate_work learning-rate-work)

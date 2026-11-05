@@ -111,38 +111,42 @@ void shared_recipes_and_steps() {
   check(owner.steps() == 5, "recompile does not reset counter");
 }
 
-void transactional_failure() {
+// Every array is checked before prepare(), so a changed correction or
+// parameter is rejected before the corrections advance or any kernel runs.
+// Changing an array cannot reach a failure between update kernels, so this
+// checks the rejection, not the rollback after one.
+void transactional_failure(const CompileOptions &selected) {
   auto p = tensor({2}, {0.5f, -1.25f}), q = tensor({2}, {0.5f, -1.25f});
   nn::Adam owner({p}, 0.05f), reference({q}, 0.05f);
   auto recipe = nn::detail::prepare_recipe(owner, objective(p), false);
-  auto step = owner.compile(objective(p), options);
-  auto expected = reference.compile(objective(q), options);
+  auto step = owner.compile(objective(p), selected);
+  auto expected = reference.compile(objective(q), selected);
   equal_bits({step()}, {expected()}, "transaction fixture first step");
   std::vector<std::vector<float>> targets;
   for (const auto &update : recipe.updates) targets.push_back(values(update.target));
   const auto correction1 = values(recipe.step_inputs[0]);
   const auto correction2 = values(recipe.step_inputs[1]);
 
-  // A changed control is rejected before prepare() advances the corrections.
+  // Only the parameter update reads the first correction.
   recipe.step_inputs[0]->shape = {1};
   recipe.step_inputs[0]->strides = {1};
-  rejects_exactly<std::invalid_argument>([&] { step(); }, "late Adam input failure", "Optimizer:");
+  rejects_exactly<std::invalid_argument>([&] { step(); }, "changed Adam correction", "Optimizer:");
   recipe.step_inputs[0]->shape.clear();
   recipe.step_inputs[0]->strides.clear();
-  check(owner.steps() == 1, "failed update does not advance Adam counter");
-  equal_bits(values(recipe.step_inputs[0]), correction1, "first correction rolls back");
-  equal_bits(values(recipe.step_inputs[1]), correction2, "second correction rolls back");
+  check(owner.steps() == 1, "a rejected step does not advance the Adam counter");
+  equal_bits(values(recipe.step_inputs[0]), correction1, "first correction unchanged");
+  equal_bits(values(recipe.step_inputs[1]), correction2, "second correction unchanged");
   for (size_t i = 0; i < targets.size(); ++i)
-    equal_bits(values(recipe.updates[i].target), targets[i], "failed update preserves every target");
-  equal_bits({step()}, {expected()}, "Adam recovers after late failure");
-  equal_bits(values(p), values(q), "retry uses correct Adam history");
+    equal_bits(values(recipe.updates[i].target), targets[i], "a rejected step writes no target");
+  equal_bits({step()}, {expected()}, "Adam continues after a rejected step");
+  equal_bits(values(p), values(q), "the retry uses the unchanged Adam history");
 
   p->shape = {1, 2}; p->strides = {2, 1};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "changed target metadata", "Optimizer:");
   p->shape = {2}; p->strides = {1};
   check(owner.steps() == 2, "target rejection does not advance counter");
   equal_bits(values(p), values(q), "target rejection does not write parameters");
-  rejects_exactly<std::invalid_argument>([&] { owner.compile(p * p, options); },
+  rejects_exactly<std::invalid_argument>([&] { owner.compile(p * p, selected); },
                                         "compile rejects a nonscalar loss", "gradients:");
   check(owner.steps() == 2, "failed compile preserves optimizer history");
 }
@@ -327,11 +331,12 @@ void resident_checkpoint_protocol() {
 int main(int argc, char **argv) {
   try {
     fs::path root;
-    std::string compiler;
+    std::string compiler, clang;
     for (int i = 1; i < argc; ++i) {
       std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") root = argv[++i];
       else if (i + 1 < argc && arg == "--cc") compiler = argv[++i];
+      else if (i + 1 < argc && arg == "--clang") clang = argv[++i];
       else throw std::invalid_argument("unknown/incomplete argument: " + arg);
     }
     check(!root.empty() && !compiler.empty(), "required test arguments");
@@ -343,12 +348,22 @@ int main(int argc, char **argv) {
     options.native.work_root = root;
     retained_builtins();
     shared_recipes_and_steps();
-    transactional_failure();
+    transactional_failure(options);
     empty_target_storage();
     legacy_hooks();
     rejected_input_runs_no_hook(options);
     reentrant_hook();
     resident_checkpoint_protocol();
+    // LLVM host steps run a kernel per output instead of one program.
+    if (!clang.empty()) {
+      CompileOptions llvm = options;
+      llvm.backend = Backend::LLVM;
+      llvm.native.compiler = clang;
+      transactional_failure(llvm);
+      rejected_input_runs_no_hook(llvm);
+    } else {
+      std::cout << "LLVM kernel-path checks skipped (no --clang)\n";
+    }
     check(fs::is_empty(root), "optimizer kernels clean up artifacts");
     fs::remove(root);
     std::cout << "Optimizer state: " << checks << " checks passed\n";
