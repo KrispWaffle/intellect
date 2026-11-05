@@ -69,6 +69,11 @@ div_special
 duplicate_square
 empty_1d
 empty_3d
+erf_empty
+erf_grad
+erf_relative_error_near_zero
+erf_signed_zero
+erf_specials
 exp_grad
 exp_specials
 gather_empty_ids
@@ -87,6 +92,11 @@ gather_negative_axis
 gather_rows
 gather_scalar_id
 gather_unit_dims
+gelu_empty
+gelu_grad
+gelu_large_negative_signed_zero
+gelu_signed_zero
+gelu_specials
 gelu_tanh_empty
 gelu_tanh_grad
 gelu_tanh_signed_zero
@@ -120,6 +130,11 @@ large_1000
 launch_count_255
 launch_count_256
 launch_count_257
+leaky_relu_empty
+leaky_relu_grad
+leaky_relu_specials
+leaky_relu_zero_slope_grad
+leaky_relu_zero_slope_specials
 log_grad
 log_softmax_axis0
 log_softmax_empty_axis

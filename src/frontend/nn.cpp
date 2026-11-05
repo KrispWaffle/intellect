@@ -10,6 +10,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -116,12 +117,29 @@ TensorPtr silu(const TensorPtr &x) {
   return x * sigmoid(x);
 }
 
+TensorPtr gelu(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("gelu: input is null");
+  // PyTorch multiplies by 1/sqrt(2) instead of dividing by sqrt(2).
+  auto scaled = x * tensor(std::numbers::sqrt2_v<float> / 2);
+  return x * tensor(0.5f) * (tensor(1.0f) + erf(scaled));
+}
+
 TensorPtr gelu_tanh(const TensorPtr &x) {
   if (!x)
     throw std::invalid_argument("gelu_tanh: input is null");
   const float sqrt_2_over_pi = 0.7978845608f;
   auto inner = tensor(sqrt_2_over_pi) * (x + tensor(0.044715f) * (x * x * x));
   return tensor(0.5f) * x * (tensor(1.0f) + tanh(inner));
+}
+
+TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
+  if (!x)
+    throw std::invalid_argument("leaky_relu: input is null");
+  // Scaling by the selected factor makes the gradient upstream * negative_slope,
+  // as in PyTorch. where(x > 0, x, negative_slope * x) would add the +0 that the
+  // unselected branch receives, which loses a -0 gradient.
+  return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
 }
 
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,

@@ -74,7 +74,7 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 
 ## Math and comparisons
 
-`exp`, `log`, `tanh`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
+`exp`, `log`, `tanh`, `erf`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
 elementwise and keep the shape. `relu(x)` is `maximum(x, 0)`, `clamp(x, lo, hi)`
 is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
@@ -92,15 +92,17 @@ nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
 Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
-`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`
-and `tanh` call the target's math library: `expf`, `logf` and `tanhf` in C and
-CUDA, and `llvm.exp`, `llvm.log` and a call to `tanhf` in LLVM IR, because LLVM
-before 19 has no `llvm.tanh` intrinsic. Their results can differ by an ulp
-between backends and from the host. The bit-for-bit guarantees below do not
-cover them. `tanh` returns `+-1` for large `|x|` without overflow, stays
-accurate near zero (including subnormals) and keeps the sign of `-0`. The x86
-assembly backend has no `exp`, `log` or `tanh` and rejects them with an error
-naming the C or LLVM backend.
+`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`,
+`tanh` and `erf` call the target's math library: `expf`, `logf`, `tanhf` and
+`erff` in C and CUDA, and `llvm.exp`, `llvm.log` and calls to `tanhf` and `erff`
+in LLVM IR, because LLVM before 19 has no `llvm.tanh` intrinsic and LLVM has no
+`erf` intrinsic. Their results can differ by an ulp between backends and from
+the host. The bit-for-bit guarantees below do not cover them. `tanh` and `erf`
+return `+-1` for large `|x|` without overflow and keep the sign of `-0`. `tanh`
+stays accurate near zero, including subnormals, and `erf` stays accurate down to
+`FLT_MIN`; below it, `erf(x)` is a subnormal that cannot hold `2/sqrt(pi) x`
+to full precision. The x86 assembly backend has no `exp`, `log`, `tanh` or
+`erf` and rejects them with an error naming the C or LLVM backend.
 
 ## Softmax and logsumexp
 
@@ -135,9 +137,10 @@ CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
 ## Activations
 
-`nn::sigmoid(x)`, `nn::silu(x)` and `nn::gelu_tanh(x)` are elementwise
-expressions of `exp`, `tanh`, `where` and arithmetic. They run on C, LLVM IR
-and CUDA, and the x86 assembly backend rejects them like `exp`.
+`nn::sigmoid(x)`, `nn::silu(x)`, `nn::gelu(x)` and `nn::gelu_tanh(x)` are
+elementwise expressions of `exp`, `tanh`, `erf`, `where` and arithmetic. They
+run on C, LLVM IR and CUDA, and the x86 assembly backend rejects them like
+`exp`.
 
 - `sigmoid(x)` is `1 / (1 + exp(-x))`. It is computed as `1 / (1 + e)` for
   `x >= 0` and `e / (1 + e)` for `x < 0`, with `e = exp(-|x|)`. `e` stays in
@@ -149,6 +152,15 @@ and CUDA, and the x86 assembly backend rejects them like `exp`.
   gradient is also not finite when the float32 product of `x` and the upstream
   gradient overflows, which for an upstream gradient near 1 takes `|x|` near
   `FLT_MAX`.
+- `gelu(x)` is `0.5 x (1 + erf(x / sqrt(2)))`, PyTorch's default `gelu`.
+  Like PyTorch's kernel, it multiplies by `1/sqrt(2)` instead of dividing by
+  `sqrt(2)`. Large positive values return `x`, and large negative values and
+  `-0` return `-0`, as PyTorch's float64 kernel and its scalar float32 path do;
+  its vectorized float32 CPU path returns `+0` there. As in PyTorch,
+  `gelu(-inf)` is NaN and the gradient is NaN at both infinities. Unlike
+  PyTorch, the gradient is also NaN once the float32 product of `x / 2` and
+  the upstream gradient overflows, which needs an upstream gradient above 2 in
+  magnitude.
 - `gelu_tanh(x)` is `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, which
   is PyTorch's `gelu(x, approximate="tanh")`. Large positive values return `x`
   and large negative values return `-0`. As in PyTorch, `gelu_tanh(-inf)` is
@@ -157,9 +169,19 @@ and CUDA, and the x86 assembly backend rejects them like `exp`.
   PyTorch's float32 kernel.
 
 NaN inputs give NaN values and gradients. Each step rounds in float32, and
-`exp` and `tanh` round as described above. The tests hold C, LLVM and CUDA
-within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
+`exp`, `tanh` and `erf` round as described above. The tests hold C, LLVM and
+CUDA within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
 within `4 * 2^-23 * max(1, |reference|)` of PyTorch in float64.
+
+`nn::leaky_relu(x, negative_slope = 0.01)` is `x` where `x > 0` and
+`negative_slope * x` elsewhere, PyTorch's `leaky_relu`. It is computed as
+`x * where(x > 0, 1, negative_slope)`, so it needs no math library and runs on
+every backend, including x86 assembly. Each value and gradient is one float32
+product, rounded as in PyTorch's float32 kernel. NaN stays NaN, `-0` gives
+`negative_slope * -0`, and with `negative_slope` 0, `-inf` gives NaN
+(`-inf * 0`), as in PyTorch. The gradient is the upstream gradient where
+`x > 0` and the upstream gradient times `negative_slope` elsewhere, including
+at 0 and at NaN, as in PyTorch.
 
 ## Shape operations
 

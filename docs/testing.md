@@ -225,8 +225,8 @@ that the helpers reject bad registrations and set the documented properties.
   with and without optimization. Each group compiles its kernels at `-O2` and
   links them with the generated C driver, compiled at `-O0` because it only
   compares outputs. It compares every output bit-for-bit against a host reference
-  (any NaN matches NaN). Cases that call `exp`, `log` or `tanh` match a float64
-  reference within `1e-6 * max(1, |reference|)` instead, with NaN and
+  (any NaN matches NaN). Cases that call `exp`, `log`, `tanh` or `erf` match a
+  float64 reference within `1e-6 * max(1, |reference|)` instead, with NaN and
   infinities still exact, because each math library rounds those functions its
   own way; the assembly groups check that the assembly backend rejects them
   with an error naming the C and LLVM backends. It checks output bounds and
@@ -250,6 +250,13 @@ that the helpers reject bad registrations and set the documented properties.
   An op joins with one case in the C++ file and one reference in the script.
   It skips with 77 when `INTELLECT_TORCH_PYTHON` cannot import `torch` 2.14 or
   later.
+- `nn.pytorch_modules`: models against the same float32 PyTorch modules. For
+  each case, PyTorch saves its `state_dict`, an input and an upstream gradient;
+  `tests/nn/pytorch_modules.cpp` loads them with strict keys and saves the
+  forward output and every parameter's gradient, which `test_pytorch_modules.py`
+  compares within `rtol=1e-5, atol=5e-7`. A model joins with one case in each
+  file; a case either file lacks, or an output the worker does not write,
+  fails. It skips with 77 without `torch` or `safetensors`.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and

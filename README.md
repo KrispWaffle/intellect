@@ -207,9 +207,9 @@ update. To train on new data, write the next batch into `x->values()` and
 the same way (see [modules and checkpoints](docs/api.md#modules)).
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
 and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
-`log`, `tanh`, `abs`, `clamp` and the shape operations. The assembly backend
-cannot run `exp`, `log` or `tanh`, or the softmax and activation functions built
-on them, so train with C, LLVM or CUDA.
+`log`, `tanh`, `erf`, `abs`, `clamp` and the shape operations. The assembly
+backend cannot run `exp`, `log`, `tanh` or `erf`, or the softmax and activation
+functions built on them, so train with C, LLVM or CUDA.
 
 Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
@@ -217,10 +217,10 @@ the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.
 `nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
 of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
-`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu` and
-`nn::gelu_tanh` follow PyTorch on infinities and NaN, and the `silu` and
-`gelu_tanh` gradients turn NaN at extreme finite inputs; see
-[activations](docs/operations.md#activations).
+`nn::sigmoid` cannot overflow for finite inputs. `nn::sigmoid`, `nn::silu`,
+`nn::gelu`, `nn::gelu_tanh` and `nn::leaky_relu` follow PyTorch on infinities
+and NaN, and the `silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme
+finite inputs; see [activations](docs/operations.md#activations).
 
 ## JIT a function
 

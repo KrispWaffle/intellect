@@ -13,6 +13,7 @@ fails.
 import argparse
 import json
 import math
+import struct
 import subprocess
 import sys
 from typing import Callable, NamedTuple
@@ -48,6 +49,17 @@ def math_library(reference, ulps=4):
               gradient_tolerance=ulps * FLOAT32_ULP_AT_1)
 
 
+def float32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def leaky_relu(negative_slope):
+    # PyTorch's float32 kernel rounds the slope to float32. Each value is then
+    # one float32 product, which a correct rounding keeps within half an ulp.
+    return Op(lambda x: torch.nn.functional.leaky_relu(x, float32(negative_slope)),
+              forward_tolerance=FLOAT32_ULP_AT_1 / 2, gradient_tolerance=FLOAT32_ULP_AT_1 / 2)
+
+
 OPS = {
     "gather": Op(lambda table, ids: take(table, ids, 0),
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
@@ -70,9 +82,13 @@ OPS = {
     "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
                            gradient_tolerance=0.0),
     "tanh": math_library(torch.tanh, ulps=1),
+    "erf": math_library(torch.erf, ulps=1),
     "sigmoid": math_library(torch.sigmoid, ulps=2),
     "silu": math_library(torch.nn.functional.silu),
     "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
+    "gelu": math_library(torch.nn.functional.gelu),
+    "leaky_relu": leaky_relu(0.01),
+    "leaky_relu_zero_slope": leaky_relu(0.0),
 }
 
 

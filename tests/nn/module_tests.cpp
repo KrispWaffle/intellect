@@ -395,6 +395,28 @@ void key_names_and_order() {
         "rejected registrations add nothing");
 }
 
+void sequential_callables() {
+  auto first = std::make_shared<nn::Linear>(2, 2), last = std::make_shared<nn::Linear>(2, 1);
+  first->load_state_dict({{"weight", tensor({2, 2}, {1, 0, 0, -1})}, {"bias", tensor({2}, {0, 0})}});
+  last->load_state_dict({{"weight", tensor({1, 2}, {1, 1})}, {"bias", tensor({1}, {0})}});
+  const float scale = 3;
+  const std::function<TensorPtr(const TensorPtr &)> halve = [](const TensorPtr &x) { return x / tensor(2.0f); };
+  nn::Sequential model{first, [](const TensorPtr &x) { return nn::leaky_relu(x, 0.25f); },
+                       [scale](const TensorPtr &x) { return x * tensor(scale); }, halve, last};
+  check(keys(model.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.bias", "4.weight"} &&
+            model.parameters().size() == 4,
+        "lambdas and std::functions take an index and register nothing");
+  // [2, 3] -> [2, -3] -> [2, -0.75] -> [6, -2.25] -> [3, -1.125] -> 1.875
+  same_bits(Kernel::compile(model.forward(tensor({1, 2}, {2, 3})), options).run(), std::vector<float>{1.875f},
+            "Sequential applies each callable in order");
+  rejects_exactly<std::invalid_argument>(
+      [] { nn::Sequential{std::function<TensorPtr(const TensorPtr &)>()}; }, "an empty std::function layer",
+      "Sequential:");
+  rejects_exactly<std::invalid_argument>(
+      [] { nn::Sequential{static_cast<TensorPtr (*)(const TensorPtr &)>(nullptr)}; }, "a null function layer",
+      "Sequential:");
+}
+
 void linear_values() {
   nn::manual_seed(3);
   nn::Linear layer(4, 2);
@@ -919,6 +941,7 @@ int main(int argc, char **argv) {
     files_stream_their_data();
     failed_save_keeps_the_old_file();
     key_names_and_order();
+    sequential_callables();
     linear_values();
     module_round_trip();
     load_is_in_place();

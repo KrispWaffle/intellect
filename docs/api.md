@@ -323,7 +323,8 @@ outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
 a finite upstream gradient. As with `relu`, an infinite upstream gradient times
 the 0 mask gives NaN, where PyTorch gives 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
-PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
+PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
+`2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
@@ -352,9 +353,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
   seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
   product of every dimension but the last, which is the input size for `x @ W`.
-- `sigmoid(x)`, `silu(x)` and `gelu_tanh(x)` (PyTorch's `gelu` with
-  `approximate="tanh"`). Their gradients come from the same expressions; see
-  [activations](operations.md#activations) for overflow, NaN and infinities.
+- `sigmoid(x)`, `silu(x)`, `gelu(x)` (PyTorch's default `gelu`, built on
+  `erf`), `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`) and
+  `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same
+  expressions; see [activations](operations.md#activations) for overflow, NaN
+  and infinities.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -496,10 +499,13 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `nn::manual_seed` repeats them but the values differ from PyTorch's.
   `in` 0 gives an empty weight and a zero bias.
 - `nn::Sequential{layers...}` applies its layers in order. A layer is a module
-  with a unary `forward`, held by `shared_ptr`, or a function such as `relu`,
-  `tanh`, `nn::silu` or `nn::sigmoid`. Every layer takes the next index, so
-  the model above has PyTorch's keys `0.weight`, `0.bias`, `2.weight` and
-  `2.bias`.
+  with a unary `forward`, held by `shared_ptr`, or any other callable from
+  `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
+  `nn::gelu`, or a lambda, which supplies extra arguments, as in
+  `[](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
+  takes the next index, so the model above has PyTorch's keys `0.weight`,
+  `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
+  a callable captures are not in `parameters()` or `state_dict()`.
 - Your own module derives from `nn::Module` and registers its parameters and
   children, usually as member initializers:
 

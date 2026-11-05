@@ -59,7 +59,8 @@ enum class Op {
   GATHER,
   SCATTER_ADD,
   ABS,
-  TANH
+  TANH,
+  ERF
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -125,6 +126,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> sqrt();
   std::shared_ptr<Tensor> abs();
   std::shared_ptr<Tensor> tanh();
+  std::shared_ptr<Tensor> erf();
   // Forward identity; gradients do not propagate to this operand.
   std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
@@ -252,11 +254,12 @@ std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
 std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
-// exp, log and tanh round as the target's math library does, so they can
-// differ by an ulp between backends.
+// exp, log, tanh and erf round as the target's math library does, so they
+// can differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> erf(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 // Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
 // at both zeros and at NaN.

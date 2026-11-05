@@ -58,6 +58,7 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
+  case Op::ERF:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -82,7 +83,7 @@ void validate_node(const IOp &node, const std::string &where) {
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
-                                "EXP, LOG, SQRT, ABS, TANH, REDUCE, MATMUL, "
+                                "EXP, LOG, SQRT, ABS, TANH, ERF, REDUCE, MATMUL, "
                                 "RESHAPE, PERMUTE, EXPAND, GATHER and SCATTER_ADD");
   }
   if (node.src.size() != arity)
@@ -113,7 +114,8 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
                                  node.shape[node.axis]);
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
-               node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH) {
+               node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
+               node.op == Op::ERF) {
       expect = node.src[0]->shape;
     } else if (node.op == Op::RESHAPE) {
       if (checked_numel(node.shape) != checked_numel(node.src[0]->shape))
@@ -313,7 +315,7 @@ Fusions select_fusions(const GraphInfo &graph,
       continue;
     const bool unary = node->op == Op::EXP || node->op == Op::LOG ||
                        node->op == Op::SQRT || node->op == Op::ABS ||
-                       node->op == Op::TANH;
+                       node->op == Op::TANH || node->op == Op::ERF;
     const bool binary = node->op == Op::ADD || node->op == Op::SUB ||
                         node->op == Op::MUL || node->op == Op::DIV ||
                         node->op == Op::MINIMUM || node->op == Op::MAXIMUM ||
