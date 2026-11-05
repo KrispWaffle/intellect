@@ -28,6 +28,10 @@ float unit() {
 TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
 }
+
+bool empty_axis(const TensorPtr &x, int axis) {
+  return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
+}
 } // namespace
 
 void manual_seed(std::uint64_t seed) { generator().seed(seed); }
@@ -57,8 +61,34 @@ TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
   if (!x)
     throw std::invalid_argument("log_softmax: input is null");
+  if (empty_axis(x, axis))
+    return x;
   auto shifted = x - detach(max(x, {axis}, true));
   return shifted - log(sum(exp(shifted), {axis}, true));
+}
+
+TensorPtr softmax(const TensorPtr &x, int axis) {
+  if (!x)
+    throw std::invalid_argument("softmax: input is null");
+  if (empty_axis(x, axis))
+    return x;
+  auto e = exp(x - detach(max(x, {axis}, true)));
+  return e / sum(e, {axis}, true);
+}
+
+TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
+  if (!x)
+    throw std::invalid_argument("logsumexp: input is null");
+  const float inf = std::numeric_limits<float>::infinity();
+  auto axes = normalize_axes(x->shape, std::vector<int>{axis});
+  if (x->shape[axes[0]] == 0)
+    return expand(tensor(-inf), reduction_shape(x->shape, axes, keepdims));
+  auto m = detach(max(x, {axis}, true));
+  // Cap +inf so finite neighbors cannot overflow exp during backward.
+  auto finite_max = minimum(m, tensor(std::numeric_limits<float>::max()));
+  auto shift = where(equal(m, tensor(-inf)), tensor(0.0f), finite_max);
+  auto total = sum(exp(x - shift), {axis}, keepdims);
+  return log(total) + (keepdims ? shift : reshape(shift, total->shape));
 }
 
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,

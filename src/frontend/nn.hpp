@@ -18,7 +18,15 @@ TensorPtr rand(std::vector<int> shape);
 // fan_in is the product of every dimension but the last, as for x @ W.
 TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
 
+// Shift by the detached max along axis, so large inputs cannot overflow exp. As
+// in PyTorch, a row whose max is infinite or NaN gives NaN, and an empty axis
+// gives an empty result.
 TensorPtr log_softmax(const TensorPtr &x, int axis = -1);
+TensorPtr softmax(const TensorPtr &x, int axis = -1);
+// log(sum(exp(x), axis)), shifted by the max along axis when it is finite. As in
+// PyTorch, a row holding NaN gives NaN, otherwise an all -inf row gives -inf and
+// a row holding +inf gives +inf. An empty axis gives -inf.
+TensorPtr logsumexp(const TensorPtr &x, int axis = -1, bool keepdims = false);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);

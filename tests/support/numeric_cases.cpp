@@ -47,6 +47,8 @@ static void composed_cases(std::vector<NumericCase> &cases);
 static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
 static void gather_cases(std::vector<NumericCase> &cases);
+static void math_library_cases(std::vector<NumericCase> &cases);
+static void softmax_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -428,6 +430,8 @@ std::vector<NumericCase> numeric_cases() {
   movement_cases(cases);
   random_cases(cases);
   gather_cases(cases);
+  math_library_cases(cases);
+  softmax_cases(cases);
   return cases;
 }
 
@@ -1011,4 +1015,128 @@ static void gather_cases(std::vector<NumericCase> &cases) {
   add("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}}, lookup(0), lookup_ref(0));
   add("grad_empty_table", {{{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}},
       table_grad({0, 3}, 0), table_grad_ref(0, 0));
+}
+
+static void math_library_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000005);
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), true});
+  };
+  auto each = [](double (*f)(double, double)) {
+    return [f](const Hosts &h) {
+      HostTensor out = h[0];
+      for (size_t i = 0; i < out.values.size(); i++)
+        out.values[i] = static_cast<float>(f(h[0].values[i], h.size() > 1 ? h[1].values[i] : 0.0));
+      return out;
+    };
+  };
+  auto input_gradient = [](TensorPtr (*op)(const TensorPtr &)) {
+    return [op](const Tensors &t) { return gradients(sum(op(t[0]) * t[1]), {t[0]})[0]; };
+  };
+  HostTensor exps{{14}, {-inf, -110.0f, -100.0f, -1.0f, -0.0f, 0.0f, tiny, 0.5f, 1.0f, 10.0f,
+                         88.0f, 89.0f, inf, nan}};
+  HostTensor exp_upstream{{14}, {1.0f, 2.0f, -1.5f, 0.75f, -0.0f, 1.0f, -2.0f, 0.25f, -1.0f,
+                                 0.5f, 1.25f, 0.0f, -0.5f, 1.0f}};
+  add("exp_specials", {exps}, [](const Tensors &t) { return exp(t[0]); },
+      each([](double x, double) { return std::exp(x); }));
+  add("exp_grad", {exps, exp_upstream}, input_gradient(exp),
+      each([](double x, double w) {
+        float float32_exp = static_cast<float>(std::exp(x));
+        return w * float32_exp;
+      }));
+  HostTensor logs{{13}, {-inf, -1.0f, -tiny, -0.0f, 0.0f, tiny, 0.5f, 1.0f, 2.0f, 1e30f,
+                         FLT_MAX, inf, nan}};
+  HostTensor log_upstream{{13}, {1.0f, -1.0f, 2.0f, 1.0f, -1.0f, 0.5f, -0.0f, 3.0f, -2.0f, 1.0f,
+                                 0.25f, 1.0f, 1.0f}};
+  add("log_specials", {logs}, [](const Tensors &t) { return log(t[0]); },
+      each([](double x, double) { return std::log(x); }));
+  cases.push_back({"log_grad", {logs, log_upstream}, input_gradient(log),
+                   each([](double x, double w) { return w / x; })});
+}
+
+static void softmax_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref, bool math = true) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), math});
+  };
+  HostTensor edges{{10, 3}, {-inf,    -inf,    -inf,
+                            1.0f,    inf,     2.0f,
+                            inf,     inf,     0.0f,
+                            1.0f,    nan,     2.0f,
+                            -inf,    0.0f,    1.0f,
+                            -0.0f,   0.0f,    -0.0f,
+                            1000.0f, 1000.0f, -1000.0f,
+                            -inf,    inf,     0.0f,
+                            0.5f,    -1.25f,  3.0f,
+                            1000.0f, inf,     std::numeric_limits<float>::max()}};
+  HostTensor edge_upstream{{10, 3}, {0.5f,  -1.25f, 2.0f,  1.0f,   -0.0f, 0.75f, -0.5f, 1.5f,  -2.0f,
+                                    0.25f, 1.0f,   -1.0f, 0.5f,   -1.25f, 2.0f, -0.5f, 0.125f, 1.0f,
+                                    -0.5f, 1.5f,   0.25f, 0.75f,  -0.25f, 1.0f, 0.5f,  -1.25f, 2.0f,
+                                    0.5f, -1.25f, 2.0f}};
+  HostTensor row_upstream{{10}, {0.0f, -1.25f, 2.0f, 1.0f, -0.0f, 0.75f, -0.5f, 1.5f, 0.25f, -0.25f}};
+  HostTensor singles{{5, 1}, {-0.0f, inf, -inf, nan, 7.0f}};
+  HostRandom rng(20261104);
+  auto finite = [&](std::vector<int> shape) {
+    auto t = host_random(rng, std::move(shape));
+    for (float &v : t.values)
+      v /= 32.0f;
+    return t;
+  };
+  HostTensor columns = finite({4, 5}), column_upstream = finite({4, 5});
+  HostTensor cube = finite({2, 3, 4}), cube_upstream = finite({2, 3, 4});
+  HostTensor empty_axis{{2, 0}, {}}, no_rows{{0, 3}, {}};
+
+  using Softmax = TensorPtr (*)(const TensorPtr &, int);
+  auto forward = [](Softmax op, int axis) -> Build {
+    return [=](const Tensors &t) { return op(t[0], axis); };
+  };
+  auto backward = [](Softmax op, int axis) -> Build {
+    return [=](const Tensors &t) { return gradients(sum(op(t[0], axis) * t[1]), {t[0]})[0]; };
+  };
+  auto ref = [](bool log, int axis) -> Ref {
+    return [=](const Hosts &h) { return host_softmax(h[0], axis, log); };
+  };
+  auto grad_ref = [](bool log, int axis) -> Ref {
+    return [=](const Hosts &h) { return host_softmax_grad(h[0], h[1], axis, log); };
+  };
+  for (bool log : {true, false}) {
+    std::string name = log ? "log_softmax" : "softmax";
+    Softmax op = log ? nn::log_softmax : nn::softmax;
+    add(name + "_rows", {edges}, forward(op, -1), ref(log, 1));
+    add(name + "_grad_rows", {edges, edge_upstream}, backward(op, -1), grad_ref(log, 1));
+    add(name + "_axis0", {columns}, forward(op, 0), ref(log, 0));
+    add(name + "_grad_axis0", {columns, column_upstream}, backward(op, 0), grad_ref(log, 0));
+    add(name + "_empty_axis", {empty_axis}, forward(op, -1), ref(log, 1), false);
+    add(name + "_no_rows", {no_rows}, forward(op, -1), ref(log, 1), false);
+  }
+  add("softmax_middle_axis", {cube}, forward(nn::softmax, 1), ref(false, 1));
+  add("softmax_grad_middle_axis", {cube, cube_upstream}, backward(nn::softmax, 1),
+      grad_ref(false, 1));
+  add("softmax_single", {singles}, forward(nn::softmax, -1), ref(false, 1));
+
+  auto lse = [](int axis, bool keepdims) -> Build {
+    return [=](const Tensors &t) { return nn::logsumexp(t[0], axis, keepdims); };
+  };
+  auto lse_ref = [](int axis, bool keepdims) -> Ref {
+    return [=](const Hosts &h) { return host_logsumexp(h[0], axis, keepdims); };
+  };
+  auto lse_grad = [](int axis) -> Build {
+    return [=](const Tensors &t) { return gradients(sum(nn::logsumexp(t[0], axis) * t[1]), {t[0]})[0]; };
+  };
+  auto lse_grad_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_logsumexp_grad(h[0], h[1], axis); };
+  };
+  add("logsumexp_rows", {edges}, lse(-1, false), lse_ref(1, false));
+  add("logsumexp_rows_keepdims", {edges}, lse(-1, true), lse_ref(1, true));
+  add("logsumexp_grad_rows", {edges, row_upstream}, lse_grad(-1), lse_grad_ref(1));
+  add("logsumexp_axis0", {columns}, lse(0, false), lse_ref(0, false));
+  add("logsumexp_grad_axis0", {columns, finite({5})}, lse_grad(0), lse_grad_ref(0));
+  add("logsumexp_single", {singles}, lse(-1, false), lse_ref(1, false));
+  add("logsumexp_no_rows", {no_rows}, lse(-1, false), lse_ref(1, false), false);
 }

@@ -26,14 +26,17 @@ Windows. Omit `--cuda` to use the CPU C backend.
 
 ## Select a workload
 
-`--case` accepts `matmul`, `norm`, `attention`, `loss`, `embedding`,
-`embedding_onehot`, or `all` (the default).
+`--case` accepts `matmul`, `norm`, `attention`, `attention_exp_log_softmax`,
+`loss`, `embedding`, `embedding_onehot`, or `all` (the default).
 The default size is 256, with 100 measured calls after two warmups per execution
 path. `--size N` accepts 2 through 512; activations and matrices are `N x N`.
 Smaller sizes are launch-bound: at `N=32` each CUDA launch costs about 5 us
 regardless of schedule, and identical Baseline/Default code differed by up to
 45% between runs. The report prints a warning below 256 or 100 samples.
-Attention has `N` tokens, `N` features, and a causal mask. The loss case has
+Attention has `N` tokens, `N` features, and a causal mask. `attention` weights
+the values with `nn::softmax`; `attention_exp_log_softmax` uses
+`exp(nn::log_softmax(scores))`, the formulation `nn::softmax` replaced in the
+transformer example. The loss case has
 `N` rows and `N` classes. The embedding cases look up `N` token ids, with
 repeats, in an `[N,N]` table and compute the table gradient of `sum(e * e)` for
 the lookup `e`, so one kernel holds both the forward lookup and the backward

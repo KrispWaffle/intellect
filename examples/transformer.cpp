@@ -174,7 +174,7 @@ namespace
         for (int h = 0; h < config.heads; ++h)
         {
           auto scores = matmul(matmul(n, b.q[h]), transpose(matmul(n, b.k[h]))) / scale + mask;
-          auto attention = exp(nn::log_softmax(scores, -1));
+          auto attention = nn::softmax(scores, -1);
           auto head = matmul(matmul(attention, matmul(n, b.v[h])), b.out[h]);
           attended = attended ? attended + head : head;
         }

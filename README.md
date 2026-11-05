@@ -1,9 +1,9 @@
 # intellect
 
 intellect is a small tensor compiler in C++20. It supports elementwise math,
-broadcasting, matrix multiplication, reductions, reshapes, transposes and
-gathers (embedding lookups), with reverse-mode gradients and optimizers for
-training. Run expressions as native
+broadcasting, matrix multiplication, reductions, softmax and logsumexp,
+reshapes, transposes and gathers (embedding lookups), with reverse-mode
+gradients and optimizers for training. Run expressions as native
 code or optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
@@ -200,12 +200,14 @@ train on new data, write the next batch into `x->values()` and `y->values()`.
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
 and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
 `log` and the shape operations. The assembly backend cannot run `exp` or `log`,
-so train with C, LLVM or CUDA.
+or the softmax functions built on them, so train with C, LLVM or CUDA.
 
 Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
 the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.
+`nn::softmax` and `nn::logsumexp` shift the same way and match PyTorch on rows
+of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-and-logsumexp).
 
 ## JIT a function
 
@@ -400,8 +402,8 @@ tile16 schedules for eligible matmul stages.
 ## Documentation
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
-  gather, reduction axes, math and shape operations, empty tensors, and float32
-  rules.
+  gather, reduction axes, math, softmax and shape operations, empty tensors,
+  and float32 rules.
 - [API reference](docs/api.md): buffer bindings, JIT ownership, gradients and
   training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains and CMake options.
