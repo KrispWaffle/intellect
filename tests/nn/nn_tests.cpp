@@ -126,7 +126,8 @@ void source_only() {
                                          std::pair{"erf", erf(x)},
                                          std::pair{"sigmoid", nn::sigmoid(x)},
                                          std::pair{"silu", nn::silu(x)},
-                                         std::pair{"gelu_tanh", nn::gelu_tanh(x)}}) {
+                                         std::pair{"gelu_tanh", nn::gelu_tanh(x)},
+                                         std::pair{"gelu", nn::gelu(x)}}) {
     try {
       generate(expression, g);
       check(false, std::string("asm ") + name + " did not throw");
@@ -172,6 +173,7 @@ void errors() {
   expect_throw([&] { nn::sigmoid(nullptr); }, "sigmoid of null");
   expect_throw([&] { nn::silu(nullptr); }, "silu of null");
   expect_throw([&] { nn::gelu_tanh(nullptr); }, "gelu_tanh of null");
+  expect_throw([&] { nn::gelu(nullptr); }, "gelu of null");
   expect_throw([&] { nn::softmax(nullptr); }, "softmax of null");
   expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
   expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
@@ -218,8 +220,8 @@ void autograd() {
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
   gradcheck("abs/tanh/erf", {a}, sum(abs(a) * tanh(a) + tanh(a * b) + erf(a) * erf(a * b)));
   gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
-  gradcheck("sigmoid/silu/gelu_tanh", {a},
-            sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b)));
+  gradcheck("sigmoid/silu/gelu_tanh/gelu", {a},
+            sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b) + nn::gelu(a) * nn::gelu(a * b)));
   gradcheck("relu", {a}, sum(relu(a) * a));
   gradcheck("minimum", {a, b}, sum(minimum(a, b) * a));
   gradcheck("where broadcast", {a, b}, sum(where(less(a, tensor(0.0f)), a, b)));

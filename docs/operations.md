@@ -137,9 +137,10 @@ CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
 ## Activations
 
-`nn::sigmoid(x)`, `nn::silu(x)` and `nn::gelu_tanh(x)` are elementwise
-expressions of `exp`, `tanh`, `where` and arithmetic. They run on C, LLVM IR
-and CUDA, and the x86 assembly backend rejects them like `exp`.
+`nn::sigmoid(x)`, `nn::silu(x)`, `nn::gelu(x)` and `nn::gelu_tanh(x)` are
+elementwise expressions of `exp`, `tanh`, `erf`, `where` and arithmetic. They
+run on C, LLVM IR and CUDA, and the x86 assembly backend rejects them like
+`exp`.
 
 - `sigmoid(x)` is `1 / (1 + exp(-x))`. It is computed as `1 / (1 + e)` for
   `x >= 0` and `e / (1 + e)` for `x < 0`, with `e = exp(-|x|)`. `e` stays in
@@ -151,6 +152,15 @@ and CUDA, and the x86 assembly backend rejects them like `exp`.
   gradient is also not finite when the float32 product of `x` and the upstream
   gradient overflows, which for an upstream gradient near 1 takes `|x|` near
   `FLT_MAX`.
+- `gelu(x)` is `0.5 x (1 + erf(x / sqrt(2)))`, PyTorch's default `gelu`.
+  Like PyTorch's kernel, it multiplies by `1/sqrt(2)` instead of dividing by
+  `sqrt(2)`. Large positive values return `x`, and large negative values and
+  `-0` return `-0`, as PyTorch's float64 kernel and its scalar float32 path do;
+  its vectorized float32 CPU path returns `+0` there. As in PyTorch,
+  `gelu(-inf)` is NaN and the gradient is NaN at both infinities. Unlike
+  PyTorch, the gradient is also NaN once the float32 product of `x / 2` and
+  the upstream gradient overflows, which needs an upstream gradient above 2 in
+  magnitude.
 - `gelu_tanh(x)` is `0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`, which
   is PyTorch's `gelu(x, approximate="tanh")`. Large positive values return `x`
   and large negative values return `-0`. As in PyTorch, `gelu_tanh(-inf)` is
@@ -159,8 +169,8 @@ and CUDA, and the x86 assembly backend rejects them like `exp`.
   PyTorch's float32 kernel.
 
 NaN inputs give NaN values and gradients. Each step rounds in float32, and
-`exp` and `tanh` round as described above. The tests hold C, LLVM and CUDA
-within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
+`exp`, `tanh` and `erf` round as described above. The tests hold C, LLVM and
+CUDA within `1e-6 * max(1, |reference|)` of float64 formulas, and the C backend
 within `4 * 2^-23 * max(1, |reference|)` of PyTorch in float64.
 
 ## Shape operations

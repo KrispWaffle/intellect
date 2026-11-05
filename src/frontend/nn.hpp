@@ -35,6 +35,9 @@ TensorPtr sigmoid(const TensorPtr &x);
 // x * sigmoid(x). Its gradient is not finite once x times the upstream
 // gradient overflows float32.
 TensorPtr silu(const TensorPtr &x);
+// 0.5 x (1 + erf(x / sqrt(2))), PyTorch's default gelu. Its gradient is NaN
+// once x / 2 times the upstream gradient overflows float32.
+TensorPtr gelu(const TensorPtr &x);
 // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
 // gelu(approximate="tanh"). Its gradient is NaN once x * x overflows float32.
 TensorPtr gelu_tanh(const TensorPtr &x);

@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -113,6 +114,14 @@ TensorPtr silu(const TensorPtr &x) {
   if (!x)
     throw std::invalid_argument("silu: input is null");
   return x * sigmoid(x);
+}
+
+TensorPtr gelu(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("gelu: input is null");
+  // PyTorch multiplies by 1/sqrt(2) instead of dividing by sqrt(2).
+  auto scaled = x * tensor(std::numbers::sqrt2_v<float> / 2);
+  return x * tensor(0.5f) * (tensor(1.0f) + erf(scaled));
 }
 
 TensorPtr gelu_tanh(const TensorPtr &x) {

@@ -1240,7 +1240,8 @@ static void activation_cases(std::vector<NumericCase> &cases) {
 
   auto logistic = [](double x) { return 1 / (1 + std::exp(-x)); };
   const double beta = std::sqrt(2 / std::acos(-1.0)), kappa = 0.044715;
-  auto gelu = [=](double x) { return 0.5 * x * (1 + std::tanh(beta * (x + kappa * x * x * x))); };
+  auto gelu = [=](double x) { return 0.5 * x * (1 + std::erf(x / std::sqrt(2.0))); };
+  auto gelu_tanh = [=](double x) { return 0.5 * x * (1 + std::tanh(beta * (x + kappa * x * x * x))); };
   auto float32_square_overflows = [](double x) {
     return std::isinf(static_cast<float>(x) * static_cast<float>(x));
   };
@@ -1254,7 +1255,11 @@ static void activation_cases(std::vector<NumericCase> &cases) {
        [=](double x) { return logistic(x) * (1 - logistic(x)); }},
       {"silu", nn::silu, [=](double x) { return x * logistic(x); },
        [=](double x) { return logistic(x) * (1 + x * (1 - logistic(x))); }},
-      {"gelu_tanh", nn::gelu_tanh, gelu, [=](double x) {
+      {"gelu", nn::gelu, gelu, [=](double x) {
+         return 0.5 * (1 + std::erf(x / std::sqrt(2.0))) +
+                x * std::exp(-x * x / 2) / std::sqrt(2 * std::acos(-1.0));
+       }},
+      {"gelu_tanh", nn::gelu_tanh, gelu_tanh, [=](double x) {
          if (float32_square_overflows(x))
            return std::numeric_limits<double>::quiet_NaN();
          double t = std::tanh(beta * (x + kappa * x * x * x));
@@ -1273,4 +1278,8 @@ static void activation_cases(std::vector<NumericCase> &cases) {
     add(a.name + "_empty", {empty}, forward(a.op), each([](double x, double) { return x; }),
         false);
   }
+  HostTensor erf_saturates{{3}, {-20.0f, -1e4f, -FLT_MAX}};
+  add("gelu_large_negative_signed_zero", {erf_saturates},
+      [](const Tensors &t) { return tensor(1.0f) / nn::gelu(t[0]); },
+      each([=](double x, double) { return 1 / gelu(x); }), true);
 }

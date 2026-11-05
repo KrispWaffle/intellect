@@ -69,6 +69,7 @@ OPS = {
     "sigmoid": math_library(torch.sigmoid, ulps=2),
     "silu": math_library(torch.nn.functional.silu),
     "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),
+    "gelu": math_library(torch.nn.functional.gelu),
 }
 
 
