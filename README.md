@@ -175,8 +175,9 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 `gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
 losses and optimizers on top. `frontend/module.hpp` adds modules such as
-`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm` and
-`nn::Sequential`, which collect their parameters like `torch.nn.Module`. This trains a two-layer MLP like the one in
+`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`,
+`nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
+like `torch.nn.Module`. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
 
 ```cpp

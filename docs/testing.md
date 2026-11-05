@@ -223,10 +223,14 @@ that the helpers reject bad registrations and set the documented properties.
 - `nn.pytorch_modules`: each module in `test_pytorch_modules.py` against the
   float32 torch module of the same name. The script draws parameters and
   inputs; `intellect_module_tests --module-worker` loads them by strict
-  `state_dict` and saves its initial parameters, output and gradients. Initial
-  values must equal torch's constants or pass a two-sample Kolmogorov-Smirnov
-  test against torch's random init. A module joins with one entry in each file;
-  the two lists must match, and a missing output file fails.
+  `state_dict` and saves its initial parameters, output and gradients,
+  including those of its float inputs. Initial values must equal torch's
+  constants or pass a two-sample Kolmogorov-Smirnov test against torch's random
+  init. A module joins with one entry in each file; the two lists must match,
+  and a missing output file fails. The attention
+  cases may also miss by twice float32 torch's own distance from float64
+  torch, because their parameter gradients sum enough products that float32
+  torch itself misses the shared `atol`.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and

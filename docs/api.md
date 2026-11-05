@@ -552,6 +552,34 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   its own mask and one in evaluation mode returns `x`. It has no parameters but
   takes its index, so `Sequential{Linear, relu, Dropout, Linear}` has the keys
   `0.*` and `3.*`, as in PyTorch.
+- `nn::MultiheadAttention(embed_dim, num_heads, dropout = 0, bias = true, batch_first = false)`
+  is `torch.nn.MultiheadAttention` with `kdim` and `vdim` equal to `embed_dim`
+  (E), and without `add_bias_kv`, `add_zero_attn` or `key_padding_mask`. Its
+  keys are PyTorch's. `in_proj_weight` `[3E, E]` holds the query, key and
+  value projections in that order and starts xavier-uniform. `in_proj_bias`
+  `[3E]` starts at zeros, and so does the bias of the child `out_proj`, a
+  `Linear(E, E)`. Without `bias` there are neither biases. `embed_dim` must be
+  a positive multiple of `num_heads`, and `dropout` must be in `[0, 1]`, or the
+  constructor throws `std::invalid_argument`. PyTorch checks `dropout` only
+  when a training-mode forward uses it.
+
+  `forward(query, key, value, attn_mask = nullptr, is_causal = false)` returns
+  the attention output alone, as PyTorch does with `need_weights=False`.
+  `query` is `[L, E]` unbatched, or `[L, N, E]` batched (`[N, L, E]` with
+  `batch_first`). `key` and `value` have one shape, with `S` in place of `L`.
+  Each head's scores are `q k^T / sqrt(E / num_heads)`. A float `attn_mask`
+  `[L, S]` is added to the scores, and `is_causal` adds `-inf` where a key
+  comes after its query, so query `i` sees keys `0` to `i`, as in PyTorch.
+  PyTorch requires the causal `attn_mask` beside `is_causal` and then ignores
+  it. intellect needs no mask and adds one if you pass it. A query whose
+  scores are all `-inf` attends to nothing, so its row before `out_proj` is
+  zero and its gradient stays finite, as in PyTorch with `need_weights=False`.
+  PyTorch's default, `need_weights=True`, gives NaN for that row. With no keys,
+  every output row is `out_proj`'s bias. In training mode the attention
+  weights pass through `nn::dropout`, so an optimizer step draws a new mask on
+  each call. A 3-D `attn_mask`, a boolean mask and the attention weights as an
+  output are not supported. `MultiheadAttention` takes three inputs, so it
+  cannot be a `Sequential` layer, as in PyTorch.
 - Your own module derives from `nn::Module` and registers its parameters and
   children, usually as member initializers:
 
@@ -597,8 +625,11 @@ nonzero value in intellect's masks. Given the masks intellect drew, PyTorch
 reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
 ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
 resident session, and the eval-mode logits of its own `nn.Dropout`, within
-`rtol=1e-5, atol=5e-7`. Like `nn.pytorch_state`, it exits 77 without `torch`
-or `safetensors`.
+`rtol=1e-5, atol=5e-7`. PyTorch's `nn.MultiheadAttention` drops attention
+weights with the same fraction and scale, and a PyTorch reference that
+multiplies its attention weights by the mask intellect drew reproduces the
+training-mode output and gradients of `MultiheadAttention(8, 2, 0.3)`. Like
+`nn.pytorch_state`, it exits 77 without `torch` or `safetensors`.
 
 ### Checkpoint files
 

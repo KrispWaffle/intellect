@@ -134,6 +134,32 @@ public:
   const float p;
 };
 
+// torch.nn.MultiheadAttention with kdim = vdim = embed_dim, without
+// add_bias_kv, add_zero_attn or key_padding_mask. in_proj_weight [3E, E]
+// starts xavier-uniform and holds the query, key and value projections in
+// that order; in_proj_bias [3E] and out_proj's bias start at zero, and
+// out_proj is a Linear(E, E) otherwise. Without bias there are neither.
+// embed_dim must be a positive multiple of num_heads, and dropout in [0, 1].
+class MultiheadAttention : public Module {
+public:
+  MultiheadAttention(int embed_dim, int num_heads, float dropout = 0.0f, bool bias = true,
+                     bool batch_first = false);
+  // The attention output alone, as PyTorch's with need_weights=False. query
+  // is [L, E], or batched [L, N, E] ([N, L, E] with batch_first), and key and
+  // value share one shape with S in place of L. attn_mask [L, S] is added to
+  // the scores; is_causal adds -inf where a key comes after its query, so
+  // query i sees keys 0 to i. A query whose scores are all -inf attends to
+  // nothing, so its output is out_proj's bias. In training mode the weights
+  // pass through nn::dropout.
+  TensorPtr forward(const TensorPtr &query, const TensorPtr &key, const TensorPtr &value,
+                    const TensorPtr &attn_mask = nullptr, bool is_causal = false) const;
+  const int embed_dim, num_heads;
+  const float dropout;
+  const bool batch_first;
+  const TensorPtr in_proj_weight, in_proj_bias; // in_proj_bias is null without bias
+  const std::shared_ptr<Linear> out_proj;
+};
+
 // Applies its layers in order. Layer i is registered as child "i" when it is
 // a module, so Sequential{Linear, relu, Linear} has the keys 0.weight, 0.bias,
 // 2.weight and 2.bias, as in PyTorch.

@@ -1,6 +1,7 @@
 #include "frontend/module.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -178,6 +179,109 @@ Dropout::Dropout(float p) : p(p) {
 }
 
 TensorPtr Dropout::forward(const TensorPtr &x) const { return dropout(x, p, is_training()); }
+
+namespace {
+int checked_embed_dim(int embed_dim, int num_heads, float dropout) {
+  if (embed_dim <= 0 || num_heads <= 0 || embed_dim % num_heads)
+    throw std::invalid_argument("MultiheadAttention: embed_dim " + std::to_string(embed_dim) +
+                                " must be a positive multiple of num_heads " + std::to_string(num_heads));
+  if (!(dropout >= 0.0f && dropout <= 1.0f))
+    throw std::invalid_argument("MultiheadAttention: dropout must be in [0, 1], not " + std::to_string(dropout));
+  return embed_dim;
+}
+
+// Part 0, 1 or 2 of a tensor whose first axis packs three equal parts, as
+// torch's chunk(3).
+TensorPtr third(const TensorPtr &packed, int part) {
+  auto shape = packed->shape;
+  shape[0] /= 3;
+  shape.insert(shape.begin(), 3);
+  return gather(reshape(packed, shape), tensor(static_cast<float>(part)), 0);
+}
+
+// Softmax over the last axis, except that a row of scores that are all -inf
+// gets zero weights where nn::softmax gives NaN, as PyTorch's
+// scaled_dot_product_attention. Adding the all -inf indicator to the sum keeps
+// that row's division, and so its gradient, finite; other rows add +0 and
+// match nn::softmax bit for bit.
+TensorPtr attention_weights(const TensorPtr &scores) {
+  if (scores->shape.back() == 0)
+    return scores;
+  const auto top = detach(max(scores, {-1}, true));
+  const auto all_masked = equal(top, tensor(-std::numeric_limits<float>::infinity()));
+  const auto e = exp(scores - where(all_masked, tensor(0.0f), top));
+  return e / (sum(e, {-1}, true) + all_masked);
+}
+
+TensorPtr causal_mask(int queries, int keys) {
+  std::vector<float> values(checked_numel({queries, keys}), 0.0f);
+  for (int i = 0; i < queries; ++i)
+    for (int j = i + 1; j < keys; ++j)
+      values[static_cast<size_t>(i) * keys + j] = -std::numeric_limits<float>::infinity();
+  return tensor({queries, keys}, std::move(values));
+}
+} // namespace
+
+MultiheadAttention::MultiheadAttention(int embed_dim, int num_heads, float dropout, bool bias, bool batch_first)
+    : embed_dim(checked_embed_dim(embed_dim, num_heads, dropout)), num_heads(num_heads), dropout(dropout),
+      batch_first(batch_first),
+      // xavier_uniform_ with fan_in E and fan_out 3E.
+      in_proj_weight(uniform({3 * embed_dim, embed_dim}, -static_cast<float>(std::sqrt(1.5 / embed_dim)),
+                             static_cast<float>(std::sqrt(1.5 / embed_dim)))),
+      in_proj_bias(bias ? filled({3 * embed_dim}, 0.0f) : nullptr),
+      out_proj(std::make_shared<Linear>(embed_dim, embed_dim, bias)) {
+  register_parameter("in_proj_weight", in_proj_weight);
+  if (in_proj_bias) {
+    register_parameter("in_proj_bias", in_proj_bias);
+    const auto values = out_proj->bias->values();
+    std::fill(values.begin(), values.end(), 0.0f);
+  }
+  register_module("out_proj", out_proj);
+}
+
+TensorPtr MultiheadAttention::forward(const TensorPtr &query, const TensorPtr &key, const TensorPtr &value,
+                                      const TensorPtr &attn_mask, bool is_causal) const {
+  if (!query || !key || !value)
+    throw std::invalid_argument("MultiheadAttention: query, key and value must not be null");
+  const auto rank = query->shape.size();
+  const bool batched = rank == 3;
+  // The sequence axis; a batched input has its batch axis at 1 - seq.
+  const int seq = batched && batch_first ? 1 : 0;
+  if ((rank != 2 && rank != 3) || key->shape.size() != rank || key->shape != value->shape ||
+      query->shape.back() != embed_dim || key->shape.back() != embed_dim ||
+      (batched && query->shape[1 - seq] != key->shape[1 - seq]))
+    throw std::invalid_argument("MultiheadAttention: query " + shape_to_str(query->shape) + ", key " +
+                                shape_to_str(key->shape) + " and value " + shape_to_str(value->shape) +
+                                " do not fit embed_dim " + std::to_string(embed_dim) +
+                                (batch_first ? " with batch_first" : ""));
+  const int queries = query->shape[seq], keys = key->shape[seq], head_dim = embed_dim / num_heads;
+  if (attn_mask && attn_mask->shape != std::vector<int>{queries, keys})
+    throw std::invalid_argument("MultiheadAttention: attn_mask " + shape_to_str(attn_mask->shape) +
+                                " must be [L, S] = " + shape_to_str({queries, keys}));
+  // From the input's layout split into [..., heads, head_dim] to
+  // [N, heads, L, head_dim], or [heads, L, head_dim] unbatched, and back.
+  const auto to_heads = batched ? std::vector<int>{1 - seq, 2, seq, 3} : std::vector<int>{1, 0, 2};
+  std::vector<int> from_heads(to_heads.size());
+  for (size_t axis = 0; axis < to_heads.size(); ++axis)
+    from_heads[to_heads[axis]] = static_cast<int>(axis);
+  auto project = [&](const TensorPtr &x, int part) {
+    auto y = matmul(x, transpose(third(in_proj_weight, part)));
+    if (in_proj_bias)
+      y = y + third(in_proj_bias, part);
+    auto split = x->shape;
+    split.back() = num_heads;
+    split.push_back(head_dim);
+    return permute(reshape(y, split), to_heads);
+  };
+  auto scores = matmul(project(query, 0), transpose(project(key, 1))) /
+                tensor(std::sqrt(static_cast<float>(head_dim)));
+  if (attn_mask)
+    scores = scores + attn_mask;
+  if (is_causal)
+    scores = scores + causal_mask(queries, keys);
+  const auto weights = nn::dropout(attention_weights(scores), dropout, is_training());
+  return out_proj->forward(reshape(permute(matmul(weights, project(value, 2)), from_heads), query->shape));
+}
 
 Sequential::Sequential(std::initializer_list<Layer> list) {
   for (const auto &layer : list) {
