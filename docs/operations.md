@@ -74,9 +74,11 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 
 ## Math and comparisons
 
-`exp`, `log`, `tanh`, `erf`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
-elementwise and keep the shape. `relu(x)` is `maximum(x, 0)`, `clamp(x, lo, hi)`
-is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
+`exp`, `log`, `tanh`, `erf`, `sin`, `cos`, `sqrt`, `abs`, `relu`, `clamp` and
+unary `-` apply elementwise and keep the shape. `pow(a, b)` raises `a` to `b`
+elementwise and broadcasts like the other binary operations; `pow(a, y)` with a
+float `y` is `pow(a, tensor(y))`. `relu(x)` is `maximum(x, 0)`,
+`clamp(x, lo, hi)` is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
 `less(a, b)` and `equal(a, b)` return `1.0f` where the comparison holds and
 `0.0f` elsewhere, so they can be used as masks. A NaN operand compares false.
@@ -93,16 +95,29 @@ Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
 `sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`,
-`tanh` and `erf` call the target's math library: `expf`, `logf`, `tanhf` and
-`erff` in C and CUDA, and `llvm.exp`, `llvm.log` and calls to `tanhf` and `erff`
-in LLVM IR, because LLVM before 19 has no `llvm.tanh` intrinsic and LLVM has no
-`erf` intrinsic. Their results can differ by an ulp between backends and from
-the host. The bit-for-bit guarantees below do not cover them. `tanh` and `erf`
-return `+-1` for large `|x|` without overflow and keep the sign of `-0`. `tanh`
-stays accurate near zero, including subnormals, and `erf` stays accurate down to
-`FLT_MIN`; below it, `erf(x)` is a subnormal that cannot hold `2/sqrt(pi) x`
-to full precision. The x86 assembly backend has no `exp`, `log`, `tanh` or
-`erf` and rejects them with an error naming the C or LLVM backend.
+`tanh`, `erf`, `pow`, `sin` and `cos` call the target's math library: `expf`,
+`logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf` in C and CUDA, and the
+`llvm.exp`, `llvm.log`, `llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics and
+calls to `tanhf` and `erff` in LLVM IR, because LLVM before 19 has no
+`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Their results can differ
+by an ulp between backends and from the host. The bit-for-bit guarantees below
+do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
+overflow and keep the sign of `-0`. `tanh` stays accurate near zero, including
+subnormals, and `erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a
+subnormal that cannot hold `2/sqrt(pi) x` to full precision.
+
+`pow` follows C's `powf` at special values, as PyTorch does. `pow(x, 0)` is 1
+even for NaN `x`, `pow(1, y)` is 1 even for NaN `y`, and `pow(-1, +-inf)` is 1.
+A negative finite base with a finite non-integer exponent gives NaN. An odd
+integer exponent keeps the sign of a negative base or `-0`, through overflow
+and underflow: `pow(-0, -1)` is `-inf` and `pow(-2, -201)` is `-0`. Results
+beyond the float32 range overflow to infinity. `sin` and `cos` stay accurate for
+arguments as large as `FLT_MAX` and near multiples of pi, and give NaN at
+infinities. `sin` keeps the sign of `-0` and stays accurate near zero,
+including subnormals.
+
+The x86 assembly backend has no `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or
+`cos` and rejects them with an error naming the C or LLVM backend.
 
 ## Softmax and logsumexp
 

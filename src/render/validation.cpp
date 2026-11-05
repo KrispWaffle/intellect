@@ -41,7 +41,8 @@ void validate_kernel_name(const std::string &name) {
   if (keywords.count(name))
     fail("kernel name '" + name + "' is a C keyword");
   if (name == "expf" || name == "logf" || name == "sqrtf" || name == "fabsf" ||
-      name == "tanhf" || name == "erff")
+      name == "tanhf" || name == "erff" || name == "powf" || name == "sinf" ||
+      name == "cosf")
     fail("kernel name '" + name + "' collides with a C math function");
   if (name == "main")
     fail("kernel name 'main' collides with the program entry point, which "
@@ -68,6 +69,9 @@ static bool is_float_value(const IOp &u) {
   case Op::ABS:
   case Op::TANH:
   case Op::ERF:
+  case Op::POW:
+  case Op::SIN:
+  case Op::COS:
   case Op::READ_ACC:
   case Op::ITOF:
     return true;
@@ -463,6 +467,7 @@ KernelInfo Verifier::run() {
     case Op::MAXIMUM:
     case Op::CMPLT:
     case Op::CMPEQ:
+    case Op::POW:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 2);
       for (auto &s : u->src)
@@ -480,6 +485,8 @@ KernelInfo Verifier::run() {
     case Op::ABS:
     case Op::TANH:
     case Op::ERF:
+    case Op::SIN:
+    case Op::COS:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 1);
       expect_float(*u, *u->src[0]);
@@ -505,7 +512,7 @@ KernelInfo Verifier::run() {
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
            "IMUL, IDIV, IREM, INDEX, ITOF, LOAD, STORE, DEFINE_ACC, READ_ACC, "
            "WRITE_ACC, ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
-           "EXP, LOG, SQRT, ABS, TANH and ERF");
+           "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN and COS");
     }
     if (u->op != Op::LOOP)
       scope[u] = loops.empty() ? nullptr : loops.back();

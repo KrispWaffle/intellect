@@ -27,8 +27,9 @@ bool is_movement(const IOp &node) {
 bool is_elementwise(const IOp &node) {
   switch (node.op) {
   case Op::EXP: case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF:
+  case Op::SIN: case Op::COS:
   case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::MINIMUM:
-  case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::WHERE:
+  case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::POW: case Op::WHERE:
     return true;
   default:
     return false;
@@ -96,6 +97,8 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::ABS:
   case Op::TANH:
   case Op::ERF:
+  case Op::SIN:
+  case Op::COS:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -112,6 +115,7 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::MAXIMUM:
   case Op::CMPLT:
   case Op::CMPEQ:
+  case Op::POW:
   case Op::MATMUL:
   case Op::GATHER:
   case Op::SCATTER_ADD:
@@ -120,8 +124,9 @@ void validate_node(const IOp &node, const std::string &where) {
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
-                                "EXP, LOG, SQRT, ABS, TANH, ERF, REDUCE, MATMUL, "
-                                "RESHAPE, PERMUTE, EXPAND, GATHER and SCATTER_ADD");
+                                "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
+                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER "
+                                "and SCATTER_ADD");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -152,7 +157,7 @@ void validate_result(const IOp &node, const std::string &where) {
                                  node.shape[node.axis]);
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
-               node.op == Op::ERF) {
+               node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
       expect = node.src[0]->shape;
     } else if (node.op == Op::RESHAPE) {
       if (checked_numel(node.shape) != checked_numel(node.src[0]->shape))
@@ -353,11 +358,13 @@ Fusions select_fusions(const GraphInfo &graph,
       continue;
     const bool unary = node->op == Op::EXP || node->op == Op::LOG ||
                        node->op == Op::SQRT || node->op == Op::ABS ||
-                       node->op == Op::TANH || node->op == Op::ERF;
+                       node->op == Op::TANH || node->op == Op::ERF ||
+                       node->op == Op::SIN || node->op == Op::COS;
     const bool binary = node->op == Op::ADD || node->op == Op::SUB ||
                         node->op == Op::MUL || node->op == Op::DIV ||
                         node->op == Op::MINIMUM || node->op == Op::MAXIMUM ||
-                        node->op == Op::CMPLT || node->op == Op::CMPEQ;
+                        node->op == Op::CMPLT || node->op == Op::CMPEQ ||
+                        node->op == Op::POW;
     if (!unary && !binary)
       continue;
     for (size_t side = 0; side < node->src.size(); ++side) {

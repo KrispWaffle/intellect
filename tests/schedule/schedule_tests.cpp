@@ -1177,6 +1177,7 @@ static void reduction_epilogues() {
   const TensorPtr roots[] = {
     log(sum(x, {1}, true)), sqrt(mean(x, {1}, true) + eps),
     tanh(abs(sum(x, {1}, true))), erf(sum(x, {1}, true)),
+    pow(sum(x, {1}, true), eps), sin(sum(x, {1}, true)), cos(mean(x, {1}, true)),
     tensor(3.0f) / (tensor(8.0f) - mean(x, {1}, true)),
     sqrt(mean(array({2, 3, 4}), {0, 2}) + tensor(0.25f)),
     sqrt(sum(array({3, 0}), {1}) + tensor(0.25f)),

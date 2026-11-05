@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cstdio>
 #include <limits>
+#include <numbers>
 static float bits_to_float(uint32_t bits) { return std::bit_cast<float>(bits); }
 // Every input and the output share shape; ref maps one element of each input
 // to the output element.
@@ -50,6 +51,7 @@ static void gather_cases(std::vector<NumericCase> &cases);
 static void math_library_cases(std::vector<NumericCase> &cases);
 static void softmax_cases(std::vector<NumericCase> &cases);
 static void activation_cases(std::vector<NumericCase> &cases);
+static void power_and_trig_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -434,6 +436,7 @@ std::vector<NumericCase> numeric_cases() {
   math_library_cases(cases);
   softmax_cases(cases);
   activation_cases(cases);
+  power_and_trig_cases(cases);
   return cases;
 }
 
@@ -1300,4 +1303,86 @@ static void activation_cases(std::vector<NumericCase> &cases) {
   add("gelu_large_negative_signed_zero", {erf_saturates},
       [](const Tensors &t) { return tensor(1.0f) / nn::gelu(t[0]); },
       each([=](double x, double) { return 1 / gelu(x); }), true);
+}
+
+static void power_and_trig_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000001);
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref, bool math) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref), math});
+  };
+  auto columns = [](std::vector<std::pair<float, float>> pairs) {
+    const int n = static_cast<int>(pairs.size());
+    Hosts out{{{n}, {}}, {{n}, {}}};
+    for (auto [x, y] : pairs) {
+      out[0].values.push_back(x);
+      out[1].values.push_back(y);
+    }
+    return out;
+  };
+  HostTensor empty{{2, 0}, {}};
+
+  // C99 powf's special values, overflow, underflow and subnormal results.
+  Build power = [](const Tensors &t) { return pow(t[0], t[1]); };
+  add("pow_specials",
+      columns({{nan, 0.0f},     {nan, -0.0f},     {1.0f, nan},       {1.0f, inf},
+               {-1.0f, inf},    {-1.0f, -inf},    {0.0f, 0.0f},      {inf, 0.0f},
+               {0.0f, -3.0f},   {-0.0f, -3.0f},   {-0.0f, -2.0f},    {0.0f, -0.5f},
+               {0.0f, -inf},    {-0.0f, 3.0f},    {0.0f, 0.5f},      {-2.0f, 3.0f},
+               {-2.0f, -2.0f},  {-2.0f, 0.5f},    {-8.0f, 1.0f / 3}, {0.5f, inf},
+               {2.0f, inf},     {0.5f, -inf},     {2.0f, -inf},      {-inf, 3.0f},
+               {-inf, 2.0f},    {-inf, -3.0f},    {inf, -1.0f},      {inf, 0.5f},
+               {nan, 2.0f},     {2.0f, nan},      {2.0f, 0.5f},      {10.0f, 38.0f},
+               {10.0f, 39.0f},  {10.0f, -45.0f},  {-3.0f, 2.0f},     {2.0f, -1.0f},
+               {-0.5f, 1e30f},  {-2.0f, 1e30f},   {FLT_MAX, 1.0f},   {2.0f, -149.0f}}),
+      power, each([](double x, double y) { return std::pow(x, y); }), true);
+  // An odd integer exponent keeps the sign of a negative base, through underflow too.
+  add("pow_signed_zero",
+      columns({{-0.0f, 3.0f}, {-0.0f, 2.0f}, {-0.0f, 1.0f}, {0.0f, 3.0f}, {-0.0f, 0.5f},
+               {-inf, -3.0f}, {-inf, -2.0f}, {inf, -1.0f}, {-2.0f, -201.0f}, {-2.0f, -200.0f},
+               {-0.5f, 201.0f}, {-0.5f, 1e30f}}),
+      [](const Tensors &t) { return tensor(1.0f) / pow(t[0], t[1]); },
+      each([](double x, double y) { return 1 / static_cast<float>(std::pow(x, y)); }), true);
+  add("pow_empty", {empty, empty}, power, each([](double x, double) { return x; }), false);
+
+  HostTensor angles{{29}, {-inf,  -FLT_MAX, -3e38f, -1e30f, -1e4f, -100.0f, -3.0f, -1.0f,
+                           -0.5f, -1e-8f,   -tiny,  -0.0f,  0.0f,  tiny,    1e-8f, 0.5f,
+                           1.0f,  1.5f,     3.0f,   10.0f,  100.0f, 1e4f,   3e5f,  1e6f,
+                           1e30f, 3e38f,    FLT_MAX, inf,   nan}};
+  HostTensor near_zero{{8}, {1e-8f, -1e-8f, 1e-20f, 3e-4f, FLT_MIN, 1e-40f, tiny, -tiny}};
+  auto multiples = [](double offset) {
+    HostTensor out{{8}, {}};
+    for (double k : {1.0, -1.0, 2.0, 3.0, 10.0, 100.0, 1000.0, 1e4})
+      out.values.push_back(static_cast<float>((k + offset) * std::numbers::pi));
+    return out;
+  };
+  struct Trig {
+    std::string name;
+    Unary op;
+    double (*host)(double);
+    double zero_at; // in multiples of pi
+  };
+  const Trig trig[] = {
+      {"sin", sin, [](double x) { return std::sin(x); }, 0.0},
+      {"cos", cos, [](double x) { return std::cos(x); }, 0.5},
+  };
+  // Scaling by 2^24 is exact and lifts the results near 0, where the
+  // tolerance is absolute, into its relative range.
+  static constexpr float lift = 16777216.0f;
+  for (const auto &[name, op, host, zero_at] : trig) {
+    add(name + "_specials", {angles}, [o = op](const Tensors &t) { return o(t[0]); },
+        each([f = host](double x, double) { return f(x); }), true);
+    add(name + "_pi_multiples", {multiples(zero_at)},
+        [o = op](const Tensors &t) { return o(t[0]) * tensor(lift); },
+        each([f = host](double x, double) { return f(x) * lift; }), true);
+    add(name + "_empty", {empty}, [o = op](const Tensors &t) { return o(t[0]); },
+        each([](double x, double) { return x; }), false);
+  }
+  add("sin_relative_error_near_zero", {near_zero}, [](const Tensors &t) { return sin(t[0]) / t[0]; },
+      each([](double x, double) { return std::sin(x) / x; }), true);
+  add("sin_signed_zero", {{{2}, {-0.0f, 0.0f}}}, [](const Tensors &t) { return tensor(1.0f) / sin(t[0]); },
+      each([](double x, double) { return 1 / x; }), true);
 }
