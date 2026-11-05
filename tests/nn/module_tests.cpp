@@ -1215,14 +1215,89 @@ void module_worker(const fs::path &dir) {
     nn::save(out, dir / (name + ".out.safetensors"));
   }
 }
+
+// For test_pytorch_dropout.py: Sequential{Linear(4, 8), relu, Dropout(p),
+// Linear(8, 3)} on dir/batches.safetensors, saving every mask it used. One
+// forward with its gradients as plain kernels, which share one mask, then SGD
+// from the same start on host steps and in a resident session, then eval().
+void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
+  const auto batches = nn::load(dir / "batches.safetensors");
+  check(batches.at("x")->shape == std::vector<int>{steps, rows, 4} &&
+            batches.at("y")->shape == std::vector<int>{steps, rows},
+        "batches.safetensors holds x [steps, rows, 4] and y [steps, rows]");
+  nn::manual_seed(71);
+  nn::Sequential model{std::make_shared<nn::Linear>(4, 8), relu, std::make_shared<nn::Dropout>(p),
+                       std::make_shared<nn::Linear>(8, 3)};
+  const auto initial = snapshot(model.state_dict());
+  nn::save(initial, dir / "initial.model.safetensors");
+  auto x = zeros({rows, 4}), y = zeros({rows});
+  auto feed = [&](int step) {
+    const auto all_x = batches.at("x")->values(), all_y = batches.at("y")->values();
+    std::copy(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4, x->values().begin());
+    std::copy(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows, y->values().begin());
+  };
+  auto mask_of = [](const TensorPtr &root) {
+    const auto masks = resampled(root);
+    check(masks.size() == 1, "the model reads one dropout mask");
+    return masks[0];
+  };
+  auto computed = [](const TensorPtr &value) {
+    return tensor(value->shape, Kernel::compile(value, options).run());
+  };
+
+  feed(0);
+  const auto logits = model.forward(x);
+  const auto loss = nn::sparse_categorical_crossentropy(logits, y);
+  const auto mask = mask_of(logits);
+  nn::StateDict forward{{"logits", computed(logits)}, {"mask", tensor(mask->shape, copied(mask))}};
+  const auto named = model.named_parameters();
+  const auto grads = gradients(loss, model.parameters());
+  for (size_t i = 0; i < named.size(); ++i)
+    forward["grad." + named[i].first] = computed(grads[i]);
+  nn::save(forward, dir / "forward.safetensors");
+
+  for (const bool resident : {false, true}) {
+    model.load_state_dict(initial);
+    const auto step_loss = nn::sparse_categorical_crossentropy(model.forward(x), y);
+    const auto step_mask = mask_of(step_loss);
+    nn::SGD sgd(model.parameters(), lr);
+    std::vector<float> losses, masks;
+    auto train = [&](auto &step) {
+      for (int k = 0; k < steps; ++k) {
+        feed(k);
+        losses.push_back(step());
+        const auto used = copied(step_mask);
+        masks.insert(masks.end(), used.begin(), used.end());
+      }
+    };
+    if (resident) {
+      auto step = nn::compile_resident(sgd, step_loss, options);
+      train(step);
+      step.download_state();
+    } else {
+      auto step = sgd.compile(step_loss, options);
+      train(step);
+    }
+    const std::string name = resident ? "resident" : "host";
+    nn::save({{"loss", tensor({steps}, losses)}, {"mask", tensor({steps, rows, 8}, masks)}},
+             dir / (name + ".safetensors"));
+    nn::save(model.state_dict(), dir / (name + ".model.safetensors"));
+  }
+
+  model.load_state_dict(initial);
+  model.eval();
+  feed(0);
+  nn::save({{"logits", computed(model.forward(x))}}, dir / "eval.safetensors");
+}
 } // namespace
 
 int main(int argc, char **argv) {
   try {
-    fs::path root, dir;
+    fs::path root, dir, dropout_dir;
     std::string compiler, worker;
     int resume_at = 0, steps = 0;
     bool list = false, module_list = false, modules = false;
+    float p = -1, lr = 0;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       if (i + 1 < argc && arg == "--work-root") root = argv[++i];
@@ -1231,6 +1306,9 @@ int main(int argc, char **argv) {
       else if (i + 1 < argc && arg == "--dir") dir = argv[++i];
       else if (i + 1 < argc && arg == "--resume-at") resume_at = std::stoi(argv[++i]);
       else if (i + 1 < argc && arg == "--steps") steps = std::stoi(argv[++i]);
+      else if (i + 1 < argc && arg == "--dropout-worker") dropout_dir = argv[++i];
+      else if (i + 1 < argc && arg == "--p") p = std::stof(argv[++i]);
+      else if (i + 1 < argc && arg == "--lr") lr = std::stof(argv[++i]);
       else if (arg == "--list") list = true;
       else if (arg == "--module-list") module_list = true;
       else if (arg == "--module-worker") modules = true;
@@ -1269,6 +1347,12 @@ int main(int argc, char **argv) {
     if (!worker.empty()) {
       check(!dir.empty() && resume_at > 0 && steps > 0, "--pytorch-worker needs --dir, --resume-at and --steps");
       pytorch_worker(worker, dir, resume_at, steps);
+      fs::remove_all(root);
+      return 0;
+    }
+    if (!dropout_dir.empty()) {
+      check(p >= 0 && lr > 0 && steps > 0, "--dropout-worker needs --p, --lr and --steps");
+      dropout_worker(dropout_dir, p, lr, steps);
       fs::remove_all(root);
       return 0;
     }

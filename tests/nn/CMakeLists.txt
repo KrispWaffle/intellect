@@ -51,6 +51,13 @@ intellect_add_test(nn.pytorch_modules TIMEOUT 600 LABELS nn jit
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
 
+intellect_test_work_dir(pytorch_dropout_work pytorch-dropout-work)
+intellect_add_test(nn.pytorch_dropout TIMEOUT 600 LABELS nn jit
+    COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_dropout.py"
+        --exe "$<TARGET_FILE:intellect_module_tests>" --work-dir "${pytorch_dropout_work}"
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES SKIP_RETURN_CODE 77)
+
 intellect_add_test_program(intellect_resident_training_tests STRICT_FP SOURCES resident_training_tests.cpp)
 intellect_test_work_dir(resident_training_work resident-training-work)
 intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency

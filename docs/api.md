@@ -590,6 +590,15 @@ unexpected_keys}` and every other key is loaded. Everything is checked before
 anything is copied, so after a throw every parameter is unchanged. PyTorch
 checks as it copies and can leave part of a strict load applied.
 
+`nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
+`p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
+nonzero value in intellect's masks. Given the masks intellect drew, PyTorch
+reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
+ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
+resident session, and the eval-mode logits of its own `nn.Dropout`, within
+`rtol=1e-5, atol=5e-7`. Like `nn.pytorch_state`, it exits 77 without `torch`
+or `safetensors`.
+
 ### Checkpoint files
 
 `frontend/state_dict.hpp` defines `nn::StateDict`, a `std::map` from names to
