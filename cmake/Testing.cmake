@@ -6,6 +6,8 @@ include_guard(GLOBAL)
 function(intellect_use_numeric_cases target)
     target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/support/numeric_cases.cpp")
     target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    target_compile_definitions(${target} PRIVATE
+        INTELLECT_NUMERIC_CASE_NAMES="${PROJECT_SOURCE_DIR}/tests/support/numeric_case_names.txt")
 endfunction()
 
 # Sets <var> to a per-configuration directory under the build tree, so Debug and
@@ -51,13 +53,15 @@ function(intellect_add_test_program target)
 endfunction()
 
 # intellect_add_test(<name> COMMAND <command>... TIMEOUT <seconds> LABELS <labels>...
-#     [GPU] [WORKING_DIRECTORY <dir>] [PROPERTIES <property> <value>...])
+#     [GPU] [WORKING_DIRECTORY <dir>] [EXPECT_OUTPUT <regex>] [PROPERTIES <property> <value>...])
 # Every test states its timeout and labels; labels must be listed in
 # INTELLECT_TEST_LABELS and include one of INTELLECT_TEST_SUITES. GPU adds the
 # `hardware` label and the shared GPU lock. Tests run from the build directory
-# unless WORKING_DIRECTORY says otherwise.
+# unless WORKING_DIRECTORY says otherwise. EXPECT_OUTPUT passes only when the
+# command exits 0 and its output matches the Python regex; PASS_REGULAR_EXPRESSION
+# is rejected because CTest then ignores the exit code.
 function(intellect_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 test "GPU" "TIMEOUT;WORKING_DIRECTORY"
+    cmake_parse_arguments(PARSE_ARGV 1 test "GPU" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "COMMAND;LABELS;PROPERTIES")
     if(test_UNPARSED_ARGUMENTS OR NOT test_COMMAND)
         message(FATAL_ERROR "intellect_add_test(${name}): bad arguments "
@@ -67,6 +71,26 @@ function(intellect_add_test name)
     list(FIND test_COMMAND "" empty)
     if(NOT empty EQUAL -1)
         message(FATAL_ERROR "intellect_add_test(${name}): COMMAND argument ${empty} is empty")
+    endif()
+    if("PASS_REGULAR_EXPRESSION" IN_LIST test_PROPERTIES)
+        message(FATAL_ERROR "intellect_add_test(${name}): PASS_REGULAR_EXPRESSION ignores the "
+            "exit code; use EXPECT_OUTPUT")
+    endif()
+    if("EXPECT_OUTPUT" IN_LIST test_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "intellect_add_test(${name}): EXPECT_OUTPUT needs a pattern")
+    endif()
+    if(DEFINED test_EXPECT_OUTPUT)
+        # add_test() resolves a target name only in the first position. The target
+        # may be defined later (examples/ follows tests/), so resolve any bare name
+        # at generate time; one that is not a target fails generation.
+        list(GET test_COMMAND 0 program)
+        if(NOT IS_ABSOLUTE "${program}" AND NOT program MATCHES "^\\$<")
+            list(REMOVE_AT test_COMMAND 0)
+            list(PREPEND test_COMMAND "$<TARGET_FILE:${program}>")
+        endif()
+        cmake_path(SET wrapper NORMALIZE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tools/expect_output.py")
+        list(PREPEND test_COMMAND Python3::Interpreter "${wrapper}"
+            "${test_EXPECT_OUTPUT}" --)
     endif()
     if(NOT test_TIMEOUT MATCHES "^[1-9][0-9]*$")
         message(FATAL_ERROR "intellect_add_test(${name}): TIMEOUT must be a positive number of seconds")
@@ -103,10 +127,14 @@ endfunction()
 # GPU: it takes the GPU lock, skips with 77 when the driver is missing, and with
 # INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is passed to both).
 function(intellect_add_cuda_test name target)
-    cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY" "TIMEOUT;WORKING_DIRECTORY"
+    cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "ARGS;LABELS;PROPERTIES")
     if(cuda_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "intellect_add_cuda_test(${name}): bad arguments '${cuda_UNPARSED_ARGUMENTS}'")
+    endif()
+    set(expect)
+    if(DEFINED cuda_EXPECT_OUTPUT)
+        set(expect EXPECT_OUTPUT "${cuda_EXPECT_OUTPUT}")
     endif()
     set(mode)
     set(required)
@@ -132,7 +160,7 @@ function(intellect_add_cuda_test name target)
         set(bin_dir "${PROJECT_BINARY_DIR}")
     endif()
     intellect_test_work_dir(cache cuda-cache)
-    intellect_add_test("${name}" ${gpu} TIMEOUT "${cuda_TIMEOUT}" LABELS ${cuda_LABELS} ${directory}
+    intellect_add_test("${name}" ${gpu} TIMEOUT "${cuda_TIMEOUT}" LABELS ${cuda_LABELS} ${directory} ${expect}
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
             --bin-dir "${bin_dir}" --cache "${cache}"
             ${mode} -- "$<TARGET_FILE:${target}>" ${required} ${cuda_ARGS}

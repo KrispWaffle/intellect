@@ -3,11 +3,12 @@
 #include <cstdio>
 #include <stdexcept>
 
-// LLVM before 19 has no llvm.tanh intrinsic, so TANH calls the C library.
+// LLVM before 19 has no llvm.tanh intrinsic and no version has llvm.erf, so
+// TANH and ERF call the C library.
 static const std::pair<Op, const char *> math_functions[] = {
     {Op::EXP, "llvm.exp.f32"},   {Op::LOG, "llvm.log.f32"},
     {Op::SQRT, "llvm.sqrt.f32"}, {Op::ABS, "llvm.fabs.f32"},
-    {Op::TANH, "tanhf"}};
+    {Op::TANH, "tanhf"},         {Op::ERF, "erff"}};
 
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
@@ -255,7 +256,8 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
     case Op::LOG:
     case Op::SQRT:
     case Op::ABS:
-    case Op::TANH: {
+    case Op::TANH:
+    case Op::ERF: {
       const char *name =
           std::find_if(std::begin(math_functions), std::end(math_functions),
                        [&](const auto &f) { return f.first == u.op; })

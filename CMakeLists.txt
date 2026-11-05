@@ -40,6 +40,8 @@ add_library(intellect_core STATIC
     src/frontend/autograd.cpp
     src/frontend/nn.cpp
     src/frontend/resident_training.cpp
+    src/frontend/state_dict.cpp
+    src/frontend/module.cpp
     src/compiler/graph.cpp
     src/compiler/schedule.cpp
     src/compiler/linearize.cpp
@@ -63,6 +65,7 @@ add_library(intellect_core STATIC
     src/backends/cuda/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp
+    src/support/json.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -124,7 +127,7 @@ if(INTELLECT_BUILD_CLI)
     target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 
     add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp src/cli/hash.cpp
-        src/cli/json.cpp src/cli/object.cpp src/cli/process.cpp)
+        src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
     # Only the executable carries the version: a change to the libraries would
     # invalidate every cached program.

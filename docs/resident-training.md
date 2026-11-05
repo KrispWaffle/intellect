@@ -13,6 +13,8 @@ metadata for intermediate arrays without allocating unused host arrays.
 
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
+On CPU/C that step runs the same program on the host arrays in place and
+writes every updated target back on each call.
 Existing single-output kernel source and binding metadata keep their meanings.
 
 ```cpp
@@ -36,10 +38,12 @@ auto trained_weights = w->values();
 ```
 
 Construction uploads the current host checkpoint. Each call reads fresh batch
-inputs and returns the loss from before the update. Every assignment reads the
-old state and writes alternate buffers. Only a successful step publishes all
-new parameter and optimizer values together. A failed step does not publish a
-partial update or advance Adam's step counter.
+inputs, refills and uploads every input with a `resample` function (see
+[training](api.md#gradients-and-training)), and returns the loss from before
+the update. Every assignment reads the old state and writes alternate buffers.
+Only a successful step publishes all new parameter and optimizer values
+together. A failed step does not publish a partial update or advance Adam's
+step counter.
 
 ## Host checkpoints
 
@@ -58,6 +62,12 @@ kept. For Adam, a checkpoint includes moment arrays and step/correction metadata
 not just model parameters. Editing parameter values before `upload_state()` uses
 the existing checkpoint's moment arrays and step count; it does not create a new
 optimizer or reset its history.
+
+To save a session to files, call `download_state()`, then save the model's and
+the optimizer's `state_dict()`. To resume from files, destroy the session, load
+both dicts, then compile a new session. The optimizer's `load_state_dict()`
+throws `std::logic_error` while a session owns its state. See
+[optimizer state](api.md#optimizer-state).
 
 All state readbacks are staged before host arrays are modified. If an upload
 fails, retry `upload_state()` successfully before running another step. This
@@ -141,10 +151,10 @@ always refreshes all state targets together, including after a buffer swap.
 Floating-point operation and reduction order remain part of the selected
 schedule's correctness contract. Only explicit `Fast` CUDA sum/mean reductions
 permit reassociation; no mode enables fast math or FMA contraction. Performance
-depends on the amount of shared work and transfer overhead; small programs may
-cost more than the existing host path. Measure warmed complete calls in the
-target environment, and include explicit checkpoint costs when the application
-needs a checkpoint every step.
+depends on the amount of shared work and transfer overhead; on CUDA, small
+programs may cost more than the host path's separate kernels. Measure warmed
+complete calls in the target environment, and include explicit checkpoint
+costs when the application needs a checkpoint every step.
 
 ## Optimizers and PyTorch
 
@@ -170,13 +180,14 @@ model the examples train.
   that. The script prints the largest absolute and relative error at every
   step and the share of the bar each case uses; `--rtol`, `--atol` and
   `--loss-atol` override the bar. It exits 77 when the configured Python has no
-  PyTorch. The PyTorch reference always runs on CPU.
+  PyTorch 2.3 or later. The PyTorch reference always runs on CPU.
 
 | intellect | PyTorch reference |
 |---|---|
 | `nn::SGD(params, lr, momentum, weight_decay, nesterov)` | `torch.optim.SGD(params, lr, momentum, dampening=0, weight_decay, nesterov)` |
 | `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
+| `step_lr(lr, step, step_size, gamma)` assigned to `lr` | `StepLR(optim, step_size, gamma)` |
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
 | `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
 | `optimizer.accumulation_steps = k` | `k` calls of `backward()`, then `step()` and `zero_grad()` |
@@ -188,9 +199,9 @@ Clipping follows PyTorch's formula choices. The epsilon 1e-6 is added to the
 norm, not to its square, and the coefficient is clamped to at most 1 and then
 always applied. intellect sums every squared gradient element and takes one
 square root; PyTorch takes the norm of the per-parameter norms, which is equal
-in exact arithmetic. Resident steps compute the norm inside the program. Host
-steps compute it in one kernel after the gradient kernels, so the update
-kernels share it.
+in exact arithmetic. Resident steps and CPU/C host steps compute the norm
+inside the program. Other host steps compute it in one kernel after the
+gradient kernels, so the update kernels share it.
 
 AdamW places the decay as PyTorch does: `p *= 1 - lr * weight_decay` before the
 moment-based step, not added to the gradient and not scaled by the bias

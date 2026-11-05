@@ -1,4 +1,5 @@
 #include "intellect.hpp"
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -100,6 +101,9 @@ int main(int argc, char **argv) {
     while (!stopped && (reports == 0 || printed < reports)) {
       std::uint64_t iterations = 0;
       double gpu_ms = 0, seconds = 0;
+      // Warm-up left correct values here; NaN makes check_output fail if no
+      // timed call writes the output.
+      std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
       const auto start = Clock::now();
       do {
         // run_into waits for GPU completion and copies the result to the host.

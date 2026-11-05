@@ -6,7 +6,7 @@
 
 static const std::pair<Op, const char *> math_functions[] = {
     {Op::EXP, "expf"}, {Op::LOG, "logf"}, {Op::SQRT, "sqrtf"},
-    {Op::ABS, "fabsf"}, {Op::TANH, "tanhf"}};
+    {Op::ABS, "fabsf"}, {Op::TANH, "tanhf"}, {Op::ERF, "erff"}};
 
 std::string CodegenC::float_literal(float val) {
   uint32_t bits = float_bits(val);
@@ -370,7 +370,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   case Op::LOG:
   case Op::SQRT:
   case Op::ABS:
-  case Op::TANH: {
+  case Op::TANH:
+  case Op::ERF: {
     std::string name = alloc_tmp();
     const char *fn = std::find_if(std::begin(math_functions), std::end(math_functions),
                                   [&](const auto &f) { return f.first == u.op; })

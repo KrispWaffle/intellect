@@ -8,6 +8,7 @@
 #include <climits>
 #include <exception>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <thread>
 #include <type_traits>
@@ -487,34 +488,43 @@ static void chaining_and_lifetime() {
 static void numeric_residency(bool retain, bool sharing) {
   auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
   o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
-  size_t cases = 0;
+  // Independent inventory: runs per case, so a case that is renamed, removed or
+  // skipped fails here instead of shrinking the matrix.
+  std::map<std::string,size_t> expected;
+  for (const char *kind : {"sum","mean","min","max"})
+    for (const char *layout : {"suffix","prefix","middle_keepdims"})
+      expected[std::string("strict_") + kind + "_specials_" + layout] = 2;
+  for (const char *name : {"strict_matmul_order_specials","strict_mixed_matmul_reductions",
+                           "strict_reduce_of_reduce","strict_mean_empty_domain"}) expected[name] = 2;
+  for (const char *name : {"schedule_no_fma","schedule_cancellation","schedule_subnormal","schedule_signed_zero",
+                           "schedule_nonfinite","schedule_k0_bias_right","schedule_batch_bias_left"}) expected[name] = 1;
+  std::map<std::string,size_t> ran;
+  auto run = [&](const NumericCase &test, const GeneratedKernel &g) {
+    auto k = CudaJitKernel::compile(g,o); Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
+    auto actual = poisoned(g.bindings.back().numel, test.name, [&](std::span<float> host) {
+      out.upload(host); k.run_device(inputs.args,out); out.download(host);
+    });
+    equal_bits(actual,test.ref(test.inputs).values,test.name);
+    ++ran[test.name];
+  };
   for (const auto &test : strict_schedule_cases()) {
-    if (test.numeric.name.find("specials") == std::string::npos &&
-        test.numeric.name != "strict_mixed_matmul_reductions" &&
-        test.numeric.name != "strict_reduce_of_reduce" &&
-        test.numeric.name != "strict_mean_empty_domain") continue;
+    if (!expected.count(test.numeric.name)) continue;
     for (int chunk : {0,32}) {
       auto tensors = host_inputs(test.numeric);
       auto g = generate(test.numeric.build(tensors),{genType::CUDA});
-      force_test_schedule(g,cuda_reduction_schedule(chunk));
-      auto k = CudaJitKernel::compile(g,o); Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
-      k.run_device(inputs.args,out); equal_bits(download(out),test.numeric.ref(test.numeric.inputs).values,test.numeric.name);
-      ++cases;
+      check(force_test_schedule(g,cuda_reduction_schedule(chunk)) == (chunk ? test.cuda_shared : test.cuda_reductions),
+            test.numeric.name + " forced reductions");
+      run(test.numeric,g);
     }
   }
   for (const auto &test : schedule_cases()) {
-    if (test.numeric.name != "schedule_no_fma" && test.numeric.name != "schedule_cancellation" &&
-        test.numeric.name != "schedule_subnormal" && test.numeric.name != "schedule_signed_zero" &&
-        test.numeric.name != "schedule_nonfinite" && test.numeric.name != "schedule_k0_bias_right" &&
-        test.numeric.name != "schedule_batch_bias_left") continue;
+    if (!expected.count(test.numeric.name)) continue;
     auto tensors = host_inputs(test.numeric);
     GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
-    auto g = force_test_tiles(generate(test.numeric.build(tensors),go));
-    auto k = CudaJitKernel::compile(g,o); Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
-    k.run_device(inputs.args,out); equal_bits(download(out),test.numeric.ref(test.numeric.inputs).values,test.numeric.name);
-    ++cases;
+    run(test.numeric,force_test_tiles(generate(test.numeric.build(tensors),go)));
   }
-  check(cases >= 30,"independent strict special-case resident matrix");
+  for (const auto &[name,runs] : expected)
+    check(ran[name] == runs,name + " resident runs: " + std::to_string(ran[name]) + " of " + std::to_string(runs));
 }
 static void contexts() {
   check(current_context() == nullptr,"context tests start empty");
