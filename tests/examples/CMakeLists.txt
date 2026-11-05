@@ -11,19 +11,19 @@ add_dependencies(check example_simple example_basic example_basic_jit example_ba
 # Source and IR printers.
 intellect_add_test(example.basic TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_basic
-    PROPERTIES PASS_REGULAR_EXPRESSION "arg3: out \\(output, 6 floats, 24 bytes\\)")
+    EXPECT_OUTPUT "arg3: out \\(output, 6 floats, 24 bytes\\)")
 intellect_add_test(example.backends TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_backends
-    PROPERTIES PASS_REGULAR_EXPRESSION "x86-64 assembly \\(Windows\\), optimized")
+    EXPECT_OUTPUT "x86-64 assembly \\(Windows\\), optimized")
 intellect_add_test(example.ir TIMEOUT 60 LABELS examples schedule WORKING_DIRECTORY "${example_dir}"
     COMMAND example_ir
-    PROPERTIES PASS_REGULAR_EXPRESSION "Stage plan, optimized, CUDA, Default")
+    EXPECT_OUTPUT "Stage plan, optimized, CUDA, Default")
 intellect_test_work_dir(emit_dir examples/emit_program-test)
 intellect_add_test(example.emit_program TIMEOUT 60 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND "${CMAKE_COMMAND}" "-DGENERATOR=$<TARGET_FILE:example_emit_program>"
         "-DCC=${INTELLECT_TEST_CC}" "-DWORK_DIR=${emit_dir}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/run_emit_program.cmake"
-    PROPERTIES PASS_REGULAR_EXPRESSION "^-2 -2 10 4 10\n$")
+    EXPECT_OUTPUT "^-2 -2 10 4 10\n$")
 
 # Native JIT and training. These examples use CUDA when it is available, so
 # hide the GPU to keep the native JIT covered; the .cuda tests cover the GPU.
@@ -32,59 +32,59 @@ intellect_test_work_dir(execution_dir examples/execution-test)
 intellect_add_test(example.execution TIMEOUT 90 LABELS examples execution jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_execution --compiler "${INTELLECT_TEST_CC}" --work-root "${execution_dir}/c"
-    PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+    EXPECT_OUTPUT "19 21 23")
 if(INTELLECT_CLANG)
     intellect_add_test(example.execution.llvm TIMEOUT 90 LABELS examples execution jit llvm
         WORKING_DIRECTORY "${example_dir}"
         COMMAND example_execution --backend llvm --compiler "${INTELLECT_CLANG}"
             --work-root "${execution_dir}/llvm"
-        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+        EXPECT_OUTPUT "19 21 23")
 endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     intellect_add_test(example.execution.asm TIMEOUT 90 LABELS examples execution jit asm
         WORKING_DIRECTORY "${example_dir}"
         COMMAND example_execution --backend asm --compiler "${INTELLECT_TEST_CC}"
             --work-root "${execution_dir}/asm"
-        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23")
+        EXPECT_OUTPUT "19 21 23")
 endif()
 intellect_add_test(example.simple TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_simple PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "11 22 33")
+    COMMAND example_simple EXPECT_OUTPUT "11 22 33" PROPERTIES ${cpu_only})
 intellect_add_test(example.basic_jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_basic_jit PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "10 40 90")
+    COMMAND example_basic_jit EXPECT_OUTPUT "10 40 90" PROPERTIES ${cpu_only})
 intellect_add_test(example.function_jit TIMEOUT 90 LABELS examples execution jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_function_jit
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "cpu  traces 2, specializations 2")
+    EXPECT_OUTPUT "cpu  traces 2, specializations 2" PROPERTIES ${cpu_only})
 intellect_add_test(example.linear_regression TIMEOUT 90 LABELS examples jit
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_linear_regression
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Recovered the true weights")
+    EXPECT_OUTPUT "Recovered the true weights" PROPERTIES ${cpu_only})
 # Random-data mode only: training on MNIST needs the dataset.
 intellect_add_test(example.mnist TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_mnist PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Loss decreased")
+    COMMAND example_mnist EXPECT_OUTPUT "Loss decreased" PROPERTIES ${cpu_only})
 intellect_add_test(example.spiral TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_spiral
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "The MLP separated the spiral")
+    EXPECT_OUTPUT "The MLP separated the spiral" PROPERTIES ${cpu_only})
 intellect_add_test(example.viz TIMEOUT 120 LABELS examples jit viz WORKING_DIRECTORY "${example_dir}"
     COMMAND example_viz example-viz.html
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Wrote example-viz.html")
+    EXPECT_OUTPUT "Wrote example-viz.html" PROPERTIES ${cpu_only})
 intellect_add_test(example.transformer TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_transformer --steps 20 --layers 1
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "Mean training loss")
+    EXPECT_OUTPUT "Mean training loss" PROPERTIES ${cpu_only})
 intellect_test_work_dir(jit_dir examples/jit-test)
 intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_jit "${jit_dir}" "${INTELLECT_TEST_CC}"
-    PROPERTIES ${cpu_only} PASS_REGULAR_EXPRESSION "55 118")
+    EXPECT_OUTPUT "55 118" PROPERTIES ${cpu_only})
 
 # CPU benchmarks, at smoke sizes.
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
         --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
-    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+    EXPECT_OUTPUT "GFLOP/s")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
-    PROPERTIES PASS_REGULAR_EXPRESSION "GFLOP/s")
+    EXPECT_OUTPUT "GFLOP/s")
 set(cpu_bench_clang)
 if(INTELLECT_CLANG)
     list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
@@ -98,7 +98,7 @@ intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit sc
 
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3
-    PROPERTIES PASS_REGULAR_EXPRESSION "All reference checks passed")
+    EXPECT_OUTPUT "All reference checks passed")
 
 # Native worker checks use only Python's standard library, never PyTorch.
 intellect_test_work_dir(pytorch_bench_dir examples/pytorch-bench-test)
@@ -125,7 +125,7 @@ intellect_add_cuda_test(example.cuda example_cuda TIMEOUT 90 LABELS examples cud
 intellect_add_cuda_test(example.cuda_matmul_bench example_cuda_matmul_bench ARGS --size 16 --reports 1
     TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
 intellect_add_cuda_test(example.schedule example_schedule TIMEOUT 60 LABELS examples cuda schedule
-    WORKING_DIRECTORY "${example_dir}" PROPERTIES PASS_REGULAR_EXPRESSION "Both schedules passed")
+    WORKING_DIRECTORY "${example_dir}" EXPECT_OUTPUT "Both schedules passed")
 intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
     ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
 intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning TIMEOUT 180 LABELS examples cuda
@@ -133,14 +133,14 @@ intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning TIMEOUT 180 LABE
 if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
-        PROPERTIES PASS_REGULAR_EXPRESSION "19 21 23" FIXTURES_REQUIRED cuda_driver)
+        EXPECT_OUTPUT "19 21 23" PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.kernel_analysis.cuda example_kernel_analysis ARGS --cuda
         --size 16 --samples 3 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
-        PROPERTIES PASS_REGULAR_EXPRESSION "Per-stage GPU ms.*All reference checks passed"
-        FIXTURES_REQUIRED cuda_driver)
+        EXPECT_OUTPUT "Per-stage GPU ms.*All reference checks passed"
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.function_jit.cuda example_function_jit ARGS --cuda --device 0
         --iterations 50 TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"
-        PROPERTIES PASS_REGULAR_EXPRESSION "launches per call: direct" FIXTURES_REQUIRED cuda_driver)
+        EXPECT_OUTPUT "launches per call: direct" PROPERTIES FIXTURES_REQUIRED cuda_driver)
 
     # The benchmark smoke runs through test_cuda_bench.py, which validates its artifacts.
     set(bench_required)
