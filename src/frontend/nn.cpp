@@ -330,7 +330,8 @@ void StepState::rollback() noexcept {
 void StepState::acquire_resident() {
   check();
   if (!resident_capable_)
-    throw std::logic_error("Optimizer: resident execution requires a built-in SGD, Adam or AdamW");
+    throw std::logic_error(
+        "Optimizer: resident execution requires a built-in SGD, Adam, AdamW or RMSprop");
   on_checkpoint();
   resident_ = true;
   host_current_ = true;
@@ -730,7 +731,8 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
   recipe.parameters = optimizer.params;
   recipe.owns_optimizer_state = typeid(optimizer) == typeid(SGD) ||
                                 typeid(optimizer) == typeid(Adam) ||
-                                typeid(optimizer) == typeid(AdamW);
+                                typeid(optimizer) == typeid(AdamW) ||
+                                typeid(optimizer) == typeid(RMSprop);
   BuiltinState *builtin = nullptr;
   if (recipe.owns_optimizer_state) {
     builtin = static_cast<BuiltinState *>(optimizer.execution_state.get());
@@ -740,7 +742,7 @@ detail::TrainingRecipe detail::prepare_recipe(Optimizer &optimizer,
   } else {
     if (optimizer.accumulation_steps != 1)
       throw std::invalid_argument(
-          "Optimizer: gradient accumulation requires a built-in SGD, Adam or AdamW");
+          "Optimizer: gradient accumulation requires a built-in SGD, Adam, AdamW or RMSprop");
     // Built-in subclasses may override before_update(), so only exact built-in
     // types bypass the legacy virtual hook. No callback owns a dangling owner.
     recipe.state = std::make_shared<LegacyStepState>(optimizer.lifetime,
@@ -931,6 +933,51 @@ std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
   auto next = buffer * tensor(momentum) + direction;
   direction = nesterov ? direction + next * tensor(momentum) : next;
   return {{buffer, next}, {parameter, parameter - direction * state->learning_rate}};
+}
+
+RMSprop::RMSprop(std::vector<TensorPtr> parameters, float lr, float alpha, float eps,
+                 float weight_decay, float momentum, bool centered)
+    : Optimizer(std::move(parameters)), lr(lr), alpha(alpha), eps(eps),
+      weight_decay(weight_decay), momentum(momentum), centered(centered),
+      state(std::make_shared<detail::BuiltinState>(lifetime, this->lr)) {
+  for (float value : {alpha, eps, weight_decay, momentum})
+    if (!(std::isfinite(value) && value >= 0.0f))
+      throw std::invalid_argument(
+          "RMSprop: alpha, eps, weight_decay and momentum must be finite and nonnegative");
+  for (const auto &p : params) {
+    square_avgs.push_back(zeros(p->shape));
+    if (momentum != 0.0f) buffers.push_back(zeros(p->shape));
+    if (centered) grad_avgs.push_back(zeros(p->shape));
+  }
+  execution_state = state;
+}
+
+RMSprop::~RMSprop() { state->refresh_inputs(); }
+
+std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &parameter,
+                                                        const TensorPtr &gradient) {
+  const auto &ps = parameters();
+  const size_t i = std::find(ps.begin(), ps.end(), parameter) - ps.begin();
+  const auto d = weight_decay != 0.0f ? gradient + parameter * tensor(weight_decay) : gradient;
+  // PyTorch's addcmul and addcdiv orders: ((1 - alpha) * d) * d and
+  // (lr * d) / s. Its weight decay, centered lerp and momentum step use FMA,
+  // which strict paths avoid, so those follow SGD's and Adam's orders.
+  auto v = square_avgs[i] * tensor(alpha) + tensor(1.0f - alpha) * d * d;
+  std::vector<Assignment> result{{square_avgs[i], v}};
+  if (centered) {
+    auto a = grad_avgs[i] * tensor(alpha) + d * tensor(1.0f - alpha);
+    result.push_back({grad_avgs[i], a});
+    v = v - a * a;
+  }
+  const auto denominator = sqrt(v) + tensor(eps);
+  if (momentum == 0.0f) {
+    result.push_back({parameter, parameter - state->learning_rate * d / denominator});
+    return result;
+  }
+  auto b = buffers[i] * tensor(momentum) + d / denominator;
+  result.push_back({buffers[i], b});
+  result.push_back({parameter, parameter - state->learning_rate * b});
+  return result;
 }
 
 struct Adam::State : detail::BuiltinState {

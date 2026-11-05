@@ -409,6 +409,16 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   Adam's update to the decayed value. As in PyTorch, `weight_decay` 0 skips the
   factor and steps exactly like Adam. It shares Adam's moments, step count,
   `steps()` and accessors. `weight_decay` must be nonnegative.
+- `RMSprop(params, lr = 0.01, alpha = 0.99, eps = 1e-8, weight_decay = 0, momentum = 0, centered = false)`
+  follows `torch.optim.RMSprop`, with the same defaults and order. Weight decay
+  adds `weight_decay * p` to the gradient, giving `d`. The square average is
+  `v = alpha * v + (1 - alpha) * d * d` and the step is `d / s` with
+  `s = sqrt(v) + eps`. `centered` also keeps `a = alpha * a + (1 - alpha) * d`
+  and uses `s = sqrt(v - a * a) + eps`. Momentum keeps
+  `b = momentum * b + d / s` and steps by `b`. `alpha`, `eps`, `weight_decay`
+  and `momentum` must be finite and nonnegative. `rmsprop.square_avg()`,
+  `rmsprop.momentum_buffer()` (empty without momentum) and `rmsprop.grad_avg()`
+  (empty unless `centered`) return the state in parameter order.
 - `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)`,
   `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` and
   `step_lr(base_lr, step, step_size, gamma = 0.1)` return the learning
@@ -435,7 +445,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   that only accumulate leave parameters, moments and Adam's step count
   unchanged and return their own pre-update loss. The value is read when a step
   is compiled, and every step compiled from one optimizer must use the value of
-  the first compile that succeeded. It requires a built-in `SGD`, `Adam` or `AdamW`.
+  the first compile that succeeded. It requires a built-in `SGD`, `Adam`, `AdamW`
+  or `RMSprop`.
   `optim.accumulated_gradients()` returns the sums and `optim.microsteps()` the
   calls they cover; a schedule should advance once per update, at
   `microsteps() == 0`. The first sum is `0 + g`, so a `-0` gradient element
@@ -485,7 +496,7 @@ update, so each update reads the old state. The learning rate and Adam's bias
 corrections are scalar inputs.
 Set `optim.lr` between calls to change the next update without recompiling,
 including with `compile_resident`.
-Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may
+Steps from exact `SGD`, `Adam`, `AdamW` and `RMSprop` instances retain their optimizer state and may
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
 rejected before execution. A subclass's `before_update()` runs before the step

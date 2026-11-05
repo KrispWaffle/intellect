@@ -165,8 +165,8 @@ std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape
 bool overlaps(std::span<const float> a, std::span<const float> b);
 } // namespace detail
 
-// Returns the loss from before the update. Steps compiled from exact SGD, Adam
-// or AdamW instances retain the optimizer state. Custom subclass hooks require a live
+// Returns the loss from before the update. Steps compiled from exact SGD, Adam,
+// AdamW or RMSprop instances retain the optimizer state. Custom subclass hooks require a live
 // optimizer and reject expired owners before execution; before_update() runs
 // before the step reads any array, and every array's shape and storage is
 // checked before the hook and again after it. Calls are not concurrent.
@@ -211,8 +211,8 @@ public:
   int microsteps() const;
   // torch.optim's state_dict() for one parameter group, flattened with dots:
   // state.<i>.<name> for parameter i and param_groups.0.<name>, including
-  // params, the indices 0 to n - 1. Built-in
-  // optimizers only; others throw std::logic_error. Both throw
+  // params, the indices 0 to n - 1. SGD, Adam
+  // and AdamW only; others throw std::logic_error. Both throw
   // std::logic_error mid-accumulation, state_dict() while a resident
   // session's state differs from the host's, and load_state_dict() while a
   // resident session owns the state. state_dict() returns copies,
@@ -235,6 +235,7 @@ private:
   friend class TrainStep;
   friend class SGD;
   friend class Adam;
+  friend class RMSprop;
   friend detail::TrainingRecipe detail::prepare_recipe(Optimizer &, const TensorPtr &, bool);
   std::vector<TensorPtr> params;
   std::shared_ptr<void> lifetime;
@@ -311,6 +312,36 @@ class AdamW : public Adam {
 public:
   explicit AdamW(std::vector<TensorPtr> parameters, float lr = 0.001f, float b1 = 0.9f,
                  float b2 = 0.999f, float eps = 1e-8f, float weight_decay = 0.01f);
+};
+
+// torch.optim.RMSprop: d = g + weight_decay * p, v = alpha * v + (1 - alpha) * d^2,
+// s = sqrt(v) + eps, or sqrt(v - a^2) + eps with centered's a = alpha * a +
+// (1 - alpha) * d. Then b = momentum * b + d / s and p -= lr * b, or without
+// momentum p -= lr * d / s. Buffers start at zero, as in PyTorch.
+class RMSprop : public Optimizer {
+public:
+  explicit RMSprop(std::vector<TensorPtr> parameters, float lr = 0.01f, float alpha = 0.99f,
+                   float eps = 1e-8f, float weight_decay = 0.0f, float momentum = 0.0f,
+                   bool centered = false);
+  ~RMSprop() override;
+  // Read on every host or resident step; changing it does not recompile.
+  float lr;
+  // State in parameter order, as host arrays. momentum_buffer() is empty without
+  // momentum and grad_avg() unless centered. A resident session updates them on
+  // download_state().
+  const std::vector<TensorPtr> &square_avg() const { return square_avgs; }
+  const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
+  const std::vector<TensorPtr> &grad_avg() const { return grad_avgs; }
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &parameter,
+                                      const TensorPtr &gradient) override;
+
+private:
+  float alpha, eps, weight_decay, momentum;
+  bool centered;
+  std::vector<TensorPtr> square_avgs, buffers, grad_avgs;
+  std::shared_ptr<detail::BuiltinState> state;
 };
 } // namespace nn
 
