@@ -184,8 +184,16 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
   const auto axes = checked_normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
   // Shifting by an element of the row first makes a constant row center to
   // exactly 0, as PyTorch's kernel does, where x - mean(x) would leave its
-  // rounding times 1/sqrt(eps). The result does not depend on the shift.
-  auto shifted = x->numel == 0 ? x : x - detach(max(x, axes, true));
+  // rounding times 1/sqrt(eps). The result does not depend on the shift. A row
+  // whose range overflows is not shifted, since x - max would overflow too. max
+  // rejects an empty row, and an empty x needs no shift.
+  TensorPtr shifted = x;
+  if (x->numel != 0) {
+    const auto top = detach(max(x, axes, true));
+    const auto finite_range =
+        less(top - detach(min(x, axes, true)), tensor(std::numeric_limits<float>::infinity()));
+    shifted = x - where(finite_range, top, tensor(0.0f));
+  }
   auto centered = shifted - mean(shifted, axes, true);
   auto y = centered / sqrt(mean(centered * centered, axes, true) + tensor(eps));
   if (weight)

@@ -231,6 +231,8 @@ that the helpers reject bad registrations and set the documented properties.
   cases may also miss by twice float32 torch's own distance from float64
   torch, because their parameter gradients sum enough products that float32
   torch itself misses the shared `atol`.
+  It and `nn.pytorch` need torch 2.4 or later, for `RMSNorm`; an older torch
+  skips with 77.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
