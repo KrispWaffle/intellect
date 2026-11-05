@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resume training across float32 PyTorch and intellect through safetensors files.
 
-Exits 77 when torch or safetensors is missing. For each optimizer case, PyTorch
+Exits 77 when torch or safetensors is missing, or torch is older than 2.3. For each optimizer case, PyTorch
 trains torch.nn.Sequential(Linear(4, 8), ReLU(), Linear(8, 3)) and saves its
 model and optimizer state; the intellect worker loads both (strict key sets),
 continues, and saves its own, which a fresh PyTorch model and optimizer load
@@ -49,11 +49,14 @@ def configure():
         torch.backends.mkldnn.matmul.fp32_precision = "ieee"
 
 
-def flatten_optimizer(state_dict):
-    """A torch.optim SGD, Adam or AdamW state_dict as intellect's flat keys."""
+def flatten_optimizer(optimizer):
+    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
+    # Only recent torch records decoupled_weight_decay in the group.
+    decoupled = isinstance(optimizer, torch.optim.AdamW) or group.get("decoupled_weight_decay")
     if group.get("maximize") or group.get("amsgrad") or (
-            group.get("decoupled_weight_decay") is False and group["weight_decay"]):
+            "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
@@ -86,13 +89,26 @@ def unflatten_optimizer(flat, optimizer):
 
 def converter_rejects_unsupported_options():
     parameters = [torch.nn.Parameter(torch.zeros(1))]
-    for unsupported in (torch.optim.Adam(parameters, weight_decay=0.1), torch.optim.Adam(parameters, amsgrad=True),
-                        torch.optim.SGD(parameters, lr=0.1, maximize=True)):
+
+    def as_older_torch(optimizer):
+        optimizer.param_groups[0].pop("decoupled_weight_decay", None)
+        return optimizer
+
+    for unsupported in (torch.optim.Adam(parameters, weight_decay=0.1),
+                        as_older_torch(torch.optim.Adam(parameters, weight_decay=0.1)),
+                        torch.optim.Adam(parameters, amsgrad=True), torch.optim.SGD(parameters, lr=0.1, maximize=True)):
         try:
-            flatten_optimizer(unsupported.state_dict())
+            flatten_optimizer(unsupported)
         except ValueError:
             continue
         return f"flatten_optimizer accepted {unsupported.state_dict()['param_groups'][0]}"
+    for supported in (torch.optim.AdamW(parameters, weight_decay=0.1),
+                      as_older_torch(torch.optim.AdamW(parameters, weight_decay=0.1)),
+                      torch.optim.SGD(parameters, lr=0.1, weight_decay=0.1)):
+        try:
+            flatten_optimizer(supported)
+        except ValueError as error:
+            return f"flatten_optimizer rejected {supported.state_dict()['param_groups'][0]}: {error}"
     return None
 
 
@@ -132,7 +148,20 @@ class Trainer:
         return {key: value.detach().clone() for key, value in self.model.state_dict().items()}
 
     def optim_state(self):
-        return flatten_optimizer(self.optim.state_dict())
+        return flatten_optimizer(self.optim)
+
+
+def new_report():
+    return {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": ""}
+
+
+def compare_rejects_nonfinite_references():
+    for reference in (float("nan"), float("inf")):
+        report = new_report()
+        compare("check", {"t": torch.tensor([1.0])}, {"t": torch.tensor([reference])}, report)
+        if not any(failure.startswith("check t:") for failure in report["failures"]):
+            return f"compare accepted a PyTorch value of {reference} where intellect's is finite"
+    return None
 
 
 def compare(label, actual, expected, report, slack=None):
@@ -148,6 +177,10 @@ def compare(label, actual, expected, report, slack=None):
             continue
         if not torch.isfinite(a).all():
             report["failures"].append(f"{name}: nonfinite intellect values")
+            continue
+        # A NaN or infinite reference makes the bar NaN, which bar > 1 lets pass.
+        if not torch.isfinite(e).all():
+            report["failures"].append(f"{name}: nonfinite PyTorch values")
             continue
         error = (a - e).abs()
         allowed = ATOL + (slack or {}).get(key, 0.0) + RTOL * e.abs()
@@ -199,7 +232,7 @@ def run_case(args, config):
         raise RuntimeError(f"worker wrote no {', '.join(missing)}")
     out = {name: st.load_file(directory / f"{name}.safetensors") for name in OUTPUTS}
 
-    report = {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": ""}
+    report = new_report()
     final_model, final_optim = states[RESUME_AT + STEPS]
     if set(out["intellect.model"]) != set(reference.model.state_dict()):
         report["failures"].append("model keys differ from torch's state_dict()")
@@ -232,16 +265,19 @@ def main(argv=None):
     if torch is None:
         print(f"PyTorch or safetensors unavailable, skipping: {unavailable}")
         return 77
+    if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 3):
+        print(f"skipped: torch {torch.__version__} is older than 2.3, the first whose SGD takes fused=False")
+        return 77
     configure()
     docs = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text()
     for function in (flatten_optimizer, unflatten_optimizer):
         if inspect.getsource(function) not in docs:
             print(f"FAIL: docs/api.md does not show the {function.__name__} this test runs")
             return 1
-    accepted = converter_rejects_unsupported_options()
-    if accepted:
-        print(f"FAIL: {accepted}")
-        return 1
+    for problem in (converter_rejects_unsupported_options(), compare_rejects_nonfinite_references()):
+        if problem:
+            print(f"FAIL: {problem}")
+            return 1
     cases = json.loads(subprocess.run([str(args.exe), "--list"], capture_output=True, text=True,
                                       check=True, timeout=60).stdout)
     if {case["name"] for case in cases} != CASES or len(cases) != len(CASES):

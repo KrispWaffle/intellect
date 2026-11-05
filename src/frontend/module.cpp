@@ -90,6 +90,17 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
     throw std::invalid_argument("Module::load_state_dict: missing keys " + join(keys.missing_keys) +
                                 "; unexpected keys " + join(keys.unexpected_keys));
   }
+  // A source that shares storage with another target, as when two layers
+  // swap, would be read after that target is overwritten, so copy it first.
+  std::vector<std::vector<float>> staged;
+  staged.reserve(copies.size());
+  for (size_t i = 0; i < copies.size(); ++i)
+    for (size_t j = 0; j < copies.size(); ++j)
+      if (detail::overlaps(copies[i].first, copies[j].second) &&
+          !(i == j && copies[i].first.data() == copies[i].second.data())) {
+        copies[i].first = staged.emplace_back(copies[i].first.begin(), copies[i].first.end());
+        break;
+      }
   for (const auto &[source, target] : copies)
     if (source.data() != target.data())
       std::copy(source.begin(), source.end(), target.begin());

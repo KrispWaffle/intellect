@@ -41,7 +41,8 @@ public:
   // optimizers see them. Shape mismatches always throw, and with strict so do
   // missing and unexpected keys; otherwise they are returned. Everything is
   // checked before anything is copied, so a throw leaves every parameter
-  // unchanged, where PyTorch may have copied some.
+  // unchanged, where PyTorch may have copied some. Values are read as they
+  // were before the load, even when they are this module's own tensors.
   IncompatibleKeys load_state_dict(const StateDict &, bool strict = true);
   // Training (the default) or evaluation mode for this module and every
   // descendant, as torch.nn.Module.train() and eval(). A module such as

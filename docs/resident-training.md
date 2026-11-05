@@ -13,8 +13,8 @@ metadata for intermediate arrays without allocating unused host arrays.
 
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
-On CPU/C that step runs the same program, but copies every host array in and
-every updated target out on each call.
+On CPU/C that step runs the same program on the host arrays in place and
+writes every updated target back on each call.
 Existing single-output kernel source and binding metadata keep their meanings.
 
 ```cpp
@@ -64,9 +64,9 @@ the existing checkpoint's moment arrays and step count; it does not create a new
 optimizer or reset its history.
 
 To save a session to files, call `download_state()`, then save the model's and
-the optimizer's `state_dict()`. Calling their `load_state_dict()` during a
-session edits the host arrays and replaces the checkpoint's step count, so
-`upload_state()` resumes training from the loaded state. See
+the optimizer's `state_dict()`. To resume from files, destroy the session, load
+both dicts, then compile a new session. The optimizer's `load_state_dict()`
+throws `std::logic_error` while a session owns its state. See
 [optimizer state](api.md#optimizer-state).
 
 All state readbacks are staged before host arrays are modified. If an upload
@@ -180,7 +180,7 @@ model the examples train.
   that. The script prints the largest absolute and relative error at every
   step and the share of the bar each case uses; `--rtol`, `--atol` and
   `--loss-atol` override the bar. It exits 77 when the configured Python has no
-  PyTorch. The PyTorch reference always runs on CPU.
+  PyTorch 2.3 or later. The PyTorch reference always runs on CPU.
 
 | intellect | PyTorch reference |
 |---|---|
