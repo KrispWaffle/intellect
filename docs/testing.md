@@ -47,7 +47,10 @@ output, scalar shapes, nested profile sections, and failed-only timing fields.
 `execution.list_files` checks read-only cache inspection, invalidation, malformed
 metadata recovery, and JSON/HTML trace inspection without execution.
 `execution.list_devices` checks device discovery, report formats, and optional
-compile-and-run probes. `execution.source_runner` compiles and runs real files:
+compile-and-run probes with the GPU hidden (`CUDA_VISIBLE_DEVICES=-1`), so it
+runs without the GPU lock; in CUDA builds the hardware test
+`execution.list_devices.cuda` repeats it with a CUDA device discovered and
+probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
 builds, pruning and the cache size limit, Unicode file names and arguments, and
 long paths. `execution.install` installs the CLI, moves the installed tree, and
