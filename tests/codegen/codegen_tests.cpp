@@ -692,7 +692,7 @@ static void test_kernel_names() {
   for (genType backend : {genType::C, genType::LLVM, genType::ASM}) {
     // main: the generated void function cannot be a hosted C entry point.
     for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
-                            "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf"}) {
+                            "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
@@ -1050,6 +1050,7 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
+  case Op::ERF:
     return 1;
   case Op::ADD:
   case Op::SUB:
@@ -1130,7 +1131,8 @@ static void test_renderer_op_coverage() {
     // Op is numbered from 0 without gaps, so the first nullopt is past the end.
     for (int i = 0; auto arity = value_arity(static_cast<Op>(i)); i++) {
       Op op = static_cast<Op>(i);
-      bool needs_math = r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH);
+      bool needs_math =
+          r.x86 && (op == Op::EXP || op == Op::LOG || op == Op::TANH || op == Op::ERF);
       for (size_t n = 1; n <= 3; n++) {
         std::string what = "coverage: " + r.name + " " + op_to_str(op) + " with " +
                            std::to_string(n) + " operand(s)";
@@ -1428,6 +1430,7 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::EXP: f[pc] = std::exp(in(0)); break;
     case Op::LOG: f[pc] = std::log(in(0)); break;
     case Op::TANH: f[pc] = std::tanh(in(0)); break;
+    case Op::ERF: f[pc] = std::erf(in(0)); break;
     case Op::ABS: f[pc] = std::fabs(in(0)); break;
     case Op::MINIMUM: f[pc] = host_min(in(0),in(1)); break;
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;

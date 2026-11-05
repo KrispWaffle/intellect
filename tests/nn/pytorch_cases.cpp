@@ -90,6 +90,7 @@ std::vector<Case> cases() {
       {"clamp_zero_bound", {spread(at_bounds, 24, 13, 2.0f)},
        [](const auto &t) { return clamp(t[0], 0.0f, 1.0f); }},
       {"tanh", {spread(large, 40, 14, 6.0f)}, [](const auto &t) { return tanh(t[0]); }},
+      {"erf", {spread(large, 40, 18, 4.0f)}, [](const auto &t) { return erf(t[0]); }},
       {"sigmoid", {spread(large, 40, 15, 12.0f)}, [](const auto &t) { return nn::sigmoid(t[0]); }},
       {"silu", {spread(large, 40, 16, 12.0f)}, [](const auto &t) { return nn::silu(t[0]); }},
       {"gelu_tanh", {spread(gelu_large, 40, 17, 6.0f)}, [](const auto &t) { return nn::gelu_tanh(t[0]); }},

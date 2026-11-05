@@ -1190,6 +1190,19 @@ static void activation_cases(std::vector<NumericCase> &cases) {
       each([](double x, double) { return 1 / x; }), true);
   add("tanh_empty", {empty}, forward(tanh), each([](double x, double) { return x; }), false);
 
+  // A subnormal erf(x) cannot hold 2/sqrt(pi) x to relative precision, so these stay normal.
+  HostTensor erf_near_zero{{8}, {1e-8f, -1e-8f, 1e-20f, 1e-30f, 3e-4f, -3e-4f, FLT_MIN, -FLT_MIN}};
+  add("erf_specials", {wide}, forward(erf), each([](double x, double) { return std::erf(x); }),
+      true);
+  add("erf_grad", {wide, upstream}, input_gradient(erf), each([](double x, double w) {
+        return w * 2 / std::sqrt(std::acos(-1.0)) * std::exp(-x * x);
+      }), true);
+  add("erf_relative_error_near_zero", {erf_near_zero}, [](const Tensors &t) { return erf(t[0]) / t[0]; },
+      each([](double x, double) { return std::erf(x) / x; }), true);
+  add("erf_signed_zero", {zeros}, [](const Tensors &t) { return tensor(1.0f) / erf(t[0]); },
+      each([](double x, double) { return 1 / x; }), true);
+  add("erf_empty", {empty}, forward(erf), each([](double x, double) { return x; }), false);
+
   HostTensor bounds{{17}, {-inf, -FLT_MAX, -2.0f, -1.0f, -0.5f, -tiny, -0.0f, 0.0f, tiny, 0.5f,
                            1.0f, 2.0f, FLT_MAX, inf, nan, -1e-8f, 1e-8f}};
   HostTensor bound_upstream{{17}, {1.0f, -2.0f, 0.5f, -1.5f, 1.25f, -1.0f, 3.0f, -0.75f, 2.0f,

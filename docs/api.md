@@ -323,7 +323,8 @@ outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
 a finite upstream gradient. As with `relu`, an infinite upstream gradient times
 the 0 mask gives NaN, where PyTorch gives 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
-PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
+PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
+`2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,

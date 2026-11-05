@@ -65,6 +65,7 @@ OPS = {
     "clamp_zero_bound": Op(lambda x: torch.clamp(x, 0.0, 1.0), forward_tolerance=0.0,
                            gradient_tolerance=0.0),
     "tanh": math_library(torch.tanh, ulps=1),
+    "erf": math_library(torch.erf, ulps=1),
     "sigmoid": math_library(torch.sigmoid, ulps=2),
     "silu": math_library(torch.nn.functional.silu),
     "gelu_tanh": math_library(lambda x: torch.nn.functional.gelu(x, approximate="tanh")),

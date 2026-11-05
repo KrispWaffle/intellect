@@ -12,7 +12,7 @@ struct NumericCase {
   Hosts inputs; // one array input each, passed to build in this order
   std::function<TensorPtr(const Tensors &)> build;
   std::function<HostTensor(const Hosts &)> ref;
-  // Each math library rounds exp, log and tanh its own way, and the x86
+  // Each math library rounds exp, log, tanh and erf its own way, and the x86
   // assembly backend has none, so it rejects these cases.
   bool calls_math_library = false;
   // nn_tests' tolerance for exp and log; 0 compares bits.

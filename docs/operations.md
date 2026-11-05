@@ -74,7 +74,7 @@ signed zeros. Operations with zero-element outputs do not read or write any buff
 
 ## Math and comparisons
 
-`exp`, `log`, `tanh`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
+`exp`, `log`, `tanh`, `erf`, `sqrt`, `abs`, `relu`, `clamp` and unary `-` apply
 elementwise and keep the shape. `relu(x)` is `maximum(x, 0)`, `clamp(x, lo, hi)`
 is `minimum(maximum(x, lo), hi)` and `-x` is `x * -1`. `maximum` and `minimum`
 follow the min/max reductions: a NaN lhs propagates and ties select the rhs.
@@ -92,15 +92,17 @@ nonzero condition (including NaN), otherwise `b`. Both signed zeros are false.
 Selection preserves the chosen value without multiplying the unchosen value
 by zero. Both input expressions may still be evaluated.
 
-`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`
-and `tanh` call the target's math library: `expf`, `logf` and `tanhf` in C and
-CUDA, and `llvm.exp`, `llvm.log` and a call to `tanhf` in LLVM IR, because LLVM
-before 19 has no `llvm.tanh` intrinsic. Their results can differ by an ulp
-between backends and from the host. The bit-for-bit guarantees below do not
-cover them. `tanh` returns `+-1` for large `|x|` without overflow, stays
-accurate near zero (including subnormals) and keeps the sign of `-0`. The x86
-assembly backend has no `exp`, `log` or `tanh` and rejects them with an error
-naming the C or LLVM backend.
+`sqrt` is correctly rounded and `abs` is exact on every backend. `exp`, `log`,
+`tanh` and `erf` call the target's math library: `expf`, `logf`, `tanhf` and
+`erff` in C and CUDA, and `llvm.exp`, `llvm.log` and calls to `tanhf` and `erff`
+in LLVM IR, because LLVM before 19 has no `llvm.tanh` intrinsic and LLVM has no
+`erf` intrinsic. Their results can differ by an ulp between backends and from
+the host. The bit-for-bit guarantees below do not cover them. `tanh` and `erf`
+return `+-1` for large `|x|` without overflow and keep the sign of `-0`. `tanh`
+stays accurate near zero, including subnormals, and `erf` stays accurate down to
+`FLT_MIN`; below it, `erf(x)` is a subnormal that cannot hold `2/sqrt(pi) x`
+to full precision. The x86 assembly backend has no `exp`, `log`, `tanh` or
+`erf` and rejects them with an error naming the C or LLVM backend.
 
 ## Softmax and logsumexp
 

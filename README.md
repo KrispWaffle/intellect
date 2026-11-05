@@ -207,9 +207,9 @@ update. To train on new data, write the next batch into `x->values()` and
 the same way (see [modules and checkpoints](docs/api.md#modules)).
 See [gradients and training](docs/api.md#gradients-and-training) for the rules
 and costs, and [operations](docs/operations.md#math-and-comparisons) for `exp`,
-`log`, `tanh`, `abs`, `clamp` and the shape operations. The assembly backend
-cannot run `exp`, `log` or `tanh`, or the softmax and activation functions built
-on them, so train with C, LLVM or CUDA.
+`log`, `tanh`, `erf`, `abs`, `clamp` and the shape operations. The assembly
+backend cannot run `exp`, `log`, `tanh` or `erf`, or the softmax and activation
+functions built on them, so train with C, LLVM or CUDA.
 
 Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
