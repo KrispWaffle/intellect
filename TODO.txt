@@ -12,7 +12,7 @@
     - Expand schedule choices for tiling, loop ordering, unrolling, vectorization, fusion, and memory placement
     - Add budgeted beam search over legal kernel schedules, with correctness checks and measured performance
     - Cache winning schedules by workload and target device; extend beyond the current scalar-versus-tiled CUDA matmul tuner
-6. Reduce CUDA kernel launches and intermediate memory traffic (board #4)
+6. [x] Reduce CUDA kernel launches and intermediate memory traffic (board #4; PRs #53 and #54)
     - Acceptance for every change: whole-workload GPU time (kernel_analysis stage times include host submission gaps, so they cannot price a single removed launch), launch count and scratch bytes before and after; Default bitwise equal to Baseline; outputs and every affected gradient checked against host references. Launch-count targets (layernorm 5 -> 1, softmax 5 -> 1, cross-entropy 8 -> 1-2) are aspirations; speed and numerical correctness decide
     - [x] Transformer loss benchmark: kernel_analysis --case loss. Baseline divides the loss in its own launch by design; Default/Fast fold it into the sum (item 7)
     - [x] Fold elementwise producers into reductions (PR #19). A cost guard keeps CUDA Default norm at 5 launches at N=256 (Fast 4)
@@ -24,8 +24,9 @@
         - Attention softmax gains little because the matmuls dominate: N=256 70.9 -> 60.5 us without graphs, no measurable change with graphs; N=512 within noise
         - Stage the row in shared memory (one block or warp per row). One thread per row reading global memory loses to Default (norm N=256 33 us)
         - Evidence: C:/junk/k6/rowfuse (rowfuse.cpp, results.txt)
-    - [ ] Build strict row fusion in the scheduler for layernorm first: one stage per row group holding dependent last-axis reductions and their elementwise consumers, rows staged in shared memory. The scheduler allows one reduction per stage today (needs_stage). Accept on the criteria above, including gradients and Default/Baseline bitwise equality; extend to softmax and loss only if their end-to-end numbers move
-    - [ ] Candidate, needs an end-to-end win: attention N=256 still copies K^T (0.0097 of ~0.10 ms). schedule.cpp keeps the copy on purpose because strided reads measured slower (scalar CUDA QK^T 6x at N=256). Price copy plus matmul together; removing the copy does not save its recorded time
+    - [x] Strict CUDA row groups (PR #53): last-axis reductions and their elementwise consumers run in one block per row, bitwise equal to Baseline. Default launches at N=256: norm 5 -> 1, attention 8 -> 4, loss 6 -> 2. kernel_analysis resident GPU time on an RTX 5070, main -> branch: norm N=256 29.3-32.2 -> 9.4-9.8 us, N=512 38.7-46.6 -> 14.7-15.1 us; attention N=256 ~72 -> ~60 us; loss N=256 ~440 -> ~422 us (its strict final sum dominates). Fast uses the same strict rows and also got faster without CUDA graphs (norm N=256 ~21 -> ~9.6 us); with graphs it is unmeasured
+        - Follow-ups: columns outside 256-512 are an unmeasured envelope (32-4096); backward graphs use expand, which row groups reject; a block-tree fold for Fast sums is not built
+    - [x] K^T copy (PR #54, stacked on #53): a 2D CUDA matmul that reads a transposed view in place takes the strict tile at any size. Attention N=256 Default with both PRs: 8 -> 3 launches, 71.8-72.4 -> 51.4-53.0 us GPU time; N=512 7 -> 3 launches, ~244 -> ~234 us. Evidence: C:/junk/measure and C:/junk/k6/rowfuse
     - Matmul epilogues beyond bias moved to item 21 (attention /sqrt(d) + mask is 0.0046 of ~0.26 ms at N=512)
     - Deferred, payoff unproven (not shown useless): pass only the buffers each stage uses (every stage takes every buffer, ~70 extra bytes per launch); reshape of a transposed operand and chains over an expression (no kernel_analysis workload produces them)
     - Out of scope here: Default loss at N=512 spends 1.646 of ~1.72 ms in its strict sequential final sum; Fast takes 0.043 ms (item 9 or a new item)
