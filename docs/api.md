@@ -548,8 +548,10 @@ with `.float()` before saving. It also rejects a name repeated in the header or
 in any object inside it, such as two `dtype` keys in one tensor's entry, data
 offsets that overlap, leave a hole, disagree with the shape or run past the end
 of the file, and a header length past the end of the file. It ignores
-`__metadata__`, which `save` never writes. These are `std::invalid_argument`; a file that cannot be
-opened, read or written throws `std::runtime_error`.
+`__metadata__`, which `save` never writes. `save` rejects a name that is not
+valid UTF-8, which the format requires, and names it with its bytes escaped.
+These are `std::invalid_argument`; a file that cannot be opened, read or
+written throws `std::runtime_error`.
 
 ### Optimizer state
 

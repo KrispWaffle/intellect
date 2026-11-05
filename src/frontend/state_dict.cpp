@@ -5,6 +5,7 @@
 #include <bit>
 #include <climits>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <set>
 #include <stdexcept>
@@ -26,6 +27,51 @@ std::uint64_t get_le(const char *in, int bytes) {
   for (int b = 0; b < bytes; ++b)
     value |= std::uint64_t(static_cast<unsigned char>(in[b])) << (8 * b);
   return value;
+}
+
+// Well-formed UTF-8 as RFC 3629 defines it: no overlong forms, surrogates or
+// code points past U+10FFFF. safetensors headers must be valid UTF-8.
+bool valid_utf8(std::string_view text) {
+  for (size_t i = 0; i < text.size();) {
+    const auto byte = [&](size_t k) { return static_cast<unsigned char>(text[k]); };
+    const unsigned lead = byte(i);
+    if (lead < 0x80) {
+      ++i;
+      continue;
+    }
+    size_t length = 0;
+    unsigned low = 0x80, high = 0xBF;
+    if (lead >= 0xC2 && lead <= 0xDF) length = 2;
+    else if (lead >= 0xE0 && lead <= 0xEF) length = 3;
+    else if (lead >= 0xF0 && lead <= 0xF4) length = 4;
+    else return false;
+    if (lead == 0xE0) low = 0xA0;
+    if (lead == 0xED) high = 0x9F;
+    if (lead == 0xF0) low = 0x90;
+    if (lead == 0xF4) high = 0x8F;
+    if (text.size() - i < length || byte(i + 1) < low || byte(i + 1) > high)
+      return false;
+    for (size_t k = 2; k < length; ++k)
+      if ((byte(i + k) & 0xC0) != 0x80)
+        return false;
+    i += length;
+  }
+  return true;
+}
+
+// Bytes outside printable ASCII as \xNN, so an error can name any key.
+std::string escaped(std::string_view text) {
+  std::string out;
+  for (const unsigned char c : text) {
+    if (c >= 0x20 && c < 0x7F) {
+      out += static_cast<char>(c);
+    } else {
+      char hex[5];
+      std::snprintf(hex, sizeof hex, "\\x%02x", c);
+      out += hex;
+    }
+  }
+  return out;
 }
 
 struct Entry {
@@ -166,6 +212,9 @@ void save(const StateDict &dict, const fs::path &path) {
   for (const auto &[key, value] : dict) {
     if (key == "__metadata__")
       throw std::invalid_argument("save: the name __metadata__ is reserved");
+    if (!valid_utf8(key))
+      throw std::invalid_argument("save: the name '" + escaped(key) +
+                                  "' is not valid UTF-8, which safetensors requires");
     if (!value)
       throw std::invalid_argument("save: '" + key + "' is null");
     data.push_back(detail::checked_entry_values("save", key, value, value->shape));

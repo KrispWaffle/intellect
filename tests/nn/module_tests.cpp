@@ -69,7 +69,7 @@ void file_round_trip() {
       {"special", tensor({6}, {std::numeric_limits<float>::quiet_NaN(), -0.0f, inf, -inf,
                                std::numeric_limits<float>::denorm_min(), -1.5f})},
       {"matrix", tensor({2, 3}, {1, 2, 3, 4, 5, 6})},
-      {"quote \"and\" unicode \xc3\xa9", tensor({1}, {7})}};
+      {"quote \"and\" unicode \xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80", tensor({1}, {7})}};
   const auto path = files / "round_trip.safetensors";
   nn::save(dict, path);
   same_dicts(dict, nn::load(path), "file round trip");
@@ -147,6 +147,15 @@ void file_rejections() {
   rejects_exactly<std::invalid_argument>(
       [&] { nn::save({{"__metadata__", scalar(1)}}, files / "reserved.safetensors"); },
       "saving the reserved metadata name", "save: ");
+  const auto latin1 = rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"caf\xe9", scalar(1)}}, files / "latin1.safetensors"); }, "saving a lone \\xe9",
+      "save: ");
+  check(latin1.find("caf\\xe9") != std::string::npos, "the error names the key: " + latin1);
+  for (const std::string name : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe2\x82", "\x80"})
+    rejects_exactly<std::invalid_argument>([&] { nn::save({{name, scalar(1)}}, files / "utf8.safetensors"); },
+                                           "saving a malformed UTF-8 name", "save: ");
+  check(!fs::exists(files / "latin1.safetensors") && !fs::exists(files / "utf8.safetensors"),
+        "a rejected name writes no file");
   rejects_exactly<std::runtime_error>(
       [&] { nn::save({}, files / "no-such-directory" / "x.safetensors"); },
       "saving into a missing directory", "save: ");

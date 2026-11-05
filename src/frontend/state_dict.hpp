@@ -15,7 +15,8 @@ using StateDict = std::map<std::string, std::shared_ptr<Tensor>>;
 // The safetensors format with float32 tensors only. load() rejects any other
 // dtype, a malformed header, a name repeated in any header object, and data
 // offsets that overlap, leave a hole, disagree with the shape or run past the
-// end of the file. It ignores __metadata__.
+// end of the file. It ignores __metadata__. save() rejects a name that is not
+// valid UTF-8.
 void save(const StateDict &, const std::filesystem::path &);
 StateDict load(const std::filesystem::path &);
 
