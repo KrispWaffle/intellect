@@ -391,8 +391,8 @@ direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
 inputs, with bit-identical results. It also fuses same-shape reduction epilogues
 such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
 On CUDA, a row group evaluates last-axis reductions and the elementwise work
-around them in one block per row, folding each reduction in index order on one
-thread. Strict sums and means choose 32- or 256-thread blocks by reduction
+around them in one block per row, summing in index order on one thread and
+folding min/max across the block with the exact tree combine. Strict sums and means choose 32- or 256-thread blocks by reduction
 length, output count and axis layout. The measured launch and producer-fusion
 policies are described in [launch selection](docs/performance.md#cuda-reduction-launch-selection).
 It runs min/max reductions as

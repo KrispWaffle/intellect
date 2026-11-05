@@ -278,10 +278,14 @@ its buffer, as in training graphs whose backward pass reuses the forward mean.
 A row stage launches one block per row with `reduction_chunk` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
 each reduction in dependency order, all threads write its operand row to a
-static shared buffer, then thread 0 folds the row in index order with the
+static shared buffer. Thread 0 then sums the row in index order with the
 scalar schedule's operations: sums and means start at +0 and add with
-`__fadd_rn`, means divide by the count as a constant division, and min/max seed
-with the first term and keep NaN and right-operand ties. Per-row values are
+`__fadd_rn`, and means divide by the count as a constant division. Min/max fold
+across the block as a [tree reduction](cuda.md#tree-reductions) does: every
+thread seeds with the first term, folds its strided columns while tracking the
+column of its selection, and the block combines the partials with the tree's
+exact rule, so the first NaN and the later of tied terms, signed zeros
+included, win as in the sequential fold. Per-row values are
 computed once per pass, before the column loop; each pass evaluates its
 operand again from the stage's inputs rather than keeping it in shared memory.
 Results match `Baseline` bit for bit, and `Fast` uses the same strict groups.

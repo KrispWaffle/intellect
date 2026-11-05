@@ -579,8 +579,9 @@ need a launch plan.
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
 once per row before broadcasting. A row group runs layer normalization or softmax
-in one launch: thread 0 of each row's block folds every reduction in index
-order, so the results also match `Baseline` bit for bit. Tiles accumulate each output in ascending K, so they match scalar results bit for
+in one launch: thread 0 of each row's block sums in index order, and min/max
+fold across the block with the [tree reduction](#tree-reductions)'s exact
+combine, so the results also match `Baseline` bit for bit. Tiles accumulate each output in ascending K, so they match scalar results bit for
 bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
 them automatically for batches. A tile reads a transposed or reshaped operand in

@@ -157,6 +157,65 @@ void rows() {
   }
 }
 
+// Min/max rows fold across the block in every mode and keep the sequential
+// fold's exact bits: the first NaN's payload, and on a tie, +0 against -0
+// included, the later column. Columns 33, 100 and 300 leave threads idle in
+// the last stride; at 300 a later NaN lands in a lower thread than the first.
+void selections() {
+  constexpr int rows = 8;
+  auto nan = [](uint32_t payload) { return std::bit_cast<float>(0x7fc00000u | payload); };
+  auto bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+  for (int columns : {32, 33, 100, 256, 300}) {
+    std::vector<float> v(static_cast<size_t>(rows) * columns), pick(v.size());
+    auto at = [&](int r, int c) -> float & { return v[static_cast<size_t>(r) * columns + c]; };
+    for (int r = 0; r < rows; ++r)
+      for (int c = 0; c < columns; ++c) {
+        at(r, c) = static_cast<float>((c * 37 + r * 11) % 29) - 14.0f;
+        pick[static_cast<size_t>(r) * columns + c] = static_cast<float>(c % 2);
+      }
+    at(1, columns / 3) = nan(1);
+    at(1, columns - 1) = nan(2);
+    at(2, 0) = nan(3);
+    at(2, columns / 2) = nan(4);
+    for (int c = 0; c < columns; ++c) {
+      at(3, c) = c + 1 == columns ? -0.0f : 0.0f;
+      at(4, c) = c + 1 == columns ? 0.0f : -0.0f;
+      at(5, c) = -1.0f - static_cast<float>(c % 5);
+      at(6, c) = -inf;
+    }
+    at(5, 1) = -0.0f;
+    at(5, columns / 2) = 0.0f;
+    at(5, columns - 3) = -0.0f;
+    at(6, columns / 2) = inf;
+    at(7, 0) = 1000.0f;
+    // The scalar recurrence: keep acc when it is better or NaN, else take the term.
+    std::vector<float> expected(v.size());
+    for (int r = 0; r < rows; ++r) {
+      float high = at(r, 0), low = at(r, 0);
+      for (int c = 1; c < columns; ++c) {
+        const float t = at(r, c);
+        high = (high > t || high != high) ? high : t;
+        low = (low < t || low != low) ? low : t;
+      }
+      for (int c = 0; c < columns; ++c) expected[static_cast<size_t>(r) * columns + c] = c % 2 ? high : low;
+    }
+    auto x = tensor({rows, columns}, v), selector = tensor({rows, columns}, pick);
+    auto root = where(selector, (max)(x, {1}, true), (min)(x, {1}, true));
+    for (bool optimize : {false, true})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        const auto name = "min/max " + std::to_string(columns) + " columns mode " +
+                          std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
+        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
+        check(row_launches(kernel.generated()) == (mode == ScheduleMode::Baseline ? 0u : 1u),
+              name + " row launches");
+        const auto actual = kernel.run();
+        check(actual.size() == expected.size(), name + " size");
+        for (size_t i = 0; i < actual.size(); ++i)
+          check(bits(actual[i]) == bits(expected[i]), name + " exact bits at " + std::to_string(i));
+      }
+  }
+}
+
 // Layer norm into a softmax cross-entropy: the backward pass reuses forward
 // row reductions, which other stages then read from their buffers.
 void training() {
@@ -237,6 +296,7 @@ int main(int argc, char **argv) {
       return required ? 1 : 77;
     }
     rows();
+    selections();
     training();
     std::cout << "CUDA row groups: " << checks << " checks passed\n";
     return 0;

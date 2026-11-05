@@ -591,10 +591,10 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
 }
 
 // One block per row of group.shape. Each reduction, in dependency order,
-// stages its operand row in shared memory; thread 0 then folds it in index
-// order with the scalar stage's operations: sums from +0 with __fadd_rn,
-// min/max from the first term with the MINIMUM/MAXIMUM select. Every thread
-// reaches every barrier, so no thread returns early.
+// stages its operand row in shared memory, then folds it with the scalar
+// stage's operations: thread 0 sums from +0 in index order with __fadd_rn,
+// and min/max fold across the block with the tree reduction's exact combine.
+// Every thread reaches every barrier, so no thread returns early.
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
                const KernelLaunch &launch, CudaText &out) {
@@ -740,36 +740,53 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     out << "  }\n";
   };
 
+  auto emit = [&](const auto &...parts) {
+    out << "    ";
+    (out << ... << parts);
+    out << "\n";
+  };
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
   out << ") {\n"
       << "  __shared__ float row_terms[" << columns << "];\n"
       << "  __shared__ float row_stats[" << group.reductions.size() << "];\n"
+      << "  const unsigned lane = threadIdx.x;\n"
       << "  const int row = (int)blockIdx.x;\n";
   for (const auto &reduce : group.reductions) {
     const std::string stat = "row_stats[" + std::to_string(stats.size()) + "]";
     phase(reduce->src[0], true, "row_terms[j]");
     const auto kind = reduce->reduction.kind;
-    out << "  __syncthreads();\n  if (threadIdx.x == 0u) {\n";
+    out << "  __syncthreads();\n";
     if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
-      out << "    float acc = row_terms[0];\n"
-          << "    for (int j = 1; j < " << columns << "; j++) {\n"
-          << "      const float term = row_terms[j];\n"
-          << "      acc = (acc" << (kind == ReduceKind::Min ? " < " : " > ")
-          << "term || acc != acc) ? acc : term;\n"
-          << "    }\n"
-          << "    " << stat << " = acc;\n";
+      // Each thread folds its strided columns from term 0, as scalar tree lanes
+      // do, and tracks the column of its selection; tree_combine then picks the
+      // sequential result. The braces scope the combine's shared arrays.
+      const Op op = kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM;
+      out << "  {\n";
+      emit("float acc = row_terms[0];");
+      emit("int at = 0;");
+      emit("for (int j = 1 + (int)lane; j < ", columns, "; j += (int)blockDim.x) {");
+      emit("  const float term = row_terms[j];");
+      emit("  if (!", keeps_left(op, "acc", "term"), ") {");
+      emit("    acc = term;");
+      emit("    at = j;");
+      emit("  }");
+      emit("}");
+      tree_combine("acc", "at", op, stage.schedule.reduction_chunk, 1, launch.entry_name, emit);
+      emit("if (lane == 0u) ", stat, " = acc;");
+      out << "  }\n";
     } else {
-      out << "    float acc = __uint_as_float(0u);\n"
+      out << "  if (threadIdx.x == 0u) {\n"
+          << "    float acc = __uint_as_float(0u);\n"
           << "    for (int j = 0; j < " << columns << "; j++)\n"
           << "      acc = __fadd_rn(acc, row_terms[j]);\n"
           << "    " << stat << " = "
           << (kind == ReduceKind::Mean
                   ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
                   : std::string("acc"))
-          << ";\n";
+          << ";\n  }\n";
     }
-    out << "  }\n  __syncthreads();\n";
+    out << "  __syncthreads();\n";
     stats.emplace(reduce.get(), stat);
   }
   const auto destination = param_name(info, stage.destination_buffer);

@@ -213,48 +213,61 @@ static void reduction_sources() {
     }
   check(scalar > 100 && staged > 50, "reduction sources exercised");
 }
-// A row stage folds each reduction on thread 0 in index order with the scalar
-// stage's operations, and keeps every thread on the path to each barrier.
+// A row stage sums on thread 0 in index order with the scalar stage's
+// operations, folds min/max across the block with the exact tree combine, and
+// keeps every thread on the path to each barrier.
 static void row_sources() {
   auto ramp = [](std::vector<int> shape) {
     std::vector<float> values(checked_numel(shape));
     for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 7);
     return tensor(std::move(shape), std::move(values));
   };
-  for (int columns : {33, 64}) {
+  for (int columns : {32, 33, 64}) {
     auto x = ramp({3, columns});
     auto centered = x - mean(x, {1}, true);
     auto norm = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
     const std::string c = std::to_string(columns);
-    for (const auto &[name, root, reductions] :
-         {std::tuple{std::string("norm"), norm, 2}, {"softmax", nn::softmax(x), 2},
-          {"max_rows", x - (max)(x, {1}, true), 1}}) {
+    const size_t threads = columns == 32 ? 32 : 64;
+    for (const auto &[name, root, sums, selections] :
+         {std::tuple{std::string("norm"), norm, size_t{2}, size_t{0}},
+          {"softmax", nn::softmax(x), 1, 1},
+          {"max_rows", x - (max)(x, {1}, true), 0, 1},
+          {"min_max_rows", x - (min)(x, {1}, true) + (max)(x, {1}, true), 0, 2}}) {
       GenerateOptions options{genType::CUDA};
       options.schedule = ScheduleMode::Default;
       auto g = generate(root, options);
-      check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaRow,
-            name + " one row launch");
+      check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaRow &&
+            g.launches[0].block_x == threads, name + " one row launch");
       input_qualifiers(g);
       const auto body = entry_body(g.source, g.launches[0].entry_name);
       check(body.find("__shared__ float row_terms[" + c + "];") != std::string::npos &&
-            body.find("__shared__ float row_stats[" + std::to_string(reductions) + "];") !=
+            body.find("__shared__ float row_stats[" + std::to_string(sums + selections) + "];") !=
                 std::string::npos, name + " static row buffers");
-      check(occurrences(body, "__syncthreads();") == 2u * reductions, name + " two barriers per reduction");
-      check(occurrences(body, "if (threadIdx.x == 0u)") == static_cast<size_t>(reductions),
-            name + " thread 0 folds each reduction");
+      // Two barriers per reduction, plus the combine's own past one warp.
+      check(occurrences(body, "__syncthreads();") ==
+                2 * (sums + selections) + (threads > 32 ? selections : 0), name + " barriers");
+      check(occurrences(body, "__shared__ float tree_value[") == (threads > 32 ? selections : 0),
+            name + " each block fold owns its shared partials");
+      check(occurrences(body, "if (threadIdx.x == 0u)") == sums, name + " thread 0 folds each sum");
+      check(occurrences(body, "for (int j = 1 + (int)lane; j < " + c + "; j += (int)blockDim.x) {") ==
+                selections, name + " each thread folds its strided columns after term 0");
+      check((body.find("__shfl_down_sync") != std::string::npos) == (selections > 0),
+            name + " only min/max combine across threads");
       check(body.find("return") == std::string::npos, name + " no early exit around barriers");
-      check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
-            body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
+      check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos,
+            name + " no fused arithmetic or atomics");
+      check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == sums &&
+            occurrences(body, "float acc = __uint_as_float(0u);") == sums, name + " sums from +0 in order");
       if (name == "norm") {
-        check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == 2 &&
-              occurrences(body, "float acc = __uint_as_float(0u);") == 2, name + " sums from +0 in order");
         // Mean divides by its count exactly as the scalar stage does.
-        check(occurrences(body, columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
-                                              : "__fdiv_rn(acc, __uint_as_float(0x42040000u))") == 2,
-              name + " mean division");
+        const char *division = columns == 32   ? "__fmul_rn(acc, __uint_as_float(0x3d000000u))"
+                               : columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
+                                               : "__fdiv_rn(acc, __uint_as_float(0x42040000u))";
+        check(occurrences(body, division) == 2, name + " mean division");
       } else {
-        check(body.find("acc = (acc > term || acc != acc) ? acc : term;") != std::string::npos &&
-              body.find("float acc = row_terms[0];") != std::string::npos, name + " max seeds and keeps NaN");
+        check(body.find("if (!(acc > term || acc != acc)) {") != std::string::npos &&
+              occurrences(body, "float acc = row_terms[0];") == selections,
+              name + " max seeds with term 0 and keeps NaN");
       }
     }
   }
