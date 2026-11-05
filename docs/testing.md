@@ -197,7 +197,10 @@ that the helpers reject bad registrations and set the documented properties.
   program of their own. The
   library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
   new `Op` fails the build until every renderer switch and `value_arity` name
-  it. This also generates the numeric test inputs as a CTest setup fixture.
+  it. It also checks that `tests/support/numeric_case_names.txt` lists exactly
+  the names `numeric_cases()` builds; add a new numeric case's name there. The
+  benchmark validator counts CUDA corpus coverage against that list. This also
+  generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
   `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
   300-second timeouts. Generation cases use 20000-step graphs, emit all three
@@ -272,6 +275,9 @@ that the helpers reject bad registrations and set the documented properties.
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
+  `tools.benchmark_validator` runs the benchmark artifact validator's
+  rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
+  CUDA captures, without an executable or GPU, so it runs with examples off.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:

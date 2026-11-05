@@ -6,6 +6,8 @@ include_guard(GLOBAL)
 function(intellect_use_numeric_cases target)
     target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests/support/numeric_cases.cpp")
     target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    target_compile_definitions(${target} PRIVATE
+        INTELLECT_NUMERIC_CASE_NAMES="${PROJECT_SOURCE_DIR}/tests/support/numeric_case_names.txt")
 endfunction()
 
 # Sets <var> to a per-configuration directory under the build tree, so Debug and

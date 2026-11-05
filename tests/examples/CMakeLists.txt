@@ -76,15 +76,16 @@ intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY 
     COMMAND example_jit "${jit_dir}" "${INTELLECT_TEST_CC}"
     EXPECT_OUTPUT "55 118" PROPERTIES ${cpu_only})
 
-# CPU benchmarks, at smoke sizes.
+# CPU benchmarks, at smoke sizes. EXPECT_OUTPUT names the line printed after the
+# timed outputs are checked.
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
         --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
-    EXPECT_OUTPUT "GFLOP/s")
+    EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
-    EXPECT_OUTPUT "GFLOP/s")
+    EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
 set(cpu_bench_clang)
 if(INTELLECT_CLANG)
     list(APPEND cpu_bench_clang --clang "${INTELLECT_CLANG}")
