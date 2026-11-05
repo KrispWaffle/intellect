@@ -375,10 +375,11 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   drawn from the `manual_seed` generator. The scale is PyTorch's float32
   `1 / float(1 - p)`, but the masks come from intellect's generator, not
   PyTorch's. The mask's `resample` draws again, so every optimizer step call
-  masks anew (see below), while a kernel from `Kernel::compile` keeps the mask
-  drawn when the graph was built. As in PyTorch, `p = 1` gives `x * 0`, so NaN
-  and infinities become NaN, and `p = 0` or `training = false` returns `x`
-  itself. `p` outside `[0, 1]` throws `std::invalid_argument`.
+  masks anew (see below), while a kernel from `Kernel::compile` or a `jit`
+  replay keeps the mask drawn when the graph was built. As in PyTorch,
+  `p = 1` gives `x * 0`, so NaN and infinities become NaN, and `p = 0` or
+  `training = false` returns `x` itself. `p` outside `[0, 1]` throws
+  `std::invalid_argument`.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -464,8 +465,8 @@ set (`std::function<void(std::span<float>)>`), every step call runs
 gradients and updates read one draw and the next call draws again. Calls that
 only accumulate draw too, as each PyTorch forward does, and so does every call
 of a resident session, which uploads the new values. After a call the array
-holds the values that call used. A kernel from `Kernel::compile` never calls
-`resample`.
+holds the values that call used. Neither a kernel from `Kernel::compile` nor
+a `jit` replay calls `resample`.
 
 On the CPU with the C backend, the default, the step compiles as one program.
 The loss, the gradients and the updates share one forward pass. Each call copies the current host arrays into the program, runs it and
@@ -570,8 +571,8 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
 - `model.train(mode = true)` and `model.eval()` set training mode (the
   default) or evaluation mode on a module and every descendant, and
   `is_training()` reads it, as in PyTorch. A module reads its mode when
-  `forward` builds the graph, so a change applies to graphs built afterwards:
-  build an evaluation graph after `eval()`.
+  `forward` builds the graph, so a change applies only to graphs built
+  afterwards. Build an evaluation graph after `eval()`.
 
 `named_parameters()` lists a module's own parameters in registration order,
 then each child's under `<child>.`, recursively, which is PyTorch's order
