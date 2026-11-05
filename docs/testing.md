@@ -387,22 +387,22 @@ select the branch, and start the run. Pushes and pull requests do not trigger
 it. The manual trigger must be present on the default branch for GitHub to
 show the Run workflow button.
 
-| Job | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
+| Configuration | Preset | C++ compiler | Generated C/asm and JIT C | LLVM IR and JIT clang |
 |---|---|---|---|---|
 | `gcc-13-debug` | `ci-debug` | `g++-13` | `gcc-13` | `clang-18` |
 | `clang-18-release` | `ci-release` | `clang++-18` | `clang-18` | `clang-18` |
 | `clang-18-asan-ubsan` | `ci-sanitize` | `clang++-18` | `clang-18` | `clang-18` |
 
 The `ci-*` presets use Ninja, set `INTELLECT_REQUIRE_LLVM=ON` so the `llvm`
-groups cannot skip, and turn examples off. Each job runs the whole registered
+groups cannot skip, and turn examples off. Each configuration runs the whole registered
 suite, including `deep.*`, the CUDA source checks and the viewer's Node.js tests (the job
 fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux.
 Test presets print output on failure and fail when no tests match.
 
 The build compiles through ccache. Each job restores the newest
-`ccache-<job>-*` cache from its branch or `main` and saves a new one after a
-successful build, even if tests fail later. The Build step's log ends with the
+`ccache-<configuration>-*` cache from its branch or `main`. Shard 1 saves a
+new one after a successful build, even if tests fail later. The Build step's log ends with the
 hit rate. Only the library and test programs go through ccache. The tests
 compile generated kernels without it, and every numerical check runs.
 
@@ -411,7 +411,7 @@ compiles its kernels as one joined source file, so the compiler starts once
 per group rather than once per kernel. Line markers keep C and assembly
 diagnostics pointing at the kernel's own file.
 
-Each compiler job builds once and runs four named steps:
+The suite is split into four named groups:
 
 - Numerical correctness and code generation, including neural-network tests,
   CUDA source checks, deep tests and graph fuzzing.
@@ -419,19 +419,29 @@ Each compiler job builds once and runs four named steps:
 - Scheduling, including structural regression checks.
 - Tooling and visualization.
 
+Each configuration runs as two jobs, `<configuration> (1/2)` and
+`<configuration> (2/2)`. Both build, then each runs its shard's groups as
+named steps. Shard 1 runs the codegen group, and shard 2 runs the other
+three. `SHARDS` in `tests/tools/run_ci_group.py` defines the split, balanced by
+measured time. The runners have two cores, which the tests keep busy, so a
+second job is the way to run more tests at once. With a warm compiler cache
+the extra build takes seconds.
+
 `tests/tools/run_ci_group.py` owns the label filters. Its `--check` mode asks
 CTest for each group's actual inventory, including automatically selected
 fixtures, and fails unless every registered test runs in exactly one group.
+With `--shards N` it also fails unless the shards hold every group exactly
+once and number N, the shard count in the workflow matrix.
 The configuration step runs this check, so a newly added suite cannot silently
 lose CI coverage. The filters target the CPU-only CI presets; a configuration
 with examples or CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
-Every job uploads `test-results-<job>` with separate JUnit reports, console logs
+Every job uploads `test-results-<configuration>-<shard>` with separate JUnit reports, console logs
 and CTest `LastTest*.log` files for each group under `ci-results/<group>/`,
 plus `CMakeCache.txt` and the configure log, even when tests fail.
-Failed jobs also upload `test-work-<job>`: the generated kernels, drivers and
+Failed jobs also upload `test-work-<configuration>-<shard>`: the generated kernels, drivers and
 traces from the per-configuration work directories, including the fuzz cases,
 without compiled programs.
 
@@ -446,12 +456,14 @@ cmake --build --preset ci-debug --parallel
 ctest --preset ci-debug --parallel 4
 ```
 
-To add a configuration, add a matrix entry with its `preset`, `cxx`, `cc` and
-extra apt `packages`; a new preset inherits the hidden `ci` preset. To change
-group membership, edit `GROUPS` in `tests/tools/run_ci_group.py` and verify:
+To add a configuration, add its name to the matrix `name` list and an
+`include` entry with its `preset`, `cxx`, `cc` and extra apt `packages`; a new
+preset inherits the hidden `ci` preset. To change group membership, edit
+`GROUPS` in `tests/tools/run_ci_group.py`; to change the split, edit `SHARDS`
+and, if the count changes, the matrix `shard` list and `--shards`. Verify:
 
 ```sh
-python tests/tools/run_ci_group.py --preset ci-debug --check
+python tests/tools/run_ci_group.py --preset ci-debug --check --shards 2
 python tests/tools/run_ci_group.py --preset ci-debug \
   --build-dir build/ci-debug --parallel 4 --group codegen
 ```

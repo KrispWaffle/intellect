@@ -15,12 +15,16 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # Every job builds, then runs one shard of the test groups. The shards
+      # live in tests/tools/run_ci_group.py; Configure checks their count.
       matrix:
+        name: [gcc-13-debug, clang-18-release, clang-18-asan-ubsan]
+        shard: [1, 2]
         include:
           - name: gcc-13-debug
             preset: ci-debug
@@ -82,7 +86,15 @@ jobs:
             -DINTELLECT_TEST_NODE="$(command -v node)"
           # The viewer layout test is registered only when Node.js is found.
           ctest --preset "${{ matrix.preset }}" -N -R '^viz[.]layout$' | grep -q 'Total Tests: 1'
-          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check --shards 2
+
+      - name: Select test groups
+        id: shard
+        run: |
+          groups=$(python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
+            --shard-groups "${{ matrix.shard }}")
+          echo "Shard ${{ matrix.shard }} runs $groups"
+          echo "groups=$groups" >> "$GITHUB_OUTPUT"
 
       - name: Build
         id: build
@@ -92,38 +104,39 @@ jobs:
           ccache --show-stats
 
       # Saved after the build, so a failing test still leaves a warm cache.
+      # Both shards build the same objects; the first one saves them.
       - name: Save compiler cache
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.build.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-${{ matrix.name }}-${{ github.sha }}
 
-      # Each group shares the build. Run the remaining groups even after a test
-      # failure, but never after a failed build or cancellation.
+      # Each group in this shard shares the build. Run the remaining groups even
+      # after a test failure, but never after a failed build or cancellation.
       - name: Test numerical correctness and code generation
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(steps.shard.outputs.groups), 'codegen') }}
         timeout-minutes: 40
         run: |
           python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
             --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group codegen
 
       - name: Test JIT and execution
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(steps.shard.outputs.groups), 'execution') }}
         timeout-minutes: 40
         run: |
           python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
             --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group execution
 
       - name: Test scheduling
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(steps.shard.outputs.groups), 'schedule') }}
         timeout-minutes: 40
         run: |
           python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
             --build-dir "$BUILD_DIR" --parallel "$(nproc)" --group schedule
 
       - name: Test tooling and visualization
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(fromJSON(steps.shard.outputs.groups), 'tools') }}
         timeout-minutes: 40
         run: |
           python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" \
@@ -133,7 +146,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-results-${{ matrix.name }}
+          name: test-results-${{ matrix.name }}-${{ matrix.shard }}
           path: |
             ${{ env.BUILD_DIR }}/ci-results
             ${{ env.BUILD_DIR }}/Testing/Temporary/LastTest*.log
@@ -147,7 +160,7 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-work-${{ matrix.name }}
+          name: test-work-${{ matrix.name }}-${{ matrix.shard }}
           path: |
             ${{ env.BUILD_DIR }}/test-artifacts
             ${{ env.BUILD_DIR }}/schedule-test-artifacts

@@ -20,6 +20,10 @@ GROUPS = {
     "tools": ["-L", "^(tools|viz)$"],
 }
 
+# Each CI job runs one shard's groups after its own build. Shards are balanced
+# by measured time: codegen alone takes about as long as the other three.
+SHARDS = (("codegen",), ("execution", "schedule", "tools"))
+
 
 def check_coverage(all_tests, groups):
     counts = Counter(name for names in groups.values() for name in names)
@@ -30,6 +34,16 @@ def check_coverage(all_tests, groups):
     return problems
 
 
+def check_shards(shards, groups, expected):
+    counts = Counter(group for shard in shards for group in shard)
+    problems = [f"{group}: in {counts[group]} shards (expected one)"
+                for group in groups if counts[group] != 1]
+    problems += [f"{group}: shard names an unknown group" for group in counts.keys() - set(groups)]
+    if len(shards) != expected:
+        problems.append(f"{len(shards)} shards defined, but CI runs {expected}")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ctest", default="ctest")
@@ -37,11 +51,19 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--group", choices=GROUPS)
+    mode.add_argument("--shard-groups", type=int, metavar="N",
+                      help="print shard N's groups (1-based) as a JSON list")
+    parser.add_argument("--shards", type=int, help="with --check: the number of CI shards")
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--parallel", type=int, default=2)
     args = parser.parse_args()
     if args.parallel < 1:
         parser.error("--parallel must be positive")
+    if args.shard_groups is not None:
+        if not 1 <= args.shard_groups <= len(SHARDS):
+            parser.error(f"--shard-groups must be 1..{len(SHARDS)}")
+        print(json.dumps(SHARDS[args.shard_groups - 1]))
+        return 0
     base = [args.ctest, "--preset", args.preset]
     if args.check:
         def inventory(filters):
@@ -53,6 +75,8 @@ def main():
         for name, tests in groups.items():
             print(f"{name}: {len(tests)} tests")
         problems = check_coverage(all_tests, groups)
+        if args.shards is not None:
+            problems += check_shards(SHARDS, GROUPS, args.shards)
         if problems:
             parser.exit(1, "\n".join(problems) + "\n")
         print(f"All {len(all_tests)} tests assigned exactly once, including fixtures.")
