@@ -148,8 +148,10 @@ and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
 separate C and LLVM shape rules. Qualifying CPU blocks take priority over bias
 fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
 bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls,
-gives min/max reductions parallel tree kernels, and
-uses 32-thread blocks for strict sums and means with few outputs on any axis.
+runs [row groups](docs/performance.md#cuda-row-groups) such as layer
+normalization and softmax in one launch, gives min/max reductions parallel tree
+kernels, and uses 32-thread blocks for strict sums and means with few outputs on
+any axis.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
 results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
@@ -388,7 +390,9 @@ reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
 inputs, with bit-identical results. It also fuses same-shape reduction epilogues
 such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
-On CUDA, strict sums and means choose 32- or 256-thread blocks by reduction
+On CUDA, a row group evaluates last-axis reductions and the elementwise work
+around them in one block per row, folding each reduction in index order on one
+thread. Strict sums and means choose 32- or 256-thread blocks by reduction
 length, output count and axis layout. The measured launch and producer-fusion
 policies are described in [launch selection](docs/performance.md#cuda-reduction-launch-selection).
 It runs min/max reductions as

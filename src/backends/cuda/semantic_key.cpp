@@ -103,6 +103,7 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::CpuOutputBlock: out.u8(3); break;
   case ScheduleKind::CudaReduction: out.u8(4); break;
   case ScheduleKind::CudaTreeReduction: out.u8(5); break;
+  case ScheduleKind::CudaRow: out.u8(6); break;
   default: reject("unknown schedule kind");
   }
   for (int n : {s.tile_m, s.tile_n, s.tile_k, s.output_block, s.reduction_chunk}) {

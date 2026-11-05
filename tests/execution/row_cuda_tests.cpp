@@ -1,0 +1,249 @@
+// CUDA row groups on the GPU: Default runs each row group in one launch and
+// matches Baseline bit for bit, including NaN, infinities and signed zeros,
+// partial thread strides, rank-3 rows, broadcast terminals and training.
+#include "intellect.hpp"
+#include "compiler/program_plan.hpp"
+#include "support/check.hpp"
+#include "support/reference.hpp"
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <limits>
+
+namespace {
+using TensorPtr = std::shared_ptr<Tensor>;
+constexpr float inf = std::numeric_limits<float>::infinity();
+
+void equal_bits(const std::vector<float> &a, const std::vector<float> &b, const std::string &what) {
+  check(a.size() == b.size(), what + " size");
+  for (size_t i = 0; i < a.size(); ++i)
+    check((std::isnan(a[i]) && std::isnan(b[i])) ||
+              std::bit_cast<uint32_t>(a[i]) == std::bit_cast<uint32_t>(b[i]),
+          what + " element " + std::to_string(i));
+}
+
+// Row 0 and any row past 5 are finite. Row 1 holds a NaN, rows 2 and 3 an
+// infinity, row 4 alternating signed zeros and row 5 only -inf.
+std::vector<float> row_values(int rows, int columns, bool specials) {
+  std::vector<float> v(static_cast<size_t>(rows) * columns);
+  for (size_t i = 0; i < v.size(); ++i)
+    v[i] = static_cast<float>(static_cast<int>(i % 23) - 11) / 8.0f;
+  if (!specials)
+    return v;
+  auto at = [&](int r, int c) -> float & { return v[static_cast<size_t>(r) * columns + c]; };
+  at(1, columns / 2) = std::numeric_limits<float>::quiet_NaN();
+  at(2, columns - 1) = inf;
+  at(3, 0) = -inf;
+  for (int c = 0; c < columns; ++c) {
+    at(4, c) = c % 2 ? -0.0f : 0.0f;
+    at(5, c) = -inf;
+  }
+  return v;
+}
+
+TensorPtr norm(const TensorPtr &x, const TensorPtr &gain, const TensorPtr &bias) {
+  auto centered = x - mean(x, {-1}, true);
+  return centered / sqrt(mean(centered * centered, {-1}, true) + tensor(1e-5f)) * gain + bias;
+}
+
+// The scalar schedule's float operations in its order: sums from +0 in index
+// order, then the row broadcast. bias_at maps (row, column) to a bias element.
+std::vector<float> host_norm(const std::vector<float> &x, int columns, const std::vector<float> &gain,
+                             const std::vector<float> &bias,
+                             const std::function<size_t(size_t, int)> &bias_at) {
+  std::vector<float> y(x.size());
+  for (size_t r = 0; r < x.size() / columns; ++r) {
+    const float *row = x.data() + r * columns;
+    float sum = 0.0f;
+    for (int j = 0; j < columns; ++j) sum = sum + row[j];
+    const float m = sum / static_cast<float>(columns);
+    float squares = 0.0f;
+    for (int j = 0; j < columns; ++j) {
+      const float d = row[j] - m;
+      squares = squares + d * d;
+    }
+    const float deviation = std::sqrt(squares / static_cast<float>(columns) + 1e-5f);
+    for (int j = 0; j < columns; ++j)
+      y[r * columns + j] = (row[j] - m) / deviation * gain[j] + bias[bias_at(r, j)];
+  }
+  return y;
+}
+
+size_t row_launches(const GeneratedKernel &g) {
+  return static_cast<size_t>(std::count_if(g.launches.begin(), g.launches.end(), [](const KernelLaunch &l) {
+    return l.schedule.kind == ScheduleKind::CudaRow;
+  }));
+}
+
+GenerateOptions cuda(ScheduleMode mode, bool optimize) {
+  GenerateOptions options{genType::CUDA};
+  options.schedule = mode;
+  options.optimize = optimize;
+  return options;
+}
+
+// Default against Baseline on the GPU; returns Default's result.
+std::vector<float> compare(const TensorPtr &root, size_t rows, const std::string &name) {
+  std::vector<float> result;
+  for (bool optimize : {false, true}) {
+    const auto label = name + (optimize ? " optimized" : " unoptimized");
+    const auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize)).run();
+    auto kernel = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize));
+    check(row_launches(kernel.generated()) == rows, label + " row launches");
+    result = kernel.run();
+    equal_bits(result, baseline, label + " Default matches Baseline");
+    equal_bits(kernel.run(), result, label + " repeat");
+  }
+  return result;
+}
+
+void rows() {
+  for (int columns : {33, 256, 300}) {
+    const auto c = std::to_string(columns);
+    std::vector<float> gain_values(columns), bias_values(columns), scale_values{1.5f, -0.5f, 0.0f, 2.0f,
+                                                                               -1.0f, 0.25f, 4.0f};
+    for (int j = 0; j < columns; ++j) {
+      gain_values[j] = static_cast<float>(j % 5 + 1) / 4.0f;
+      bias_values[j] = static_cast<float>(j % 3) - 1.0f;
+    }
+    auto gain = tensor({columns}, gain_values), bias = tensor({columns}, bias_values);
+    for (bool specials : {false, true}) {
+      const auto name = c + (specials ? " columns with specials" : " columns");
+      const auto values = row_values(7, columns, specials);
+      auto x = tensor({7, columns}, values);
+      equal_bits(compare(norm(x, gain, bias), 1, "norm " + name),
+                 host_norm(values, columns, gain_values, bias_values, [](size_t, int j) { return j; }),
+                 "norm " + name + " host reference");
+
+      const HostTensor host{{7, columns}, values};
+      const std::pair<std::string, std::function<std::pair<TensorPtr, HostTensor>()>> cases[] = {
+        {"softmax", [&] { return std::pair{nn::softmax(x), host_softmax(host, 1, false)}; }},
+        {"log_softmax", [&] { return std::pair{nn::log_softmax(x), host_softmax(host, 1, true)}; }},
+        {"logsumexp", [&] { return std::pair{nn::logsumexp(x, -1, true), host_logsumexp(host, 1, true)}; }},
+      };
+      for (const auto &[label, build] : cases) {
+        const auto [root, reference] = build();
+        const auto actual = compare(root, 1, label + " " + name);
+        // Specials follow the Baseline comparison above; finite rows also
+        // match an independent double reference.
+        if (!specials)
+          for (size_t i = 0; i < actual.size(); ++i)
+            check(host_matches(actual[i], reference.values[i], 1e-5f),
+                  label + " " + name + " host reference " + std::to_string(i));
+      }
+      // Broadcast terminals: a per-row [7,1] scale and reshape(labels) [7,1]
+      // against the class ids [columns].
+      compare(nn::softmax(x * tensor({7, 1}, scale_values)), 1, "row scale " + name);
+      auto labels = tensor({7}, {0, static_cast<float>(columns - 1), 5, 17, 1, 2, 3});
+      // Below 256 loss terms the loss sum's prologue evaluates the rows.
+      compare(nn::sparse_categorical_crossentropy(x, labels), 7 * columns >= 256 ? 1 : 0,
+              "sparse ce " + name);
+
+      // Rank 3, with a bias [3,1] broadcast across the columns.
+      const auto cube_values = row_values(6, columns, specials);
+      auto cube = tensor({2, 3, columns}, cube_values);
+      std::vector<float> lead_bias{0.5f, -2.0f, 0.0f};
+      equal_bits(compare(norm(cube, gain, tensor({3, 1}, lead_bias)), 1, "rank 3 norm " + name),
+                 host_norm(cube_values, columns, gain_values, lead_bias,
+                           [](size_t r, int) { return r % 3; }),
+                 "rank 3 norm " + name + " host reference");
+      compare(nn::softmax(cube), 1, "rank 3 softmax " + name);
+      // Three stacked norms and a softmax: eight dependent reductions.
+      auto stacked = x;
+      for (int layer = 0; layer < 3; ++layer)
+        stacked = norm(stacked, gain, bias);
+      compare(nn::softmax(stacked), 1, "stacked " + name);
+    }
+  }
+}
+
+// Layer norm into a softmax cross-entropy: the backward pass reuses forward
+// row reductions, which other stages then read from their buffers.
+void training() {
+  constexpr int rows = 6, features = 40, classes = 36;
+  struct Run {
+    std::vector<float> losses;
+    std::vector<std::vector<float>> parameters;
+    size_t stages = 0;
+  };
+  auto train = [&](ScheduleMode mode, bool resident) {
+    std::vector<float> w_values(features * classes);
+    for (size_t i = 0; i < w_values.size(); ++i)
+      w_values[i] = static_cast<float>(static_cast<int>(i % 17) - 8) / 64.0f;
+    auto gain = tensor({features}, std::vector<float>(features, 1.0f));
+    auto bias = tensor({features}, std::vector<float>(features, 0.0f));
+    auto w = tensor({features, classes}, w_values);
+    auto x = tensor({rows, features}, row_values(rows, features, false));
+    auto labels = tensor({rows}, {0, 35, 7, 18, 1, 2});
+    auto loss = nn::sparse_categorical_crossentropy(matmul(norm(x, gain, bias), w), labels);
+    nn::Adam optimizer({gain, bias, w}, 0.01f);
+    CompileOptions options{Device::cuda()};
+    options.graph.emplace();
+    options.graph->schedule = mode;
+    Run run;
+    if (resident) {
+      auto step = nn::compile_resident(optimizer, loss, options);
+      for (int i = 0; i < 4; ++i) run.losses.push_back(step());
+      step.download_state();
+      run.stages = step.info().stages;
+    } else {
+      auto step = optimizer.compile(loss, options);
+      for (int i = 0; i < 4; ++i) run.losses.push_back(step());
+    }
+    for (const auto &p : {gain, bias, w}) {
+      const auto values = p->values();
+      run.parameters.emplace_back(values.begin(), values.end());
+    }
+    return run;
+  };
+  for (bool resident : {false, true}) {
+    const auto name = std::string(resident ? "resident" : "host") + " training";
+    const auto baseline = train(ScheduleMode::Baseline, resident), selected = train(ScheduleMode::Default, resident);
+    equal_bits(selected.losses, baseline.losses, name + " losses");
+    for (size_t i = 0; i < baseline.parameters.size(); ++i)
+      equal_bits(selected.parameters[i], baseline.parameters[i], name + " parameter " + std::to_string(i));
+    check(selected.losses.front() != selected.losses.back(), name + " parameters change the loss");
+    if (resident)
+      check(selected.stages < baseline.stages, name + " Default uses fewer stages");
+  }
+  // The same loss and gradients as one program: its Default plan runs row
+  // groups, so the comparison above covers them.
+  std::vector<float> w_values(features * classes, 0.125f);
+  auto gain = tensor({features}, std::vector<float>(features, 1.0f));
+  auto bias = tensor({features}, std::vector<float>(features, 0.0f));
+  auto w = tensor({features, classes}, w_values);
+  auto x = tensor({rows, features}, row_values(rows, features, false));
+  auto loss = nn::sparse_categorical_crossentropy(matmul(norm(x, gain, bias), w), tensor({rows}, {0, 1, 2, 3, 4, 5}));
+  auto roots = gradients(loss, {gain, bias, w});
+  roots.insert(roots.begin(), loss);
+  const auto program = program_detail::plan_program(roots, cuda(ScheduleMode::Default, true));
+  size_t row_stages = 0;
+  for (const auto &stage : program.stages) row_stages += row_launches(stage.kernel);
+  check(row_stages >= 2, "training program has forward and backward row groups");
+}
+} // namespace
+
+int main(int argc, char **argv) {
+  try {
+    bool required = false;
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i];
+      if (arg == "--require") required = true;
+      else if (arg != "--hardware") throw std::runtime_error("unknown argument: " + arg);
+    }
+    const auto available = CudaJitKernel::availability();
+    if (!available.available) {
+      std::cout << available.reason << '\n';
+      return required ? 1 : 77;
+    }
+    rows();
+    training();
+    std::cout << "CUDA row groups: " << checks << " checks passed\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "CUDA row group failure after " << checks << " checks: " << e.what() << '\n';
+    return 1;
+  }
+}

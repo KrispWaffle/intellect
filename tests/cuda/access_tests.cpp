@@ -219,6 +219,26 @@ static void verification() {
     bad = reduction; bad.launches[0].schedule.reduction_chunk = chunk ? 0 : 32;
     rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch chunk matters");
   }
+  {
+    auto x = std::make_shared<Tensor>(std::vector<int>{5,40},std::vector<float>(200,1));
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Default;
+    auto rows = generate(x - mean(x,{1},true), options);
+    check(rows.launches.size() == 1 && rows.launches[0].schedule.kind == ScheduleKind::CudaRow &&
+          rows.launches[0].grid_x == 5 && rows.launches[0].block_x == 64, "row fixture");
+    check(prepare_cuda_access(rows,true)->verified_access(), "verified row source");
+    const std::vector<std::pair<std::string, Mutation>> row_mutations = {
+      {"planless", [](auto &k) { k.plan = {}; }},
+      {"grid", [](auto &k) { ++k.launches[0].grid_x; }},
+      {"block", [](auto &k) { k.launches[0].block_x = 32; }},
+      {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
+      {"threads", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; k.launches[0].block_x = 32; }},
+    };
+    for (const auto &[name, mutate] : row_mutations) {
+      auto bad = rows; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, "row launch " + name);
+    }
+  }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));
   auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));

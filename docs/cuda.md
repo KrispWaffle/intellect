@@ -574,11 +574,13 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` (default) | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. | — |
-| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
-| `Fast` | `Default` plus tree sum/mean. | No: additions are reassociated |
+| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
+| `Fast` | `Default` plus tree sum/mean. Row groups stay strict. | No: additions are reassociated |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
-once per row before broadcasting. Tiles accumulate each output in ascending K, so they match scalar results bit for
+once per row before broadcasting. A row group runs layer normalization or softmax
+in one launch: thread 0 of each row's block folds every reduction in index
+order, so the results also match `Baseline` bit for bit. Tiles accumulate each output in ascending K, so they match scalar results bit for
 bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
 them automatically for batches. A tile reads a transposed or reshaped operand in

@@ -212,6 +212,52 @@ static void reduction_sources() {
     }
   check(scalar > 100 && staged > 50, "reduction sources exercised");
 }
+// A row stage folds each reduction on thread 0 in index order with the scalar
+// stage's operations, and keeps every thread on the path to each barrier.
+static void row_sources() {
+  auto ramp = [](std::vector<int> shape) {
+    std::vector<float> values(checked_numel(shape));
+    for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 7);
+    return tensor(std::move(shape), std::move(values));
+  };
+  for (int columns : {33, 64}) {
+    auto x = ramp({3, columns});
+    auto centered = x - mean(x, {1}, true);
+    auto norm = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
+    const std::string c = std::to_string(columns);
+    for (const auto &[name, root, reductions] :
+         {std::tuple{std::string("norm"), norm, 2}, {"softmax", nn::softmax(x), 2},
+          {"max_rows", x - (max)(x, {1}, true), 1}}) {
+      GenerateOptions options{genType::CUDA};
+      options.schedule = ScheduleMode::Default;
+      auto g = generate(root, options);
+      check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaRow,
+            name + " one row launch");
+      input_qualifiers(g);
+      const auto body = entry_body(g.source, g.launches[0].entry_name);
+      check(body.find("__shared__ float row_terms[" + c + "];") != std::string::npos &&
+            body.find("__shared__ float row_stats[" + std::to_string(reductions) + "];") !=
+                std::string::npos, name + " static row buffers");
+      check(occurrences(body, "__syncthreads();") == 2u * reductions, name + " two barriers per reduction");
+      check(occurrences(body, "if (threadIdx.x == 0u)") == static_cast<size_t>(reductions),
+            name + " thread 0 folds each reduction");
+      check(body.find("return") == std::string::npos, name + " no early exit around barriers");
+      check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
+            body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
+      if (name == "norm") {
+        check(occurrences(body, "acc = __fadd_rn(acc, row_terms[j]);") == 2 &&
+              occurrences(body, "float acc = __uint_as_float(0u);") == 2, name + " sums from +0 in order");
+        // Mean divides by its count exactly as the scalar stage does.
+        check(occurrences(body, columns == 64 ? "__fmul_rn(acc, __uint_as_float(0x3c800000u))"
+                                              : "__fdiv_rn(acc, __uint_as_float(0x42040000u))") == 2,
+              name + " mean division");
+      } else {
+        check(body.find("acc = (acc > term || acc != acc) ? acc : term;") != std::string::npos &&
+              body.find("float acc = row_terms[0];") != std::string::npos, name + " max seeds and keeps NaN");
+      }
+    }
+  }
+}
 int main() {
   try {
     ConstantDivisionSourceTests::run();
@@ -281,6 +327,7 @@ int main() {
     scratch_reuse_qualifiers();
     scheduled_sources();
     reduction_sources();
+    row_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

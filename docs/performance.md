@@ -39,11 +39,13 @@ setting makes host input values resident. The schedule modes are:
 - `Default`: fuses eligible direct matmul bias epilogues, single-consumer
   elementwise reduction inputs, and same-shape reduction epilogues. On C and LLVM,
   eligible 2D matmul output blocks take priority over bias fusion, leaving the
-  add separate. On CUDA, it selects the strict tile for large ordinary 2D matmuls
-  and exact tree reductions for min/max. Nonempty strict sums and means with few
-  outputs use 32-thread blocks on any reduction axis. Assembly stays scalar. Results match
-  `Baseline` bit for bit.
-- `Fast`: `Default` plus CUDA tree sum/mean reductions. These reassociate
+  add separate. On CUDA, it runs [row groups](#cuda-row-groups) such as layer
+  normalization and softmax in one launch each, selects the strict tile for large
+  ordinary 2D matmuls and exact tree reductions for min/max. Nonempty strict sums
+  and means with few outputs use 32-thread blocks on any reduction axis. Assembly
+  stays scalar. Results match `Baseline` bit for bit.
+- `Fast`: `Default`, with the same strict row groups, plus CUDA tree sum/mean
+  reductions. These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
   256-thread scalar path, including a `[64,16]` axis-1 sum; it does not inherit
@@ -109,7 +111,8 @@ stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=16x16x16 comput
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
-gather or scatter-add (different from `value` only when fused), the destination buffer, the exact
+gather or scatter-add (different from `value` only when fused; empty for a CUDA
+row group, which evaluates its reductions itself), the destination buffer, the exact
 sorted buffers it reads, its `StageSchedule` and a `reason`. The reason says
 why a stage is scalar:
 
@@ -128,6 +131,7 @@ why a stage is scalar:
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
+| `strict row group` | a [CUDA row group](#cuda-row-groups) |
 
 A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -221,6 +225,9 @@ is still division, not multiplication by a reciprocal. Baseline remains unchange
 The fused result replaces the reduction's scratch buffer. This removes a launch
 when the epilogue previously had its own stage; when it previously ran inside a
 broadcast consumer, launch count stays the same and repeated row work is removed.
+On CUDA a broadcast consumer such as `x / sqrt(mean(x, {-1}, true) + eps)` joins
+the reduction in a [row group](#cuda-row-groups) instead, when the row is 32 to
+4096 elements long.
 Scalar reductions and CUDA tree reductions support these epilogues. In a tree,
 only the final result lane evaluates the epilogue after all partials are combined.
 Explicit CPU output blocks and shared-staged CUDA reductions remain unfused.
@@ -229,6 +236,65 @@ Training can opt into these schedules through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
 Baseline; Fast explicitly permits reassociated CUDA sums/means in the loss,
 gradients and updates. See [resident training](resident-training.md) for an example.
+
+## CUDA row groups
+
+On CUDA, `Default` and `Fast` run a row computation such as layer
+normalization, softmax, log-softmax, `logsumexp` or the row part of a
+cross-entropy loss in one launch. A row group is a stage
+(`ScheduleKind::CudaRow`) that evaluates its per-row reductions itself instead
+of reading them from buffers. `row_group` in `compiler/schedule.hpp` decides
+legality for selection, validation and rendering alike:
+
+- Every reduction in the group reduces the last axis of one operand shape
+  `[lead..., C]` with `keepdims`, at rank 2 or more, with at least one row and
+  32 <= C <= 4096. Only C = 256 and 512 were measured, in a prototype of this
+  kernel; the named constants `cuda_row_min_columns` and
+  `cuda_row_max_columns` bound an unmeasured envelope around them.
+- Every other value the stage computes is unary, binary, a comparison or
+  `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
+  reduction, matmul, gather or scatter-add inside the stage ends the group.
+- The group reads inputs, constants, stored values, and `reshape` or `permute`
+  views of inputs or stored values, at any broadcast shape. A row group
+  therefore reads only its own row of anything it computes.
+- A group holds two or more reductions, or writes the full `[lead..., C]`
+  shape. One reduction with a per-row result, such as
+  `sqrt(mean(x, {-1}, true) + eps)`, keeps its
+  [reduction epilogue](#reduction-epilogues).
+
+Selection starts with every eligible reduction inside a group. A stage that is
+not a legal group stores its reductions again, and the graph is partitioned
+again until every stage passes. A [prologue](#reduction-prologues) that
+evaluates a group's rows inside another reduction keeps priority, so the
+group's reductions are stored instead. A reduction that another stage also
+reads is stored and read from its buffer, as in training graphs whose backward
+pass reuses the forward mean.
+
+A row stage launches one block per row with `reduction_chunk` threads, the next
+power of two at or above C from 32 to 256, and no dynamic shared memory. For
+each reduction in dependency order, all threads write its operand row to a
+static shared buffer, then thread 0 folds the row in index order with the
+scalar schedule's operations: sums and means start at +0 and add with
+`__fadd_rn`, means divide by the count as a constant division, and min/max seed
+with the first term and keep NaN and right-operand ties. Per-row values are
+computed once per pass, before the column loop; each pass evaluates its
+operand again from the stage's inputs rather than keeping it in shared memory.
+Results match `Baseline` bit for bit, and `Fast` uses the same strict groups.
+
+`kernel_analysis --cuda --size 256` reports these launch counts:
+
+| Case | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| norm | 5 | 1 | 1 |
+| attention | 8 | 4 | 4 |
+| attention_exp_log_softmax | 9 | 4 | 4 |
+| loss | 7 | 2 | 4 |
+
+An explicit plan may set a legal row stage's `reduction_chunk` to any power of
+two from 32 to 256; its `compute` stays empty and other fields stay zero.
+`validate_plan` rejects a row schedule on any other backend, on a stage that is
+not a legal group or holds no unstored reduction, and the reverse: an unstored
+reduction inside a stage without a row schedule.
 
 ## Strict tiled matmul
 
@@ -482,7 +548,8 @@ generated.launches = std::move(code.launches);
 and `default-reuse`; see [kernel analysis](kernel-analysis.md).
 
 Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC Release) with
-`kernel_analysis --cuda --size 512`, 100 interleaved samples. Values are
+`kernel_analysis --cuda --size 512`, 100 interleaved samples, before
+[row groups](#cuda-row-groups) replaced these Default and Fast plans. Values are
 device-resident GPU execution medians in ms:
 
 | Case | Baseline | Default | Fast |

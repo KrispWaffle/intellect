@@ -4,8 +4,10 @@
 #include <climits>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 cuda_detail::CudaSourceLimit::CudaSourceLimit()
     : std::length_error("CUDA candidate source limit exceeded") {}
@@ -385,7 +387,7 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   for (size_t i = 0; i < plan.buffer_specs.size(); i++)
     if (plan.buffer_specs[i].source == node)
       return i;
-  throw std::invalid_argument("CUDA: matmul operand has no buffer");
+  throw std::invalid_argument("CUDA: stage operand has no buffer");
 }
 
 void batch_base(const std::vector<int> &shape, const std::vector<int> &strides,
@@ -566,6 +568,244 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
       << "    " << param_name(info, stage.destination_buffer) << "[first + t] = "
       << value << ";\n}\n";
 }
+
+std::string float_literal(float value) {
+  char bits[32];
+  std::snprintf(bits, sizeof(bits), "__uint_as_float(0x%08xu)", float_bits(value));
+  return bits;
+}
+
+// One block per row of group.shape. Each reduction, in dependency order,
+// stages its operand row in shared memory; thread 0 then folds it in index
+// order with the scalar stage's operations: sums from +0 with __fadd_rn,
+// min/max from the first term with the MINIMUM/MAXIMUM select. Every thread
+// reaches every barrier, so no thread returns early.
+void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
+               const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
+               const KernelLaunch &launch, CudaText &out) {
+  const auto &shape = group.shape;
+  const size_t rank = shape.size();
+  auto per_row = shape;
+  per_row.back() = 1;
+  const std::string columns = std::to_string(group.columns);
+
+  // Coordinate dim of the [lead..., columns] row space: the column is j, or 0
+  // for a per-row value.
+  auto coordinate = [&](size_t dim, bool column) -> std::string {
+    if (dim + 1 == rank)
+      return column ? "j" : "0";
+    int inner = 1;
+    for (size_t d = dim + 1; d + 1 < rank; d++)
+      inner *= shape[d];
+    std::string c = "row";
+    if (inner != 1)
+      c += " / " + std::to_string(inner);
+    if (dim != 0)
+      c += " % " + std::to_string(shape[dim]);
+    return c;
+  };
+  // Element index of a terminal with these dims and strides, broadcast
+  // right-aligned into the row space.
+  auto index = [&](const std::vector<int> &dims, const std::vector<int> &strides,
+                   bool column) -> std::string {
+    const size_t lead = rank - dims.size();
+    size_t first = 0;
+    while (first < dims.size() && dims[first] == 1)
+      first++;
+    const int count = checked_numel(dims);
+    if (count == 1)
+      return "0";
+    auto suffix_of = [&](const std::vector<int> &space) {
+      return std::equal(dims.begin() + first, dims.end(), space.begin() + lead + first);
+    };
+    if (strides == contiguous_strides(dims)) {
+      if (column && suffix_of(shape)) {
+        if (count == group.columns)
+          return "j";
+        std::string r = count == group.rows * group.columns
+                            ? "row"
+                            : "row % " + std::to_string(count / group.columns);
+        return r + " * " + columns + " + j";
+      }
+      if (suffix_of(per_row))
+        return count == group.rows ? "row" : "row % " + std::to_string(count);
+    }
+    std::string sum;
+    for (size_t d = first; d < dims.size(); d++) {
+      if (dims[d] == 1)
+        continue;
+      std::string term = coordinate(lead + d, column);
+      if (strides[d] != 1)
+        term += " * " + std::to_string(strides[d]);
+      sum += (sum.empty() ? "" : " + ") + term;
+    }
+    return sum;
+  };
+
+  std::unordered_map<const IOp *, std::string> stats;
+  // Per phase: scope 0 holds per-row values, which every thread evaluates
+  // before the column loop; scope 1 holds values at column j.
+  std::unordered_map<const IOp *, std::string> names[2];
+  std::vector<std::string> lines[2];
+  size_t next = 0;
+  auto terminal = [&](const IOpPtr &node) {
+    return node != stage.value &&
+           (node->op == Op::ARRAY || node->op == Op::RESHAPE || node->op == Op::PERMUTE ||
+            materialized.count(node.get()));
+  };
+  // A terminal is read in its consumer's scope; any other value has its own.
+  auto scope_of = [&](const IOpPtr &node, bool consumer) {
+    return terminal(node) ? consumer : node->shape == shape;
+  };
+  auto known = [&](const IOpPtr &node, bool scope) -> std::optional<std::string> {
+    if (node->op == Op::CONST)
+      return float_literal(std::get<float>(node->arg));
+    if (auto stat = stats.find(node.get()); stat != stats.end())
+      return stat->second;
+    if (auto found = names[scope].find(node.get()); found != names[scope].end())
+      return found->second;
+    return std::nullopt;
+  };
+  // Emits the values root needs, operands first, with an explicit stack so
+  // expression depth is not bounded by the native stack.
+  auto eval = [&](const IOpPtr &root, bool consumer) {
+    struct Frame {
+      IOpPtr node;
+      bool scope, ready;
+    };
+    std::vector<Frame> pending{{root, scope_of(root, consumer), false}};
+    while (!pending.empty()) {
+      auto [node, scope, ready] = std::move(pending.back());
+      pending.pop_back();
+      if (known(node, scope))
+        continue;
+      std::string value;
+      if (terminal(node)) {
+        const auto source = materialized.count(node.get()) || node->op == Op::ARRAY
+                                ? StridedView{node, contiguous_strides(node->shape)}
+                                : *strided_view(node);
+        value = param_name(info, buffer_index(plan, source.source)) + "[" +
+                index(node->shape, source.strides, scope) + "]";
+      } else if (!ready) {
+        pending.push_back({node, scope, true});
+        for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+          pending.push_back({*it, scope_of(*it, scope), false});
+        continue;
+      } else {
+        std::vector<std::string> args;
+        for (const auto &operand : node->src)
+          args.push_back(*known(operand, scope_of(operand, scope)));
+        switch (node->op) {
+        case Op::ADD:
+        case Op::SUB:
+        case Op::MUL:
+        case Op::DIV:
+          if (node->op == Op::DIV && node->src[1]->op == Op::CONST) {
+            value = ConstantDivision::expression(args[0], std::get<float>(node->src[1]->arg));
+            break;
+          }
+          value = std::string(node->op == Op::ADD   ? "__fadd_rn"
+                              : node->op == Op::SUB ? "__fsub_rn"
+                              : node->op == Op::MUL ? "__fmul_rn"
+                                                    : "__fdiv_rn") +
+                  "(" + args[0] + ", " + args[1] + ")";
+          break;
+        case Op::MINIMUM:
+        case Op::MAXIMUM:
+          value = "(" + args[0] + (node->op == Op::MINIMUM ? " < " : " > ") + args[1] +
+                  " || " + args[0] + " != " + args[0] + ") ? " + args[0] + " : " + args[1];
+          break;
+        case Op::CMPLT:
+        case Op::CMPEQ:
+          value = "(" + args[0] + (node->op == Op::CMPLT ? " < " : " == ") + args[1] +
+                  ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
+          break;
+        case Op::WHERE:
+          value = "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
+          break;
+        case Op::EXP:
+        case Op::LOG:
+        case Op::SQRT:
+        case Op::ABS:
+        case Op::TANH:
+          value = std::string(node->op == Op::EXP    ? "expf"
+                              : node->op == Op::LOG  ? "logf"
+                              : node->op == Op::SQRT ? "__fsqrt_rn"
+                              : node->op == Op::ABS  ? "fabsf"
+                                                     : "tanhf") +
+                  "(" + args[0] + ")";
+          break;
+        default:
+          throw std::logic_error("CUDA: row stage cannot evaluate " + op_to_str(node->op));
+        }
+      }
+      std::string name = "v" + std::to_string(next++);
+      lines[scope].push_back("const float " + name + " = " + value + ";");
+      names[scope].emplace(node.get(), std::move(name));
+    }
+    return *known(root, scope_of(root, consumer));
+  };
+  // One phase: its per-row values, then a column loop or a thread 0 store.
+  auto phase = [&](const IOpPtr &node, bool column, const std::string &store) {
+    for (int scope : {0, 1}) {
+      names[scope].clear();
+      lines[scope].clear();
+    }
+    const std::string value = eval(node, column);
+    out << "  {\n";
+    for (const auto &line : lines[0])
+      out << "    " << line << "\n";
+    if (column) {
+      out << "    for (int j = (int)threadIdx.x; j < " << columns
+          << "; j += (int)blockDim.x) {\n";
+      for (const auto &line : lines[1])
+        out << "      " << line << "\n";
+      out << "      " << store << " = " << value << ";\n    }\n";
+    } else {
+      out << "    if (threadIdx.x == 0u) " << store << " = " << value << ";\n";
+    }
+    out << "  }\n";
+  };
+
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  parameters(info, out);
+  out << ") {\n"
+      << "  __shared__ float row_terms[" << columns << "];\n"
+      << "  __shared__ float row_stats[" << group.reductions.size() << "];\n"
+      << "  const int row = (int)blockIdx.x;\n";
+  for (const auto &reduce : group.reductions) {
+    const std::string stat = "row_stats[" + std::to_string(stats.size()) + "]";
+    phase(reduce->src[0], true, "row_terms[j]");
+    const auto kind = reduce->reduction.kind;
+    out << "  __syncthreads();\n  if (threadIdx.x == 0u) {\n";
+    if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
+      out << "    float acc = row_terms[0];\n"
+          << "    for (int j = 1; j < " << columns << "; j++) {\n"
+          << "      const float term = row_terms[j];\n"
+          << "      acc = (acc" << (kind == ReduceKind::Min ? " < " : " > ")
+          << "term || acc != acc) ? acc : term;\n"
+          << "    }\n"
+          << "    " << stat << " = acc;\n";
+    } else {
+      out << "    float acc = __uint_as_float(0u);\n"
+          << "    for (int j = 0; j < " << columns << "; j++)\n"
+          << "      acc = __fadd_rn(acc, row_terms[j]);\n"
+          << "    " << stat << " = "
+          << (kind == ReduceKind::Mean
+                  ? ConstantDivision::expression("acc", static_cast<float>(group.columns))
+                  : std::string("acc"))
+          << ";\n";
+    }
+    out << "  }\n  __syncthreads();\n";
+    stats.emplace(reduce.get(), stat);
+  }
+  const auto destination = param_name(info, stage.destination_buffer);
+  if (stage.value->shape == shape)
+    phase(stage.value, true, destination + "[row * " + columns + " + j]");
+  else
+    phase(stage.value, false, destination + "[row]");
+  out << "}\n";
+}
 } // namespace
 
 std::string CodegenCUDA::generate(const Linearizer &lin,
@@ -591,6 +831,9 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   auto info = validate_stages(lin, kernel_name);
   CudaCode code;
   auto stages = lowered_stages(plan, lin);
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
   CudaText text(max_source_bytes);
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
@@ -604,8 +847,9 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
-        (s.output_block || s.reduction_chunk))
+        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaRow)))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
+    std::optional<RowGroup> group;
     if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
       const auto &a = stage.compute->src[0]->shape, &b = stage.compute->src[1]->shape;
       if (a.size() < 2 || b.size() < 2)
@@ -645,6 +889,14 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported tree reduction split");
       grid = (static_cast<uint64_t>(count) + s.output_block - 1) / s.output_block * b;
       launch.block_x = static_cast<uint32_t>(s.output_block * t);
+    } else if (s.kind == ScheduleKind::CudaRow) {
+      group = row_group(stage.value, materialized);
+      const int t = s.reduction_chunk;
+      if (!group || stage.compute || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 ||
+          (t & (t - 1)))
+        throw std::invalid_argument("CUDA: unsupported row schedule");
+      grid = static_cast<uint64_t>(group->rows);
+      launch.block_x = static_cast<uint32_t>(t);
     } else if (s.kind != ScheduleKind::Scalar) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
@@ -653,6 +905,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.grid_x = static_cast<uint32_t>(grid);
     if (s.kind == ScheduleKind::CudaMatmul)
       tiled_stage(plan, info, stage, launch, text);
+    else if (group)
+      row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (s.kind == ScheduleKind::CudaTreeReduction)
       scalar_stage(lin, info, scalar, launch.entry_name, text, &s);
     else if (launch.shared_bytes)
