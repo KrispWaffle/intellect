@@ -49,11 +49,14 @@ def configure():
         torch.backends.mkldnn.matmul.fp32_precision = "ieee"
 
 
-def flatten_optimizer(state_dict):
-    """A torch.optim SGD, Adam or AdamW state_dict as intellect's flat keys."""
+def flatten_optimizer(optimizer):
+    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
+    # Only recent torch records decoupled_weight_decay in the group.
+    decoupled = isinstance(optimizer, torch.optim.AdamW) or group.get("decoupled_weight_decay")
     if group.get("maximize") or group.get("amsgrad") or (
-            group.get("decoupled_weight_decay") is False and group["weight_decay"]):
+            "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
@@ -86,13 +89,26 @@ def unflatten_optimizer(flat, optimizer):
 
 def converter_rejects_unsupported_options():
     parameters = [torch.nn.Parameter(torch.zeros(1))]
-    for unsupported in (torch.optim.Adam(parameters, weight_decay=0.1), torch.optim.Adam(parameters, amsgrad=True),
-                        torch.optim.SGD(parameters, lr=0.1, maximize=True)):
+
+    def as_older_torch(optimizer):
+        optimizer.param_groups[0].pop("decoupled_weight_decay", None)
+        return optimizer
+
+    for unsupported in (torch.optim.Adam(parameters, weight_decay=0.1),
+                        as_older_torch(torch.optim.Adam(parameters, weight_decay=0.1)),
+                        torch.optim.Adam(parameters, amsgrad=True), torch.optim.SGD(parameters, lr=0.1, maximize=True)):
         try:
-            flatten_optimizer(unsupported.state_dict())
+            flatten_optimizer(unsupported)
         except ValueError:
             continue
         return f"flatten_optimizer accepted {unsupported.state_dict()['param_groups'][0]}"
+    for supported in (torch.optim.AdamW(parameters, weight_decay=0.1),
+                      as_older_torch(torch.optim.AdamW(parameters, weight_decay=0.1)),
+                      torch.optim.SGD(parameters, lr=0.1, weight_decay=0.1)):
+        try:
+            flatten_optimizer(supported)
+        except ValueError as error:
+            return f"flatten_optimizer rejected {supported.state_dict()['param_groups'][0]}: {error}"
     return None
 
 
@@ -132,7 +148,7 @@ class Trainer:
         return {key: value.detach().clone() for key, value in self.model.state_dict().items()}
 
     def optim_state(self):
-        return flatten_optimizer(self.optim.state_dict())
+        return flatten_optimizer(self.optim)
 
 
 def compare(label, actual, expected, report):

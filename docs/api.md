@@ -612,11 +612,14 @@ the flat keys. `nn.pytorch_state` runs this code:
 ```python
 import torch
 
-def flatten_optimizer(state_dict):
-    """A torch.optim SGD, Adam or AdamW state_dict as intellect's flat keys."""
+def flatten_optimizer(optimizer):
+    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
+    # Only recent torch records decoupled_weight_decay in the group.
+    decoupled = isinstance(optimizer, torch.optim.AdamW) or group.get("decoupled_weight_decay")
     if group.get("maximize") or group.get("amsgrad") or (
-            group.get("decoupled_weight_decay") is False and group["weight_decay"]):
+            "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
@@ -651,7 +654,7 @@ def unflatten_optimizer(flat, optimizer):
 from safetensors.torch import load_file, save_file
 
 save_file(model.state_dict(), "model.safetensors")
-save_file(flatten_optimizer(optimizer.state_dict()), "optim.safetensors")
+save_file(flatten_optimizer(optimizer), "optim.safetensors")
 # Or, from files intellect saved:
 model.load_state_dict(load_file("model.safetensors"))
 optimizer.load_state_dict(unflatten_optimizer(load_file("optim.safetensors"), optimizer))
@@ -659,7 +662,9 @@ optimizer.load_state_dict(unflatten_optimizer(load_file("optim.safetensors"), op
 
 PyTorch's `Adam` with nonzero `weight_decay` adds `weight_decay * p` to the
 gradient, which intellect does not implement, so the converter rejects it
-rather than let it load into an `AdamW`, whose keys are the same.
+rather than let it load into an `AdamW`, whose keys are the same. It takes the
+optimizer rather than its `state_dict()` because only recent torch records
+`decoupled_weight_decay` in the group; older torch is told apart by class.
 `nn.pytorch_state` trains `torch.nn.Sequential(Linear(4, 8), ReLU(),
 Linear(8, 3))` with SGD (momentum with weight decay, and Nesterov), Adam and
 AdamW in float32. intellect loads PyTorch's files after 3 steps and trains 4
