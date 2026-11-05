@@ -91,6 +91,30 @@ TensorPtr logsumexp(const TensorPtr &x, int axis, bool keepdims) {
   return log(total) + (keepdims ? shift : reshape(shift, total->shape));
 }
 
+TensorPtr sigmoid(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("sigmoid: input is null");
+  auto negative = less(x, tensor(0.0f));
+  // -|x|. -abs(x) would have gradient 0 at x = 0, where sigmoid's is 0.25.
+  auto e = exp(where(negative, x, -x));
+  auto denominator = tensor(1.0f) + e;
+  return where(negative, e / denominator, tensor(1.0f) / denominator);
+}
+
+TensorPtr silu(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("silu: input is null");
+  return x * sigmoid(x);
+}
+
+TensorPtr gelu_tanh(const TensorPtr &x) {
+  if (!x)
+    throw std::invalid_argument("gelu_tanh: input is null");
+  const float sqrt_2_over_pi = 0.7978845608f;
+  auto inner = tensor(sqrt_2_over_pi) * (x + tensor(0.044715f) * (x * x * x));
+  return tensor(0.5f) * x * (tensor(1.0f) + tanh(inner));
+}
+
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels) {
   if (!logits || !labels)

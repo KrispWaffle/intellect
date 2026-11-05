@@ -317,7 +317,13 @@ parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
 zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
-reductions split it evenly between tied elements.
+reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
+from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
+outside it and for NaN, which matches PyTorch's `clamp` with scalar bounds for
+a finite upstream gradient. As with `relu`, an infinite upstream gradient times
+the 0 mask gives NaN, where PyTorch gives 0.
+`abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
+PyTorch, and `tanh` has gradient `1 - tanh(x)^2`.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
@@ -346,6 +352,9 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a
   seed is the same on every platform. `kaiming_uniform` takes `fan_in` as the
   product of every dimension but the last, which is the input size for `x @ W`.
+- `sigmoid(x)`, `silu(x)` and `gelu_tanh(x)` (PyTorch's `gelu` with
+  `approximate="tanh"`). Their gradients come from the same expressions; see
+  [activations](operations.md#activations) for overflow, NaN and infinities.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow

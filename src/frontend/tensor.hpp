@@ -57,7 +57,9 @@ enum class Op {
   INDEX,
   ITOF,
   GATHER,
-  SCATTER_ADD
+  SCATTER_ADD,
+  ABS,
+  TANH
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -121,10 +123,14 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> exp();
   std::shared_ptr<Tensor> log();
   std::shared_ptr<Tensor> sqrt();
+  std::shared_ptr<Tensor> abs();
+  std::shared_ptr<Tensor> tanh();
   // Forward identity; gradients do not propagate to this operand.
   std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
   std::shared_ptr<Tensor> relu();
+  // minimum(maximum(x, lo), hi)
+  std::shared_ptr<Tensor> clamp(float lo, float hi);
   // One dimension may be -1.
   std::shared_ptr<Tensor> reshape(std::vector<int> new_shape);
   // Like torch.flatten.
@@ -246,13 +252,21 @@ std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
 std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
-// exp and log can differ by an ulp between backends.
+// exp, log and tanh round as the target's math library does, so they can
+// differ by an ulp between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
+// Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
+// at both zeros and at NaN.
+std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
+// A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
+// The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
+std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi);
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> shape);
 std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,

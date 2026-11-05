@@ -12,7 +12,8 @@ static bool is_binary_op(Op op) {
 }
 
 static bool is_unary_op(Op op) {
-  return op == Op::EXP || op == Op::LOG || op == Op::SQRT;
+  return op == Op::EXP || op == Op::LOG || op == Op::SQRT || op == Op::ABS ||
+         op == Op::TANH;
 }
 
 // Fused loads already broadcast.

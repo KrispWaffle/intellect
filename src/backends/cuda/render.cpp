@@ -334,9 +334,13 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::EXP:
     case Op::LOG:
-    case Op::SQRT: {
-      const char *fn = u->op == Op::EXP   ? "expf"
-                       : u->op == Op::LOG ? "logf" : "__fsqrt_rn";
+    case Op::SQRT:
+    case Op::ABS:
+    case Op::TANH: {
+      const char *fn = u->op == Op::EXP    ? "expf"
+                       : u->op == Op::LOG  ? "logf"
+                       : u->op == Op::SQRT ? "__fsqrt_rn"
+                       : u->op == Op::ABS  ? "fabsf" : "tanhf";
       emit("float ", name, " = ", fn, "(", val(u->src[0]), ");");
       val_map[u->id] = name;
       break;

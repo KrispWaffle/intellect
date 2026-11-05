@@ -182,7 +182,8 @@ def validate_plan(plan, policy, version=2):
         if stage['fused']:
             if version >= 3 and stage['compute_op'] == 'REDUCE':
                 assert stage['value_op'] in ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM',
-                                              'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT'), 'invalid fused reduction epilogue'
+                                              'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT', 'ABS', 'TANH'), \
+                    'invalid fused reduction epilogue'
             else:
                 assert stage['value_op'] == 'ADD' and stage['compute_op'] == 'MATMUL', 'invalid fused stage'
             assert policy != 'baseline', 'baseline schedule reports fusion'
@@ -1307,6 +1308,10 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 validate_plan(plan, policy, 3)
                 expected = 'scalar+bias' if policy in ('scalar-reduction', 'staged32-reduction') else 'cuda_reduction32x0+bias'
                 self.assertEqual(plan['stage_schedules'], expected)
+        for value_op in ('ABS', 'TANH'):
+            with self.subTest(value_op=value_op):
+                validate_plan(reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op,
+                                             automatic=True), 'default', 3)
         for value_op in ('MATMUL', 'REDUCE', 'RESHAPE', 'WHERE'):
             plan = reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op, automatic=True)
             with self.subTest(value_op=value_op), self.assertRaisesRegex(AssertionError, 'invalid fused reduction epilogue'):
