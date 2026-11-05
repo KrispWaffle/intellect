@@ -380,9 +380,11 @@ class GroupCompilation(unittest.TestCase):
                 self.assertEqual([row[1] for row in report.rows], ["PASS", "PASS"])
                 self.assertEqual(len(set(combined)), 2)
                 self.assertTrue(all(not path.exists() for path in combined))
-                kernels = {"first.c", "last.ll"} if shared_directory else {"first.c"}
-                self.assertEqual({p.name for p in first.iterdir()}, kernels)
-                self.assertEqual({p.name for p in second.iterdir()} - kernels, {"last.ll"} - kernels)
+                if shared_directory:
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", "last.ll"})
+                else:
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c"})
+                    self.assertEqual({p.name for p in second.iterdir()}, {"last.ll"})
 
     def test_unreadable_kernel_does_not_start_compiler(self):
         report = runner.Report()
@@ -394,9 +396,45 @@ class GroupCompilation(unittest.TestCase):
         self.assertIn("missing.c", report.rows[0][2])
         self.assertEqual(list(self.scratch.iterdir()), [])
 
-    def test_compile_failure_cleans_combined_source_and_stale_executable(self):
+    def test_kernel_that_relies_on_another_kernels_declaration_fails(self):
+        cases = {
+            "c": ("float tanhf(float);\nvoid a(float *o) {\n  o[0] = tanhf(o[0]);\n}\n",
+                  "void b(float *o) {\n  o[0] = tanhf(o[0]);\n}\n"),
+            "llvm": ("declare float @tanhf(float)\ndefine void @a(ptr %o) {\n"
+                     "  %v = call float @tanhf(float 1.0)\n  ret void\n}\n",
+                     "define void @b(ptr %o) {\n  %v = call float @tanhf(float 1.0)\n"
+                     "  ret void\n}\n"),
+        }
+        for group, (declares, relies) in cases.items():
+            with self.subTest(group=group):
+                ext = runner.GENERATED[group]
+                workdir = self.scratch / group
+                workdir.mkdir()
+                (workdir / ("a" + ext)).write_text(declares)
+                (workdir / ("b" + ext)).write_text(relies)
+                report = runner.Report()
+                with mock.patch.object(runner.subprocess, "run") as process, \
+                        redirect_stdout(io.StringIO()):
+                    runner.run_group(report, group, "cc", [], ["a" + ext, "b" + ext], workdir)
+                process.assert_not_called()
+                self.assertEqual(report.rows[0][1], "FAIL")
+                self.assertIn(f"b{ext} calls tanhf without declaring it", report.rows[0][2])
+                (workdir / ("b" + ext)).write_text(declares.replace("a(", "b("))
+                self.assertIn("tanhf", runner.combined_source(["a" + ext, "b" + ext], workdir))
+
+    def test_kernel_that_is_not_utf8_fails_as_a_report_row(self):
+        (self.scratch / "kernel.c").write_bytes(b"void k(void) {}\n\xff\n")
         report = runner.Report()
-        (self.scratch / "kernel.c").write_text("kernel\n")
+        with mock.patch.object(runner.subprocess, "run") as process, \
+                redirect_stdout(io.StringIO()):
+            runner.run_group(report, "c", "gcc", [], ["kernel.c"], self.scratch)
+        process.assert_not_called()
+        self.assertEqual(report.rows[0][1], "FAIL")
+        self.assertIn("kernel.c is not UTF-8", report.rows[0][2])
+
+    def test_compile_failure_keeps_joined_source_and_removes_stale_executable(self):
+        report = runner.Report()
+        (self.scratch / "kernel.c").write_text("void kernel(void) {}\n")
         exe = self.scratch / ("run" + runner.EXE)
         exe.write_text("stale executable\n")
         failure = types.SimpleNamespace(returncode=1, stdout="", stderr="compile failed")
@@ -406,7 +444,11 @@ class GroupCompilation(unittest.TestCase):
         self.assertEqual(process.call_count, 1)
         self.assertEqual(report.rows[0][1], "FAIL")
         self.assertIn("compile failed", report.rows[0][2])
-        self.assertEqual([p.name for p in self.scratch.iterdir()], ["kernel.c"])
+        self.assertFalse(exe.exists())
+        kept = [p for p in self.scratch.iterdir() if p.name != "kernel.c"]
+        self.assertEqual(len(kept), 1)
+        self.assertIn(f"joined source kept in {kept[0]}", report.rows[0][2])
+        self.assertIn('#line 1 "kernel.c"', (kept[0] / "kernels.c").read_text())
 
 
 class GroupResults(unittest.TestCase):

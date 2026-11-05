@@ -15,13 +15,14 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.name }} (${{ matrix.shard }}/2)
+    name: ${{ matrix.name }} (shard ${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       # Every job builds, then runs one shard of the test groups. The shards
-      # live in tests/tools/run_ci_group.py; Configure checks their count.
+      # live in tests/tools/run_ci_group.py, and tools.ci_groups checks that
+      # this list names each of them.
       matrix:
         name: [gcc-13-debug, clang-18-release, clang-18-asan-ubsan]
         shard: [1, 2]
@@ -44,7 +45,7 @@ jobs:
     env:
       BUILD_DIR: build/${{ matrix.preset }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 1G
+      CCACHE_MAXSIZE: 200M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,7 +87,7 @@ jobs:
             -DINTELLECT_TEST_NODE="$(command -v node)"
           # The viewer layout test is registered only when Node.js is found.
           ctest --preset "${{ matrix.preset }}" -N -R '^viz[.]layout$' | grep -q 'Total Tests: 1'
-          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check --shards 2
+          python3 tests/tools/run_ci_group.py --preset "${{ matrix.preset }}" --check
 
       - name: Select test groups
         id: shard
@@ -104,9 +105,10 @@ jobs:
           ccache --show-stats
 
       # Saved after the build, so a failing test still leaves a warm cache.
-      # Both shards build the same objects; the first one saves them.
+      # Both shards build the same objects. Shard 2 saves them because shard 1
+      # runs codegen, the longest group.
       - name: Save compiler cache
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.build.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.build.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
