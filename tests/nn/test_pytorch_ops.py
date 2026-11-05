@@ -24,6 +24,9 @@ try:
 except ImportError as error:
     print(f"skipped: PyTorch is not importable ({error})")
     sys.exit(77)
+if not hasattr(F, "rms_norm"):
+    print(f"skipped: torch {torch.__version__} has no F.rms_norm; these checks need torch 2.4 or later")
+    sys.exit(77)
 
 
 def take(table, ids, axis):

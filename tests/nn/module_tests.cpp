@@ -426,6 +426,8 @@ void layer_norm_values() {
   four.load_state_dict({{"weight", tensor({4}, {2, 2, 2, 2})}, {"bias", tensor({4}, {1, -1, 0.5f, 3})}});
   same_bits(run(four.forward(tensor({4}, {1e20f, -1e20f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
             "a row whose float32 variance overflows gives the bias");
+  same_bits(run(four.forward(tensor({4}, {3e38f, -1e38f, 0, 0}))), std::vector<float>{1, -1, 0.5f, 3},
+            "a row whose range exceeds FLT_MAX gives the bias");
   check(run(nn::LayerNorm(4).forward(zeros({0, 4}))).empty() &&
             run(nn::LayerNorm(0).forward(zeros({2, 0}))).empty(),
         "LayerNorm of an empty batch or an empty row is empty");

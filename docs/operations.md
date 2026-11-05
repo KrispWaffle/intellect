@@ -191,9 +191,9 @@ at 0 and at NaN, as in PyTorch.
 `normalized_shape` names, called a row here:
 
 - `layer_norm` is `(x - mean) / sqrt(var + eps) * weight + bias` with the
-  biased variance, the mean of the squared deviations. Each row is first
-  shifted by its detached max, so a constant row centers to exactly 0 and
-  returns `bias` exactly, as PyTorch's kernel does. `x - mean(x)` would leave
+  biased variance, the mean of the squared deviations. Each row whose range
+  is finite is first shifted by its detached max, so a constant row centers to
+  exactly 0 and returns `bias` exactly, as PyTorch's kernel does. `x - mean(x)` would leave
   the mean's rounding, multiplied by `1/sqrt(eps)`. The shift does not change
   the exact result and gets no gradient.
 - `rms_norm` is `x / sqrt(mean(x^2) + eps) * weight`, with `eps` nullopt meaning
