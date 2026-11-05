@@ -944,8 +944,47 @@ static void automatic_view_tiles(bool reuse) {
       equal_bits(kernel.run(), expected, tag);
     }
 }
-// Automatic plans read transposed operands in place only for tiles large enough
-// to select, so tile explicit in-place plans of the small view cases.
+// Below the size threshold, Default and Fast still tile a matmul to read a
+// transposed operand in place. The tile adds in Baseline's order, so the bits
+// match, across partial 16x16 tiles and through NaN, infinities and -0.0.
+static void small_view_tiles(bool reuse) {
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  HostRandom rng(31);
+  auto a = host_random(rng, {33, 40}), b = host_random(rng, {37, 40});
+  a.values[3] = std::numeric_limits<float>::quiet_NaN();
+  a.values[40 + 7] = inf;
+  std::fill_n(a.values.begin() + 2 * 40, 40, -0.0f);
+  b.values[4 * 40 + 9] = -inf;
+  std::fill_n(b.values.begin() + 6 * 40, 40, -0.0f);
+  const auto at = host_permute(a, {1, 0}), bt = host_permute(b, {1, 0});
+  auto x = std::make_shared<Tensor>(a.shape, a.values), y = std::make_shared<Tensor>(b.shape, b.values);
+  auto xt = std::make_shared<Tensor>(at.shape, at.values), yt = std::make_shared<Tensor>(bt.shape, bt.values);
+  for (bool left : {false, true}) {
+    std::vector<float> baseline;
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      const bool tile = mode != ScheduleMode::Baseline;
+      const std::string tag = std::string("small view tile ") + (left ? "lhs " : "rhs ") +
+                              std::to_string(int(mode));
+      GenerateOptions go{genType::CUDA}; go.schedule = mode;
+      auto generated = generate(left ? matmul(transpose(xt), yt) : matmul(x, transpose(y)), go);
+      check(generated.launches.size() == (tile ? 1u : 2u) &&
+            (generated.launches.back().schedule.kind == ScheduleKind::CudaMatmul) == tile,
+            tag + " copies the transposed operand only in Baseline");
+      CudaJitOptions options; options.reuse_device_buffers = reuse;
+      auto values = CudaJitKernel::compile(std::move(generated), options).run();
+      if (!tile) {
+        baseline = std::move(values);
+        check(std::isnan(baseline[0]) && std::any_of(baseline.begin(), baseline.end(),
+                  [](float v) { return std::isinf(v); }) && std::isfinite(baseline[5 * 37 + 3]),
+              tag + " exercises NaN, infinities and finite values");
+      } else {
+        equal_bits(values, baseline, tag + " matches Baseline");
+      }
+    }
+  }
+}
+// Explicit in-place plans of the small view cases, tiled whether or not the
+// automatic plan would tile them.
 static void view_tiles(bool reuse) {
   const std::set<std::string> transposed{
       "schedule_view_rhs_transpose", "schedule_view_lhs_transpose", "schedule_view_both_transpose",
@@ -1084,6 +1123,7 @@ int main(int argc,char **argv) {
       automatic_tile(reuse);
       view_tiles(reuse);
       automatic_view_tiles(reuse);
+      small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
         for (bool optimize : {false, true}) for (const auto &c : schedules) {
           scheduled_case(c, optimize, mode, reuse);

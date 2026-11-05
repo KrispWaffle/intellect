@@ -147,11 +147,11 @@ CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
 separate C and LLVM shape rules. Qualifying CPU blocks take priority over bias
 fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
-bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls,
-runs [row groups](docs/performance.md#cuda-row-groups) such as layer
-normalization and softmax in one launch, gives min/max reductions parallel tree
-kernels, and uses 32-thread blocks for strict sums and means with few outputs on
-any axis.
+bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls
+and those that read a transposed operand in place, runs
+[row groups](docs/performance.md#cuda-row-groups) such as layer normalization
+and softmax in one launch, gives min/max reductions parallel tree kernels, and
+uses 32-thread blocks for strict sums and means with few outputs on any axis.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, which reassociate additions:
 results are deterministic but round differently from `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
@@ -388,8 +388,9 @@ rebinding, strict float32 behavior and benchmark commands.
 The default `ScheduleMode::Baseline` assigns one thread per output and keeps
 reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
 direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
-inputs, with bit-identical results. It also fuses same-shape reduction epilogues
-such as `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
+inputs and for 2D inputs it reads transposed in place, with bit-identical
+results. It also fuses same-shape reduction epilogues such as
+`sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
 On CUDA, a row group evaluates last-axis reductions and the elementwise work
 around them in one block per row, folding each reduction in index order on one
 thread. Strict sums and means choose 32- or 256-thread blocks by reduction

@@ -179,7 +179,9 @@ stored once, so no value is evaluated once per path.
 A matmul reads a contiguous `reshape` of an input or of a matmul or reduction
 result in place on every schedule. Only a CUDA tile also reads a transposed
 operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
-it first, because their strided reads measured slower than the copy. A
+it first, because their strided reads measured slower than the copy. CUDA
+`Default` and `Fast` tile an ordinary 2D matmul at any size to read such an
+operand in place. A
 `reshape` of a transposed operand, even one that only adds a size-1 axis, is
 copied, and so is a chain over any other expression, because a matmul reads
 each operand element many times. Reduction operands outside a

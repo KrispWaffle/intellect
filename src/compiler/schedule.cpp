@@ -649,8 +649,20 @@ public:
   }
 };
 
+// True when a view a matmul reads in place does not walk its source in
+// row-major order, such as `k` in matmul(q, transpose(k)).
+bool transposed_view(const IOpPtr &operand) {
+  const auto strides = strided_view(operand)->strides;
+  const auto dense = contiguous_strides(operand->shape);
+  for (size_t d = 0; d < dense.size(); d++)
+    if (operand->shape[d] != 1 && strides[d] != dense[d])
+      return true;
+  return false;
+}
+
+// `transposed` says the stage's matmul reads a transposed view in place.
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
-                               ScheduleMode mode, std::string &reason) {
+                               ScheduleMode mode, bool transposed, std::string &reason) {
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
     return {};
@@ -698,6 +710,10 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "matmul below CPU block thresholds";
     return {};
   }
+  if (transposed) {
+    reason = "strict 16x16x16 matmul reads a transposed operand in place";
+    return {ScheduleKind::CudaMatmul, 16, 16, 16};
+  }
   std::uint64_t products = std::uint64_t(a[a.size() - 2]) *
                            std::uint64_t(b.back()) * std::uint64_t(a.back());
   if (a[a.size() - 2] < 16 || b.back() < 16 || a.back() < 128 ||
@@ -709,28 +725,26 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   return {ScheduleKind::CudaMatmul, 16, 16, 16};
 }
 
-// Every schedule reads a contiguous reshape in place, but only a CUDA tile,
-// which loads a transposed operand coalesced, reads a non-contiguous view in
-// place. Elsewhere strided reads measured slower than an O(N^2) copy: the
-// scalar CUDA QK^T stage of attention N=256 by 6x on an RTX 5070, and an LLVM
-// output-block matmul with a transposed left operand by 26-42% at n=512-1024.
+// Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
+// loads a transposed operand coalesced, reads a transposed view in place, so an
+// ordinary 2D CUDA matmul over such a view takes the tile at any size. On an
+// RTX 5070, attention at N=32 to 256 ran no slower with QK^T tiled over K in
+// place than with a copy of K^T and a scalar QK^T, and it saves the copy's
+// launch. Batched matmuls and tiles over a copy are unmeasured below the size
+// threshold, so they keep it. An LLVM output-block matmul with a transposed
+// left operand measured 26-42% slower than copying it first at n=512-1024.
 // Baseline never tiles, so its plans stay the same on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);
   std::erase_if(views, [&](const auto &view) {
     const auto &[operand, matmul] = view;
     const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
-    const auto strides = strided_view(node)->strides;
-    const auto dense = contiguous_strides(operand->shape);
-    bool contiguous = true;
-    for (size_t d = 0; d < dense.size(); d++)
-      contiguous = contiguous && (operand->shape[d] == 1 || strides[d] == dense[d]);
-    if (contiguous)
+    if (!transposed_view(node))
       return false;
     StagePlan stage{};
     stage.value = stage.compute = matmul;
     std::string reason;
-    return select_schedule(stage, backend, mode, reason).kind != ScheduleKind::CudaMatmul;
+    return select_schedule(stage, backend, mode, true, reason).kind != ScheduleKind::CudaMatmul;
   });
   return views;
 }
@@ -861,6 +875,7 @@ struct Partition {
   Fusions epilogues;
   Prologues prologues;
   RowReductions rows;
+  Views views;
 };
 
 // On CUDA every row reduction starts inline. A stage that evaluates some but
@@ -871,7 +886,7 @@ struct Partition {
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
-  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}};
+  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
   if (mode == ScheduleMode::Baseline)
     return result;
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
@@ -1126,7 +1141,12 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     stage.compute = needs_stage(*value) ? value : nullptr;
     if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
       stage.compute = fused->second;
-    stage.schedule = select_schedule(stage, backend, mode, stage.reason);
+    const bool transposed =
+        stage.compute && std::any_of(stage.compute->src.begin(), stage.compute->src.end(),
+                                     [&](const IOpPtr &s) {
+                                       return selected.views.count(s.get()) && transposed_view(s);
+                                     });
+    stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
     if (selected.prologues.count(stage.compute.get()) &&
         stage.schedule.kind == ScheduleKind::CudaReduction) {
       // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
