@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <vector>
 #if defined(__unix__) || defined(__APPLE__)
@@ -408,7 +409,6 @@ void sequential_callables() {
   check(keys(model.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "4.bias", "4.weight"} &&
             model.parameters().size() == 4,
         "lambdas and std::functions take an index and register nothing");
-  // [2, 3] -> [2, -3] -> [2, -0.75] -> [6, -2.25] -> [3, -1.125] -> 1.875
   same_bits(Kernel::compile(model.forward(tensor({1, 2}, {2, 3})), options).run(), std::vector<float>{1.875f},
             "Sequential applies each callable in order");
   rejects_exactly<std::invalid_argument>(
@@ -437,7 +437,6 @@ void training_modes() {
   check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
 }
 
-// The ARRAYs with a resample that an expression reads, such as its dropout masks.
 std::vector<TensorPtr> resampled(const TensorPtr &root) {
   std::vector<TensorPtr> found, pending{root};
   std::unordered_set<const Tensor *> seen;
@@ -455,8 +454,6 @@ std::vector<float> copied(const TensorPtr &array) {
   return {array->values().begin(), array->values().end()};
 }
 
-// Every element holds the number of refills so far, so a call's loss and
-// update show which refill they read.
 TensorPtr counting_array(int &refills, std::vector<int> shape) {
   auto array = zeros(std::move(shape));
   array->resample = [&refills](std::span<float> values) {
@@ -585,9 +582,6 @@ struct DropoutRun {
   std::vector<std::vector<float>> masks;
 };
 
-// sum(Dropout(0.5)(w)) under SGD with lr 1. The loss is sum(w * mask) and an
-// update subtracts the summed masks, both exact in float32 for these small
-// integers, so a call's loss and update show which mask they read.
 DropoutRun dropout_steps(bool resident, int accumulation) {
   const std::string what = std::string(resident ? "resident" : "host") + " dropout steps accumulating " +
                            std::to_string(accumulation);
@@ -643,7 +637,6 @@ void dropout_training() {
       check(dropped > 0 && kept > 0 && dropped + kept == 64, "a mask holds 0 and 1 / (1 - p) = 2");
       check(call == 0 || mask != run.masks[call - 1], "each call draws a new mask");
     }
-    // Each path draws once per call from the same seed, so all see one sequence.
     check(run.masks == host.masks, "manual_seed repeats the masks of every step path");
   }
 }
@@ -812,6 +805,161 @@ void rms_norm_values() {
             "RMSNorm passes its eps");
   rejects_exactly<std::invalid_argument>([] { nn::RMSNorm(4).forward(zeros({4, 2})); },
                                          "an input that does not end in normalized_shape", "rms_norm:");
+}
+
+TensorPtr rows_of(const TensorPtr &x, int begin, int end) {
+  auto shape = x->shape;
+  const auto width = x->values().size() / shape[0];
+  shape[0] = end - begin;
+  return tensor(shape, std::vector<float>(x->values().begin() + begin * width, x->values().begin() + end * width));
+}
+
+TensorPtr batch_of(const TensorPtr &x, int n, bool batch_first) {
+  const int length = x->shape[batch_first ? 1 : 0], batch = x->shape[batch_first ? 0 : 1], width = x->shape[2];
+  std::vector<float> values;
+  for (int l = 0; l < length; ++l) {
+    const auto row = x->values().begin() + ((batch_first ? n * length + l : l * batch + n) * width);
+    values.insert(values.end(), row, row + width);
+  }
+  return tensor({length, width}, values);
+}
+
+void attention_values() {
+  const float inf = std::numeric_limits<float>::infinity();
+  nn::manual_seed(31);
+  nn::MultiheadAttention wide(64, 4);
+  check(names(wide.named_parameters()) ==
+            std::vector<std::string>{"in_proj_weight", "in_proj_bias", "out_proj.weight", "out_proj.bias"},
+        "MultiheadAttention's parameters in PyTorch's order");
+  check(wide.in_proj_weight->shape == std::vector<int>{192, 64} && wide.in_proj_bias->shape == std::vector<int>{192} &&
+            wide.out_proj->weight->shape == std::vector<int>{64, 64},
+        "MultiheadAttention's shapes");
+  check(wide.embed_dim == 64 && wide.num_heads == 4 && wide.dropout == 0 && !wide.batch_first,
+        "MultiheadAttention keeps its arguments");
+  same_bits(wide.in_proj_bias->values(), std::vector<float>(192, 0.0f), "in_proj_bias starts at +0");
+  same_bits(wide.out_proj->bias->values(), std::vector<float>(64, 0.0f), "out_proj.bias starts at +0");
+  auto largest = [](const TensorPtr &t) {
+    float top = 0;
+    for (const float value : t->values()) top = std::max(top, std::abs(value));
+    return top;
+  };
+  // 12288 draws all stay below 0.99 of the bound with probability 0.99^12288.
+  const float xavier = std::sqrt(6.0f / (64 + 192));
+  check(largest(wide.in_proj_weight) <= xavier && largest(wide.in_proj_weight) > 0.99f * xavier,
+        "in_proj_weight is xavier-uniform over fan_in 64 and fan_out 192");
+  check(largest(wide.out_proj->weight) <= 0.125f, "out_proj.weight starts as Linear(64, 64)'s");
+  nn::manual_seed(31);
+  same_bits(nn::MultiheadAttention(64, 4).in_proj_weight->values(), wide.in_proj_weight->values(),
+            "manual_seed repeats in_proj_weight");
+  nn::MultiheadAttention plain(4, 2, 0.0f, false);
+  check(names(plain.named_parameters()) == std::vector<std::string>{"in_proj_weight", "out_proj.weight"} &&
+            !plain.in_proj_bias && !plain.out_proj->bias,
+        "without bias there are neither in_proj_bias nor out_proj.bias");
+
+  for (const auto &[embed_dim, heads] : std::vector<std::pair<int, int>>{{6, 4}, {0, 1}, {4, 0}, {-4, 2}})
+    rejects_exactly<std::invalid_argument>([&] { nn::MultiheadAttention(embed_dim, heads); },
+                                           "embed_dim " + std::to_string(embed_dim) + " with " +
+                                               std::to_string(heads) + " heads",
+                                           "MultiheadAttention:");
+  for (const float p : {-0.25f, 1.5f, std::numeric_limits<float>::quiet_NaN()})
+    rejects_exactly<std::invalid_argument>([&] { nn::MultiheadAttention(4, 2, p); },
+                                           "dropout " + std::to_string(p), "MultiheadAttention:");
+
+  nn::MultiheadAttention mean(2, 2);
+  mean.load_state_dict({{"in_proj_weight", tensor({6, 2}, {0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1})},
+                        {"in_proj_bias", zeros({6})},
+                        {"out_proj.weight", tensor({2, 2}, {1, 0, 0, 1})},
+                        {"out_proj.bias", tensor({2}, {0.5f, -1})}});
+  const auto query = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
+  const auto values = tensor({4, 2}, {1, 2, 3, -4, 5, 6, -1, 0});
+  same_bits(run(mean.forward(query, values, values)), std::vector<float>{2.5f, 0, 2.5f, 0, 2.5f, 0},
+            "equal scores average every value row");
+  const auto mask = tensor({3, 4}, {0, -inf, -inf, -inf, 0, 0, -inf, -inf, -inf, -inf, -inf, -inf});
+  same_bits(run(mean.forward(query, values, values, mask)), std::vector<float>{1.5f, 1, 2.5f, -2, 0.5f, -1},
+            "attn_mask is added to the scores, and a query masked from every key gives out_proj.bias");
+  same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
+            "is_causal lets query i see keys 0 to i");
+
+  nn::manual_seed(32);
+  nn::MultiheadAttention causal(8, 2);
+  const auto x = nn::normal({5, 8}), key = nn::normal({7, 8}), value = nn::normal({7, 8});
+  const auto seen = run(causal.forward(x, key, value, nullptr, true));
+  for (int i = 0; i < 5; ++i)
+    same_bits(std::vector<float>(seen.begin() + i * 8, seen.begin() + (i + 1) * 8),
+              run(causal.forward(rows_of(x, i, i + 1), rows_of(key, 0, i + 1), rows_of(value, 0, i + 1))),
+              "causal query " + std::to_string(i) + " attends as if later keys did not exist");
+  same_bits(run(causal.forward(x, key, value, zeros({5, 7}), true)), seen,
+            "is_causal with a zero attn_mask is is_causal alone");
+
+  std::vector<float> blocked(5 * 7, 0.0f);
+  std::fill(blocked.begin() + 3 * 7, blocked.begin() + 4 * 7, -inf);
+  const auto grads = gradients(sum(causal.forward(x, key, value, tensor({5, 7}, blocked)) * nn::normal({5, 8})),
+                               {x, key, value, causal.in_proj_weight});
+  for (const auto &grad : grads)
+    for (const float g : run(grad)) check(std::isfinite(g), "a fully masked query keeps every gradient finite");
+  const auto x_grad = run(grads[0]);
+  check(std::all_of(x_grad.begin() + 3 * 8, x_grad.begin() + 4 * 8, [](float g) { return g == 0; }) &&
+            std::any_of(x_grad.begin(), x_grad.begin() + 3 * 8, [](float g) { return g != 0; }),
+        "a fully masked query gets zero gradient, and the others do not");
+
+  for (const bool batch_first : {false, true}) {
+    nn::manual_seed(33);
+    nn::MultiheadAttention batched(8, 4, 0.0f, true, batch_first);
+    const auto q = nn::normal(batch_first ? std::vector<int>{2, 3, 8} : std::vector<int>{3, 2, 8});
+    const auto kv = nn::normal(batch_first ? std::vector<int>{2, 5, 8} : std::vector<int>{5, 2, 8});
+    const auto out = batched.forward(q, kv, kv);
+    check(out->shape == q->shape, "batched output keeps the query's layout");
+    const auto y = tensor(out->shape, run(out));
+    for (int n = 0; n < 2; ++n)
+      same_bits(batch_of(y, n, batch_first)->values(),
+                run(batched.forward(batch_of(q, n, batch_first), batch_of(kv, n, batch_first),
+                                    batch_of(kv, n, batch_first))),
+                std::string(batch_first ? "batch_first" : "sequence-first") + " batch element " +
+                    std::to_string(n) + " attends alone");
+  }
+
+  same_bits(run(mean.forward(query, zeros({0, 2}), zeros({0, 2}))), std::vector<float>{0.5f, -1, 0.5f, -1, 0.5f, -1},
+            "no keys gives out_proj.bias");
+  const auto none = mean.forward(zeros({0, 2}), values, values);
+  check(none->shape == std::vector<int>{0, 2} && run(none).empty(), "no queries gives an empty output");
+
+  nn::manual_seed(34);
+  nn::MultiheadAttention dropped(4, 2, 0.5f);
+  const auto heads = nn::normal({3, 2, 4}), keys_values = nn::normal({5, 2, 4});
+  const auto trained = resampled(dropped.forward(heads, keys_values, keys_values));
+  check(trained.size() == 1 && trained[0]->shape == std::vector<int>{2, 2, 3, 5},
+        "training-mode dropout masks the [N, heads, L, S] weights");
+  nn::MultiheadAttention kept(4, 2);
+  kept.load_state_dict(dropped.state_dict());
+  check(resampled(kept.forward(heads, keys_values, keys_values)).empty(), "dropout 0 draws no mask");
+  dropped.eval();
+  check(!dropped.out_proj->is_training(), "eval() reaches out_proj");
+  same_bits(run(dropped.forward(heads, keys_values, keys_values)), run(kept.forward(heads, keys_values, keys_values)),
+            "evaluation mode skips attention dropout");
+  dropped.train();
+  const auto loss = sum(dropped.forward(heads, keys_values, keys_values));
+  nn::SGD sgd(dropped.parameters(), 0.01f);
+  auto step = sgd.compile(loss, options);
+  step();
+  const auto first_mask = copied(resampled(loss)[0]);
+  step();
+  check(copied(resampled(loss)[0]) != first_mask, "each optimizer step draws a new attention mask");
+
+  rejects_exactly<std::invalid_argument>([&] { mean.forward(nullptr, values, values); }, "a null query",
+                                         "MultiheadAttention:");
+  for (const auto &[q, k, v] : std::vector<std::tuple<TensorPtr, TensorPtr, TensorPtr>>{
+           {zeros({2}), zeros({2}), zeros({2})},
+           {zeros({1, 1, 3, 2}), zeros({1, 1, 3, 2}), zeros({1, 1, 3, 2})},
+           {zeros({3, 4}), zeros({4, 4}), zeros({4, 4})},
+           {query, zeros({4, 2}), zeros({5, 2})},
+           {query, zeros({4, 2, 2}), zeros({4, 2, 2})},
+           {zeros({3, 2, 2}), zeros({4, 1, 2}), zeros({4, 1, 2})}})
+    rejects_exactly<std::invalid_argument>([&] { mean.forward(q, k, v); },
+                                           "query " + shape_to_str(q->shape) + ", key " + shape_to_str(k->shape) +
+                                               ", value " + shape_to_str(v->shape),
+                                           "MultiheadAttention:");
+  rejects_exactly<std::invalid_argument>([&] { mean.forward(query, values, values, zeros({4, 3})); },
+                                         "an attn_mask that is not [L, S]", "MultiheadAttention:");
 }
 
 void module_round_trip() {
@@ -1265,15 +1413,25 @@ void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at,
 
 struct BuiltModule {
   std::shared_ptr<nn::Module> module;
-  std::function<TensorPtr(const TensorPtr &)> forward;
+  std::function<TensorPtr(const nn::StateDict &)> forward;
 };
 
 template <class M, class... Args> BuiltModule built(Args &&...args) {
   auto module = std::make_shared<M>(std::forward<Args>(args)...);
-  return {module, [module](const TensorPtr &x) { return module->forward(x); }};
+  return {module, [module](const nn::StateDict &in) {
+            return module->forward(in.at(in.contains("ids") ? "ids" : "input"));
+          }};
 }
 
-// test_pytorch_modules.py builds the torch module of the same name.
+BuiltModule attention(std::shared_ptr<nn::MultiheadAttention> module, bool is_causal = false) {
+  return {module, [module, is_causal](const nn::StateDict &in) {
+            const bool self = in.contains("input");
+            return module->forward(in.at(self ? "input" : "query"), in.at(self ? "input" : "key"),
+                                   in.at(self ? "input" : "value"),
+                                   in.contains("attn_mask") ? in.at("attn_mask") : nullptr, is_causal);
+          }};
+}
+
 const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_cases() {
   static const std::vector<std::pair<std::string, std::function<BuiltModule()>>> cases{
       {"embedding", [] { return built<nn::Embedding>(1000, 64); }},
@@ -1294,13 +1452,23 @@ const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_
              std::make_shared<nn::Linear>(4, 8), [](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); },
              std::make_shared<nn::Linear>(8, 8), nn::gelu, std::make_shared<nn::Linear>(8, 3)});
        }},
+      {"attention", [] { return attention(std::make_shared<nn::MultiheadAttention>(32, 4)); }},
+      {"attention_cross", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 4)); }},
+      {"attention_batch_first_mask",
+       [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2, 0.0f, true, true)); }},
+      {"attention_causal", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2), true); }},
+      {"attention_no_bias", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2, 0.0f, false)); }},
+      {"attention_eval", [] {
+         auto module = std::make_shared<nn::MultiheadAttention>(8, 2, 0.5f);
+         module->eval();
+         return attention(module);
+       }},
+      {"attention_no_keys", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2)); }},
+      {"attention_no_queries", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 2)); }},
   };
   return cases;
 }
 
-// Per case, reads <name>.in.safetensors (param.<key>, upstream, and input or
-// ids) and writes <name>.out.safetensors: init.<key> before the load, output,
-// and grad.<key> and grad.input of sum(output * upstream).
 void module_worker(const fs::path &dir) {
   std::uint64_t seed = 100;
   for (const auto &[name, make] : module_cases()) {
@@ -1312,11 +1480,10 @@ void module_worker(const fs::path &dir) {
     for (const auto &[key, value] : in)
       if (key.starts_with("param.")) parameters[key.substr(6)] = value;
     module->load_state_dict(parameters);
-    const bool ids = in.contains("ids");
-    const auto x = in.at(ids ? "ids" : "input");
-    const auto y = forward(x);
+    const auto y = forward(in);
     auto named = module->named_parameters();
-    if (!ids) named.emplace_back("input", x);
+    for (const std::string input : {"input", "query", "key", "value"})
+      if (in.contains(input)) named.emplace_back(input, in.at(input));
     std::vector<TensorPtr> wanted;
     for (const auto &[key, tensor] : named) wanted.push_back(tensor);
     const auto grads = gradients(sum(y * in.at("upstream")), wanted);
@@ -1327,10 +1494,6 @@ void module_worker(const fs::path &dir) {
   }
 }
 
-// For test_pytorch_dropout.py: Sequential{Linear(4, 8), relu, Dropout(p),
-// Linear(8, 3)} on dir/batches.safetensors, saving every mask it used. One
-// forward with its gradients as plain kernels, which share one mask, then SGD
-// from the same start on host steps and in a resident session, then eval().
 void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   const auto batches = nn::load(dir / "batches.safetensors");
   check(batches.at("x")->shape == std::vector<int>{steps, rows, 4} &&
@@ -1399,6 +1562,23 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   model.eval();
   feed(0);
   nn::save({{"logits", computed(model.forward(x))}}, dir / "eval.safetensors");
+
+  nn::manual_seed(72);
+  nn::MultiheadAttention attention(8, 2, p);
+  nn::save(snapshot(attention.state_dict()), dir / "attention.model.safetensors");
+  const auto in = nn::load(dir / "attention.in.safetensors");
+  const auto input = in.at("input");
+  const auto attended = attention.forward(input, input, input);
+  const auto weights_mask = mask_of(attended);
+  nn::StateDict result{{"output", computed(attended)}, {"mask", tensor(weights_mask->shape, copied(weights_mask))}};
+  auto wanted = attention.named_parameters();
+  wanted.emplace_back("input", input);
+  std::vector<TensorPtr> targets;
+  for (const auto &[name, target] : wanted) targets.push_back(target);
+  const auto attention_grads = gradients(sum(attended * in.at("upstream")), targets);
+  for (size_t i = 0; i < wanted.size(); ++i)
+    result["grad." + wanted[i].first] = computed(attention_grads[i]);
+  nn::save(result, dir / "attention.safetensors");
 }
 } // namespace
 
@@ -1483,6 +1663,7 @@ int main(int argc, char **argv) {
     embedding_values();
     layer_norm_values();
     rms_norm_values();
+    attention_values();
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();

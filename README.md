@@ -175,8 +175,9 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 `gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
 losses and optimizers on top. `frontend/module.hpp` adds modules such as
-`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm` and
-`nn::Sequential`, which collect their parameters like `torch.nn.Module`. This trains a two-layer MLP like the one in
+`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
+`nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
+like `torch.nn.Module` and switch dropout off with `eval()`. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
 
 ```cpp
@@ -358,8 +359,10 @@ the CPU otherwise, so they need no edits for your machine.
 - [viz.cpp](examples/viz.cpp): record rewrites, a tiled CUDA schedule, assembly
   and a few training steps, then serve the viewer (or write it with `viz out.html`).
 - [transformer.cpp](examples/transformer.cpp): train a small character-level
-  transformer on built-in text and generate from it. Pass `--cpu` or `--cuda`
-  to choose the device, or `--help` for model options.
+  transformer, built from `nn::Embedding`, `nn::LayerNorm`,
+  `nn::MultiheadAttention` and `nn::Linear`, on built-in text and generate from
+  it. Pass `--cpu` or `--cuda` to choose the device, or `--help` for model
+  options.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the

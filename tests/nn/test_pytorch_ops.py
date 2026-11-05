@@ -65,7 +65,6 @@ def leaky_relu(negative_slope):
 FLOAT32_EPS = torch.finfo(torch.float32).eps
 
 
-# A norm's gradient sums the row's direct, mean and variance paths.
 def norm(reference):
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
@@ -122,7 +121,6 @@ OPS = {
     "rms_norm_constant_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
     "rms_norm_single": norm(lambda x, w: F.rms_norm(x.reshape(16, 1), [1], w, FLOAT32_EPS)),
     "rms_norm_plain": norm(lambda x: F.rms_norm(x, [5], eps=FLOAT32_EPS)),
-    # The deterministic cases; test_pytorch_dropout.py checks random masks.
     "dropout_p1": Op(lambda x: torch.nn.functional.dropout(x, 1.0), forward_tolerance=0.0,
                      gradient_tolerance=0.0),
     "dropout_p0": Op(lambda x: torch.nn.functional.dropout(x, 0.0), forward_tolerance=0.0,

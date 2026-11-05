@@ -39,14 +39,11 @@ bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
 }
 
-// 53 random bits in (0, 1], so its log is finite.
-double open_unit() {
+double unit_above_zero() {
   return static_cast<double>((generator()() >> 11) + 1) * 0x1p-53;
 }
 
-// The trailing axes that normalized_shape names, after checking x and the
-// affine parameters against it.
-std::vector<int> normalized_axes(const char *op, const TensorPtr &x,
+std::vector<int> checked_normalized_axes(const char *op, const TensorPtr &x,
                                  const std::vector<int> &normalized_shape,
                                  std::initializer_list<TensorPtr> parameters) {
   if (!x)
@@ -90,8 +87,8 @@ TensorPtr normal(std::vector<int> shape, float mean, float std) {
   std::vector<float> values(checked_numel(shape));
   const double two_pi = 6.283185307179586;
   for (float &value : values) {
-    const double radius = std::sqrt(-2.0 * std::log(open_unit()));
-    value = static_cast<float>(mean + std * radius * std::cos(two_pi * open_unit()));
+    const double radius = std::sqrt(-2.0 * std::log(unit_above_zero()));
+    value = static_cast<float>(mean + std * radius * std::cos(two_pi * unit_above_zero()));
   }
   return tensor(std::move(shape), std::move(values));
 }
@@ -185,7 +182,7 @@ TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
 
 TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                      const TensorPtr &weight, const TensorPtr &bias, float eps) {
-  const auto axes = normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
+  const auto axes = checked_normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
   // Shifting by an element of the row first makes a constant row center to
   // exactly 0, as PyTorch's kernel does, where x - mean(x) would leave its
   // rounding times 1/sqrt(eps). The result does not depend on the shift. A row
@@ -207,7 +204,7 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
 
 TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                    const TensorPtr &weight, std::optional<float> eps) {
-  const auto axes = normalized_axes("rms_norm", x, normalized_shape, {weight});
+  const auto axes = checked_normalized_axes("rms_norm", x, normalized_shape, {weight});
   const float e = eps.value_or(std::numeric_limits<float>::epsilon());
   auto y = x / sqrt(mean(x * x, axes, true) + tensor(e));
   return weight ? y * weight : y;

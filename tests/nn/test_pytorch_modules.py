@@ -2,15 +2,20 @@
 """Cross-check intellect's modules against float32 PyTorch through safetensors.
 
 Exits 77 when torch or safetensors is missing. For each module in MODULES this
-script draws parameter values, an input and an upstream gradient. The intellect
+script draws parameter values, inputs and an upstream gradient. The intellect
 worker builds its module of the same name, saves its initial parameters, loads
 the drawn ones by strict state_dict, and saves its output and the gradients of
-sum(output * upstream). Initial values must follow torch's init, exactly when
-torch's are constant and by a two-sample Kolmogorov-Smirnov test when random.
-Outputs and gradients must agree within test_pytorch_state.py's bar.
+sum(output * upstream), for the parameters and the float inputs. Initial values
+must follow torch's init, exactly when torch's are constant and by a two-sample
+Kolmogorov-Smirnov test when random. Outputs and gradients must agree within
+test_pytorch_state.py's bar. A case with slack may also miss by twice the
+distance between float32 and float64 PyTorch on that tensor: attention's
+parameter gradients sum enough products that float32 PyTorch itself misses
+float64 by more than the bar's atol.
 """
 
 import argparse
+from collections import namedtuple
 import json
 import math
 from pathlib import Path
@@ -31,7 +36,6 @@ if not hasattr(nn, "RMSNorm"):
 
 from test_pytorch_state import ATOL, RTOL, compare, configure
 
-# A correct init fails the test below with about this probability.
 KS_ALPHA = 1e-6
 
 
@@ -48,21 +52,81 @@ def ids(*shape, high):
     return {"ids": torch.randint(0, high, shape).float()}
 
 
+def attention_inputs(embed_dim, query, key=None, mask=None, bias=True):
+    drawn = {"param.in_proj_weight": torch.randn(3 * embed_dim, embed_dim) / math.sqrt(embed_dim),
+             "param.out_proj.weight": torch.randn(embed_dim, embed_dim) / math.sqrt(embed_dim)}
+    if bias:
+        drawn["param.in_proj_bias"] = torch.randn(3 * embed_dim) * 0.1
+        drawn["param.out_proj.bias"] = torch.randn(embed_dim) * 0.1
+    if key is None:
+        drawn["input"] = torch.randn(query)
+    else:
+        drawn.update(query=torch.randn(query), key=torch.randn(key), value=torch.randn(key))
+    if mask is not None:
+        drawn["attn_mask"] = mask
+    return drawn
+
+
+def unary(model, inputs):
+    return model(inputs["input"]) if "input" in inputs else model(inputs["ids"].long())
+
+
+def attend(is_causal=False):
+    def forward(model, inputs):
+        q, k, v = [inputs.get(name, inputs.get("input")) for name in ("query", "key", "value")]
+        mask = inputs.get("attn_mask")
+        if is_causal:
+            # PyTorch requires the mask that is_causal promises; intellect builds it.
+            mask = torch.full((q.shape[0], k.shape[0]), -math.inf).triu(1)
+        return model(q, k, v, attn_mask=mask, need_weights=False, is_causal=is_causal)[0]
+    return forward
+
+
+def scores_mask():
+    mask = torch.randn(5, 5)
+    mask[1, 3] = -math.inf
+    mask[2] = -math.inf
+    return mask
+
+
+Case = namedtuple("Case", "make draw forward slack", defaults=(unary, False))
+
+
+def attention_case(make, draw, is_causal=False):
+    return Case(make, draw, attend(is_causal), slack=True)
+
+
 MODULES = {
-    "embedding": (lambda: nn.Embedding(1000, 64), lambda: ids(2, 3, 4, high=1000)),
-    "layer_norm": (lambda: nn.LayerNorm(8), lambda: rows(6, 8)),
-    "layer_norm_two_axes": (lambda: nn.LayerNorm([4, 5], eps=1e-3), lambda: rows(3, 4, 5)),
-    "layer_norm_no_bias": (lambda: nn.LayerNorm(6, bias=False), lambda: rows(5, 6)),
-    "layer_norm_no_affine": (lambda: nn.LayerNorm(6, elementwise_affine=False), lambda: rows(5, 6)),
-    "rms_norm": (lambda: nn.RMSNorm(8), lambda: rows(6, 8)),
-    "rms_norm_two_axes": (lambda: nn.RMSNorm([4, 5], eps=1e-3), lambda: rows(3, 4, 5)),
-    "rms_norm_no_affine": (lambda: nn.RMSNorm(6, elementwise_affine=False), lambda: rows(5, 6)),
-    "sequential": (lambda: nn.Sequential(nn.Embedding(50, 8), nn.LayerNorm(8), nn.Linear(8, 8), nn.RMSNorm(8)),
-                   lambda: ids(4, 5, high=50)),
-    "activations": (lambda: nn.Sequential(nn.Linear(4, 8), nn.LeakyReLU(0.2), nn.Linear(8, 8), nn.GELU(),
-                                          nn.Linear(8, 3)),
-                    lambda: {"input": 2 * torch.randn(6, 4)}),
+    "embedding": Case(lambda: nn.Embedding(1000, 64), lambda: ids(2, 3, 4, high=1000)),
+    "layer_norm": Case(lambda: nn.LayerNorm(8), lambda: rows(6, 8)),
+    "layer_norm_two_axes": Case(lambda: nn.LayerNorm([4, 5], eps=1e-3), lambda: rows(3, 4, 5)),
+    "layer_norm_no_bias": Case(lambda: nn.LayerNorm(6, bias=False), lambda: rows(5, 6)),
+    "layer_norm_no_affine": Case(lambda: nn.LayerNorm(6, elementwise_affine=False), lambda: rows(5, 6)),
+    "rms_norm": Case(lambda: nn.RMSNorm(8), lambda: rows(6, 8)),
+    "rms_norm_two_axes": Case(lambda: nn.RMSNorm([4, 5], eps=1e-3), lambda: rows(3, 4, 5)),
+    "rms_norm_no_affine": Case(lambda: nn.RMSNorm(6, elementwise_affine=False), lambda: rows(5, 6)),
+    "sequential": Case(lambda: nn.Sequential(nn.Embedding(50, 8), nn.LayerNorm(8), nn.Linear(8, 8), nn.RMSNorm(8)),
+                       lambda: ids(4, 5, high=50)),
+    "attention": attention_case(lambda: nn.MultiheadAttention(32, 4), lambda: attention_inputs(32, (5, 32))),
+    "attention_cross": attention_case(lambda: nn.MultiheadAttention(8, 4),
+                                      lambda: attention_inputs(8, (5, 3, 8), (7, 3, 8))),
+    "attention_batch_first_mask": attention_case(lambda: nn.MultiheadAttention(8, 2, batch_first=True),
+                                                 lambda: attention_inputs(8, (3, 5, 8), mask=scores_mask())),
+    "attention_causal": attention_case(lambda: nn.MultiheadAttention(8, 2),
+                                       lambda: attention_inputs(8, (4, 8), (6, 8)), is_causal=True),
+    "attention_no_bias": attention_case(lambda: nn.MultiheadAttention(8, 2, bias=False),
+                                        lambda: attention_inputs(8, (5, 3, 8), bias=False)),
+    "attention_eval": attention_case(lambda: nn.MultiheadAttention(8, 2, dropout=0.5).eval(),
+                                     lambda: attention_inputs(8, (5, 3, 8))),
+    "attention_no_keys": attention_case(lambda: nn.MultiheadAttention(8, 2),
+                                        lambda: attention_inputs(8, (3, 8), (0, 8))),
+    "attention_no_queries": attention_case(lambda: nn.MultiheadAttention(8, 2),
+                                           lambda: attention_inputs(8, (0, 8), (3, 8))),
+    "activations": Case(lambda: nn.Sequential(nn.Linear(4, 8), nn.LeakyReLU(0.2), nn.Linear(8, 8), nn.GELU(),
+                                             nn.Linear(8, 3)),
+                         lambda: {"input": 2 * torch.randn(6, 4)}),
 }
+GRADIENT_INPUTS = ("input", "query", "key", "value")
 
 
 def ks_distance(a, b):
@@ -93,29 +157,44 @@ def check_init(fresh, init, report):
                                           f"exceeds {critical:.3f}")
 
 
+def parameters(inputs):
+    return {key[6:]: value for key, value in inputs.items() if key.startswith("param.")}
+
+
+def module_inputs(inputs):
+    return {key: value for key, value in inputs.items() if not key.startswith("param.") and key != "upstream"}
+
+
+def torch_result(case, inputs, dtype):
+    model = case.make().to(dtype)
+    model.load_state_dict({key: value.to(dtype) for key, value in parameters(inputs).items()}, strict=True)
+    tensors = {key: value.detach().to(dtype) for key, value in module_inputs(inputs).items()}
+    for key in GRADIENT_INPUTS:
+        if key in tensors:
+            tensors[key].requires_grad_(True)
+    y = case.forward(model, tensors)
+    (y * inputs["upstream"].to(dtype)).sum().backward()
+    result = {f"grad.{key}": p.grad for key, p in model.named_parameters()}
+    result.update({f"grad.{key}": tensors[key].grad for key in GRADIENT_INPUTS if key in tensors})
+    result["output"] = y.detach()
+    return result
+
+
 def run_case(directory, name, out, seed):
-    make, draw = MODULES[name]
+    case = MODULES[name]
     torch.manual_seed(seed)
-    model = make()
-    fresh = {key: value.detach().clone() for key, value in model.state_dict().items()}
+    fresh = {key: value.detach().clone() for key, value in case.make().state_dict().items()}
     report = {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": "", "ks": []}
     check_init(fresh, {key[5:]: value for key, value in out.items() if key.startswith("init.")}, report)
 
     inputs = st.load_file(directory / f"{name}.in.safetensors")
-    model.load_state_dict({key[6:]: value for key, value in inputs.items() if key.startswith("param.")},
-                          strict=True)
-    x = inputs.get("input")
-    if x is not None:
-        x.requires_grad_(True)
-        y = model(x)
-    else:
-        y = model(inputs["ids"].long())
-    (y * inputs["upstream"]).sum().backward()
-    want = {f"grad.{key}": p.grad for key, p in model.named_parameters()}
-    if x is not None:
-        want["grad.input"] = x.grad
-    want["output"] = y.detach()
-    compare(name, {key: value for key, value in out.items() if not key.startswith("init.")}, want, report)
+    want = torch_result(case, inputs, torch.float32)
+    slack = {}
+    if case.slack:
+        exact = torch_result(case, inputs, torch.float64)
+        slack = {key: 2 * (value.double() - exact[key]).abs().max().item() if value.numel() else 0.0
+                 for key, value in want.items()}
+    compare(name, {key: value for key, value in out.items() if not key.startswith("init.")}, want, report, slack)
     return report
 
 
@@ -134,16 +213,14 @@ def main(argv=None):
     shutil.rmtree(args.work_dir, ignore_errors=True)
     directory = args.work_dir / "cases"
     directory.mkdir(parents=True)
-    for seed, name in enumerate(MODULES):
+    for seed, (name, case) in enumerate(MODULES.items()):
         torch.manual_seed(1000 + seed)
-        drawn = MODULES[name][0]().state_dict()
+        drawn = case.make().state_dict()
         inputs = {f"param.{key}": torch.randn(value.shape) * 0.5 + 1 for key, value in drawn.items()}
-        inputs.update(MODULES[name][1]())
-        probe = MODULES[name][0]()
-        probe.load_state_dict({key[6:]: value for key, value in inputs.items() if key.startswith("param.")})
-        x = inputs.get("input")
-        shape = probe(x if x is not None else inputs["ids"].long()).shape
-        inputs["upstream"] = torch.randn(shape)
+        inputs.update(case.draw())
+        probe = case.make()
+        probe.load_state_dict(parameters(inputs))
+        inputs["upstream"] = torch.randn(case.forward(probe, module_inputs(inputs)).shape)
         st.save_file(inputs, directory / f"{name}.in.safetensors")
     command = [str(args.exe), "--module-worker", "--dir", str(directory),
                "--work-root", str(args.work_dir / "native"), "--cc", args.cc]

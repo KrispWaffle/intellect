@@ -164,7 +164,8 @@ def compare_rejects_nonfinite_references():
     return None
 
 
-def compare(label, actual, expected, report):
+def compare(label, actual, expected, report, slack=None):
+    """slack maps a key to absolute error allowed on top of the bar."""
     if set(actual) != set(expected):
         report["failures"].append(f"{label}: keys {sorted(set(actual) ^ set(expected))} are not in both")
         return
@@ -182,7 +183,8 @@ def compare(label, actual, expected, report):
             report["failures"].append(f"{name}: nonfinite PyTorch values")
             continue
         error = (a - e).abs()
-        bar = (error / (ATOL + RTOL * e.abs())).max().item() if error.numel() else 0.0
+        allowed = ATOL + (slack or {}).get(key, 0.0) + RTOL * e.abs()
+        bar = (error / allowed).max().item() if error.numel() else 0.0
         worst = error.max().item() if error.numel() else 0.0
         report["tensors"] += 1
         if bar > report["bar"]:

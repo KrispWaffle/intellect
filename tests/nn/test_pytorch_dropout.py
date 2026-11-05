@@ -11,9 +11,16 @@ used. PyTorch loads the same parameters, multiplies by those masks where
 nn.Dropout would draw its own, and must match logits, gradients, losses and
 parameters within the tolerance of test_pytorch_state.py. In eval mode
 PyTorch runs its own nn.Dropout.
+
+MultiheadAttention drops attention weights: PyTorch's own module in training
+mode must drop a fraction near p and keep weights times the same scale. Given
+the weight mask intellect drew for MultiheadAttention(8, 2, p), a PyTorch
+reference that multiplies its attention weights by that mask, and matches
+PyTorch's module in eval mode, must reproduce intellect's output and gradients.
 """
 
 import argparse
+import math
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,11 +34,11 @@ SAMPLES = 2 ** 20
 # Hoeffding: P(|dropped - n p| >= t) <= 2 exp(-2 t^2 / n), which is 2e^-72 for
 # t = 6144 and n = 2^20, so no seed fails.
 DROPPED_BOUND = 6144
-OUTPUTS = ["initial.model", "forward", "host", "host.model", "resident", "resident.model", "eval"]
+OUTPUTS = ["initial.model", "forward", "host", "host.model", "resident", "resident.model", "eval", "attention.model",
+           "attention"]
 
 
 def torch_scale(failures):
-    """The survivor scale of F.dropout, after checking its fraction and that survivors are x * scale."""
     torch.manual_seed(0)
     ones = torch.nn.functional.dropout(torch.ones(SAMPLES), P, training=True)
     scales = torch.unique(ones[ones != 0])
@@ -53,6 +60,66 @@ def torch_scale(failures):
     return scale
 
 
+def attention_scale(scale, failures):
+    embed = 64
+    model = torch.nn.MultiheadAttention(embed, 4, dropout=P)
+    with torch.no_grad():
+        model.in_proj_weight.zero_()
+        model.in_proj_weight[2 * embed:] = torch.eye(embed)
+        model.in_proj_bias.zero_()
+        model.out_proj.weight.copy_(torch.eye(embed))
+        model.out_proj.bias.zero_()
+        x = torch.eye(embed).unsqueeze(1).expand(embed, SAMPLES // embed ** 2, embed)
+        y = model(x, x, x, need_weights=False)[0]
+    kept = torch.unique(y[y != 0]) * embed
+    dropped = int((y == 0).sum())
+    if kept.numel() != 1 or not torch.equal(kept[0], scale):
+        failures.append(f"MultiheadAttention keeps weights times {kept.tolist()}, not F.dropout's {scale.item():.9g}")
+    if abs(dropped - SAMPLES * P) >= DROPPED_BOUND:
+        failures.append(f"MultiheadAttention drops {dropped} of {SAMPLES} weights, not about {SAMPLES * P:.0f}")
+    print(f"nn.MultiheadAttention(dropout={P:.9g}) drops {dropped} of {SAMPLES} weights and keeps the rest "
+          f"times {kept.tolist()}")
+
+
+def attention_reference(model, x, noise):
+    length, batch, embed = x.shape
+    head = embed // model.num_heads
+
+    def heads(t):
+        return t.reshape(length, batch, model.num_heads, head).permute(1, 2, 0, 3)
+
+    q, k, v = map(heads, torch.nn.functional.linear(x, model.in_proj_weight, model.in_proj_bias).chunk(3, -1))
+    weights = torch.softmax(q @ k.transpose(-2, -1) / math.sqrt(head), -1) * noise
+    return model.out_proj((weights @ v).permute(2, 0, 1, 3).reshape(length, batch, embed))
+
+
+def check_attention(out, x, upstream, report):
+    model = torch.nn.MultiheadAttention(8, 2, dropout=P)
+    model.load_state_dict(out["attention.model"], strict=True)
+    mask = out["attention"]["mask"]
+    with torch.no_grad():
+        compare("attention reference", {"output": attention_reference(model, x, torch.ones_like(mask))},
+                {"output": model.eval()(x, x, x, need_weights=False)[0]}, report)
+
+    def masked_result(dtype):
+        reference = torch.nn.MultiheadAttention(8, 2, dropout=P).to(dtype)
+        reference.load_state_dict(out["attention.model"], strict=True)
+        inputs = x.detach().to(dtype).requires_grad_(True)
+        y = attention_reference(reference, inputs, mask.to(dtype))
+        (y * upstream.to(dtype)).sum().backward()
+        result = {"output": y.detach(), "grad.input": inputs.grad}
+        result.update({f"grad.{name}": parameter.grad for name, parameter in reference.named_parameters()})
+        return result
+
+    # As in test_pytorch_modules.py, attention gradients may also miss by twice
+    # float32 PyTorch's own distance from float64.
+    expected, exact = masked_result(torch.float32), masked_result(torch.float64)
+    slack = {key: 2 * (value.double() - exact[key]).abs().max().item() for key, value in expected.items()}
+    compare("attention", {key: value for key, value in out["attention"].items() if key != "mask"}, expected, report,
+            slack)
+    return 3 + len(out["attention.model"])
+
+
 def check_masks(label, masks, scale, failures):
     for i, mask in enumerate(masks):
         values = set(mask.unique().tolist())
@@ -69,7 +136,6 @@ def model_from(state):
 
 
 def masked(model, x, mask):
-    """model(x) in training mode with intellect's mask as nn.Dropout's noise."""
     return model[3](model[1](model[0](x)) * mask)
 
 
@@ -81,6 +147,8 @@ def run(args, scale):
     x = torch.randn(STEPS, ROWS, 4)
     y = torch.randint(0, 3, (STEPS, ROWS))
     st.save_file({"x": x, "y": y.float()}, directory / "batches.safetensors")
+    attention_x, attention_upstream = torch.randn(5, 3, 8), torch.randn(5, 3, 8)
+    st.save_file({"input": attention_x, "upstream": attention_upstream}, directory / "attention.in.safetensors")
     command = [str(args.exe), "--dropout-worker", str(directory), "--p", f"{P:.9g}", "--lr", f"{LR:.9g}",
                "--steps", str(STEPS), "--work-root", str(directory / "native"), "--cc", args.cc]
     result = subprocess.run(command, capture_output=True, text=True, timeout=600)
@@ -121,8 +189,11 @@ def run(args, scale):
     model = model_from(initial).eval()
     compare("eval forward", out["eval"], {"logits": model(x[0]).detach()}, report)
 
+    check_masks("attention", out["attention"]["mask"].unsqueeze(0), scale, report["failures"])
+    attention_tensors = check_attention(out, attention_x, attention_upstream, report)
+
     parameters = len(initial)
-    expected_tensors = 1 + parameters + 2 * (1 + parameters) + 1
+    expected_tensors = 1 + parameters + 2 * (1 + parameters) + 1 + attention_tensors
     if report["tensors"] != expected_tensors:
         report["failures"].append(f"compared {report['tensors']} tensors, expected {expected_tensors}")
     return report
@@ -142,6 +213,7 @@ def main(argv=None):
     failures = []
     scale = torch_scale(failures)
     if scale is not None:
+        attention_scale(scale, failures)
         try:
             report = run(args, scale)
         except Exception as error:
