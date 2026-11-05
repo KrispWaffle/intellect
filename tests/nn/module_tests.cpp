@@ -1,5 +1,3 @@
-// Exact checks (tolerance 0) for modules, model and optimizer state dicts, and
-// their safetensors files.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <bit>
@@ -43,8 +41,6 @@ void same_dicts(const nn::StateDict &a, const nn::StateDict &b, const std::strin
 
 TensorPtr scalar(float value) { return tensor(std::vector<int>{}, std::vector<float>{value}); }
 
-// A safetensors file written byte by byte: the u64 header length, the header
-// and the data, with `length` overriding the true header length.
 fs::path raw_file(const std::string &name, const std::string &header,
                   const std::vector<float> &data, std::uint64_t length = UINT64_MAX) {
   if (length == UINT64_MAX) length = header.size();
@@ -82,8 +78,6 @@ void file_round_trip() {
 }
 
 void file_accepts_valid_layouts() {
-  // Space padding, ignored metadata, a header listing tensors in a different
-  // order from their data, and zero-size tensors sharing an offset.
   const std::string header = "{\"b\":" + info("F32", "[2]", 4, 12) +
                              ",\"__metadata__\":{\"format\":\"pt\"},\"a\":" + info("F32", "[]", 0, 4) +
                              ",\"z\":" + info("F32", "[0,2]", 4, 4) + "}    ";
@@ -122,13 +116,11 @@ void file_rejections() {
            "an end offset before its begin");
   rejected(raw_file("shape.safetensors", "{\"a\":" + info("F32", "[3]", 0, 8) + "}", {1, 2}),
            "offsets disagreeing with the shape");
-  // Valid but for the repeated name, so only the duplicate check can reject it.
-  rejected(raw_file("duplicate.safetensors",
-                    "{\"a\":" + info("F32", "[1]", 0, 4) + ",\"a\":" + info("F32", "[1]", 4, 8) + "}",
-                    {1, 2}),
-           "a duplicate name");
-  // Without the length check the parser would read past the buffer, so the
-  // diagnosis, not just the rejection, shows the check ran.
+  check(rejected(raw_file("duplicate.safetensors",
+                          "{\"a\":" + info("F32", "[1]", 0, 4) + ",\"a\":" + info("F32", "[1]", 4, 8) + "}",
+                          {1, 2}),
+                 "a duplicate name").find("duplicate name 'a'") != std::string::npos,
+        "the error names the duplicate");
   check(rejected(raw_file("past_eof.safetensors", "{}", {}, 1000),
                  "a header length past the end of the file").find("header length") != std::string::npos,
         "the error names the header length");
@@ -167,7 +159,6 @@ std::vector<std::string> keys(const nn::StateDict &dict) {
   return result;
 }
 
-// Each value's own copy, so later updates do not change it.
 nn::StateDict snapshot(const nn::StateDict &dict) {
   nn::StateDict copy;
   for (const auto &[key, value] : dict)
@@ -193,13 +184,11 @@ struct Tied : nn::Module {
   TensorPtr tied = register_parameter("tied", encoder->weight);
 };
 
-// Registers whatever a test asks, to reach the name checks.
 struct Open : nn::Module {
   using Module::register_module;
   using Module::register_parameter;
 };
 
-// The classifier the PyTorch cross-check trains.
 std::unique_ptr<nn::Sequential> classifier(std::uint64_t seed) {
   nn::manual_seed(seed);
   return std::unique_ptr<nn::Sequential>(new nn::Sequential{
@@ -208,7 +197,6 @@ std::unique_ptr<nn::Sequential> classifier(std::uint64_t seed) {
 
 constexpr int rows = 6;
 
-// Batch `step` of a fixed sequence: inputs [rows, 4] and labels [rows].
 std::pair<std::vector<float>, std::vector<float>> batch(int step) {
   std::vector<float> x(rows * 4), y(rows);
   std::uint32_t state = 2654435761u * static_cast<std::uint32_t>(step + 1);
@@ -357,8 +345,6 @@ void strict_and_atomic_loads() {
     return dict;
   };
   auto unchanged = [&](const std::string &what) { same_dicts(original, model->state_dict(), what); };
-  // The faulty key sorts and registers last, so a load that copied as it
-  // checked would already have written the others.
   rejects_exactly<std::invalid_argument>([&] { model->load_state_dict(with("2.bias", "", "")); },
                                          "strict load with a missing key", "Module::load_state_dict:");
   unchanged("a missing key leaves every parameter unchanged");
@@ -387,7 +373,6 @@ void strict_and_atomic_loads() {
               "non-strict load copies " + key);
 }
 
-// The optimizer cases of the resume checks and the PyTorch cross-check.
 struct Config {
   std::string name, optimizer;
   float lr, momentum = 0, weight_decay = 0;
@@ -413,7 +398,6 @@ std::unique_ptr<nn::Optimizer> make(const Config &c, std::vector<TensorPtr> para
   return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, c.b1, c.b2, c.eps, c.weight_decay);
 }
 
-// A classifier, its optimizer and its loss on a batch that feed() fills.
 struct Session {
   std::unique_ptr<nn::Sequential> model;
   std::unique_ptr<nn::Optimizer> optim;
@@ -424,7 +408,6 @@ struct Session {
       : model(classifier(seed)), optim(make(c, model->parameters())),
         loss(nn::sparse_categorical_crossentropy(model->forward(x), y)) {}
 
-  // Batch `step` of batch(), or of `batches` ({"x": [steps, rows, 4], "y": [steps, rows]}).
   void feed(int step, const nn::StateDict *batches = nullptr) const {
     std::vector<float> inputs, labels;
     if (batches) {
@@ -437,7 +420,6 @@ struct Session {
     std::copy(inputs.begin(), inputs.end(), x->values().begin());
     std::copy(labels.begin(), labels.end(), y->values().begin());
   }
-  // The losses of batches [first, last).
   template <class Step>
   std::vector<float> train(Step &step, int first, int last, const nn::StateDict *batches = nullptr) const {
     std::vector<float> losses;
@@ -538,8 +520,6 @@ void resume_resident_exactly() {
   }
 }
 
-// The host checkpoint of a resident session can hold a partial gradient sum
-// while the device has finished that update; a load must clear it.
 void resident_load_over_partial_accumulation() {
   const auto &c = configs()[0];
   Session source(c, 55);
@@ -619,7 +599,6 @@ void optimizer_dict_format() {
   check(keys(plain.state_dict()) == sorted(groups), "SGD without momentum has no state");
 }
 
-// Loads `dict` into `optim`, which must reject it and keep the state `before`.
 void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::StateDict &dict,
                    const std::string &what) {
   rejects_exactly<std::invalid_argument>([&] { optim.load_state_dict(dict); }, what,
@@ -637,8 +616,6 @@ void optimizer_load_rejections() {
   Session s(configs()[2], 71);
   auto step = s.optim->compile(s.loss, options);
   s.train(step, 0, 1);
-  // The rejected dicts differ from the current state, so a load that copied
-  // before it finished checking would show.
   const auto older = s.optim->state_dict();
   s.train(step, 1, 2);
   const auto before = s.optim->state_dict();
@@ -750,8 +727,6 @@ void describe(std::ostream &out, const Config &c) {
       << ",\"eps\":" << c.eps << '}';
 }
 
-// The intellect side of test_pytorch_state.py, which wrote the batches and
-// PyTorch's checkpoints into `dir` and reads back every file written here.
 void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at, int steps) {
   const auto found = std::find_if(configs().begin(), configs().end(),
                                   [&](const Config &c) { return c.name == name; });
@@ -773,7 +748,7 @@ void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at,
   Session fresh(*found, 1002);
   auto fresh_step = fresh.optim->compile(fresh.loss, options);
   fresh.train(fresh_step, 0, 2, &batches);
-  fresh.load(dir / "initial.model.safetensors", dir / "fresh.optim.safetensors");
+  fresh.load(dir / "initial.model.safetensors", dir / "torch.fresh.optim.safetensors");
   const auto from_start = fresh.train(fresh_step, 0, steps, &batches);
   fresh.save(dir / "fresh");
   nn::save({{"resume", tensor({steps}, resume)}, {"continue", tensor({steps}, more)},

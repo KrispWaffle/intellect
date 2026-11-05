@@ -34,13 +34,10 @@ intellect_test_work_dir(learning_rate_work learning-rate-work)
 intellect_add_test(nn.learning_rate TIMEOUT 600 LABELS nn jit residency
     COMMAND intellect_learning_rate_tests --work-root "${learning_rate_work}" --cc "${INTELLECT_TEST_CC}")
 
-# Module trees, state dicts and their safetensors files, exact (tolerance 0).
 intellect_add_test_program(intellect_module_tests STRICT_FP SOURCES module_tests.cpp)
 intellect_test_work_dir(module_work module-work)
 intellect_add_test(nn.module TIMEOUT 600 LABELS nn jit
     COMMAND intellect_module_tests --work-root "${module_work}" --cc "${INTELLECT_TEST_CC}")
-# Training resumed across float32 PyTorch and intellect through safetensors
-# files; skips with 77 when the interpreter lacks torch or safetensors.
 intellect_test_work_dir(pytorch_state_work pytorch-state-work)
 intellect_add_test(nn.pytorch_state TIMEOUT 600 LABELS nn jit
     COMMAND "${INTELLECT_TORCH_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_state.py"

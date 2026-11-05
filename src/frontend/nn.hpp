@@ -86,12 +86,9 @@ public:
 
 protected:
   bool resident() const noexcept { return resident_; }
-  // Before a state dict reads or replaces the host state. Reading during a
-  // resident session also needs the host to hold the session's latest state.
-  void check_host(bool reading) const;
-  // A load replaced the host state. A resident session keeps running from its
-  // own state until upload_state() applies the load, its new host checkpoint.
-  void host_replaced() noexcept;
+  void check_host_writable() const;
+  void check_host_readable() const;
+  void mark_host_ahead() noexcept;
   virtual void check_owner() const {}
   virtual void on_prepare() {}
   virtual void on_commit() noexcept {}

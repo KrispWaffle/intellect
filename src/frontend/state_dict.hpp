@@ -20,9 +20,7 @@ void save(const StateDict &, const std::filesystem::path &);
 StateDict load(const std::filesystem::path &);
 
 namespace detail {
-// The values of state dict entry `key`, which must be an ARRAY tensor of
-// `shape`. Throws std::invalid_argument naming the key, prefixed by `who`.
-std::span<const float> entry_values(const std::string &who, const std::string &key,
+std::span<const float> checked_entry_values(const std::string &who, const std::string &key,
                                     const std::shared_ptr<Tensor> &value,
                                     const std::vector<int> &shape);
 } // namespace detail

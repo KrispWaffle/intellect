@@ -27,14 +27,12 @@ except ImportError as error:
 
 RTOL, ATOL = 1e-5, 5e-7
 RESUME_AT, STEPS, ROWS = 3, 4, 6
-# The worker's --list must name exactly these, so a case it drops fails here.
 CASES = {"sgd_momentum", "sgd_nesterov", "adam", "adamw"}
 OUTPUTS = ["losses", "intellect.model", "intellect.optim", "continued.model", "continued.optim",
            "fresh.model", "fresh.optim"]
 
 
 def float32(value):
-    # The worker prints float32 hyperparameters with 9 digits; recover their exact values.
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
@@ -112,8 +110,6 @@ def make_optimizer(config, parameters):
 
 
 class Trainer:
-    """A torch model and optimizer, and the batches both sides train on."""
-
     def __init__(self, config, seed, x, y):
         torch.manual_seed(seed)
         self.x, self.y = x, y
@@ -138,7 +134,6 @@ class Trainer:
 
 
 def compare(label, actual, expected, report):
-    """Every key of both dicts within the bar; records each tensor's errors."""
     if set(actual) != set(expected):
         report["failures"].append(f"{label}: keys {sorted(set(actual) ^ set(expected))} are not in both")
         return
@@ -177,8 +172,7 @@ def run_case(args, config):
     fresh_optim = reference.optim_state()
     if any(key.startswith("state.") for key in fresh_optim):
         raise RuntimeError("PyTorch saved optimizer state before its first step")
-    st.save_file(fresh_optim, directory / "fresh.optim.safetensors")
-    # The model and optimizer after every step count.
+    st.save_file(fresh_optim, directory / "torch.fresh.optim.safetensors")
     states = {}
     losses = []
     for step in range(RESUME_AT + STEPS):
@@ -188,14 +182,14 @@ def run_case(args, config):
     st.save_file(states[RESUME_AT][0], directory / "torch.model.safetensors")
     st.save_file(states[RESUME_AT][1], directory / "torch.optim.safetensors")
 
+    for name in OUTPUTS:
+        (directory / f"{name}.safetensors").unlink(missing_ok=True)
     command = [str(args.exe), "--pytorch-worker", config["name"], "--dir", str(directory),
                "--resume-at", str(RESUME_AT), "--steps", str(STEPS),
                "--work-root", str(args.work_dir / "native"), "--cc", args.cc]
     result = subprocess.run(command, capture_output=True, text=True, timeout=600)
     if result.returncode:
         raise RuntimeError(f"worker exited {result.returncode}: {result.stderr.strip()}")
-    # The directory was emptied before the inputs were written, so every
-    # output present was written by this run.
     missing = [name for name in OUTPUTS if not (directory / f"{name}.safetensors").is_file()]
     if missing:
         raise RuntimeError(f"worker wrote no {', '.join(missing)}")
@@ -235,7 +229,6 @@ def main(argv=None):
         print(f"PyTorch or safetensors unavailable, skipping: {unavailable}")
         return 77
     configure()
-    # docs/api.md says this test runs the converter it shows.
     docs = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text()
     for function in (flatten_optimizer, unflatten_optimizer):
         if inspect.getsource(function) not in docs:

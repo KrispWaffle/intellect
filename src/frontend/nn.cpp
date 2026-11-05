@@ -35,7 +35,6 @@ bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
 }
 
-// 1 / (1 - b^t), or 1 before the first update.
 float bias_correction(float b, int t) {
   return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
 }
@@ -235,16 +234,20 @@ void StepState::restore_host_checkpoint() {
   host_current_ = true;
 }
 
-void StepState::check_host(bool reading) const {
+void StepState::check_host_writable() const {
   check_owner();
   if (pending_)
     throw std::logic_error("Optimizer: an update is pending");
-  if (reading && resident_ && !host_current_)
+}
+
+void StepState::check_host_readable() const {
+  check_host_writable();
+  if (resident_ && !host_current_)
     throw std::logic_error("Optimizer: the host state is not the resident session's; call "
                            "download_state() to export the session or upload_state() to apply a load");
 }
 
-void StepState::host_replaced() noexcept {
+void StepState::mark_host_ahead() noexcept {
   if (resident_) host_current_ = false;
 }
 
@@ -286,19 +289,25 @@ public:
   bool updating() const noexcept { return next_microsteps == 0; }
   // State dicts hold the state between updates. Accumulated gradients are not
   // part of it, as PyTorch keeps them in .grad.
-  void check_state_dict(bool reading) const {
-    check_host(reading);
+  void check_saveable() const {
+    check_host_readable();
+    check_between_updates();
+  }
+  void check_loadable() const {
+    check_host_writable();
+    check_between_updates();
+  }
+  void check_between_updates() const {
     if (microsteps != 0)
       throw std::logic_error("Optimizer: state dicts are saved and loaded between updates, not after " +
                              std::to_string(microsteps) + " of " + std::to_string(accumulation) +
                              " accumulation steps");
   }
-  // A load replaced the host state with one between updates.
-  void loaded() noexcept {
+  void discard_accumulation_after_load() noexcept {
     for (const auto &sum : accumulated)
       std::fill(sum->values().begin(), sum->values().end(), 0.0f);
     if (resident()) checkpoint_microsteps = 0;
-    host_replaced();
+    mark_host_ahead();
   }
   TensorPtr learning_rate;
   // 1 on the call that updates, 0 on calls that only accumulate.
@@ -338,14 +347,10 @@ private:
   void on_prepare() override { check_owner(); before(); }
 };
 
-// One parameter group of a torch.optim state_dict, flattened with dots.
 struct OptimizerLayout {
-  // Per-parameter state arrays, saved as state.<i>.<name>.
   std::vector<std::pair<std::string, const std::vector<TensorPtr> *>> arrays;
-  // Adam's update count, saved as state.<i>.step for every parameter.
-  bool step = false;
-  // Hyperparameters compiled into the kernels, keyed param_groups.0.<name>.
-  StateDict fixed;
+  bool has_step_count = false;
+  StateDict compiled_hyperparameters;
 };
 
 const std::string group_key = "param_groups.0.";
@@ -364,10 +369,10 @@ std::string format(std::span<const float> values) {
 
 StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
                          float lr, int steps) {
-  StateDict dict = layout.fixed;
+  StateDict dict = layout.compiled_hyperparameters;
   dict[group_key + "lr"] = scalar_array(lr);
   for (size_t i = 0; i < parameters.size(); ++i) {
-    if (layout.step)
+    if (layout.has_step_count)
       dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
     for (const auto &[name, arrays] : layout.arrays) {
       const auto values = (*arrays)[i]->values();
@@ -382,18 +387,16 @@ struct LoadedOptimizer {
   int steps;
 };
 
-// Validates the whole dict, then copies its state arrays, or zeros when it has
-// no state.* keys.
 LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
                                const StateDict &dict) {
   const std::string who = "Optimizer::load_state_dict";
   const bool has_state = std::any_of(dict.begin(), dict.end(),
                                      [](const auto &entry) { return entry.first.starts_with("state."); });
   std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}}};
-  for (const auto &[key, value] : layout.fixed)
+  for (const auto &[key, value] : layout.compiled_hyperparameters)
     shapes[key] = value->shape;
   for (size_t i = 0; has_state && i < parameters.size(); ++i) {
-    if (layout.step) shapes[state_key(i, "step")] = {};
+    if (layout.has_step_count) shapes[state_key(i, "step")] = {};
     for (const auto &entry : layout.arrays)
       shapes[state_key(i, entry.first)] = parameters[i]->shape;
   }
@@ -406,9 +409,9 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
     if (found == dict.end())
       throw std::invalid_argument(who + ": missing key " + key +
                                   (key.starts_with("state.") ? "; state must be complete, or absent for fresh state" : ""));
-    values[key] = detail::entry_values(who, key, found->second, shape);
+    values[key] = detail::checked_entry_values(who, key, found->second, shape);
   }
-  for (const auto &[key, value] : layout.fixed) {
+  for (const auto &[key, value] : layout.compiled_hyperparameters) {
     const std::span<const float> ours = value->values(), theirs = values[key];
     for (size_t i = 0; i < ours.size(); ++i)
       if (!(ours[i] == theirs[i] || (std::isnan(ours[i]) && std::isnan(theirs[i]))))
@@ -416,7 +419,7 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
                                     "compiled " + format(ours) + " into its kernels");
   }
   int steps = 0;
-  if (has_state && layout.step && !parameters.empty()) {
+  if (has_state && layout.has_step_count && !parameters.empty()) {
     const float first = values[state_key(0, "step")][0];
     for (size_t i = 1; i < parameters.size(); ++i)
       if (values[state_key(i, "step")][0] != first)
@@ -440,7 +443,7 @@ OptimizerLayout sgd_layout(float momentum, float weight_decay, bool nesterov,
                            const std::vector<TensorPtr> &buffers) {
   OptimizerLayout layout;
   if (momentum != 0.0f) layout.arrays = {{"momentum_buffer", &buffers}};
-  layout.fixed = {{group_key + "momentum", scalar_array(momentum)},
+  layout.compiled_hyperparameters = {{group_key + "momentum", scalar_array(momentum)},
                   {group_key + "dampening", scalar_array(0.0f)},
                   {group_key + "weight_decay", scalar_array(weight_decay)},
                   {group_key + "nesterov", scalar_array(nesterov ? 1.0f : 0.0f)}};
@@ -650,14 +653,14 @@ void Optimizer::load_state_dict(const StateDict &) {
 }
 
 StateDict SGD::state_dict() const {
-  state->check_state_dict(true);
+  state->check_saveable();
   return save_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, lr, 0);
 }
 
 void SGD::load_state_dict(const StateDict &dict) {
-  state->check_state_dict(false);
+  state->check_loadable();
   lr = load_optimizer(sgd_layout(momentum, weight_decay, nesterov, buffers), params, dict).lr;
-  state->loaded();
+  state->discard_accumulation_after_load();
 }
 
 std::vector<Optimizer::Assignment> SGD::assignments(const TensorPtr &parameter,
@@ -711,8 +714,6 @@ struct Adam::State : detail::BuiltinState {
     previous1 = *c1; previous2 = *c2; saved = true;
     *c1 = next1; *c2 = next2;
   }
-  // The step count and its corrections: live outside a resident session, the
-  // host checkpoint inside one.
   void load_steps(int steps) noexcept {
     const float first = bias_correction(b1, steps), second = bias_correction(b2, steps);
     if (resident()) { checkpoint_t = steps; checkpoint1 = first; checkpoint2 = second; }
@@ -773,8 +774,8 @@ OptimizerLayout adam_layout(float b1, float b2, float eps, float weight_decay,
                             const std::vector<TensorPtr> &m, const std::vector<TensorPtr> &v) {
   OptimizerLayout layout;
   layout.arrays = {{"exp_avg", &m}, {"exp_avg_sq", &v}};
-  layout.step = true;
-  layout.fixed = {{group_key + "betas", tensor({2}, {b1, b2})},
+  layout.has_step_count = true;
+  layout.compiled_hyperparameters = {{group_key + "betas", tensor({2}, {b1, b2})},
                   {group_key + "eps", scalar_array(eps)},
                   {group_key + "weight_decay", scalar_array(weight_decay)}};
   return layout;
@@ -782,18 +783,18 @@ OptimizerLayout adam_layout(float b1, float b2, float eps, float weight_decay,
 } // namespace
 
 StateDict Adam::state_dict() const {
-  state->check_state_dict(true);
+  state->check_saveable();
   return save_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), lr,
                         state->t);
 }
 
 void Adam::load_state_dict(const StateDict &dict) {
-  state->check_state_dict(false);
+  state->check_loadable();
   const auto loaded =
       load_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), dict);
   lr = loaded.lr;
   state->load_steps(loaded.steps);
-  state->loaded();
+  state->discard_accumulation_after_load();
 }
 
 int Adam::steps() const { return state->t; }

@@ -73,7 +73,7 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
       keys.missing_keys.push_back(key);
     else
       copies.emplace_back(
-          detail::entry_values("Module::load_state_dict", key, found->second, parameter->shape),
+          detail::checked_entry_values("Module::load_state_dict", key, found->second, parameter->shape),
           parameter->values());
   }
   for (const auto &[key, value] : dict)
@@ -97,7 +97,7 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
 
 namespace {
 // What PyTorch's kaiming_uniform_(weight, a=sqrt(5)) reduces to; it also
-// bounds the bias. Bound 0 draws +0.
+// bounds the bias.
 float bound(int in_features) {
   return in_features > 0 ? 1.0f / std::sqrt(static_cast<float>(in_features)) : 0.0f;
 }

@@ -13,6 +13,7 @@
 namespace nn {
 namespace {
 namespace fs = std::filesystem;
+constexpr double max_exact_integer_double = 0x1p53;
 
 // Little-endian on every host, as the format requires.
 void put_le(char *out, std::uint64_t value, int bytes) {
@@ -98,9 +99,8 @@ private:
   }
 
   std::uint64_t whole(const cli_json::Value &value, const std::string &what) const {
-    // Above 2^53 a double no longer holds every integer.
     if (!value.is(cli_json::Value::Kind::Number) || !value.integer || value.number < 0 ||
-        value.number > 0x1p53)
+        value.number > max_exact_integer_double)
       fail(what + " is not a nonnegative integer");
     return static_cast<std::uint64_t>(value.number);
   }
@@ -139,7 +139,7 @@ private:
 };
 } // namespace
 
-std::span<const float> detail::entry_values(const std::string &who, const std::string &key,
+std::span<const float> detail::checked_entry_values(const std::string &who, const std::string &key,
                                             const std::shared_ptr<Tensor> &value,
                                             const std::vector<int> &shape) {
   if (!value || value->op != Op::ARRAY)
@@ -159,7 +159,7 @@ void save(const StateDict &dict, const fs::path &path) {
       throw std::invalid_argument("save: the name __metadata__ is reserved");
     if (!value)
       throw std::invalid_argument("save: '" + key + "' is null");
-    data.push_back(detail::entry_values("save", key, value, value->shape));
+    data.push_back(detail::checked_entry_values("save", key, value, value->shape));
     std::string dims;
     for (int d : value->shape)
       dims += (dims.empty() ? "" : ",") + std::to_string(d);
