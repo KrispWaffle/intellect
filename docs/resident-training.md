@@ -66,7 +66,7 @@ explicit recovery rule prevents execution with a partly refreshed state.
 A live session exclusively owns its optimizer's execution state. Other host or
 resident steps using that state reject execution while the session is alive.
 The optimizer object itself may be destroyed: compiled sessions from the
-built-in `SGD`, `Adam` and `AdamW` retain their state. Calls on one session or shared
+built-in `SGD`, `Adam`, `AdamW` and `RMSprop` retain their state. Calls on one session or shared
 optimizer state are not concurrent.
 
 Inputs are identified by exact Tensor identity. Reusing a parameter Tensor in
@@ -78,9 +78,9 @@ new graph or shape.
 
 ## Supported configurations
 
-Resident training supports exact built-in `nn::SGD`, `nn::Adam` and `nn::AdamW` instances,
-CPU/C and CUDA, and all three schedule modes. `Baseline` remains the default.
-Set the schedule explicitly on either `Optimizer::compile` or
+Resident training supports exact built-in `nn::SGD`, `nn::Adam`, `nn::AdamW` and
+`nn::RMSprop` instances, CPU/C and CUDA, and all three schedule modes.
+`Baseline` remains the default. Set the schedule explicitly on either `Optimizer::compile` or
 `nn::compile_resident`:
 
 ```cpp
@@ -164,7 +164,10 @@ model the examples train.
   with float32 `torch.optim` (`foreach=False`, `fused=False`, TF32 off) from the
   same initial weights and batches. Each run switches between the host and
   resident paths through a host checkpoint. Every step's parameters, optimizer
-  state, learning rate and loss must be within `rtol=1e-5, atol=5e-7`. That is
+  state, learning rate and loss must be within `rtol=1e-5, atol=5e-7`. When a
+  state series' largest reference magnitude exceeds 1, `atol` is multiplied by it:
+  RMSprop's momentum buffers sum normalized steps near 10, where float32
+  spacing alone exceeds `5e-7`. That is
   tighter than the `rtol=2e-4, atol=2e-6` of the `mlp` workload in
   `examples/compare_pytorch.py`, because the observed errors were far below
   that. The script prints the largest absolute and relative error at every
@@ -181,6 +184,7 @@ model the examples train.
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
 | `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
 | `optimizer.accumulation_steps = k` | `k` calls of `backward()`, then `step()` and `zero_grad()` |
+| `nn::RMSprop(params, lr, alpha, eps, wd, momentum, centered)` | `torch.optim.RMSprop(params, lr, alpha, eps, wd, momentum, centered)` |
 
 The schedule helpers use the closed forms in double. PyTorch steps its
 schedulers with a recursive form that is equal in exact arithmetic.
@@ -204,6 +208,14 @@ with the updated buffer. PyTorch creates the buffer as a copy of the first
 step's direction; intellect starts it at zero, which gives the same first
 buffer because `0 * momentum + d = d`, except that a `-0` element becomes `+0`. The momentum buffers are state
 targets, so host checkpoints save and restore them with the parameters.
+
+RMSprop follows PyTorch's `addcmul` and `addcdiv` orders, `((1 - alpha) * d) * d`
+and `(lr * d) / s`. PyTorch computes the weight decay, the centered average
+(`lerp_`) and the momentum step with FMA, which strict paths do not use, so
+intellect evaluates them in SGD's and Adam's orders. Its buffers start at zero,
+as PyTorch's do. Because RMSprop divides each gradient by its own running
+scale, a small difference in a gradient becomes a difference in a step near 1,
+so RMSprop cases use more of the bar than SGD and Adam.
 
 Gradient accumulation keeps one gradient sum per parameter as a state target
 and the microstep count as checkpoint metadata, like Adam's step count. A

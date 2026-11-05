@@ -29,8 +29,9 @@ constexpr int rows = 8, features = 6, hidden = 12, classes = 3, updates = 20;
 
 struct Config {
   std::string name, optimizer = "sgd";
-  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, eps = 1e-8f, weight_decay = 0.0f, momentum = 0.0f;
-  bool nesterov = false;
+  float lr = 0.1f, b1 = 0.9f, b2 = 0.999f, alpha = 0.99f, eps = 1e-8f, weight_decay = 0.0f,
+        momentum = 0.0f;
+  bool nesterov = false, centered = false;
   // Linear warmup over `warmup` updates, then cosine annealing, when t_max > 0.
   int warmup = 0, t_max = 0;
   float start_factor = 1.0f, eta_min = 0.0f;
@@ -74,14 +75,22 @@ std::vector<Config> cases() {
        .step_size = 6, .gamma = 0.5f},
       {.name = "adam-step-accumulate-2", .optimizer = "adam", .lr = 0.02f, .step_size = 5,
        .gamma = 0.3f, .accumulation = 2},
+      {.name = "rmsprop", .optimizer = "rmsprop", .lr = 0.01f},
+      // An eps near sqrt(v) checks where it is added, and keeps elements with
+      // tiny gradients from scaling their relative error up to a step near 1.
+      {.name = "rmsprop-centered-momentum-weight-decay", .optimizer = "rmsprop", .lr = 0.005f,
+       .eps = 1e-3f, .weight_decay = 0.01f, .momentum = 0.9f, .centered = true},
+      {.name = "rmsprop-step-clip-accumulate-2", .optimizer = "rmsprop", .lr = 0.01f,
+       .step_size = 6, .gamma = 0.5f, .max_grad_norm = 0.5f, .accumulation = 2},
   };
 }
 
 void describe(std::ostream &out, const Config &c) {
   out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\""
       << c.optimizer << "\",\"lr\":" << c.lr << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
-      << ",\"eps\":" << c.eps << ",\"weight_decay\":" << c.weight_decay
+      << ",\"alpha\":" << c.alpha << ",\"eps\":" << c.eps << ",\"weight_decay\":" << c.weight_decay
       << ",\"momentum\":" << c.momentum << ",\"nesterov\":" << (c.nesterov ? "true" : "false")
+      << ",\"centered\":" << (c.centered ? "true" : "false")
       << ",\"warmup\":" << c.warmup << ",\"t_max\":" << c.t_max
       << ",\"start_factor\":" << c.start_factor << ",\"eta_min\":" << c.eta_min
       << ",\"step_size\":" << c.step_size << ",\"gamma\":" << c.gamma
@@ -201,6 +210,7 @@ public:
     float *lr = nullptr;
     nn::Adam *adam = nullptr;
     nn::SGD *sgd = nullptr;
+    nn::RMSprop *rmsprop = nullptr;
     if (c.optimizer == "sgd") {
       auto created = std::make_unique<nn::SGD>(parameters, c.lr, c.momentum, c.weight_decay,
                                                c.nesterov);
@@ -218,6 +228,12 @@ public:
       lr = &created->lr;
       adam = created.get();
       optimizer = std::move(created);
+    } else if (c.optimizer == "rmsprop") {
+      auto created = std::make_unique<nn::RMSprop>(parameters, c.lr, c.alpha, c.eps,
+                                                   c.weight_decay, c.momentum, c.centered);
+      lr = &created->lr;
+      rmsprop = created.get();
+      optimizer = std::move(created);
     } else throw std::invalid_argument("unknown optimizer: " + c.optimizer);
     optimizer->max_grad_norm = c.max_grad_norm;
     optimizer->accumulation_steps = c.accumulation;
@@ -229,6 +245,13 @@ public:
       if (adam) {
         state.emplace_back("exp_avg." + names[i], adam->exp_avg()[i]);
         state.emplace_back("exp_avg_sq." + names[i], adam->exp_avg_sq()[i]);
+      }
+      if (rmsprop) {
+        state.emplace_back("square_avg." + names[i], rmsprop->square_avg()[i]);
+        if (!rmsprop->momentum_buffer().empty())
+          state.emplace_back("momentum_buffer." + names[i], rmsprop->momentum_buffer()[i]);
+        if (!rmsprop->grad_avg().empty())
+          state.emplace_back("grad_avg." + names[i], rmsprop->grad_avg()[i]);
       }
     }
 
@@ -328,13 +351,38 @@ Trajectory formula(const Config &c) {
   const std::vector<std::string> names{"p", "q"};
   std::vector<std::vector<float>> p{uniform(0x61u, linear_p, 0.5f),
                                     uniform(0x62u, linear_q, 0.5f)};
+  // RMSprop keeps its square average in v and its centered average in m.
   auto m = p, v = p, b = p, sums = p;
   for (auto *moments : {&m, &v, &b, &sums})
     for (auto &values : *moments) std::fill(values.begin(), values.end(), 0.0f);
-  const bool adam = c.optimizer != "sgd";
+  const bool adam = c.optimizer == "adam" || c.optimizer == "adamw";
+  const bool rmsprop = c.optimizer == "rmsprop";
   int t = 0;
   Trajectory result;
   result.calls = calls;
+  auto record = [&](int call, float lr) {
+    result.at("lr", {}).rows.push_back({lr});
+    for (size_t k = 0; k < p.size(); ++k) {
+      const std::vector<int> shape{int(p[k].size())};
+      result.at(names[k], shape).rows.push_back(p[k]);
+      if (!adam && c.momentum != 0.0f)
+        result.at("momentum_buffer." + names[k], shape).rows.push_back(b[k]);
+      if (adam) {
+        result.at("exp_avg." + names[k], shape).rows.push_back(m[k]);
+        result.at("exp_avg_sq." + names[k], shape).rows.push_back(v[k]);
+      }
+      if (rmsprop) {
+        result.at("square_avg." + names[k], shape).rows.push_back(v[k]);
+        if (c.centered) result.at("grad_avg." + names[k], shape).rows.push_back(m[k]);
+      }
+    }
+    if (adam) result.at("step", {}).rows.push_back({float(t)});
+    if (c.accumulation > 1) {
+      for (size_t k = 0; k < p.size(); ++k)
+        result.at("grad." + names[k], {int(p[k].size())}).rows.push_back(sums[k]);
+      result.at("microsteps", {}).rows.push_back({float((call + 1) % c.accumulation)});
+    }
+  };
   for (int call = 0; call < calls; ++call) {
     const auto input = inputs.begin() + size_t(call) * (linear_p + linear_q);
     std::vector<std::vector<float>> g{{input, input + linear_p},
@@ -342,23 +390,10 @@ Trajectory formula(const Config &c) {
     // The update sees the earlier sum plus this call's gradient.
     for (size_t k = 0; k < g.size(); ++k)
       for (size_t i = 0; i < g[k].size(); ++i) g[k][i] = sums[k][i] + g[k][i];
-    const bool update = (call + 1) % c.accumulation == 0;
-    if (!update) {
+    const float lr = learning_rate(c, call / c.accumulation);
+    if ((call + 1) % c.accumulation != 0) {
       sums = g;
-      result.at("lr", {}).rows.push_back({learning_rate(c, call / c.accumulation)});
-      for (size_t k = 0; k < p.size(); ++k) {
-        result.at(names[k], {int(p[k].size())}).rows.push_back(p[k]);
-        if (!adam && c.momentum != 0.0f)
-          result.at("momentum_buffer." + names[k], {int(p[k].size())}).rows.push_back(b[k]);
-        if (adam) {
-          result.at("exp_avg." + names[k], {int(p[k].size())}).rows.push_back(m[k]);
-          result.at("exp_avg_sq." + names[k], {int(p[k].size())}).rows.push_back(v[k]);
-        }
-      }
-      if (adam) result.at("step", {}).rows.push_back({float(t)});
-      for (size_t k = 0; k < p.size(); ++k)
-        result.at("grad." + names[k], {int(p[k].size())}).rows.push_back(sums[k]);
-      result.at("microsteps", {}).rows.push_back({float((call + 1) % c.accumulation)});
+      record(call, lr);
       continue;
     }
     for (auto &values : sums) std::fill(values.begin(), values.end(), 0.0f);
@@ -376,45 +411,46 @@ Trajectory formula(const Config &c) {
       for (auto &values : g)
         for (float &value : values) value = value * scale;
     }
-    const float lr = learning_rate(c, call / c.accumulation);
     if (adam) ++t;
     const float c1 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b1), t)));
     const float c2 = static_cast<float>(1.0 / (1.0 - std::pow(double(c.b2), t)));
     for (size_t k = 0; k < p.size(); ++k)
       for (size_t i = 0; i < p[k].size(); ++i) {
-        if (!adam) {
-          // torch.optim.SGD: d = g + wd * p; b = mu * b + d; d = b, or d + mu * b.
-          float d = c.weight_decay != 0.0f ? g[k][i] + p[k][i] * c.weight_decay : g[k][i];
+        // SGD and RMSprop add coupled weight decay to the gradient.
+        const float d = !adam && c.weight_decay != 0.0f ? g[k][i] + p[k][i] * c.weight_decay
+                                                        : g[k][i];
+        if (adam) {
+          m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
+          v[k][i] = v[k][i] * c.b2 + g[k][i] * g[k][i] * (1.0f - c.b2);
+          // AdamW decays first: p * (1 - lr * weight_decay).
+          const float decayed = c.optimizer == "adamw" && c.weight_decay != 0.0f
+                                    ? p[k][i] * (1.0f - lr * c.weight_decay) : p[k][i];
+          p[k][i] = decayed - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
+        } else if (rmsprop) {
+          v[k][i] = v[k][i] * c.alpha + (1.0f - c.alpha) * d * d;
+          float s = v[k][i];
+          if (c.centered) {
+            m[k][i] = m[k][i] * c.alpha + d * (1.0f - c.alpha);
+            s = s - m[k][i] * m[k][i];
+          }
+          const float denominator = std::sqrt(s) + c.eps;
+          if (c.momentum != 0.0f) {
+            b[k][i] = b[k][i] * c.momentum + d / denominator;
+            p[k][i] = p[k][i] - lr * b[k][i];
+          } else {
+            p[k][i] = p[k][i] - lr * d / denominator;
+          }
+        } else {
+          // torch.optim.SGD: b = mu * b + d; d = b, or d + mu * b.
+          float step = d;
           if (c.momentum != 0.0f) {
             b[k][i] = b[k][i] * c.momentum + d;
-            d = c.nesterov ? d + b[k][i] * c.momentum : b[k][i];
+            step = c.nesterov ? d + b[k][i] * c.momentum : b[k][i];
           }
-          p[k][i] = p[k][i] - d * lr;
-          continue;
+          p[k][i] = p[k][i] - step * lr;
         }
-        m[k][i] = m[k][i] * c.b1 + g[k][i] * (1.0f - c.b1);
-        v[k][i] = v[k][i] * c.b2 + g[k][i] * g[k][i] * (1.0f - c.b2);
-        // AdamW decays first: p * (1 - lr * weight_decay).
-        const float decayed = c.optimizer == "adamw" && c.weight_decay != 0.0f
-                                  ? p[k][i] * (1.0f - lr * c.weight_decay) : p[k][i];
-        p[k][i] = decayed - lr * (m[k][i] * c1) / (std::sqrt(v[k][i] * c2) + c.eps);
       }
-    result.at("lr", {}).rows.push_back({lr});
-    for (size_t k = 0; k < p.size(); ++k) {
-      result.at(names[k], {int(p[k].size())}).rows.push_back(p[k]);
-      if (!adam && c.momentum != 0.0f)
-        result.at("momentum_buffer." + names[k], {int(p[k].size())}).rows.push_back(b[k]);
-      if (adam) {
-        result.at("exp_avg." + names[k], {int(p[k].size())}).rows.push_back(m[k]);
-        result.at("exp_avg_sq." + names[k], {int(p[k].size())}).rows.push_back(v[k]);
-      }
-    }
-    if (adam) result.at("step", {}).rows.push_back({float(t)});
-    if (c.accumulation > 1) {
-      for (size_t k = 0; k < p.size(); ++k)
-        result.at("grad." + names[k], {int(p[k].size())}).rows.push_back(sums[k]);
-      result.at("microsteps", {}).rows.push_back({0.0f});
-    }
+    record(call, lr);
   }
   return result;
 }
@@ -522,6 +558,22 @@ void exact_sgd(const Trainer &trainer, const std::string &device) {
                                  "infinite momentum");
   rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, -1.0f); }, "negative SGD weight_decay");
   rejects<std::invalid_argument>([&] { nn::SGD(p, 0.1f, 0.0f, 0.0f, true); }, "Nesterov without momentum");
+}
+
+void exact_rmsprop() {
+  const std::vector<TensorPtr> p{tensor({1}, {1.0f})};
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, -0.5f); }, "negative RMSprop alpha");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, nan); }, "NaN RMSprop alpha");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, -1e-8f); }, "negative RMSprop eps");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, inf); }, "infinite RMSprop eps");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, 1e-8f, -1.0f); },
+                                 "negative RMSprop weight_decay");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, 1e-8f, 0.0f, -0.5f); },
+                                 "negative RMSprop momentum");
+  rejects<std::invalid_argument>([&] { nn::RMSprop(p, 0.01f, 0.99f, 1e-8f, 0.0f, inf); },
+                                 "infinite RMSprop momentum");
 }
 
 void exact_accumulation(const Trainer &trainer, const std::string &device) {
@@ -704,6 +756,7 @@ int main(int argc, char **argv) {
     exact_clipping(trainer, device);
     exact_adamw(trainer, device);
     exact_sgd(trainer, device);
+    exact_rmsprop();
     exact_accumulation(trainer, device);
     if (!cuda) fs::remove_all(root);
     std::cout << "Optimizer trajectories: " << checks << " exact checks passed (" << device << ")\n";

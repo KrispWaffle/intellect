@@ -59,6 +59,12 @@ def optimizer(torch, config, parameters):
         return torch.optim.AdamW(parameters, lr=float32(config["lr"]),
                                  betas=(float32(config["b1"]), float32(config["b2"])), eps=float32(config["eps"]),
                                  weight_decay=float32(config["weight_decay"]), foreach=False, fused=False)
+    if config["optimizer"] == "rmsprop":
+        # RMSprop has no fused implementation.
+        return torch.optim.RMSprop(parameters, lr=float32(config["lr"]), alpha=float32(config["alpha"]),
+                                   eps=float32(config["eps"]), weight_decay=float32(config["weight_decay"]),
+                                   momentum=float32(config["momentum"]), centered=config["centered"],
+                                   foreach=False)
     raise ValueError(f"unknown optimizer: {config['optimizer']}")
 
 
@@ -115,7 +121,7 @@ def reference(torch, meta, directory):
                     expected[f"grad.{name}"].append(grad.detach().clone())
                 expected[name].append(parameter.detach().clone())
                 state = optim.state[parameter]
-                for key in ("exp_avg", "exp_avg_sq", "momentum_buffer"):
+                for key in ("exp_avg", "exp_avg_sq", "momentum_buffer", "square_avg", "grad_avg"):
                     if f"{key}.{name}" in expected:
                         # Before the first update PyTorch has no state; intellect's starts at zero.
                         value = state[key] if key in state else torch.zeros_like(parameter)
@@ -142,9 +148,11 @@ def compare(torch, meta, directory, rtol, atol, loss_atol):
             raise ValueError(f"{name}: shape {list(actual.shape)} versus PyTorch {list(reference_rows.shape)}")
         if not torch.isfinite(actual).all():
             raise ValueError(f"{name}: nonfinite intellect values")
-        tolerance = loss_atol if name == "loss" else atol
         error = (actual.double() - reference_rows.double()).abs()
         magnitude = reference_rows.double().abs()
+        # atol is relative to a series of magnitude at most 1. RMSprop's momentum
+        # buffers sum normalized steps near 10, whose float32 spacing alone exceeds it.
+        tolerance = loss_atol if name == "loss" else atol * max(1.0, magnitude.max().item())
         for step in range(meta["calls"]):
             e, m = error[step].reshape(-1), magnitude[step].reshape(-1)
             row = per_step[step]
