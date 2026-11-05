@@ -1815,7 +1815,8 @@ class FreshnessTests(unittest.TestCase):
         cache += 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n'
         self.write('build/CMakeCache.txt', cache, self.before)
         self.exe.unlink()
-        self.exe = self.build / 'examples/Release/cuda_bench.exe'
+        # The capture looks for the host's executable name in the config directory.
+        self.exe = self.build / 'examples/Release' / self.exe.name
         self.library = self.build / 'Release/intellect_core.lib'
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
