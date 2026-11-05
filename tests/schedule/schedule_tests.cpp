@@ -1379,6 +1379,22 @@ static void row_fusion() {
           generate_cuda(deep, "rows").launches.size() == 1, "20000-operation chain in a row group");
   }
 
+  // A [5,128] row sum feeding a [5,256] softmax is not one group. Only the
+  // reduction whose operand shape differs from the softmax's latest reduction
+  // is stored, so the softmax stays one row group that reads the stored sum.
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    auto wide = input({5, 256}), narrow_rows = input({5, 128});
+    auto meeting = plan(nn::softmax(wide + sum(narrow_rows, {1}, true)), genType::CUDA, mode);
+    std::unordered_set<const IOp *> materialized;
+    for (const auto &stage : meeting.stages) materialized.insert(stage.value.get());
+    const auto group = row_group(meeting.root, materialized);
+    check(meeting.stages.size() == 2 && row_stages(meeting) == 1 && meeting.stages[0].compute &&
+          meeting.stages[0].compute->op == Op::REDUCE &&
+          meeting.stages[0].compute->src[0]->shape == std::vector<int>({5, 128}) && group &&
+          group->reductions.size() == 2 && group->shape == std::vector<int>({5, 256}),
+          "a softmax keeps its row group beside a narrower row sum");
+  }
+
   // Legality is checked independently of selection, for both row kinds.
   const auto selected = plan(cases[0].root, genType::CUDA, ScheduleMode::Default);
   IOpPtr reduction;

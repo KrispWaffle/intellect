@@ -278,10 +278,13 @@ source grow with the square of its reductions: a legal group with more than
 four (`cuda_row_max_reductions`) stores its earliest reduction in dependency
 order until it fits. Norm, softmax, log-softmax and `logsumexp` need two, so
 three stacked norms and a softmax keep the last norm and the softmax. A stage
-that is not a legal group stores its reductions again, or yields a
-[prologue](#reduction-prologues), and the graph is partitioned again until every
-stage passes. A reduction that another stage also reads is stored and read from
-its buffer, as in training graphs whose backward pass reuses the forward mean.
+that is not a legal group yields a [prologue](#reduction-prologues) when that
+forms a group, and otherwise stores the reductions whose operand shape differs
+from that of its latest reduction in graph order, such as a `[R,128]` row sum
+added into a `[R,256]` softmax, or all of its reductions when none differs. The
+graph is partitioned again until every stage passes. A reduction that another
+stage also reads is stored and read from its buffer, as in training graphs
+whose backward pass reuses the forward mean.
 
 A row stage launches one block per row with `reduction_chunk` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For

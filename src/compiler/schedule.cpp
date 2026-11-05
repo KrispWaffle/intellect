@@ -871,8 +871,9 @@ struct Partition {
 // cuda_row_max_reductions stores its earliest reduction. A stage that
 // evaluates some but is not a legal row group either stores a prologue's
 // operand, when that operand alone is a row group of two or more reductions,
-// or materializes them again. The graph is partitioned again until every
-// stage passes; both sets only shrink.
+// or materializes the reductions whose operand shape differs from that of
+// its latest reduction in graph order, or all of them when none differs. The
+// graph is partitioned again until every stage passes; both sets only shrink.
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
@@ -881,10 +882,13 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     return result;
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
   auto prologues = fusions.prologues;
+  std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
   if (backend == genType::CUDA)
-    for (const auto &node : graph.order)
-      if (row_reduction(*node))
-        result.rows.insert(node.get());
+    for (size_t i = 0; i < graph.order.size(); i++)
+      if (row_reduction(*graph.order[i])) {
+        result.rows.insert(graph.order[i].get());
+        position.emplace(graph.order[i].get(), i);
+      }
   auto inline_rows = [&](const RowGroup &group) {
     return std::all_of(group.reductions.begin(), group.reductions.end(),
                        [&](const IOpPtr &reduce) { return result.rows.count(reduce.get()) != 0; });
@@ -930,9 +934,20 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
           yielded = true;
         }
       }
-      if (!yielded)
+      if (!yielded) {
+        const IOp *latest = *std::max_element(
+            rows.begin(), rows.end(),
+            [&](const IOp *a, const IOp *b) { return position.at(a) < position.at(b); });
+        bool differs = false;
         for (const auto *reduce : rows)
-          result.rows.erase(reduce);
+          if (reduce->src[0]->shape != latest->src[0]->shape) {
+            result.rows.erase(reduce);
+            differs = true;
+          }
+        if (!differs)
+          for (const auto *reduce : rows)
+            result.rows.erase(reduce);
+      }
       changed = true;
     }
     if (!changed)
