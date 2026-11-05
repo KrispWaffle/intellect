@@ -539,6 +539,61 @@ and a header length past the end of the file. It ignores `__metadata__`, which
 `save` never writes. These are `std::invalid_argument`; a file that cannot be
 opened, read or written throws `std::runtime_error`.
 
+### Optimizer state
+
+`optim.state_dict()` and `optim.load_state_dict(dict)` save and restore a
+built-in `SGD`, `Adam` or `AdamW`. The keys are `torch.optim`'s
+`state_dict()` for one parameter group, flattened with dots, where `i` is a
+parameter's position in the optimizer's list:
+
+| optimizer | `state.<i>.*` | `param_groups.0.*` |
+|---|---|---|
+| `Adam`, `AdamW` | `step` (rank 0), `exp_avg`, `exp_avg_sq` | `lr`, `betas` (`[2]`), `eps`, `weight_decay` (0 for `Adam`) |
+| `SGD` | `momentum_buffer`, when momentum is nonzero | `lr`, `momentum`, `dampening` (always 0), `weight_decay`, `nesterov` (0 or 1) |
+
+A checkpoint is the model's dict and the optimizer's dict:
+
+```cpp
+nn::save(model.state_dict(), "model.safetensors");
+nn::save(optim.state_dict(), "optim.safetensors");
+// Later, with the same model and optimizer settings:
+model.load_state_dict(nn::load("model.safetensors"));
+optim.load_state_dict(nn::load("optim.safetensors"));
+```
+
+Training resumed from it continues bit for bit like a run that never stopped,
+with `Optimizer::compile` or `compile_resident`, and steps compiled before the
+load train from the loaded values. `nn.module` checks this for every optimizer.
+Where intellect differs from PyTorch:
+
+- `state_dict()` always returns the full state: before the first update the
+  step count is 0 and the buffers are zero, where PyTorch has no state entries.
+  It returns copies, so later steps do not change a saved dict.
+- `load_state_dict()` accepts a dict without `state.*` keys, which PyTorch
+  saves before the first step, as fresh state. A dict with some but not all
+  state keys throws `std::invalid_argument`, as do a different parameter count
+  among the state keys, a shape mismatch, step counts that differ between
+  parameters or are not nonnegative integers, and missing or unexpected keys.
+  A dict without state holds nothing that depends on the parameter count.
+- It restores `lr`, as PyTorch does. The other hyperparameters are compiled
+  into the kernels, so a value different from the optimizer's throws
+  `std::invalid_argument` naming the key, where PyTorch overwrites it. Build the
+  optimizer with the saved settings.
+- It checks the whole dict before it copies anything into the existing state
+  arrays, so after a throw the state is unchanged.
+- Both throw `std::logic_error` while gradients are accumulating
+  (`microsteps() != 0`). The accumulated sums are not part of the state, as
+  PyTorch keeps them in `.grad`; save after the update.
+- Custom subclasses of `nn::Optimizer` throw `std::logic_error`.
+
+During a resident session, call `download_state()` before saving. An optimizer
+`state_dict()` after a resident step without it throws `std::logic_error`; the
+model's `state_dict()` cannot tell and returns the host parameters from the
+last checkpoint. Loading during a session replaces the host arrays and the
+host checkpoint's step count; call `upload_state()` to train from them. Until
+then the session keeps training from its own state, and the optimizer's
+`state_dict()` throws.
+
 ## Examples
 
 The [examples](https://github.com/KrispWaffle/intellect/tree/main/examples) directory has complete programs that use the

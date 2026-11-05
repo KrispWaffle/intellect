@@ -1,11 +1,14 @@
-// Exact checks (tolerance 0) for modules, state dicts and their safetensors files.
+// Exact checks (tolerance 0) for modules, model and optimizer state dicts, and
+// their safetensors files.
 #include "intellect.hpp"
 #include "support/check.hpp"
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <algorithm>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -382,6 +385,351 @@ void strict_and_atomic_loads() {
     same_bits(model->state_dict().at(key)->values(), other->state_dict().at(key)->values(),
               "non-strict load copies " + key);
 }
+
+// The optimizer cases of the resume checks and the PyTorch cross-check.
+struct Config {
+  std::string name, optimizer;
+  float lr, momentum = 0, weight_decay = 0;
+  bool nesterov = false;
+  float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+};
+
+const std::vector<Config> &configs() {
+  static const std::vector<Config> all{
+      {"sgd_momentum", "sgd", 0.1f, 0.9f, 0.01f},
+      {"sgd_nesterov", "sgd", 0.1f, 0.9f, 0.0f, true},
+      {"adam", "adam", 0.01f},
+      {"adamw", "adamw", 0.01f, 0.0f, 0.1f},
+  };
+  return all;
+}
+
+std::unique_ptr<nn::Optimizer> make(const Config &c, std::vector<TensorPtr> parameters) {
+  if (c.optimizer == "sgd")
+    return std::make_unique<nn::SGD>(std::move(parameters), c.lr, c.momentum, c.weight_decay, c.nesterov);
+  if (c.optimizer == "adam")
+    return std::make_unique<nn::Adam>(std::move(parameters), c.lr, c.b1, c.b2, c.eps);
+  return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, c.b1, c.b2, c.eps, c.weight_decay);
+}
+
+// A classifier, its optimizer and its loss on a batch that feed() fills.
+struct Session {
+  std::unique_ptr<nn::Sequential> model;
+  std::unique_ptr<nn::Optimizer> optim;
+  TensorPtr x = zeros({rows, 4}), y = zeros({rows});
+  TensorPtr loss;
+
+  Session(const Config &c, std::uint64_t seed)
+      : model(classifier(seed)), optim(make(c, model->parameters())),
+        loss(nn::sparse_categorical_crossentropy(model->forward(x), y)) {}
+
+  void feed(int step) const {
+    const auto [inputs, labels] = batch(step);
+    std::copy(inputs.begin(), inputs.end(), x->values().begin());
+    std::copy(labels.begin(), labels.end(), y->values().begin());
+  }
+  // The losses of batches [first, last).
+  template <class Step> std::vector<float> train(Step &step, int first, int last) const {
+    std::vector<float> losses;
+    for (int i = first; i < last; ++i) {
+      feed(i);
+      losses.push_back(step());
+    }
+    return losses;
+  }
+  void save(const fs::path &prefix) const {
+    nn::save(model->state_dict(), prefix.string() + ".model.safetensors");
+    nn::save(optim->state_dict(), prefix.string() + ".optim.safetensors");
+  }
+  void load(const fs::path &prefix) const {
+    model->load_state_dict(nn::load(prefix.string() + ".model.safetensors"));
+    optim->load_state_dict(nn::load(prefix.string() + ".optim.safetensors"));
+  }
+};
+
+void same_state(const Session &a, const Session &b, const std::string &what) {
+  same_dicts(a.model->state_dict(), b.model->state_dict(), what + ": model");
+  same_dicts(a.optim->state_dict(), b.optim->state_dict(), what + ": optimizer");
+}
+
+std::vector<float> joined(std::vector<float> a, const std::vector<float> &b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+constexpr int before_save = 3, after_save = 3;
+
+void resume_host_exactly() {
+  for (const auto &c : configs()) {
+    Session whole(c, 41);
+    auto whole_step = whole.optim->compile(whole.loss, options);
+    const auto expected = whole.train(whole_step, 0, before_save + after_save);
+
+    Session first(c, 41);
+    auto first_step = first.optim->compile(first.loss, options);
+    const auto losses = first.train(first_step, 0, before_save);
+    first.save(files / (c.name + ".host"));
+    Session resumed(c, 42);
+    auto resumed_step = resumed.optim->compile(resumed.loss, options);
+    resumed.load(files / (c.name + ".host"));
+    const auto rest = resumed.train(resumed_step, before_save, before_save + after_save);
+    same_bits(joined(losses, rest), expected, c.name + " host losses across a checkpoint");
+    same_state(resumed, whole, c.name + " host state across a checkpoint");
+  }
+}
+
+void resume_resident_exactly() {
+  for (const auto &c : configs()) {
+    Session whole(c, 51);
+    std::vector<float> expected;
+    {
+      auto step = nn::compile_resident(*whole.optim, whole.loss, options);
+      expected = whole.train(step, 0, before_save + after_save);
+      step.download_state();
+    }
+    Session first(c, 51);
+    std::vector<float> losses;
+    {
+      auto step = nn::compile_resident(*first.optim, first.loss, options);
+      losses = first.train(step, 0, before_save);
+      rejects_exactly<std::logic_error>([&] { first.optim->state_dict(); },
+                                        c.name + " saving resident state before download_state()", "Optimizer:");
+      step.download_state();
+      first.save(files / (c.name + ".resident"));
+    }
+    Session resumed(c, 52);
+    resumed.load(files / (c.name + ".resident"));
+    std::vector<float> rest;
+    {
+      auto step = nn::compile_resident(*resumed.optim, resumed.loss, options);
+      rest = resumed.train(step, before_save, before_save + after_save);
+      step.download_state();
+    }
+    same_bits(joined(losses, rest), expected, c.name + " resident losses across a checkpoint");
+    same_state(resumed, whole, c.name + " resident state across a checkpoint");
+
+    Session live(c, 53);
+    {
+      auto step = nn::compile_resident(*live.optim, live.loss, options);
+      live.train(step, 0, 2);
+      step.download_state();
+      live.load(files / (c.name + ".resident"));
+      rejects_exactly<std::logic_error>([&] { live.optim->state_dict(); },
+                                        c.name + " saving a load before upload_state()", "Optimizer:");
+      step.upload_state();
+      same_bits(live.train(step, before_save, before_save + after_save), rest,
+                c.name + " losses after a load into a live session and upload_state()");
+      step.download_state();
+    }
+    same_state(live, whole, c.name + " state after a load into a live session");
+  }
+}
+
+// The host checkpoint of a resident session can hold a partial gradient sum
+// while the device has finished that update; a load must clear it.
+void resident_load_over_partial_accumulation() {
+  const auto &c = configs()[0];
+  Session source(c, 55);
+  auto source_step = source.optim->compile(source.loss, options);
+  source.train(source_step, 0, 2);
+  source.save(files / "accumulation");
+  Session reference(c, 56), loaded(c, 57);
+  reference.optim->accumulation_steps = loaded.optim->accumulation_steps = 2;
+  reference.load(files / "accumulation");
+  std::vector<float> expected;
+  {
+    auto step = nn::compile_resident(*reference.optim, reference.loss, options);
+    expected = reference.train(step, 2, 6);
+    step.download_state();
+  }
+  {
+    auto step = nn::compile_resident(*loaded.optim, loaded.loss, options);
+    loaded.train(step, 0, 1);
+    step.download_state();
+    loaded.train(step, 1, 2);
+    loaded.load(files / "accumulation");
+    step.upload_state();
+    same_bits(loaded.train(step, 2, 6), expected, "a load clears the checkpoint's partial gradient sum");
+    step.download_state();
+  }
+  same_state(loaded, reference, "state after loading over a partial sum");
+}
+
+std::vector<std::string> sorted(std::vector<std::string> names) {
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+void optimizer_dict_format() {
+  Session adam(configs()[2], 61);
+  auto step = adam.optim->compile(adam.loss, options);
+  const auto fresh = adam.optim->state_dict();
+  std::vector<std::string> expected{"param_groups.0.lr", "param_groups.0.betas", "param_groups.0.eps",
+                                    "param_groups.0.weight_decay"};
+  for (int i = 0; i < 4; ++i)
+    for (const std::string name : {"step", "exp_avg", "exp_avg_sq"})
+      expected.push_back("state." + std::to_string(i) + "." + name);
+  check(keys(fresh) == sorted(expected), "Adam's flattened torch.optim keys");
+  for (int i = 0; i < 4; ++i) {
+    const auto prefix = "state." + std::to_string(i) + ".";
+    same_bits(fresh.at(prefix + "step")->values(), std::vector<float>{0}, "step 0 before the first update");
+    check(fresh.at(prefix + "step")->shape.empty(), "the step is rank 0");
+    for (const std::string name : {"exp_avg", "exp_avg_sq"})
+      same_bits(fresh.at(prefix + name)->values(), std::vector<float>(fresh.at(prefix + name)->values().size(), 0.0f),
+                "zero moments before the first update");
+  }
+  same_bits(fresh.at("param_groups.0.betas")->values(), std::vector<float>{0.9f, 0.999f}, "betas");
+  same_bits(fresh.at("param_groups.0.eps")->values(), std::vector<float>{1e-8f}, "eps");
+  same_bits(fresh.at("param_groups.0.lr")->values(), std::vector<float>{0.01f}, "lr");
+  same_bits(fresh.at("param_groups.0.weight_decay")->values(), std::vector<float>{0}, "Adam's weight decay");
+  adam.train(step, 0, 1);
+  const auto saved = adam.optim->state_dict(), at_save = snapshot(saved);
+  same_bits(saved.at("state.3.step")->values(), std::vector<float>{1}, "the step count after one update");
+  adam.train(step, 1, 2);
+  same_dicts(at_save, saved, "a saved dict holds copies that later updates leave alone");
+
+  Session adamw(configs()[3], 62);
+  same_bits(adamw.optim->state_dict().at("param_groups.0.weight_decay")->values(), std::vector<float>{0.1f},
+            "AdamW's weight decay");
+  Session nesterov(configs()[1], 63);
+  const auto sgd = nesterov.optim->state_dict();
+  expected = {"param_groups.0.lr", "param_groups.0.momentum", "param_groups.0.dampening",
+              "param_groups.0.weight_decay", "param_groups.0.nesterov"};
+  const auto groups = expected;
+  for (int i = 0; i < 4; ++i)
+    expected.push_back("state." + std::to_string(i) + ".momentum_buffer");
+  check(keys(sgd) == sorted(expected), "SGD's flattened torch.optim keys");
+  same_bits(sgd.at("param_groups.0.nesterov")->values(), std::vector<float>{1}, "nesterov is 1");
+  same_bits(sgd.at("param_groups.0.dampening")->values(), std::vector<float>{0}, "dampening is 0");
+  same_bits(sgd.at("param_groups.0.momentum")->values(), std::vector<float>{0.9f}, "momentum");
+  nn::SGD plain(nesterov.model->parameters(), 0.1f);
+  check(keys(plain.state_dict()) == sorted(groups), "SGD without momentum has no state");
+}
+
+// Loads `dict` into `optim`, which must reject it and keep the state `before`.
+void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::StateDict &dict,
+                   const std::string &what) {
+  rejects_exactly<std::invalid_argument>([&] { optim.load_state_dict(dict); }, what,
+                                         "Optimizer::load_state_dict:");
+  same_dicts(before, optim.state_dict(), what + " leaves the state unchanged");
+}
+
+nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
+  auto copy = snapshot(dict);
+  change(copy);
+  return copy;
+}
+
+void optimizer_load_rejections() {
+  Session s(configs()[2], 71);
+  auto step = s.optim->compile(s.loss, options);
+  s.train(step, 0, 1);
+  // The rejected dicts differ from the current state, so a load that copied
+  // before it finished checking would show.
+  const auto older = s.optim->state_dict();
+  s.train(step, 1, 2);
+  const auto before = s.optim->state_dict();
+  auto rejected = [&](const nn::StateDict &dict, const std::string &what) {
+    rejected_load(*s.optim, before, dict, what);
+  };
+  auto parameters = s.model->parameters();
+  parameters.pop_back();
+  rejected(nn::Adam(parameters, 0.01f).state_dict(), "a dict for three parameters");
+  parameters = s.model->parameters();
+  parameters.push_back(zeros({2}));
+  rejected(nn::Adam(parameters, 0.01f).state_dict(), "a dict for five parameters");
+  rejected(edited(older, [](auto &d) { d["state.2.exp_avg"] = zeros({3, 2}); }), "a state array of the wrong shape");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.betas"] = tensor({2}, {0.8f, 0.999f}); }),
+           "different betas");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.betas"] = scalar(0.9f); }), "betas of the wrong shape");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.eps"] = scalar(1e-7f); }), "a different eps");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.weight_decay"] = scalar(0.01f); }),
+           "a weight decay this Adam lacks");
+  rejected(edited(older, [](auto &d) { d["state.1.step"] = scalar(2); }), "unequal step counts");
+  for (float step_count : {2.5f, -1.0f, 3e9f})
+    rejected(edited(older, [&](auto &d) {
+               for (int i = 0; i < 4; ++i) d["state." + std::to_string(i) + ".step"] = scalar(step_count);
+             }),
+             "step " + std::to_string(step_count));
+  rejected(edited(older, [](auto &d) { d.erase("state.1.exp_avg_sq"); }), "partial state");
+  rejected(edited(older, [](auto &d) { d.erase("param_groups.0.eps"); }), "a missing hyperparameter");
+  rejected(edited(older, [](auto &d) { d["state.0.exp_avg"] = d["state.0.exp_avg"] + scalar(0); }),
+           "an expression value");
+  rejected(nn::SGD(s.model->parameters(), 0.01f, 0.9f).state_dict(), "an SGD dict into Adam");
+
+  auto &adam = static_cast<nn::Adam &>(*s.optim);
+  s.optim->load_state_dict(edited(older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); }));
+  check(adam.lr == 0.5f && adam.steps() == 1, "load_state_dict restores lr and the step count");
+  same_dicts(edited(older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); }), s.optim->state_dict(),
+             "load_state_dict restores every state array");
+
+  auto empty = before;
+  std::erase_if(empty, [](const auto &entry) { return entry.first.starts_with("state."); });
+  s.optim->load_state_dict(empty);
+  same_dicts(nn::Adam(s.model->parameters(), 0.01f).state_dict(), s.optim->state_dict(),
+             "a dict without state loads as fresh state");
+  check(adam.steps() == 0, "fresh state has step count 0");
+  Session fresh(configs()[2], 71);
+  fresh.model->load_state_dict(s.model->state_dict());
+  auto fresh_step = fresh.optim->compile(fresh.loss, options);
+  same_bits(s.train(step, 2, 4), fresh.train(fresh_step, 2, 4), "training from loaded fresh state");
+  same_state(s, fresh, "state after training from loaded fresh state");
+
+  Session g(configs()[1], 72);
+  auto sgd_step = g.optim->compile(g.loss, options);
+  g.train(sgd_step, 0, 1);
+  const auto sgd_older = g.optim->state_dict();
+  g.train(sgd_step, 1, 2);
+  const auto sgd_before = g.optim->state_dict();
+  auto sgd_rejected = [&](const std::string &key, float value) {
+    rejected_load(*g.optim, sgd_before, edited(sgd_older, [&](auto &d) { d[key] = scalar(value); }),
+                  "SGD with a different " + key);
+  };
+  sgd_rejected("param_groups.0.momentum", 0.8f);
+  sgd_rejected("param_groups.0.nesterov", 0.0f);
+  sgd_rejected("param_groups.0.dampening", 0.5f);
+  sgd_rejected("param_groups.0.weight_decay", 0.01f);
+  rejected_load(*g.optim, sgd_before, older, "an Adam dict into SGD");
+  auto sgd_empty = sgd_before;
+  std::erase_if(sgd_empty, [](const auto &entry) { return entry.first.starts_with("state."); });
+  g.optim->load_state_dict(sgd_empty);
+  for (const auto &buffer : static_cast<nn::SGD &>(*g.optim).momentum_buffer())
+    same_bits(buffer->values(), std::vector<float>(buffer->values().size(), 0.0f),
+              "a dict without state zeroes the momentum buffers");
+}
+
+class Plain : public nn::Optimizer {
+public:
+  using Optimizer::Optimizer;
+
+protected:
+  std::vector<Assignment> assignments(const TensorPtr &p, const TensorPtr &g) override {
+    return {{p, p - g}};
+  }
+};
+
+void optimizer_state_dict_timing() {
+  Session s(configs()[2], 81);
+  s.optim->accumulation_steps = 2;
+  auto step = s.optim->compile(s.loss, options);
+  const auto between = s.optim->state_dict();
+  s.train(step, 0, 1);
+  rejects_exactly<std::logic_error>([&] { s.optim->state_dict(); }, "saving mid-accumulation", "Optimizer:");
+  const auto partial = snapshot({{"sum", s.optim->accumulated_gradients().at(0)}});
+  rejects_exactly<std::logic_error>([&] { s.optim->load_state_dict(between); }, "loading mid-accumulation",
+                                    "Optimizer:");
+  check(s.optim->microsteps() == 1, "a rejected load keeps the microstep count");
+  same_dicts(partial, {{"sum", s.optim->accumulated_gradients()[0]}}, "a rejected load keeps the partial sum");
+  s.train(step, 1, 2);
+  same_bits(s.optim->state_dict().at("state.0.step")->values(), std::vector<float>{1},
+            "saving after the accumulated update");
+
+  Plain plain(s.model->parameters());
+  rejects_exactly<std::logic_error>([&] { plain.state_dict(); }, "a custom optimizer's state_dict", "Optimizer:");
+  rejects_exactly<std::logic_error>([&] { plain.load_state_dict({}); }, "a custom optimizer's load_state_dict",
+                                    "Optimizer:");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -410,6 +758,12 @@ int main(int argc, char **argv) {
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();
+    optimizer_dict_format();
+    optimizer_load_rejections();
+    optimizer_state_dict_timing();
+    resume_host_exactly();
+    resume_resident_exactly();
+    resident_load_over_partial_accumulation();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";
     return 0;

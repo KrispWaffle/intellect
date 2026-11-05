@@ -59,6 +59,12 @@ not just model parameters. Editing parameter values before `upload_state()` uses
 the existing checkpoint's moment arrays and step count; it does not create a new
 optimizer or reset its history.
 
+To save a session to files, call `download_state()`, then save the model's and
+the optimizer's `state_dict()`. Calling their `load_state_dict()` during a
+session edits the host arrays and replaces the checkpoint's step count, so
+`upload_state()` resumes training from the loaded state. See
+[optimizer state](api.md#optimizer-state).
+
 All state readbacks are staged before host arrays are modified. If an upload
 fails, retry `upload_state()` successfully before running another step. This
 explicit recovery rule prevents execution with a partly refreshed state.
