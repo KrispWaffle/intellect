@@ -23,6 +23,8 @@ _capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / '
 _capture = importlib.util.module_from_spec(_capture_spec)
 _capture_spec.loader.exec_module(_capture)
 
+# Every numeric_cases() name; the `unit` test keeps this file in sync with the C++ corpus.
+NUMERIC_CASES = frozenset((ROOT / 'tests/support/numeric_case_names.txt').read_text().split())
 CALL_TIMINGS = ('allocation_ms', 'upload_ms', 'gpu_ms', 'download_ms', 'wall_ms')
 SUMMARY_TIMINGS = ('reference_ms', 'codegen_ms', 'compile_wall_ms', 'nvrtc_ms', 'module_load_ms',
                    *('first_' + key for key in CALL_TIMINGS), *CALL_TIMINGS)
@@ -336,7 +338,7 @@ def validate(directory, *, require_manifest=False):
             assert abs(statistics.median(float(s[column]) for s in selected) - values[column]) < 2e-9
     if config['verify_corpus']:
         corpus = read_csv(directory / 'corpus.csv')
-        names = {r['case'] for r in corpus}
+        names = NUMERIC_CASES
         if version == 1:
             keys = {(r['case'], r['optimize'], r['mode']) for r in corpus}
             complete = {(name, optimize, mode) for name in names for optimize in ('0', '1') for mode in modes}
@@ -1055,12 +1057,18 @@ class ScheduleArtifactTests(ArtifactTests):
                         self.raw.append({'case': name, 'path': policy, 'mode': mode, 'sample': str(sample),
                             **{key: '0.1' for key in CALL_TIMINGS}, 'wall_ms': str(sample + 1),
                             'order': str((k - sample) % len(schedules))})
-                    for optimize in ('0', '1'):
+        # The corpus checks every numeric case, not the timed workloads above.
+        for name in sorted(NUMERIC_CASES):
+            for policy in schedules:
+                for optimize in ('0', '1'):
+                    for mode in ('allocate', 'reuse'):
                         self.corpus.append({'case': name, 'schedule': policy, 'optimize': optimize, 'mode': mode,
-                            'output_elements': str(elements(output)), 'checked_runs': '2',
-                            'tiled_stages': str(plan['tiled_stages']), 'correctness': 'passed'})
+                            'output_elements': '1', 'checked_runs': '2',
+                            'tiled_stages': str(int(policy == 'tile16' and name.startswith('matmul_'))),
+                            'correctness': 'passed'})
                         if self.version >= 3:
-                            self.corpus[-1]['reduction_stages'] = str(plan['reduction_stages'])
+                            reduced = policy in ('scalar32-reduction', 'staged32-reduction')
+                            self.corpus[-1]['reduction_stages'] = str(int(reduced and name.startswith('reduce_')))
         self.config['corpus_configurations'] = len(self.corpus)
 
     def check(self, change=None):
@@ -1158,6 +1166,10 @@ class ScheduleArtifactTests(ArtifactTests):
 
     def test_corpus_per_schedule(self):
         self.rejects('every schedule', lambda c, s, r, k: (k.pop(), c.__setitem__('corpus_configurations', len(k))))
+        def skip_family(c, s, r, k):
+            k[:] = [row for row in k if not row['case'].startswith('gather_')]
+            c['corpus_configurations'] = len(k)
+        self.rejects('every schedule', skip_family)
         baseline = next(i for i, x in enumerate(self.corpus) if x['schedule'] == 'baseline')
         self.rejects('baseline corpus', lambda c, s, r, k: k[baseline].__setitem__('tiled_stages', '1'))
         def untiled(c, s, r, k):

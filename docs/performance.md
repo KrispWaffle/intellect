@@ -905,6 +905,8 @@ three older policies; reduction schedules need `--schedule reductions` or an
 explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
 artifacts. `tools.benchmark_validator` runs the artifact and freshness controls
 without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
+The CUDA corpus must cover every name in `tests/support/numeric_case_names.txt`,
+not just the names its own rows contain.
 
 ### Saved captures and bare results
 

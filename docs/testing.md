@@ -188,7 +188,10 @@ that the helpers reject bad registrations and set the documented properties.
   program of their own. The
   library and this program build with `-Werror=switch` (MSVC `/we4062`), so a
   new `Op` fails the build until every renderer switch and `value_arity` name
-  it. This also generates the numeric test inputs as a CTest setup fixture.
+  it. It also checks that `tests/support/numeric_case_names.txt` lists exactly
+  the names `numeric_cases()` builds; add a new numeric case's name there. The
+  benchmark validator counts CUDA corpus coverage against that list. This also
+  generates the numeric test inputs as a CTest setup fixture.
 - `deep.array_chain`, `deep.scalar_chain`, `deep.shared_dag`,
   `deep.tensor_teardown`, `deep.iop_teardown`: isolated processes with
   300-second timeouts. Generation cases use 20000-step graphs, emit all three
