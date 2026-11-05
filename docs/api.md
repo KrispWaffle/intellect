@@ -435,15 +435,17 @@ for (int i = 0; i < steps; i++) {
 ```
 
 On the CPU with the C backend, the default, the step compiles as one program.
-The loss, the gradients and the updates share one forward pass. Each call copies the current host arrays into the program, runs it and
-copies the updated values back. With the LLVM or assembly backend, or on CUDA,
-the step is a set of single-output kernels instead: one for the loss, one per
-gradient, one for the clipping scale when clipping is on, and one per updated
-buffer (Adam has three per parameter, SGD with momentum two, and accumulation
-adds one gradient sum per parameter). Each gradient kernel recomputes the
-forward pass it needs. On every path, the step copies new values into the
-parameters only after it has computed every update, so each update reads the
-old state. The learning rate and Adam's bias corrections are scalar inputs.
+The loss, the gradients and the updates share one forward pass. Each call runs
+the program on the host arrays in place, without copying them, and writes the
+updated values back after the whole program has run. With the LLVM or
+assembly backend, or on CUDA, the step is a set of single-output kernels
+instead: one for the loss, one per gradient, one for the clipping scale when
+clipping is on, and one per updated buffer (Adam has three per parameter, SGD
+with momentum two, and accumulation adds one gradient sum per parameter).
+Each gradient kernel recomputes the forward pass it needs. On every path, the
+step copies new values into the parameters only after it has computed every
+update, so each update reads the old state. The learning rate and Adam's bias
+corrections are scalar inputs.
 Set `optim.lr` between calls to change the next update without recompiling,
 including with `compile_resident`.
 Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer state and may

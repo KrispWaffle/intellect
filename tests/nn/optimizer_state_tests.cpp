@@ -4,11 +4,15 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
 #include <type_traits>
 #include <unordered_set>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using nn::TensorPtr;
@@ -162,6 +166,39 @@ void empty_target_storage() {
   } restore{*p, std::get<float *>(p->data)};
   p->data = static_cast<float *>(nullptr);
   equal_bits({step()}, {0}, "zero-size targets do not require a storage pointer");
+}
+
+// Resident memory now, in bytes, or -1 without /proc/self/statm.
+long long resident_bytes() {
+#ifdef __linux__
+  std::ifstream statm("/proc/self/statm");
+  long long pages = 0, resident = 0;
+  if (statm >> pages >> resident)
+    return resident * sysconf(_SC_PAGESIZE);
+#endif
+  return -1;
+}
+
+// A CPU/C step reads its inputs in place, so gathering two rows of a large
+// table must not copy the table.
+void inputs_read_in_place() {
+  if (resident_bytes() < 0) {
+    std::cout << "in-place input check skipped (no /proc/self/statm)\n";
+    return;
+  }
+  const int rows = 1 << 23;
+  const long long table_bytes = 16LL * rows;
+  auto table = zeros({rows, 4});
+  std::fill(table->values().begin(), table->values().end(), 0.5f);
+  auto w = tensor({4}, {1, 2, 3, 4});
+  nn::SGD owner({w}, 0.125f);
+  const long long before = resident_bytes();
+  auto step = owner.compile(sum(gather(table, tensor({2}, {3, rows - 1.0f})) * w), options);
+  equal_bits({step()}, {10}, "the step reads the gathered rows");
+  equal_bits(values(w), {0.875f, 1.875f, 2.875f, 3.875f}, "and updates from them");
+  const long long grown = resident_bytes() - before;
+  check(grown < table_bytes / 4, "a step over a " + std::to_string(table_bytes >> 20) +
+                                     " MiB input grew resident memory by " + std::to_string(grown >> 20) + " MiB");
 }
 
 class HookedSGD : public nn::SGD {
@@ -350,6 +387,7 @@ int main(int argc, char **argv) {
     shared_recipes_and_steps();
     transactional_failure(options);
     empty_target_storage();
+    inputs_read_in_place();
     legacy_hooks();
     rejected_input_runs_no_hook(options);
     reentrant_hook();

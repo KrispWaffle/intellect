@@ -13,8 +13,8 @@ metadata for intermediate arrays without allocating unused host arrays.
 
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
-On CPU/C that step runs the same program, but copies every host array in and
-every updated target out on each call.
+On CPU/C that step runs the same program on the host arrays in place and
+writes every updated target back on each call.
 Existing single-output kernel source and binding metadata keep their meanings.
 
 ```cpp

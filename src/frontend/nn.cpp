@@ -484,32 +484,28 @@ struct TrainStep::Impl {
     std::shared_ptr<const Tensor> tensor;
     std::vector<int> shape;
   };
-  struct Target {
-    TensorPtr tensor;
-    std::vector<int> shape;
-    // Holds the new value until every update has been computed.
-    std::vector<float> next;
-  };
+  using Spans = std::span<const std::span<float>>;
   // CPU/C: the loss, gradients and updates are one program, so they share one
-  // forward pass. Each call copies the current host arrays in.
+  // forward pass. It reads the host arrays in place.
   struct Program {
     program_detail::ProgramExecutor executor;
-    // The plan's input values, in the order of Impl::reads.
-    std::vector<program_detail::ValueId> inputs;
-    size_t first_update;
-    float run(std::span<const std::span<float>> reads, std::vector<Target> &targets) {
-      std::vector<program_detail::ProgramUpload> uploads;
-      uploads.reserve(inputs.size());
+    // One per Impl::reads, in order; each call points them at its storage.
+    std::vector<program_detail::ProgramUpload> inputs;
+    // Produced values: the loss and each target's new value.
+    program_detail::ValueId loss;
+    std::vector<program_detail::ValueId> updates;
+    float run(Spans reads, Spans destinations) {
       for (size_t i = 0; i < inputs.size(); ++i)
-        uploads.push_back({inputs[i], reads[i]});
-      executor.upload_inputs(uploads);
-      executor.run();
-      const auto &results = executor.plan().results;
-      float loss = 0;
-      executor.download(results.front(), std::span<float>(&loss, 1));
-      for (size_t i = 0; i < targets.size(); ++i)
-        executor.download(results[first_update + i], targets[i].next);
-      return loss;
+        inputs[i].data = reads[i];
+      executor.run(inputs);
+      float value = 0;
+      executor.download(loss, std::span<float>(&value, 1));
+      // Straight into the targets: a CPU download cannot fail after a
+      // successful run, and no update is a host input that a later download
+      // would read after an earlier one overwrote it.
+      for (size_t i = 0; i < updates.size(); ++i)
+        executor.download(updates[i], destinations[i]);
+      return value;
     }
   };
   // Other backends: a kernel per output. Each gradient kernel recomputes the
@@ -518,19 +514,24 @@ struct TrainStep::Impl {
     Kernel loss;
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
     std::vector<Kernel> updates;
-    float run(std::span<const std::span<float>>, std::vector<Target> &targets) {
+    // Each new value, held until every update kernel has read the old state.
+    std::vector<std::vector<float>> next;
+    float run(Spans, Spans destinations) {
       const float value = loss.run().at(0);
       for (auto &[buffer, kernel] : materialized)
         kernel.run_into(buffer->values());
       for (size_t i = 0; i < updates.size(); ++i)
-        updates[i].run_into(targets[i].next);
+        updates[i].run_into(next[i]);
+      for (size_t i = 0; i < updates.size(); ++i)
+        std::copy(next[i].begin(), next[i].end(), destinations[i].begin());
       return value;
     }
   };
   std::shared_ptr<detail::StepState> state;
   // Every ARRAY the step reads: the program's inputs, or every kernel's.
   std::vector<Array> reads;
-  std::vector<Target> targets;
+  // Every ARRAY it writes, in recipe order.
+  std::vector<Array> targets;
   std::variant<Program, Kernels> executor;
 };
 
@@ -561,9 +562,7 @@ float TrainStep::operator()() {
   PendingUpdate pending{*state};
   state->prepare();
   const auto inputs = storage(reads), destinations = storage(targets);
-  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, targets); }, executor);
-  for (size_t i = 0; i < targets.size(); ++i)
-    std::copy(targets[i].next.begin(), targets[i].next.end(), destinations[i].begin());
+  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
   state->commit();
   return loss;
 }
@@ -686,22 +685,32 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                        options.backend.value_or(Backend::C) == Backend::C;
   auto recipe = detail::prepare_recipe(*this, loss, !program);
   using Impl = TrainStep::Impl;
-  std::vector<Impl::Target> targets;
-  for (const auto &[target, value] : recipe.updates)
-    targets.push_back({target, target->shape, std::vector<float>(target->numel)});
-  std::vector<Impl::Array> reads;
+  std::vector<Impl::Array> reads, targets;
+  for (const auto &update : recipe.updates)
+    targets.push_back({update.target, update.target->shape});
   auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
     if (program) {
-      auto plan = program_detail::plan_program(detail::program_roots(recipe),
-                                               program_detail::generate_options(options));
-      std::vector<program_detail::ValueId> inputs;
-      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+      using program_detail::ValueId;
+      const auto generate = program_detail::generate_options(options);
+      auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
+      std::vector<program_detail::ProgramUpload> inputs;
+      for (ValueId id = 0; id < plan.values.size(); ++id)
         if (plan.values[id].input) {
           reads.push_back({plan.values[id].input, plan.values[id].shape});
-          inputs.push_back(id);
+          inputs.push_back({id, {}});
         }
-      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options),
-                           std::move(inputs), 1 + recipe.gradients.size()};
+      // A result can be an input itself, which a program cannot download from
+      // borrowed storage.
+      auto produced = [&](ValueId id) {
+        return plan.values[id].input ? program_detail::append_program_copy(plan, id, generate) : id;
+      };
+      const ValueId loss = produced(plan.results.front());
+      std::vector<ValueId> updates;
+      for (size_t i = 0; i < recipe.updates.size(); ++i)
+        updates.push_back(produced(plan.results[1 + recipe.gradients.size() + i]));
+      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options, {},
+                                                           program_detail::InputStorage::Borrowed),
+                           std::move(inputs), loss, std::move(updates)};
     }
     std::unordered_set<const Tensor *> seen;
     auto compile = [&](const TensorPtr &output, const std::string &label) {
@@ -712,15 +721,17 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
           reads.push_back({binding.input, binding.shape});
       return kernel;
     };
-    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}};
+    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
       const auto &[buffer, value] = recipe.materialized[i];
       const std::string label = i < recipe.gradients.size()
                                     ? "param " + std::to_string(i) + " grad" : "gradient clip scale";
       kernels.materialized.emplace_back(buffer, compile(value, label));
     }
-    for (size_t i = 0; i < recipe.updates.size(); ++i)
+    for (size_t i = 0; i < recipe.updates.size(); ++i) {
       kernels.updates.push_back(compile(recipe.updates[i].value, recipe.update_labels[i]));
+      kernels.next.emplace_back(recipe.updates[i].target->numel);
+    }
     return kernels;
   }();
   detail::recipe_compiled(recipe);
