@@ -31,9 +31,10 @@ ctest --preset debug -R '^deep\.'            # by name
 
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
-target, which builds every test program and runs CTest. Test-only hooks in the
-library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
-stay next to the code they expose.
+target, which builds every test program and runs CTest with one job per
+physical core. Test-only hooks in the library, such as
+`INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`, stay next to the
+code they expose.
 
 `execution.cli_tools` exercises inspection IDs, kernel selection, passive
 profiling, and `doctor` through the real executable and compiled C++ fixtures.

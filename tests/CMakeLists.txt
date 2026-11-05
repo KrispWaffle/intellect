@@ -84,8 +84,11 @@ function(intellect_add_kernel_tests prefix program fixture artifacts)
     endforeach()
 endfunction()
 
+# Hardware tests share a resource lock, so they still run one at a time.
+cmake_host_system_information(RESULT intellect_check_jobs QUERY NUMBER_OF_PHYSICAL_CORES)
 add_custom_target(check
-    COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error -C "$<CONFIG>"
+    COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error
+        --parallel ${intellect_check_jobs} -C "$<CONFIG>"
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     USES_TERMINAL
     COMMENT "Running the test suite"
