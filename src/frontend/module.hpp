@@ -9,6 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -78,8 +79,9 @@ public:
 // 2.weight and 2.bias, as in PyTorch.
 class Sequential : public Module {
 public:
-  // A module with a unary forward, or a function such as relu, tanh or
-  // nn::silu, which takes an index but holds no parameters.
+  // A module with a unary forward, or any other unary callable, such as relu,
+  // tanh, nn::silu or a lambda. A callable takes an index but holds no
+  // parameters: tensors it captures are not registered.
   class Layer {
   public:
     template <std::derived_from<Module> M>
@@ -91,10 +93,16 @@ public:
         throw std::invalid_argument("Sequential: a layer is null");
       apply = [module](const TensorPtr &x) -> TensorPtr { return module->forward(x); };
     }
-    Layer(TensorPtr (*function)(const TensorPtr &)) : apply(function) {
-      if (!function)
+    template <class F>
+      requires std::is_invocable_r_v<TensorPtr, F &, const TensorPtr &>
+    Layer(F function) : apply(std::move(function)) {
+      if (!apply)
         throw std::invalid_argument("Sequential: a layer is null");
     }
+    // The template cannot deduce an overloaded name such as tanh; a pointer
+    // parameter picks the unary overload.
+    Layer(TensorPtr (*function)(const TensorPtr &))
+        : Layer(std::function<TensorPtr(const TensorPtr &)>(function)) {}
 
   private:
     friend class Sequential;

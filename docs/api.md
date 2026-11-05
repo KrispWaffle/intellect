@@ -492,10 +492,13 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `nn::manual_seed` repeats them but the values differ from PyTorch's.
   `in` 0 gives an empty weight and a zero bias.
 - `nn::Sequential{layers...}` applies its layers in order. A layer is a module
-  with a unary `forward`, held by `shared_ptr`, or a function such as `relu`,
-  `tanh`, `nn::silu` or `nn::sigmoid`. Every layer takes the next index, so
-  the model above has PyTorch's keys `0.weight`, `0.bias`, `2.weight` and
-  `2.bias`.
+  with a unary `forward`, held by `shared_ptr`, or any other callable from
+  `TensorPtr` to `TensorPtr`: a function such as `relu`, `tanh`, `nn::silu` or
+  `nn::gelu`, or a lambda, which supplies extra arguments, as in
+  `[](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); }`. Every layer
+  takes the next index, so the model above has PyTorch's keys `0.weight`,
+  `0.bias`, `2.weight` and `2.bias`. Only modules register parameters: tensors
+  a callable captures are not in `parameters()` or `state_dict()`.
 - Your own module derives from `nn::Module` and registers its parameters and
   children, usually as member initializers:
 
