@@ -8,7 +8,8 @@
 #include <utility>
 
 // Internal execution interface shared by the CPU oracle and resident CUDA path.
-// The executor owns storage; no caller Tensor graph or values are modified.
+// The executor owns storage, except for borrowed inputs; no caller Tensor
+// graph or values are modified.
 namespace program_detail {
 GenerateOptions generate_options(const CompileOptions &);
 
@@ -17,10 +18,16 @@ struct ProgramUpload {
   std::span<const float> data;
 };
 
+// Owned inputs are copied into executor storage by each upload. Borrowed
+// inputs, CPU only, have no executor storage: run(inputs) reads the caller's
+// spans in place, so each run names every input.
+enum class InputStorage { Owned, Borrowed };
+
 class ProgramExecutor {
 public:
   ProgramExecutor(ProgramPlan, const CompileOptions &,
-                  std::vector<std::pair<ValueId, ValueId>> state_swaps = {});
+                  std::vector<std::pair<ValueId, ValueId>> state_swaps = {},
+                  InputStorage = InputStorage::Owned);
   ~ProgramExecutor() noexcept;
   ProgramExecutor(ProgramExecutor &&) noexcept;
   ProgramExecutor &operator=(ProgramExecutor &&) noexcept;
@@ -35,6 +42,9 @@ public:
   void upload_inputs(std::span<const ProgramUpload>, bool skip_unchanged = false);
   void download(ValueId, std::span<float>) const;
   void run();
+  // Borrowed inputs only. Each span must hold its value and stay unchanged
+  // until run returns; inputs cannot be downloaded.
+  void run(std::span<const ProgramUpload> inputs);
   // Publishes the fixed state swaps once, only after a successful run. No-op
   // before a run or after an upload. Readback does not invalidate readiness.
   void commit() noexcept;

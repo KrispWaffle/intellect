@@ -3,10 +3,12 @@
 
 #include "runtime/execution.hpp"
 #include "frontend/tensor.hpp"
+#include "frontend/state_dict.hpp"
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <source_location>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -86,6 +88,9 @@ public:
   virtual void refresh_inputs() {}
 
 protected:
+  bool resident() const noexcept { return resident_; }
+  void check_host_writable() const;
+  void check_host_readable() const;
   virtual void check_owner() const {}
   virtual void on_prepare() {}
   virtual void on_commit() noexcept {}
@@ -104,8 +109,8 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
-  // Host steps compute these in order before the updates: each gradient into
-  // its buffer, then the clipping scale.
+  // Kernel-per-output host steps compute these in order before the updates:
+  // each gradient into its buffer, then the clipping scale.
   std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
@@ -114,38 +119,39 @@ struct TrainingRecipe {
   int accumulation_steps = 1;
 };
 
-// Materialized gradients feed the legacy separate kernels. Symbolic gradients
-// let the program compiler share their graph with the loss and assignments.
+// Materialized gradients feed separate kernels. Symbolic gradients let the
+// program compiler share their graph with the loss and assignments.
 TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
 // Call once a step compiled from the recipe exists. A compile that fails
 // earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
+// The outputs of a step compiled as one program: the loss, each gradient, then
+// each update's value, so host and resident steps run the same stages.
+std::vector<TensorPtr> program_roots(const TrainingRecipe &);
+// An ARRAY's storage, checked against the shape it had when the step compiled,
+// because the caller may change any Tensor between calls.
+std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
+bool overlaps(std::span<const float> a, std::span<const float> b);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
 // or AdamW instances retain the optimizer state. Custom subclass hooks require a live
-// optimizer and reject expired owners before execution. Calls are not concurrent.
+// optimizer and reject expired owners before execution; before_update() runs
+// before the step reads any array, and every array's shape and storage is
+// checked before the hook and again after it. Calls are not concurrent.
 class TrainStep {
 public:
+  ~TrainStep();
+  TrainStep(TrainStep &&) noexcept;
+  TrainStep &operator=(TrainStep &&) noexcept;
   float operator()();
 
 private:
   friend class Optimizer;
-  struct Update {
-    TensorPtr target;
-    Kernel kernel;
-    std::vector<float> next;
-  };
-  std::shared_ptr<detail::StepState> state;
-  Kernel loss;
-  struct Materialized {
-    TensorPtr buffer;
-    Kernel kernel;
-  };
-  std::vector<Materialized> materialized;
-  std::vector<Update> updates;
-  TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit TrainStep(std::unique_ptr<Impl>) noexcept;
 };
 
 class Optimizer {
@@ -173,6 +179,21 @@ public:
   // resident session updates on download_state().
   const std::vector<TensorPtr> &accumulated_gradients() const;
   int microsteps() const;
+  // torch.optim's state_dict() for one parameter group, flattened with dots:
+  // state.<i>.<name> for parameter i and param_groups.0.<name>, including
+  // params, the indices 0 to n - 1. Built-in
+  // optimizers only; others throw std::logic_error. Both throw
+  // std::logic_error mid-accumulation, state_dict() while a resident
+  // session's state differs from the host's, and load_state_dict() while a
+  // resident session owns the state. state_dict() returns copies,
+  // with step count 0 and zero buffers before the first update.
+  // load_state_dict() checks every key, shape and value before it copies
+  // anything into the existing state arrays. It restores lr; the other
+  // hyperparameters are compiled into the kernels, so a different value
+  // throws std::invalid_argument. A dict without state.* keys loads as fresh
+  // state, as PyTorch saves before the first step.
+  virtual StateDict state_dict() const;
+  virtual void load_state_dict(const StateDict &);
 
 protected:
   using Assignment = detail::Assignment;
@@ -204,6 +225,10 @@ public:
   // Momentum buffers in parameter order, empty without momentum. A resident
   // session updates them on download_state().
   const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
+  // state.<i>.momentum_buffer when momentum is nonzero; param_groups.0.lr,
+  // momentum, dampening (always 0), weight_decay and nesterov (0 or 1).
+  StateDict state_dict() const override;
+  void load_state_dict(const StateDict &) override;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
@@ -228,6 +253,11 @@ public:
   // session updates them on download_state().
   const std::vector<TensorPtr> &exp_avg() const;
   const std::vector<TensorPtr> &exp_avg_sq() const;
+  // state.<i>.step (rank 0, the same for every parameter), state.<i>.exp_avg,
+  // state.<i>.exp_avg_sq; param_groups.0.lr, betas ([2]), eps and
+  // weight_decay (AdamW's, 0 for Adam).
+  StateDict state_dict() const override;
+  void load_state_dict(const StateDict &) override;
 
 protected:
   Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,

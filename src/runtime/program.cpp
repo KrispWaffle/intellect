@@ -22,10 +22,16 @@ struct NativeProgram {
   std::vector<std::vector<std::vector<float>>> scratch;
   std::vector<std::pair<ValueId, ValueId>> swaps;
   bool ready = false;
+  // Borrowed inputs have no entry in values; each run(inputs) sets these.
+  bool borrowed;
+  std::vector<float *> borrowed_data;
 
   NativeProgram(const ProgramPlan &plan, const CompileOptions &options,
-                std::vector<std::pair<ValueId, ValueId>> swaps)
-      : plan(plan), initialized(plan.values.size(), false), swaps(std::move(swaps)) {
+                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
+      : plan(plan), initialized(plan.values.size(), false), swaps(std::move(swaps)),
+        borrowed(inputs == InputStorage::Borrowed), borrowed_data(plan.values.size(), nullptr) {
+    if (borrowed && !this->swaps.empty())
+      reject("state swaps require owned inputs");
     std::unordered_set<ValueId> used;
     for (auto [current, next] : this->swaps) {
       if (current >= plan.values.size() || next >= plan.values.size() ||
@@ -34,8 +40,10 @@ struct NativeProgram {
           !used.insert(current).second || !used.insert(next).second)
         reject("state swaps require distinct, same-shape input/output pairs");
     }
-    for (const auto &value : plan.values)
-      values.emplace_back(static_cast<size_t>(checked_numel(value.shape)));
+    for (const auto &value : plan.values) {
+      const auto count = static_cast<size_t>(checked_numel(value.shape));
+      values.emplace_back(borrowed && value.input ? 0 : count);
+    }
     std::vector<const GeneratedKernel *> kernels;
     kernels.reserve(plan.stages.size());
     arguments.resize(plan.stages.size());
@@ -59,16 +67,21 @@ struct NativeProgram {
   void validate_upload(ValueId id, std::span<const float> data) const {
     if (id >= values.size() || !plan.values[id].input)
       reject("upload requires an external input value");
-    if (data.size() != values[id].size() || (!data.empty() && !data.data()))
+    if (data.size() != static_cast<size_t>(checked_numel(plan.values[id].shape)) ||
+        (!data.empty() && !data.data()))
       reject("upload size differs from value shape");
   }
   void upload(ValueId id, std::span<const float> data) {
     ready = false;
+    if (borrowed)
+      reject("borrowed inputs are passed to run, not uploaded");
     validate_upload(id, data);
     std::copy(data.begin(), data.end(), values[id].begin());
     initialized[id] = true;
   }
   void download(ValueId id, std::span<float> data) const {
+    if (id < values.size() && borrowed && plan.values[id].input)
+      reject("borrowed inputs cannot be downloaded");
     if (id >= values.size() || data.size() != values[id].size() ||
         (!data.empty() && !data.data()))
       reject("download size differs from value shape");
@@ -76,7 +89,32 @@ struct NativeProgram {
       throw std::logic_error("program: cannot download an uninitialized value");
     std::copy(values[id].begin(), values[id].end(), data.begin());
   }
+  float *storage(ValueId id) {
+    if (borrowed && plan.values[id].input)
+      return borrowed_data[id];
+    return values[id].empty() ? nullptr : values[id].data();
+  }
+  void run(std::span<const ProgramUpload> inputs) {
+    ready = false;
+    if (!borrowed)
+      reject("only a program with borrowed inputs runs on caller spans");
+    for (ValueId id = 0; id < values.size(); ++id)
+      if (plan.values[id].input) initialized[id] = false;
+    for (const auto &input : inputs) {
+      validate_upload(input.value, input.data);
+      if (initialized[input.value]) reject("run inputs contain a duplicate input");
+      // Stages read their inputs and write only produced values.
+      borrowed_data[input.value] = const_cast<float *>(input.data.data());
+      initialized[input.value] = true;
+    }
+    execute();
+  }
   void run() {
+    if (borrowed)
+      reject("a program with borrowed inputs runs on caller spans");
+    execute();
+  }
+  void execute() {
     ready = false;
     for (ValueId id = 0; id < values.size(); ++id) {
       if (plan.values[id].input && !initialized[id])
@@ -97,8 +135,7 @@ struct NativeProgram {
             output = id;
           }
           if (binding.role != BufferRole::Scratch)
-            arguments[index][binding.argument_index] =
-                values[id].empty() ? nullptr : values[id].data();
+            arguments[index][binding.argument_index] = storage(id);
         }
         viz::Span span("run", stage.kernel.viz_id, "CPU");
         module->run(index, arguments[index].data());
@@ -171,17 +208,19 @@ struct ProgramExecutor::Impl {
   std::uint64_t first_id = 0, last_id = 0;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
-                               std::vector<std::pair<ValueId, ValueId>> swaps)
+                               std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
     : impl(std::make_unique<Impl>()) {
   const auto generated = generate_options(options);
   for (const auto &stage : plan.stages)
     if (stage.kernel.backend != generated.backend)
       reject("stage backend differs from selected device");
+  if (inputs == InputStorage::Borrowed && generated.backend != genType::C)
+    reject("borrowed inputs require the CPU");
   impl->plan = std::move(plan);
   const auto before = source_capture::last_id;
   if (generated.backend == genType::C) {
     validate_program(impl->plan);
-    impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps));
+    impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps), inputs);
   } else {
     CudaJitOptions cuda;
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
@@ -240,6 +279,13 @@ void ProgramExecutor::run() {
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   if (self.native) self.native->run();
   else self.cuda->run();
+}
+void ProgramExecutor::run(std::span<const ProgramUpload> inputs) {
+  auto &self = checked();
+  if (!self.native)
+    reject("only a program with borrowed inputs runs on caller spans");
+  source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
+  self.native->run(inputs);
 }
 void ProgramExecutor::commit() noexcept {
   if (!impl) return;

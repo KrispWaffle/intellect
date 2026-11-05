@@ -56,6 +56,8 @@ developer's explicit instructions and preferences take precedence over them.
   `source_capture.*` holds the capture hooks the library calls.
 - `src/viz/`: tracing and the embedded viewer. Edit `viewer.html` here;
   CMake generates its embedded header in the build tree.
+- `src/support/`: helpers the library and the CLI share, such as the JSON
+  parser (`json`) that reads safetensors headers and CLI metadata.
 - `tests/`: suites grouped by area, with shared references in `tests/support/`.
   `examples/` contains runnable usage examples; `docs/` holds detailed contracts.
 

@@ -1,5 +1,5 @@
 #include "cli/list.hpp"
-#include "cli/json.hpp"
+#include "support/json.hpp"
 #include "cli/report.hpp"
 #include "runtime/jit_internal.hpp"
 #include <algorithm>
@@ -166,7 +166,7 @@ int run_list_devices(std::string_view format, bool probe) {
 }
 
 namespace {
-using cli_json::Value;
+using json::Value;
 
 bool equal_lower(std::string_view text, std::string_view lower) {
   return text.size() == lower.size() &&
@@ -243,7 +243,7 @@ int run_list_trace(const std::filesystem::path &file, std::string_view format) {
   if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
   const auto first = text.find_first_not_of(" \t\r\n");
   if (first == text.npos || text[first] != '{') text = embedded_trace(text);
-  const auto trace = cli_json::parse(text);
+  const auto trace = json::parse(text);
   const Value *version = trace.find("version");
   if (!trace.is(Value::Kind::Object) || !is_integer(version) || version->number != 1)
     throw std::runtime_error("unsupported trace version (expected 1)");
