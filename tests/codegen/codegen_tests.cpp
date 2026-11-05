@@ -34,7 +34,8 @@
 //        intellect_tests --deep CASE DEPTH
 // Runs in-process assertions. With --artifacts, also writes every numeric
 // case as generated kernels plus a self-checking C driver per backend group
-// into DIR/<group>/; tools/run_tests.py compiles and runs those. --deep runs one
+// into DIR/<group>/, with the driver's check count in driver-checks.txt;
+// tools/run_tests.py compiles and runs those. --deep runs one
 // deep-graph case alone (see deep_cases).
 
 static int checks = 0;
@@ -151,6 +152,7 @@ struct Group {
   std::ostringstream body;
   std::set<size_t> harness_arities;
   int kernels = 0;
+  int records = 0; // record() calls in the driver, each one passing check
 };
 
 static const uint32_t guard_bits = 0xdeadbeef;
@@ -477,12 +479,14 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << (i ? ", " : "") << "args[" << i << "]";
   b << ");\n";
   b << "    record(\"" << name << "\", " << verify_call << ");\n";
+  g.records++;
   b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
   b << "    " << name << "(";
   for (size_t i = 0; i < nargs; i++)
     b << (i ? ", " : "") << "args[" << i << "]";
   b << ");\n";
   b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
+  g.records++;
   if (is_asm(g)) {
     g.harness_arities.insert(nargs);
     auto regs = callee_saved(g.abi);
@@ -494,6 +498,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << "    record(\"" << name << "[abi]\", " << verify_call
       << " + verify_abi(\"" << name << "\", saved_regs, " << regs.size() << ", "
       << (g.abi == X86ABI::Windows ? 10 : 0) << "));\n";
+    g.records++;
   }
   b << "  }\n";
 }
@@ -526,6 +531,8 @@ static void write_driver(Group &g, const std::filesystem::path &root) {
   d << "  printf(\"%d passed, %d failed\\n\", passed, failed);\n"
        "  return failed != 0;\n}\n";
   write_text(root / g.dir / "driver.c", d.str());
+  // tools/run_tests.py requires exactly this many passes from the driver.
+  write_text(root / g.dir / "driver-checks.txt", std::to_string(g.records) + "\n");
 }
 
 static void write_artifacts(const std::filesystem::path &root) {
@@ -1555,7 +1562,12 @@ static void test_cpu_schedules() {
       check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");
     }
   }
-  check(blocked > 200, "blocks: forced kernels exercised");
+  // Exact inventory over the case corpus: a case that disappears or stops
+  // blocking fails here. Update the counts when the corpus changes. Default
+  // fuses some stages, leaving fewer to block.
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 896 : 992;
+  check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
+        " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }
 
 static size_t arithmetic_ops(const Linearizer &lin) {

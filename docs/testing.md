@@ -124,6 +124,15 @@ even with that option. Verbose output
    prints it and returns 1, then prints `checks` on success. The `codegen`,
    `nn` and `viz` programs keep their own checks that collect all failures
    before exiting, because their runners parse that summary.
+   Check a compiled kernel's output through `run_poisoned(kernel, what)` from
+   `tests/support/poison.hpp`, not `run()`: `run()` returns a zero-filled
+   vector, so a kernel that writes nothing still matches an expected zero.
+   `run_poisoned` runs into two buffers with different fill patterns and fails
+   on any element left unwritten. CUDA's `run_into` downloads the device output
+   over the host buffer, so CUDA tests poison the device output with
+   `poisoned()` and `run_device`. When a loop skips cases or counts what it
+   ran, compare the count with an exact inventory (case names or a literal
+   total), not a lower bound, so losing cases fails.
 3. Register it in the area's `CMakeLists.txt`:
 
 ```cmake
@@ -205,7 +214,9 @@ that the helpers reject bad registrations and set the documented properties.
   with an error naming the C and LLVM backends. It checks output bounds and
   unchanged inputs, calls empty kernels with NULL buffers, and checks
   callee-saved registers and the stack pointer through a raw ABI harness for
-  assembly.
+  assembly. `unit` writes each driver's check count to `driver-checks.txt`,
+  and the group fails unless the driver passes exactly that many, so a
+  driver that skips cases fails.
 - `cli`: option handling, exit codes, output files, and the neuron example
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
