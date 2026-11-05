@@ -164,7 +164,8 @@ void rows() {
                          cube_reference),
                  cube_reference, "rank 3 norm " + name + " host reference");
       compare(nn::softmax(cube), 1, "rank 3 softmax " + name);
-      // Three stacked norms and a softmax: eight dependent reductions.
+      // Three stacked norms and a softmax: eight dependent reductions, of
+      // which the row group keeps the last four and the first four are stored.
       auto stacked = x;
       for (int layer = 0; layer < 3; ++layer)
         stacked = norm(stacked, gain, bias);

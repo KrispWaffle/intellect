@@ -272,8 +272,13 @@ legality for selection, validation and rendering alike:
   `sqrt(mean(x, {-1}, true) + eps)`, keeps its
   [reduction epilogue](#reduction-epilogues).
 
-Selection starts with every eligible reduction inside a group. A stage that is
-not a legal group stores its reductions again, or yields a
+Selection starts with every eligible reduction inside a group. Each reduction's
+pass evaluates its operand again from the stage's inputs, so a group's work and
+source grow with the square of its reductions: a legal group with more than
+four (`cuda_row_max_reductions`) stores its earliest reduction in dependency
+order until it fits. Norm, softmax, log-softmax and `logsumexp` need two, so
+three stacked norms and a softmax keep the last norm and the softmax. A stage
+that is not a legal group stores its reductions again, or yields a
 [prologue](#reduction-prologues), and the graph is partitioned again until every
 stage passes. A reduction that another stage also reads is stored and read from
 its buffer, as in training graphs whose backward pass reuses the forward mean.

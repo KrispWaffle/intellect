@@ -1335,18 +1335,42 @@ static void row_fusion() {
           "a consumer in the same group keeps the reduction inline");
   }
 
-  // A group's scalar lowering evaluates each reduction once per element, not
-  // once per use, so stacked groups stay cheap to generate; a long chain
+  // A group holds at most four reductions: above that it stores its earliest
+  // reduction in dependency order until it fits, so three stacked norms and a
+  // softmax keep the last norm and the softmax in the group. A long chain
   // inside a group needs no native recursion.
   {
-    auto y = x;
-    for (int layer = 0; layer < 20; ++layer) {
-      auto centered = y - mean(y, {1}, true);
-      y = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
+    auto layers = [&](TensorPtr y, int count) {
+      for (int layer = 0; layer < count; ++layer) {
+        auto centered = y - mean(y, {1}, true);
+        y = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
+      }
+      return y;
+    };
+    auto group_of = [](const KernelPlan &p) {
+      std::unordered_set<const IOp *> materialized;
+      for (const auto &stage : p.stages) materialized.insert(stage.value.get());
+      return row_group(p.root, materialized);
+    };
+    auto stored = [](const KernelPlan &p) {
+      return static_cast<size_t>(std::count_if(p.stages.begin(), p.stages.end(), [](const StagePlan &s) {
+        return s.compute && s.compute->op == Op::REDUCE;
+      }));
+    };
+    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      auto norms = plan(nn::softmax(layers(x, 3)), genType::CUDA, mode);
+      const auto group = group_of(norms);
+      check(row_stages(norms) == 1 && is_row_kind(norms.stages.back().schedule.kind) && group &&
+            group->reductions.size() == 4 && stored(norms) == 4, "stacked norms keep four reductions in the group");
+      std::vector<ReduceKind> kinds;
+      for (const auto &reduce : group->reductions) kinds.push_back(reduce->reduction.kind);
+      check(kinds == std::vector<ReduceKind>{ReduceKind::Mean, ReduceKind::Mean, ReduceKind::Max, ReduceKind::Sum},
+            "the group keeps the last norm and the softmax");
+      auto stacked = plan(layers(x, 20), genType::CUDA, mode);
+      check(row_stages(stacked) == 1 && group_of(stacked)->reductions.size() == 4 && stored(stacked) == 36 &&
+            generate_cuda(stacked, "rows").launches.size() == stacked.stages.size(),
+            "40 stacked reductions store the first 36");
     }
-    auto stacked = plan(y, genType::CUDA, ScheduleMode::Default);
-    check(stacked.stages.size() == 1 && row_stages(stacked) == 1 &&
-          generate_cuda(stacked, "rows").launches.size() == 1, "40 stacked reductions in one row group");
     auto chain = x;
     for (int i = 0; i < 20000; ++i)
       chain = chain + tensor(0.5f);
