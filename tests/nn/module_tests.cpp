@@ -571,8 +571,6 @@ void normal_values() {
   for (float v : sample) {
     finite += std::isfinite(v);
     total += v;
-  // about 2e-9 each: the mean has sd std/sqrt(n), the sample std about
-  // std/sqrt(2n), and the fraction within one std, p = 0.6827, sqrt(p(1-p)/n).
     within += std::abs(v - mean) < std;
   }
   check(finite == n, "normal draws finite values");

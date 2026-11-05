@@ -134,6 +134,8 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
+  // The loss's ARRAY leaves with a resample, which every call refills before
+  // it runs anything.
   std::vector<TensorPtr> resampled;
   // Kernel-per-output host steps compute these in order before the updates:
   // each gradient into its buffer, then the clipping scale.

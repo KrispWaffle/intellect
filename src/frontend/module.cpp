@@ -230,7 +230,7 @@ MultiheadAttention::MultiheadAttention(int embed_dim, int num_heads, float dropo
       batch_first(batch_first),
       in_proj_weight(uniform({3 * embed_dim, embed_dim}, -xavier_bound(embed_dim, 3 * embed_dim),
                              xavier_bound(embed_dim, 3 * embed_dim))),
-      in_proj_bias(bias ? filled({3 * embed_dim}, 0.0f) : nullptr),
+      in_proj_bias(bias ? zeros({3 * embed_dim}) : nullptr),
       out_proj(std::make_shared<Linear>(embed_dim, embed_dim, bias)) {
   register_parameter("in_proj_weight", in_proj_weight);
   if (in_proj_bias) {

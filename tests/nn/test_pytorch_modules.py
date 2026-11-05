@@ -37,10 +37,10 @@ KS_ALPHA = 1e-6
 
 
 def rows(*shape):
-    x = torch.randn(shape) * 2 + 0.5
     """N(0.5, 2) groups along the first axis, with group 0 small enough that eps
     matters. Constant rows, whose gradients cancel to near 0, are left to the
     float64 cases in test_pytorch_ops.py."""
+    x = torch.randn(shape) * 2 + 0.5
     x[0] *= 1e-3
     return {"input": x}
 

@@ -66,10 +66,10 @@ def norm(reference):
 
 
 def constant_rows(reference):
-    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
     # The input gradient of a row whose variance is 0 or far below eps is about
     # (g - mean(g)) / sqrt(eps), so the float32 rounding of g, about an ulp at
     # 1, is amplified by 1 / sqrt(eps).
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=FLOAT32_ULP_AT_1 / math.sqrt(1e-5))
 
 

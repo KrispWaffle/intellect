@@ -661,6 +661,8 @@ float TrainStep::operator()() {
   auto &[state, targets, executor, resampled] = *impl;
   PendingUpdate pending{*state};
   state->prepare();
+  // After before_update() and before anything runs, so the whole call reads
+  // one fresh draw, which the arrays keep afterwards.
   for (const auto &array : resampled)
     array->resample(array->values());
   std::vector<std::span<float>> destinations;
