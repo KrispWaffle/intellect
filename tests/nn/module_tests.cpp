@@ -299,6 +299,24 @@ void sequential_callables() {
       "Sequential:");
 }
 
+void training_modes() {
+  nn::manual_seed(2);
+  Outer outer;
+  auto modes = [&] {
+    return std::vector<bool>{outer.is_training(), outer.block->is_training(),
+                             outer.block->first->is_training(), outer.block->second->is_training()};
+  };
+  check(modes() == std::vector<bool>(4, true), "modules start in training mode");
+  outer.eval();
+  check(modes() == std::vector<bool>(4, false), "eval() reaches every descendant");
+  outer.block->train();
+  check(modes() == std::vector<bool>{false, true, true, true}, "train() sets a subtree, not its parent");
+  outer.train(false);
+  check(modes() == std::vector<bool>(4, false), "train(false) is eval()");
+  outer.train();
+  check(modes() == std::vector<bool>(4, true), "train() reaches every descendant");
+}
+
 void linear_values() {
   nn::manual_seed(3);
   nn::Linear layer(4, 2);
@@ -1047,6 +1065,7 @@ int main(int argc, char **argv) {
     file_rejections();
     key_names_and_order();
     sequential_callables();
+    training_modes();
     linear_values();
     normal_values();
     embedding_values();

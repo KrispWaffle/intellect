@@ -95,6 +95,12 @@ IncompatibleKeys Module::load_state_dict(const StateDict &dict, bool strict) {
   return keys;
 }
 
+void Module::train(bool mode) {
+  training = mode;
+  for (const auto &[name, child] : children)
+    child->train(mode);
+}
+
 namespace {
 // What PyTorch's kaiming_uniform_(weight, a=sqrt(5)) reduces to; it also
 // bounds the bias.

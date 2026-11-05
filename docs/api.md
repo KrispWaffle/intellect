@@ -543,6 +543,11 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   be unique among a module's parameters and children; anything else throws
   `std::invalid_argument`. Modules are neither copyable nor movable, and
   children are shared.
+- `model.train(mode = true)` and `model.eval()` set training mode (the
+  default) or evaluation mode on a module and every descendant, and
+  `is_training()` reads it, as in PyTorch. A module reads its mode when
+  `forward` builds the graph, so a change applies to graphs built afterwards:
+  build an evaluation graph after `eval()`.
 
 `named_parameters()` lists a module's own parameters in registration order,
 then each child's under `<child>.`, recursively, which is PyTorch's order

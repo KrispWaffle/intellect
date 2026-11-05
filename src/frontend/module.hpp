@@ -43,6 +43,13 @@ public:
   // checked before anything is copied, so a throw leaves every parameter
   // unchanged, where PyTorch may have copied some.
   IncompatibleKeys load_state_dict(const StateDict &, bool strict = true);
+  // Training (the default) or evaluation mode for this module and every
+  // descendant, as torch.nn.Module.train() and eval(). A module such as
+  // Dropout reads it when forward builds a graph, so it applies to graphs
+  // built afterwards.
+  void train(bool mode = true);
+  void eval() { train(false); }
+  bool is_training() const { return training; }
 
 protected:
   // Parameters must be ARRAY tensors. Both return their argument, so a member
@@ -57,6 +64,7 @@ protected:
 private:
   std::vector<std::pair<std::string, TensorPtr>> own;
   std::vector<std::pair<std::string, std::shared_ptr<Module>>> children;
+  bool training = true;
   void check_name(const std::string &name) const;
   void add_child(std::string name, std::shared_ptr<Module> child);
   void append_entries(const std::string &prefix,
