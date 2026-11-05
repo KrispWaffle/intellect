@@ -209,8 +209,13 @@ at 0 and at NaN, as in PyTorch.
 
 The tests hold the C backend within `4 * 2^-23 * max(1, |reference|)` of
 PyTorch in float64 for values and `8 * 2^-23 * max(1, |reference|)` for the
-gradients of the input, weight and bias, including constant rows, rows offset
-by `1e4`, spreads of `1e18` and `1e-20`, and a single normalized element.
+gradients of the input, weight and bias, including rows offset by `1e4`, a
+spread of `1e18` and a single normalized element. A `layer_norm` row whose
+variance is 0 or far below `eps`, such as a constant row or a spread of
+`1e-20`, has an input gradient of about `(g - mean(g)) / sqrt(eps)` for
+upstream `g`, so float32 rounding of `g` is amplified by `1 / sqrt(eps)`. Those
+rows are held within `2^-23 / sqrt(1e-5) * max(1, |reference|)`. PyTorch's own
+float32 kernel misses that bar on such rows.
 
 ## Shape operations
 

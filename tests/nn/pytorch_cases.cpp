@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
@@ -62,17 +63,22 @@ Input edge_rows() {
 Input norm_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
-  return {{11, 4}, {0.1f,   0.1f,    0.1f,   0.1f,
-                    1e4f,   1e4f+1,  1e4f+2, 1e4f+3,
-                    3.3e7f, 3.3e7f,  3.3e7f, 3.3e7f,
-                    -3e18f, 1e18f,   2e18f,  -5e17f,
-                    1e-20f, -3e-20f, 2e-20f, 5e-21f,
-                    -0.0f,  0,       -0.0f,  0,
-                    0,      0,       0,      2.5f,
-                    1,      nan,     2,      3,
-                    1,      inf,     2,      3,
-                    -inf,   0,       1,      2,
-                    -inf,   inf,     0,      1}, true};
+  return {{7, 4}, {1e4f,   1e4f+1,  1e4f+2, 1e4f+3,
+                   -3e18f, 1e18f,   2e18f,  -5e17f,
+                   0,      0,       0,      2.5f,
+                   1,      nan,     2,      3,
+                   1,      inf,     2,      3,
+                   -inf,   0,       1,      2,
+                   -inf,   inf,     0,      1}, true};
+}
+
+// Constant rows, and a row whose variance is far below eps, which normalizes
+// like one.
+Input constant_norm_rows() {
+  return {{4, 4}, {0.1f,   0.1f,    0.1f,   0.1f,
+                   3.3e7f, 3.3e7f,  3.3e7f, 3.3e7f,
+                   -0.0f,  0,       -0.0f,  0,
+                   1e-20f, -3e-20f, 2e-20f, 5e-21f}, true};
 }
 
 std::vector<Case> cases() {
@@ -122,6 +128,8 @@ std::vector<Case> cases() {
        [](const auto &t) { return nn::layer_norm(t[0], {3, 4}, t[1], t[2], 1e-3f); }},
       {"layer_norm_edges", {norm_rows(), random({4}, 24), random({4}, 25)},
        [](const auto &t) { return nn::layer_norm(t[0], {4}, t[1], t[2]); }},
+      {"layer_norm_constant_edges", {constant_norm_rows(), random({4}, 43), random({4}, 44)},
+       [](const auto &t) { return nn::layer_norm(t[0], {4}, t[1], t[2]); }},
       {"layer_norm_constant_rows", {{{3, 7}, {0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f,
                                         1.0f / 3, 1.0f / 3, 1.0f / 3, 1.0f / 3, 1.0f / 3, 1.0f / 3, 1.0f / 3,
                                         1e4f + 0.3f, 1e4f + 0.3f, 1e4f + 0.3f, 1e4f + 0.3f, 1e4f + 0.3f,
@@ -137,6 +145,8 @@ std::vector<Case> cases() {
       {"rms_norm_two_axes_eps", {random({2, 3, 4}, 35), random({3, 4}, 36)},
        [](const auto &t) { return nn::rms_norm(t[0], {3, 4}, t[1], 1e-3f); }},
       {"rms_norm_edges", {norm_rows(), random({4}, 37)},
+       [](const auto &t) { return nn::rms_norm(t[0], {4}, t[1]); }},
+      {"rms_norm_constant_edges", {constant_norm_rows(), random({4}, 45)},
        [](const auto &t) { return nn::rms_norm(t[0], {4}, t[1]); }},
       {"rms_norm_single", {spread(at_bounds, 7, 38, 4.0f), random({1}, 39)},
        [](const auto &t) { return nn::rms_norm(reshape(t[0], {16, 1}), {1}, t[1]); }},
@@ -166,6 +176,14 @@ void print(const std::vector<int> &v) {
 }
 } // namespace
 
+// Seeded by name, so adding a case leaves every other case's upstream alone.
+unsigned name_seed(const std::string &name) {
+  std::uint32_t hash = 2166136261u;
+  for (unsigned char ch : name)
+    hash = (hash ^ ch) * 16777619u;
+  return hash;
+}
+
 int main(int argc, char **argv) try {
   CompileOptions options{Device::cpu()};
   options.native.work_root = std::filesystem::temp_directory_path() / "intellect-pytorch-cases";
@@ -193,7 +211,7 @@ int main(int argc, char **argv) try {
         wanted.push_back(inputs.back());
     }
     auto out = k.build(inputs);
-    auto upstream = inexact_values(static_cast<size_t>(out->numel), 100 + static_cast<unsigned>(c));
+    auto upstream = inexact_values(static_cast<size_t>(out->numel), name_seed(k.name));
     auto grads = gradients(sum(out * tensor(out->shape, upstream)), wanted);
     std::printf("%s\n{\"name\": \"%s\", \"inputs\": [", c ? "," : "", k.name.c_str());
     for (size_t i = 0; i < k.inputs.size(); i++) {

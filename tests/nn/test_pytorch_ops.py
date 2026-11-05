@@ -66,6 +66,14 @@ def norm(reference):
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
 
 
+def constant_rows(reference):
+    # The input gradient of a row whose variance is 0 or far below eps is about
+    # (g - mean(g)) / sqrt(eps), so the float32 rounding of g, about an ulp at
+    # 1, is amplified by 1 / sqrt(eps).
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=FLOAT32_ULP_AT_1 / math.sqrt(1e-5))
+
+
 OPS = {
     "gather": Op(lambda table, ids: take(table, ids, 0),
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
@@ -98,13 +106,15 @@ OPS = {
     "layer_norm": norm(lambda x, w, b: F.layer_norm(x, [8], w, b)),
     "layer_norm_two_axes_eps": norm(lambda x, w, b: F.layer_norm(x, [3, 4], w, b, 1e-3)),
     "layer_norm_edges": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
-    "layer_norm_constant_rows": norm(lambda x, w, b: F.layer_norm(x, [7], w, b)),
+    "layer_norm_constant_rows": constant_rows(lambda x, w, b: F.layer_norm(x, [7], w, b)),
+    "layer_norm_constant_edges": constant_rows(lambda x, w, b: F.layer_norm(x, [4], w, b)),
     "layer_norm_single": norm(lambda x, w, b: F.layer_norm(x.reshape(16, 1), [1], w, b)),
     "layer_norm_plain": norm(lambda x: F.layer_norm(x, [5])),
     "layer_norm_empty_batch": norm(lambda x, w, b: F.layer_norm(x, [4], w, b)),
     "rms_norm": norm(lambda x, w: F.rms_norm(x, [8], w, FLOAT32_EPS)),
     "rms_norm_two_axes_eps": norm(lambda x, w: F.rms_norm(x, [3, 4], w, 1e-3)),
     "rms_norm_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
+    "rms_norm_constant_edges": norm(lambda x, w: F.rms_norm(x, [4], w, FLOAT32_EPS)),
     "rms_norm_single": norm(lambda x, w: F.rms_norm(x.reshape(16, 1), [1], w, FLOAT32_EPS)),
     "rms_norm_plain": norm(lambda x: F.rms_norm(x, [5], eps=FLOAT32_EPS)),
 }
