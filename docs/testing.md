@@ -31,9 +31,10 @@ ctest --preset debug -R '^deep\.'            # by name
 
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
-target, which builds every test program and runs CTest. Test-only hooks in the
-library, such as `INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`,
-stay next to the code they expose.
+target, which builds every test program and runs CTest with one job per
+physical core. Test-only hooks in the library, such as
+`INTELLECT_CUDA_TEST_HOOKS` and `backends/cuda/*_test.hpp`, stay next to the
+code they expose.
 
 `execution.cli_tools` exercises inspection IDs, kernel selection, passive
 profiling, and `doctor` through the real executable and compiled C++ fixtures.
@@ -250,10 +251,10 @@ that the helpers reject bad registrations and set the documented properties.
   program: transfers, outputs, graphs and eviction.
 - `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
   source, access metadata, tuning candidates and keys, without a toolkit.
-  In CUDA-enabled builds, `cuda.compile` and `cuda.schedule.compile`
-  need NVRTC but no GPU; `cuda.smoke` independently exercises NVRTC and the
-  driver; `cuda.hardware`, `cuda.schedule.hardware`, `cuda.residency` and
-  `cuda.tuning` test the runtime and numerical behavior on a device.
+  In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
+  independently exercises NVRTC and the driver; `cuda.hardware`,
+  `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
+  on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
   examples. The last one compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
@@ -299,6 +300,8 @@ python tests/tools/test_cmake_helpers.py build/scratch/cmake_helpers
 `ctest --preset debug -R '^jit$' -V` prints the full command line of a test,
 which can be rerun directly. `intellect_tests --deep CASE DEPTH` runs one deep
 case; `tools/run_tests.py --help` describes the generated-kernel groups.
+For a shorter CUDA loop, append `--schedule-only` to the `cuda.hardware` or
+`cuda.compile` command line. It runs only their schedule cases.
 
 ## Compiler regression tests
 
