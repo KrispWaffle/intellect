@@ -384,10 +384,13 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   Adam's update to the decayed value. As in PyTorch, `weight_decay` 0 skips the
   factor and steps exactly like Adam. It shares Adam's moments, step count,
   `steps()` and accessors. `weight_decay` must be nonnegative.
-- `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)` and
-  `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` return the learning
+- `linear_lr(base_lr, step, total_steps, start_factor = 1/3, end_factor = 1)`,
+  `cosine_annealing_lr(base_lr, step, t_max, eta_min = 0)` and
+  `step_lr(base_lr, step, step_size, gamma = 0.1)` return the learning
   rate after `step` completed updates. They are the closed forms of PyTorch's
-  `LinearLR` and `CosineAnnealingLR`, computed in double. Assign the result to
+  `LinearLR`, `CosineAnnealingLR` and `StepLR`, computed in double. `step_lr`
+  is `base_lr * gamma^(step / step_size)` with integer division, so the rate
+  drops by `gamma` every `step_size` updates. Assign the result to
   `optim.lr` before each step. A warmup followed by cosine annealing, like
   `SequentialLR(LinearLR, CosineAnnealingLR, milestones=[warmup])`, is
   `step < warmup ? linear_lr(lr, step, warmup, f) : cosine_annealing_lr(lr, step - warmup, t_max)`.

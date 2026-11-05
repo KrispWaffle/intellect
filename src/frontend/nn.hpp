@@ -41,12 +41,14 @@ TensorPtr gelu_tanh(const TensorPtr &x);
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
 
-// Closed forms of PyTorch's LinearLR and CosineAnnealingLR. `step` counts the
-// updates already taken, like a scheduler's last_epoch; assign the result to an
-// optimizer's lr before the next update. Both compute in double.
+// Closed forms of PyTorch's LinearLR, CosineAnnealingLR and StepLR. `step`
+// counts the updates already taken, like a scheduler's last_epoch; assign the
+// result to an optimizer's lr before the next update. All compute in double.
 float linear_lr(float base_lr, int step, int total_steps,
                 float start_factor = 1.0f / 3.0f, float end_factor = 1.0f);
 float cosine_annealing_lr(float base_lr, int step, int t_max, float eta_min = 0.0f);
+// base_lr * gamma^(step / step_size), with integer division.
+float step_lr(float base_lr, int step, int step_size, float gamma = 0.1f);
 
 class Optimizer;
 

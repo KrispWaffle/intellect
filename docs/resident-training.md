@@ -177,6 +177,7 @@ model the examples train.
 | `nn::SGD(params, lr, momentum, weight_decay, nesterov)` | `torch.optim.SGD(params, lr, momentum, dampening=0, weight_decay, nesterov)` |
 | `nn::Adam(params, lr, b1, b2, eps)` | `torch.optim.Adam(params, lr, betas=(b1, b2), eps=eps)` |
 | `linear_lr`, `cosine_annealing_lr` assigned to `lr` | `LinearLR` then `CosineAnnealingLR` through `SequentialLR` |
+| `step_lr(lr, step, step_size, gamma)` assigned to `lr` | `StepLR(optim, step_size, gamma)` |
 | `optimizer.max_grad_norm = m` | `clip_grad_norm_(params, m)` after `backward()` |
 | `nn::AdamW(params, lr, b1, b2, eps, wd)` | `torch.optim.AdamW(params, lr, betas=(b1, b2), eps=eps, weight_decay=wd)` |
 | `optimizer.accumulation_steps = k` | `k` calls of `backward()`, then `step()` and `zero_grad()` |
