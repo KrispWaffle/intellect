@@ -130,6 +130,7 @@ std::vector<TensorPtr> program_roots(const TrainingRecipe &);
 // An ARRAY's storage, checked against the shape it had when the step compiled,
 // because the caller may change any Tensor between calls.
 std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
+bool overlaps(std::span<const float> a, std::span<const float> b);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam

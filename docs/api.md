@@ -529,7 +529,9 @@ value whose shape differs from its parameter's always throws
 without it they are returned as `nn::IncompatibleKeys{missing_keys,
 unexpected_keys}` and every other key is loaded. Everything is checked before
 anything is copied, so after a throw every parameter is unchanged. PyTorch
-checks as it copies and can leave part of a strict load applied.
+checks as it copies and can leave part of a strict load applied. Every value
+is read as it was before the load, so a dict that holds the module's own
+tensors under other names, such as two layers swapped, swaps them.
 
 ### Checkpoint files
 

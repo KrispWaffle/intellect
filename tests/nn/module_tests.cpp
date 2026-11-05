@@ -373,6 +373,18 @@ void strict_and_atomic_loads() {
               "non-strict load copies " + key);
 }
 
+// b's dict holds a's own layers in the other order, so each source is the
+// other target and the load must swap them.
+void load_swaps_shared_storage() {
+  nn::manual_seed(91);
+  auto l1 = std::make_shared<nn::Linear>(3, 3), l2 = std::make_shared<nn::Linear>(3, 3);
+  nn::Sequential a{l1, relu, l2}, b{l2, relu, l1};
+  const auto first = snapshot(l1->state_dict()), second = snapshot(l2->state_dict());
+  a.load_state_dict(b.state_dict());
+  same_dicts(l1->state_dict(), second, "the first layer takes the second's values");
+  same_dicts(l2->state_dict(), first, "the second layer takes the first's values");
+}
+
 struct Config {
   std::string name, optimizer;
   float lr, momentum = 0, weight_decay = 0;
@@ -790,6 +802,7 @@ int main(int argc, char **argv) {
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();
+    load_swaps_shared_storage();
     optimizer_dict_format();
     optimizer_load_rejections();
     optimizer_state_dict_timing();

@@ -18,15 +18,6 @@ using program_detail::ValueId;
   throw std::invalid_argument("resident training: " + message);
 }
 
-bool overlaps(std::span<const float> a, std::span<const float> b) {
-  if (a.empty() || b.empty())
-    return false;
-  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
-  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
-  // Subtraction avoids overflowing an address when validating public metadata.
-  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
-}
-
 struct ResidentLease {
   std::shared_ptr<detail::StepState> state;
   explicit ResidentLease(std::shared_ptr<detail::StepState> value)
@@ -125,7 +116,7 @@ struct ResidentTrainStep::Impl {
       const auto &binding = state_bindings[index];
       const auto target = detail::host_storage(*binding.target, binding.shape);
       for (size_t other = 0; other < index; ++other)
-        if (overlaps(target, spans[state_bindings[other].value]))
+        if (detail::overlaps(target, spans[state_bindings[other].value]))
           invalid("optimizer assignment targets overlap");
     }
     return spans;

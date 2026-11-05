@@ -6,6 +6,7 @@
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -477,6 +478,15 @@ std::span<float> detail::host_storage(const Tensor &array, const std::vector<int
   if (!data && count)
     throw std::invalid_argument("Optimizer: array has no storage");
   return {data, static_cast<size_t>(count)};
+}
+
+bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
+  if (a.empty() || b.empty())
+    return false;
+  const auto x = reinterpret_cast<std::uintptr_t>(a.data());
+  const auto y = reinterpret_cast<std::uintptr_t>(b.data());
+  // Subtraction avoids overflowing an address when validating public metadata.
+  return x <= y ? y - x < a.size_bytes() : x - y < b.size_bytes();
 }
 
 struct TrainStep::Impl {
