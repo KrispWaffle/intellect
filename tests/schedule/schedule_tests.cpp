@@ -1180,15 +1180,18 @@ static void reduction_epilogues() {
         if (backend == genType::CUDA) generate_cuda(plan, "epilogue");
       }
   }
+  // Rows of 31 columns are below CUDA row groups, which would fuse these
+  // broadcasts into the row stage.
+  auto narrow = array({3, 31});
   for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
     ComputationGraph graph;
-    auto row = sqrt(mean(x, {1}, true) + eps);
-    auto expanded = plan_stages(graph.lower(x / row), genType::CUDA, mode);
+    auto row = sqrt(mean(narrow, {1}, true) + eps);
+    auto expanded = plan_stages(graph.lower(narrow / row), genType::CUDA, mode);
     check(expanded.stages.size() == 2 && expanded.stages[0].value->shape == std::vector<int>({3, 1}) &&
           expanded.stages[0].compute->op == Op::REDUCE && !expanded.stages[1].compute,
           "epilogue stops before broadcasting to elements");
     Linearizer lin; lin.linearize(expanded);
-    check(lin.stage_specs[0].output_numel == 3 && lin.stage_specs[1].output_numel == 192,
+    check(lin.stage_specs[0].output_numel == 3 && lin.stage_specs[1].output_numel == 93,
           "sqrt is computed once per row before elementwise division");
     size_t row_sqrts = 0, element_sqrts = 0;
     for (size_t i = 0; i < lin.stage_specs.size(); ++i)
@@ -1200,7 +1203,7 @@ static void reduction_epilogues() {
     auto shared = plan_stages(graph.lower(log(reduced) + reduced), genType::CUDA, mode);
     check(shared.stages.size() == 2 && shared.stages[0].value == shared.stages[0].compute,
           "shared reduction stays materialized");
-    auto broadcast = plan_stages(graph.lower(x / sum(x, {1}, true)), genType::CUDA, mode);
+    auto broadcast = plan_stages(graph.lower(narrow / sum(narrow, {1}, true)), genType::CUDA, mode);
     check(broadcast.stages.size() == 2 && broadcast.stages[0].value == broadcast.stages[0].compute,
           "broadcast operation is not a reduction epilogue");
 
@@ -1223,6 +1226,224 @@ static void reduction_epilogues() {
     duplicate.stages[1].schedule = prefix.schedule;
     rejects_exactly<std::invalid_argument>([&] { validate_plan(duplicate, genType::CUDA); },
         "two epilogues claim one reduction", "duplicate fused compute");
+  }
+}
+// CUDA Default and Fast evaluate per-row reductions with their consumers in one
+// launch per row group; Baseline and CPU plans never form groups.
+static void row_fusion() {
+  auto input = [](std::vector<int> shape) {
+    std::vector<float> values(checked_numel(shape));
+    for (size_t i = 0; i < values.size(); ++i)
+      values[i] = static_cast<float>(static_cast<int>(i % 23) - 11) / 16.0f;
+    return tensor(std::move(shape), std::move(values));
+  };
+  auto norm = [](const TensorPtr &x, const TensorPtr &gain, const TensorPtr &bias) {
+    auto centered = x - mean(x, {-1}, true);
+    return centered / sqrt(mean(centered * centered, {-1}, true) + tensor(1e-5f)) * gain + bias;
+  };
+  auto plan = [](const TensorPtr &root, genType backend, ScheduleMode mode) {
+    ComputationGraph graph;
+    return plan_stages(graph.lower(root), backend, mode);
+  };
+  auto row_stages = [](const KernelPlan &p) {
+    return static_cast<size_t>(std::count_if(p.stages.begin(), p.stages.end(), [](const StagePlan &s) {
+      return is_row_kind(s.schedule.kind);
+    }));
+  };
+  auto x = input({5, 64}), small = input({3, 64});
+  struct Case {
+    std::string name;
+    TensorPtr root;
+    size_t stages, rows, row_count;
+    int threads;
+  };
+  const Case cases[] = {
+    {"norm", norm(x, input({64}), input({64})), 1, 1, 5, 64},
+    {"softmax", nn::softmax(x), 1, 1, 5, 64},
+    {"log_softmax", nn::log_softmax(x), 1, 1, 5, 64},
+    {"logsumexp", nn::logsumexp(x, -1, true), 1, 1, 5, 64},
+    // The row stage reads reshape(labels) [5,1] and the class ids [64]; the
+    // all-axes loss sum stays its own reduction, even in Fast, whose sum
+    // would otherwise evaluate the rows as its prologue.
+    {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({5}, {0, 3, 63, 7, 1})), 2, 1, 5, 64},
+    {"small_sparse_ce", nn::sparse_categorical_crossentropy(input({3, 33}), tensor({3}, {0, 32, 7})),
+     2, 1, 3, 64},
+    // One reduction under a profitable prologue (192 terms) keeps the
+    // prologue, which stores only per-row values.
+    {"prologue_one_row", sum(small - mean(small, {1}, true)), 2, 0, 0, 0},
+    {"rank3_norm", norm(input({2, 3, 33}), input({33}), input({3, 1})), 1, 1, 6, 64},
+    {"row_terminal", nn::softmax(x * input({5, 1})), 1, 1, 5, 64},
+    {"one_reduction_rows", x - mean(x, {1}, true), 1, 1, 5, 64},
+    {"min_columns", nn::softmax(input({3, 32})), 1, 1, 3, 32},
+    {"wide_columns", nn::softmax(input({2, 300})), 1, 1, 2, 256},
+    {"max_columns", nn::softmax(input({2, 4096})), 1, 1, 2, 256},
+    // Ungrouped cases keep their previous stages; only the row count is pinned.
+    {"short_columns", nn::softmax(input({3, 31})), 0, 0, 0, 0},
+    {"long_columns", nn::softmax(input({2, 4097})), 0, 0, 0, 0},
+    {"first_axis", nn::softmax(input({64, 5}), 0), 0, 0, 0, 0},
+    {"flat_sum", exp(x) / reshape(sum(exp(x), {1}), {5, 1}), 0, 0, 0, 0},
+    {"row_epilogue", sqrt(mean(x, {1}, true) + tensor(0.25f)), 0, 0, 0, 0},
+    {"expand", exp(x) / expand(sum(exp(x), {1}, true), {5, 64}), 0, 0, 0, 0},
+  };
+  for (const auto &c : cases) {
+    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      const auto selected = plan(c.root, genType::CUDA, mode);
+      check((!c.stages || selected.stages.size() == c.stages) && row_stages(selected) == c.rows,
+            c.name + " row stage budget");
+      validate_plan(selected, genType::CUDA);
+      const auto code = generate_cuda(selected, "rows");
+      for (size_t i = 0; i < selected.stages.size(); ++i) {
+        const auto &stage = selected.stages[i];
+        if (!is_row_kind(stage.schedule.kind))
+          continue;
+        // Fast reassociates row sums; Default keeps them strict.
+        const bool fast = mode == ScheduleMode::Fast;
+        check(stage.schedule.kind == (fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow) &&
+              !stage.compute && stage.schedule.reduction_chunk == c.threads &&
+              stage.reason == (fast ? "row group with tree sums" : "strict row group"),
+              c.name + " row stage metadata");
+        const auto &launch = code.launches.at(i);
+        check(launch.grid_x == c.row_count && launch.block_x == static_cast<uint32_t>(c.threads) &&
+              launch.shared_bytes == 0 && launch.output_numel == static_cast<size_t>(
+                  checked_numel(stage.value->shape)), c.name + " one block per row");
+      }
+    }
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+        if (backend != genType::CUDA || mode == ScheduleMode::Baseline)
+          check(row_stages(plan(c.root, backend, mode)) == 0, c.name + " no row stage off CUDA Default");
+  }
+
+  // A reduction that another stage also reads is stored, and the row group
+  // reads its buffer instead.
+  {
+    auto m = (max)(x, {1}, true);
+    auto e = exp(x - m);
+    auto options = GenerateOptions{genType::CUDA};
+    options.schedule = ScheduleMode::Default;
+    auto forest = program_detail::plan_program({e / sum(e, {1}, true), m}, options);
+    program_detail::validate_program(forest);
+    check(forest.stages.size() == 2 && forest.results[1] != forest.results[0],
+          "outside consumer stores its reduction");
+    const auto &rows = forest.stages[1].kernel;
+    const auto &reads = forest.stages[1].binding_values;
+    check(rows.plan.stages.size() == 1 && rows.plan.stages[0].schedule.kind == ScheduleKind::CudaRow &&
+          std::find(reads.begin(), reads.end(), forest.results[1]) != reads.end(),
+          "row group reads the stored reduction");
+    auto single = plan(e / sum(e, {1}, true) + m, genType::CUDA, ScheduleMode::Default);
+    check(single.stages.size() == 1 && row_stages(single) == 1,
+          "a consumer in the same group keeps the reduction inline");
+  }
+
+  // A group holds at most four reductions: above that it stores its earliest
+  // reduction in dependency order until it fits, so three stacked norms and a
+  // softmax keep the last norm and the softmax in the group. A long chain
+  // inside a group needs no native recursion.
+  {
+    auto layers = [&](TensorPtr y, int count) {
+      for (int layer = 0; layer < count; ++layer) {
+        auto centered = y - mean(y, {1}, true);
+        y = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
+      }
+      return y;
+    };
+    auto group_of = [](const KernelPlan &p) {
+      std::unordered_set<const IOp *> materialized;
+      for (const auto &stage : p.stages) materialized.insert(stage.value.get());
+      return row_group(p.root, materialized);
+    };
+    auto stored = [](const KernelPlan &p) {
+      return static_cast<size_t>(std::count_if(p.stages.begin(), p.stages.end(), [](const StagePlan &s) {
+        return s.compute && s.compute->op == Op::REDUCE;
+      }));
+    };
+    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      auto norms = plan(nn::softmax(layers(x, 3)), genType::CUDA, mode);
+      const auto group = group_of(norms);
+      check(row_stages(norms) == 1 && is_row_kind(norms.stages.back().schedule.kind) && group &&
+            group->reductions.size() == 4 && stored(norms) == 4, "stacked norms keep four reductions in the group");
+      std::vector<ReduceKind> kinds;
+      for (const auto &reduce : group->reductions) kinds.push_back(reduce->reduction.kind);
+      check(kinds == std::vector<ReduceKind>{ReduceKind::Mean, ReduceKind::Mean, ReduceKind::Max, ReduceKind::Sum},
+            "the group keeps the last norm and the softmax");
+      auto stacked = plan(layers(x, 20), genType::CUDA, mode);
+      check(row_stages(stacked) == 1 && group_of(stacked)->reductions.size() == 4 && stored(stacked) == 36 &&
+            generate_cuda(stacked, "rows").launches.size() == stacked.stages.size(),
+            "40 stacked reductions store the first 36");
+    }
+    auto chain = x;
+    for (int i = 0; i < 20000; ++i)
+      chain = chain + tensor(0.5f);
+    auto deep = plan(nn::softmax(chain), genType::CUDA, ScheduleMode::Default);
+    check(deep.stages.size() == 1 && row_stages(deep) == 1 &&
+          generate_cuda(deep, "rows").launches.size() == 1, "20000-operation chain in a row group");
+  }
+
+  // A [5,128] row sum feeding a [5,256] softmax is not one group. Only the
+  // reduction whose operand shape differs from the softmax's latest reduction
+  // is stored, so the softmax stays one row group that reads the stored sum.
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    auto wide = input({5, 256}), narrow_rows = input({5, 128});
+    auto meeting = plan(nn::softmax(wide + sum(narrow_rows, {1}, true)), genType::CUDA, mode);
+    std::unordered_set<const IOp *> materialized;
+    for (const auto &stage : meeting.stages) materialized.insert(stage.value.get());
+    const auto group = row_group(meeting.root, materialized);
+    check(meeting.stages.size() == 2 && row_stages(meeting) == 1 && meeting.stages[0].compute &&
+          meeting.stages[0].compute->op == Op::REDUCE &&
+          meeting.stages[0].compute->src[0]->shape == std::vector<int>({5, 128}) && group &&
+          group->reductions.size() == 2 && group->shape == std::vector<int>({5, 256}),
+          "a softmax keeps its row group beside a narrower row sum");
+  }
+
+  // Legality is checked independently of selection, for both row kinds.
+  const auto selected = plan(cases[0].root, genType::CUDA, ScheduleMode::Default);
+  IOpPtr reduction;
+  for (std::vector<IOpPtr> pending{selected.root}; !reduction;) {
+    auto node = pending.back();
+    pending.pop_back();
+    if (node->op == Op::REDUCE) reduction = node;
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  auto narrow = plan(nn::softmax(input({3, 31})), genType::CUDA, ScheduleMode::Default);
+  for (auto kind : {ScheduleKind::CudaRow, ScheduleKind::CudaTreeRow}) {
+    const auto k = schedule_name(kind);
+    auto good = selected;
+    good.stages[0].schedule.kind = kind;
+    for (int threads : {32, 128, 256}) {
+      auto chosen = good;
+      chosen.stages[0].schedule.reduction_chunk = threads;
+      validate_plan(chosen, genType::CUDA);
+      const auto launch = generate_cuda(chosen, "rows").launches[0];
+      check(launch.schedule.kind == kind && launch.block_x == static_cast<uint32_t>(threads),
+            k + " explicit row thread count");
+    }
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM})
+      rejects([&] { validate_plan(good, backend); }, k + " stage off CUDA");
+    using Mutation = std::function<void(KernelPlan &)>;
+    const std::pair<std::string, Mutation> mutations[] = {
+      {"16 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 16; }},
+      {"48 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 48; }},
+      {"512 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 512; }},
+      {"output block", [](auto &p) { p.stages[0].schedule.output_block = 1; }},
+      {"block split", [](auto &p) { p.stages[0].schedule.reduction_blocks = 1; }},
+      {"tile field", [](auto &p) { p.stages[0].schedule.tile_k = 16; }},
+      {"reduction compute", [&](auto &p) { p.stages[0].compute = reduction; }},
+      {"scalar inline reductions", [](auto &p) { p.stages[0].schedule = {}; }},
+    };
+    for (const auto &[name, mutate] : mutations) {
+      auto bad = good;
+      mutate(bad);
+      rejects([&] { validate_plan(bad, genType::CUDA); }, k + " plan " + name);
+      rejects([&] { generate_cuda(bad, "rows"); }, k + " emitter " + name);
+    }
+    // Below 32 columns the plan stores both reductions; neither the reduction
+    // nor its scalar consumer is a row group.
+    for (size_t i = 0; i < narrow.stages.size(); ++i) {
+      auto bad = narrow;
+      bad.stages[i].compute.reset();
+      bad.stages[i].schedule = {kind, 0, 0, 0, 0, 32, 0};
+      rejects([&] { validate_plan(bad, genType::CUDA); }, k + " schedule without inline reductions");
+    }
   }
 }
 // Each field away from a legal tree schedule, and tree fields on other kinds.
@@ -1404,6 +1625,7 @@ int main(int argc, char **argv) {
       reduction_launch_policy();
       tree_policy();
       reduction_epilogues();
+      row_fusion();
       tree_tampering();
       matmul_views();
     }

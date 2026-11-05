@@ -306,6 +306,8 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
                is_identity_reduce(*node) || is_expand(*node)) {
       frames.push_back({node.get(), 0, nullptr});
       return;
+    } else if (auto row = row_reductions.find(node.get()); row != row_reductions.end()) {
+      result = row->second;
     } else {
       throw std::logic_error("cannot fuse " + op_to_str(node->op) + " id " +
                              std::to_string(node->id));
@@ -618,6 +620,23 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   loop_var = open_loop(0, numel);
   size_t begin = iops.size() - 1;
 
+  row_reductions.clear();
+  if (is_row_kind(plan.schedule.kind)) {
+    // Every read in a row group stays in its own row, so each reduction has
+    // one value for the whole element, including inside another reduction's
+    // loop. Dependency order defines each before any use. The CUDA renderer
+    // replaces this scalar form.
+    std::unordered_set<const IOp *> materialized;
+    for (const auto &entry : stage_global)
+      materialized.insert(entry.first);
+    const auto group = row_group(node, materialized);
+    for (const auto &reduce : group->reductions) {
+      enter(reduce->shape, broadcast_index(reduce->shape));
+      IOpPtr result = emit_reduce(reduce);
+      leave();
+      row_reductions.emplace(reduce.get(), std::move(result));
+    }
+  }
   IOpPtr value;
   if (plan.compute) {
     switch (plan.compute->op) {
@@ -682,7 +701,8 @@ void Linearizer::linearize(const KernelPlan &plan) {
                           [](const StagePlan &stage) {
                             return stage.schedule.kind == ScheduleKind::CudaMatmul ||
                                    stage.schedule.kind == ScheduleKind::CudaReduction ||
-                                   stage.schedule.kind == ScheduleKind::CudaTreeReduction;
+                                   stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
+                                   is_row_kind(stage.schedule.kind);
                           });
   validate_plan(plan, cuda ? genType::CUDA : genType::C);
   lowered_plan = {};

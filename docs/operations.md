@@ -239,7 +239,8 @@ it first, because their strided reads measured slower than the copy. A
 `reshape` of a transposed operand, even one that only adds a size-1 axis, is
 copied, and so is a chain over any other expression, because a matmul reads
 each operand element many times. Reduction operands outside a
-[fused prologue](performance.md#reduction-prologues), shared intermediates and
+[fused prologue](performance.md#reduction-prologues) or a CUDA
+[row group](performance.md#cuda-row-groups), shared intermediates and
 returned outputs also still materialize, so a `reshape` or `permute` in one of
 those positions takes a stage of its own.
 

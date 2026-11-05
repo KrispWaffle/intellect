@@ -24,6 +24,43 @@ bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
 }
 
+bool is_elementwise(const IOp &node) {
+  switch (node.op) {
+  case Op::EXP: case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF:
+  case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::MINIMUM:
+  case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::WHERE:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// An unmeasured envelope around the prototype, which measured one block per
+// row only at 256 and 512 columns. Below a warp most threads idle; the static
+// shared row buffer stays at 16 KiB or less.
+constexpr int cuda_row_min_columns = 32;
+constexpr int cuda_row_max_columns = 4096;
+// Each reduction's pass evaluates its operand again from the stage's inputs,
+// so a group's work and source grow with the square of its reductions. Norm,
+// softmax, log-softmax and logsumexp need 2.
+constexpr size_t cuda_row_max_reductions = 4;
+
+// A keepdims reduction over the last axis of a nonempty rank >= 2 operand.
+bool row_reduction(const IOp &node) {
+  if (node.op != Op::REDUCE || !node.reduction.keepdims)
+    return false;
+  const auto &shape = node.src[0]->shape;
+  const int rank = static_cast<int>(shape.size());
+  return rank >= 2 && node.reduction.axes == std::vector<int>{rank - 1} &&
+         shape.back() >= cuda_row_min_columns && shape.back() <= cuda_row_max_columns &&
+         checked_numel(shape) > 0;
+}
+
+// Reductions that CUDA row stages evaluate in place. Unlike other reductions,
+// they do not materialize their operand, and they own a stage only when they
+// are a root or shared between stages.
+using RowReductions = std::unordered_set<const IOp *>;
+
 struct GraphInfo {
   std::vector<IOpPtr> order;
   std::vector<IOpPtr> inputs;
@@ -204,7 +241,8 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
                              const Prologues &prologues = {},
-                             const Views &views = {}) {
+                             const Views &views = {},
+                             const RowReductions &rows = {}) {
   // A fused remap reads its source at another index, so a value below it with
   // another consumer would be evaluated once per path, exponentially often in
   // chains. Store such a value instead.
@@ -263,7 +301,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     const IOp *node = it->get();
     if (is_leaf(*node))
       continue;
-    bool own = needs_stage(*node) || fusions.count(node);
+    bool own = (needs_stage(*node) && !rows.count(node)) || fusions.count(node);
     if (auto fused = fused_owner.find(node); fused != fused_owner.end())
       owner[node] = fused->second;
     else if (own)
@@ -762,6 +800,17 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA tree reduction schedule needs a reduction stage");
     return;
   }
+  if (is_row_kind(s.kind)) {
+    if (backend != genType::CUDA)
+      throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
+    const int t = s.reduction_chunk;
+    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || t < 32 || t > 256 ||
+        (t & (t - 1)))
+      throw std::invalid_argument("unsupported CUDA row threads or fields");
+    if (stage.compute)
+      throw std::invalid_argument("CUDA row stage evaluates its reductions without a compute");
+    return;
+  }
   if (s.output_block || s.reduction_chunk || s.reduction_blocks)
     throw std::invalid_argument("schedule must have zero block and chunk fields");
   if (s.kind == ScheduleKind::Scalar) {
@@ -789,6 +838,133 @@ void validate_schedule(const StagePlan &stage, genType backend) {
                        ((std::uint64_t(b.back()) + 15) / 16);
   if (grid == 0 || grid > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
+}
+
+// The members of nodes that value's stage evaluates: those reached from value
+// without crossing another materialized node.
+std::vector<const IOp *> reached(const IOpPtr &value,
+                                 const std::unordered_set<const IOp *> &materialized,
+                                 const std::unordered_set<const IOp *> &nodes) {
+  std::vector<const IOp *> result;
+  std::unordered_set<const IOp *> seen;
+  std::vector<const IOp *> pending{value.get()};
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (!seen.insert(node).second || is_leaf(*node) ||
+        (node != value.get() && materialized.count(node)))
+      continue;
+    if (nodes.count(node))
+      result.push_back(node);
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
+  return result;
+}
+
+struct Partition {
+  std::vector<IOpPtr> stages;
+  Fusions epilogues;
+  Prologues prologues;
+  RowReductions rows;
+};
+
+// On CUDA every row reduction starts inline. A legal group above
+// cuda_row_max_reductions stores its earliest reduction. A stage that
+// evaluates some but is not a legal row group either stores a prologue's
+// operand, when that operand alone is a row group of two or more reductions,
+// or materializes the reductions whose operand shape differs from that of
+// its latest reduction in graph order, or all of them when none differs. The
+// graph is partitioned again until every stage passes; both sets only shrink.
+Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
+                           genType backend, ScheduleMode mode) {
+  const auto views = automatic_views(graph, backend, mode);
+  Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}};
+  if (mode == ScheduleMode::Baseline)
+    return result;
+  const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
+  auto prologues = fusions.prologues;
+  std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
+  if (backend == genType::CUDA)
+    for (size_t i = 0; i < graph.order.size(); i++)
+      if (row_reduction(*graph.order[i])) {
+        result.rows.insert(graph.order[i].get());
+        position.emplace(graph.order[i].get(), i);
+      }
+  auto inline_rows = [&](const RowGroup &group) {
+    return std::all_of(group.reductions.begin(), group.reductions.end(),
+                       [&](const IOpPtr &reduce) { return result.rows.count(reduce.get()) != 0; });
+  };
+  for (;;) {
+    result.epilogues = fusions.epilogues;
+    result.prologues = prologues;
+    std::erase_if(result.epilogues, [&](const auto &fusion) {
+      return result.rows.count(fusion.second.get()) != 0;
+    });
+    std::erase_if(result.prologues,
+                  [&](const IOp *reduce) { return result.rows.count(reduce) != 0; });
+    result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
+                              views, result.rows);
+    std::unordered_set<const IOp *> materialized;
+    for (const auto &value : result.stages)
+      materialized.insert(value.get());
+    bool changed = false;
+    for (const auto &value : result.stages) {
+      const auto rows = reached(value, materialized, result.rows);
+      if (rows.empty())
+        continue;
+      // A reduction outside rows is an epilogue or prologue compute here.
+      const auto group = row_group(value, materialized);
+      if (group && inline_rows(*group)) {
+        if (group->reductions.size() > cuda_row_max_reductions) {
+          result.rows.erase(group->reductions.front().get());
+          changed = true;
+        }
+        continue;
+      }
+      // A prologue yields to a row group of two or more reductions in its
+      // operand: storing those reductions costs more launches than the
+      // prologue saves. With one, both cost the same and the prologue stores
+      // only per-row values.
+      bool yielded = false;
+      for (const auto *reduce : reached(value, materialized, result.prologues)) {
+        auto stored = materialized;
+        stored.insert(reduce->src[0].get());
+        const auto operand = row_group(reduce->src[0], stored);
+        if (operand && operand->reductions.size() >= 2 && inline_rows(*operand)) {
+          prologues.erase(reduce);
+          yielded = true;
+        }
+      }
+      if (!yielded) {
+        const IOp *latest = *std::max_element(
+            rows.begin(), rows.end(),
+            [&](const IOp *a, const IOp *b) { return position.at(a) < position.at(b); });
+        bool differs = false;
+        for (const auto *reduce : rows)
+          if (reduce->src[0]->shape != latest->src[0]->shape) {
+            result.rows.erase(reduce);
+            differs = true;
+          }
+        if (!differs)
+          for (const auto *reduce : rows)
+            result.rows.erase(reduce);
+      }
+      changed = true;
+    }
+    if (!changed)
+      return result;
+  }
+}
+
+// Fast reassociates row sums as it does tree sums; Default keeps them strict.
+StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) {
+  int threads = 32;
+  while (threads < 256 && threads < columns)
+    threads *= 2;
+  const bool tree = mode == ScheduleMode::Fast;
+  reason = tree ? "row group with tree sums" : "strict row group";
+  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
 }
 } // namespace
 
@@ -853,6 +1029,64 @@ std::optional<StridedView> strided_view(const IOpPtr &node) {
   return StridedView{source, std::move(strides)};
 }
 
+std::optional<RowGroup> row_group(const IOpPtr &value,
+                                  const std::unordered_set<const IOp *> &materialized) {
+  RowGroup group{};
+  std::vector<IOpPtr> body;
+  std::unordered_set<const IOp *> seen;
+  // Post-order, so each reduction follows the reductions in its operand.
+  std::vector<std::pair<IOpPtr, bool>> pending{{value, false}};
+  while (!pending.empty()) {
+    auto [node, expanded] = std::move(pending.back());
+    pending.pop_back();
+    if (expanded) {
+      if (node->op == Op::REDUCE)
+        group.reductions.push_back(node);
+      body.push_back(std::move(node));
+      continue;
+    }
+    if (!seen.insert(node.get()).second)
+      continue;
+    if (node != value) {
+      if (is_leaf(*node) || materialized.count(node.get()))
+        continue;
+      if (is_movement(*node)) {
+        // A view reads its source buffer directly, so no remap inside it may
+        // be a buffer the plan reads instead.
+        for (auto link = node->src[0]; is_movement(*link); link = link->src[0])
+          if (materialized.count(link.get()))
+            return std::nullopt;
+        const auto view = strided_view(node);
+        if (!view || (view->source->op != Op::ARRAY &&
+                      !materialized.count(view->source.get())))
+          return std::nullopt;
+        continue;
+      }
+    }
+    if (!is_elementwise(*node) && !row_reduction(*node))
+      return std::nullopt;
+    pending.push_back({node, true});
+    for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+      pending.push_back({*it, false});
+  }
+  if (group.reductions.empty())
+    return std::nullopt;
+  group.shape = group.reductions.front()->src[0]->shape;
+  auto per_row = group.shape;
+  per_row.back() = 1;
+  for (const auto &reduce : group.reductions)
+    if (reduce->src[0]->shape != group.shape)
+      return std::nullopt;
+  for (const auto &node : body)
+    if (node->shape != group.shape && node->shape != per_row)
+      return std::nullopt;
+  if (group.reductions.size() < 2 && value->shape != group.shape)
+    return std::nullopt;
+  group.columns = group.shape.back();
+  group.rows = checked_numel(group.shape) / group.columns;
+  return group;
+}
+
 StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
                            const IOpPtr &operand) {
   bool stored = operand->op == Op::CONST ||
@@ -887,12 +1121,7 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
   // that the program exposes, even if it also feeds another output.
   for (const auto &root : roots)
     ++graph.consumers[root.get()];
-  const auto views = automatic_views(graph, backend, mode);
-  auto stages = partition(roots, order, {}, {}, views);
-  if (mode != ScheduleMode::Baseline) {
-    auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
-    stages = partition(roots, order, fusions.epilogues, fusions.prologues, views);
-  }
+  auto stages = select_partition(roots, graph, backend, mode).stages;
   std::erase_if(stages, [](const IOpPtr &node) { return node->op == Op::ARRAY; });
   return stages;
 }
@@ -903,24 +1132,31 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
       mode != ScheduleMode::Fast)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
-  const auto views = automatic_views(graph, backend, mode);
-  auto stages = partition({&root, 1}, graph.order, {}, {}, views);
-  auto fusions = ReductionPrologue::select(graph, stages, backend, mode);
-  if (mode != ScheduleMode::Baseline)
-    stages = partition({&root, 1}, graph.order, fusions.epilogues, fusions.prologues, views);
+  const auto selected = select_partition({&root, 1}, graph, backend, mode);
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &value : selected.stages)
+    materialized.insert(value.get());
   KernelPlan plan;
   plan.root = root;
   for (const auto &input : graph.inputs)
     plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
-  for (const auto &value : stages) {
+  for (const auto &value : selected.stages) {
     StagePlan stage;
     stage.value = value;
-    stage.compute = needs_stage(*value) ? value : nullptr;
-    if (auto fused = fusions.epilogues.find(value.get()); fused != fusions.epilogues.end())
-      stage.compute = fused->second;
     stage.destination_buffer = plan.buffer_specs.size();
+    plan.buffer_specs.push_back({value == root ? BufferRole::Output
+                                               : BufferRole::Scratch,
+                                 value->shape, value});
+    if (!selected.rows.empty() && !reached(value, materialized, selected.rows).empty()) {
+      stage.schedule = row_schedule(row_group(value, materialized)->columns, mode, stage.reason);
+      plan.stages.push_back(std::move(stage));
+      continue;
+    }
+    stage.compute = needs_stage(*value) ? value : nullptr;
+    if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
+      stage.compute = fused->second;
     stage.schedule = select_schedule(stage, backend, mode, stage.reason);
-    if (fusions.prologues.count(stage.compute.get()) &&
+    if (selected.prologues.count(stage.compute.get()) &&
         stage.schedule.kind == ScheduleKind::CudaReduction) {
       // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
       stage.schedule = {};
@@ -929,11 +1165,8 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul bias";
-    if (fusions.prologues.count(stage.compute.get()))
+    if (selected.prologues.count(stage.compute.get()))
       stage.reason += "; fused reduction prologue";
-    plan.buffer_specs.push_back({value == root ? BufferRole::Output
-                                               : BufferRole::Scratch,
-                                 value->shape, value});
     plan.stages.push_back(std::move(stage));
   }
   auto bindings = buffer_map(plan);
@@ -956,9 +1189,21 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     baseline_boundaries.insert(node.get());
   Fusions fusions;
   std::unordered_set<const IOp *> fused_computes;
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &stage : plan.stages)
+    materialized.insert(stage.value.get());
+  RowReductions rows;
   for (const auto &stage : plan.stages) {
     if (!stage.value || !members.count(stage.value.get()))
       throw std::invalid_argument("stage value is not in the root graph");
+    if (is_row_kind(stage.schedule.kind)) {
+      const auto group = row_group(stage.value, materialized);
+      if (!group)
+        throw std::invalid_argument("CUDA row stage is not a legal row group");
+      for (const auto &reduce : group->reductions)
+        rows.insert(reduce.get());
+      continue;
+    }
     if (!stage.compute) {
       if (needs_stage(*stage.value))
         throw std::invalid_argument("stage is missing its compute operation");
@@ -996,9 +1241,14 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
   }
-  const auto prologues = ReductionPrologue::infer(graph, plan.stages);
+  for (const auto &[value, compute] : fusions)
+    if (rows.count(compute.get()))
+      throw std::invalid_argument("a CUDA row reduction is also a fused compute");
+  auto prologues = ReductionPrologue::infer(graph, plan.stages);
+  std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  auto expected_stages = partition({&plan.root, 1}, graph.order, fusions, prologues, views);
+  auto expected_stages =
+      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
@@ -1060,6 +1310,10 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_reduction";
   case ScheduleKind::CudaTreeReduction:
     return "cuda_tree_reduction";
+  case ScheduleKind::CudaRow:
+    return "cuda_row";
+  case ScheduleKind::CudaTreeRow:
+    return "cuda_tree_row";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

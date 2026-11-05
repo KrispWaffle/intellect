@@ -104,4 +104,7 @@ if(INTELLECT_ENABLE_CUDA)
         SOURCES execution_cuda_tests.cpp)
     intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_test_program(intellect_row_cuda_tests STRICT_FP SOURCES row_cuda_tests.cpp)
+    intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests
+        TIMEOUT 600 LABELS execution cuda schedule PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()

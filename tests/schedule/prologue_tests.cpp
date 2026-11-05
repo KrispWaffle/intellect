@@ -182,9 +182,11 @@ public:
             auto fused = plan(c.root, backend, mode, optimize);
             check(fused.stages.size() < baseline.stages.size(), c.name + " stage budget");
             check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch budget");
-            check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
-                    return stage.compute && stage.compute->op == Op::REDUCE &&
-                           !materialized(fused, stage.compute->src[0]);
+            // On CUDA a row group also evaluates its reductions' producers in place.
+          check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
+                    return is_row_kind(stage.schedule.kind) ||
+                           (stage.compute && stage.compute->op == Op::REDUCE &&
+                            !materialized(fused, stage.compute->src[0]));
                   }), c.name + " short reduction prologue policy");
           }
         }
@@ -207,7 +209,9 @@ public:
       for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
         ComputationGraph graph;
         auto producer = x * x;
-        auto shared = graph.lower(sum(producer, {1}, true) + producer);
+        // A flat sum: a keepdims row sum and its consumer would form a CUDA
+        // row group, which evaluates the producer in place.
+        auto shared = graph.lower(reshape(sum(producer, {1}), {1025, 1}) + producer);
         auto plan = plan_stages(shared, backend, mode);
         check(materialized(plan, graph.lower(producer)), "multiple-consumer producer stays materialized");
 

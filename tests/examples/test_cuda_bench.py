@@ -67,7 +67,8 @@ def stage_text(stage):
     detail = {'cuda_matmul': lambda: 'x'.join(map(str, stage['tile'])),
               'cuda_reduction': lambda: f"{stage['output_block']}x{stage['reduction_chunk']}",
               'cuda_tree_reduction': lambda: (f"{stage['output_block']}x{stage['reduction_chunk']}"
-                                              f"x{stage['reduction_blocks']}")}
+                                              f"x{stage['reduction_blocks']}"),
+              'cuda_row': lambda: str(stage['reduction_chunk'])}
     return (stage['schedule'] + detail.get(stage['schedule'], str)() +
             ('+bias' if stage['fused'] else '') + ('' if stage['launched'] else '(empty)'))
 
@@ -130,12 +131,13 @@ def validate_plan(plan, policy, version=2):
         assert type(stage['fused']) is bool, 'invalid fused flag'
         tiled, reduced = stage['schedule'] == 'cuda_matmul', stage['schedule'] == 'cuda_reduction'
         tree = stage['schedule'] == 'cuda_tree_reduction'
+        row = stage['schedule'] == 'cuda_row'
         prologue = stage.get('prologue', False)  # Older schema 3 captures have no prologues.
         assert type(prologue) is bool, 'invalid prologue flag'
         assert not prologue or (policy != 'baseline' and stage['compute_op'] == 'REDUCE'), \
             'prologue outside a non-Baseline reduction'
-        known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction') if version >= 3 \
-            else ('scalar', 'cuda_matmul')
+        known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction', 'cuda_row') \
+            if version >= 3 else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
         assert stage['tile'] == ([16, 16, 16] if tiled else [0, 0, 0]), 'tile does not match schedule'
         if version >= 3:
@@ -157,6 +159,14 @@ def validate_plan(plan, policy, version=2):
             assert lanes in (32, 64, 128, 256, 512, 1024) and \
                 stage['output_block'] == (8 if lanes == 32 else 1) and \
                 blocks in (1, 2, 4, 8, 16, 32) and (blocks == 1 or lanes > 32), 'tree reduction fields'
+        elif row:
+            # Row groups evaluate their reductions without a compute node.
+            out = stage['output_shape']
+            assert policy != 'baseline' and stage['compute_op'] is None and not stage['fused'], \
+                'row group outside a non-Baseline elementwise stage'
+            assert len(out) >= 2 and elements(out) and stage['output_block'] == 0 and \
+                stage['reduction_chunk'] in (32, 64, 128, 256) and stage.get('reduction_blocks', 0) == 0, \
+                'row group fields'
         elif version >= 3:
             assert (stage['output_block'] == 32 and stage['reduction_chunk'] in (0, 32)) if reduced else \
                 (stage['output_block'] == stage['reduction_chunk'] == 0), 'reduction fields do not match schedule'
@@ -210,6 +220,9 @@ def validate_plan(plan, policy, version=2):
             block, lanes, blocks = launch['output_block'], launch['reduction_chunk'], launch['reduction_blocks']
             assert (launch['block_x'], launch['grid_x'], launch['shared_bytes'], launch['lhs'], launch['rhs']) == \
                 (block * lanes, -(-n // block) * blocks, 0, 0, 0), 'tree reduction launch geometry'
+        elif stage['schedule'] == 'cuda_row':
+            assert (launch['block_x'], launch['grid_x'], launch['shared_bytes'], launch['lhs'], launch['rhs']) == \
+                (stage['reduction_chunk'], n // stage['output_shape'][-1], 0, 0, 0), 'row launch geometry'
         elif stage['schedule'] == 'cuda_reduction':
             staged = stage['reduction_chunk'] == 32
             assert (launch['block_x'], launch['grid_x'], launch['shared_bytes'], launch['lhs'], launch['rhs']) == \
@@ -1347,6 +1360,32 @@ class ReductionArtifactTests(ScheduleArtifactTests):
         plan['stages'][0]['reduce_kind'] = 0
         with self.assertRaisesRegex(AssertionError, 'tree reduction outside'):
             validate_plan(plan, 'default', 3)
+
+    def test_row_group_geometry(self):
+        # x - mean(x, -1, keepdims) as one row stage: one 64-thread block per row.
+        plan = reduction_plan('rows', 'default', [33, 70], [1], keep=True)
+        stage, launch = plan['stages'][0], plan['launches'][0]
+        for key in ('reduce_kind', 'input_shape', 'axes'):
+            del stage[key]
+        stage.update(value_op='SUB', output_shape=[33, 70], compute_op=None, schedule='cuda_row',
+                     output_block=0, reduction_chunk=64, reason='strict row group')
+        launch.update(schedule='cuda_row', output_block=0, reduction_chunk=64, block_x=64, grid_x=33,
+                      output_numel=33 * 70)
+        plan['bindings'][1].update(shape=[33, 70], bytes=33 * 70 * 4)
+        plan.update(reduction_stages=0, stage_schedules='cuda_row64')
+        validate_plan(plan, 'default', 3)
+        with self.assertRaisesRegex(AssertionError, 'row group outside'):
+            validate_plan(plan, 'baseline', 3)
+        for key, value in (('grid_x', 3), ('block_x', 32), ('shared_bytes', 256)):
+            bad = copy.deepcopy(plan)
+            bad['launches'][0][key] = value
+            with self.subTest(launch=key), self.assertRaisesRegex(AssertionError, 'row launch geometry'):
+                validate_plan(bad, 'default', 3)
+        for key, value in (('reduction_chunk', 48), ('output_block', 1), ('compute_op', 'REDUCE')):
+            bad = copy.deepcopy(plan)
+            bad['stages'][0][key] = value
+            with self.subTest(stage=key), self.assertRaises(AssertionError):
+                validate_plan(bad, 'default', 3)
 
     def test_prologue_requires_materialized_schedule_fallback(self):
         # sum(a*a, {1}) has the same binding shapes as sum(a, {1}), but its
