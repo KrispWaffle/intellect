@@ -944,8 +944,8 @@ static void automatic_view_tiles(bool reuse) {
       equal_bits(kernel.run(), expected, tag);
     }
 }
-// Below the size threshold, Default and Fast still tile a matmul to read a
-// transposed operand in place. The tile adds in Baseline's order, so the bits
+// Below the size threshold, Default and Fast still tile a matmul of at least
+// 32x32 outputs to read a transposed operand in place. The tile adds in Baseline's order, so the bits
 // match, across partial 16x16 tiles and through NaN, infinities and -0.0.
 static void small_view_tiles(bool reuse) {
   constexpr float inf = std::numeric_limits<float>::infinity();

@@ -664,6 +664,12 @@ bool transposed_view(const IOpPtr &operand) {
   return false;
 }
 
+// On an RTX 5070, square attention at N = 32 to 256 with K = N ran no slower
+// with QK^T tiled over K in place than with a copy of K^T and a scalar QK^T.
+// Outputs with fewer rows or columns, and K beyond N, are unmeasured, so a
+// matmul reading a transposed view below this extent keeps the size threshold.
+constexpr int cuda_transposed_tile_min_extent = 32;
+
 // `transposed` says the stage's matmul reads a transposed view in place.
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
                                ScheduleMode mode, bool transposed, std::string &reason) {
@@ -714,7 +720,8 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "matmul below CPU block thresholds";
     return {};
   }
-  if (transposed) {
+  if (transposed && a[0] >= cuda_transposed_tile_min_extent &&
+      b[1] >= cuda_transposed_tile_min_extent) {
     reason = "strict 16x16x16 matmul reads a transposed operand in place";
     return {ScheduleKind::CudaMatmul, 16, 16, 16};
   }
@@ -730,11 +737,11 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
 }
 
 // Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
-// loads a transposed operand coalesced, reads a transposed view in place, so an
-// ordinary 2D CUDA matmul over such a view takes the tile at any size. On an
-// RTX 5070, attention at N=32 to 256 ran no slower with QK^T tiled over K in
-// place than with a copy of K^T and a scalar QK^T, and it saves the copy's
-// launch. Batched matmuls and tiles over a copy are unmeasured below the size
+// loads a transposed operand coalesced, reads a transposed view in place. A
+// view stays in place only where select_schedule tiles its matmul: an ordinary
+// 2D CUDA matmul of at least cuda_transposed_tile_min_extent output rows and
+// columns, which saves the copy's launch, or one above the size threshold.
+// Batched matmuls and tiles over a copy are unmeasured below the size
 // threshold, so they keep it. An LLVM output-block matmul with a transposed
 // left operand measured 26-42% slower than copying it first at n=512-1024.
 // Baseline never tiles, so its plans stay the same on every backend.
