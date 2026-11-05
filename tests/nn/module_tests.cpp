@@ -557,12 +557,14 @@ void optimizer_dict_format() {
   Session adam(configs()[2], 61);
   auto step = adam.optim->compile(adam.loss, options);
   const auto fresh = adam.optim->state_dict();
-  std::vector<std::string> expected{"param_groups.0.lr", "param_groups.0.betas", "param_groups.0.eps",
-                                    "param_groups.0.weight_decay"};
+  std::vector<std::string> expected{"param_groups.0.params", "param_groups.0.lr", "param_groups.0.betas",
+                                    "param_groups.0.eps", "param_groups.0.weight_decay"};
   for (int i = 0; i < 4; ++i)
     for (const std::string name : {"step", "exp_avg", "exp_avg_sq"})
       expected.push_back("state." + std::to_string(i) + "." + name);
   check(keys(fresh) == sorted(expected), "Adam's flattened torch.optim keys");
+  same_bits(fresh.at("param_groups.0.params")->values(), std::vector<float>{0, 1, 2, 3},
+            "params lists the parameter indices");
   for (int i = 0; i < 4; ++i) {
     const auto prefix = "state." + std::to_string(i) + ".";
     same_bits(fresh.at(prefix + "step")->values(), std::vector<float>{0}, "step 0 before the first update");
@@ -586,7 +588,7 @@ void optimizer_dict_format() {
             "AdamW's weight decay");
   Session nesterov(configs()[1], 63);
   const auto sgd = nesterov.optim->state_dict();
-  expected = {"param_groups.0.lr", "param_groups.0.momentum", "param_groups.0.dampening",
+  expected = {"param_groups.0.params", "param_groups.0.lr", "param_groups.0.momentum", "param_groups.0.dampening",
               "param_groups.0.weight_decay", "param_groups.0.nesterov"};
   const auto groups = expected;
   for (int i = 0; i < 4; ++i)
@@ -628,6 +630,11 @@ void optimizer_load_rejections() {
   parameters = s.model->parameters();
   parameters.push_back(zeros({2}));
   rejected(nn::Adam(parameters, 0.01f).state_dict(), "a dict for five parameters");
+  auto stateless = nn::Adam(parameters, 0.01f).state_dict();
+  std::erase_if(stateless, [](const auto &entry) { return entry.first.starts_with("state."); });
+  rejected(stateless, "a dict without state for five parameters");
+  rejected(edited(older, [](auto &d) { d["param_groups.0.params"] = tensor({4}, {0, 1, 3, 2}); }),
+           "parameter indices out of order");
   rejected(edited(older, [](auto &d) { d["state.2.exp_avg"] = zeros({3, 2}); }), "a state array of the wrong shape");
   rejected(edited(older, [](auto &d) { d["param_groups.0.betas"] = tensor({2}, {0.8f, 0.999f}); }),
            "different betas");

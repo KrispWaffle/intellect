@@ -57,7 +57,7 @@ def flatten_optimizer(state_dict):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
-    flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names}
+    flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names + ["params"]}
     for index, state in state_dict["state"].items():
         for name, value in state.items():
             flat[f"state.{index}.{name}"] = torch.as_tensor(value, dtype=torch.float32).detach().clone()
@@ -77,6 +77,8 @@ def unflatten_optimizer(flat, optimizer):
             group[name] = tuple(value.tolist())
         elif name == "nesterov":
             group[name] = bool(value)
+        elif name == "params":
+            group[name] = [int(index) for index in value.tolist()]
         else:
             group[name] = value.item()
     return {"state": state, "param_groups": [group]}

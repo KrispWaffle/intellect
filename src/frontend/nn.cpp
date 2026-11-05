@@ -367,10 +367,20 @@ std::string format(std::span<const float> values) {
   return values.size() == 1 ? out.str() : "[" + out.str() + "]";
 }
 
+// PyTorch's param_groups[0]["params"], which records how many parameters a
+// dict covers even before any state exists.
+TensorPtr parameter_indices(size_t count) {
+  std::vector<float> indices(count);
+  for (size_t i = 0; i < count; ++i)
+    indices[i] = static_cast<float>(i);
+  return tensor({static_cast<int>(count)}, std::move(indices));
+}
+
 StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
                          float lr, int steps) {
   StateDict dict = layout.compiled_hyperparameters;
   dict[group_key + "lr"] = scalar_array(lr);
+  dict[group_key + "params"] = parameter_indices(parameters.size());
   for (size_t i = 0; i < parameters.size(); ++i) {
     if (layout.has_step_count)
       dict[state_key(i, "step")] = scalar_array(static_cast<float>(steps));
@@ -392,7 +402,8 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
   const std::string who = "Optimizer::load_state_dict";
   const bool has_state = std::any_of(dict.begin(), dict.end(),
                                      [](const auto &entry) { return entry.first.starts_with("state."); });
-  std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}}};
+  std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}},
+                                                 {group_key + "params", {static_cast<int>(parameters.size())}}};
   for (const auto &[key, value] : layout.compiled_hyperparameters)
     shapes[key] = value->shape;
   for (size_t i = 0; has_state && i < parameters.size(); ++i) {
@@ -418,6 +429,11 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
         throw std::invalid_argument(who + ": " + key + " is " + format(theirs) + ", but this optimizer "
                                     "compiled " + format(ours) + " into its kernels");
   }
+  const auto indices = values[group_key + "params"];
+  for (size_t i = 0; i < indices.size(); ++i)
+    if (indices[i] != static_cast<float>(i))
+      throw std::invalid_argument(who + ": " + group_key + "params is " + format(indices) +
+                                  ", not the parameter indices 0 to " + std::to_string(indices.size() - 1));
   int steps = 0;
   if (has_state && layout.has_step_count && !parameters.empty()) {
     const float first = values[state_key(0, "step")][0];

@@ -177,7 +177,8 @@ public:
   const std::vector<TensorPtr> &accumulated_gradients() const;
   int microsteps() const;
   // torch.optim's state_dict() for one parameter group, flattened with dots:
-  // state.<i>.<name> for parameter i and param_groups.0.<name>. Built-in
+  // state.<i>.<name> for parameter i and param_groups.0.<name>, including
+  // params, the indices 0 to n - 1. Built-in
   // optimizers only; others throw std::logic_error. Both throw
   // std::logic_error mid-accumulation, and state_dict() while a resident
   // session's state differs from the host's. state_dict() returns copies,

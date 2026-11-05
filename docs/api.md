@@ -548,8 +548,10 @@ parameter's position in the optimizer's list:
 
 | optimizer | `state.<i>.*` | `param_groups.0.*` |
 |---|---|---|
-| `Adam`, `AdamW` | `step` (rank 0), `exp_avg`, `exp_avg_sq` | `lr`, `betas` (`[2]`), `eps`, `weight_decay` (0 for `Adam`) |
-| `SGD` | `momentum_buffer`, when momentum is nonzero | `lr`, `momentum`, `dampening` (always 0), `weight_decay`, `nesterov` (0 or 1) |
+| `Adam`, `AdamW` | `step` (rank 0), `exp_avg`, `exp_avg_sq` | `params`, `lr`, `betas` (`[2]`), `eps`, `weight_decay` (0 for `Adam`) |
+| `SGD` | `momentum_buffer`, when momentum is nonzero | `params`, `lr`, `momentum`, `dampening` (always 0), `weight_decay`, `nesterov` (0 or 1) |
+
+`params` is PyTorch's list of parameter indices, `[0, 1, ..., n - 1]` as floats.
 
 A checkpoint is the model's dict and the optimizer's dict:
 
@@ -571,10 +573,10 @@ Where intellect differs from PyTorch:
   It returns copies, so later steps do not change a saved dict.
 - `load_state_dict()` accepts a dict without `state.*` keys, which PyTorch
   saves before the first step, as fresh state. A dict with some but not all
-  state keys throws `std::invalid_argument`, as do a different parameter count
-  among the state keys, a shape mismatch, step counts that differ between
-  parameters or are not nonnegative integers, and missing or unexpected keys.
-  A dict without state holds nothing that depends on the parameter count.
+  state keys throws `std::invalid_argument`, as do a `params` list for a
+  different number of parameters (which PyTorch also rejects, with or without
+  state), a shape mismatch, step counts that differ between parameters or are
+  not nonnegative integers, and missing or unexpected keys.
 - It restores `lr`, as PyTorch does. The other hyperparameters are compiled
   into the kernels, so a value different from the optimizer's throws
   `std::invalid_argument` naming the key, where PyTorch overwrites it. Build the
@@ -600,7 +602,7 @@ def flatten_optimizer(state_dict):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
     names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
         "lr", "momentum", "dampening", "weight_decay", "nesterov"]
-    flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names}
+    flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names + ["params"]}
     for index, state in state_dict["state"].items():
         for name, value in state.items():
             flat[f"state.{index}.{name}"] = torch.as_tensor(value, dtype=torch.float32).detach().clone()
@@ -620,6 +622,8 @@ def unflatten_optimizer(flat, optimizer):
             group[name] = tuple(value.tolist())
         elif name == "nesterov":
             group[name] = bool(value)
+        elif name == "params":
+            group[name] = [int(index) for index in value.tolist()]
         else:
             group[name] = value.item()
     return {"state": state, "param_groups": [group]}
