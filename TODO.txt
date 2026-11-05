@@ -12,24 +12,13 @@
     - Expand schedule choices for tiling, loop ordering, unrolling, vectorization, fusion, and memory placement
     - Add budgeted beam search over legal kernel schedules, with correctness checks and measured performance
     - Cache winning schedules by workload and target device; extend beyond the current scalar-versus-tiled CUDA matmul tuner
-6. [x] Reduce CUDA kernel launches and intermediate memory traffic (board #4; PRs #53 and #54)
-    - Acceptance for every change: whole-workload GPU time (kernel_analysis stage times include host submission gaps, so they cannot price a single removed launch), launch count and scratch bytes before and after; Default bitwise equal to Baseline; outputs and every affected gradient checked against host references. Launch-count targets (layernorm 5 -> 1, softmax 5 -> 1, cross-entropy 8 -> 1-2) are aspirations; speed and numerical correctness decide
-    - [x] Transformer loss benchmark: kernel_analysis --case loss. Baseline divides the loss in its own launch by design; Default/Fast fold it into the sum (item 7)
-    - [x] Fold elementwise producers into reductions (PR #19). A cost guard keeps CUDA Default norm at 5 launches at N=256 (Fast 4)
-    - [x] Make RESHAPE a view instead of a copy kernel (PR #30: loss launches 8/7/5 -> 7/6/4 Baseline/Default/Fast at N=256)
-    - [x] CUDA matmul tiles read transposed and reshaped operands in place (PR #33; attention N=512 Default 9 -> 8 launches, 1 MB less scratch)
-    - [x] Scratch reuse exists but is opt-in (reuse_scratch, 9c86523); at N=512 it cuts attention scratch 4.2 -> 3.1 MB and loss 3.1 -> 2.1 MB. Enabling it by default is a separate decision
-    - [x] Scoped row-fusion experiment: strict row kernels replayed beside the generated Baseline/Default/Fast kernels (same NVRTC flags and launch configs; RTX 5070, 15 interleaved samples x 200 calls). Outputs match Baseline bit for bit
-        - Layernorm wins: 5 launches -> 1. N=256 Default 15.4 -> 8.0 us with CUDA graphs, 37.8 -> 8.1 us without (graphs are off by default); N=512 27.3 -> 12.4 us and 45.5 -> 12.6 us. Fast is 8.8/9.5 us with graphs, so strict row fusion matches it at N=256 and trails it at N=512, where the serial row sum bounds the kernel (inferred from N scaling, not profiled)
-        - Attention softmax gains little because the matmuls dominate: N=256 70.9 -> 60.5 us without graphs, no measurable change with graphs; N=512 within noise
-        - Stage the row in shared memory (one block or warp per row). One thread per row reading global memory loses to Default (norm N=256 33 us)
-        - Evidence: C:/junk/k6/rowfuse (rowfuse.cpp, results.txt)
-    - [x] Strict CUDA row groups (PR #53): last-axis reductions and their elementwise consumers run in one block per row, bitwise equal to Baseline. Default launches at N=256: norm 5 -> 1, attention 8 -> 4, loss 6 -> 2. kernel_analysis resident GPU time on an RTX 5070, main -> branch: norm N=256 29.3-32.2 -> 9.4-9.8 us, N=512 38.7-46.6 -> 14.7-15.1 us; attention N=256 ~72 -> ~60 us; loss N=256 ~440 -> ~422 us (its strict final sum dominates). Fast uses the same strict rows and also got faster without CUDA graphs (norm N=256 ~21 -> ~9.6 us); with graphs it is unmeasured
-        - Follow-ups: columns outside 256-512 are an unmeasured envelope (32-4096); backward graphs use expand, which row groups reject; a block-tree fold for Fast sums is not built
-    - [x] K^T copy (PR #54, stacked on #53): a 2D CUDA matmul that reads a transposed view in place takes the strict tile at any size. Attention N=256 Default with both PRs: 8 -> 3 launches, 71.8-72.4 -> 51.4-53.0 us GPU time; N=512 7 -> 3 launches, ~244 -> ~234 us. Evidence: C:/junk/measure and C:/junk/k6/rowfuse
-    - Matmul epilogues beyond bias moved to item 21 (attention /sqrt(d) + mask is 0.0046 of ~0.26 ms at N=512)
-    - Deferred, payoff unproven (not shown useless): pass only the buffers each stage uses (every stage takes every buffer, ~70 extra bytes per launch); reshape of a transposed operand and chains over an expression (no kernel_analysis workload produces them)
-    - Out of scope here: Default loss at N=512 spends 1.646 of ~1.72 ms in its strict sequential final sum; Fast takes 0.043 ms (item 9 or a new item)
+6. [x] Reduce CUDA kernel launches and intermediate memory traffic (board #4 holds the full history; PRs #53 and #54)
+    - Done earlier: producer fusion into reductions (PR #19), RESHAPE as a view (PR #30), matmul tiles reading reshaped and transposed operands in place (PR #33, which took attention N=512 from 9 to 8 launches; main has 7 after later fusion)
+    - [x] Row groups (PR #53): last-axis reductions and their elementwise consumers run in one block per row. Default sums fold in index order on one thread and stay bitwise equal to Baseline; Fast sums and every min/max fold across the block, min/max exactly
+    - [x] Transposed views (PR #54): a 2D CUDA matmul with at least 32x32 outputs that reads a transposed view in place takes the strict tile, so attention no longer copies K^T
+    - Result with both PRs, RTX 5070, Default launches and resident GPU time: norm N=256 5 -> 1 and ~31 -> ~9.4 us; attention N=256 8 -> 3 and ~72 -> ~50 us; loss N=256 6 -> 2 and ~440 -> ~423 us. Fast loss N=512 ~24 -> ~19 us. Reproduce with kernel_analysis --cuda --require --case norm|attention|loss --size 256|512 on main and on the branch, alternating runs
+    - Follow-ups: CUDA scratch reuse default (board #29); Default loss strict full sum (item 9, board #7); general matmul epilogues (item 21, board #20); row groups are measured only at 256 and 512 columns of their 32-4096 range; backward graphs use expand, which row groups reject
+    - Deferred, payoff unproven: pass only the buffers each stage uses; reshape of a transposed operand and chains over an expression (no kernel_analysis workload produces them)
 7. [x] Parallelize CUDA reductions (core merged in PR #13: https://github.com/KrispWaffle/intellect/pull/13; epilogue/training follow-ups merged in PR #15: https://github.com/KrispWaffle/intellect/pull/15)
     - [x] Full reductions run on a single thread: loss sums N*N values serially (262144 at N=512, ~2 ms, nearly the whole loss) -> 32-block split, 1.640 -> 0.008 ms
     - [x] Row reductions use one thread per row with stride-N loads (uncoalesced) and only 32/256 threads active at N=32 -> lanes stride each row
@@ -42,6 +31,7 @@
     - Sparse categorical cross-entropy as a gather x[i, label_i] instead of a dense one-hot compare against an uploaded arange (O(N) vs O(N*C))
     - Generate causal masks from indices (j > i) instead of uploading a dense N*N tensor; skip masked work in the matmul where possible
 9. [ ] Improve CUDA codegen quality
+    - Default's strict full sum dominates the loss: 1.646 of ~1.72 ms GPU time at N=512, while Fast runs the whole loss in ~0.02 ms (board #7). Faster loads around the same serial add chain might help without breaking bitwise equality; untested
     - [x] Mark input-only buffers const __restrict__ (keep aliased scratch unrestricted) (implemented, tested and reviewed; PR #10, merged: https://github.com/KrispWaffle/intellect/pull/10)
     - Decide an FMA policy: strict __fmul_rn/__fadd_rn blocks contraction, while errors sit ~1000x under the 2e-4 tolerance
         - JAX/XLA, torch.compile and tinygrad let fused kernels change rounding (FMA, reassociation, TF32/bf16 Tensor Cores); intellect forbids this outside Fast's tree sum/mean
@@ -113,6 +103,7 @@
 20. CUDA per-thread register tiles for matmul
     - Bit-exact; render.cpp:363-401; baseline 1289 GFLOP/s at 1024^3 on the 3060 Ti
 21. Matmul epilogues beyond bias, e.g. relu(matmul+bias) (schedule.cpp:229/255)
+    - Attention's /sqrt(d) + mask after QK^T would also fuse; it costs 0.0046 of ~0.26 ms GPU time at N=512 (RTX 5070), so relu(matmul+bias) in training is the likelier payoff (a guess)
 22. Unified intellect CLI and task runner (in order)
     1. Replace src/main.cpp's flat flag parser with intellect run|emit|bench|list.
        intellect <target> dispatches existing files by extension, then subcommands,
