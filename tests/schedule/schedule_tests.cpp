@@ -23,6 +23,23 @@ static KernelPlan sample_plan() {
   ComputationGraph graph;
   return plan_stages(graph.lower(sum(matmul(a, b) + bias, {1})), genType::CUDA, ScheduleMode::Default);
 }
+// Operands a stage's matmul reads in place through a transposed view; on CUDA
+// Default each one replaces Baseline's copy stage with a tile.
+static size_t transposed_reads(const KernelPlan &plan, const StagePlan &stage) {
+  if (stage.schedule.kind != ScheduleKind::CudaMatmul || stage.compute->op != Op::MATMUL)
+    return 0;
+  size_t reads = 0;
+  for (const auto &operand : stage.compute->src) {
+    const auto view = matmul_operand(plan.buffer_specs, operand);
+    const auto dense = contiguous_strides(operand->shape);
+    for (size_t d = 0; d < dense.size(); d++)
+      if (operand->shape[d] != 1 && view.strides[d] != dense[d]) {
+        ++reads;
+        break;
+      }
+  }
+  return reads;
+}
 static void structure() {
   for (const auto &c : schedule_cases()) {
     Tensors inputs;
@@ -43,11 +60,14 @@ static void structure() {
         for (const auto &stage : baseline.stages)
           check(stage.schedule.kind == ScheduleKind::Scalar && (!stage.compute || stage.compute == stage.value),
                 name + " Baseline scalar materialization");
+        size_t in_place = 0;
         for (const auto &stage : selected.stages) {
+          const size_t transposed = transposed_reads(selected, stage);
+          in_place += transposed;
           check(stage.schedule.kind == ScheduleKind::Scalar ||
                 (backend == genType::LLVM && stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
                  stage.schedule.output_block == 4) ||
-                automatic_reduction_allowed(stage, backend, ScheduleMode::Default),
+                automatic_reduction_allowed(stage, backend, ScheduleMode::Default) || transposed,
                 name + " small automatic schedule");
           check(!stage.reason.empty(), name + " fallback reason");
         }
@@ -56,10 +76,12 @@ static void structure() {
               return stage.schedule.kind == ScheduleKind::CpuOutputBlock;
             });
         const bool fewer_stages = c.fewer_stages && !blocked_bias;
-        check(fewer_stages ? selected.stages.size() < baseline.stages.size()
-                             : selected.stages.size() == baseline.stages.size(), name + " stage fusion count");
-        check(fewer_stages ? scratch_count(selected) < scratch_count(baseline)
-                             : scratch_count(selected) == scratch_count(baseline), name + " scratch fusion count");
+        check(fewer_stages ? selected.stages.size() < baseline.stages.size() - in_place
+                             : selected.stages.size() == baseline.stages.size() - in_place,
+              name + " stage fusion count");
+        check(fewer_stages ? scratch_count(selected) < scratch_count(baseline) - in_place
+                             : scratch_count(selected) == scratch_count(baseline) - in_place,
+              name + " scratch fusion count");
         if (name == "schedule_shared_matmul" || name == "schedule_shape_change") {
           size_t materialized = 0;
           for (const auto &stage : selected.stages)
@@ -1510,27 +1532,95 @@ static void matmul_views() {
     return std::make_shared<Tensor>(std::move(shape), std::vector<float>(n, 1.0f));
   };
   auto copies = [](const KernelPlan &plan) {
-    return std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+    return (size_t)std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
       return stage.value->op == Op::RESHAPE || stage.value->op == Op::PERMUTE;
     });
   };
-  auto q = input({17, 31}), k = input({33, 31}), v = input({33, 16}), flat = input({31 * 16});
+  auto tiles = [](const KernelPlan &plan) {
+    return (size_t)std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
+      return stage.schedule.kind == ScheduleKind::CudaMatmul;
+    });
+  };
+  // Outputs of 33x40 and 34x36: at least 32 rows and columns, in partial tiles.
+  auto q = input({33, 34}), k = input({40, 34}), v = input({40, 36}), flat = input({34 * 16});
+  auto q2 = input({33, 34}), batch = input({31, 2, 17}), w = input({31, 16});
   for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
-    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
       const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
+      // Below the size threshold, a CUDA tile still takes a matmul that would
+      // otherwise copy a transposed operand.
+      const size_t tile = backend == genType::CUDA && mode != ScheduleMode::Baseline;
       ComputationGraph graph;
       auto scores = plan_stages(graph.lower(matmul(q, transpose(k))), backend, mode);
-      check(copies(scores) == 1, tag + " untiled matmul copies a transposed right operand");
+      check(copies(scores) == 1 - tile && tiles(scores) == tile &&
+            (!tile || scores.stages[0].read_buffers == std::vector<size_t>{0, 1}),
+            tag + " transposed right operand: copied, or read in place by a tile");
       auto left = plan_stages(graph.lower(matmul(transpose(k), v)), backend, mode);
-      check(copies(left) == 1, tag + " untiled matmul copies a transposed left operand");
-      auto reshaped = plan_stages(graph.lower(matmul(q, reshape(flat, {31, 16}))), backend, mode);
-      check(copies(reshaped) == 0, tag + " reshaped right operand read in place");
+      check(copies(left) == 1 - tile && tiles(left) == tile,
+            tag + " transposed left operand: copied, or read in place by a tile");
+      // Below 32 output rows or columns, the in-place tile is unmeasured.
+      for (auto [rows, columns] : {std::pair{31, 40}, {40, 31}, {1, 8}}) {
+        auto small = plan_stages(graph.lower(matmul(input({rows, 34}), transpose(input({columns, 34})))),
+                                 backend, mode);
+        check(copies(small) == 1 && tiles(small) == 0,
+              tag + " " + std::to_string(rows) + "x" + std::to_string(columns) +
+                  " output keeps its copy and scalar matmul");
+      }
+      auto boundary = plan_stages(graph.lower(matmul(input({32, 34}), transpose(input({32, 34})))),
+                                  backend, mode);
+      check(copies(boundary) == 1 - tile && tiles(boundary) == tile,
+            tag + " 32x32 output reads its transposed operand in place");
+      auto reshaped = plan_stages(graph.lower(matmul(q, reshape(flat, {34, 16}))), backend, mode);
+      check(copies(reshaped) == 0 && tiles(reshaped) == 0,
+            tag + " reshaped right operand read in place without a tile");
       if (backend == genType::LLVM && mode == ScheduleMode::Default)
         check(reshaped.stages.back().schedule.kind == ScheduleKind::CpuOutputBlock,
               tag + " CPU output block reads a reshaped operand in place");
+      // Each of these copies its view, so its small matmul keeps the scalar
+      // threshold even on CUDA.
       auto expression = plan_stages(graph.lower(matmul(q, transpose(k * tensor(2.0f)))), backend, mode);
-      check(copies(expression) == 1, tag + " expression under a view keeps its copy");
+      check(copies(expression) == 1 && tiles(expression) == 0,
+            tag + " expression under a view keeps its copy and scalar matmul");
+      auto keys = transpose(k);
+      auto shared = plan_stages(graph.lower(matmul(q, keys) + matmul(q2, keys)), backend, mode);
+      check(copies(shared) == 1 && tiles(shared) == 0,
+            tag + " shared transposed operand keeps its copy and scalar matmuls");
+      auto batched = plan_stages(graph.lower(matmul(permute(batch, {1, 2, 0}), w)), backend, mode);
+      check(copies(batched) == 1 && tiles(batched) == 0,
+            tag + " batched matmul keeps its copy and scalar schedule");
     }
+
+  // A 1x8192 by transpose(8x8192) matmul has a 1x8 output, below both the
+  // in-place floor and the size threshold, so it copies its operand.
+  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+    ComputationGraph graph;
+    auto wide = plan_stages(graph.lower(matmul(input({1, 8192}), transpose(input({8, 8192})))),
+                            genType::CUDA, mode);
+    check(wide.stages.size() == 2 && copies(wide) == 1 && tiles(wide) == 0 &&
+          wide.stages[1].schedule.kind == ScheduleKind::Scalar,
+          "1x8192 by transpose(8x8192) keeps its copy and stays scalar");
+  }
+
+  // Attention's QK^T at N=256 is below the size threshold.
+  auto query = input({256, 256}), key = input({256, 256});
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    ComputationGraph graph;
+    auto scores = plan_stages(graph.lower(matmul(query, transpose(key))), genType::CUDA, mode);
+    const size_t tile = mode != ScheduleMode::Baseline;
+    check(scores.stages.size() == 2 - tile && copies(scores) == 1 - tile &&
+          tiles(scores) == tile, "attention N=256 QK^T tiles over K in place outside Baseline");
+    GenerateOptions options{genType::CUDA};
+    options.schedule = mode;
+    auto forest = program_detail::plan_program({matmul(query, transpose(key)), key * tensor(2.0f)}, options);
+    program_detail::validate_program(forest);
+    size_t program_tiles = 0, program_copies = 0;
+    for (const auto &stage : forest.stages) {
+      program_tiles += tiles(stage.kernel.plan);
+      program_copies += copies(stage.kernel.plan);
+    }
+    check(forest.stages.size() == 3 - tile && program_copies == 1 - tile &&
+          program_tiles == tile, "program plan tiles QK^T over K in place outside Baseline");
+  }
 
   auto a = input({512, 512}), b = input({512, 512});
   ComputationGraph graph;

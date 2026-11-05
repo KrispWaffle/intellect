@@ -574,7 +574,7 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` (default) | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. | — |
-| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
+| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
 | `Fast` | `Default` plus tree sum/mean, including the sums inside row groups (`ScheduleKind::CudaTreeRow`). | No: additions are reassociated |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`

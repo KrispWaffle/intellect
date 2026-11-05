@@ -42,9 +42,11 @@ setting makes host input values resident. The schedule modes are:
   eligible 2D matmul output blocks take priority over bias fusion, leaving the
   add separate. On CUDA, it runs [row groups](#cuda-row-groups) such as layer
   normalization and softmax in one launch each, selects the strict tile for large
-  ordinary 2D matmuls and exact tree reductions for min/max. Nonempty strict sums
-  and means with few outputs use 32-thread blocks on any reduction axis. Assembly
-  stays scalar. Results match `Baseline` bit for bit.
+  ordinary 2D matmuls and for those of at least 32 output rows and columns that
+  read a transposed operand, and exact
+  tree reductions for min/max. Nonempty strict sums and means with few outputs
+  use 32-thread blocks on any reduction axis. Assembly stays scalar. Results
+  match `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
   [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
@@ -128,6 +130,7 @@ why a stage is scalar:
 | `batched matmul awaits measured tile crossover` | rank > 2 operands |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
+| `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
@@ -309,8 +312,8 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 | Case | Baseline | Default | Fast |
 |---|---:|---:|---:|
 | norm | 5 | 1 | 1 |
-| attention | 8 | 4 | 4 |
-| attention_exp_log_softmax | 9 | 4 | 4 |
+| attention | 8 | 3 | 3 |
+| attention_exp_log_softmax | 9 | 3 | 3 |
 | loss | 7 | 2 | 2 |
 
 An explicit plan may give a legal row group either row kind and set its
@@ -323,11 +326,19 @@ reduction inside a stage without a row schedule.
 ## Strict tiled matmul
 
 `Default` tiles a CUDA matmul stage automatically only when both operands are
-ordinary 2D matrices with M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27.
-Smaller, batched and broadcast matmuls stay scalar with a reason. The tile
-also reads a transposed operand in place, such as `k` in
+ordinary 2D matrices and either M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27,
+or M >= 32, N >= 32 and the matmul can read a transposed operand in place.
+Batched, broadcast and other smaller matmuls stay scalar with a reason. Only
+the tile reads a transposed operand in place, such as `k` in
 `matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
-([shape operations](operations.md#shape-operations)).
+([shape operations](operations.md#shape-operations)). Taking the tile below
+the size threshold saves that copy's launch, for example before attention's
+`QK^T`. It was measured only for square attention at N = 32 to 256 with K = N,
+on an RTX 5070, where the tile ran no slower than the copy and a scalar
+`QK^T`; the named constant `cuda_transposed_tile_min_extent` keeps smaller
+outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
+transpose that is copied anyway, such as one with two consumers, leaves its
+matmul under the size threshold.
 
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
