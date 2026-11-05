@@ -192,6 +192,13 @@ policy, including the separate 1,024-output scalar cutoff.
 CPU backends retain prologue fusion without this CUDA Default cost guard, and
 `Fast` skips it except for the permute rule below.
 
+On CUDA, a prologue whose input would be a [row group](#cuda-row-groups) of two
+or more reductions stores that input as a row stage instead, as for the
+all-element sum of a cross-entropy loss: the group takes one launch, where its
+reductions stored separately would take at least three with the prologue. With
+one reduction both take two launches and the prologue stores only per-row
+values, so it keeps priority.
+
 Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
 producer joins the prologue as an index remap. On CUDA, a reduction without a
 tree schedule gives neighboring outputs to neighboring threads, so it copies a
@@ -263,12 +270,10 @@ legality for selection, validation and rendering alike:
   [reduction epilogue](#reduction-epilogues).
 
 Selection starts with every eligible reduction inside a group. A stage that is
-not a legal group stores its reductions again, and the graph is partitioned
-again until every stage passes. A [prologue](#reduction-prologues) that
-evaluates a group's rows inside another reduction keeps priority, so the
-group's reductions are stored instead. A reduction that another stage also
-reads is stored and read from its buffer, as in training graphs whose backward
-pass reuses the forward mean.
+not a legal group stores its reductions again, or yields a
+[prologue](#reduction-prologues), and the graph is partitioned again until every
+stage passes. A reduction that another stage also reads is stored and read from
+its buffer, as in training graphs whose backward pass reuses the forward mean.
 
 A row stage launches one block per row with `reduction_chunk` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
@@ -288,7 +293,7 @@ Results match `Baseline` bit for bit, and `Fast` uses the same strict groups.
 | norm | 5 | 1 | 1 |
 | attention | 8 | 4 | 4 |
 | attention_exp_log_softmax | 9 | 4 | 4 |
-| loss | 7 | 2 | 4 |
+| loss | 7 | 2 | 2 |
 
 An explicit plan may set a legal row stage's `reduction_chunk` to any power of
 two from 32 to 256; its `compute` stays empty and other fields stay zero.

@@ -137,9 +137,7 @@ void rows() {
       // against the class ids [columns].
       compare(nn::softmax(x * tensor({7, 1}, scale_values)), 1, "row scale " + name);
       auto labels = tensor({7}, {0, static_cast<float>(columns - 1), 5, 17, 1, 2, 3});
-      // Below 256 loss terms the loss sum's prologue evaluates the rows.
-      compare(nn::sparse_categorical_crossentropy(x, labels), 7 * columns >= 256 ? 1 : 0,
-              "sparse ce " + name);
+      compare(nn::sparse_categorical_crossentropy(x, labels), 1, "sparse ce " + name);
 
       // Rank 3, with a bias [3,1] broadcast across the columns.
       const auto cube_values = row_values(6, columns, specials);

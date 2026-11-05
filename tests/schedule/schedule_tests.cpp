@@ -1250,13 +1250,12 @@ static void row_fusion() {
       return s.schedule.kind == ScheduleKind::CudaRow;
     }));
   };
-  auto x = input({5, 64});
+  auto x = input({5, 64}), small = input({3, 64});
   struct Case {
     std::string name;
     TensorPtr root;
     size_t stages, rows, row_count;
     int threads;
-    bool fast = true; // Fast also groups the rows
   };
   const Case cases[] = {
     {"norm", norm(x, input({64}), input({64})), 1, 1, 5, 64},
@@ -1264,10 +1263,14 @@ static void row_fusion() {
     {"log_softmax", nn::log_softmax(x), 1, 1, 5, 64},
     {"logsumexp", nn::logsumexp(x, -1, true), 1, 1, 5, 64},
     // The row stage reads reshape(labels) [5,1] and the class ids [64]; the
-    // all-axes loss sum stays its own reduction. Fast evaluates the rows as
-    // that sum's prologue instead, which takes precedence over a row group.
-    {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({5}, {0, 3, 63, 7, 1})), 2, 1, 5, 64,
-     false},
+    // all-axes loss sum stays its own reduction, even in Fast, whose sum
+    // would otherwise evaluate the rows as its prologue.
+    {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({5}, {0, 3, 63, 7, 1})), 2, 1, 5, 64},
+    {"small_sparse_ce", nn::sparse_categorical_crossentropy(input({3, 33}), tensor({3}, {0, 32, 7})),
+     2, 1, 3, 64},
+    // One reduction under a profitable prologue (192 terms) keeps the
+    // prologue, which stores only per-row values.
+    {"prologue_one_row", sum(small - mean(small, {1}, true)), 2, 0, 0, 0},
     {"rank3_norm", norm(input({2, 3, 33}), input({33}), input({3, 1})), 1, 1, 6, 64},
     {"row_terminal", nn::softmax(x * input({5, 1})), 1, 1, 5, 64},
     {"one_reduction_rows", x - mean(x, {1}, true), 1, 1, 5, 64},
@@ -1285,9 +1288,8 @@ static void row_fusion() {
   for (const auto &c : cases) {
     for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
       const auto selected = plan(c.root, genType::CUDA, mode);
-      if (mode == ScheduleMode::Default || c.fast)
-        check((!c.stages || selected.stages.size() == c.stages) && row_stages(selected) == c.rows,
-              c.name + " row stage budget");
+      check((!c.stages || selected.stages.size() == c.stages) && row_stages(selected) == c.rows,
+            c.name + " row stage budget");
       validate_plan(selected, genType::CUDA);
       const auto code = generate_cuda(selected, "rows");
       for (size_t i = 0; i < selected.stages.size(); ++i) {

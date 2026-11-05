@@ -864,8 +864,10 @@ struct Partition {
 };
 
 // On CUDA every row reduction starts inline. A stage that evaluates some but
-// is not a legal row group materializes them again, and the graph is
-// partitioned again until every stage passes. The set only shrinks.
+// is not a legal row group either stores a prologue's operand, when that
+// operand alone is a row group of two or more reductions, or materializes
+// them again. The graph is partitioned again until every stage passes; both
+// sets only shrink.
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
@@ -873,6 +875,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   if (mode == ScheduleMode::Baseline)
     return result;
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
+  auto prologues = fusions.prologues;
   if (backend == genType::CUDA)
     for (const auto &node : graph.order)
       if (row_reduction(*node))
@@ -883,7 +886,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   };
   for (;;) {
     result.epilogues = fusions.epilogues;
-    result.prologues = fusions.prologues;
+    result.prologues = prologues;
     std::erase_if(result.epilogues, [&](const auto &fusion) {
       return result.rows.count(fusion.second.get()) != 0;
     });
@@ -903,8 +906,23 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
       const auto group = row_group(value, materialized);
       if (group && inline_rows(*group))
         continue;
-      for (const auto *reduce : rows)
-        result.rows.erase(reduce);
+      // A prologue yields to a row group of two or more reductions in its
+      // operand: storing those reductions costs more launches than the
+      // prologue saves. With one, both cost the same and the prologue stores
+      // only per-row values.
+      bool yielded = false;
+      for (const auto *reduce : reached(value, materialized, result.prologues)) {
+        auto stored = materialized;
+        stored.insert(reduce->src[0].get());
+        const auto operand = row_group(reduce->src[0], stored);
+        if (operand && operand->reductions.size() >= 2 && inline_rows(*operand)) {
+          prologues.erase(reduce);
+          yielded = true;
+        }
+      }
+      if (!yielded)
+        for (const auto *reduce : rows)
+          result.rows.erase(reduce);
       changed = true;
     }
     if (!changed)
