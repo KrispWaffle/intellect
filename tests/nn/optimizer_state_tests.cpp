@@ -235,6 +235,27 @@ void legacy_hooks() {
         "zero rate still advances legacy Adam history");
 }
 
+// A refused nested call must not roll back the outer update, or a second
+// nested call would run a whole step inside it.
+void reentrant_hook() {
+  auto p = tensor({1}, {1});
+  nn::TrainStep *self = nullptr;
+  bool nested = false;
+  int refused = 0;
+  HookedSGD owner({p}, [&] {
+    if (nested) return;
+    nested = true;
+    for (int i = 0; i < 2; ++i)
+      try { (*self)(); } catch (const std::logic_error &) { ++refused; }
+    nested = false;
+  });
+  auto step = owner.compile(objective(p), options);
+  self = &step;
+  equal_bits({step()}, {1}, "the outer call returns the loss before its update");
+  check(refused == 2, "every nested call is refused while the outer update is pending");
+  equal_bits(values(p), {0.75f}, "only the outer update is applied");
+}
+
 // Device work is exercised by the resident tests. These checks isolate shared
 // metadata ownership and the checkpoint protocol used by both executors.
 void resident_checkpoint_protocol() {
@@ -306,6 +327,7 @@ int main(int argc, char **argv) {
     transactional_failure();
     empty_target_storage();
     legacy_hooks();
+    reentrant_hook();
     resident_checkpoint_protocol();
     check(fs::is_empty(root), "optimizer kernels clean up artifacts");
     fs::remove(root);

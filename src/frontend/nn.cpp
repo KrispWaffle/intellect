@@ -536,6 +536,9 @@ float TrainStep::operator()() {
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
   auto &[state, targets, executor] = *impl;
+  // Before PendingUpdate exists: a nested call from a hook must not roll back
+  // the outer call's pending update.
+  state->check();
   PendingUpdate pending{*state};
   state->prepare();
   std::vector<std::span<float>> destinations;
