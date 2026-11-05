@@ -43,7 +43,8 @@ public:
   IncompatibleKeys load_state_dict(const StateDict &, bool strict = true);
 
 protected:
-  // ARRAY tensors only. Returns the tensor.
+  // Parameters must be ARRAY tensors. Both return their argument, so a member
+  // initializer can register and keep it in one step.
   TensorPtr register_parameter(std::string name, TensorPtr parameter);
   template <std::derived_from<Module> M>
   std::shared_ptr<M> register_module(std::string name, std::shared_ptr<M> module) {
