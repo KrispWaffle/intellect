@@ -135,7 +135,8 @@ std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
 // or AdamW instances retain the optimizer state. Custom subclass hooks require a live
 // optimizer and reject expired owners before execution; before_update() runs
-// before the step reads any array. Calls are not concurrent.
+// before the step reads any array, and every array's shape and storage is
+// checked before the hook and again after it. Calls are not concurrent.
 class TrainStep {
 public:
   ~TrainStep();

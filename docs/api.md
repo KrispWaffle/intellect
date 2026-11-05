@@ -450,8 +450,10 @@ Steps from exact `SGD`, `Adam` and `AdamW` instances retain their optimizer stat
 outlive the optimizer object, keeping its last learning rate. Custom subclasses
 retain their virtual hooks and must outlive their steps; an expired owner is
 rejected before execution. A subclass's `before_update()` runs before the step
-reads any array. Failed built-in Adam updates leave parameters, moments and
-step count unchanged.
+reads any array. The step checks the shape and storage of every array it reads
+or writes before the hook and again after it, so a step rejected for an array
+changed before the call does not run the hook. Failed built-in Adam updates
+leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
 inputs and parameters on every call and copies the results back.

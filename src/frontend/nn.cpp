@@ -480,6 +480,10 @@ std::span<float> detail::host_storage(const Tensor &array, const std::vector<int
 }
 
 struct TrainStep::Impl {
+  struct Array {
+    std::shared_ptr<const Tensor> tensor;
+    std::vector<int> shape;
+  };
   struct Target {
     TensorPtr tensor;
     std::vector<int> shape;
@@ -490,19 +494,21 @@ struct TrainStep::Impl {
   // forward pass. Each call copies the current host arrays in.
   struct Program {
     program_detail::ProgramExecutor executor;
+    // The plan's input values, in the order of Impl::reads.
+    std::vector<program_detail::ValueId> inputs;
     size_t first_update;
-    float run(std::vector<Target> &targets) {
-      const auto &plan = executor.plan();
+    float run(std::span<const std::span<float>> reads, std::vector<Target> &targets) {
       std::vector<program_detail::ProgramUpload> uploads;
-      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
-        if (const auto &input = plan.values[id].input)
-          uploads.push_back({id, detail::host_storage(*input, plan.values[id].shape)});
+      uploads.reserve(inputs.size());
+      for (size_t i = 0; i < inputs.size(); ++i)
+        uploads.push_back({inputs[i], reads[i]});
       executor.upload_inputs(uploads);
       executor.run();
+      const auto &results = executor.plan().results;
       float loss = 0;
-      executor.download(plan.results.front(), std::span<float>(&loss, 1));
+      executor.download(results.front(), std::span<float>(&loss, 1));
       for (size_t i = 0; i < targets.size(); ++i)
-        executor.download(plan.results[first_update + i], targets[i].next);
+        executor.download(results[first_update + i], targets[i].next);
       return loss;
     }
   };
@@ -512,7 +518,7 @@ struct TrainStep::Impl {
     Kernel loss;
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
     std::vector<Kernel> updates;
-    float run(std::vector<Target> &targets) {
+    float run(std::span<const std::span<float>>, std::vector<Target> &targets) {
       const float value = loss.run().at(0);
       for (auto &[buffer, kernel] : materialized)
         kernel.run_into(buffer->values());
@@ -522,6 +528,8 @@ struct TrainStep::Impl {
     }
   };
   std::shared_ptr<detail::StepState> state;
+  // Every ARRAY the step reads: the program's inputs, or every kernel's.
+  std::vector<Array> reads;
   std::vector<Target> targets;
   std::variant<Program, Kernels> executor;
 };
@@ -535,17 +543,25 @@ float TrainStep::operator()() {
   viz::Scope scope("train step");
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  auto &[state, targets, executor] = *impl;
+  auto &[state, reads, targets, executor] = *impl;
   // Before PendingUpdate exists: a nested call from a hook must not roll back
   // the outer call's pending update.
   state->check();
+  auto storage = [](const auto &arrays) {
+    std::vector<std::span<float>> spans;
+    spans.reserve(arrays.size());
+    for (const auto &array : arrays)
+      spans.push_back(detail::host_storage(*array.tensor, array.shape));
+    return spans;
+  };
+  // Checked before prepare(), so a step rejected for a changed array has not
+  // run before_update(), and again after it, because a hook may change any.
+  storage(reads);
+  storage(targets);
   PendingUpdate pending{*state};
   state->prepare();
-  std::vector<std::span<float>> destinations;
-  destinations.reserve(targets.size());
-  for (const auto &target : targets)
-    destinations.push_back(detail::host_storage(*target.tensor, target.shape));
-  const float loss = std::visit([&](auto &compiled) { return compiled.run(targets); }, executor);
+  const auto inputs = storage(reads), destinations = storage(targets);
+  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, targets); }, executor);
   for (size_t i = 0; i < targets.size(); ++i)
     std::copy(targets[i].next.begin(), targets[i].next.end(), destinations[i].begin());
   state->commit();
@@ -673,16 +689,28 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   std::vector<Impl::Target> targets;
   for (const auto &[target, value] : recipe.updates)
     targets.push_back({target, target->shape, std::vector<float>(target->numel)});
+  std::vector<Impl::Array> reads;
   auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
     if (program) {
       auto plan = program_detail::plan_program(detail::program_roots(recipe),
                                                program_detail::generate_options(options));
+      std::vector<program_detail::ValueId> inputs;
+      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+        if (plan.values[id].input) {
+          reads.push_back({plan.values[id].input, plan.values[id].shape});
+          inputs.push_back(id);
+        }
       return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options),
-                           1 + recipe.gradients.size()};
+                           std::move(inputs), 1 + recipe.gradients.size()};
     }
+    std::unordered_set<const Tensor *> seen;
     auto compile = [&](const TensorPtr &output, const std::string &label) {
       viz::Scope scope(label);
-      return Kernel::compile(output, options);
+      auto kernel = Kernel::compile(output, options);
+      for (const auto &binding : kernel.generated().bindings)
+        if (binding.role == BufferRole::Input && seen.insert(binding.input.get()).second)
+          reads.push_back({binding.input, binding.shape});
+      return kernel;
     };
     Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
@@ -697,7 +725,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   }();
   detail::recipe_compiled(recipe);
   return TrainStep(std::make_unique<Impl>(
-      Impl{recipe.state, std::move(targets), std::move(executor)}));
+      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor)}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,

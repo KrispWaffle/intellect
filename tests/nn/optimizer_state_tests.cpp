@@ -123,8 +123,7 @@ void transactional_failure() {
   const auto correction1 = values(recipe.step_inputs[0]);
   const auto correction2 = values(recipe.step_inputs[1]);
 
-  // The step rejects this control after prepare() changed the candidate
-  // corrections, so the rollback must restore them.
+  // A changed control is rejected before prepare() advances the corrections.
   recipe.step_inputs[0]->shape = {1};
   recipe.step_inputs[0]->strides = {1};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "late Adam input failure", "Optimizer:");
@@ -235,6 +234,26 @@ void legacy_hooks() {
         "zero rate still advances legacy Adam history");
 }
 
+// Adam's before_update() advances the step count and both corrections, so a
+// step rejected for a changed input must not have run it.
+void rejected_input_runs_no_hook(const CompileOptions &selected) {
+  auto p = tensor({2}, {0.5f, -1.25f}), x = tensor({2}, {1, 2});
+  auto q = tensor({2}, {0.5f, -1.25f}), y = tensor({2}, {1, 2});
+  int calls = 0, reference_calls = 0;
+  HookedAdam owner({p}, calls), reference({q}, reference_calls);
+  auto step = owner.compile(sum(p * p * x), selected);
+  auto expected = reference.compile(sum(q * q * y), selected);
+  equal_bits({step()}, {expected()}, "hooked Adam first step");
+  x->shape = {1, 2};
+  x->strides = {2, 1};
+  rejects_exactly<std::invalid_argument>([&] { step(); }, "changed input shape", "Optimizer:");
+  x->shape = {2};
+  x->strides = {1};
+  check(calls == 1 && owner.steps() == 1, "a rejected input runs no hook and keeps the step count");
+  equal_bits({step()}, {expected()}, "retry after a rejected input");
+  equal_bits(values(p), values(q), "the retry uses the corrections of step 2");
+}
+
 // A refused nested call must not roll back the outer update, or a second
 // nested call would run a whole step inside it.
 void reentrant_hook() {
@@ -327,6 +346,7 @@ int main(int argc, char **argv) {
     transactional_failure();
     empty_target_storage();
     legacy_hooks();
+    rejected_input_runs_no_hook(options);
     reentrant_hook();
     resident_checkpoint_protocol();
     check(fs::is_empty(root), "optimizer kernels clean up artifacts");
