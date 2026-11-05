@@ -429,6 +429,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   case Op::GATHER:
   case Op::SCATTER:
   case Op::SCATTER_ADD:
+  case Op::SLICE:
+  case Op::PAD:
     throw std::logic_error("C: " + op_to_str(u.op) +
                            " is not a kernel instruction");
   }

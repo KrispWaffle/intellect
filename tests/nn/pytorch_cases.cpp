@@ -226,6 +226,17 @@ std::vector<Case> cases() {
       {"dropout_p0", {spread(large, 24, 19, 4.0f)}, [](const auto &t) { return nn::dropout(t[0], 0.0f); }},
       {"dropout_eval", {spread(large, 24, 20, 4.0f)},
        [](const auto &t) { return nn::dropout(t[0], 0.5f, false); }},
+      {"slice", {random({5, 6}, 46)}, [](const auto &t) { return slice(t[0], 1, 1, 6, 2); }},
+      {"slice_negative", {random({7, 3}, 47)}, [](const auto &t) { return slice(t[0], 0, -6, -1, 3); }},
+      {"pad", {random({2, 3}, 48)}, [](const auto &t) { return pad(t[0], {{1, 0}, {2, 1}}, 1.5f); }},
+      {"concat", {random({2, 3}, 49), random({2, 2}, 50)},
+       [](const auto &t) { return concat({t[0], t[1]}, 1); }},
+      {"stack", {random({3}, 51), random({3}, 52)}, [](const auto &t) { return stack({t[0], t[1]}, 1); }},
+      {"split", {random({3, 7}, 53)},
+       [](const auto &t) {
+         auto parts = split(t[0], 3, 1);
+         return concat({parts[2], parts[1], parts[0]}, 1);
+       }},
   };
 }
 

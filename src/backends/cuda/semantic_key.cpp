@@ -81,6 +81,8 @@ uint8_t op_tag(Op op) {
   case Op::SIN: return 26;
   case Op::COS: return 27;
   case Op::SCATTER: return 28;
+  case Op::SLICE: return 29;
+  case Op::PAD: return 30;
   default: reject("unsupported operation");
   }
 }
@@ -185,20 +187,24 @@ CanonicalGraph bounded_graph(const IOp *root) {
                    n->op == Op::ABS || n->op == Op::TANH || n->op == Op::ERF ||
                    n->op == Op::SIN || n->op == Op::COS ||
                    n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
-                   n->op == Op::EXPAND ? 1 :
+                   n->op == Op::EXPAND || n->op == Op::SLICE ||
+                   n->op == Op::PAD ? 1 :
                    n->op == Op::WHERE || n->op == Op::SCATTER ? 3 : 2;
     // SCATTER_ADD has a table unless it is a gather's gradient.
     if (n->op == Op::SCATTER_ADD && n->src.size() == 3) arity = 3;
     if (n->src.size() != arity) reject("invalid operation arity");
-    if (n->op == Op::CONST && (!n->shape.empty() ||
-        !std::holds_alternative<float>(n->arg))) reject("invalid float constant");
+    if ((n->op == Op::CONST && !n->shape.empty()) ||
+        ((n->op == Op::CONST || n->op == Op::PAD) && !std::holds_alternative<float>(n->arg)))
+      reject("invalid float constant");
     if (n->op == Op::REDUCE) reduction_tag(n->reduction.kind);
     admit(n->shape.size(), word_limit);
     if (n->op == Op::REDUCE) admit(n->reduction.axes.size(), word_limit);
     if (n->op == Op::PERMUTE) admit(n->permutation.size(), word_limit);
+    admit(n->starts.size() + n->steps.size(), word_limit);
     auto add = n->shape.size() + arity +
                (n->op == Op::REDUCE ? n->reduction.axes.size() : 0) +
-               (n->op == Op::PERMUTE ? n->permutation.size() : 0);
+               (n->op == Op::PERMUTE ? n->permutation.size() : 0) +
+               n->starts.size() + n->steps.size();
     if (add > word_limit - words) throw AdmissionLimit{};
     words += add;
     checked_numel(n->shape);
@@ -277,7 +283,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     for (const auto &child : node->src)
       record.u32(graph.state.at(child.get()).canonical);
     if (node->op == Op::ARRAY) record.u32(inputs.at(node));
-    if (node->op == Op::CONST)
+    if (node->op == Op::CONST || node->op == Op::PAD)
       record.u32(std::bit_cast<uint32_t>(std::get<float>(node->arg)));
     if (node->op == Op::REDUCE) {
       record.u8(reduction_tag(node->reduction.kind));
@@ -285,6 +291,10 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
       record.u8(node->reduction.keepdims ? 1 : 0);
     }
     if (node->op == Op::PERMUTE) record.shape(node->permutation);
+    if (node->op == Op::SLICE || node->op == Op::PAD) {
+      record.shape(node->starts);
+      record.shape(node->steps);
+    }
     if (has_axis(node->op)) {
       if (node->axis < 0) reject("negative gather axis");
       record.u32(static_cast<uint32_t>(node->axis));

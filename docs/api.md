@@ -366,7 +366,13 @@ values get the gradient of the row its id names, or +0 for an invalid id (see
 [scatter](operations.md#scatter)). `argmax` and `argmin` are detached and have
 no gradient. `cumsum` sends position `j` the sum of the upstream gradient from
 `j` to the end of the axis, added in ascending order (see
-[cumsum](operations.md#argmax-argmin-and-cumsum)).
+[cumsum](operations.md#argmax-argmin-and-cumsum)). `slice` sends the gradient
+back to the elements it read and +0 to the rest, as a `pad`, with a reshape
+that spaces the gradient out for a step above 1. That `pad` has the same limit
+of 2^24 elements on the sliced axis, so slicing a longer axis cannot be
+differentiated. `pad` sends its operand the gradient of the copied elements and
+nothing to `value`. `concat`, `stack` and `split` differentiate through the
+pads, reshapes and slices they build.
 
 `detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input

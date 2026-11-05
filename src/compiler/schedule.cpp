@@ -19,8 +19,15 @@ bool needs_stage(const IOp &node) {
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
+// A chain of these is a strided view of its source (see strided_view).
 bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+}
+
+// Reads its source at another index, so the linearizer evaluates the source in
+// a context of its own.
+bool is_remap(const IOp &node) {
+  return is_movement(node) || node.op == Op::SLICE || node.op == Op::PAD;
 }
 
 bool is_elementwise(const IOp &node) {
@@ -101,6 +108,8 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
+  case Op::SLICE:
+  case Op::PAD:
     arity = 1;
     break;
   case Op::WHERE:
@@ -127,8 +136,8 @@ void validate_node(const IOp &node, const std::string &where) {
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
-                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER, "
-                                "SCATTER and SCATTER_ADD");
+                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, SLICE, "
+                                "PAD, GATHER, SCATTER and SCATTER_ADD");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -171,6 +180,14 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = permuted_shape(node.src[0]->shape, node.permutation);
     } else if (node.op == Op::EXPAND) {
       expect = broadcast_shape(node.src[0]->shape, node.shape);
+    } else if (node.op == Op::SLICE) {
+      check_slice(node.src[0]->shape, node.starts, node.steps, node.shape);
+      expect = node.shape;
+    } else if (node.op == Op::PAD) {
+      check_pad(node.src[0]->shape, node.starts, node.shape);
+      if (!node.steps.empty() || !std::holds_alternative<float>(node.arg))
+        throw std::invalid_argument("pad needs a float fill and no steps");
+      expect = node.shape;
     } else if (node.op == Op::WHERE) {
       expect = broadcast_shape(node.src[0]->shape,
                                broadcast_shape(node.src[1]->shape,
@@ -264,7 +281,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
   std::unordered_set<const IOp *> stored, seen;
   std::vector<const IOp *> pending;
   for (const auto &node : order)
-    if (is_movement(*node))
+    if (is_remap(*node))
       pending.push_back(node->src[0].get());
   while (!pending.empty()) {
     const IOp *node = pending.back();
@@ -433,7 +450,8 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
     if ((node->op == Op::MATMUL && node->src[0]->shape.back() == 0) ||
         (node->op == Op::REDUCE &&
          reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
-        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0))
+        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
+        (node->op == Op::PAD && checked_numel(node->src[0]->shape) == 0))
       continue;
     // With no ids, a scatter reads only its table, if it has one.
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
@@ -586,7 +604,7 @@ bool permute_spreads_loads(const IOp &reduce) {
          contiguous_strides(node->src[0]->shape)[node->permutation[inner]] > direct))
       return true;
     for (const auto &source : node->src)
-      pending.push_back({source.get(), remapped || is_movement(*node)});
+      pending.push_back({source.get(), remapped || is_remap(*node)});
   }
   return false;
 }

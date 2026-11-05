@@ -303,13 +303,45 @@ float32 kernel misses that bar on such rows.
 - `permute(a, order)` reorders axes: output axis `d` is input axis `order[d]`.
   `transpose(a, axis0, axis1)` swaps two axes; the defaults swap the last two.
 - `expand(a, shape)` broadcasts to a larger shape under the broadcasting rules.
+- `slice(a, axis, start, stop, step = 1)` and `a->slice(axis, start, stop, step)`
+  take `a[..., start:stop:step, ...]` on `axis` with Python's rules, as PyTorch
+  does: a negative `start` or `stop` counts from the end, both clamp to
+  `[0, n]`, and `start >= stop` gives an empty axis. `step` must be positive.
+- `pad(a, widths, value = 0)` and `a->pad(widths, value)` surround `a` with
+  `value`, like NumPy's constant `pad`: `widths` holds one `{before, after}`
+  pair per axis, both nonnegative. A padded axis holds at most 2^24 elements,
+  because its coordinates pass through float32. Padding an empty tensor gives
+  `value` everywhere.
+- `concat(tensors, axis = 0)`, `stack(tensors, axis = 0)` and
+  `split(a, size, axis = 0)` or `split(a, sizes, axis = 0)` follow `torch.cat`,
+  `torch.stack` and `torch.split`. `concat` needs equal ranks, equal extents
+  off `axis` and at most 2^24 elements along it. `stack` needs equal shapes and
+  inserts the new axis at `axis`, which counts over the result's rank. `split`
+  returns slices: chunks of `size` elements, the last possibly shorter, or the
+  given `sizes`, which must sum to the axis length. An empty axis splits into
+  one empty chunk.
 
-A movement that would change nothing returns its operand. Movements copy
+`slice` and `pad` copy their operand's bits, and `pad` writes `value`'s bits,
+NaN payloads included. `concat` pads each part with `-0` and adds the parts,
+which is exact because `x + -0` is `x` for every `x`, signed zeros and
+infinities included. A NaN stays NaN, but its payload follows the arithmetic
+NaN rules: CUDA returns its canonical NaN. `stack` is a `concat` of reshapes.
+
+A movement that would change nothing returns its operand, and so do a `slice`
+or `pad` that covers it and a `concat` or `split` of one part. Movements copy
 nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
 for `permute`. An operand that is an expression is evaluated at that index. A
 value below a fused `reshape` or `permute` that also has another consumer is
-stored once, so no value is evaluated once per path.
+stored once, so no value is evaluated once per path. A fused `slice` reads its
+operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,
+selecting `value` where that falls outside the operand. Index arithmetic has no
+signed values, so `pad` tests each padded coordinate in float32 and reads a
+clamped index. A value below a `slice` or `pad` that has another consumer is
+stored once too. A matmul never reads a `slice` or `pad` in place, and neither
+does a CUDA [row group](performance.md#cuda-row-groups): a matmul operand
+takes a stage of its own, and a reduction over a slice or pad of its rows runs
+as ordinary reduction stages.
 A matmul reads a contiguous `reshape` of an input or of a matmul or reduction
 result in place on every schedule. Only a CUDA tile also reads a transposed
 operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
@@ -326,8 +358,8 @@ those positions takes a stage of its own.
 
 ## Limits
 
-Views, arbitrary strides, symbolic dynamic dimensions and multi-output kernels
-are not supported. Invalid kernel names, unknown backends/ABIs and malformed
+Views that share storage, arbitrary strides, symbolic dynamic dimensions and
+multi-output kernels are not supported. Invalid kernel names, unknown backends/ABIs and malformed
 IR are rejected.
 
 ## Floating-point behavior

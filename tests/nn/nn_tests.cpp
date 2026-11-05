@@ -113,9 +113,39 @@ void ops(Backend be) {
   expect("expand constant", be, expand(tensor(7.0f), {2}), {7, 7});
   expect("expand into matmul", be,
          matmul(expand(tensor({1, 2}, {1, 1}), {3, 2}), tensor({2, 1}, {2, 3})), {5, 5, 5});
+  expect("slice step", be, slice(c, 2, 1, 2) + slice(tensor({5}, {1, 2, 3, 4, 5}), 0, -1, 100),
+         {6, 8, 10, 12, 14, 16});
+  expect("slice python bounds", be, tensor({5}, {1, 2, 3, 4, 5})->slice(0, -4, 100, 2), {2, 4});
+  expect("pad", be, pad(tensor({1, 2}, {1, 2}), {{1, 0}, {0, 1}}, 9.0f), {9, 9, 9, 1, 2, 9});
+  expect("pad expression", be, tensor({2}, {3, 4})->pad({{1, 1}}) * tensor(2.0f), {0, 6, 8, 0});
+  expect("concat", be, concat({a, tensor({2, 1}, {7, 8})}, -1), {1, -2, 3, 7, 0, 5, -6, 8});
+  expect("stack", be, stack({tensor({2}, {1, 2}), tensor({2}, {3, 4})}, 1), {1, 3, 2, 4});
+  auto halves = split(a, {1, 2}, 1);
+  expect("split", be, halves[1] - halves[0], {-3, 2, 5, -6});
   expect("softmax rows", be,
          sum(exp(a - max(a, {1}, true)) / sum(exp(a - max(a, {1}, true)), {1}, true), {1}),
          {1, 1}, 1e-6f);
+}
+
+// Slices and pads copy bits, NaN payloads included. Concat adds -0, which
+// keeps every other bit pattern and leaves a NaN a NaN.
+void view_bits(Backend be) {
+  const auto bits = [](const std::vector<float> &values) {
+    std::vector<uint32_t> out;
+    for (float v : values)
+      out.push_back(std::bit_cast<uint32_t>(v));
+    return out;
+  };
+  const float payload = std::bit_cast<float>(0x7fc54321u), negative = std::bit_cast<float>(0xffc00001u);
+  const float fill = std::bit_cast<float>(0x7fd12345u), inf = std::numeric_limits<float>::infinity();
+  auto x = tensor({5}, {payload, -0.0f, negative, -inf, 0.0f});
+  auto moved = run(pad(slice(x, 0, 0, 5, 2), {{1, 1}}, fill), be);
+  check(bits(moved) == bits({fill, payload, negative, 0.0f, fill}),
+        "slice and pad keep NaN payloads, signs and the fill's bits");
+  auto joined = run(concat({x, slice(x, 0, 1, 2)}, 0), be);
+  check(joined.size() == 6 && std::isnan(joined[0]) && std::isnan(joined[2]) &&
+            bits({joined[1], joined[3], joined[4], joined[5]}) == bits({-0.0f, -inf, 0.0f, -0.0f}),
+        "concat keeps signed zeros and infinities, and NaN stays NaN");
 }
 
 void source_only() {
@@ -220,6 +250,49 @@ void errors() {
   expect_throw([&] { nn::logsumexp(nullptr); }, "logsumexp of null");
   expect_throw([&] { nn::softmax(a, 2); }, "softmax axis past the rank");
   expect_throw([&] { nn::logsumexp(a, -3); }, "logsumexp axis past the rank");
+  expect_throw([&] { slice(a, 2, 0, 1); }, "slice axis past the rank");
+  expect_throw([&] { slice(a, 1, 0, 3, 0); }, "slice with step 0");
+  expect_throw([&] { slice(a, 1, 3, 0, -1); }, "slice with a negative step");
+  expect_throw([&] { slice(tensor(1.0f), 0, 0, 1); }, "slice of a scalar");
+  expect_throw([&] { slice(nullptr, 0, 0, 1); }, "slice of null");
+  expect_throw([&] { pad(a, {{1, 1}}); }, "pad with one pair for two axes");
+  expect_throw([&] { pad(a, {{0, 0}, {-1, 2}}); }, "negative pad width");
+  expect_throw([&] { pad(nullptr, {}); }, "pad of null");
+  expect_throw([&] { pad(tensor({2}, {1, 2}), {{max_gather_rows, 0}}); },
+               "pad past 2^24 elements on an axis");
+  check(pad(expand(tensor(1.0f), {max_gather_rows - 2}), {{1, 1}})->shape ==
+            std::vector<int>{max_gather_rows},
+        "pad accepts 2^24 elements on an axis");
+  check(pad(expand(tensor(1.0f), {max_gather_rows + 1, 2}), {{0, 0}, {1, 0}})->shape ==
+            std::vector<int>{max_gather_rows + 1, 3},
+        "pad leaves an unpadded axis unbounded");
+  expect_throw([&] { concat({}, 0); }, "concat of no tensors");
+  expect_throw([&] { concat({a, nullptr}, 0); }, "concat with null");
+  expect_throw([&] { concat({a, tensor({3, 2}, {1, 2, 3, 4, 5, 6})}, 0); },
+               "concat with different extents off the axis");
+  expect_throw([&] { concat({a, tensor({6}, {1, 2, 3, 4, 5, 6})}, 0); },
+               "concat with different ranks");
+  expect_throw([&] { concat({a, a}, 2); }, "concat axis past the rank");
+  auto long_axis = expand(tensor(1.0f), {max_gather_rows / 2 + 1});
+  expect_throw([&] { concat({long_axis, long_axis}, 0); }, "concat past 2^24 elements");
+  expect_throw([&] { stack({}, 0); }, "stack of no tensors");
+  expect_throw([&] { stack({a, tensor({3, 2}, {1, 2, 3, 4, 5, 6})}, 0); },
+               "stack of different shapes");
+  expect_throw([&] { stack({a, a}, 3); }, "stack axis past the result rank");
+  expect_throw([&] { stack({a, a}, -4); }, "negative stack axis past the result rank");
+  check(stack({a, a}, -3)->shape == std::vector<int>{2, 2, 3}, "stack axis -3 is the first");
+  expect_throw([&] { split(a, 0, 1); }, "split into empty chunks");
+  expect_throw([&] { split(a, {1, 1}, 1); }, "split sizes short of the axis");
+  expect_throw([&] { split(a, {4, -1}, 1); }, "negative split size");
+  expect_throw([&] { split(nullptr, 1); }, "split of null");
+  check(split(a, 2, 1).size() == 2 && split(a, 2, 1)[1]->shape == std::vector<int>{2, 1},
+        "split leaves a short last chunk");
+  auto empty = tensor({0, 3}, std::vector<float>{});
+  check(split(empty, 2).size() == 1 && split(empty, 0).size() == 1,
+        "split of an empty axis is one empty chunk");
+  check(slice(a, 1, 0, 3) == a && pad(a, {{0, 0}, {0, 0}}) == a && concat({a}, 1) == a &&
+            split(a, 3, 1)[0] == a,
+        "views that cover their operand return it");
   auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
 }
@@ -286,6 +359,12 @@ void autograd() {
   gradcheck("logsumexp", {a}, sum(nn::logsumexp(a, 0) * b));
   auto rows = tensor({3}, {1, 0, 1});
   gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
+  gradcheck("slice", {a}, sum(slice(a, 1, 0, 3, 2) * slice(a, 1, 1, 3) * tensor({2}, {2, -3})));
+  gradcheck("slice step past the last read", {b}, sum(slice(b * b, 0, 0, 3, 2) * b->slice(0, 1, 3)));
+  gradcheck("pad", {a, b}, sum(pad(a * b, {{1, 0}, {0, 2}}, 4.0f) * pad(a, {{0, 1}, {2, 0}}, -1.0f)));
+  gradcheck("concat/stack/split", {a, b, w},
+            sum(concat({a, transpose(w), reshape(b, {1, 3})}, 0) * concat({a, a, b->slice(0, 0, 1)->expand({1, 3})}, 0)) +
+                sum(stack({b, b * b}, -1) * w) + sum(split(a, 2, 1)[1]));
   check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
         "gather ids get a zero gradient");
   // Row 1 is never written and 7.5 is not an id, so its values must get 0.
@@ -504,11 +583,13 @@ int main(int argc, char **argv) {
     if (!cc.empty())
       base_options.native.compiler = cc;
     ops(Backend::C);
+    view_bits(Backend::C);
     crossentropy(Backend::C);
     if (!clang.empty()) {
       CompileOptions keep = base_options;
       base_options.native.compiler = clang;
       ops(Backend::LLVM);
+      view_bits(Backend::LLVM);
       crossentropy(Backend::LLVM);
       base_options = keep;
       host_step_paths(clang);
