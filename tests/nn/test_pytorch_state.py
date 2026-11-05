@@ -151,6 +151,19 @@ class Trainer:
         return flatten_optimizer(self.optim)
 
 
+def new_report():
+    return {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": ""}
+
+
+def compare_rejects_nonfinite_references():
+    for reference in (float("nan"), float("inf")):
+        report = new_report()
+        compare("check", {"t": torch.tensor([1.0])}, {"t": torch.tensor([reference])}, report)
+        if not any(failure.startswith("check t:") for failure in report["failures"]):
+            return f"compare accepted a PyTorch value of {reference} where intellect's is finite"
+    return None
+
+
 def compare(label, actual, expected, report):
     if set(actual) != set(expected):
         report["failures"].append(f"{label}: keys {sorted(set(actual) ^ set(expected))} are not in both")
@@ -163,6 +176,10 @@ def compare(label, actual, expected, report):
             continue
         if not torch.isfinite(a).all():
             report["failures"].append(f"{name}: nonfinite intellect values")
+            continue
+        # A NaN or infinite reference makes the bar NaN, which bar > 1 lets pass.
+        if not torch.isfinite(e).all():
+            report["failures"].append(f"{name}: nonfinite PyTorch values")
             continue
         error = (a - e).abs()
         bar = (error / (ATOL + RTOL * e.abs())).max().item() if error.numel() else 0.0
@@ -213,7 +230,7 @@ def run_case(args, config):
         raise RuntimeError(f"worker wrote no {', '.join(missing)}")
     out = {name: st.load_file(directory / f"{name}.safetensors") for name in OUTPUTS}
 
-    report = {"failures": [], "tensors": 0, "abs": 0.0, "bar": 0.0, "worst": ""}
+    report = new_report()
     final_model, final_optim = states[RESUME_AT + STEPS]
     if set(out["intellect.model"]) != set(reference.model.state_dict()):
         report["failures"].append("model keys differ from torch's state_dict()")
@@ -252,10 +269,10 @@ def main(argv=None):
         if inspect.getsource(function) not in docs:
             print(f"FAIL: docs/api.md does not show the {function.__name__} this test runs")
             return 1
-    accepted = converter_rejects_unsupported_options()
-    if accepted:
-        print(f"FAIL: {accepted}")
-        return 1
+    for problem in (converter_rejects_unsupported_options(), compare_rejects_nonfinite_references()):
+        if problem:
+            print(f"FAIL: {problem}")
+            return 1
     cases = json.loads(subprocess.run([str(args.exe), "--list"], capture_output=True, text=True,
                                       check=True, timeout=60).stdout)
     if {case["name"] for case in cases} != CASES or len(cases) != len(CASES):
