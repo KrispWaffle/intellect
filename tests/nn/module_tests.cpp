@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <algorithm>
 #include <fstream>
@@ -14,6 +15,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+#if defined(__unix__) || defined(__APPLE__)
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 namespace fs = std::filesystem;
 using nn::TensorPtr;
@@ -70,7 +75,7 @@ void file_round_trip() {
       {"special", tensor({6}, {std::numeric_limits<float>::quiet_NaN(), -0.0f, inf, -inf,
                                std::numeric_limits<float>::denorm_min(), -1.5f})},
       {"matrix", tensor({2, 3}, {1, 2, 3, 4, 5, 6})},
-      {"quote \"and\" unicode \xc3\xa9", tensor({1}, {7})}};
+      {"quote \"and\" unicode \xc3\xa9 \xe2\x82\xac \xf0\x9f\x98\x80", tensor({1}, {7})}};
   const auto path = files / "round_trip.safetensors";
   nn::save(dict, path);
   same_dicts(dict, nn::load(path), "file round trip");
@@ -122,6 +127,11 @@ void file_rejections() {
                           {1, 2}),
                  "a duplicate name").find("duplicate name 'a'") != std::string::npos,
         "the error names the duplicate");
+  check(rejected(raw_file("duplicate_dtype.safetensors",
+                          "{\"a\":{\"dtype\":\"F16\",\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}",
+                          {1}),
+                 "a duplicate name inside a tensor's info").find("duplicate name 'dtype'") != std::string::npos,
+        "the error names the duplicate inside the info");
   check(rejected(raw_file("past_eof.safetensors", "{}", {}, 1000),
                  "a header length past the end of the file").find("header length") != std::string::npos,
         "the error names the header length");
@@ -143,9 +153,118 @@ void file_rejections() {
   rejects_exactly<std::invalid_argument>(
       [&] { nn::save({{"__metadata__", scalar(1)}}, files / "reserved.safetensors"); },
       "saving the reserved metadata name", "save: ");
+  const auto latin1 = rejects_exactly<std::invalid_argument>(
+      [&] { nn::save({{"caf\xe9", scalar(1)}}, files / "latin1.safetensors"); }, "saving a lone \\xe9",
+      "save: ");
+  check(latin1.find("caf\\xe9") != std::string::npos, "the error names the key: " + latin1);
+  for (const std::string name : {"\xc0\xaf", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe2\x82", "\x80"})
+    rejects_exactly<std::invalid_argument>([&] { nn::save({{name, scalar(1)}}, files / "utf8.safetensors"); },
+                                           "saving a malformed UTF-8 name", "save: ");
+  check(!fs::exists(files / "latin1.safetensors") && !fs::exists(files / "utf8.safetensors"),
+        "a rejected name writes no file");
   rejects_exactly<std::runtime_error>(
       [&] { nn::save({}, files / "no-such-directory" / "x.safetensors"); },
       "saving into a missing directory", "save: ");
+}
+
+// Resident memory now and its peak since reset_peak(), in bytes, read from
+// Linux's /proc/self/status; -1 elsewhere.
+long long memory(const std::string &field) {
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);)
+    if (line.rfind(field + ":", 0) == 0)
+      return 1024 * std::stoll(line.substr(field.size() + 1));
+  return -1;
+}
+
+bool reset_peak() {
+  std::ofstream clear("/proc/self/clear_refs");
+  return clear << "5" && clear.flush() && memory("VmHWM") >= 0;
+}
+
+#if defined(__SANITIZE_ADDRESS__)
+#define ADDRESS_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define ADDRESS_SANITIZER 1
+#endif
+#endif
+
+// Save writes each tensor from its own storage and load reads each into its
+// new storage, so neither holds the file in memory.
+void files_stream_their_data() {
+#ifdef ADDRESS_SANITIZER
+  std::cout << "file memory checks skipped (AddressSanitizer keeps freed memory resident)\n";
+#else
+  if (!reset_peak()) {
+    std::cout << "file memory checks skipped (no Linux peak-memory reset)\n";
+    return;
+  }
+  const int tensors = 32, floats = 1 << 20;
+  const long long bytes = 4LL * tensors * floats;
+  nn::StateDict dict;
+  for (int i = 0; i < tensors; ++i) {
+    dict["t" + std::to_string(i)] = zeros({floats});
+    dict["t" + std::to_string(i)]->values()[i] = static_cast<float>(i);
+  }
+  const auto path = files / "large.safetensors";
+  reset_peak();
+  long long before = memory("VmRSS");
+  nn::save(dict, path);
+  const long long saving = memory("VmHWM") - before;
+  check(saving < bytes / 4, "saving " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                std::to_string(saving >> 20) + " MiB");
+  reset_peak();
+  before = memory("VmRSS");
+  const auto loaded = nn::load(path);
+  const long long loading = memory("VmHWM") - before;
+  check(loading < bytes + bytes / 4, "loading " + std::to_string(bytes >> 20) + " MiB raised peak memory by " +
+                                         std::to_string(loading >> 20) + " MiB");
+  check(loaded.size() == dict.size(), "a streamed file round trip keeps every tensor");
+  for (const auto &[key, value] : dict)
+    check(loaded.at(key)->shape == value->shape &&
+              std::memcmp(loaded.at(key)->values().data(), value->values().data(), 4LL * floats) == 0,
+          "a streamed file round trip keeps " + key);
+#endif
+}
+
+// A save that fails while writing leaves the previous checkpoint and no
+// temporary file. A file size limit makes the write fail part way through.
+void failed_save_keeps_the_old_file() {
+#if defined(__unix__) || defined(__APPLE__)
+  struct FileSizeLimit {
+    rlimit old{};
+    void (*handler)(int);
+    explicit FileSizeLimit(rlim_t bytes) : handler(std::signal(SIGXFSZ, SIG_IGN)) {
+      getrlimit(RLIMIT_FSIZE, &old);
+      rlimit limited = old;
+      limited.rlim_cur = bytes;
+      setrlimit(RLIMIT_FSIZE, &limited);
+    }
+    ~FileSizeLimit() {
+      setrlimit(RLIMIT_FSIZE, &old);
+      std::signal(SIGXFSZ, handler);
+    }
+  };
+  const auto dir = files / "atomic";
+  fs::create_directories(dir);
+  const auto path = dir / "model.safetensors";
+  const nn::StateDict previous{{"a", tensor({2}, {1, 2})}};
+  nn::save(previous, path);
+  {
+    FileSizeLimit limit(4096);
+    rejects_exactly<std::runtime_error>([&] { nn::save({{"big", zeros({1 << 16})}}, path); },
+                                        "a save past the file size limit", "save: ");
+  }
+  same_dicts(previous, nn::load(path), "a failed save keeps the previous checkpoint");
+  check(std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a failed save leaves no temporary file");
+  nn::save({{"b", scalar(3)}}, path);
+  check(nn::load(path).contains("b") && std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 1,
+        "a save replaces the previous checkpoint");
+#else
+  std::cout << "failed-save check skipped (no file size limit)\n";
+#endif
 }
 
 std::vector<std::string> names(const std::vector<std::pair<std::string, TensorPtr>> &named) {
@@ -534,6 +653,18 @@ void strict_and_atomic_loads() {
               "non-strict load copies " + key);
 }
 
+// b's dict holds a's own layers in the other order, so each source is the
+// other target and the load must swap them.
+void load_swaps_shared_storage() {
+  nn::manual_seed(91);
+  auto l1 = std::make_shared<nn::Linear>(3, 3), l2 = std::make_shared<nn::Linear>(3, 3);
+  nn::Sequential a{l1, relu, l2}, b{l2, relu, l1};
+  const auto first = snapshot(l1->state_dict()), second = snapshot(l2->state_dict());
+  a.load_state_dict(b.state_dict());
+  same_dicts(l1->state_dict(), second, "the first layer takes the second's values");
+  same_dicts(l2->state_dict(), first, "the second layer takes the first's values");
+}
+
 struct Config {
   std::string name, optimizer;
   float lr, momentum = 0, weight_decay = 0;
@@ -663,50 +794,34 @@ void resume_resident_exactly() {
     }
     same_bits(joined(losses, rest), expected, c.name + " resident losses across a checkpoint");
     same_state(resumed, whole, c.name + " resident state across a checkpoint");
-
-    Session live(c, 53);
-    {
-      auto step = nn::compile_resident(*live.optim, live.loss, options);
-      live.train(step, 0, 2);
-      step.download_state();
-      live.load(files / (c.name + ".resident"));
-      rejects_exactly<std::logic_error>([&] { live.optim->state_dict(); },
-                                        c.name + " saving a load before upload_state()", "Optimizer:");
-      step.upload_state();
-      same_bits(live.train(step, before_save, before_save + after_save), rest,
-                c.name + " losses after a load into a live session and upload_state()");
-      step.download_state();
-    }
-    same_state(live, whole, c.name + " state after a load into a live session");
   }
 }
 
-void resident_load_over_partial_accumulation() {
-  const auto &c = configs()[0];
-  Session source(c, 55);
-  auto source_step = source.optim->compile(source.loss, options);
-  source.train(source_step, 0, 2);
-  source.save(files / "accumulation");
-  Session reference(c, 56), loaded(c, 57);
-  reference.optim->accumulation_steps = loaded.optim->accumulation_steps = 2;
-  reference.load(files / "accumulation");
-  std::vector<float> expected;
-  {
-    auto step = nn::compile_resident(*reference.optim, reference.loss, options);
-    expected = reference.train(step, 2, 6);
-    step.download_state();
+nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
+  auto copy = snapshot(dict);
+  change(copy);
+  return copy;
+}
+
+void resident_session_rejects_optimizer_loads() {
+  for (const auto &c : configs()) {
+    Session s(c, 53);
+    const auto dict = edited(s.optim->state_dict(), [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); });
+    {
+      auto step = nn::compile_resident(*s.optim, s.loss, options);
+      s.train(step, 0, 2);
+      step.download_state();
+      const auto model = snapshot(s.model->state_dict());
+      const auto optim = s.optim->state_dict();
+      rejects_exactly<std::logic_error>([&] { s.optim->load_state_dict(dict); },
+                                        c.name + " loading into a live session", "Optimizer:");
+      same_dicts(model, s.model->state_dict(), c.name + " a rejected load leaves the parameters");
+      same_dicts(optim, s.optim->state_dict(), c.name + " a rejected load leaves lr, step and every array");
+    }
+    s.optim->load_state_dict(dict);
+    same_bits(s.optim->state_dict().at("param_groups.0.lr")->values(), std::vector<float>{0.5f},
+              c.name + " loading after the session ends");
   }
-  {
-    auto step = nn::compile_resident(*loaded.optim, loaded.loss, options);
-    loaded.train(step, 0, 1);
-    step.download_state();
-    loaded.train(step, 1, 2);
-    loaded.load(files / "accumulation");
-    step.upload_state();
-    same_bits(loaded.train(step, 2, 6), expected, "a load clears the checkpoint's partial gradient sum");
-    step.download_state();
-  }
-  same_state(loaded, reference, "state after loading over a partial sum");
 }
 
 std::vector<std::string> sorted(std::vector<std::string> names) {
@@ -767,12 +882,6 @@ void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::
   rejects_exactly<std::invalid_argument>([&] { optim.load_state_dict(dict); }, what,
                                          "Optimizer::load_state_dict:");
   same_dicts(before, optim.state_dict(), what + " leaves the state unchanged");
-}
-
-nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
-  auto copy = snapshot(dict);
-  change(copy);
-  return copy;
 }
 
 void optimizer_load_rejections() {
@@ -1047,6 +1156,8 @@ int main(int argc, char **argv) {
     file_round_trip();
     file_accepts_valid_layouts();
     file_rejections();
+    files_stream_their_data();
+    failed_save_keeps_the_old_file();
     key_names_and_order();
     sequential_callables();
     linear_values();
@@ -1057,12 +1168,13 @@ int main(int argc, char **argv) {
     module_round_trip();
     load_is_in_place();
     strict_and_atomic_loads();
+    load_swaps_shared_storage();
     optimizer_dict_format();
     optimizer_load_rejections();
     optimizer_state_dict_timing();
     resume_host_exactly();
     resume_resident_exactly();
-    resident_load_over_partial_accumulation();
+    resident_session_rejects_optimizer_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";
     return 0;
