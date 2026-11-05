@@ -236,6 +236,8 @@ void autograd() {
   gradcheck("vector matmul", {b, w}, sum(matmul(b, w)));
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
   gradcheck("abs/tanh/erf", {a}, sum(abs(a) * tanh(a) + tanh(a * b) + erf(a) * erf(a * b)));
+  gradcheck("pow/sin/cos", {pos, a, b},
+            sum(pow(pos, a) * sin(a) + pow(pos, b) + cos(pos * b) + pow(a, 3.0f)));
   gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
   gradcheck("sigmoid/silu/gelu_tanh/gelu", {a},
             sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b) + nn::gelu(a) * nn::gelu(a * b)));

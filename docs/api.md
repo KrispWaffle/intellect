@@ -347,6 +347,12 @@ the 0 mask gives NaN, where PyTorch gives 0.
 `abs` has gradient `sign(x)`, which is 0 at both zeros and at NaN, as in
 PyTorch, `tanh` has gradient `1 - tanh(x)^2`, and `erf` has gradient
 `2/sqrt(pi) exp(-x^2)`, which is 0 at both infinities, as in PyTorch.
+`sin` has gradient `cos(x)` and `cos` has gradient `-sin(x)`. `pow(x, y)` has
+PyTorch's gradients. The base gets `y x^(y-1)`, which is 0 wherever `y` is 0,
+even for an infinite upstream gradient. The exponent gets `x^y log(x)`, which
+is 0 where `x` is 0 and `y >= 0`; an infinite upstream gradient times that 0 is
+NaN, as in PyTorch. A negative base gives the exponent a NaN gradient, since
+`log(x)` is NaN there.
 `where` sends the gradient only to the selected value, with zero gradient for
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,

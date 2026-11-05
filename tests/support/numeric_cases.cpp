@@ -1385,4 +1385,69 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
       each([](double x, double) { return std::sin(x) / x; }), true);
   add("sin_signed_zero", {{{2}, {-0.0f, 0.0f}}}, [](const Tensors &t) { return tensor(1.0f) / sin(t[0]); },
       each([](double x, double) { return 1 / x; }), true);
+
+  const float pattern[] = {1.0f, -1.5f, 0.5f, -0.0f, 2.0f, -1.0f, 0.25f};
+  HostTensor angle_upstream{{29}, {}};
+  for (size_t i = 0; i < 29; i++)
+    angle_upstream.values.push_back(pattern[i % 7]);
+  add("sin_grad", {angles, angle_upstream}, input_gradient(sin),
+      each([](double x, double w) { return w * static_cast<float>(std::cos(x)); }), true);
+  add("cos_grad", {angles, angle_upstream}, input_gradient(cos),
+      each([](double x, double w) { return w * -static_cast<float>(std::sin(x)); }), true);
+
+  // The references round each step to float32 as the gradient expressions do,
+  // except the math library calls. PyTorch masks the base gradient to 0 where
+  // y == 0 and the exponent gradient where x == 0 and y >= 0, so an infinite
+  // upstream gradient times the exponent mask is NaN, as in PyTorch.
+  struct Point {
+    float x, y, w;
+  };
+  const Point points[] = {
+      {0.0f, 0.0f, 1.0f},   {0.0f, 0.0f, inf},     {0.0f, 2.0f, 1.5f},    {0.0f, 0.5f, 1.0f},
+      {0.0f, -1.0f, 1.0f},  {-0.0f, -1.0f, 1.0f},  {0.0f, nan, 1.0f},     {nan, 0.0f, 2.0f},
+      {1.0f, nan, 1.0f},    {2.0f, 3.0f, 0.5f},    {-2.0f, 3.0f, 1.0f},   {-2.0f, 0.5f, 1.0f},
+      {-2.0f, 2.0f, -1.0f}, {0.5f, -1.5f, 1.0f},   {inf, 2.0f, 1.0f},     {inf, -1.0f, 1.0f},
+      {2.0f, -inf, 1.0f},   {3.0f, 2.0f, -0.0f},   {1e10f, 4.0f, 1.0f},   {10.0f, 2.5f, -2.0f}};
+  Hosts xyw(3);
+  for (auto [x, y, w] : points) {
+    xyw[0].values.push_back(x);
+    xyw[1].values.push_back(y);
+    xyw[2].values.push_back(w);
+  }
+  for (auto &h : xyw)
+    h.shape = {static_cast<int>(h.values.size())};
+  auto power_gradient = [](size_t wrt) -> Build {
+    return [wrt](const Tensors &t) { return gradients(sum(pow(t[0], t[1]) * t[2]), {t[wrt]})[0]; };
+  };
+  auto each_triple = [](std::function<double(double, double, double)> f) -> Ref {
+    return [f](const Hosts &h) {
+      HostTensor out = h[0];
+      for (size_t i = 0; i < out.values.size(); i++)
+        out.values[i] = static_cast<float>(f(h[0].values[i], h[1].values[i], h[2].values[i]));
+      return out;
+    };
+  };
+  add("pow_base_grad", xyw, power_gradient(0), each_triple([](double x, double y, double w) {
+        if (y == 0)
+          return 0.0;
+        return w * static_cast<float>(y * static_cast<float>(std::pow(x, y - 1)));
+      }), true);
+  add("pow_exponent_grad", xyw, power_gradient(1), each_triple([](double x, double y, double w) {
+        if (x == 0 && y >= 0)
+          return w * 0.0;
+        double out = static_cast<float>(std::pow(x, y)), ln = static_cast<float>(std::log(x));
+        return w * static_cast<float>(out * ln);
+      }), true);
+
+  HostTensor bases{{12}, {-inf, -1e20f, -3.0f, -0.5f, -0.0f, 0.0f, 0.5f, 2.0f, 1e13f, 1e20f, inf, nan}};
+  HostTensor base_upstream{{12}, {1.0f, -1.0f, 0.5f, 2.0f, -1.5f, inf, 1.0f, -0.0f, 0.25f, 1.0f, -1.0f, 1.0f}};
+  add("pow_scalar_grad", {bases, base_upstream},
+      [](const Tensors &t) { return gradients(sum(pow(t[0], 3.0f) * t[1]), {t[0]})[0]; },
+      each([](double x, double w) { return w * static_cast<float>(3 * static_cast<float>(x * x)); }),
+      true);
+  HostTensor nan_upstream = base_upstream;
+  nan_upstream.values[0] = nan;
+  add("pow_zero_exponent_grad", {bases, nan_upstream},
+      [](const Tensors &t) { return gradients(sum(pow(t[0], 0.0f) * t[1]), {t[0]})[0]; },
+      each([](double, double) { return 0.0; }), true);
 }
