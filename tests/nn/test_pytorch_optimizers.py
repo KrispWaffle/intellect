@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check optimizer trajectories against float32 PyTorch; exits 77 without PyTorch.
+"""Cross-check optimizer trajectories against float32 PyTorch; exits 77 without PyTorch 2.3.
 
 The exact checks in optimizer_trajectory_tests are the main gate. This replays
 each case with torch.optim from the same initial weights and batches and
@@ -183,6 +183,9 @@ def main(argv=None):
         import torch
     except ImportError as error:
         print(f"PyTorch unavailable, skipping: {error}")
+        return 77
+    if tuple(int(part) for part in torch.__version__.split(".")[:2]) < (2, 3):
+        print(f"skipped: torch {torch.__version__} is older than 2.3, the first whose SGD takes fused=False")
         return 77
     configure(torch)
     cases = json.loads(subprocess.run([str(args.exe), "--list"], capture_output=True, text=True,

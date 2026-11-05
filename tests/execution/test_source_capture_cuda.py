@@ -23,18 +23,20 @@ def main():
         fixture = Path(__file__).resolve().parent
         prefix = [args.cli, "--config", args.config, "--cache-dir", str(root / "cache")]
 
-        def run(*tail, code=0):
+        def run(*tail, code=0, may_skip=False):
             result = subprocess.run([*prefix, *map(str, tail)], cwd=root,
                                     env=dict(os.environ, VIZ="0"), capture_output=True,
                                     text=True, timeout=180)
-            if result.returncode == 77 and not args.require:
+            if may_skip and result.returncode == 77 and not args.require:
                 print(result.stderr, file=sys.stderr)
                 sys.exit(77)
             assert result.returncode == code, (tail, result.returncode, result.stdout, result.stderr)
             return result
 
         resident = fixture / "source_capture_resident.cpp"
-        assert "resident training ok" in run(resident, "cuda").stdout
+        # Only the first CUDA call may report a missing device. Once CUDA work has
+        # succeeded, a 77 from a later fixture is a regression, not a skip.
+        assert "resident training ok" in run(resident, "cuda", may_skip=True).stdout
         emitted = run("emit", resident, "cuda")
         assert "resident training ok" in emitted.stderr, emitted.stderr
         planned = int(re.search(r"planned stages (\d+)", emitted.stderr)[1])

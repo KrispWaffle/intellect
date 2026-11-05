@@ -366,6 +366,9 @@ std::shared_ptr<Tensor> Tensor::abs() {
 std::shared_ptr<Tensor> Tensor::tanh() {
   return make_unary_op(Op::TANH, shared_from_this(), shape);
 }
+std::shared_ptr<Tensor> Tensor::erf() {
+  return make_unary_op(Op::ERF, shared_from_this(), shape);
+}
 std::shared_ptr<Tensor> Tensor::detach() {
   return make_unary_op(Op::DETACH, shared_from_this(), shape);
 }
@@ -635,6 +638,9 @@ std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a) {
 }
 std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a) {
   return operand(a, "TANH")->tanh();
+}
+std::shared_ptr<Tensor> erf(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "ERF")->erf();
 }
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a) {
   return operand(a, "DETACH")->detach();

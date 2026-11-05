@@ -2,6 +2,7 @@
 #define INTELLECT_TESTS_SCHEDULE_CASES_HPP
 
 #include "numeric_cases.hpp"
+#include "poison.hpp"
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/llvm.hpp"
@@ -565,7 +566,7 @@ template<class Kernel, class Equal, class Check>
 void exercise_inputs(Kernel &kernel, const NumericCase &c, const Tensors &inputs,
                      Equal equal, Check check) {
   auto expected = c.ref(c.inputs).values;
-  equal(kernel.run(), expected, c.name);
+  equal(run_poisoned(kernel, c.name), expected, c.name);
   equal(kernel.run(), expected, c.name + " repeat");
   Hosts rebound = c.inputs;
   for (size_t j = 0; j < rebound.size(); ++j) {

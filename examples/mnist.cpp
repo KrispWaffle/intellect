@@ -16,21 +16,18 @@
 namespace {
 using TensorPtr = std::shared_ptr<Tensor>;
 
-struct LinearNet {
-  TensorPtr l1 = nn::kaiming_uniform({784, 128});
-  TensorPtr l2 = nn::kaiming_uniform({128, 10});
-
-  TensorPtr operator()(const TensorPtr &x) const {
-    return matmul(relu(matmul(flatten(x, 1), l1)), l2);
-  }
-};
+// 784 pixels -> 128 hidden units -> 10 classes.
+nn::Sequential mlp() {
+  return {std::make_shared<nn::Linear>(784, 128), relu, std::make_shared<nn::Linear>(128, 10)};
+}
 
 int random_batch(Device device) {
-  LinearNet model;
-  nn::Adam optim({model.l1, model.l2}, 0.001f);
+  auto model = mlp();
+  nn::Adam optim(model.parameters(), 0.001f);
   auto x = nn::rand({4, 1, 28, 28});
   auto y = tensor({4}, {2, 4, 3, 7});
-  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y), device);
+  auto logits = model.forward(flatten(x, 1));
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(logits, y), device);
 
   float first = 0, last = 0;
   for (int i = 0; i < 10; i++) {
@@ -106,11 +103,11 @@ int train(const std::string &dir, Device device) {
   constexpr int batch = 128, eval_batch = 1000;
   Split train_set = load(dir, "train"), test_set = load(dir, "t10k");
 
-  LinearNet model;
-  nn::Adam optim({model.l1, model.l2}, 0.001f);
+  auto model = mlp();
+  nn::Adam optim(model.parameters(), 0.001f);
   auto x = zeros({batch, 1, 28, 28});
   auto y = zeros({batch});
-  auto step = optim.compile(nn::sparse_categorical_crossentropy(model(x), y), device);
+  auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(flatten(x, 1)), y), device);
 
   std::vector<int> order(train_set.size());
   std::iota(order.begin(), order.end(), 0);
@@ -125,7 +122,7 @@ int train(const std::string &dir, Device device) {
 
   auto test_x = zeros({eval_batch, 1, 28, 28});
   auto test_y = zeros({eval_batch});
-  auto logits = model(test_x);
+  auto logits = model.forward(flatten(test_x, 1));
   std::vector<float> classes(10);
   std::iota(classes.begin(), classes.end(), 0.0f);
   auto one_hot = equal(reshape(test_y, {eval_batch, 1}), tensor({10}, classes));

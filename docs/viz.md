@@ -66,9 +66,12 @@ viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 `viz::enable()` alone never serves or writes anything; call `viz::serve()` or
 `viz::save()`, and `viz::clear()` to drop what was recorded. Scopes nest:
 kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
-`train/loss`. `nn::Optimizer::compile` already labels its kernels `loss`,
-`param 0 grad`, `param 0 update 0` and so on, and every `TrainStep` call is
-timed as `train step`. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
+`train/loss`. `nn::Optimizer::compile` times its compilation as
+`optimizer compile`, and every `TrainStep` call is timed as `train step`. With
+the LLVM or assembly backend, or on CUDA, the step labels its kernels `loss`,
+`param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, the
+step is one program instead, and its stage runs appear inside `train step`
+without kernel names, like other program stages. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
 and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows

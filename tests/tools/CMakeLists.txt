@@ -38,3 +38,7 @@ foreach(suite benchmark_stopping adaptive_bench benchmark_calibration cuda_noise
     intellect_add_test(tools.${suite} TIMEOUT 120 LABELS tools unit
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/examples/test_${suite}.py")
 endforeach()
+# The benchmark artifact validator's rejection cases, on synthetic captures.
+intellect_add_test(tools.benchmark_validator TIMEOUT 120 LABELS tools unit
+    COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/examples/test_cuda_bench.py"
+        --unit-tests --work-dir "${scratch}/benchmark_validator")

@@ -85,6 +85,8 @@ std::string op_to_str(Op op) {
     return "ABS";
   case Op::TANH:
     return "TANH";
+  case Op::ERF:
+    return "ERF";
   default:
     return "UNK";
   }
@@ -299,6 +301,7 @@ static size_t source_count(Op op) {
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
+  case Op::ERF:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -462,7 +465,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::LOG:
   case Op::SQRT:
   case Op::ABS:
-  case Op::TANH: {
+  case Op::TANH:
+  case Op::ERF: {
     auto operand = lowered.at(t->src[0].get());
     node->shape = operand->shape;
     check_recorded_shape(t, node->shape, where);
@@ -519,9 +523,9 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     throw std::invalid_argument("unsupported op in " + where +
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
-                                "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, MATMUL, "
-                                "REDUCE, RESHAPE, PERMUTE, EXPAND, DETACH, GATHER "
-                                "and SCATTER_ADD");
+                                "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
+                                "MATMUL, REDUCE, RESHAPE, PERMUTE, EXPAND, DETACH, "
+                                "GATHER and SCATTER_ADD");
   }
   return intern(node, interned);
 }

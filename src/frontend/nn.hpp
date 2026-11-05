@@ -3,10 +3,13 @@
 
 #include "runtime/execution.hpp"
 #include "frontend/tensor.hpp"
+#include "frontend/state_dict.hpp"
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <source_location>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -16,6 +19,8 @@ using TensorPtr = std::shared_ptr<Tensor>;
 void manual_seed(std::uint64_t seed);
 TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f);
 TensorPtr rand(std::vector<int> shape);
+// Box-Muller in double from uniform's generator. std must be nonnegative.
+TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f);
 // fan_in is the product of every dimension but the last, as for x @ W.
 TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
 
@@ -34,9 +39,33 @@ TensorPtr sigmoid(const TensorPtr &x);
 // x * sigmoid(x). Its gradient is not finite once x times the upstream
 // gradient overflows float32.
 TensorPtr silu(const TensorPtr &x);
+// 0.5 x (1 + erf(x / sqrt(2))), PyTorch's default gelu. Its gradient is NaN
+// once x / 2 times the upstream gradient overflows float32.
+TensorPtr gelu(const TensorPtr &x);
 // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
 // gelu(approximate="tanh"). Its gradient is NaN once x * x overflows float32.
 TensorPtr gelu_tanh(const TensorPtr &x);
+// x where x > 0, else negative_slope * x, as torch.nn.functional.leaky_relu, so
+// NaN stays NaN and -0 gives negative_slope * -0. The gradient is 1 where x > 0
+// and negative_slope elsewhere, including at 0 and at NaN.
+TensorPtr leaky_relu(const TensorPtr &x, float negative_slope = 0.01f);
+// torch.nn.functional.layer_norm: normalizes over the trailing axes that
+// normalized_shape names, with the biased variance, then multiplies by weight
+// and adds bias when they are not null. Both must have shape normalized_shape.
+TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                     const TensorPtr &weight = nullptr, const TensorPtr &bias = nullptr,
+                     float eps = 1e-5f);
+// torch.nn.functional.rms_norm: x / sqrt(mean(x^2) + eps) * weight over the
+// trailing axes that normalized_shape names. eps nullopt is float32's epsilon.
+TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                   const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
+// torch.nn.functional.dropout. In training with 0 < p < 1 it is x * mask,
+// where mask is a new ARRAY of x's shape holding 0 with probability p and
+// 1 / (1 - p) otherwise, drawn from the manual_seed generator. The mask's
+// resample draws again, so optimizer steps mask each call anew. p = 1 gives
+// x * 0, and p = 0 or !training returns x. p outside [0, 1] throws
+// std::invalid_argument.
+TensorPtr dropout(const TensorPtr &x, float p = 0.5f, bool training = true);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
@@ -86,6 +115,9 @@ public:
   virtual void refresh_inputs() {}
 
 protected:
+  bool resident() const noexcept { return resident_; }
+  void check_host_writable() const;
+  void check_host_readable() const;
   virtual void check_owner() const {}
   virtual void on_prepare() {}
   virtual void on_commit() noexcept {}
@@ -104,8 +136,11 @@ class BuiltinState;
 struct TrainingRecipe {
   TensorPtr loss;
   std::vector<TensorPtr> parameters, gradients, step_inputs;
-  // Host steps compute these in order before the updates: each gradient into
-  // its buffer, then the clipping scale.
+  // The loss's ARRAY leaves with a resample, which every call refills before
+  // it runs anything.
+  std::vector<TensorPtr> resampled;
+  // Kernel-per-output host steps compute these in order before the updates:
+  // each gradient into its buffer, then the clipping scale.
   std::vector<Assignment> materialized;
   std::vector<Assignment> updates;
   std::vector<std::string> update_labels;
@@ -114,39 +149,39 @@ struct TrainingRecipe {
   int accumulation_steps = 1;
 };
 
-// Materialized gradients feed the legacy separate kernels. Symbolic gradients
-// let the program compiler share their graph with the loss and assignments.
+// Materialized gradients feed separate kernels. Symbolic gradients let the
+// program compiler share their graph with the loss and assignments.
 TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
                               bool materialize_gradients);
 // Call once a step compiled from the recipe exists. A compile that fails
 // earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
+// The outputs of a step compiled as one program: the loss, each gradient, then
+// each update's value, so host and resident steps run the same stages.
+std::vector<TensorPtr> program_roots(const TrainingRecipe &);
+// An ARRAY's storage, checked against the shape it had when the step compiled,
+// because the caller may change any Tensor between calls.
+std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
+bool overlaps(std::span<const float> a, std::span<const float> b);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam,
-// AdamW or RMSprop instances retain the optimizer state. Custom subclass hooks
-// require a live optimizer and reject expired owners before execution. Calls are
-// not concurrent.
+// AdamW or RMSprop instances retain the optimizer state. Custom subclass hooks require a live
+// optimizer and reject expired owners before execution; before_update() runs
+// before the step reads any array, and every array's shape and storage is
+// checked before the hook and again after it. Calls are not concurrent.
 class TrainStep {
 public:
+  ~TrainStep();
+  TrainStep(TrainStep &&) noexcept;
+  TrainStep &operator=(TrainStep &&) noexcept;
   float operator()();
 
 private:
   friend class Optimizer;
-  struct Update {
-    TensorPtr target;
-    Kernel kernel;
-    std::vector<float> next;
-  };
-  std::shared_ptr<detail::StepState> state;
-  Kernel loss;
-  struct Materialized {
-    TensorPtr buffer;
-    Kernel kernel;
-  };
-  std::vector<Materialized> materialized;
-  std::vector<Update> updates;
-  TrainStep(std::shared_ptr<detail::StepState> state, Kernel loss) noexcept;
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  explicit TrainStep(std::unique_ptr<Impl>) noexcept;
 };
 
 class Optimizer {
@@ -174,6 +209,21 @@ public:
   // resident session updates on download_state().
   const std::vector<TensorPtr> &accumulated_gradients() const;
   int microsteps() const;
+  // torch.optim's state_dict() for one parameter group, flattened with dots:
+  // state.<i>.<name> for parameter i and param_groups.0.<name>, including
+  // params, the indices 0 to n - 1. SGD, Adam
+  // and AdamW only; others throw std::logic_error. Both throw
+  // std::logic_error mid-accumulation, state_dict() while a resident
+  // session's state differs from the host's, and load_state_dict() while a
+  // resident session owns the state. state_dict() returns copies,
+  // with step count 0 and zero buffers before the first update.
+  // load_state_dict() checks every key, shape and value before it copies
+  // anything into the existing state arrays. It restores lr; the other
+  // hyperparameters are compiled into the kernels, so a different value
+  // throws std::invalid_argument. A dict without state.* keys loads as fresh
+  // state, as PyTorch saves before the first step.
+  virtual StateDict state_dict() const;
+  virtual void load_state_dict(const StateDict &);
 
 protected:
   using Assignment = detail::Assignment;
@@ -206,6 +256,10 @@ public:
   // Momentum buffers in parameter order, empty without momentum. A resident
   // session updates them on download_state().
   const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
+  // state.<i>.momentum_buffer when momentum is nonzero; param_groups.0.lr,
+  // momentum, dampening (always 0), weight_decay and nesterov (0 or 1).
+  StateDict state_dict() const override;
+  void load_state_dict(const StateDict &) override;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
@@ -230,6 +284,11 @@ public:
   // session updates them on download_state().
   const std::vector<TensorPtr> &exp_avg() const;
   const std::vector<TensorPtr> &exp_avg_sq() const;
+  // state.<i>.step (rank 0, the same for every parameter), state.<i>.exp_avg,
+  // state.<i>.exp_avg_sq; param_groups.0.lr, betas ([2]), eps and
+  // weight_decay (AdamW's, 0 for Adam).
+  StateDict state_dict() const override;
+  void load_state_dict(const StateDict &) override;
 
 protected:
   Adam(std::vector<TensorPtr> parameters, float lr, float b1, float b2, float eps,

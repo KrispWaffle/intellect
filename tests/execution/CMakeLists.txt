@@ -52,10 +52,12 @@ intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_files.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${list_work}/files")
+# Discovery and native probes run everywhere with the GPU hidden, so they need
+# no GPU lock; execution.list_devices.cuda probes a real device.
 intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
-    PROPERTIES RESOURCE_LOCK intellect_gpu
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_devices.py"
-        --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices")
+        --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices"
+    PROPERTIES ENVIRONMENT "CUDA_VISIBLE_DEVICES=-1")
 intellect_add_test(execution.source_runner TIMEOUT 600 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_runner.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
@@ -81,14 +83,18 @@ intellect_add_test(execution.cli TIMEOUT 120 LABELS execution cli
 
 if(INTELLECT_ENABLE_CUDA)
     intellect_test_work_dir(capture_cuda_work source-capture-cuda)
-    set(capture_cuda_args)
+    set(cuda_required)
     if(INTELLECT_REQUIRE_CUDA_TESTS)
-        list(APPEND capture_cuda_args --require)
+        list(APPEND cuda_required --require)
     endif()
     intellect_add_test(execution.source_capture_cuda GPU TIMEOUT 600 LABELS execution cuda cli
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_capture_cuda.py"
             --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
-            --scratch "${capture_cuda_work}" ${capture_cuda_args}
+            --scratch "${capture_cuda_work}" ${cuda_required}
+        PROPERTIES FIXTURES_REQUIRED cuda_driver SKIP_RETURN_CODE 77)
+    intellect_add_test(execution.list_devices.cuda GPU TIMEOUT 180 LABELS execution cuda cli
+        COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_devices.py"
+            --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices-cuda" --cuda ${cuda_required}
         PROPERTIES FIXTURES_REQUIRED cuda_driver SKIP_RETURN_CODE 77)
     intellect_add_test_program(intellect_program_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES program_cuda_tests.cpp)
@@ -98,4 +104,7 @@ if(INTELLECT_ENABLE_CUDA)
         SOURCES execution_cuda_tests.cpp)
     intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    intellect_add_test_program(intellect_row_cuda_tests STRICT_FP SOURCES row_cuda_tests.cpp)
+    intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests
+        TIMEOUT 600 LABELS execution cuda schedule PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()
