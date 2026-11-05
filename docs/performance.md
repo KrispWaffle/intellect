@@ -903,8 +903,8 @@ legality from recorded shapes, stage/launch identity, counts and rotation order.
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
 three older policies; reduction schedules need `--schedule reductions` or an
 explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
-artifacts. `python tests/examples/test_cuda_bench.py --unit-tests` runs artifact and
-freshness controls without a GPU.
+artifacts. `tools.benchmark_validator` runs the artifact and freshness controls
+without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
 
 ### Saved captures and bare results
 

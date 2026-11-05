@@ -263,6 +263,9 @@ that the helpers reject bad registrations and set the documented properties.
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
   `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
+  `tools.benchmark_validator` runs the benchmark artifact validator's
+  rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
+  CUDA captures, without an executable or GPU, so it runs with examples off.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:

@@ -622,10 +622,7 @@ class CpuArtifactTests(unittest.TestCase):
               'apart': ('reduce', [5, 6, 7], [0, 2])}
 
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='cpu-artifacts-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='cpu-artifacts-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         backends = ['c', 'llvm']
@@ -814,10 +811,7 @@ class CpuArtifactTests(unittest.TestCase):
 
 class ArtifactTests(unittest.TestCase):
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='artifacts-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='artifacts-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
         self.config = {'schema_version': 1, 'status': 'passed', 'schedule': 'scalar', 'samples': 2,
@@ -1415,9 +1409,7 @@ class ReductionArtifactTests(ScheduleArtifactTests):
 
 class CaptureArtifactTests(unittest.TestCase):
     def setUp(self):
-        work = ROOT / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='captures-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='captures-')
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
 
@@ -1691,10 +1683,7 @@ class CaptureArtifactTests(unittest.TestCase):
 
 class FreshnessTests(unittest.TestCase):
     def setUp(self):
-        root = ROOT
-        work = root / '.enma/perf-step5-benchmark-fix/unit-tests'
-        work.mkdir(parents=True, exist_ok=True)
-        self.temporary = tempfile.TemporaryDirectory(prefix='freshness-', dir=work)
+        self.temporary = tempfile.TemporaryDirectory(prefix='freshness-')
         self.addCleanup(self.temporary.cleanup)
         self.project = Path(self.temporary.name)
         self.build = self.project / 'build'
@@ -1725,7 +1714,7 @@ class FreshnessTests(unittest.TestCase):
             self.write(name, text, self.before)
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
-        spec = importlib.util.spec_from_file_location('capture_bench_test', root / 'examples/capture_cuda_bench.py')
+        spec = importlib.util.spec_from_file_location('capture_bench_test', ROOT / 'examples/capture_cuda_bench.py')
         self.capture = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.capture)
         self.capture.ROOT = self.project
@@ -1989,7 +1978,7 @@ def main():
     parser.add_argument('--cc', type=Path, help='C compiler for --cpu-exe')
     parser.add_argument('--clang', type=Path, help='clang for --cpu-exe LLVM schedules; omitted runs C only')
     parser.add_argument('--unit-tests', action='store_true', help='run artifact/freshness controls without an executable or GPU')
-    parser.add_argument('--work-dir', type=Path)
+    parser.add_argument('--work-dir', type=Path, help='scratch root; --unit-tests puts every temporary directory here')
     parser.add_argument('--cli-only', action='store_true')
     parser.add_argument('--require', action='store_true')
     parser.add_argument('--gpu-timeout', type=int, default=1800,
@@ -1998,6 +1987,10 @@ def main():
     if args.gpu_timeout < 1:
         parser.error('--gpu-timeout must be positive')
     if args.unit_tests:
+        if args.work_dir is None:
+            parser.error('--unit-tests needs --work-dir')
+        args.work_dir.mkdir(parents=True, exist_ok=True)
+        tempfile.tempdir = str(args.work_dir.resolve())
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(ArtifactTests)
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ScheduleArtifactTests))
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(ReductionArtifactTests))
