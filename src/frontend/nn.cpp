@@ -472,9 +472,9 @@ struct PendingUpdate {
   detail::StepState &state;
   ~PendingUpdate() { state.rollback(); }
 };
+} // namespace
 
-// Checked on every call, after before_update(), which may change any array.
-std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape) {
+std::span<float> detail::host_storage(const Tensor &array, const std::vector<int> &shape) {
   const int count = checked_numel(shape);
   if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
       array.strides != contiguous_strides(shape) ||
@@ -485,7 +485,6 @@ std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape
     throw std::invalid_argument("Optimizer: array has no storage");
   return {data, static_cast<size_t>(count)};
 }
-} // namespace
 
 struct TrainStep::Impl {
   struct Target {
@@ -504,7 +503,7 @@ struct TrainStep::Impl {
       std::vector<program_detail::ProgramUpload> uploads;
       for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
         if (const auto &input = plan.values[id].input)
-          uploads.push_back({id, host_storage(*input, plan.values[id].shape)});
+          uploads.push_back({id, detail::host_storage(*input, plan.values[id].shape)});
       executor.upload_inputs(uploads);
       executor.run();
       float loss = 0;
@@ -549,7 +548,7 @@ float TrainStep::operator()() {
   std::vector<std::span<float>> destinations;
   destinations.reserve(targets.size());
   for (const auto &target : targets)
-    destinations.push_back(host_storage(*target.tensor, target.shape));
+    destinations.push_back(detail::host_storage(*target.tensor, target.shape));
   const float loss = std::visit([&](auto &compiled) { return compiled.run(targets); }, executor);
   for (size_t i = 0; i < targets.size(); ++i)
     std::copy(targets[i].next.begin(), targets[i].next.end(), destinations[i].begin());
@@ -658,6 +657,14 @@ void detail::recipe_compiled(const TrainingRecipe &recipe) noexcept {
     static_cast<BuiltinState &>(*recipe.state).fix_accumulation(recipe.accumulation_steps);
 }
 
+std::vector<TensorPtr> detail::program_roots(const TrainingRecipe &recipe) {
+  std::vector<TensorPtr> roots{recipe.loss};
+  roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
+  for (const auto &update : recipe.updates)
+    roots.push_back(update.value);
+  return roots;
+}
+
 TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
@@ -672,12 +679,8 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
     targets.push_back({target, target->shape, std::vector<float>(target->numel)});
   auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
     if (program) {
-      // The outputs compile_resident uses, so both paths run the same stages.
-      std::vector<TensorPtr> roots{recipe.loss};
-      roots.insert(roots.end(), recipe.gradients.begin(), recipe.gradients.end());
-      for (const auto &update : recipe.updates)
-        roots.push_back(update.value);
-      auto plan = program_detail::plan_program(roots, program_detail::generate_options(options));
+      auto plan = program_detail::plan_program(detail::program_roots(recipe),
+                                               program_detail::generate_options(options));
       return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options),
                            1 + recipe.gradients.size()};
     }

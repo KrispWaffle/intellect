@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <source_location>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -124,6 +125,12 @@ TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
 // Call once a step compiled from the recipe exists. A compile that fails
 // earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
+// The outputs of a step compiled as one program: the loss, each gradient, then
+// each update's value, so host and resident steps run the same stages.
+std::vector<TensorPtr> program_roots(const TrainingRecipe &);
+// An ARRAY's storage, checked against the shape it had when the step compiled,
+// because the caller may change any Tensor between calls.
+std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam
