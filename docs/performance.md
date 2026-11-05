@@ -312,8 +312,8 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 | Case | Baseline | Default | Fast |
 |---|---:|---:|---:|
 | norm | 5 | 1 | 1 |
-| attention | 8 | 4 | 4 |
-| attention_exp_log_softmax | 9 | 4 | 4 |
+| attention | 8 | 3 | 3 |
+| attention_exp_log_softmax | 9 | 3 | 3 |
 | loss | 7 | 2 | 2 |
 
 An explicit plan may give a legal row group either row kind and set its
