@@ -27,6 +27,9 @@ EXE = ".exe" if os.name == "nt" else ""
 MATH_LIBRARY = [] if os.name == "nt" else ["-lm"]
 MARKER = ".intellect-test-artifacts"
 READY = ".intellect-tests-ready"
+# The unit group writes each driver's number of checks here, so a driver that
+# skips cases fails instead of reporting fewer passes.
+CHECKS = "driver-checks.txt"
 MARKER_TEXT = "created by tools/run_tests.py\n"
 PROTECTED = ("src", "tools", "tests", ".git", "cmake", "docs")
 GROUPS = ("unit", "c", "asm-windows", "asm-sysv", "llvm", "cli")
@@ -170,11 +173,16 @@ def run_group(report, group, cc, flags, sources, workdir):
         report.add(group, "FAIL", f"cannot run {exe}: {e}")
         return
     counts = driver_counts(r.stdout)
-    if r.returncode != 0 or counts is None or counts[0] <= 0 or counts[1] != 0:
+    try:
+        expected = int((workdir / CHECKS).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        report.add(group, "FAIL", f"cannot read the generated check count: {e}")
+        return
+    if r.returncode != 0 or counts != (expected, 0):
         failures = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
         tail = "\n".join(failures[:40] or r.stdout.splitlines()[-20:])
-        report.add(group, "FAIL",
-                   f"driver exit code {r.returncode}, counts {counts}\n{tail}\n{r.stderr}")
+        report.add(group, "FAIL", f"driver exit code {r.returncode}, counts {counts}, "
+                   f"expected ({expected}, 0)\n{tail}\n{r.stderr}")
     else:
         report.add(group, "PASS", f"{counts[0]} kernel checks passed")
 

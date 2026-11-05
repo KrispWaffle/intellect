@@ -60,6 +60,7 @@ def write_generated(artifacts):
         directory = artifacts / group
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "driver.c").write_text("int main(void) { return 0; }\n")
+        (directory / runner.CHECKS).write_text("174\n")
         (directory / ("kernel" + ext)).write_text("generated kernel\n")
 
 
@@ -302,6 +303,7 @@ class GroupCompilation(unittest.TestCase):
             with self.subTest(group=group):
                 workdir = self.scratch / group
                 workdir.mkdir()
+                (workdir / runner.CHECKS).write_text("5464\n")
                 sources = [f"kernel_{i:04d}{ext}" for i in range(2000)]
                 sources += [f"space name{ext}", f"single'quote{ext}", f"résumé_東京{ext}"]
                 for name in sources:
@@ -329,7 +331,7 @@ class GroupCompilation(unittest.TestCase):
                 self.assertEqual(len(calls), 3)
                 self.assertEqual(joined[0], "".join(
                     markers[ext].format(name) + f"\nbody of {name}\n" for name in sources))
-                self.assertEqual(sorted(p.name for p in workdir.iterdir()), sorted(sources))
+                self.assertEqual(sorted(p.name for p in workdir.iterdir()), sorted([*sources, runner.CHECKS]))
 
     def test_markers_escape_quotes_and_backslashes(self):
         names = ['double"quote.c', "back\\slash.c"]
@@ -354,6 +356,8 @@ class GroupCompilation(unittest.TestCase):
                 second = first if shared_directory else self.scratch / "llvm"
                 first.mkdir(exist_ok=True)
                 second.mkdir(exist_ok=True)
+                for directory in (first, second):
+                    (directory / runner.CHECKS).write_text("2\n")
                 (first / "first.c").write_text("first kernel\n")
                 (second / "last.ll").write_text("last kernel\n")
                 report = runner.Report()
@@ -381,10 +385,10 @@ class GroupCompilation(unittest.TestCase):
                 self.assertEqual(len(set(combined)), 2)
                 self.assertTrue(all(not path.exists() for path in combined))
                 if shared_directory:
-                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", "last.ll"})
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", "last.ll", runner.CHECKS})
                 else:
-                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c"})
-                    self.assertEqual({p.name for p in second.iterdir()}, {"last.ll"})
+                    self.assertEqual({p.name for p in first.iterdir()}, {"first.c", runner.CHECKS})
+                    self.assertEqual({p.name for p in second.iterdir()}, {"last.ll", runner.CHECKS})
 
     def test_unreadable_kernel_does_not_start_compiler(self):
         report = runner.Report()
@@ -533,14 +537,31 @@ class GroupResults(unittest.TestCase):
         self.assertIn("compile failed", report.rows[0][2])
         self.assertEqual(process.call_count, 1)
 
-    def test_numeric_results_must_report_positive_pass_count_and_no_failures(self):
+    def test_numeric_results_must_pass_every_generated_check(self):
+        # The fixture's driver-checks.txt says 174: a driver that skips cases
+        # reports fewer passes and must fail.
         cases = [("174 passed, 0 failed\n", 0), ("173 passed, 1 failed\n", 1),
+                 ("173 passed, 0 failed\n", 1), ("175 passed, 0 failed\n", 1),
                  ("0 passed, 0 failed\n", 1), ("bad passed, 0 failed\n", 1), ("", 1)]
         for output, expected in cases:
             with self.subTest(output=output):
                 with mock.patch.object(runner.subprocess, "run", side_effect=[ok(), ok(), ok(output)]):
                     code, _ = self.execute("c")
                 self.assertEqual(code, expected)
+
+    def test_missing_or_bad_check_count_fails(self):
+        for content in (None, "", "many\n"):
+            with self.subTest(content=content):
+                checks = self.artifacts / "c" / runner.CHECKS
+                if content is None:
+                    checks.unlink(missing_ok=True)
+                else:
+                    checks.write_text(content)
+                with mock.patch.object(runner.subprocess, "run",
+                                       side_effect=[ok(), ok(), ok("174 passed, 0 failed\n")]):
+                    code, report = self.execute("c")
+                self.assertEqual(code, 1)
+                self.assertIn("check count", report.rows[0][2])
 
     def test_missing_generated_driver_fails_before_compiler(self):
         (self.artifacts / "llvm" / "driver.c").unlink()

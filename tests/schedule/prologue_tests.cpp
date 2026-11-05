@@ -7,6 +7,7 @@
 #include "backends/cuda/jit.hpp"
 #include <filesystem>
 #include <iostream>
+#include <set>
 
 namespace {
 class PrologueTests {
@@ -63,6 +64,27 @@ class PrologueTests {
                            std::fabs(actual[i] - expected[i]) <= 3e-5f * (1 + std::fabs(expected[i]))),
             name + " element " + std::to_string(i));
     }
+  }
+
+  // CudaJitKernel::run_into downloads the device output over the span, so
+  // poison the device output itself.
+  static std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const std::string &what) {
+    const auto &g = kernel.generated();
+    const auto context = kernel.context();
+    std::vector<CudaDeviceBuffer> buffers;
+    std::vector<CudaDeviceInput> inputs;
+    buffers.reserve(g.bindings.size());
+    for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
+      buffers.push_back(context.allocate(b.shape));
+      buffers.back().upload(std::span<const float>(std::get<float *>(b.input->data), b.numel));
+      inputs.push_back({b.argument_index, &buffers.back()});
+    }
+    auto output = context.allocate(g.bindings.back().shape);
+    return poisoned(g.bindings.back().numel, what, [&](std::span<float> out) {
+      output.upload(out);
+      kernel.run_device(inputs, output);
+      output.download(out);
+    });
   }
 
   static std::vector<Case> workloads(bool with_gradients) {
@@ -354,12 +376,13 @@ public:
       const auto &compiler = backend == genType::C ? cc : clang;
       if (compiler.compiler.empty()) continue;
       for (bool optimize : {false, true}) for (const auto &c : cases) {
-        auto baseline = JitKernel::compile(c.root, options(backend, ScheduleMode::Baseline, optimize), compiler).run();
+        auto baseline = run_poisoned(JitKernel::compile(c.root, options(backend, ScheduleMode::Baseline, optimize),
+                                                        compiler), c.name + " native Baseline");
         for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
           auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
-          same(kernel.run(), baseline, c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
-               " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized"),
-               true, c.nan_bits);
+          const auto name = c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
+                            " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized");
+          same(run_poisoned(kernel, name), baseline, name, true, c.nan_bits);
         }
       }
     }
@@ -404,30 +427,36 @@ public:
     auto training = workloads(true);
     cases.insert(cases.end(), training.begin(), training.end());
     for (bool optimize : {false, true}) for (const auto &c : cases) {
-      const auto baseline = CudaJitKernel::compile(c.root,
-          options(genType::CUDA, ScheduleMode::Baseline, optimize)).run();
+      const auto baseline = run_cuda_poisoned(CudaJitKernel::compile(c.root,
+          options(genType::CUDA, ScheduleMode::Baseline, optimize)), c.name + " CUDA Baseline");
       for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
         auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
         if (c.name == "min_specials" || c.name == "max_specials")
           check(kernel.generated().plan.stages.size() == 1 &&
                 kernel.generated().plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
                 c.name + " automatically selects a tree with its prologue");
-        same(kernel.run(), baseline, c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
-             (optimize ? " optimized" : " unoptimized"), mode == ScheduleMode::Default || c.exact_fast, c.nan_bits);
+        const auto name = c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
+                          (optimize ? " optimized" : " unoptimized");
+        same(run_cuda_poisoned(kernel, name), baseline, name,
+             mode == ScheduleMode::Default || c.exact_fast, c.nan_bits);
       }
     }
     // Exercise the prologue inside one-warp, multi-warp and split tree loops.
     // Repeated split launches prove that completion counters are rearmed.
+    // Trees reject empty outputs and domains; every other reduction must force.
+    const std::set<std::string> unforced{"empty_output", "empty_sum", "empty_mean"};
     for (const auto &c : edge_cases()) {
       if (c.root->op != Op::REDUCE || c.name == "sum_nan") continue;
-      const auto baseline = CudaJitKernel::compile(c.root,
-          options(genType::CUDA, ScheduleMode::Baseline)).run();
+      const auto baseline = run_cuda_poisoned(CudaJitKernel::compile(c.root,
+          options(genType::CUDA, ScheduleMode::Baseline)), c.name + " CUDA Baseline");
       for (const auto &schedule : {tree_reduction_schedule(32), tree_reduction_schedule(64),
                                    tree_reduction_schedule(128, 4)}) {
         auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Fast));
-        if (!force_test_schedule(generated, schedule)) continue;
+        const bool forced = force_test_schedule(generated, schedule) != 0;
+        check(forced != unforced.count(c.name), c.name + " forced CUDA tree");
+        if (!forced) continue;
         auto kernel = CudaJitKernel::compile(std::move(generated));
-        const auto first = kernel.run();
+        const auto first = run_cuda_poisoned(kernel, c.name + " forced CUDA");
         same(first, baseline, c.name + " forced CUDA baseline",
              c.exact_fast, c.nan_bits);
         same(kernel.run(), first, c.name + " forced CUDA repeat", true, true);

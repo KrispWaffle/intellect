@@ -756,11 +756,11 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
           for (size_t j = 0; j < inputs.size(); ++j)
             std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
           auto kernel = JitKernel::compile(std::move(generated), compiler);
-          equal_bits(kernel.run(), baseline.run(), tag + " compiled baseline");
+          equal_bits(run_poisoned(kernel, tag), baseline.run(), tag + " compiled baseline");
           exercise_inputs(kernel, c, inputs, equal_bits, check);
           for (size_t j = 0; j < inputs.size(); ++j)
             std::copy(specials[j].values.begin(), specials[j].values.end(), inputs[j]->values().begin());
-          equal_bits(kernel.run(), expected_specials, tag + " strict specials");
+          equal_bits(run_poisoned(kernel, tag + " specials"), expected_specials, tag + " strict specials");
           equal_bits(kernel.run(), baseline.run(), tag + " compiled baseline strict specials");
           ++runs;
         }
@@ -802,7 +802,7 @@ static void native_cpu_matmul_bias(const JitOptions &cc, const JitOptions &clang
             auto kernel = JitKernel::compile(std::move(generated), compiler);
             for (size_t j = 0; j < data.size(); ++j)
               std::copy(data[j].values.begin(), data[j].values.end(), inputs[j]->values().begin());
-            equal_bits(kernel.run(), baseline.run(), tag + " finite baseline");
+            equal_bits(run_poisoned(kernel, tag), baseline.run(), tag + " finite baseline");
             auto a = inputs[0]->values(), b = inputs[1]->values(), bias = inputs[2]->values();
             std::fill(a.begin(), a.end(), 0.0f);
             std::fill(b.begin(), b.end(), 1.0f);
@@ -825,7 +825,7 @@ static void native_cpu_matmul_bias(const JitOptions &cc, const JitOptions &clang
                 std::fill(row.begin(), row.end(), -0.0f);
               }
             }
-            equal_bits(kernel.run(), baseline.run(), tag + " strict special baseline");
+            equal_bits(run_poisoned(kernel, tag + " specials"), baseline.run(), tag + " strict special baseline");
             ++runs;
           }
       }
@@ -856,7 +856,7 @@ static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
       for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
         GenerateOptions options{backend}; options.schedule = mode;
         auto kernel = JitKernel::compile(generate(root, options), compiler);
-        equal_bits(kernel.run(), expected.values, "native reduction epilogue");
+        equal_bits(run_poisoned(kernel, "native reduction epilogue"), expected.values, "native reduction epilogue");
       }
   }
 }
@@ -1360,8 +1360,9 @@ static void native_matmul_views(const JitOptions &cc, const JitOptions &clang) {
         GenerateOptions options{backend};
         options.kernel_name = "views";
         auto kernel = JitKernel::compile(kernel_detail::render_plan(std::move(plan), options), compiler);
-        equal_bits(kernel.run(), expected, std::string(backend_label(backend)) + side +
-                                               " transposed view, block " + std::to_string(width));
+        const auto tag = std::string(backend_label(backend)) + side + " transposed view, block " +
+                         std::to_string(width);
+        equal_bits(run_poisoned(kernel, tag), expected, tag);
       }
     }
   }
