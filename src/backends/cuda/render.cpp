@@ -411,6 +411,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::EXPAND:
     case Op::DETACH:
     case Op::GATHER:
+    case Op::SCATTER:
     case Op::SCATTER_ADD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     }

@@ -24,7 +24,7 @@ static bool is_movement(const IOp &node) {
 }
 
 // The gather output dim holding table dim d (d != axis): the ids' dims replace
-// axis. A scatter-add's values relate to its table-shaped output the same way.
+// axis. A scatter's values relate to its table-shaped output the same way.
 static int gathered_dim(int d, int axis, int ids_rank) {
   return d < axis ? d : d - 1 + ids_rank;
 }
@@ -568,16 +568,24 @@ IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
   return result;
 }
 
-// One element of a SCATTER_ADD, the table gradient of a gather: from +0, for
-// every id position in ascending order, acc + (id == row ? value : +0). That
-// is the dense sum(where(equal(ids, row), values, 0)) arithmetic. A position
-// whose id differs adds +0, which changes nothing because acc is never -0.
-IOpPtr Linearizer::emit_scatter_add(const IOpPtr &node) {
+// One element of a SCATTER or SCATTER_ADD, visiting every id position in
+// ascending order. Without a table (a gather's gradient), it starts at +0 and
+// computes acc + (id == row ? value : +0), the dense
+// sum(where(equal(ids, row), values, 0)) arithmetic; a position whose id
+// differs adds +0, which changes nothing because acc is never -0. With a table,
+// it starts at the table element and selects acc itself at such a position,
+// so an element no id names keeps the table's bits.
+IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   const IOpPtr &ids = node->src[0], &values = node->src[1];
+  const IOpPtr table = node->src.size() == 3 ? node->src[2] : nullptr;
   const int axis = node->axis, rank = static_cast<int>(ids->shape.size());
   const int count = checked_numel(ids->shape);
+  auto initial = [&] {
+    return table ? read(table, broadcast_index(table->shape))
+                 : emit(Op::CONST, Dtype::FLOAT, 0.0f);
+  };
   if (count == 0)
-    return emit(Op::CONST, Dtype::FLOAT, 0.0f);
+    return initial();
   auto k = coordinate(axis);
   auto row = emit(Op::ITOF, Dtype::FLOAT);
   row->src = {k};
@@ -589,17 +597,30 @@ IOpPtr Linearizer::emit_scatter_add(const IOpPtr &node) {
   int inner = 1;
   for (int d = axis + rank; d < static_cast<int>(values->shape.size()); d++)
     inner *= values->shape[d];
-  auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+  auto acc = define_acc(initial());
   auto p = open_loop(0, count);
   auto id = read(ids, p);
   auto match = emit(Op::CMPEQ, Dtype::FLOAT);
   match->src = {id, row};
   IOpPtr step = scale(p, inner);
   auto value = read(values, base ? ibinary(Op::IADD, base, step) : step);
-  auto zero = emit(Op::CONST, Dtype::FLOAT, 0.0f);
-  auto term = emit(Op::WHERE, Dtype::FLOAT);
-  term->src = {match, value, zero};
-  accumulate(Op::ADD, acc, term);
+  if (!table) {
+    auto zero = emit(Op::CONST, Dtype::FLOAT, 0.0f);
+    auto term = emit(Op::WHERE, Dtype::FLOAT);
+    term->src = {match, value, zero};
+    accumulate(Op::ADD, acc, term);
+  } else {
+    auto current = read_acc(acc);
+    IOpPtr update = value;
+    if (node->op == Op::SCATTER_ADD) {
+      update = emit(Op::ADD, Dtype::FLOAT);
+      update->src = {current, value};
+    }
+    auto next = emit(Op::WHERE, Dtype::FLOAT);
+    next->src = {match, update, current};
+    auto write = emit(Op::WRITE_ACC, Dtype::FLOAT);
+    write->src = {acc, next};
+  }
   close_loop(p);
   return read_acc(acc);
 }
@@ -646,8 +667,9 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     case Op::GATHER:
       value = emit_gather(plan.compute);
       break;
+    case Op::SCATTER:
     case Op::SCATTER_ADD:
-      value = emit_scatter_add(plan.compute);
+      value = emit_scatter(plan.compute);
       break;
     case Op::REDUCE:
       value = emit_reduce(plan.compute);

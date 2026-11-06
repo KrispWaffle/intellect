@@ -15,8 +15,7 @@ bool is_leaf(const IOp &node) {
 
 // RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL || node.op == Op::GATHER ||
-         node.op == Op::SCATTER_ADD ||
+  return node.op == Op::MATMUL || has_axis(node.op) ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
@@ -105,7 +104,11 @@ void validate_node(const IOp &node, const std::string &where) {
     arity = 1;
     break;
   case Op::WHERE:
+  case Op::SCATTER:
     arity = 3;
+    break;
+  case Op::SCATTER_ADD:
+    arity = node.src.size() == 2 ? 2 : 3;
     break;
   case Op::ADD:
   case Op::SUB:
@@ -118,15 +121,14 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::POW:
   case Op::MATMUL:
   case Op::GATHER:
-  case Op::SCATTER_ADD:
     break;
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
-                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER "
-                                "and SCATTER_ADD");
+                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER, "
+                                "SCATTER and SCATTER_ADD");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -150,11 +152,13 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = matmul_shape(node.src[0]->shape, node.src[1]->shape);
     } else if (node.op == Op::GATHER) {
       expect = gather_shape(node.src[0]->shape, node.src[1]->shape, node.axis);
-    } else if (node.op == Op::SCATTER_ADD) {
+    } else if (node.op == Op::SCATTER || node.op == Op::SCATTER_ADD) {
       if (node.axis < 0 || node.axis >= static_cast<int>(node.shape.size()))
         throw std::invalid_argument("axis is out of range for its shape");
       expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
                                  node.shape[node.axis]);
+      if (node.src.size() == 3 && node.src[2]->shape != expect)
+        throw std::invalid_argument("table does not have the result's shape");
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
                node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
@@ -429,9 +433,15 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
     if ((node->op == Op::MATMUL && node->src[0]->shape.back() == 0) ||
         (node->op == Op::REDUCE &&
          reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
-        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
-        (node->op == Op::SCATTER_ADD && checked_numel(node->src[0]->shape) == 0))
+        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0))
       continue;
+    // With no ids, a scatter reads only its table, if it has one.
+    if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
+        checked_numel(node->src[0]->shape) == 0) {
+      if (node->src.size() == 3)
+        stack.push_back(node->src[2]);
+      continue;
+    }
     for (const auto &s : node->src)
       stack.push_back(s);
   }
@@ -688,9 +698,8 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
     return select_reduction(stage, mode, reason);
-  if (stage.compute && (stage.compute->op == Op::GATHER ||
-                        stage.compute->op == Op::SCATTER_ADD)) {
-    reason = "scalar gather or scatter-add stage";
+  if (stage.compute && has_axis(stage.compute->op)) {
+    reason = "scalar gather or scatter stage";
     return {};
   }
   if (!stage.compute || stage.compute->op != Op::MATMUL) {

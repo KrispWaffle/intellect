@@ -170,6 +170,13 @@ static void semantics() {
   check(key(rows).bytes == key(fixture(gather(table,ids,-2))).bytes,"normalized gather axis");
   auto table_grad = [&](int a) { return fixture(gradients(sum(gather(table,ids,a)),{table})[0]); };
   check(key(table_grad(0)).bytes != key(table_grad(1)).bytes,"scatter-add axis");
+  auto values = std::make_shared<Tensor>(std::vector<int>{3,3},std::vector<float>(9,2));
+  auto copied = [&](int a) { return fixture(scatter(table,ids,values,a)); };
+  auto added = [&](int a) { return fixture(scatter_add(table,ids,values,a)); };
+  check(key(copied(0)).bytes != key(copied(1)).bytes && key(added(0)).bytes != key(added(1)).bytes,
+        "scatter axis");
+  check(key(copied(0)).bytes == key(copied(-2)).bytes,"normalized scatter axis");
+  check(key(copied(0)).bytes != key(added(0)).bytes,"scatter and scatter_add");
   auto scalar256 = neg, chunk0 = neg, chunk32 = neg;
   scalar256.plan.stages[0].schedule = {};
   chunk0.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0};

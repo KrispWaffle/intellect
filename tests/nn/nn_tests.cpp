@@ -180,6 +180,19 @@ void errors() {
   check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
   expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
                "gather rejects more than 2^24 rows");
+  auto rows = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  check(scatter(a, ids, rows)->shape == a->shape && scatter_add(a, ids, rows, -2)->shape == a->shape,
+        "scatter and scatter_add keep the table's shape");
+  expect_throw([&] { scatter(nullptr, ids, rows); }, "scatter into a null table");
+  expect_throw([&] { scatter_add(a, nullptr, rows); }, "scatter_add with null ids");
+  expect_throw([&] { scatter(a, ids, nullptr); }, "scatter of null values");
+  expect_throw([&] { scatter_add(a, ids, rows, 2); }, "scatter_add axis past the table rank");
+  expect_throw([&] { scatter(a, ids, rows, 1); }, "scatter values shaped for another axis");
+  expect_throw([&] { scatter_add(a, ids, tensor({2}, {1, 2})); },
+               "scatter_add values without gather's shape");
+  expect_throw([&] { scatter(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids,
+                             expand(tensor(1.0f), {2, 2})); },
+               "scatter rejects more than 2^24 rows");
   expect_throw([&] { argmax(nullptr, 0); }, "argmax of null");
   expect_throw([&] { argmin(a, 2); }, "argmin axis past the rank");
   expect_throw([&] { argmax(tensor({2, 0}, std::vector<float>{}), 1); }, "argmax over an empty axis");

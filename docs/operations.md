@@ -53,6 +53,30 @@ A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
 result is stored for its consumers.
 
+## Scatter
+
+`scatter(table, ids, values, axis = 0)` and `scatter_add(table, ids, values,
+axis = 0)` are gather's inverses. They return `table` with `values` written
+into the rows that `ids` name along `axis`: `scatter` replaces those rows and
+`scatter_add` adds to them. `values` must have the shape that
+`gather(table, ids, axis)` gives, and the result has the table's shape. They
+are `torch.index_copy` and `torch.index_add` for ids of any shape. There is no
+elementwise `torch.scatter`, which takes an index for every value.
+
+Ids follow gather's rule: an id names row `k` when it equals `k`, an integer in
+`[0, rows)`, and `-0` names row 0. Any other id writes nothing. Positions apply
+in row-major order over `ids`. When several name one row, `scatter` keeps the
+last position's value, where PyTorch's result is nondeterministic, and
+`scatter_add` adds each value to the table element in turn, in float32. So
+adding 1 and then 1 to 2^24 gives 2^24, where adding their sum would give
+2^24 + 2. An element that no id names keeps the table's bits, `-0` and NaN
+included, and `scatter` copies the values' bits. Empty ids return the table.
+
+Each result element is computed by its own loop iteration or CUDA thread, which
+compares every id with its row, so a scatter does one comparison per table
+element and id position, like gather's table gradient. The table, ids and
+values are read from buffers, as a gather's operands are.
+
 ## Reductions
 
 Free functions and matching Tensor members provide `sum`, `mean`, `min`, `max`,
