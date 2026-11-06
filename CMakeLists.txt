@@ -14,7 +14,7 @@ foreach(directory src tools tests cmake examples .git)
     endif()
 endforeach()
 
-project(intellect VERSION 0.1.0 LANGUAGES CXX)
+project(intellect VERSION 0.2.0 LANGUAGES CXX)
 
 set(INTELLECT_ENABLE_CUDA AUTO CACHE STRING "CUDA runtime support: AUTO, ON, or OFF")
 set_property(CACHE INTELLECT_ENABLE_CUDA PROPERTY TYPE STRING)
