@@ -9,10 +9,9 @@ Notable changes to intellect, newest release first. Versions follow
 [Semantic Versioning](https://semver.org/); before 1.0, a minor release may change
 the public API. Links in parentheses point to the pull requests.
 
-Select a release to expand or collapse it. To record a release, raise `VERSION` in
-the root `CMakeLists.txt` and add a `???+ release "<version> - <date>"` block above
-the previous one, so it starts open. Then change the previous block's `???+` to
-`???`, so it starts collapsed.
+<!-- To record a release, raise VERSION in the root CMakeLists.txt and add a
+???+ release "<version> - <date>" block above the previous one, so it starts open.
+Then change the previous block's ???+ to ???, so it starts collapsed. -->
 
 ???+ release "0.2.0 - 2026-11-05"
 
