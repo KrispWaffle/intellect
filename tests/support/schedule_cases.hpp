@@ -654,9 +654,12 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)
     return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
+  // One output stages its terms in one block; more use 32-thread blocks.
+  const bool one = checked_numel(stage.value->shape) == 1;
   return stage.schedule.kind == ScheduleKind::CudaReduction && mode == ScheduleMode::Default &&
          (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
-         stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0;
+         stage.schedule.output_block == (one ? 1 : 32) &&
+         stage.schedule.reduction_chunk == (one ? 4096 : 0);
 }
 
 inline void scalar_reductions(GeneratedKernel &generated) {

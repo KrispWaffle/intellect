@@ -1233,6 +1233,7 @@ int main(int argc,char **argv) {
       runs += automatic_reductions(reuse);
       // Default picks exact min/max trees on 32 or more terms, such as the special rows, unforced.
       size_t automatic_trees = 0, automatic_specials = 0;
+      std::set<std::string> automatic_staged;
       for (const auto &c : stricts) {
         if (c.numeric.name.starts_with("strict_sum_specials_") ||
             c.numeric.name.starts_with("strict_mean_specials_")) {
@@ -1245,6 +1246,8 @@ int main(int argc,char **argv) {
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
         for (const auto &stage : generated.plan.stages) {
+          if (stage.schedule.kind == ScheduleKind::CudaReduction && stage.schedule.output_block == 1)
+            automatic_staged.insert(c.numeric.name);
           if (stage.schedule.kind != ScheduleKind::CudaTreeReduction) continue;
           auto kind = stage.compute->reduction.kind;
           check(kind == ReduceKind::Min || kind == ReduceKind::Max,
@@ -1258,6 +1261,8 @@ int main(int argc,char **argv) {
       }
       check(automatic_trees >= 6, "Default selects exact trees on the special rows");
       check(automatic_specials == 6, "Default scalar32 sum/mean special rows on three layouts");
+      check(automatic_staged == std::set<std::string>{"strict_sum_all", "strict_mean_all_keepdims"},
+            "Default stages exactly the one-output strict sums and means");
       trees += tree_exact(reuse) + tree_sums(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);

@@ -8,9 +8,10 @@ reductions. Everything except tree sum/mean keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
 calibrated on one machine. Eligible CPU blocks take priority over bias fusion.
-CPU reduction blocks and staged CUDA reductions remain explicit only. `Default`
-also selects exact min/max tree reductions and small scalar blocks for strict
-sum/mean on CUDA; only the opt-in `Fast` mode selects reassociated tree sums.
+CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
+On CUDA, `Default` also selects exact min/max tree reductions, a staging block
+for strict sum/mean with one output and small scalar blocks for other strict
+sum/mean; only the opt-in `Fast` mode selects reassociated tree sums.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls still upload current inputs and download their
@@ -44,9 +45,11 @@ setting makes host input values resident. The schedule modes are:
   normalization and softmax in one launch each, selects the strict tile for large
   ordinary 2D matmuls and for those of at least 32 output rows and columns that
   read a transposed operand, and exact
-  tree reductions for min/max. Nonempty strict sums and means with few outputs
-  use 32-thread blocks on any reduction axis. Assembly stays scalar. Results
-  match `Baseline` bit for bit.
+  tree reductions for min/max. A nonempty strict sum or mean with one output,
+  such as a loss, uses one 256-thread block whose other threads stage the terms
+  in shared memory while thread 0 adds them in order. Those with few outputs use
+  32-thread blocks on any reduction axis. Assembly stays scalar. Results match
+  `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
   [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
@@ -189,9 +192,9 @@ selection. The rule adopts the sweep's broad regions; tiny-output fusion wins
 and the unmeasured lengths between sampled shapes do not establish exact
 crossovers for arbitrary producer expressions.
 
-Materialized strict reductions can use scalar32. Fused strict prologues use
-the measured scalar256 path because `CudaReduction` layouts require a
-materialized input. Raising scalar32's output limit therefore does not prevent
+Materialized strict reductions can use scalar32, or staged4096 with one
+output. Fused strict prologues use the measured scalar256 path because
+`CudaReduction` layouts require a materialized input. Raising scalar32's output limit therefore does not prevent
 profitable fusion. Exact min/max retains its previous tree and scalar fusion
 policy, including the separate 1,024-output scalar cutoff.
 CPU backends retain prologue fusion without this CUDA Default cost guard, and
@@ -240,9 +243,11 @@ broadcast consumer, launch count stays the same and repeated row work is removed
 On CUDA a broadcast consumer such as `x / sqrt(mean(x, {-1}, true) + eps)` joins
 the reduction in a [row group](#cuda-row-groups) instead, when the row is 32 to
 4096 elements long.
-Scalar reductions and CUDA tree reductions support these epilogues. In a tree,
-only the final result lane evaluates the epilogue after all partials are combined.
-Explicit CPU output blocks and shared-staged CUDA reductions remain unfused.
+Scalar reductions, including the CUDA scalar32 and staged4096 layouts, and CUDA
+tree reductions support these epilogues. In a tree, only the final result lane
+evaluates the epilogue after all partials are combined; in staged4096, thread 0
+evaluates it after the last chunk. Explicit CPU output blocks and the 32x32 tiled
+CUDA reduction remain unfused.
 
 Training can opt into these schedules through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
@@ -480,9 +485,12 @@ thresholds and still undergo schedule validation.
 
 ## CUDA reduction launch selection
 
-CUDA `Default` selects 32-thread scalar blocks for strict sum and mean with
-materialized inputs, nonempty outputs and nonempty reduction domains.
-The output limit depends on the reduction's layout and term count.
+CUDA `Default` selects a `CudaReduction` layout for strict sum and mean with
+materialized inputs, nonempty outputs and nonempty reduction domains. A
+reduction with one output, such as a loss, gets staged4096 (`output_block = 1`,
+`reduction_chunk = 4096`) at every term count and axis layout. Others get
+32-thread scalar blocks up to an output limit that depends on the reduction's
+layout and term count.
 
 | Reduction | Maximum outputs for scalar32 |
 |---|---:|
@@ -501,7 +509,7 @@ on the crossover, the edge of the tested range, not a measured crossover.
 32-thread blocks still won there. The 1,024 short-reduction limit remains
 conservative. `cuda_strided_tree_output_limit` also stays at 1,024; strided
 min-tree results became mixed beyond that, and Fast sum/mean trees were not
-measured. Shared staging remains an explicit candidate.
+measured. The 32x32 shared tile remains an explicit candidate.
 
 The 32-thread variant changes launch geometry only. It uses the same scalar
 source, accumulation order and mean division, including fused reduction
@@ -509,27 +517,34 @@ epilogues. Producer fusion is selected separately as described under
 [Reduction prologues](#reduction-prologues). `Baseline`, CPU schedules and the
 min/max and `Fast` tree selection policies keep their previous behavior.
 
+The staged4096 variant changes the source, not the arithmetic. Warps 1 to 7
+load each chunk of 4,096 terms into one of two shared buffers while thread 0
+adds the previous chunk with `__fadd_rn`, from the same `+0` accumulator and in
+index order. Thread 0 then runs the same mean division and fused epilogue, so
+results equal `Baseline` bit for bit.
+
 ## Explicit CUDA reduction schedules
 
-Both variants use `ScheduleKind::CudaReduction` with zero tile fields and
-`output_block = 32`. They require a nonempty output, a positive reduction count
-and a materialized reduction input. All four reduction kinds are supported.
-Chunk0 supports same-shape reduction epilogues; chunk32 requires an unfused
-REDUCE stage.
+The three layouts use `ScheduleKind::CudaReduction` with zero tile fields. They
+require a nonempty output, a positive reduction count and a materialized
+reduction input. All four reduction kinds are supported. Chunk0 and staged4096
+support same-shape reduction epilogues; chunk32 requires an unfused REDUCE stage.
 
-| `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
-|---|---|---:|---:|---|
-| `0` | Any nonempty reduction, including nonadjacent axes | 32 | 0 | The same generated scalar code as `Scalar`, with a smaller CUDA thread block |
-| `32` | Adjacent reduction axes with trailing dimension product 1 | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
+| `output_block` | `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
+|---:|---:|---|---:|---:|---|
+| `32` | `0` | Any nonempty reduction, including nonadjacent axes | 32 | 0 | The same generated scalar code as `Scalar`, with a smaller CUDA thread block |
+| `32` | `32` | Adjacent reduction axes with trailing dimension product 1 | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
+| `1` | `4096` | Any nonempty reduction, including nonadjacent axes | 256 | 32768 | One block per output. Warps 1 to 7 load chunk c+1 into one of two 4,096-float buffers while thread 0 adds chunk c in index order, with one barrier per chunk |
 
 The chunk32 condition includes suffix reductions and axis intervals followed
 only by size-1 dimensions. Prefix or middle reductions with a trailing product
-larger than 1 are not legal for chunk32. Both variants launch
-`ceil(output_numel / 32)` blocks. For chunk32, all 256 physical threads cooperate
-in loading; at most 32 owner threads perform the arithmetic. Each owner consumes
-valid terms in ascending order across chunks. Padding is never accumulated, and
-all threads reach both barriers. There is no parallel reduction tree, shuffle
-sum or cross-thread accumulation.
+larger than 1 are not legal for chunk32. Each layout launches
+`ceil(output_numel / output_block)` blocks. For chunk32, all 256 physical threads
+cooperate in loading; at most 32 owner threads perform the arithmetic. Each owner
+consumes valid terms in ascending order across chunks. Padding is never
+accumulated, and all threads reach both barriers. For staged4096, every thread
+reaches every chunk's barrier and only thread 0 adds. There is no parallel
+reduction tree, shuffle sum or cross-thread accumulation.
 
 For a known suffix reduction, generate source and launch metadata together:
 
@@ -554,7 +569,8 @@ int main() {
 }
 ```
 
-Use `reduction_chunk = 0` for the smaller-block scalar variant. Do not edit
+Use `reduction_chunk = 0` for the smaller-block scalar variant, or
+`output_block = 1` with `reduction_chunk = 4096` for the staged variant. Do not edit
 `launches` by hand. `generate_cuda` rejects illegal layouts and noncanonical
 fields. To execute, pass the regenerated `GeneratedKernel` to
 `CudaJitKernel::compile`; the runtime requires its plan for `CudaReduction` and
@@ -1169,7 +1185,9 @@ not shared staging: paired `Default`/Scalar32 event ratios are about 3.4-4.1x.
 All 40 Default/Scalar32 source pairs are byte-identical; launch geometry changes.
 Production staging adds little or nothing to square sum/mean, helps max and the
 long-row/many-output sums, and loses on the odd count 513 and single-output
-cases. In these historical captures, non-suffix staged-policy rows used scalar256.
+cases. These rows measured the 32x32 tile; `Default` now stages one-output
+sums and means with staged4096 instead.
+In these historical captures, non-suffix staged-policy rows used scalar256.
 Current staged32 retains an existing `Default` min/max tree on fallback. Do not
 interpret them as shared-staging measurements or infer a general sum/mean-only
 staging rule.

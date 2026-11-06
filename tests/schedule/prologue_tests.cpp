@@ -280,7 +280,18 @@ public:
     auto difference = p - target;
     // Both inputs contain 4M elements, but only one or 64 CUDA threads would
     // evaluate their producers in Default's strict sequential reductions.
+    // The loss-shaped mean has one output, which Default stages in one block.
+    auto entries = [](const std::string &source) {
+      std::vector<std::string> result;
+      for (size_t at = source.find("extern \"C\""); at != std::string::npos;) {
+        const size_t next = source.find("extern \"C\"", at + 1);
+        result.push_back(source.substr(at, next == std::string::npos ? std::string::npos : next - at));
+        at = next;
+      }
+      return result;
+    };
     for (const auto &root : {mean(difference * difference), sum(p * target, {1})}) {
+      const bool one = checked_numel(root->shape) == 1;
       for (bool optimize : {false, true}) {
         auto baseline = generate(root, options(genType::CUDA, ScheduleMode::Baseline, optimize));
         auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, optimize));
@@ -288,12 +299,15 @@ public:
               "large few-output Default reduction retains its producer stage");
         const auto &stage = selected.plan.stages.back();
         check(stage.schedule.kind == ScheduleKind::CudaReduction &&
-              stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0 &&
-              selected.launches.back().block_x == 32 &&
+              stage.schedule.output_block == (one ? 1 : 32) &&
+              stage.schedule.reduction_chunk == (one ? 4096 : 0) &&
+              selected.launches.back().block_x == (one ? 256u : 32u) &&
               materialized(selected.plan, stage.compute->src[0]),
               "large few-output Default reduction reads the parallel producer");
-        check(selected.source == baseline.source,
-              "large few-output Default generates exactly the Baseline CUDA source");
+        const auto chosen = entries(selected.source), scalar = entries(baseline.source);
+        check(chosen.size() == 2 && scalar.size() == 2 && chosen[0] == scalar[0] &&
+              (chosen[1] == scalar[1]) == !one,
+              "large few-output Default generates the Baseline CUDA source but for a one-output stage");
         auto fast = generate(root, options(genType::CUDA, ScheduleMode::Fast, optimize));
         check(fast.plan.stages.size() == 1 &&
               fast.plan.stages.front().schedule.kind == ScheduleKind::CudaTreeReduction &&

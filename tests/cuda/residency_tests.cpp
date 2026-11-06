@@ -528,7 +528,8 @@ static void numeric_residency(bool retain, bool sharing) {
 }
 // One-output reductions across the staged layout's chunk edges, device output
 // poisoned: staged4096 must give Baseline's bits, and Baseline the host
-// reference's. Independent inventory: a renamed or skipped case fails here.
+// reference's. Default stages the sums and means itself; min/max are forced.
+// Independent inventory: a renamed or skipped case fails here.
 static void one_output_residency() {
   auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
   std::map<std::string,size_t> expected;
@@ -556,7 +557,11 @@ static void one_output_residency() {
       check(l.schedule.kind == ScheduleKind::Scalar && l.block_x == 256,name + " Baseline scalar256");
     go.schedule = ScheduleMode::Default;
     auto staged = generate(root,go);
-    check(force_test_schedule(staged,cuda_staged_schedule()) == 1,name + " one staged stage");
+    if (test.sum)
+      check(staged.plan.stages.back().reason.starts_with("strict sequential sum staged by one 256-thread block"),
+            name + " Default stages the one-output sum");
+    else
+      check(force_test_schedule(staged,cuda_staged_schedule()) == 1,name + " one forced staged stage");
     const auto &l = staged.launches.back();
     check(l.output_numel == 1 && l.schedule.kind == ScheduleKind::CudaReduction &&
           l.schedule.output_block == 1 && l.schedule.reduction_chunk == 4096 &&

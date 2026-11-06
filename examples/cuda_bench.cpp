@@ -768,7 +768,14 @@ void schedule_self_test(std::string_view inject) {
     if (c.inputs.size() != 2 || c.inputs[0].shape != shape || c.inputs[1].shape != shape)
       throw std::runtime_error(std::string("schedule self-test: wrong regression input shape ") + name);
     expect(c, "baseline", 2, 0, 0, "baseline scalar");
-    expect(c, "default", 2, 0, 0, "strict sequential sum with 32-thread blocks", 1, 1);
+    const bool one_output = std::string_view(name) == "mse-4194304-all";
+    auto automatic = expect(c, "default", 2, 0, 0,
+                            one_output ? "strict sequential sum staged by one 256-thread block"
+                                       : "strict sequential sum with 32-thread blocks", 1, 1);
+    const auto &l = automatic.g.launches.at(1);
+    if (l.block_x != (one_output ? 256u : 32u) || l.grid_x != (one_output ? 1u : 2u) ||
+        l.shared_bytes != (one_output ? 32768u : 0u))
+      throw std::runtime_error(std::string("schedule self-test: Default reduction launch for ") + name);
   }
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
@@ -1181,7 +1188,8 @@ int main(int argc, char **argv) {
       config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
-                "\"default\":\"ScheduleMode::Default; automatic tiles, shape-selected strict 32-thread sum/mean, "
+                "\"default\":\"ScheduleMode::Default; automatic tiles, one-output strict sum/mean staged in one "
+                "256-thread block, other shape-selected strict 32-thread sum/mean, "
                 "matmul bias and reduction fusion, exact min/max tree reductions\","
                 "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
                 "illegal matmuls stay scalar with a reason; non-matmul stages retain Default schedules\","

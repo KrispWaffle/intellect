@@ -155,8 +155,10 @@ fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
 bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls
 and those of at least 32x32 outputs that read a transposed operand in place, runs
 [row groups](docs/performance.md#cuda-row-groups) such as layer normalization
-and softmax in one launch, gives min/max reductions parallel tree kernels, and
-uses 32-thread blocks for strict sums and means with few outputs on any axis.
+and softmax in one launch, gives min/max reductions parallel tree kernels, uses
+32-thread blocks for strict sums and means with few outputs on any axis, and sums
+a one-output reduction such as a loss in one block whose other threads load the
+terms while thread 0 adds them in order.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
 reassociate additions: results are deterministic but round differently from
@@ -423,8 +425,9 @@ It runs min/max reductions as
 warp-shuffle trees that keep the sequential result bit for bit. The opt-in
 `ScheduleMode::Fast` adds tree sums and means, also inside row groups, splitting
 large full reductions across blocks; these reassociate additions. Explicit plans can also request strict
-4/8-output CPU blocks in C or LLVM and smaller-block or shared-staged CUDA
-reductions. `Baseline` stays unchanged, and shared staging remains explicit.
+4/8-output CPU blocks in C or LLVM and smaller-block, 32x32 shared-tile or
+one-block staged CUDA reductions. `Baseline` stays unchanged, and the shared tile
+remains explicit.
 See the [performance guide](docs/performance.md) for plan mutation, legality and
 finite CPU/CUDA schedule benchmarks. CUDA also supports explicit synchronous
 [device-resident execution](docs/cuda.md#device-resident-execution), opt-in

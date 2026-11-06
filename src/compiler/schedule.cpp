@@ -503,6 +503,15 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   std::uint64_t count = reduction_size(shape, axes);
   const bool contiguous = contiguous_reduction(reduce);
   if (!exact && mode != ScheduleMode::Fast) {
+    // With one output, scalar32's one thread waits on each load in turn. The
+    // staged block keeps 224 threads' loads in flight while thread 0 adds the
+    // same terms in the same order. No term threshold: in a 2026-11-06 sweep of
+    // one-output losses up to 65,536 terms on an RTX 5070, staging was never
+    // slower than scalar32 beyond run-to-run spread.
+    if (outputs == 1 && count) {
+      reason = "strict sequential sum staged by one 256-thread block";
+      return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
+    }
     const auto limit = count < cuda_scalar32_min_terms ? cuda_scalar32_short_output_limit
                      : contiguous ? cuda_scalar32_contiguous_output_limit
                                   : cuda_scalar32_strided_output_limit;
@@ -1237,7 +1246,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
     if (selected.prologues.count(stage.compute.get()) &&
         stage.schedule.kind == ScheduleKind::CudaReduction) {
-      // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
+      // Fused producers use the measured scalar256 path; CudaReduction layouts need a buffer.
       stage.schedule = {};
       stage.reason = "strict sequential sum";
     }
