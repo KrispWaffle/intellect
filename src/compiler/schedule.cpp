@@ -19,6 +19,13 @@ bool needs_stage(const IOp &node) {
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
+// A gather or scatter stage is always scalar and reads each operand element
+// through Linearizer::read, so a broadcast constant operand needs no buffer.
+// Matmul and reduction schedules address their operand buffers directly.
+bool inline_operand(const IOp &compute, const IOp &operand) {
+  return has_axis(compute.op) && broadcast_constant(operand);
+}
+
 // A chain of these is a strided view of its source (see strided_view).
 bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
@@ -114,10 +121,8 @@ void validate_node(const IOp &node, const std::string &where) {
     break;
   case Op::WHERE:
   case Op::SCATTER:
-    arity = 3;
-    break;
   case Op::SCATTER_ADD:
-    arity = node.src.size() == 2 ? 2 : 3;
+    arity = 3;
     break;
   case Op::ADD:
   case Op::SUB:
@@ -162,12 +167,10 @@ void validate_result(const IOp &node, const std::string &where) {
     } else if (node.op == Op::GATHER) {
       expect = gather_shape(node.src[0]->shape, node.src[1]->shape, node.axis);
     } else if (node.op == Op::SCATTER || node.op == Op::SCATTER_ADD) {
-      if (node.axis < 0 || node.axis >= static_cast<int>(node.shape.size()))
-        throw std::invalid_argument("axis is out of range for its shape");
-      expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
-                                 node.shape[node.axis]);
-      if (node.src.size() == 3 && node.src[2]->shape != expect)
-        throw std::invalid_argument("table does not have the result's shape");
+      if (gather_shape(node.src[2]->shape, node.src[0]->shape, node.axis) !=
+          node.src[1]->shape)
+        throw std::invalid_argument("values do not have the shape gather gives for these ids");
+      expect = node.src[2]->shape;
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
                node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
@@ -341,8 +344,9 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
-      auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
-      if (!fresh && (own || entry->second != stage))
+      const bool separate = own && !inline_operand(*node, *s);
+      auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
+      if (!fresh && (separate || entry->second != stage))
         entry->second = s.get();
     }
   }
@@ -453,11 +457,10 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
         (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
         (node->op == Op::PAD && checked_numel(node->src[0]->shape) == 0))
       continue;
-    // With no ids, a scatter reads only its table, if it has one.
+    // With no ids, a scatter reads only its table.
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
         checked_numel(node->src[0]->shape) == 0) {
-      if (node->src.size() == 3)
-        stack.push_back(node->src[2]);
+      stack.push_back(node->src[2]);
       continue;
     }
     for (const auto &s : node->src)
@@ -1157,6 +1160,10 @@ StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
   return *view;
 }
 
+bool broadcast_constant(const IOp &node) {
+  return node.op == Op::EXPAND && node.src[0]->op == Op::CONST;
+}
+
 std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roots) {
   return validate_graph(roots).order;
 }
@@ -1338,7 +1345,8 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (stage.compute) {
       for (const auto &s : stage.compute->src) {
         if (!is_leaf(*s) && !produced.count(s.get()) &&
-            !prologues.count(stage.compute.get()) && !views.count(s.get()))
+            !prologues.count(stage.compute.get()) && !views.count(s.get()) &&
+            !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
       // These forced schedules address the compute operand buffer directly.

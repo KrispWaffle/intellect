@@ -39,7 +39,8 @@ backend checks the id before it loads, so no id reads out of bounds. A lookup
 copies the table's bits, including NaN, infinities and `-0`. With a table of
 zero rows, every id is invalid; empty ids or an empty row give an empty result.
 
-The table gradient is a scatter-add. Each table element starts at +0 and adds,
+The table gradient is `scatter_add(expand(tensor(0.0f), shape), ids, g, axis)`,
+a scatter-add into a +0 table. Each table element starts at +0 and adds,
 in ascending id order (row-major over `ids`), the upstream gradient at every
 position whose id selects its row. An invalid id adds nothing to any row, and
 the ids get zero gradient. The result is bit-identical to the dense
@@ -51,7 +52,9 @@ sorting, so the gradient does one comparison per table element and id position.
 
 A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
-result is stored for its consumers.
+result is stored for its consumers. A gather or scatter reads a broadcast
+constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
+or buffer.
 
 ## Scatter
 
@@ -83,8 +86,9 @@ ids apart, so its kernel takes one extra input binding.
 
 Each result element is computed by its own loop iteration or CUDA thread, which
 compares every id with its row, so a scatter does one comparison per table
-element and id position, like gather's table gradient. The table, ids and
-values are read from buffers, as a gather's operands are.
+element and id position, like gather's table gradient. A scatter reads its
+table, ids and values as a gather reads its operands, so the +0 values of
+`scatter`'s table gradient take no buffer.
 
 ## Reductions
 
@@ -162,9 +166,11 @@ by zero. Both input expressions may still be evaluated.
 `logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf` in C and CUDA, and the
 `llvm.exp`, `llvm.log`, `llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics and
 calls to `tanhf` and `erff` in LLVM IR, because LLVM before 19 has no
-`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Their results can differ
-by an ulp between backends and from the host. The bit-for-bit guarantees below
-do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
+`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Each math library has
+its own error bound, so their results can differ by a few ulps between backends
+and from the host. The tests hold every backend within
+`1e-6 * max(1, |reference|)` of a float64 reference. The bit-for-bit guarantees
+below do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
 overflow and keep the sign of `-0`. `tanh` stays accurate near zero, including
 subnormals, and `erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a
 subnormal that cannot hold `2/sqrt(pi) x` to full precision.
@@ -210,7 +216,7 @@ is the upstream gradient times `exp(x - logsumexp(x))`, so `[1000, +inf, FLT_MAX
 gradient, because the result does not depend on the shift in exact arithmetic.
 
 Each step rounds in float32, and `exp` and `log` round as described above, so
-results can differ by an ulp or so between backends. The tests hold C, LLVM and
+results can differ by a few ulps between backends. The tests hold C, LLVM and
 CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
 ## Activations

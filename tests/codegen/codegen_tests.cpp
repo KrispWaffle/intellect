@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 // Usage: intellect_tests [--artifacts DIR]
@@ -356,11 +357,11 @@ static bool write_text(const std::filesystem::path &path, const std::string &tex
 // Returns false when the bindings cannot drive a call (wrong count, or an
 // input that is not one of the case's tensors).
 static bool check_bindings(const NumericCase &c, const HostTensor &expected,
-                           const Tensors &inputs, const GeneratedKernel &k,
-                           const std::string &tag) {
+                           const Tensors &inputs, const Tensors &built,
+                           const GeneratedKernel &k, const std::string &tag) {
   int before = failures;
   check(k.bindings.size() >= inputs.size() + 1, tag + ": missing bindings");
-  std::vector<int> seen(inputs.size(), 0);
+  std::vector<int> seen(inputs.size(), 0), seen_built(built.size(), 0);
   for (size_t i = 0; i < k.bindings.size(); i++) {
     const auto &b = k.bindings[i];
     bool last = i + 1 == k.bindings.size();
@@ -383,13 +384,22 @@ static bool check_bindings(const NumericCase &c, const HostTensor &expected,
         found = true;
       }
     }
-    // An array that an op builds, such as argmax's positions, is an input too.
-    check(found || (b.input && b.input->shape == b.shape),
-          tag + ": binding " + std::to_string(i) + " is neither a case input nor an array");
+    for (size_t j = 0; j < built.size(); j++) {
+      if (b.input.get() == built[j].get()) {
+        seen_built[j]++;
+        check(b.shape == built[j]->shape, tag + ": built array shape");
+        found = true;
+      }
+    }
+    check(found, tag + ": binding " + std::to_string(i) +
+                     " is neither a case input nor an array the case builds");
   }
   for (size_t j = 0; j < inputs.size(); j++)
     check(seen[j] == 1, tag + ": input " + std::to_string(j) + " bound " +
                             std::to_string(seen[j]) + " times");
+  for (size_t j = 0; j < built.size(); j++)
+    check(seen_built[j] <= 1, tag + ": built array " + std::to_string(j) + " bound " +
+                                  std::to_string(seen_built[j]) + " times");
   check(contains(k.source, k.kernel_name), tag + ": source lacks kernel name");
   return failures == before;
 }
@@ -403,6 +413,28 @@ static void check_assembly_rejects_math(const NumericCase &c, const Tensors &inp
     check(contains(e.what(), "use the C or LLVM backend"),
           tag + ": the rejection names the C and LLVM backends, got: " + e.what());
   }
+}
+
+// The ARRAYs reachable from root that are not case inputs, such as the
+// positions argmax builds. Found by walking the graph, not from the bindings,
+// so a stray binding cannot vouch for itself.
+static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
+  std::unordered_set<const Tensor *> seen;
+  for (const auto &input : inputs)
+    seen.insert(input.get());
+  Tensors found;
+  std::vector<TensorPtr> pending{root};
+  while (!pending.empty()) {
+    TensorPtr t = std::move(pending.back());
+    pending.pop_back();
+    if (!seen.insert(t.get()).second)
+      continue;
+    if (t->op == Op::ARRAY)
+      found.push_back(t);
+    for (const auto &source : t->src)
+      pending.push_back(source);
+  }
+  return found;
 }
 
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
@@ -419,8 +451,11 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     return;
   }
   GeneratedKernel k;
+  Tensors built;
   try {
-    k = generate(c.build(inputs), options_for(g.backend, name, optimize, g.abi));
+    auto root = c.build(inputs);
+    built = built_arrays(root, inputs);
+    k = generate(root, options_for(g.backend, name, optimize, g.abi));
     if (block && !force_test_schedule(k, cpu_block_schedule(block)))
       return;
   } catch (const std::exception &e) {
@@ -433,7 +468,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     check(k.x86_abi == g.abi, tag + ": x86_abi metadata");
   check(k.bindings.size() <= max_kernel_args,
         tag + ": fixture supports at most " + std::to_string(max_kernel_args) + " arguments");
-  if (!check_bindings(c, expected, inputs, k, tag) || k.bindings.size() > max_kernel_args)
+  if (!check_bindings(c, expected, inputs, built, k, tag) || k.bindings.size() > max_kernel_args)
     return;
   if (!write_text(root / g.dir / (name + g.ext), k.source))
     return;
@@ -455,10 +490,21 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     const auto &binding = k.bindings[i];
     std::string bit = "0";
     if (binding.role == BufferRole::Input) {
-      const float *values = std::get<float *>(binding.input->data);
+      // A case input takes the case's own host values, independent of the
+      // tensor the case built; an array the case built has no other copy.
+      std::vector<float> values;
+      bool case_input = false;
+      for (size_t j = 0; j < inputs.size(); j++)
+        if (binding.input.get() == inputs[j].get()) {
+          values = c.inputs[j].values;
+          case_input = true;
+        }
+      if (!case_input) {
+        const float *data = std::get<float *>(binding.input->data);
+        values.assign(data, data + binding.numel);
+      }
       bit = "i" + std::to_string(i);
-      b << "    static const uint32_t " << bit << "[] = "
-        << hex_list({values, values + binding.numel}) << ";\n";
+      b << "    static const uint32_t " << bit << "[] = " << hex_list(values) << ";\n";
     }
     bit_names.push_back(bit);
     b << "    static float b" << i << "[" << binding.numel + 2 << "];\n";
@@ -704,7 +750,7 @@ static void test_kernel_names() {
     // main: the generated void function cannot be a hosted C entry point.
     for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
                             "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff",
-                            "powf", "sinf", "cosf"}) {
+                            "powf", "sinf", "cosf", "sincosf"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
@@ -822,6 +868,12 @@ static void test_constructors() {
   expect_error<invalid_argument>([] { arange(0, 1, -1); }, "arange rejects a negative step upward");
   expect_error<overflow_error>([] { arange(2147483648.0); }, "arange rejects INT_MAX + 1 elements");
   expect_error<overflow_error>([] { arange(-1e308, 1e308); }, "arange rejects an overflowing range");
+  expect_error<overflow_error>([] { arange(0, 1e300, 1e299); },
+                               "arange rejects an element beyond float32's range");
+  expect_error<overflow_error>([] { arange(-1e39, 0, 1e38); },
+                               "arange rejects a start beyond float32's range");
+  check(holds(arange(0, 3.4e38, 1e38), {4}, {0, 1e38f, 2e38f, 3e38f}),
+        "arange keeps elements up to FLT_MAX");
 
   check(holds(eye(2), {2, 2}, {1, 0, 0, 1}), "eye(2)");
   check(holds(eye(2, 3), {2, 3}, {1, 0, 0, 0, 1, 0}), "eye(2, 3)");
