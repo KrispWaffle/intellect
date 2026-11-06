@@ -30,7 +30,7 @@ public:
   std::vector<BufferDescriptor> buffer_specs;
   std::vector<StageDescriptor> stage_specs;
 
-  // Fuses elementwise chains and index remaps (reshape, permute); materializes
+  // Fuses elementwise chains and index remaps (reshape, permute, slice, pad); materializes
   // reductions, matmuls, gathers, scatters and shared stage inputs in
   // scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
@@ -99,6 +99,8 @@ private:
   void enter(std::vector<int> shape, IOpPtr index);
   void leave();
   IOpPtr remap_source(IOpPtr node);
+  std::pair<IOpPtr, IOpPtr> pad_source(const IOp &node);
+  IOpPtr pad_value(const IOp &node, IOpPtr valid, IOpPtr value);
 
 };
 

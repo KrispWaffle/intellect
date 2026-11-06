@@ -68,7 +68,9 @@ enum class Op {
   SIN,
   COS,
   // Sources {ids, values, table}: overwrites the table rows the ids name.
-  SCATTER
+  SCATTER,
+  SLICE,
+  PAD
 };
 // The ops whose `axis` names the table axis their ids index.
 constexpr bool has_axis(Op op) {
@@ -101,10 +103,14 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<std::shared_ptr<Tensor>> src;
   Op op;
   int numel = 1;
-  float const_value = 0;
+  float const_value = 0; // PAD only: the value outside the source
   ReduceSpec reduction; // REDUCE only
   // PERMUTE only
   std::vector<int> permutation;
+  // SLICE: output index c on axis d reads source index starts[d] + steps[d] * c.
+  // PAD: output index c on axis d reads source index c - starts[d] when that is
+  // in range, else const_value; steps is empty.
+  std::vector<int> starts, steps;
   // GATHER, SCATTER and SCATTER_ADD only: the table axis the ids index.
   int axis = 0;
   // ARRAY only: refills the values once per optimizer step call, before the
@@ -158,6 +164,13 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> permute(std::vector<int> order);
   std::shared_ptr<Tensor> transpose(int axis0 = -2, int axis1 = -1);
   std::shared_ptr<Tensor> expand(std::vector<int> new_shape);
+  // a[start:stop:step] on axis, as in PyTorch: a negative start or stop counts
+  // from the end, both clamp to [0, n], and step must be positive.
+  std::shared_ptr<Tensor> slice(int axis, int start, int stop, int step = 1);
+  // widths[d] = {before, after} copies of value around axis d, one pair per
+  // axis; both are nonnegative and a padded axis holds at most 2^24 elements.
+  std::shared_ptr<Tensor> pad(const std::vector<std::pair<int, int>> &widths,
+                              float value = 0.0f);
   // ARRAY storage, read by kernels on every run.
   std::span<float> values();
   // Unsupported: generated kernels write only the caller-supplied output.
@@ -212,6 +225,15 @@ constexpr int max_gather_rows = 1 << 24;
 // axis is out of range or the table has more than max_gather_rows rows on it.
 std::vector<int> gather_shape(const std::vector<int> &table,
                               const std::vector<int> &ids, int axis);
+// Throws unless a SLICE of source with these starts and steps has this shape:
+// equal ranks, steps >= 1, starts in [0, source[d]] and every read in range.
+void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
+                 const std::vector<int> &steps, const std::vector<int> &shape);
+// Throws unless a PAD of source placed at starts has this shape: equal ranks,
+// starts >= 0, shape[d] >= source[d] + starts[d], and no padded axis longer
+// than 2^24, which keeps its coordinates exact in float32.
+void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
+               const std::vector<int> &shape);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
@@ -334,6 +356,28 @@ std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
                                   int axis0 = -2, int axis1 = -1);
 std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
                                std::vector<int> shape);
+std::shared_ptr<Tensor> slice(const std::shared_ptr<Tensor> &a, int axis,
+                              int start, int stop, int step = 1);
+std::shared_ptr<Tensor> pad(const std::shared_ptr<Tensor> &a,
+                            const std::vector<std::pair<int, int>> &widths,
+                            float value = 0.0f);
+// The tensors end to end along axis, as torch.cat: equal ranks and equal
+// extents off that axis, with at most 2^24 elements along it. Each part is
+// padded to the result with -0 and the parts are added, so every value keeps
+// its bits, except that a NaN may come back as another NaN.
+std::shared_ptr<Tensor> concat(const std::vector<std::shared_ptr<Tensor>> &tensors,
+                               int axis = 0);
+// Equal shapes joined along a new axis, as torch.stack: concat of each tensor
+// with a size-1 axis inserted at axis.
+std::shared_ptr<Tensor> stack(const std::vector<std::shared_ptr<Tensor>> &tensors,
+                              int axis = 0);
+// Consecutive slices along axis, as torch.split: chunks of size elements (the
+// last may be shorter; an empty axis gives one empty chunk), or the given
+// sizes, which must sum to the axis length.
+std::vector<std::shared_ptr<Tensor>> split(const std::shared_ptr<Tensor> &a, int size,
+                                           int axis = 0);
+std::vector<std::shared_ptr<Tensor>> split(const std::shared_ptr<Tensor> &a,
+                                           const std::vector<int> &sizes, int axis = 0);
 std::vector<int> permuted_shape(const std::vector<int> &shape,
                                 const std::vector<int> &order);
 

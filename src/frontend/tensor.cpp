@@ -195,6 +195,40 @@ std::vector<int> gather_shape(const std::vector<int> &table,
   return out;
 }
 
+void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
+                 const std::vector<int> &steps, const std::vector<int> &shape) {
+  checked_numel(source);
+  checked_numel(shape);
+  bool valid = starts.size() == source.size() && steps.size() == source.size() &&
+               shape.size() == source.size();
+  for (size_t d = 0; valid && d < source.size(); d++)
+    valid = steps[d] >= 1 && starts[d] >= 0 && starts[d] <= source[d] &&
+            (shape[d] == 0 ||
+             starts[d] + static_cast<long long>(steps[d]) * (shape[d] - 1) < source[d]);
+  if (!valid)
+    throw std::invalid_argument("slice of " + shape_to_str(source) + " with starts " +
+                                shape_to_str(starts) + " and steps " + shape_to_str(steps) +
+                                " cannot produce shape " + shape_to_str(shape));
+}
+
+void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
+               const std::vector<int> &shape) {
+  checked_numel(source);
+  checked_numel(shape);
+  bool valid = starts.size() == source.size() && shape.size() == source.size();
+  for (size_t d = 0; valid && d < source.size(); d++)
+    valid = starts[d] >= 0 && shape[d] >= source[d] && shape[d] - source[d] >= starts[d];
+  if (!valid)
+    throw std::invalid_argument("pad of " + shape_to_str(source) + " at starts " +
+                                shape_to_str(starts) + " cannot produce shape " +
+                                shape_to_str(shape));
+  for (size_t d = 0; d < source.size(); d++)
+    if (shape[d] != source[d] && shape[d] > max_gather_rows)
+      throw std::invalid_argument("pad to " + shape_to_str(shape) + " makes axis " +
+                                  std::to_string(d) + " " + std::to_string(shape[d]) +
+                                  " long; a padded axis holds at most 2^24 elements");
+}
+
 std::vector<int> permuted_shape(const std::vector<int> &shape,
                                 const std::vector<int> &order) {
   checked_numel(shape);
@@ -488,6 +522,60 @@ std::shared_ptr<Tensor> Tensor::expand(std::vector<int> new_shape) {
   if (new_shape == shape)
     return shared_from_this();
   return make_unary_op(Op::EXPAND, shared_from_this(), std::move(new_shape));
+}
+
+std::shared_ptr<Tensor> Tensor::slice(int axis, int start, int stop, int step) {
+  const int d = normalize_axes(shape, std::vector<int>{axis})[0];
+  if (step < 1)
+    throw std::invalid_argument("slice step " + std::to_string(step) +
+                                " must be positive");
+  const long long n = shape[d];
+  auto bound = [n](long long i) { return std::clamp(i < 0 ? i + n : i, 0LL, n); };
+  const long long first = bound(start), last = bound(stop);
+  const int count = first < last ? static_cast<int>((last - first + step - 1) / step) : 0;
+  if (count == shape[d])
+    return shared_from_this();
+  auto out = shape;
+  out[d] = count;
+  auto res = make_unary_op(Op::SLICE, shared_from_this(), std::move(out));
+  res->starts.assign(shape.size(), 0);
+  res->steps.assign(shape.size(), 1);
+  // Equal windows build equal nodes: an empty axis starts at 0, and an axis
+  // with at most one element steps by 1.
+  res->starts[d] = count ? static_cast<int>(first) : 0;
+  res->steps[d] = count > 1 ? step : 1;
+  return res;
+}
+
+std::shared_ptr<Tensor> Tensor::pad(const std::vector<std::pair<int, int>> &widths,
+                                    float value) {
+  if (widths.size() != shape.size())
+    throw std::invalid_argument("pad of " + shape_to_str(shape) + " needs " +
+                                std::to_string(shape.size()) +
+                                " {before, after} pairs, got " +
+                                std::to_string(widths.size()));
+  std::vector<int> starts, out;
+  for (size_t d = 0; d < shape.size(); d++) {
+    auto [before, after] = widths[d];
+    if (before < 0 || after < 0)
+      throw std::invalid_argument("pad widths {" + std::to_string(before) + ", " +
+                                  std::to_string(after) + "} on axis " +
+                                  std::to_string(d) + " must be nonnegative");
+    const long long extent = static_cast<long long>(shape[d]) + before + after;
+    if (extent > max_gather_rows && extent != shape[d])
+      throw std::invalid_argument("pad makes axis " + std::to_string(d) + " of " +
+                                  shape_to_str(shape) + " " + std::to_string(extent) +
+                                  " long; a padded axis holds at most 2^24 elements");
+    starts.push_back(before);
+    out.push_back(static_cast<int>(extent));
+  }
+  if (out == shape)
+    return shared_from_this();
+  check_pad(shape, starts, out);
+  auto res = make_unary_op(Op::PAD, shared_from_this(), std::move(out));
+  res->starts = std::move(starts);
+  res->const_value = value;
+  return res;
 }
 
 std::span<float> Tensor::values() {
@@ -787,4 +875,119 @@ std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
                                std::vector<int> shape) {
   return operand(a, "EXPAND")->expand(std::move(shape));
+}
+std::shared_ptr<Tensor> slice(const std::shared_ptr<Tensor> &a, int axis,
+                              int start, int stop, int step) {
+  return operand(a, "SLICE")->slice(axis, start, stop, step);
+}
+std::shared_ptr<Tensor> pad(const std::shared_ptr<Tensor> &a,
+                            const std::vector<std::pair<int, int>> &widths, float value) {
+  return operand(a, "PAD")->pad(widths, value);
+}
+
+std::shared_ptr<Tensor> concat(const std::vector<std::shared_ptr<Tensor>> &tensors,
+                               int axis) {
+  if (tensors.empty())
+    throw std::invalid_argument("concat needs at least one tensor");
+  for (const auto &t : tensors)
+    operand(t, "concat");
+  const auto &first = tensors[0]->shape;
+  const int d = normalize_axes(first, std::vector<int>{axis})[0];
+  long long total = 0;
+  int filled = 0;
+  for (const auto &t : tensors) {
+    bool same = t->shape.size() == first.size();
+    for (size_t k = 0; same && k < first.size(); k++)
+      same = static_cast<int>(k) == d || t->shape[k] == first[k];
+    if (!same)
+      throw std::invalid_argument("concat along axis " + std::to_string(d) + " of " +
+                                  shape_to_str(first) + " and " + shape_to_str(t->shape) +
+                                  " needs equal ranks and equal extents off that axis");
+    total += t->shape[d];
+    filled += t->shape[d] > 0;
+  }
+  if (total > max_gather_rows && filled > 1)
+    throw std::invalid_argument("concat makes axis " + std::to_string(d) + " " +
+                                std::to_string(total) +
+                                " long; concat joins at most 2^24 elements along its axis");
+  std::shared_ptr<Tensor> result;
+  int offset = 0;
+  for (const auto &t : tensors) {
+    const int n = t->shape[d];
+    if (n == 0)
+      continue;
+    std::vector<std::pair<int, int>> widths(first.size(), {0, 0});
+    widths[d] = {offset, static_cast<int>(total) - offset - n};
+    auto part = pad(t, widths, -0.0f);
+    result = result ? result + part : part;
+    offset += n;
+  }
+  return result ? result : tensors[0];
+}
+
+std::shared_ptr<Tensor> stack(const std::vector<std::shared_ptr<Tensor>> &tensors,
+                              int axis) {
+  if (tensors.empty())
+    throw std::invalid_argument("stack needs at least one tensor");
+  for (const auto &t : tensors)
+    operand(t, "stack");
+  const auto &first = tensors[0]->shape;
+  const int rank = static_cast<int>(first.size()) + 1;
+  const int d = axis < 0 ? axis + rank : axis;
+  if (d < 0 || d >= rank)
+    throw std::invalid_argument("stack axis " + std::to_string(axis) +
+                                " is out of range for the rank " + std::to_string(rank) +
+                                " result of stacking " + shape_to_str(first));
+  auto shape = first;
+  shape.insert(shape.begin() + d, 1);
+  std::vector<std::shared_ptr<Tensor>> parts;
+  for (const auto &t : tensors) {
+    if (t->shape != first)
+      throw std::invalid_argument("stack needs equal shapes, got " + shape_to_str(first) +
+                                  " and " + shape_to_str(t->shape));
+    parts.push_back(reshape(t, shape));
+  }
+  return concat(parts, d);
+}
+
+std::vector<std::shared_ptr<Tensor>> split(const std::shared_ptr<Tensor> &a,
+                                           const std::vector<int> &sizes, int axis) {
+  const auto &shape = operand(a, "split")->shape;
+  const int d = normalize_axes(shape, std::vector<int>{axis})[0];
+  long long total = 0;
+  for (int size : sizes) {
+    if (size < 0)
+      throw std::invalid_argument("split sizes " + shape_to_str(sizes) +
+                                  " must be nonnegative");
+    total += size;
+  }
+  if (total != shape[d])
+    throw std::invalid_argument("split sizes " + shape_to_str(sizes) + " sum to " +
+                                std::to_string(total) + ", not the " +
+                                std::to_string(shape[d]) + " elements on axis " +
+                                std::to_string(d) + " of " + shape_to_str(shape));
+  std::vector<std::shared_ptr<Tensor>> parts;
+  int start = 0;
+  for (int size : sizes) {
+    parts.push_back(slice(a, d, start, start + size));
+    start += size;
+  }
+  return parts;
+}
+
+std::vector<std::shared_ptr<Tensor>> split(const std::shared_ptr<Tensor> &a, int size,
+                                           int axis) {
+  const auto &shape = operand(a, "split")->shape;
+  const int d = normalize_axes(shape, std::vector<int>{axis})[0];
+  const int n = shape[d];
+  if (size < 0 || (size == 0 && n != 0))
+    throw std::invalid_argument("split size " + std::to_string(size) +
+                                " must be positive for the " + std::to_string(n) +
+                                " elements on axis " + std::to_string(d));
+  std::vector<int> sizes;
+  for (long long start = 0; start < n; start += size)
+    sizes.push_back(static_cast<int>(std::min<long long>(size, n - start)));
+  if (sizes.empty())
+    sizes.push_back(0);
+  return split(a, sizes, d);
 }

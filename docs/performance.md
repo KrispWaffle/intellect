@@ -266,7 +266,8 @@ legality for selection, validation and rendering alike:
   `cuda_row_max_columns` bound an unmeasured envelope around them.
 - Every other value the stage computes is unary, binary, a comparison or
   `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
-  reduction, matmul, gather or scatter inside the stage ends the group.
+  reduction, `slice`, `pad`, matmul, gather or scatter inside the stage ends
+  the group.
 - The group reads inputs, constants, stored values, and `reshape` or `permute`
   views of inputs or stored values, at any broadcast shape. A row group
   therefore reads only its own row of anything it computes.

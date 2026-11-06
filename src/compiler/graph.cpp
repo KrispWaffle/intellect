@@ -95,6 +95,10 @@ std::string op_to_str(Op op) {
     return "COS";
   case Op::SCATTER:
     return "SCATTER";
+  case Op::SLICE:
+    return "SLICE";
+  case Op::PAD:
+    return "PAD";
   default:
     return "UNK";
   }
@@ -172,7 +176,7 @@ std::string hash_node(const IOpPtr &node) {
   oss << std::to_string(node->id) << "_";
   oss << op_to_str(node->op) << "_";
   oss << dtype_to_str(node->dtype) << "_";
-  if (node->op == Op::CONST) {
+  if (node->op == Op::CONST || node->op == Op::PAD) {
     if (std::holds_alternative<float>(node->arg)) {
       oss << "f" << std::get<float>(node->arg) << "_";
     } else if (std::holds_alternative<int>(node->arg)) {
@@ -189,6 +193,8 @@ std::string hash_node(const IOpPtr &node) {
     oss << shape_to_str(node->permutation) << "_";
   if (has_axis(node->op))
     oss << "axis" << node->axis << "_";
+  if (node->op == Op::SLICE || node->op == Op::PAD)
+    oss << shape_to_str(node->starts) << shape_to_str(node->steps) << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
   }
@@ -276,6 +282,8 @@ std::string intern_key(const IOpPtr &node) {
     oss << 'p' << shape_to_str(node->permutation);
   if (has_axis(node->op))
     oss << 'x' << node->axis;
+  if (node->op == Op::SLICE || node->op == Op::PAD)
+    oss << 'w' << shape_to_str(node->starts) << shape_to_str(node->steps);
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
   return oss.str();
@@ -318,6 +326,8 @@ static size_t source_count(Op op) {
   case Op::PERMUTE:
   case Op::EXPAND:
   case Op::DETACH:
+  case Op::SLICE:
+  case Op::PAD:
     return 1;
   default:
     return 0;
@@ -522,6 +532,29 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     node->src = {operand};
     break;
   }
+  case Op::SLICE:
+  case Op::PAD: {
+    auto operand = lowered.at(t->src[0].get());
+    try {
+      if (t->op == Op::SLICE)
+        check_slice(operand->shape, t->starts, t->steps, t->shape);
+      else
+        check_pad(operand->shape, t->starts, t->shape);
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument(where + ": " + e.what());
+    }
+    // A window as large as its operand is the operand.
+    if (t->shape == operand->shape)
+      return operand;
+    node->shape = t->shape;
+    node->starts = t->starts;
+    if (t->op == Op::SLICE)
+      node->steps = t->steps;
+    else
+      node->arg = t->const_value;
+    node->src = {operand};
+    break;
+  }
   case Op::EXPAND: {
     auto operand = lowered.at(t->src[0].get());
     if (broadcast_shape(operand->shape, t->shape) != t->shape)
@@ -540,7 +573,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
                                 "POW, SIN, COS, MATMUL, REDUCE, RESHAPE, PERMUTE, "
-                                "EXPAND, DETACH, GATHER, SCATTER and SCATTER_ADD");
+                                "EXPAND, DETACH, SLICE, PAD, GATHER, SCATTER and "
+                                "SCATTER_ADD");
   }
   return intern(node, interned);
 }
@@ -795,6 +829,10 @@ std::string ComputationGraph::pretty_print(
     out += ", order=" + shape_to_str(x->permutation);
   if (has_axis(x->op))
     out += ", axis=" + std::to_string(x->axis);
+  if (x->op == Op::SLICE || x->op == Op::PAD)
+    out += ", starts=" + shape_to_str(x->starts);
+  if (x->op == Op::SLICE)
+    out += " steps=" + shape_to_str(x->steps);
   if (std::holds_alternative<float>(x->arg))
     out += ", arg=" + std::to_string(std::get<float>(x->arg));
   else if (std::holds_alternative<std::string>(x->arg))

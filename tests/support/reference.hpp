@@ -12,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct HostTensor {
@@ -242,6 +243,70 @@ inline HostTensor host_permute(const HostTensor &a, const std::vector<int> &orde
     for (size_t d = 0; d < order.size(); d++)
       source[order[d]] = coord[d];
     out.values.push_back(a.values[host_offset(source, a.shape)]);
+  });
+  return out;
+}
+
+// a[start:stop:step] on axis with Python's negative-index and clamping rules.
+inline HostTensor host_slice(const HostTensor &a, int axis, int start, int stop, int step) {
+  const long long n = a.shape[axis];
+  auto bound = [n](long long i) { return std::min(std::max(i < 0 ? i + n : i, 0LL), n); };
+  std::vector<int> picked;
+  for (long long i = bound(start); i < bound(stop); i += step)
+    picked.push_back(static_cast<int>(i));
+  HostTensor out{a.shape, {}};
+  out.shape[axis] = static_cast<int>(picked.size());
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> source = coord;
+    source[axis] = picked[coord[axis]];
+    out.values.push_back(a.values[host_offset(source, a.shape)]);
+  });
+  return out;
+}
+
+// A slice's gradient: upstream where the slice read shape, +0 elsewhere.
+inline HostTensor host_unslice(const HostTensor &upstream, const std::vector<int> &shape,
+                               int axis, int start, int stop, int step) {
+  HostTensor offsets{shape, {}};
+  for (size_t i = 0; i < host_count(shape); i++)
+    offsets.values.push_back(static_cast<float>(i));
+  const auto picked = host_slice(offsets, axis, start, stop, step);
+  HostTensor out{shape, std::vector<float>(host_count(shape), 0.0f)};
+  for (size_t i = 0; i < picked.values.size(); i++)
+    out.values[static_cast<size_t>(picked.values[i])] = upstream.values[i];
+  return out;
+}
+
+// widths[d] = {before, after} copies of fill around axis d.
+inline HostTensor host_pad(const HostTensor &a, const std::vector<std::pair<int, int>> &widths,
+                           float fill) {
+  HostTensor out{a.shape, {}};
+  for (size_t d = 0; d < widths.size(); d++)
+    out.shape[d] += widths[d].first + widths[d].second;
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> source(coord.size());
+    bool inside = true;
+    for (size_t d = 0; d < coord.size(); d++) {
+      source[d] = coord[d] - widths[d].first;
+      inside = inside && source[d] >= 0 && source[d] < a.shape[d];
+    }
+    out.values.push_back(inside ? a.values[host_offset(source, a.shape)] : fill);
+  });
+  return out;
+}
+
+// The parts laid end to end along axis, copied bit for bit.
+inline HostTensor host_concat(const std::vector<HostTensor> &parts, int axis) {
+  HostTensor out{parts.at(0).shape, {}};
+  out.shape[axis] = 0;
+  for (const auto &part : parts)
+    out.shape[axis] += part.shape[axis];
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> source = coord;
+    size_t part = 0;
+    while (source[axis] >= parts[part].shape[axis])
+      source[axis] -= parts[part++].shape[axis];
+    out.values.push_back(parts[part].values[host_offset(source, parts[part].shape)]);
   });
   return out;
 }

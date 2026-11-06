@@ -37,6 +37,8 @@ struct IOp {
   ReduceSpec reduction{};
   std::vector<int> permutation{};
   int axis = 0; // GATHER, SCATTER and SCATTER_ADD: normalized table axis
+  // SLICE and PAD windows, as on Tensor. PAD keeps its fill in arg.
+  std::vector<int> starts{}, steps{};
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
   ~IOp();

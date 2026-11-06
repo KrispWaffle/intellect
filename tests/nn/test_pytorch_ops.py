@@ -169,6 +169,14 @@ OPS = {
                      gradient_tolerance=0.0),
     "dropout_eval": Op(lambda x: torch.nn.functional.dropout(x, 0.5, training=False),
                        forward_tolerance=0.0, gradient_tolerance=0.0),
+    "slice": Op(lambda x: x[:, 1:6:2], forward_tolerance=0.0, gradient_tolerance=0.0),
+    "slice_negative": Op(lambda x: x[-6:-1:3], forward_tolerance=0.0, gradient_tolerance=0.0),
+    "pad": Op(lambda x: F.pad(x, (2, 1, 1, 0), value=1.5), forward_tolerance=0.0,
+              gradient_tolerance=0.0),
+    "concat": Op(lambda a, b: torch.cat([a, b], 1), forward_tolerance=0.0, gradient_tolerance=0.0),
+    "stack": Op(lambda a, b: torch.stack([a, b], 1), forward_tolerance=0.0, gradient_tolerance=0.0),
+    "split": Op(lambda x: torch.cat(torch.split(x, 3, 1)[::-1], 1), forward_tolerance=0.0,
+                gradient_tolerance=0.0),
 }
 
 

@@ -20,7 +20,7 @@ static bool is_unary_op(Op op) {
 static bool is_expand(const IOp &node) { return node.op == Op::EXPAND; }
 
 static bool is_movement(const IOp &node) {
-  return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
+  return node.op == Op::RESHAPE || node.op == Op::PERMUTE || node.op == Op::SLICE;
 }
 
 // The gather output dim holding table dim d (d != axis): the ids' dims replace
@@ -244,7 +244,7 @@ void Linearizer::leave() {
 }
 
 // Retargets the current context, which indexes node, through node's chain of
-// unstored RESHAPE/PERMUTE nodes. Returns the chain's source, which the
+// unstored RESHAPE/PERMUTE/SLICE nodes. Returns the chain's source, which the
 // context then indexes.
 IOpPtr Linearizer::remap_source(IOpPtr node) {
   do {
@@ -260,6 +260,17 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
       }
       if (!index)
         index = iconst(0);
+    } else if (node->op == Op::SLICE) {
+      auto strides = contiguous_strides(x->shape);
+      int offset = 0;
+      index = nullptr;
+      for (size_t d = 0; d < node->shape.size(); d++) {
+        offset += node->starts[d] * strides[d];
+        if (node->shape[d] > 1)
+          index = add_term(index, scale(coordinate(d), node->steps[d] * strides[d]));
+      }
+      if (offset || !index)
+        index = add_term(index, iconst(offset));
     }
     dest_shape = x->shape;
     loop_var = index;
@@ -271,15 +282,64 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
   return node;
 }
 
+// In the context indexing a PAD: the source index its element reads, clamped
+// into the source, and 1.0 where that element is the source's rather than the
+// fill. Index arithmetic has no signed values, so each padded coordinate takes
+// a float round trip: INDEX clamps c - start into the source, and the element
+// is real when the clamped index converts back to c - start. A padded axis is
+// at most 2^24 long, so every value involved is an exact float.
+std::pair<IOpPtr, IOpPtr> Linearizer::pad_source(const IOp &node) {
+  const auto &shape = node.src[0]->shape;
+  const auto strides = contiguous_strides(shape);
+  IOpPtr index, valid;
+  for (size_t d = 0; d < shape.size(); d++) {
+    IOpPtr c = coordinate(d);
+    if (node.shape[d] != shape[d]) {
+      IOpPtr position = emit(Op::ITOF, Dtype::FLOAT);
+      position->src = {c};
+      if (node.starts[d]) {
+        auto start = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(node.starts[d]));
+        auto shifted = emit(Op::SUB, Dtype::FLOAT);
+        shifted->src = {position, start};
+        position = shifted;
+      }
+      c = emit(Op::INDEX, Dtype::INT, shape[d]);
+      c->src = {position};
+      auto back = emit(Op::ITOF, Dtype::FLOAT);
+      back->src = {c};
+      auto inside = emit(Op::CMPEQ, Dtype::FLOAT);
+      inside->src = {back, position};
+      if (valid) {
+        auto both = emit(Op::MUL, Dtype::FLOAT);
+        both->src = {valid, inside};
+        inside = both;
+      }
+      valid = inside;
+    }
+    if (shape[d] != 1)
+      index = add_term(index, scale(c, strides[d]));
+  }
+  return {index ? index : iconst(0), valid};
+}
+
+// value where valid, else the PAD's fill, bit for bit either way.
+IOpPtr Linearizer::pad_value(const IOp &node, IOpPtr valid, IOpPtr value) {
+  auto fill = emit(Op::CONST, Dtype::FLOAT, node.arg);
+  auto result = emit(Op::WHERE, Dtype::FLOAT);
+  result->src = {std::move(valid), std::move(value), fill};
+  return result;
+}
+
 // Post-order with an explicit stack: operands are emitted left to right before
-// their user, each node once per stage. A RESHAPE/PERMUTE evaluates its source
-// in a context of its own, opened by its frame, so chains of them use heap
-// rather than native stack.
+// their user, each node once per stage. A RESHAPE/PERMUTE/SLICE/PAD evaluates
+// its source in a context of its own, opened by its frame, so chains of them
+// use heap rather than native stack.
 IOpPtr Linearizer::emit_expr(IOpPtr root) {
   struct Frame {
     IOp *node;
     size_t next;   // operands already visited
     IOpPtr source; // set for a remap whose source context is open
+    IOpPtr valid;  // a PAD's validity, set with its source
   };
   std::vector<Frame> frames;
   std::vector<IOpPtr> values;
@@ -304,6 +364,21 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       }
       result = read(source, loop_var);
       leave();
+    } else if (node->op == Op::PAD) {
+      const IOpPtr &source = node->src[0];
+      if (checked_numel(source->shape) == 0) {
+        result = emit(Op::CONST, Dtype::FLOAT, node->arg);
+      } else {
+        enter(node->shape, broadcast_index(node->shape));
+        auto [index, valid] = pad_source(*node);
+        leave();
+        if (!stored(source)) {
+          enter(source->shape, index);
+          frames.push_back({node.get(), 0, source, valid});
+          return;
+        }
+        result = pad_value(*node, valid, read(source, index));
+      }
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
                node->op == Op::WHERE ||
                is_identity_reduce(*node) || is_expand(*node)) {
@@ -329,10 +404,13 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
         visit(source);
         continue;
       }
+      IOpPtr valid = std::move(frames.back().valid);
       frames.pop_back();
       IOpPtr result = std::move(values.back());
       values.pop_back();
       leave();
+      if (valid)
+        result = pad_value(*node, std::move(valid), std::move(result));
       expr_cache[node] = result;
       values.push_back(std::move(result));
       continue;

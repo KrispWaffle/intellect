@@ -187,6 +187,10 @@ std::string iop_arg(const IOp &n) {
     return "order=" + shape_to_str(n.permutation);
   if (has_axis(n.op))
     return "axis=" + std::to_string(n.axis);
+  if (n.op == Op::SLICE)
+    return "starts=" + shape_to_str(n.starts) + " steps=" + shape_to_str(n.steps);
+  if (n.op == Op::PAD && std::holds_alternative<float>(n.arg))
+    return "starts=" + shape_to_str(n.starts) + " fill=" + float_text(std::get<float>(n.arg));
   if (std::holds_alternative<float>(n.arg))
     return float_text(std::get<float>(n.arg));
   if (std::holds_alternative<int>(n.arg)) {
@@ -343,6 +347,10 @@ struct KernelRecord {
         node.arg = "order=" + shape_to_str(t->permutation);
       else if (has_axis(t->op))
         node.arg = "axis=" + std::to_string(t->axis);
+      else if (t->op == Op::SLICE)
+        node.arg = "starts=" + shape_to_str(t->starts) + " steps=" + shape_to_str(t->steps);
+      else if (t->op == Op::PAD)
+        node.arg = "starts=" + shape_to_str(t->starts) + " fill=" + float_text(t->const_value);
       node.detail = preview(t);
       node.shape = t->shape;
       node.id = t->id;

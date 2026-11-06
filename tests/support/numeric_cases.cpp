@@ -49,6 +49,7 @@ static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
 static void gather_cases(std::vector<NumericCase> &cases);
 static void scatter_cases(std::vector<NumericCase> &cases);
+static void view_cases(std::vector<NumericCase> &cases);
 static void math_library_cases(std::vector<NumericCase> &cases);
 static void softmax_cases(std::vector<NumericCase> &cases);
 static void activation_cases(std::vector<NumericCase> &cases);
@@ -436,6 +437,7 @@ std::vector<NumericCase> numeric_cases() {
   random_cases(cases);
   gather_cases(cases);
   scatter_cases(cases);
+  view_cases(cases);
   math_library_cases(cases);
   softmax_cases(cases);
   activation_cases(cases);
@@ -1696,4 +1698,269 @@ static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
   add("cumsum_single", {singles}, scan(1), scan_ref(1));
   add("cumsum_empty_axis", {{{3, 0}, {}}}, scan(1), scan_ref(1));
   add("cumsum_no_rows", {no_rows}, scan(1), scan_ref(1));
+}
+
+static void view_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000005);
+  HostRandom rng(31);
+  auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref) {
+    cases.push_back({name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+  HostTensor specials{{3, 4}, {1.5f, -0.0f, nan,  inf,  -inf, 0.0f, tiny, -tiny,
+                               FLT_MAX, -2.25f, 3.0f, 7.0f}};
+
+  add("slice_columns", {specials},
+      [](const Tensors &t) { return slice(t[0], 1, 1, 3); },
+      [](const Hosts &h) { return host_slice(h[0], 1, 1, 3, 1); });
+  add("slice_step", {r({11})},
+      [](const Tensors &t) { return slice(t[0], 0, 1, 11, 3); },
+      [](const Hosts &h) { return host_slice(h[0], 0, 1, 11, 3); });
+  add("slice_negative", {r({6, 4})},
+      [](const Tensors &t) { return t[0]->slice(-2, -4, -1, 2); },
+      [](const Hosts &h) { return host_slice(h[0], 0, -4, -1, 2); });
+  add("slice_clamped", {r({2, 5})},
+      [](const Tensors &t) { return slice(t[0], 1, -100, 100, 2); },
+      [](const Hosts &h) { return host_slice(h[0], 1, -100, 100, 2); });
+  add("slice_empty", {r({4, 3})},
+      [](const Tensors &t) { return slice(t[0], 0, 3, 1) * tensor(2.0f); },
+      [](const Hosts &h) { return host_binary('*', host_slice(h[0], 0, 3, 1, 1), host_scalar(2.0f)); });
+  add("slice_two_axes", {specials},
+      [](const Tensors &t) { return slice(slice(t[0], 0, 1, 3), 1, 0, 4, 3); },
+      [](const Hosts &h) { return host_slice(host_slice(h[0], 0, 1, 3, 1), 1, 0, 4, 3); });
+  add("slice_expression", {r({4, 6}), r({6})},
+      [](const Tensors &t) { return slice(t[0] * t[1], 1, 1, 6, 2) + tensor(1.0f); },
+      [](const Hosts &h) {
+        return host_binary('+', host_slice(host_binary('*', h[0], h[1]), 1, 1, 6, 2),
+                           host_scalar(1.0f));
+      });
+  add("slice_broadcast", {r({5, 1}), r({3})},
+      [](const Tensors &t) { return slice(t[0], 0, 0, 5, 2) - t[1]; },
+      [](const Hosts &h) { return host_binary('-', host_slice(h[0], 0, 0, 5, 2), h[1]); });
+  add("slice_of_permute", {r({3, 5})},
+      [](const Tensors &t) { return slice(transpose(t[0]), 0, 1, 4) * t[0]->slice(1, 0, 3); },
+      [](const Hosts &h) {
+        return host_binary('*', host_slice(host_permute(h[0], {1, 0}), 0, 1, 4, 1),
+                           host_slice(h[0], 1, 0, 3, 1));
+      });
+  add("permute_of_slice", {r({4, 6})},
+      [](const Tensors &t) { return transpose(slice(t[0] + t[0], 1, 1, 6, 2)); },
+      [](const Hosts &h) {
+        return host_permute(host_slice(host_binary('+', h[0], h[0]), 1, 1, 6, 2), {1, 0});
+      });
+  add("reshape_of_slice", {r({4, 6})},
+      [](const Tensors &t) { return reshape(slice(t[0], 0, 1, 3), {3, 4}); },
+      [](const Hosts &h) {
+        auto s = host_slice(h[0], 0, 1, 3, 1);
+        s.shape = {3, 4};
+        return s;
+      });
+  add("slice_matmul_operand", {r({3, 8}), r({4, 2})},
+      [](const Tensors &t) { return matmul(slice(t[0], 1, 1, 8, 2), t[1]); },
+      [](const Hosts &h) { return host_matmul(host_slice(h[0], 1, 1, 8, 2), h[1]); });
+  add("slice_matmul_result", {r({3, 4})},
+      [](const Tensors &t) { return matmul(t[0], slice(matmul(transpose(t[0]), t[0]), 1, 1, 4)); },
+      [](const Hosts &h) {
+        return host_matmul(h[0], host_slice(host_matmul(host_permute(h[0], {1, 0}), h[0]), 1, 1, 4, 1));
+      });
+  add("slice_reduce", {r({5, 6})},
+      [](const Tensors &t) { return sum(slice(t[0] * t[0], 1, 0, 6, 2), {1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_slice(host_binary('*', h[0], h[0]), 1, 0, 6, 2), ReduceKind::Sum,
+                           {1}, false);
+      });
+  using Widths = std::vector<std::pair<int, int>>;
+  auto padded = [](Widths widths, float fill) {
+    return [=](const Tensors &t) { return pad(t[0], widths, fill); };
+  };
+  auto padded_ref = [](Widths widths, float fill) {
+    return [=](const Hosts &h) { return host_pad(h[0], widths, fill); };
+  };
+  for (auto [name, fill] : {std::pair{"zero", 0.0f}, {"neg_zero", -0.0f}, {"nan", nan},
+                            {"inf", -inf}, {"value", 2.5f}}) {
+    add(std::string("pad_fill_") + name, {specials}, padded({{1, 0}, {2, 1}}, fill),
+        padded_ref({{1, 0}, {2, 1}}, fill));
+  }
+  add("pad_one_side", {r({4})}, padded({{0, 3}}, 1.0f), padded_ref({{0, 3}}, 1.0f));
+  add("pad_unit_axes", {r({1, 3, 1})}, padded({{2, 1}, {0, 0}, {1, 1}}, -1.0f),
+      padded_ref({{2, 1}, {0, 0}, {1, 1}}, -1.0f));
+  add("pad_empty_input", {{{0, 3}, {}}}, padded({{2, 1}, {0, 1}}, -0.0f),
+      padded_ref({{2, 1}, {0, 1}}, -0.0f));
+  add("pad_empty_output", {r({2, 0})}, padded({{1, 1}, {0, 0}}, 3.0f),
+      padded_ref({{1, 1}, {0, 0}}, 3.0f));
+  add("pad_expression", {r({3, 4}), r({4})},
+      [](const Tensors &t) { return pad(t[0] * t[1], {{1, 1}, {0, 2}}, 0.5f) - tensor(1.0f); },
+      [](const Hosts &h) {
+        return host_binary('-', host_pad(host_binary('*', h[0], h[1]), {{1, 1}, {0, 2}}, 0.5f),
+                           host_scalar(1.0f));
+      });
+  add("pad_broadcast", {r({3, 1}), r({2, 5, 5})},
+      [](const Tensors &t) { return pad(t[0], {{0, 2}, {1, 3}}) * t[1]; },
+      [](const Hosts &h) {
+        return host_binary('*', host_pad(h[0], {{0, 2}, {1, 3}}, 0.0f), h[1]);
+      });
+  add("pad_of_permute", {r({2, 3})},
+      [](const Tensors &t) { return pad(transpose(t[0] + t[0]), {{1, 0}, {0, 1}}, 9.0f); },
+      [](const Hosts &h) {
+        return host_pad(host_permute(host_binary('+', h[0], h[0]), {1, 0}), {{1, 0}, {0, 1}}, 9.0f);
+      });
+  add("slice_of_pad", {r({4, 5})},
+      [](const Tensors &t) { return slice(slice(pad(t[0], {{1, 1}, {1, 1}}), 0, 1, 6, 2), 1, 0, 6, 3); },
+      [](const Hosts &h) {
+        return host_slice(host_slice(host_pad(h[0], {{1, 1}, {1, 1}}, 0.0f), 0, 1, 6, 2), 1, 0, 6, 3);
+      });
+  add("pad_of_slice", {r({6})},
+      [](const Tensors &t) { return pad(slice(t[0], 0, 1, 6, 2), {{2, 2}}, -2.0f); },
+      [](const Hosts &h) { return host_pad(host_slice(h[0], 0, 1, 6, 2), {{2, 2}}, -2.0f); });
+  add("pad_of_pad", {r({2})},
+      [](const Tensors &t) { return pad(pad(t[0] * t[0], {{1, 0}}, 4.0f), {{0, 2}}, -4.0f); },
+      [](const Hosts &h) {
+        return host_pad(host_pad(host_binary('*', h[0], h[0]), {{1, 0}}, 4.0f), {{0, 2}}, -4.0f);
+      });
+  add("pad_matmul_operand", {r({2, 3}), r({4, 2})},
+      [](const Tensors &t) { return matmul(pad(t[0], {{0, 0}, {0, 1}}), t[1]); },
+      [](const Hosts &h) { return host_matmul(host_pad(h[0], {{0, 0}, {0, 1}}, 0.0f), h[1]); });
+  add("pad_reduce", {r({3, 4})},
+      [](const Tensors &t) { return (max)(pad(t[0] * t[0], {{0, 0}, {1, 1}}, -inf), {1}); },
+      [=](const Hosts &h) {
+        return host_reduce(host_pad(host_binary('*', h[0], h[0]), {{0, 0}, {1, 1}}, -inf),
+                           ReduceKind::Max, {1}, false);
+      });
+  add("pad_shared", {r({3})},
+      [](const Tensors &t) {
+        auto e = t[0] * tensor(3.0f);
+        return pad(e, {{0, 1}}) + pad(e, {{1, 0}});
+      },
+      [](const Hosts &h) {
+        auto e = host_binary('*', h[0], host_scalar(3.0f));
+        return host_binary('+', host_pad(e, {{0, 1}}, 0.0f), host_pad(e, {{1, 0}}, 0.0f));
+      });
+  HostTensor left{{2, 3}, {-0.0f, 0.0f, nan, inf, -inf, -0.0f}};
+  HostTensor middle{{2, 1}, {-0.0f, tiny}};
+  HostTensor right{{2, 2}, {0.0f, -0.0f, -tiny, nan}};
+  add("concat_signed_zero", {left, middle, right},
+      [](const Tensors &t) { return concat({t[0], t[1], t[2]}, 1); },
+      [](const Hosts &h) { return host_concat({h[0], h[1], h[2]}, 1); });
+  add("concat_rows", {r({1, 3}), r({3, 3})},
+      [](const Tensors &t) { return concat({t[0], t[1]}, -2); },
+      [](const Hosts &h) { return host_concat({h[0], h[1]}, 0); });
+  add("concat_empty_part", {left, right},
+      [](const Tensors &t) { return concat({t[0], slice(t[1], 1, 2, 2), t[1]}, 1); },
+      [](const Hosts &h) { return host_concat({h[0], h[1]}, 1); });
+  add("concat_all_empty", {{{0, 2}, {}}, {{0, 2}, {}}},
+      [](const Tensors &t) { return concat({t[0], t[1]}, 1); },
+      [](const Hosts &h) { return host_concat({h[0], h[1]}, 1); });
+  add("concat_expressions", {r({2, 3}), r({2, 3})},
+      [](const Tensors &t) { return sum(concat({t[0] * t[1], t[0] - t[1]}, 1), {1}); },
+      [](const Hosts &h) {
+        return host_reduce(host_concat({host_binary('*', h[0], h[1]), host_binary('-', h[0], h[1])}, 1),
+                           ReduceKind::Sum, {1}, false);
+      });
+  add("concat_matmul_operand", {r({2, 3}), r({1, 3}), r({3, 2})},
+      [](const Tensors &t) { return matmul(concat({t[0], t[1]}, 0), t[2]); },
+      [](const Hosts &h) { return host_matmul(host_concat({h[0], h[1]}, 0), h[2]); });
+  add("stack_new_axis", {left, right},
+      [](const Tensors &t) { return stack({slice(t[0], 1, 0, 2), slice(t[0], 1, 1, 3), t[1]}, 1); },
+      [](const Hosts &h) {
+        auto unit = [](HostTensor x) {
+          x.shape.insert(x.shape.begin() + 1, 1);
+          return x;
+        };
+        return host_concat({unit(host_slice(h[0], 1, 0, 2, 1)), unit(host_slice(h[0], 1, 1, 3, 1)),
+                            unit(h[1])}, 1);
+      });
+  add("stack_last_axis", {r({3}), r({3})},
+      [](const Tensors &t) { return stack({t[0], t[1]}, -1); },
+      [](const Hosts &h) {
+        HostTensor out{{3, 2}, {}};
+        for (int i = 0; i < 3; i++)
+          out.values.insert(out.values.end(), {h[0].values[i], h[1].values[i]});
+        return out;
+      });
+  add("split_chunks", {r({3, 7})},
+      [](const Tensors &t) {
+        auto parts = split(t[0], 3, 1);
+        return parts[0] + parts[1] * slice(parts[2], 1, 0, 1);
+      },
+      [](const Hosts &h) {
+        return host_binary('+', host_slice(h[0], 1, 0, 3, 1),
+                           host_binary('*', host_slice(h[0], 1, 3, 6, 1), host_slice(h[0], 1, 6, 7, 1)));
+      });
+  add("split_sections", {specials},
+      [](const Tensors &t) {
+        auto parts = split(t[0], {1, 0, 2}, 0);
+        return concat({parts[2], parts[1], parts[0]}, 0);
+      },
+      [](const Hosts &h) {
+        return host_concat({host_slice(h[0], 0, 1, 3, 1), host_slice(h[0], 0, 0, 1, 1)}, 0);
+      });
+
+  auto unread = [](std::vector<int> shape) { return zeros(std::move(shape)); };
+  add("slice_grad", {r({2, 3})},
+      [=](const Tensors &t) {
+        auto x = unread({5, 3});
+        return gradients(sum(slice(x, 0, 1, 5, 2) * reshape(slice(t[0], 1, 0, 3), {2, 3})), {x})[0];
+      },
+      [](const Hosts &h) { return host_unslice(h[0], {5, 3}, 0, 1, 5, 2); });
+  HostTensor spread_upstream{{2, 2}, {-0.0f, nan, inf, -1.5f}};
+  add("slice_grad_two_axes", {spread_upstream},
+      [=](const Tensors &t) {
+        auto x = unread({4, 6});
+        return gradients(sum(slice(slice(x, 0, 0, 4, 3), 1, 1, 6, 3) * t[0]), {x})[0];
+      },
+      [](const Hosts &h) {
+        auto rows = host_unslice(h[0], {2, 6}, 1, 1, 6, 3);
+        return host_unslice(rows, {4, 6}, 0, 0, 4, 3);
+      });
+  add("pad_grad", {r({4, 6})},
+      [=](const Tensors &t) {
+        auto x = unread({2, 3});
+        return gradients(sum(pad(x, {{1, 1}, {2, 1}}, nan) * t[0]), {x})[0];
+      },
+      [](const Hosts &h) { return host_slice(host_slice(h[0], 0, 1, 3, 1), 1, 2, 5, 1); });
+  add("concat_grad", {r({2, 7})},
+      [=](const Tensors &t) {
+        auto x = unread({2, 3});
+        auto side = expand(tensor(2.0f), {2, 2});
+        return gradients(sum(concat({side, x, side}, 1) * t[0]), {x})[0];
+      },
+      [](const Hosts &h) { return host_slice(h[0], 1, 2, 5, 1); });
+  add("slice_shared", {r({4, 4})},
+      [](const Tensors &t) {
+        auto e = t[0] * tensor(3.0f);
+        return slice(e, 0, 0, 2) + slice(e, 0, 2, 4);
+      },
+      [](const Hosts &h) {
+        auto e = host_binary('*', h[0], host_scalar(3.0f));
+        return host_binary('+', host_slice(e, 0, 0, 2, 1), host_slice(e, 0, 2, 4, 1));
+      });
+  // Views of a scatter's table, ids and values, and of its result, each read
+  // through their own index.
+  add("scatter_of_views",
+      {r({4, 3}), {{8}, {0.0f, 3.0f, 9.0f, 4.0f, 1.0f, -1.0f, 2.0f, 4.0f}}, r({8, 3})},
+      [](const Tensors &t) {
+        auto table = pad(t[0], {{1, 0}, {0, 0}}, -0.0f);
+        auto written = scatter_add(table, slice(t[1], 0, 1, 8, 2), slice(t[2], 0, 1, 8, 2));
+        return slice(written, 1, 0, 3, 2);
+      },
+      [](const Hosts &h) {
+        auto written = host_scatter(host_pad(h[0], {{1, 0}, {0, 0}}, -0.0f),
+                                    host_slice(h[1], 0, 1, 8, 2), host_slice(h[2], 0, 1, 8, 2),
+                                    0, true);
+        return host_slice(written, 1, 0, 3, 2);
+      });
+  HostTensor ties{{4, 3}, {1.0f, nan, 1.0f, -0.0f, 0.0f, -inf, 2.0f, 2.0f, 5.0f, inf, -1.0f, inf}};
+  add("concat_split_of_argmax", {ties},
+      [](const Tensors &t) {
+        auto parts = split(concat({argmax(t[0], 1, true), argmin(t[0], 1, true)}, 1), 3, 0);
+        return concat({parts[1], parts[0]}, 0);
+      },
+      [](const Hosts &h) {
+        auto both = host_concat({host_arg_extreme(h[0], 1, true, true),
+                                 host_arg_extreme(h[0], 1, true, false)}, 1);
+        return host_concat({host_slice(both, 0, 3, 4, 1), host_slice(both, 0, 0, 3, 1)}, 0);
+      });
 }

@@ -40,6 +40,38 @@ TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel == 1 ? t : reshape(t, kept);
 }
 
+// The source-shaped gradient of a SLICE: g[c] at starts + steps * c on each
+// axis, +0 elsewhere.
+TensorPtr unslice(TensorPtr g, const std::vector<int> &starts, const std::vector<int> &steps,
+                  const std::vector<int> &shape) {
+  std::vector<std::pair<int, int>> widths;
+  for (size_t d = 0; d < shape.size(); d++) {
+    int count = g->shape[d];
+    if (count > 1 && steps[d] > 1) {
+      // step - 1 zeros after each element: [count, 1] padded to [count, step]
+      // reads as [count * step], then the zeros past the source are dropped.
+      auto split = g->shape;
+      split.insert(split.begin() + static_cast<long>(d) + 1, 1);
+      std::vector<std::pair<int, int>> spread(split.size(), {0, 0});
+      spread[d + 1] = {0, steps[d] - 1};
+      auto spaced = pad(reshape(g, split), spread);
+      auto merged = g->shape;
+      merged[d] = count * steps[d];
+      count = std::min(merged[d], shape[d] - starts[d]);
+      g = slice(reshape(spaced, merged), static_cast<int>(d), 0, count);
+    }
+    widths.push_back({starts[d], shape[d] - starts[d] - count});
+  }
+  return pad(g, widths);
+}
+
+// The source-shaped gradient of a PAD: g without the fill.
+TensorPtr unpad(TensorPtr g, const std::vector<int> &starts, const std::vector<int> &shape) {
+  for (size_t d = 0; d < shape.size(); d++)
+    g = slice(g, static_cast<int>(d), starts[d], starts[d] + shape[d]);
+  return g;
+}
+
 std::vector<Tensor *> topological_order(const TensorPtr &root) {
   std::vector<Tensor *> order;
   std::unordered_set<const Tensor *> done, visiting;
@@ -229,6 +261,12 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     }
     case Op::EXPAND:
       contribute(a, g);
+      break;
+    case Op::SLICE:
+      contribute(a, unslice(g, t->starts, t->steps, a->shape));
+      break;
+    case Op::PAD:
+      contribute(a, unpad(g, t->starts, a->shape));
       break;
     case Op::GATHER:
       if (needs.count(a.get()))

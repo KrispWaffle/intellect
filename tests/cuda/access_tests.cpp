@@ -291,6 +291,17 @@ static void verification() {
     }
   }
 
+  auto image = std::make_shared<Tensor>(std::vector<int>{5,7},std::vector<float>(35,1));
+  for (const auto &view : {slice(image,1,1,7,2), pad(image,{{1,2},{0,3}},-1.0f),
+                           concat({image,slice(image,0,0,2)},0)}) {
+    auto k = generate(view,{genType::CUDA});
+    const auto &last = k.launches.back();
+    check(last.output_numel == static_cast<size_t>(view->numel) &&
+          last.grid_x == (view->numel + 255) / 256 && last.block_x == 256,
+          "slice, pad and concat launch one thread per element");
+    check(prepare_cuda_access(k,true)->verified_access(), "verified slice, pad and concat source");
+  }
+
   // A tile large enough to select reads [K,M] and [N,K] inputs in place.
   auto x = std::make_shared<Tensor>(std::vector<int>{500,520},std::vector<float>(500*520,1));
   auto y = std::make_shared<Tensor>(std::vector<int>{517,500},std::vector<float>(517*500,2));
