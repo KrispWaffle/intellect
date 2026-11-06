@@ -77,8 +77,12 @@ struct Size2 {
 };
 // torch.nn.functional.conv2d with zero padding: x [N, C, H, W] and weight
 // [out, C / groups, kH, kW] give [N, out, OH, OW], with bias [out] added when
-// it is not null. Each input channel's kernel-position products are added in
-// row-major order, then those channel totals are summed from +0.
+// it is not null. When the products [N, groups, out / groups, C / groups,
+// OH * OW] fit in INT_MAX elements, each input channel's kernel-position
+// products are added in row-major order, then those channel totals are summed
+// from +0. Past that, each kernel position's products are summed over the
+// group's input channels from +0, then the positions are added in row-major
+// order.
 TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias = nullptr,
                  Size2 stride = 1, Size2 padding = 0, Size2 dilation = 1, int groups = 1);
 // torch.nn.functional.max_pool2d and avg_pool2d over x [N, C, H, W]; without
@@ -188,6 +192,10 @@ std::vector<TensorPtr> program_roots(const TrainingRecipe &);
 // because the caller may change any Tensor between calls.
 std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
 bool overlaps(std::span<const float> a, std::span<const float> b);
+// nn::conv2d with INT_MAX replaced by product_limit, so tests can run the
+// matmul body on small shapes.
+TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias, Size2 stride,
+                 Size2 padding, Size2 dilation, int groups, int product_limit);
 } // namespace detail
 
 // Returns the loss from before the update. Steps compiled from exact SGD, Adam,

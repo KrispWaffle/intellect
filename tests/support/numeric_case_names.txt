@@ -95,6 +95,17 @@ conv2d_grad_input
 conv2d_grad_weight
 conv2d_groups
 conv2d_kernel_past_input
+conv2d_matmul_1x1
+conv2d_matmul_depthwise
+conv2d_matmul_empty_batch
+conv2d_matmul_grad_bias
+conv2d_matmul_grad_input
+conv2d_matmul_grad_weight
+conv2d_matmul_groups
+conv2d_matmul_kernel_past_input
+conv2d_matmul_padded_bias
+conv2d_matmul_specials
+conv2d_matmul_stride_dilation
 conv2d_padded_bias
 conv2d_specials
 conv2d_stride_dilation

@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -322,6 +323,36 @@ void errors() {
   expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 3); }, "conv2d dilated kernel past the padded input");
   check(nn::conv2d(image, kernel, nullptr, 1, 0, {2, 1})->shape == std::vector<int>{1, 4, 1, 2},
         "conv2d accepts a dilated kernel as long as the input");
+  auto matmuls = [](const TensorPtr &root) {
+    std::vector<const Tensor *> todo{root.get()};
+    std::set<const Tensor *> seen;
+    int count = 0;
+    while (!todo.empty()) {
+      const Tensor *t = todo.back();
+      todo.pop_back();
+      if (!seen.insert(t).second)
+        continue;
+      count += t->op == Op::MATMUL;
+      for (const auto &s : t->src)
+        todo.push_back(s.get());
+    }
+    return count;
+  };
+  // The products [N, G, out/G, C/G, OH*OW] here are [1, 1, 4, 2, 4], 32
+  // elements, and an empty batch counts as one, as checked_numel bounds it.
+  auto empty_batch = expand(tensor(1.0f), {0, 2, 3, 3});
+  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 32)) == 0 &&
+            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 32)) == 0,
+        "conv2d multiplies by taps while its products fit the limit");
+  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 31)) == 4 &&
+            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 31)) == 4,
+        "conv2d runs one matmul per kernel position past the limit");
+  // A ResNet layer at batch 64: 1.3e10 products, past INT_MAX. Building the
+  // graph checks every tensor's element count.
+  auto resnet = nn::conv2d(expand(tensor(0.0f), {64, 512, 28, 28}),
+                           expand(tensor(0.0f), {512, 512, 3, 3}), nullptr, 1, 1);
+  check(resnet->shape == std::vector<int>{64, 512, 28, 28} && matmuls(resnet) == 9,
+        "conv2d past INT_MAX products builds by matmul");
   expect_throw([&] { nn::max_pool2d(nullptr, 2); }, "max_pool2d of null");
   expect_throw([&] { nn::avg_pool2d(reshape(image, {2, 3, 3}), 2); }, "avg_pool2d of a rank-3 input");
   expect_throw([&] { nn::max_pool2d(expand(tensor(1.0f), {1, 0, 3, 3}), 2); }, "max_pool2d with no channels");
@@ -440,6 +471,8 @@ void autograd() {
   auto bias = distinct({6}, 11, 0.01f);
   auto conv = nn::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2);
   gradcheck("conv2d", {image, kernel, bias}, sum(conv * conv));
+  conv = nn::detail::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2, 0);
+  gradcheck("conv2d by matmul", {image, kernel, bias}, sum(conv * conv));
   image = distinct({2, 4, 4, 5}, 3, 0.05f);
   auto pooled = distinct({2, 4, 3, 3}, 5, 0.05f);
   gradcheck("max_pool2d", {image}, sum(nn::max_pool2d(image, 3, 2, 1, 1, true) * pooled));
