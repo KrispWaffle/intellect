@@ -818,6 +818,12 @@ static void test_constructors() {
   expect_error<invalid_argument>([] { arange(0, 1, -1); }, "arange rejects a negative step upward");
   expect_error<overflow_error>([] { arange(2147483648.0); }, "arange rejects INT_MAX + 1 elements");
   expect_error<overflow_error>([] { arange(-1e308, 1e308); }, "arange rejects an overflowing range");
+  expect_error<overflow_error>([] { arange(0, 1e300, 1e299); },
+                               "arange rejects an element beyond float32's range");
+  expect_error<overflow_error>([] { arange(-1e39, 0, 1e38); },
+                               "arange rejects a start beyond float32's range");
+  check(holds(arange(0, 3.4e38, 1e38), {4}, {0, 1e38f, 2e38f, 3e38f}),
+        "arange keeps elements up to FLT_MAX");
 
   check(holds(eye(2), {2, 2}, {1, 0, 0, 1}), "eye(2)");
   check(holds(eye(2, 3), {2, 3}, {1, 0, 0, 0, 1, 0}), "eye(2, 3)");

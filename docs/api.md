@@ -14,8 +14,8 @@ like `tensor(shape, values)`.
   has 3 elements and `arange(1, 1.3, 0.1)` has 4, as in PyTorch. Element `i` is
   `start + i * step` computed in double and rounded once to float32. A
   nonfinite argument, a zero step, or a step pointing away from `stop` throws
-  `std::invalid_argument`. More than `INT_MAX` elements throws
-  `std::overflow_error`. `start == stop` gives an empty tensor.
+  `std::invalid_argument`. More than `INT_MAX` elements, or an element beyond
+  float32's range, throws `std::overflow_error`. `start == stop` gives an empty tensor.
 - `eye(n)` and `eye(n, m)` build an `[n, m]` matrix with 1 on the diagonal and
   +0 elsewhere.
 
