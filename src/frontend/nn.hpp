@@ -21,6 +21,7 @@ TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f);
 TensorPtr rand(std::vector<int> shape);
 // Box-Muller in double from uniform's generator. std must be nonnegative.
 TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f);
+TensorPtr randn(std::vector<int> shape);
 // fan_in is the product of every dimension but the last, as for x @ W.
 TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
 

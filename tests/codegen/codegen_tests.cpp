@@ -754,6 +754,85 @@ static void test_invalid_shapes() {
     expect_throw([&] { generate(make()); }, "shapes: rejects " + name);
 }
 
+static bool holds(const TensorPtr &t, const std::vector<int> &shape,
+                  const std::vector<float> &want) {
+  if (t->op != Op::ARRAY || t->shape != shape || t->values().size() != want.size())
+    return false;
+  for (size_t i = 0; i < want.size(); i++)
+    if (bits_of(t->values()[i]) != bits_of(want[i])) return false;
+  return true;
+}
+
+template <class E, class F>
+static void expect_error(F &&f, const std::string &what) {
+  checks++;
+  try {
+    f();
+  } catch (const E &) {
+    return;
+  } catch (const std::exception &e) {
+    failures++;
+    std::cout << "FAIL " << what << ": wrong exception type: " << e.what() << "\n";
+    return;
+  }
+  failures++;
+  std::cout << "FAIL " << what << ": no exception thrown\n";
+}
+
+static void test_constructors() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float payload_nan = bits_to_float(0x7fc12345u);
+  check(holds(ones({2, 3}), {2, 3}, std::vector<float>(6, 1.0f)), "ones fills 1");
+  check(holds(ones({}), {}, {1.0f}), "ones of rank 0 has one element");
+  check(holds(ones({0, 3}), {0, 3}, {}), "ones of an empty shape");
+  for (float value : {-0.0f, inf, -inf, payload_nan})
+    check(holds(full({2}, value), {2}, {value, value}), "full keeps the bits of its value");
+  check(holds(zeros({2}), {2}, {0.0f, 0.0f}), "zeros is +0");
+
+  check(holds(arange(4), {4}, {0, 1, 2, 3}), "arange(stop)");
+  check(holds(arange(0), {0}, {}), "arange(0) is empty");
+  check(holds(arange(2, 2), {0}, {}), "arange(start, start) is empty");
+  check(holds(arange(-1, 1, 0.5), {4}, {-1, -0.5f, 0, 0.5f}), "arange with a fractional step");
+  check(holds(arange(3, 0, -1), {3}, {3, 2, 1}), "arange counts down");
+  check(holds(arange(0, 1, 0.1), {10},
+              {0, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f}),
+        "arange(0, 1, 0.1) rounds start + i * step once, so element 9 is 0.9f");
+  check(arange(0, 0.3, 0.1)->shape == std::vector<int>{3},
+        "arange(0, 0.3, 0.1) has torch's length 3");
+  check(holds(arange(1, 1.3, 0.1), {4}, {1, 1.1f, 1.2f, 1.3f}),
+        "arange(1, 1.3, 0.1) has torch's length 4, as 0.3 / 0.1 rounds above 3");
+  check(arange(0, 0.3f, 0.1f)->shape == std::vector<int>{4},
+        "float32 arguments are exact doubles, so (0.3f - 0) / 0.1f is above 3");
+
+  using std::invalid_argument, std::overflow_error;
+  for (double bad : {double(inf), -double(inf), std::nan("")}) {
+    expect_error<invalid_argument>([&] { arange(bad); }, "arange rejects a nonfinite stop");
+    expect_error<invalid_argument>([&] { arange(bad, 1); }, "arange rejects a nonfinite start");
+    expect_error<invalid_argument>([&] { arange(0, 1, bad); }, "arange rejects a nonfinite step");
+  }
+  expect_error<invalid_argument>([] { arange(0, 1, 0); }, "arange rejects step 0");
+  expect_error<invalid_argument>([] { arange(-1); }, "arange rejects a negative stop");
+  expect_error<invalid_argument>([] { arange(0, -0.5, 1); },
+                                 "arange rejects a step pointing away from stop");
+  expect_error<invalid_argument>([] { arange(0, 1, -1); }, "arange rejects a negative step upward");
+  expect_error<overflow_error>([] { arange(2147483648.0); }, "arange rejects INT_MAX + 1 elements");
+  expect_error<overflow_error>([] { arange(-1e308, 1e308); }, "arange rejects an overflowing range");
+  expect_error<overflow_error>([] { arange(0, 1e300, 1e299); },
+                               "arange rejects an element beyond float32's range");
+  expect_error<overflow_error>([] { arange(-1e39, 0, 1e38); },
+                               "arange rejects a start beyond float32's range");
+  check(holds(arange(0, 3.4e38, 1e38), {4}, {0, 1e38f, 2e38f, 3e38f}),
+        "arange keeps elements up to FLT_MAX");
+
+  check(holds(eye(2), {2, 2}, {1, 0, 0, 1}), "eye(2)");
+  check(holds(eye(2, 3), {2, 3}, {1, 0, 0, 0, 1, 0}), "eye(2, 3)");
+  check(holds(eye(3, 1), {3, 1}, {1, 0, 0}), "eye(3, 1)");
+  check(holds(eye(0, 4), {0, 4}, {}), "eye(0, 4) is empty");
+  expect_error<invalid_argument>([] { eye(-1); }, "eye rejects a negative size");
+  expect_error<invalid_argument>([] { eye(2, -3); }, "eye rejects a negative column count");
+  expect_error<invalid_argument>([] { full({2, -1}, 1); }, "full rejects a negative dimension");
+}
+
 static void test_feature_validation() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   for (auto axes : {std::vector<int>{2}, std::vector<int>{-3},
@@ -1917,6 +1996,7 @@ int main(int argc, char **argv) {
       {"kernel_names", test_kernel_names},
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
+      {"constructors", test_constructors},
       {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"cpu_schedules", test_cpu_schedules},

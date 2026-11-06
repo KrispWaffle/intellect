@@ -93,6 +93,8 @@ TensorPtr normal(std::vector<int> shape, float mean, float std) {
   return tensor(std::move(shape), std::move(values));
 }
 
+TensorPtr randn(std::vector<int> shape) { return normal(std::move(shape)); }
+
 TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
   if (shape.size() < 2)
     throw std::invalid_argument("kaiming_uniform: shape needs at least two "
