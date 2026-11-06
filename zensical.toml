@@ -60,6 +60,8 @@ toggle.icon = "lucide/moon"
 toggle.name = "Switch to light mode"
 
 [project.markdown_extensions]
+admonition = {}
+pymdownx.details = {}
 tables = {}
 toc.permalink = true
 pymdownx.highlight = {}
