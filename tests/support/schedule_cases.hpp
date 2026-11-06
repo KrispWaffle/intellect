@@ -570,6 +570,14 @@ inline std::vector<OneOutputCase> one_output_cases() {
                     [](const Tensors &t) { return sum(transpose(t[0])); },
                     [](const Hosts &h) { return host_reduce_all(host_permute(h[0], {1, 0}), K::Sum); }},
                    true});
+  // A dropout-style loss: in-kernel random draws scale each term.
+  cases.push_back({{"one_sum_random_terms", {HostTensor{{}, {7.0f}}, random({8193})},
+                    [](const Tensors &t) { return sum(stateless_uniform(t[0], {8193}, 5) * t[1]); },
+                    [](const Hosts &h) {
+                      return host_reduce_all(
+                          host_binary('*', host_uniform(h[0].values[0], 5, {8193}), h[1]), K::Sum);
+                    }},
+                   true});
   return cases;
 }
 

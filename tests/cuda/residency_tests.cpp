@@ -538,7 +538,8 @@ static void one_output_residency() {
                            "one_sum_signed_zero","one_mean_signed_zero","one_sum_subnormal","one_mean_odd",
                            "one_mean_pow2_keepdims","one_sum_nonadjacent_keepdims","one_min_1",
                            "one_min_tie_boundary","one_max_tie_boundary","one_max_nan_boundary",
-                           "one_mean_sqrt_epilogue","one_sum_noncommutative_epilogue","one_sum_permuted"})
+                           "one_mean_sqrt_epilogue","one_sum_noncommutative_epilogue","one_sum_permuted",
+                           "one_sum_random_terms"})
     expected[name] = 1;
   std::map<std::string,size_t> ran;
   auto run = [&](const GeneratedKernel &g, const std::string &what) {
