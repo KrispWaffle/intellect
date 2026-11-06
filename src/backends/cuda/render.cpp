@@ -890,6 +890,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
+    const auto *layout = cuda_reduction_layout(s);
     if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
         (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
@@ -914,13 +915,12 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       launch.shared_bytes = 2048;
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;
-      if (!reduce || reduce->op != Op::REDUCE || (s.reduction_chunk && stage.value != reduce) ||
-          s.tile_m || s.tile_n || s.tile_k || s.output_block != 32 ||
-          (s.reduction_chunk != 0 && s.reduction_chunk != 32))
+      if (!layout || !reduce || reduce->op != Op::REDUCE || (layout->tile && stage.value != reduce) ||
+          s.tile_m || s.tile_n || s.tile_k)
         throw std::invalid_argument("CUDA: unsupported reduction schedule");
-      grid = (static_cast<uint64_t>(count) + 31) / 32;
-      launch.block_x = s.reduction_chunk ? 256 : 32;
-      launch.shared_bytes = s.reduction_chunk ? 4224 : 0; // float tile[32][33]
+      grid = layout->blocks(count);
+      launch.block_x = layout->threads;
+      launch.shared_bytes = layout->shared_bytes;
     } else if (s.kind == ScheduleKind::CudaTreeReduction) {
       const auto &reduce = stage.compute;
       int t = s.reduction_chunk;
@@ -953,7 +953,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (s.kind == ScheduleKind::CudaTreeReduction)
       scalar_stage(lin, info, scalar, launch.entry_name, text, &s);
-    else if (launch.shared_bytes)
+    else if (layout && layout->tile)
       reduction_stage(plan, info, stage, launch, text);
     else
       scalar_stage(lin, info, scalar, launch.entry_name, text);

@@ -842,12 +842,13 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::CudaReduction) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
-    if (s.output_block != 32 || (s.reduction_chunk != 0 && s.reduction_chunk != 32))
+    const auto *layout = cuda_reduction_layout(s);
+    if (!layout)
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction", s.reduction_chunk == 0);
+    validate_blocked(stage, "CUDA reduction", !layout->tile);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
-    if (s.reduction_chunk && contiguous_layout(*stage.compute).inner != 1)
+    if (layout->tile && contiguous_layout(*stage.compute).inner != 1)
       throw std::invalid_argument("staged CUDA reduction needs contiguous suffix axes");
     return;
   }

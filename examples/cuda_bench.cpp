@@ -582,9 +582,10 @@ void launched_stages(Variant &v, const std::string &name) {
     if (s.kind == ScheduleKind::Scalar &&
         (l.block_x != 256 || l.grid_x != (n + 255) / 256 || l.shared_bytes))
       throw std::runtime_error(name + ": scalar launch geometry is not canonical");
+    const auto *layout = cuda_reduction_layout(s);
     if (s.kind == ScheduleKind::CudaReduction &&
-        (l.block_x != (s.reduction_chunk ? 256u : 32u) || l.grid_x != (n + 31) / 32 ||
-         l.shared_bytes != (s.reduction_chunk ? 4224u : 0u) || l.lhs_buffer || l.rhs_buffer))
+        (!layout || l.block_x != layout->threads || l.grid_x != layout->blocks(n) ||
+         l.shared_bytes != layout->shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": reduction launch geometry is not canonical");
     if (s.kind == ScheduleKind::CudaTreeReduction &&
         (l.block_x != uint64_t(s.output_block) * s.reduction_chunk ||
