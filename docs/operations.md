@@ -304,7 +304,7 @@ and
 follow `torch.nn.functional` on `x` `[N, C, H, W]`. Each spatial argument is an
 `int` for both axes or a `{height, width}` pair, and `weight` is
 `[out, C / groups, kH, kW]`. They are expressions of `pad`, strided `slice`,
-`matmul` and elementwise operations, so they run on every backend, x86 assembly
+`sum` and elementwise operations, so they run on every backend, x86 assembly
 included, and their gradients come from those operations.
 
 - An axis of `size` gives `(size + 2 padding - dilation (kernel - 1) - 1) / stride + 1`
@@ -316,13 +316,13 @@ included, and their gradients come from those operations.
   other than `[out]`. As in PyTorch, the pools take an empty batch but reject
   an empty channel or spatial axis and padding above half the kernel. A padded
   axis holds at most 2^24 elements, the limit of `pad`.
-- `conv2d` pads `x` with +0 once. For each kernel position in row-major order,
-  one matmul multiplies the weight's taps by that position's window and sums
-  over the group's input channels from +0 in channel order. The positions'
-  results are added left to right, then the bias. Padding takes part in the
-  products, so an infinite or NaN weight that meets padding gives NaN, as an
-  explicit zero `pad` before `conv2d` would. PyTorch adds in another order, so
-  results differ from it by rounding.
+- `conv2d` pads `x` with +0 once. For each of the group's input channels, an
+  output adds that channel's `kH * kW` products of input and weight in
+  row-major kernel order, starting from the first product. It sums those
+  channel totals from +0 in channel order, then adds the bias. Padding takes
+  part in the products, so an infinite or NaN weight that meets padding gives
+  NaN, as an explicit zero `pad` before `conv2d` would. PyTorch adds in another
+  order, so results differ from it by rounding.
 - `max_pool2d` keeps each window's first maximum in row-major order, and a NaN
   takes over from any value, so a window holding NaN gives its last NaN. The
   kept element gets the gradient: the first of tied maxima and the last NaN,
@@ -338,10 +338,14 @@ included, and their gradients come from those operations.
   input never counts. That is PyTorch's float32 sum and division, so a window
   of `-0` averages to +0.
 
-`conv2d` runs as `kH * kW` matmuls, each reading its window and its weight taps
-from stages of their own, so a 3x3 convolution with a bias takes 35 stages
-forward. A pool fuses into a few stages, forward or backward: at most 11 for
-kernels up to 7x7.
+`conv2d` multiplies each kernel position's window by that position's weight
+taps with broadcasting and adds the `kH * kW` products elementwise, so its only
+reduction is one `sum` over the group's input channels. `Default` fuses the
+products into that sum, so a 3x3 convolution takes 9 stages forward, with or
+without a bias. `Baseline` first stores the products, `N * out * C / groups * OH * OW`
+floats of scratch, in a tenth stage. Those products must fit in `INT_MAX`
+elements, or `conv2d` throws `std::overflow_error`. A pool fuses into a few
+stages, forward or backward: at most 11 for kernels up to 7x7.
 
 The shared numeric cases hold every backend, x86 assembly and CUDA included, bit
 for bit to references that add in the orders above, including NaN, infinities,

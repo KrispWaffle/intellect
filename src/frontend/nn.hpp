@@ -77,8 +77,8 @@ struct Size2 {
 };
 // torch.nn.functional.conv2d with zero padding: x [N, C, H, W] and weight
 // [out, C / groups, kH, kW] give [N, out, OH, OW], with bias [out] added when
-// it is not null. Each kernel position is one matmul over the group's input
-// channels, and the positions are added in row-major order.
+// it is not null. Each input channel's kernel-position products are added in
+// row-major order, then those channel totals are summed from +0.
 TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias = nullptr,
                  Size2 stride = 1, Size2 padding = 0, Size2 dilation = 1, int groups = 1);
 // torch.nn.functional.max_pool2d and avg_pool2d over x [N, C, H, W]; without

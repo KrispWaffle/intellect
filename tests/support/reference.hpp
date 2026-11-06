@@ -485,10 +485,11 @@ struct HostAxis {
   }
 };
 
-// conv2d in intellect's documented order: for each kernel position in
-// row-major order, the group's channel products summed from +0 in channel
-// order; the positions added left to right; then the bias. Padding reads +0.
-// The axes' kernels are the weight's [kH, kW].
+// conv2d in intellect's documented order: for each of the group's input
+// channels, its kernel positions' products added in row-major order starting
+// from the first product; those channel totals summed from +0 in channel
+// order; then the bias. Padding reads +0. The axes' kernels are the weight's
+// [kH, kW].
 inline HostTensor host_conv2d(const HostTensor &x, const HostTensor &w, const HostTensor *bias,
                               const HostAxis &ah, const HostAxis &aw, int groups) {
   const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
@@ -501,21 +502,21 @@ inline HostTensor host_conv2d(const HostTensor &x, const HostTensor &w, const Ho
       for (int y = 0; y < oh; y++)
         for (int z = 0; z < ow; z++) {
           float acc = 0.0f;
-          for (int i = 0; i < ah.kernel; i++)
-            for (int j = 0; j < aw.kernel; j++) {
-              float term = 0.0f;
-              for (int k = 0; k < cg; k++) {
-                int ch = f / (o / groups) * cg + k;
+          for (int k = 0; k < cg; k++) {
+            const int ch = f / (o / groups) * cg + k;
+            float taps = 0.0f;
+            for (int i = 0; i < ah.kernel; i++)
+              for (int j = 0; j < aw.kernel; j++) {
                 int ih = y * ah.stride - ah.padding + i * ah.dilation;
                 int iw = z * aw.stride - aw.padding + j * aw.dilation;
                 float input = ih < 0 || ih >= h || iw < 0 || iw >= wd
                                   ? 0.0f
                                   : x.values[((size_t(b) * c + ch) * h + ih) * wd + iw];
-                volatile float product = w.values[((size_t(f) * cg + k) * ah.kernel + i) * aw.kernel + j] * input;
-                term = term + product;
+                volatile float product = input * w.values[((size_t(f) * cg + k) * ah.kernel + i) * aw.kernel + j];
+                taps = i == 0 && j == 0 ? product : taps + product;
               }
-              acc = i == 0 && j == 0 ? term : acc + term;
-            }
+            acc = acc + taps;
+          }
           out.values[next++] = bias ? acc + bias->values[f] : acc;
         }
   return out;
