@@ -2,6 +2,7 @@
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -194,27 +195,6 @@ std::vector<int> gather_shape(const std::vector<int> &table,
   return out;
 }
 
-std::vector<int> scatter_add_shape(const std::vector<int> &ids,
-                                   const std::vector<int> &values, int axis,
-                                   int rows) {
-  checked_numel(ids);
-  checked_numel(values);
-  size_t rank = ids.size();
-  if (axis < 0 || static_cast<size_t>(axis) + rank > values.size() ||
-      !std::equal(ids.begin(), ids.end(), values.begin() + axis))
-    throw std::invalid_argument("scatter-add values " + shape_to_str(values) +
-                                " do not hold ids " + shape_to_str(ids) +
-                                " at axis " + std::to_string(axis));
-  if (rows < 0 || rows > max_gather_rows)
-    throw std::invalid_argument("scatter-add row count " + std::to_string(rows) +
-                                " is outside [0, 2^24]");
-  std::vector<int> out(values.begin(), values.begin() + axis);
-  out.push_back(rows);
-  out.insert(out.end(), values.begin() + axis + rank, values.end());
-  checked_numel(out);
-  return out;
-}
-
 void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
                  const std::vector<int> &steps, const std::vector<int> &shape) {
   checked_numel(source);
@@ -301,8 +281,14 @@ std::shared_ptr<Tensor> arange(double start, double stop, double step) {
   if (!(count <= INT_MAX))
     throw std::overflow_error(call.str() + "element count exceeds INT_MAX");
   std::vector<float> values(static_cast<size_t>(count));
-  for (size_t i = 0; i < values.size(); i++)
-    values[i] = static_cast<float>(start + step * static_cast<double>(i));
+  for (size_t i = 0; i < values.size(); i++) {
+    const double value = start + step * static_cast<double>(i);
+    // Converting a double beyond FLT_MAX to float is undefined behavior.
+    if (!(std::abs(value) <= FLT_MAX))
+      throw std::overflow_error(call.str() + "element " + std::to_string(i) +
+                                " is beyond float32's range");
+    values[i] = static_cast<float>(value);
+  }
   return tensor({static_cast<int>(count)}, std::move(values));
 }
 std::shared_ptr<Tensor> eye(int n) { return eye(n, n); }

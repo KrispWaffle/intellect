@@ -299,12 +299,11 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
 
 // Sources a Tensor op is lowered from; 0 for leaves and unsupported ops,
 // which lower_node checks itself.
-static size_t source_count(const Tensor &t) {
-  switch (t.op) {
-  case Op::SCATTER_ADD:
-    return t.src.size() == 2 ? 2 : 3;
+static size_t source_count(Op op) {
+  switch (op) {
   case Op::WHERE:
   case Op::SCATTER:
+  case Op::SCATTER_ADD:
     return 3;
   case Op::ADD:
   case Op::SUB:
@@ -357,7 +356,7 @@ IOpPtr ComputationGraph::lower(const std::shared_ptr<Tensor> &root) {
         op_to_str(t->op) + " tensor id " + std::to_string(t->id);
     if (!resolved && !visiting.insert(t.get()).second)
       throw std::invalid_argument("Tensor graph has a cycle through " + where);
-    if (size_t n = source_count(*t); !resolved && n > 0) {
+    if (size_t n = source_count(t->op); !resolved && n > 0) {
       if (t->src.size() != n)
         throw std::invalid_argument(where + " needs " + std::to_string(n) +
                                     " sources, has " +
@@ -461,13 +460,10 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
       if (t->op == Op::GATHER) {
         node->shape = gather_shape(first, second, t->axis);
       } else {
-        if (t->axis < 0 || t->axis >= static_cast<int>(t->shape.size()))
-          throw std::invalid_argument("axis " + std::to_string(t->axis) +
-                                      " is out of range for its shape");
-        node->shape = scatter_add_shape(first, second, t->axis, t->shape[t->axis]);
-        if (node->src.size() == 3 && node->src[2]->shape != node->shape)
-          throw std::invalid_argument("table " + shape_to_str(node->src[2]->shape) +
-                                      " does not have the result's shape");
+        node->shape = node->src[2]->shape;
+        if (gather_shape(node->shape, first, t->axis) != second)
+          throw std::invalid_argument("values " + shape_to_str(second) +
+                                      " do not have the shape gather gives for these ids");
       }
     } catch (const std::invalid_argument &e) {
       throw std::invalid_argument(where + ": " + e.what());
