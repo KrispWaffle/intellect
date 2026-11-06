@@ -523,6 +523,24 @@ adds the previous chunk with `__fadd_rn`, from the same `+0` accumulator and in
 index order. Thread 0 then runs the same mean division and fused epilogue, so
 results equal `Baseline` bit for bit.
 
+Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release) with
+`kernel_analysis --cuda --require --samples 100`, 5 alternating processes per
+side, device-resident GPU medians in ms (run range in parentheses):
+
+| Case | scalar32 | staged4096 |
+|---|---:|---:|
+| loss N=512 (262,144 terms) | 1.658 (1.654–1.659) | 0.621 (0.619–0.621) |
+| loss N=256 (65,536 terms) | 0.423 (0.422–0.424) | 0.166 (0.165–0.167) |
+
+The other `kernel_analysis` workloads have no one-output sum, and their times
+did not change. Thread 0's dependent `__fadd_rn` chain sets a floor: a separate
+add-chain microbenchmark measured about 4 cycles per add, about 0.40 ms for
+262,144 terms. The staged sum stage takes 0.607 ms at N=512; the remaining
+0.2 ms has not been profiled. A
+prototype sweep of one-output losses from 64 to 65,536 terms found staging no
+slower than scalar32 beyond run-to-run spread at any size, so `Default` uses it
+at every term count.
+
 ## Explicit CUDA reduction schedules
 
 The three layouts use `ScheduleKind::CudaReduction` with zero tile fields. They
