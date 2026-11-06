@@ -102,6 +102,20 @@ def indexed_add(axis):
               forward_tolerance=4 * FLOAT32_ULP_AT_1, gradient_tolerance=0.0)
 
 
+def convolution(reference):
+    # float32 sums of up to 60 products, as the weight gradient adds one per
+    # batch element and output position.
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=8 * FLOAT32_ULP_AT_1)
+
+
+def pooling(reference, forward_tolerance):
+    # A max is exact. Gradients add the upstream values of overlapping windows
+    # in float32, and averages round a float32 sum and a division.
+    return Op(reference, forward_tolerance=forward_tolerance,
+              gradient_tolerance=2 * FLOAT32_ULP_AT_1)
+
+
 OPS = {
     "argmax": Op(lambda x: torch.argmax(x, 1), forward_tolerance=0.0, gradient_tolerance=0.0),
     "argmin": Op(lambda x: torch.argmin(x, -1), forward_tolerance=0.0, gradient_tolerance=0.0),
@@ -177,6 +191,19 @@ OPS = {
     "stack": Op(lambda a, b: torch.stack([a, b], 1), forward_tolerance=0.0, gradient_tolerance=0.0),
     "split": Op(lambda x: torch.cat(torch.split(x, 3, 1)[::-1], 1), forward_tolerance=0.0,
                 gradient_tolerance=0.0),
+    "conv2d": convolution(lambda x, w, b: F.conv2d(x, w, b, padding=1)),
+    "conv2d_stride_dilation_groups": convolution(
+        lambda x, w: F.conv2d(x, w, stride=(2, 3), padding=(1, 2), dilation=(2, 1), groups=2)),
+    "conv2d_depthwise": convolution(lambda x, w, b: F.conv2d(x, w, b, stride=2, padding=1, groups=3)),
+    "max_pool2d": pooling(lambda x: F.max_pool2d(x, 3, 2, 1), 0.0),
+    "max_pool2d_ceil_dilation": pooling(
+        lambda x: F.max_pool2d(x, (3, 2), (2, 1), 1, (1, 2), ceil_mode=True), 0.0),
+    "max_pool2d_ties": pooling(lambda x: F.max_pool2d(x, 2, 1), 0.0),
+    "avg_pool2d": pooling(lambda x: F.avg_pool2d(x, 2), 2 * FLOAT32_ULP_AT_1),
+    "avg_pool2d_ceil_exclude_pad": pooling(
+        lambda x: F.avg_pool2d(x, 3, 2, 1, ceil_mode=True, count_include_pad=False), 2 * FLOAT32_ULP_AT_1),
+    "avg_pool2d_ceil_include_pad": pooling(
+        lambda x: F.avg_pool2d(x, (3, 2), 2, (1, 0), ceil_mode=True), 2 * FLOAT32_ULP_AT_1),
 }
 
 

@@ -233,6 +233,182 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
   return x * mask;
 }
 
+namespace {
+// One spatial axis of a 2D window op. Output o reads the padded axis at
+// o * stride + j * dilation for j < kernel; the input sits at
+// [padding, padding + size).
+struct WindowAxis {
+  int size, kernel, stride, padding, dilation, out;
+  // One past the last padded position any window reads.
+  int reach() const { return (out - 1) * stride + (kernel - 1) * dilation + 1; }
+};
+
+// PyTorch's output size: the windows that fit in the padded axis, and with
+// ceil_mode one more partial window if it starts inside the input or its
+// leading padding.
+WindowAxis window_axis(const std::string &op, const std::string &axis, int size, int kernel,
+                       int stride, int padding, int dilation, bool ceil_mode) {
+  if (kernel <= 0 || stride <= 0 || dilation <= 0 || padding < 0)
+    throw std::invalid_argument(op + ": the " + axis + " kernel size, stride and dilation must be "
+                                "positive and the padding nonnegative, not " +
+                                std::to_string(kernel) + ", " + std::to_string(stride) + ", " +
+                                std::to_string(dilation) + " and " + std::to_string(padding));
+  const long long padded = static_cast<long long>(size) + 2LL * padding;
+  const long long dilated = static_cast<long long>(dilation) * (kernel - 1) + 1;
+  const long long span = padded - dilated + (ceil_mode ? stride - 1 : 0);
+  long long out = span < 0 ? 0 : span / stride + 1;
+  if (ceil_mode && out > 0 && (out - 1) * stride >= static_cast<long long>(size) + padding)
+    --out;
+  if (out < 1)
+    throw std::invalid_argument(op + ": the dilated " + axis + " kernel, " + std::to_string(dilated) +
+                                ", is larger than the padded " + axis + ", " +
+                                std::to_string(padded));
+  if (out > std::numeric_limits<int>::max())
+    throw std::invalid_argument(op + ": the output " + axis + " overflows int");
+  return {size, kernel, stride, padding, dilation, static_cast<int>(out)};
+}
+
+// x [N, C, H, W] surrounded by value, wide enough for every window.
+TensorPtr pad_windows(const TensorPtr &x, const WindowAxis &h, const WindowAxis &w, float value) {
+  auto after = [](const WindowAxis &a) { return std::max(0, a.reach() - a.padding - a.size); };
+  return pad(x, {{0, 0}, {0, 0}, {h.padding, after(h)}, {w.padding, after(w)}}, value);
+}
+
+// Kernel position (i, j) of every window: [N, C, OH, OW].
+TensorPtr window(const TensorPtr &padded, const WindowAxis &h, const WindowAxis &w, int i, int j) {
+  auto rows = slice(padded, 2, i * h.dilation, i * h.dilation + (h.out - 1) * h.stride + 1, h.stride);
+  return slice(rows, 3, j * w.dilation, j * w.dilation + (w.out - 1) * w.stride + 1, w.stride);
+}
+
+// PyTorch's checks for the 2D pools: an empty batch is fine, but not an empty
+// channel or spatial axis, and padding is at most half the kernel.
+std::pair<WindowAxis, WindowAxis> pool_axes(const std::string &op, const TensorPtr &x, Size2 kernel,
+                                            Size2 stride, Size2 padding, Size2 dilation,
+                                            bool ceil_mode) {
+  if (!x)
+    throw std::invalid_argument(op + ": input is null");
+  if (x->shape.size() != 4 || x->shape[1] == 0 || x->shape[2] == 0 || x->shape[3] == 0)
+    throw std::invalid_argument(op + ": need input [N, C, H, W] with C, H and W nonzero, not " +
+                                shape_to_str(x->shape));
+  if (padding.height > kernel.height / 2 || padding.width > kernel.width / 2)
+    throw std::invalid_argument(op + ": padding must be at most half the kernel size");
+  return {window_axis(op, "height", x->shape[2], kernel.height, stride.height, padding.height,
+                      dilation.height, ceil_mode),
+          window_axis(op, "width", x->shape[3], kernel.width, stride.width, padding.width,
+                      dilation.width, ceil_mode)};
+}
+
+// How many positions of each window avg_pool2d divides by along one axis:
+// those in the input, or in the padded input with count_include_pad, but
+// never a ceil_mode window's overhang. Null when every window counts all
+// kernel positions.
+TensorPtr window_counts(const WindowAxis &a, bool count_include_pad) {
+  const int lo = count_include_pad ? 0 : a.padding;
+  const int hi = count_include_pad ? a.size + 2 * a.padding : a.padding + a.size;
+  if (lo == 0 && a.reach() <= hi)
+    return nullptr;
+  auto counted = pad(expand(tensor(1.0f), {hi - lo}), {{lo, std::max(0, a.reach() - hi)}});
+  TensorPtr count;
+  for (int j = 0; j < a.kernel; j++) {
+    auto position = slice(counted, 0, j, j + (a.out - 1) * a.stride + 1, a.stride);
+    count = count ? count + position : position;
+  }
+  return count;
+}
+} // namespace
+
+TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias, Size2 stride,
+                 Size2 padding, Size2 dilation, int groups) {
+  if (!x || !weight)
+    throw std::invalid_argument("conv2d: input and weight must not be null");
+  if (x->shape.size() != 4 || weight->shape.size() != 4)
+    throw std::invalid_argument("conv2d: need input [N, C, H, W] and weight [out, C / groups, kH, kW], "
+                                "not " + shape_to_str(x->shape) + " and " + shape_to_str(weight->shape));
+  const int out_channels = weight->shape[0], group_channels = weight->shape[1];
+  if (groups <= 0 || out_channels < groups || out_channels % groups != 0)
+    throw std::invalid_argument("conv2d: groups " + std::to_string(groups) + " must be positive and "
+                                "divide the weight's " + std::to_string(out_channels) + " outputs");
+  if (static_cast<long long>(group_channels) * groups != x->shape[1])
+    throw std::invalid_argument("conv2d: weight " + shape_to_str(weight->shape) + " with groups " +
+                                std::to_string(groups) + " needs " +
+                                std::to_string(static_cast<long long>(group_channels) * groups) +
+                                " input channels, not " + std::to_string(x->shape[1]));
+  if (bias && bias->shape != std::vector<int>{out_channels})
+    throw std::invalid_argument("conv2d: bias must be [" + std::to_string(out_channels) + "], not " +
+                                shape_to_str(bias->shape));
+  const auto h = window_axis("conv2d", "height", x->shape[2], weight->shape[2], stride.height,
+                             padding.height, dilation.height, false);
+  const auto w = window_axis("conv2d", "width", x->shape[3], weight->shape[3], stride.width,
+                             padding.width, dilation.width, false);
+  const auto padded = pad_windows(x, h, w, 0.0f);
+  const int n = x->shape[0], per_group = out_channels / groups;
+  const int positions = checked_numel({h.out, w.out});
+  // Groups are a batch axis: [G, out/G, C/G] @ [N, G, C/G, OH*OW].
+  TensorPtr y;
+  for (int i = 0; i < h.kernel; i++)
+    for (int j = 0; j < w.kernel; j++) {
+      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
+                          {groups, per_group, group_channels});
+      auto columns = reshape(window(padded, h, w, i, j), {n, groups, group_channels, positions});
+      auto term = matmul(taps, columns);
+      y = y ? y + term : term;
+    }
+  y = reshape(y, {n, out_channels, h.out, w.out});
+  return bias ? y + reshape(bias, {out_channels, 1, 1}) : y;
+}
+
+TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size) {
+  return max_pool2d(x, kernel_size, kernel_size);
+}
+
+TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 padding,
+                     Size2 dilation, bool ceil_mode) {
+  const auto [h, w] = pool_axes("max_pool2d", x, kernel_size, stride, padding, dilation, ceil_mode);
+  const auto padded = pad_windows(x, h, w, -std::numeric_limits<float>::infinity());
+  std::vector<TensorPtr> windows;
+  for (int i = 0; i < h.kernel; i++)
+    for (int j = 0; j < w.kernel; j++)
+      windows.push_back(window(padded, h, w, i, j));
+  // The kernel position each window keeps, by PyTorch's rule: a greater value
+  // or a NaN takes over, so the first of tied maxima and the last NaN win.
+  TensorPtr top = windows[0], chosen = tensor(0.0f);
+  for (size_t k = 1; k < windows.size(); k++) {
+    const auto &v = windows[k];
+    auto takes = where(equal(v, v), less(top, v), tensor(1.0f));
+    top = where(takes, v, top);
+    chosen = where(takes, tensor(static_cast<float>(k)), chosen);
+  }
+  // Selecting by position sends the gradient to the chosen element alone.
+  // The other positions add -0, which keeps its bits.
+  TensorPtr y;
+  for (size_t k = 0; k < windows.size(); k++) {
+    auto pick = where(equal(chosen, tensor(static_cast<float>(k))), windows[k], tensor(-0.0f));
+    y = y ? y + pick : pick;
+  }
+  return y;
+}
+
+TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size) {
+  return avg_pool2d(x, kernel_size, kernel_size);
+}
+
+TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 padding,
+                     bool ceil_mode, bool count_include_pad) {
+  const auto [h, w] = pool_axes("avg_pool2d", x, kernel_size, stride, padding, 1, ceil_mode);
+  const auto padded = pad_windows(x, h, w, 0.0f);
+  // From +0, as PyTorch's kernel sums, so a window of -0 averages to +0.
+  TensorPtr total = tensor(0.0f);
+  for (int i = 0; i < h.kernel; i++)
+    for (int j = 0; j < w.kernel; j++)
+      total = total + window(padded, h, w, i, j);
+  auto rows = window_counts(h, count_include_pad), columns = window_counts(w, count_include_pad);
+  if (!rows && !columns)
+    return total / tensor(static_cast<float>(static_cast<long long>(h.kernel) * w.kernel));
+  rows = rows ? reshape(rows, {h.out, 1}) : tensor(static_cast<float>(h.kernel));
+  columns = columns ? columns : tensor(static_cast<float>(w.kernel));
+  return total / (rows * columns);
+}
+
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels) {
   if (!logits || !labels)

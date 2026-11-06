@@ -67,6 +67,30 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
 // x * 0, and p = 0 or !training returns x. p outside [0, 1] throws
 // std::invalid_argument.
 TensorPtr dropout(const TensorPtr &x, float p = 0.5f, bool training = true);
+
+// A spatial argument of conv2d and the 2D pools, as PyTorch's int or pair: one
+// value for both axes, or {height, width}.
+struct Size2 {
+  Size2(int both) : height(both), width(both) {}
+  Size2(int height, int width) : height(height), width(width) {}
+  int height, width;
+};
+// torch.nn.functional.conv2d with zero padding: x [N, C, H, W] and weight
+// [out, C / groups, kH, kW] give [N, out, OH, OW], with bias [out] added when
+// it is not null. Each kernel position is one matmul over the group's input
+// channels, and the positions are added in row-major order.
+TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias = nullptr,
+                 Size2 stride = 1, Size2 padding = 0, Size2 dilation = 1, int groups = 1);
+// torch.nn.functional.max_pool2d and avg_pool2d over x [N, C, H, W]; without
+// stride, the stride is kernel_size. Padding is at most half the kernel.
+// max_pool2d keeps a window's first maximum and gives it the gradient, as
+// PyTorch does, and a NaN in the window gives NaN.
+TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size);
+TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 padding = 0,
+                     Size2 dilation = 1, bool ceil_mode = false);
+TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size);
+TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 padding = 0,
+                     bool ceil_mode = false, bool count_include_pad = true);
 // labels [N] hold class indices as floats.
 TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
                                           const TensorPtr &labels);
