@@ -61,11 +61,11 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
 TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                    const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
 // torch.nn.functional.dropout. In training with 0 < p < 1 it is x * mask,
-// where mask is a new ARRAY of x's shape holding 0 with probability p and
-// 1 / (1 - p) otherwise, drawn from the manual_seed generator. The mask's
-// resample draws again, so optimizer steps mask each call anew. p = 1 gives
-// x * 0, and p = 0 or !training returns x. p outside [0, 1] throws
-// std::invalid_argument.
+// where mask is 0 where stateless_uniform(seed, x's shape, stream) < p and
+// 1 / (1 - p) elsewhere. The kernel computes it. stream is drawn from the
+// manual_seed generator, and seed is a new one-element ARRAY whose resample
+// advances it, so optimizer steps mask each call anew. p = 1 gives x * 0, and
+// p = 0 or !training returns x. p outside [0, 1] throws std::invalid_argument.
 TensorPtr dropout(const TensorPtr &x, float p = 0.5f, bool training = true);
 
 // A spatial argument of conv2d and the 2D pools, as PyTorch's int or pair: one

@@ -705,5 +705,32 @@ inline HostTensor host_uniform(float seed, uint32_t stream, std::vector<int> sha
   return t;
 }
 
+// The RAND tensors an expression reads.
+inline std::vector<std::shared_ptr<Tensor>> host_draws(const std::shared_ptr<Tensor> &root) {
+  std::vector<std::shared_ptr<Tensor>> found, pending{root};
+  std::vector<const Tensor *> seen;
+  while (!pending.empty()) {
+    auto node = std::move(pending.back());
+    pending.pop_back();
+    if (std::find(seen.begin(), seen.end(), node.get()) != seen.end())
+      continue;
+    seen.push_back(node.get());
+    if (node->op == Op::RAND)
+      found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
+// nn::dropout(x, p)'s mask for the draw it reads, at the seed's current value:
+// 0 where the draw is below p, else PyTorch's float32 1 / (1 - p).
+inline std::vector<float> host_dropout_mask(const Tensor &draw, float p) {
+  const float seed = draw.src.at(0)->values()[0];
+  const float scale = 1.0f / static_cast<float>(1.0 - p);
+  std::vector<float> mask(host_count(draw.shape));
+  for (size_t i = 0; i < mask.size(); i++)
+    mask[i] = host_uniform_at(seed, draw.stream, static_cast<uint32_t>(i)) < p ? 0.0f : scale;
+  return mask;
+}
 
 #endif

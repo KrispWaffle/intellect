@@ -184,7 +184,9 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 losses and optimizers on top. `frontend/module.hpp` adds modules such as
 `nn::Linear`, `nn::Conv2d`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
 `nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
-like `torch.nn.Module` and switch dropout off with `eval()`. This trains a two-layer MLP like the one in
+like `torch.nn.Module` and switch dropout off with `eval()`. Dropout draws its
+masks inside the compiled kernels, so a training step refills one seed value
+instead of a mask. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
 
 ```cpp

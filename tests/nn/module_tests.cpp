@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "support/check.hpp"
+#include "support/reference.hpp"
 #include <bit>
 #include <cfloat>
 #include <cmath>
@@ -532,7 +533,14 @@ void dropout_values() {
   const auto many = tensor({n}, values);
   for (const float p : {0.3f, 0.5f, 0.75f}) {
     nn::manual_seed(17);
-    const auto y = Kernel::compile(nn::dropout(many, p), options).run();
+    const auto dropout = nn::dropout(many, p);
+    const auto y = Kernel::compile(dropout, options).run();
+    const auto mask = host_dropout_mask(*host_draws(dropout).at(0), p);
+    bool reference = true;
+    for (int i = 0; i < n; ++i)
+      reference = reference && std::bit_cast<std::uint32_t>(y[i]) ==
+                                   std::bit_cast<std::uint32_t>(values[i] * mask[i]);
+    check(reference, "dropout with p " + std::to_string(p) + " is x times its stateless_uniform mask");
     int dropped = 0;
     double worst = 0;
     bool exact = true;
@@ -569,7 +577,7 @@ void dropout_values() {
   check(keys(net.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "3.bias", "3.weight"},
         "Dropout has no parameters but takes its Sequential index, as in PyTorch");
   const auto input = tensor({2, 4}, {1, -2, 0.5f, 3, -1, 0.25f, 2, -0.5f});
-  check(resampled(net.forward(input)).size() == 1, "a training-mode Sequential masks its Dropout layer");
+  check(host_draws(net.forward(input)).size() == 1, "a training-mode Sequential masks its Dropout layer");
   net.eval();
   check(!dropout->is_training(), "Sequential's eval() reaches its Dropout layer");
   same_bits(Kernel::compile(net.forward(input), options).run(),
@@ -590,8 +598,9 @@ DropoutRun dropout_steps(bool resident, int accumulation) {
   for (int i = 0; i < 64; ++i) expected[i] = static_cast<float>(i + 1);
   const auto w = tensor({64}, expected);
   const auto loss = sum(nn::Dropout().forward(w));
-  const auto masks = resampled(loss);
-  check(masks.size() == 1, what + ": the loss reads one mask");
+  const auto seeds = resampled(loss), draws = host_draws(loss);
+  check(seeds.size() == 1 && seeds[0]->shape.empty() && draws.size() == 1,
+        what + ": a step refills one seed value, and the loss reads one draw");
   nn::SGD sgd({w}, 1.0f);
   sgd.accumulation_steps = accumulation;
   DropoutRun run;
@@ -600,7 +609,7 @@ DropoutRun dropout_steps(bool resident, int accumulation) {
     for (int call = 1; call <= 4; ++call) {
       const float value = step();
       download();
-      const auto mask = copied(masks[0]);
+      const auto mask = host_dropout_mask(*draws[0], 0.5f);
       float total = 0;
       for (int i = 0; i < 64; ++i) {
         total += expected[i] * mask[i];
@@ -975,12 +984,12 @@ void attention_values() {
   nn::manual_seed(34);
   nn::MultiheadAttention dropped(4, 2, 0.5f);
   const auto heads = nn::normal({3, 2, 4}), keys_values = nn::normal({5, 2, 4});
-  const auto trained = resampled(dropped.forward(heads, keys_values, keys_values));
+  const auto trained = host_draws(dropped.forward(heads, keys_values, keys_values));
   check(trained.size() == 1 && trained[0]->shape == std::vector<int>{2, 2, 3, 5},
         "training-mode dropout masks the [N, heads, L, S] weights");
   nn::MultiheadAttention kept(4, 2);
   kept.load_state_dict(dropped.state_dict());
-  check(resampled(kept.forward(heads, keys_values, keys_values)).empty(), "dropout 0 draws no mask");
+  check(host_draws(kept.forward(heads, keys_values, keys_values)).empty(), "dropout 0 draws no mask");
   dropped.eval();
   check(!dropped.out_proj->is_training(), "eval() reaches out_proj");
   same_bits(run(dropped.forward(heads, keys_values, keys_values)), run(kept.forward(heads, keys_values, keys_values)),
@@ -989,10 +998,11 @@ void attention_values() {
   const auto loss = sum(dropped.forward(heads, keys_values, keys_values));
   nn::SGD sgd(dropped.parameters(), 0.01f);
   auto step = sgd.compile(loss, options);
+  const auto draw = host_draws(loss).at(0);
   step();
-  const auto first_mask = copied(resampled(loss)[0]);
+  const auto first_mask = host_dropout_mask(*draw, 0.5f);
   step();
-  check(copied(resampled(loss)[0]) != first_mask, "each optimizer step draws a new attention mask");
+  check(host_dropout_mask(*draw, 0.5f) != first_mask, "each optimizer step draws a new attention mask");
 
   rejects_exactly<std::invalid_argument>([&] { mean.forward(nullptr, values, values); }, "a null query",
                                          "MultiheadAttention:");
@@ -1578,11 +1588,12 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
     std::copy(all_x.begin() + step * rows * 4, all_x.begin() + (step + 1) * rows * 4, x->values().begin());
     std::copy(all_y.begin() + step * rows, all_y.begin() + (step + 1) * rows, y->values().begin());
   };
-  auto mask_of = [](const TensorPtr &root) {
-    const auto masks = resampled(root);
-    check(masks.size() == 1, "the model reads one dropout mask");
-    return masks[0];
+  auto draw_of = [](const TensorPtr &root) {
+    const auto draws = host_draws(root);
+    check(draws.size() == 1, "the model reads one dropout mask");
+    return draws[0];
   };
+  auto mask_of = [p](const TensorPtr &draw) { return tensor(draw->shape, host_dropout_mask(*draw, p)); };
   auto computed = [](const TensorPtr &value) {
     return tensor(value->shape, Kernel::compile(value, options).run());
   };
@@ -1590,8 +1601,7 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   feed(0);
   const auto logits = model.forward(x);
   const auto loss = nn::sparse_categorical_crossentropy(logits, y);
-  const auto mask = mask_of(logits);
-  nn::StateDict forward{{"logits", computed(logits)}, {"mask", tensor(mask->shape, copied(mask))}};
+  nn::StateDict forward{{"logits", computed(logits)}, {"mask", mask_of(draw_of(logits))}};
   const auto named = model.named_parameters();
   const auto grads = gradients(loss, model.parameters());
   for (size_t i = 0; i < named.size(); ++i)
@@ -1601,14 +1611,14 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   for (const bool resident : {false, true}) {
     model.load_state_dict(initial);
     const auto step_loss = nn::sparse_categorical_crossentropy(model.forward(x), y);
-    const auto step_mask = mask_of(step_loss);
+    const auto step_draw = draw_of(step_loss);
     nn::SGD sgd(model.parameters(), lr);
     std::vector<float> losses, masks;
     auto train = [&](auto &step) {
       for (int k = 0; k < steps; ++k) {
         feed(k);
         losses.push_back(step());
-        const auto used = copied(step_mask);
+        const auto used = host_dropout_mask(*step_draw, p);
         masks.insert(masks.end(), used.begin(), used.end());
       }
     };
@@ -1637,8 +1647,7 @@ void dropout_worker(const fs::path &dir, float p, float lr, int steps) {
   const auto in = nn::load(dir / "attention.in.safetensors");
   const auto input = in.at("input");
   const auto attended = attention.forward(input, input, input);
-  const auto weights_mask = mask_of(attended);
-  nn::StateDict result{{"output", computed(attended)}, {"mask", tensor(weights_mask->shape, copied(weights_mask))}};
+  nn::StateDict result{{"output", computed(attended)}, {"mask", mask_of(draw_of(attended))}};
   auto wanted = attention.named_parameters();
   wanted.emplace_back("input", input);
   std::vector<TensorPtr> targets;
