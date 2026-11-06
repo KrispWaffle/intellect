@@ -1,0 +1,15 @@
+/* Changelog releases take the theme's link color, so they follow the indigo
+   palette in light and dark mode instead of an admonition type's own color. */
+.md-typeset details.release {
+  background-color: color-mix(in srgb, var(--md-typeset-a-color) 8%, transparent);
+}
+
+.md-typeset .release > summary::before {
+  background-color: var(--md-typeset-a-color);
+  -webkit-mask-image: var(--md-admonition-icon--abstract);
+  mask-image: var(--md-admonition-icon--abstract);
+}
+
+.md-typeset .release > summary::after {
+  color: var(--md-typeset-a-color);
+}

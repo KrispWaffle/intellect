@@ -10,10 +10,11 @@ Notable changes to intellect, newest release first. Versions follow
 the public API. Links in parentheses point to the pull requests.
 
 Select a release to expand or collapse it. To record a release, raise `VERSION` in
-the root `CMakeLists.txt`, add its block above the previous one with `???+` so it
-starts open, and change the previous block to `???` so it starts collapsed.
+the root `CMakeLists.txt` and add a `???+ release "<version> - <date>"` block above
+the previous one, so it starts open. Then change the previous block's `???+` to
+`???`, so it starts collapsed.
 
-???+ abstract "0.2.0 - 2026-11-05"
+???+ release "0.2.0 - 2026-11-05"
 
     ### Breaking changes
 
@@ -77,6 +78,6 @@ starts open, and change the previous block to `???` so it starts collapsed.
       runs in two shards. ([#48](https://github.com/KrispWaffle/intellect/pull/48)) The CUDA workflow no longer repeats its schedule
       checks. ([#59](https://github.com/KrispWaffle/intellect/pull/59))
 
-??? abstract "0.1.0 - 2026-11-02"
+??? release "0.1.0 - 2026-11-02"
 
     First versioned release. Adds `intellect --version`.
