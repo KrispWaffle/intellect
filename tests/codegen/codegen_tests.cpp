@@ -381,8 +381,9 @@ static bool check_bindings(const NumericCase &c, const HostTensor &expected,
         found = true;
       }
     }
-    check(found, tag + ": binding " + std::to_string(i) +
-                     " is not one of the case inputs");
+    // An array that an op builds, such as argmax's positions, is an input too.
+    check(found || (b.input && b.input->shape == b.shape),
+          tag + ": binding " + std::to_string(i) + " is neither a case input nor an array");
   }
   for (size_t j = 0; j < inputs.size(); j++)
     check(seen[j] == 1, tag + ": input " + std::to_string(j) + " bound " +
@@ -451,10 +452,10 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     const auto &binding = k.bindings[i];
     std::string bit = "0";
     if (binding.role == BufferRole::Input) {
-      size_t j = 0;
-      while (binding.input.get() != inputs[j].get()) j++;
+      const float *values = std::get<float *>(binding.input->data);
       bit = "i" + std::to_string(i);
-      b << "    static const uint32_t " << bit << "[] = " << hex_list(c.inputs[j].values) << ";\n";
+      b << "    static const uint32_t " << bit << "[] = "
+        << hex_list({values, values + binding.numel}) << ";\n";
     }
     bit_names.push_back(bit);
     b << "    static float b" << i << "[" << binding.numel + 2 << "];\n";
