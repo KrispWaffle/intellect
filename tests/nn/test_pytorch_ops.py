@@ -78,7 +78,23 @@ def constant_rows(reference):
               gradient_tolerance=FLOAT32_ULP_AT_1 / math.sqrt(1e-5))
 
 
+def running_sum(reference):
+    # intellect adds in float32 from the first element; the gradient adds the
+    # upstream gradient in ascending order where PyTorch's runs from the end.
+    # Partial sums stay below 4, so each of a row's at most 7 float32
+    # additions rounds by at most half of 2^-22.
+    return Op(reference, forward_tolerance=8 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=8 * FLOAT32_ULP_AT_1)
+
+
 OPS = {
+    "argmax": Op(lambda x: torch.argmax(x, 1), forward_tolerance=0.0, gradient_tolerance=0.0),
+    "argmin": Op(lambda x: torch.argmin(x, -1), forward_tolerance=0.0, gradient_tolerance=0.0),
+    "argmax_axis0_keepdims": Op(lambda x: torch.argmax(x, 0, keepdim=True),
+                                forward_tolerance=0.0, gradient_tolerance=0.0),
+    "cumsum": running_sum(lambda x: torch.cumsum(x, 1)),
+    "cumsum_axis0": running_sum(lambda x: torch.cumsum(x, 0)),
+    "cumsum_edges": running_sum(lambda x: torch.cumsum(x, -1)),
     "gather": Op(lambda table, ids: take(table, ids, 0),
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
     "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
@@ -174,7 +190,8 @@ def main():
         out = reference(*inputs)
         forward = max_error(case["forward"], out.detach())
         upstream = torch.tensor(case["upstream"], dtype=torch.float64).reshape(out.shape)
-        (out * upstream).sum().backward()
+        if out.requires_grad:
+            (out * upstream).sum().backward()
         wanted = [x for x in inputs if x.requires_grad]
         if len(wanted) != len(case["gradients"]):
             failures.append(f"{case['name']}: {len(case['gradients'])} gradients for "

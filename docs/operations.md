@@ -72,6 +72,36 @@ an empty domain. Empty axes remain identity operations. Min/max start with the
 first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
+## Argmax, argmin and cumsum
+
+`argmax(x, axis, keepdims = false)` and `argmin` return the index of the first
+maximum (minimum) along `axis` as float32 values, like gather ids, so
+`argmax(logits, -1)` gives greedy predictions. As in PyTorch, NaN counts as
+both the maximum and the minimum, so a row holding NaN gives the index of its
+first NaN. `-0` and `+0` tie, so the first of them wins, and a row of `-inf`
+gives 0. An empty axis throws, as in PyTorch, and so does an axis longer than
+2^24, beyond which float32 cannot represent every index. The result has no
+gradient. Each is `min(where(hit, positions, inf), axis)`, where `hit` marks the
+elements equal to the row's `max` (`min`), or its NaNs when that is NaN, so it
+reduces each row twice.
+
+`cumsum(x, axis)` returns running sums: element `i` along `axis` is
+`x[0] + ... + x[i]`, added in ascending order in float32 from +0, like `sum`.
+So `cumsum` of `[-0]` is `+0`, as in PyTorch, and once a NaN or `inf + -inf`
+appears every later sum in the row is NaN. PyTorch's CPU kernel accumulates
+float32 in double, so its results can differ by rounding. The gradient at `j`
+adds the upstream gradient at positions `j` to the end of the axis in ascending
+order from +0, where PyTorch adds from the end. `cumsum` sums `n` copies of
+each row, masked to `-0` past position `i`, which is exact because
+`x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
+additions, and the masked copies, `n` times the input's element count, must fit
+in `INT_MAX` elements. `Baseline` stores those copies as scratch before summing
+them; `Default` sums them as it builds them. Like other sums, it may
+reassociate only under CUDA `Fast`.
+
+Each of the three builds `arange(n)` on the host, so its kernel takes the
+positions as one extra input binding.
+
 ## Math and comparisons
 
 `exp`, `log`, `tanh`, `erf`, `sin`, `cos`, `sqrt`, `abs`, `relu`, `clamp` and
