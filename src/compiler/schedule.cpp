@@ -15,9 +15,15 @@ bool is_leaf(const IOp &node) {
 
 // RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
-  return node.op == Op::MATMUL || node.op == Op::GATHER ||
-         node.op == Op::SCATTER_ADD ||
+  return node.op == Op::MATMUL || has_axis(node.op) ||
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
+}
+
+// A gather or scatter stage is always scalar and reads each operand element
+// through Linearizer::read, so a broadcast constant operand needs no buffer.
+// Matmul and reduction schedules address their operand buffers directly.
+bool inline_operand(const IOp &compute, const IOp &operand) {
+  return has_axis(compute.op) && broadcast_constant(operand);
 }
 
 bool is_movement(const IOp &node) {
@@ -105,6 +111,8 @@ void validate_node(const IOp &node, const std::string &where) {
     arity = 1;
     break;
   case Op::WHERE:
+  case Op::SCATTER:
+  case Op::SCATTER_ADD:
     arity = 3;
     break;
   case Op::ADD:
@@ -118,15 +126,14 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::POW:
   case Op::MATMUL:
   case Op::GATHER:
-  case Op::SCATTER_ADD:
     break;
   default:
     throw std::invalid_argument("unsupported op in " + where +
                                 "; kernels support ARRAY, CONST, ADD, SUB, "
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
-                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER "
-                                "and SCATTER_ADD");
+                                "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, GATHER, "
+                                "SCATTER and SCATTER_ADD");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -150,11 +157,11 @@ void validate_result(const IOp &node, const std::string &where) {
       expect = matmul_shape(node.src[0]->shape, node.src[1]->shape);
     } else if (node.op == Op::GATHER) {
       expect = gather_shape(node.src[0]->shape, node.src[1]->shape, node.axis);
-    } else if (node.op == Op::SCATTER_ADD) {
-      if (node.axis < 0 || node.axis >= static_cast<int>(node.shape.size()))
-        throw std::invalid_argument("axis is out of range for its shape");
-      expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
-                                 node.shape[node.axis]);
+    } else if (node.op == Op::SCATTER || node.op == Op::SCATTER_ADD) {
+      if (gather_shape(node.src[2]->shape, node.src[0]->shape, node.axis) !=
+          node.src[1]->shape)
+        throw std::invalid_argument("values do not have the shape gather gives for these ids");
+      expect = node.src[2]->shape;
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
                node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
@@ -320,8 +327,9 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
-      auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
-      if (!fresh && (own || entry->second != stage))
+      const bool separate = own && !inline_operand(*node, *s);
+      auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
+      if (!fresh && (separate || entry->second != stage))
         entry->second = s.get();
     }
   }
@@ -429,9 +437,14 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
     if ((node->op == Op::MATMUL && node->src[0]->shape.back() == 0) ||
         (node->op == Op::REDUCE &&
          reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
-        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
-        (node->op == Op::SCATTER_ADD && checked_numel(node->src[0]->shape) == 0))
+        (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0))
       continue;
+    // With no ids, a scatter reads only its table.
+    if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
+        checked_numel(node->src[0]->shape) == 0) {
+      stack.push_back(node->src[2]);
+      continue;
+    }
     for (const auto &s : node->src)
       stack.push_back(s);
   }
@@ -688,9 +701,8 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
     return select_reduction(stage, mode, reason);
-  if (stage.compute && (stage.compute->op == Op::GATHER ||
-                        stage.compute->op == Op::SCATTER_ADD)) {
-    reason = "scalar gather or scatter-add stage";
+  if (stage.compute && has_axis(stage.compute->op)) {
+    reason = "scalar gather or scatter stage";
     return {};
   }
   if (!stage.compute || stage.compute->op != Op::MATMUL) {
@@ -1130,6 +1142,10 @@ StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
   return *view;
 }
 
+bool broadcast_constant(const IOp &node) {
+  return node.op == Op::EXPAND && node.src[0]->op == Op::CONST;
+}
+
 std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roots) {
   return validate_graph(roots).order;
 }
@@ -1311,7 +1327,8 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (stage.compute) {
       for (const auto &s : stage.compute->src) {
         if (!is_leaf(*s) && !produced.count(s.get()) &&
-            !prologues.count(stage.compute.get()) && !views.count(s.get()))
+            !prologues.count(stage.compute.get()) && !views.count(s.get()) &&
+            !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
       // These forced schedules address the compute operand buffer directly.

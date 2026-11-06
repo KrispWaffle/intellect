@@ -357,10 +357,15 @@ NaN, as in PyTorch. A negative base gives the exponent a NaN gradient, since
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
 and the ids get zero gradient (see [gather](operations.md#gather)). That
-table gradient is a `SCATTER_ADD` node, which `gradients()` cannot
-differentiate again. `argmax` and `argmin` are detached and have no gradient.
-`cumsum` sends position `j` the sum of the upstream gradient from `j` to the
-end of the axis, added in ascending order (see
+table gradient is a `scatter_add` into a +0 table, which `gradients()`
+can differentiate again. `scatter` and `scatter_add` have the gradients of
+PyTorch's `index_copy` and `index_add`, which they generalize to ids of any
+shape; there is no elementwise `torch.scatter`. The table gets the upstream
+gradient, with the rows that `scatter` overwrote set to +0, and each position's
+values get the gradient of the row its id names, or +0 for an invalid id (see
+[scatter](operations.md#scatter)). `argmax` and `argmin` are detached and have
+no gradient. `cumsum` sends position `j` the sum of the upstream gradient from
+`j` to the end of the axis, added in ascending order (see
 [cumsum](operations.md#argmax-argmin-and-cumsum)).
 
 `detach(x)` (or `x->detach()`) is a forward identity that stops gradients at

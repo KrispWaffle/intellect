@@ -53,6 +53,16 @@ int main() {
         auto r = sum(input({2, 3}), {1});
         return r + r;
       }, {2, 8}, {2, 8}, Op::REDUCE},
+      // The upstream gradient and scatter's +0 values are broadcast constants,
+      // which a gather or scatter stage reads without a buffer.
+      {"scatter_table_gradient", [] {
+        auto table = input({4, 3});
+        return gradients(sum(scatter(table, input({2}), input({2, 3}))), {table})[0];
+      }, {1, 0}, {1, 0}, Op::ARRAY},
+      {"gather_table_gradient", [] {
+        auto table = input({4, 3});
+        return gradients(sum(gather(table, input({2}))), {table})[0];
+      }, {1, 0}, {1, 0}, Op::ARRAY},
     };
     for (const auto &c : cases) {
       for (auto backend : {genType::C, genType::ASM, genType::LLVM, genType::CUDA}) {

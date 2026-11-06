@@ -31,7 +31,7 @@ public:
   std::vector<StageDescriptor> stage_specs;
 
   // Fuses elementwise chains and index remaps (reshape, permute); materializes
-  // reductions, matmuls, gathers, scatter-adds and shared stage inputs in
+  // reductions, matmuls, gathers, scatters and shared stage inputs in
   // scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
@@ -93,7 +93,7 @@ private:
   IOpPtr emit_reduce(const IOpPtr &node);
   IOpPtr emit_matmul(const IOpPtr &node);
   IOpPtr emit_gather(const IOpPtr &node);
-  IOpPtr emit_scatter_add(const IOpPtr &node);
+  IOpPtr emit_scatter(const IOpPtr &node);
   bool stored(const IOpPtr &node) const;
   void swap_context(IndexContext &context) noexcept;
   void enter(std::vector<int> shape, IOpPtr index);

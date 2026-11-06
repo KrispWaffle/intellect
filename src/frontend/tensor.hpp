@@ -58,14 +58,22 @@ enum class Op {
   INDEX,
   ITOF,
   GATHER,
+  // Sources {ids, values, table}: adds the values into the table rows their
+  // ids name.
   SCATTER_ADD,
   ABS,
   TANH,
   ERF,
   POW,
   SIN,
-  COS
+  COS,
+  // Sources {ids, values, table}: overwrites the table rows the ids name.
+  SCATTER
 };
+// The ops whose `axis` names the table axis their ids index.
+constexpr bool has_axis(Op op) {
+  return op == Op::GATHER || op == Op::SCATTER || op == Op::SCATTER_ADD;
+}
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
 // unique); lowering re-normalizes and re-checks them since the field is public.
@@ -97,7 +105,7 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   ReduceSpec reduction; // REDUCE only
   // PERMUTE only
   std::vector<int> permutation;
-  // GATHER and SCATTER_ADD only: the table axis the ids index.
+  // GATHER, SCATTER and SCATTER_ADD only: the table axis the ids index.
   int axis = 0;
   // ARRAY only: refills the values once per optimizer step call, before the
   // call runs, so a random input such as a dropout mask is drawn again for
@@ -204,11 +212,6 @@ constexpr int max_gather_rows = 1 << 24;
 // axis is out of range or the table has more than max_gather_rows rows on it.
 std::vector<int> gather_shape(const std::vector<int> &table,
                               const std::vector<int> &ids, int axis);
-// The shape of gather's table gradient: values[:axis] + [rows] +
-// values[axis+rank(ids):], where values[axis:axis+rank(ids)] must equal ids.
-std::vector<int> scatter_add_shape(const std::vector<int> &ids,
-                                   const std::vector<int> &values, int axis,
-                                   int rows);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);
@@ -274,6 +277,18 @@ std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
 // that is not an integer in [0, rows) gives a row of quiet NaN.
 std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
+// gather's inverses, torch.index_copy and torch.index_add for ids of any
+// shape: table with the values written into the rows the ids name. values has
+// gather(table, ids, axis)'s shape. Positions apply in row-major order over
+// ids, so with repeated ids the last value wins in scatter, and scatter_add
+// adds each to the table element in turn. An id that is not an integer in
+// [0, rows) writes nothing.
+std::shared_ptr<Tensor> scatter(const std::shared_ptr<Tensor> &table,
+                                const std::shared_ptr<Tensor> &ids,
+                                const std::shared_ptr<Tensor> &values, int axis = 0);
+std::shared_ptr<Tensor> scatter_add(const std::shared_ptr<Tensor> &table,
+                                    const std::shared_ptr<Tensor> &ids,
+                                    const std::shared_ptr<Tensor> &values, int axis = 0);
 // The float index of the first maximum (minimum) along axis, with no gradient.
 // As in PyTorch, NaN counts as the maximum (minimum) and signed zeros tie.
 // Throws when the axis is empty or longer than max_gather_rows.

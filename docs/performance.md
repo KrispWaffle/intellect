@@ -114,7 +114,7 @@ stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=16x16x16 comput
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
-gather or scatter-add (different from `value` only when fused; empty for a CUDA
+gather or scatter (different from `value` only when fused; empty for a CUDA
 row group, which evaluates its reductions itself), the destination buffer, the exact
 sorted buffers it reads, its `StageSchedule` and a `reason`. The reason says
 why a stage is scalar:
@@ -123,7 +123,7 @@ why a stage is scalar:
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
 | `scalar elementwise or reduction stage` | not a matmul stage |
-| `scalar gather or scatter-add stage` | a gather or its table gradient |
+| `scalar gather or scatter stage` | a gather, a scatter or a gather's table gradient |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -266,7 +266,7 @@ legality for selection, validation and rendering alike:
   `cuda_row_max_columns` bound an unmeasured envelope around them.
 - Every other value the stage computes is unary, binary, a comparison or
   `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
-  reduction, matmul, gather or scatter-add inside the stage ends the group.
+  reduction, matmul, gather or scatter inside the stage ends the group.
 - The group reads inputs, constants, stored values, and `reshape` or `permute`
   views of inputs or stored values, at any broadcast shape. A row group
   therefore reads only its own row of anything it computes.

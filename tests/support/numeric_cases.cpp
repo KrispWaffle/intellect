@@ -48,6 +48,7 @@ static void composed_cases(std::vector<NumericCase> &cases);
 static void movement_cases(std::vector<NumericCase> &cases);
 static void random_cases(std::vector<NumericCase> &cases);
 static void gather_cases(std::vector<NumericCase> &cases);
+static void scatter_cases(std::vector<NumericCase> &cases);
 static void math_library_cases(std::vector<NumericCase> &cases);
 static void softmax_cases(std::vector<NumericCase> &cases);
 static void activation_cases(std::vector<NumericCase> &cases);
@@ -434,6 +435,7 @@ std::vector<NumericCase> numeric_cases() {
   movement_cases(cases);
   random_cases(cases);
   gather_cases(cases);
+  scatter_cases(cases);
   math_library_cases(cases);
   softmax_cases(cases);
   activation_cases(cases);
@@ -1022,6 +1024,133 @@ static void gather_cases(std::vector<NumericCase> &cases) {
   add("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}}, lookup(0), lookup_ref(0));
   add("grad_empty_table", {{{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}},
       table_grad({0, 3}, 0), table_grad_ref(0, 0));
+}
+
+static void scatter_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float tiny = bits_to_float(0x00000005);
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref)});
+  };
+  auto both = [&](const std::string &suffix, Hosts inputs, int axis, int host_axis) {
+    for (bool accumulate : {false, true})
+      add((accumulate ? "scatter_add_" : "scatter_") + suffix, inputs,
+          [=](const Tensors &t) {
+            return accumulate ? scatter_add(t[0], t[1], t[2], axis) : scatter(t[0], t[1], t[2], axis);
+          },
+          [=](const Hosts &h) { return host_scatter(h[0], h[1], h[2], host_axis, accumulate); });
+  };
+
+  // Rows 0, 2 and 4 are named more than once and rows 1 and 3 never; every
+  // other id is invalid. Row 0's middle column stays -0 under add only if it
+  // starts from the table and adds -0 twice.
+  HostTensor table{{5, 3}, {1.5f,  -0.0f, nan,
+                            inf,   -inf,  -0.0f,
+                            -2.25f, 3.0f, tiny,
+                            -0.0f, nan,   0.5f,
+                            FLT_MAX, -1.0f, 2.0f}};
+  HostTensor ids{{16}, {2.0f, 0.0f, 4.0f, 2.0f, -0.0f, nan, -1.0f, 5.0f, 2.5f, -0.5f, inf,
+                        -inf, 4.5f, 1e30f, 4.0f, 2.0f}};
+  HostTensor values{{16, 3}, {1.0f,   -0.0f, inf,
+                              0.25f,  -0.0f, 2.0f,
+                              -3.0f,  nan,   0.5f,
+                              2.0f,   -0.0f, -inf,
+                              -0.25f, -0.0f, -0.0f,
+                              nan,    inf,   -inf,
+                              9.0f,   9.0f,  9.0f,
+                              inf,    inf,   inf,
+                              nan,    nan,   nan,
+                              1.0f,   2.0f,  3.0f,
+                              4.0f,   5.0f,  6.0f,
+                              7.0f,   8.0f,  9.0f,
+                              nan,    -inf,  inf,
+                              10.0f,  11.0f, 12.0f,
+                              FLT_MAX, -0.0f, -0.0f,
+                              -0.0f,  nan,   tiny}};
+  both("rows", {table, ids, values}, 0, 0);
+
+  HostTensor cube{{2, 4, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    cube.values.push_back(i % 7 == 3 ? -0.0f : static_cast<float>(i) - 11.5f);
+  HostTensor grid{{2, 2}, {3.0f, 0.0f, nan, 3.0f}};
+  HostTensor grid_values{{2, 2, 2, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    grid_values.values.push_back(i == 5 ? -inf : i == 17 ? nan : 0.5f * static_cast<float>(i - 9));
+  both("middle_axis", {cube, grid, grid_values}, -2, 1);
+  both("last_axis", {{{3, 4}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}},
+                     {{5}, {3.0f, 0.0f, 0.0f, 2.0f, 4.0f}},
+                     {{3, 5}, {-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, -14, -15}}},
+       -1, 1);
+  both("unit_dims", {{{1, 4, 1}, {-1.0f, -0.0f, 2.0f, inf}}, {{1, 3}, {3.0f, 1.0f, 3.0f}},
+                     {{1, 1, 3, 1}, {-0.0f, 1.25f, 2.0f}}},
+       1, 1);
+  HostTensor four{{4, 3}, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, -0.0f}};
+  both("scalar_id", {four, {{}, {2.0f}}, {{3}, {-0.0f, nan, 1.0f}}}, 0, 0);
+  both("empty_ids", {four, {{0}, {}}, {{0, 3}, {}}}, 0, 0);
+  both("empty_table", {{{0, 3}, {}}, {{2}, {0.0f, -0.0f}}, {{2, 3}, {1, 2, 3, 4, 5, 6}}}, 0, 0);
+  both("empty_width", {{{4, 0}, {}}, {{3}, {1.0f, 0.0f, 3.0f}}, {{3, 0}, {}}}, 0, 0);
+  // In position order: 2^24 + 1 + 1 rounds back to 2^24, where adding the ids'
+  // sum to the table would give 2^24 + 2, and FLT_MAX + FLT_MAX overflows
+  // before -FLT_MAX could bring it back.
+  add("scatter_add_order",
+      {{{6}, {16777216.0f, -0.0f, -0.0f, 5.0f, inf, FLT_MAX}},
+       {{7}, {0.0f, 0.0f, 2.0f, 3.0f, 4.0f, 5.0f, 5.0f}},
+       {{7}, {1.0f, 1.0f, -0.0f, -5.0f, -inf, FLT_MAX, -FLT_MAX}}},
+      [](const Tensors &t) { return scatter_add(t[0], t[1], t[2]); },
+      [](const Hosts &h) { return host_scatter(h[0], h[1], h[2], 0, true); });
+  // The gradients read neither the table nor the values, so both are zeros
+  // arrays outside the case inputs; the upstream gradient has the table's shape.
+  auto grad = [](bool accumulate, bool of_table, std::vector<int> table_shape,
+                 std::vector<int> values_shape, int axis) -> Build {
+    return [=](const Tensors &t) {
+      auto unread_table = zeros(table_shape), unread_values = zeros(values_shape);
+      auto out = accumulate ? scatter_add(unread_table, t[0], unread_values, axis)
+                            : scatter(unread_table, t[0], unread_values, axis);
+      return gradients(sum(out * t[1]), {of_table ? unread_table : unread_values})[0];
+    };
+  };
+  auto values_grad_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_gather(h[1], h[0], axis, 0.0f); };
+  };
+  auto table_grad_ref = [](std::vector<int> values_shape, int axis) -> Ref {
+    return [=](const Hosts &h) {
+      HostTensor zero{values_shape, std::vector<float>(host_count(values_shape), 0.0f)};
+      return host_scatter(h[1], h[0], zero, axis, false);
+    };
+  };
+  HostTensor upstream{{5, 3}, {-0.0f, nan,   1.0f,
+                               inf,   2.0f,  -0.0f,
+                               -inf,  tiny,  3.0f,
+                               4.0f,  -5.0f, nan,
+                               6.0f,  -0.0f, FLT_MAX}};
+  add("scatter_grad_values", {ids, upstream}, grad(false, false, {5, 3}, {16, 3}, 0),
+      values_grad_ref(0));
+  add("scatter_add_grad_values", {ids, upstream}, grad(true, false, {5, 3}, {16, 3}, 0),
+      values_grad_ref(0));
+  add("scatter_grad_table", {ids, upstream}, grad(false, true, {5, 3}, {16, 3}, 0),
+      table_grad_ref({16, 3}, 0));
+  HostTensor cube_upstream{{2, 4, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    cube_upstream.values.push_back(i == 4 ? nan : i % 5 == 1 ? -0.0f : static_cast<float>(i) - 8.0f);
+  add("scatter_add_grad_values_middle_axis", {grid, cube_upstream},
+      grad(true, false, {2, 4, 3}, {2, 2, 2, 3}, -2), values_grad_ref(1));
+  add("scatter_grad_table_middle_axis", {grid, cube_upstream},
+      grad(false, true, {2, 4, 3}, {2, 2, 2, 3}, 1), table_grad_ref({2, 2, 2, 3}, 1));
+  add("scatter_grad_values_scalar_id", {{{}, {2.0f}}, four}, grad(false, false, {4, 3}, {3}, 0),
+      values_grad_ref(0));
+  // Expression operands take stages of their own, and so does the consumer.
+  add("scatter_expressions", {table, ids, values},
+      [](const Tensors &t) {
+        return scatter(t[0] * tensor(2.0f), t[1], t[2] - tensor(1.0f)) * tensor(-1.0f);
+      },
+      [](const Hosts &h) {
+        auto written = host_scatter(host_binary('*', h[0], host_scalar(2.0f)), h[1],
+                                    host_binary('-', h[2], host_scalar(1.0f)), 0, false);
+        return host_binary('*', written, host_scalar(-1.0f));
+      });
 }
 
 // f(x, upstream) in double for each element; upstream is 0 for one input.

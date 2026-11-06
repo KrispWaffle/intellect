@@ -274,18 +274,19 @@ static void verification() {
   auto table = std::make_shared<Tensor>(std::vector<int>{300,3},std::vector<float>(900,1));
   auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
   auto upstream = std::make_shared<Tensor>(std::vector<int>{7,3},std::vector<float>(21,1));
-  for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0]}) {
+  for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0],
+                             scatter(table,ids,upstream), scatter_add(table,ids,upstream)}) {
     auto k = generate(lookup,{genType::CUDA});
     const auto &last = k.launches.back();
     check(last.output_numel == static_cast<size_t>(lookup->numel) &&
           last.grid_x == (lookup->numel + 255) / 256 && last.block_x == 256,
-          "gather and scatter-add launch one thread per element");
-    check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter-add source");
+          "gather and scatter launch one thread per element");
+    check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter source");
     for (int mutation = 0; mutation < 2; ++mutation) {
       auto bad = k;
       if (mutation == 0) ++bad.launches.back().grid_x;
       if (mutation == 1) bad.launches.back().block_x = 128;
-      rejects([&] { prepare_cuda_access(bad,true); },"gather and scatter-add launch geometry " +
+      rejects([&] { prepare_cuda_access(bad,true); },"gather and scatter launch geometry " +
               std::to_string(mutation));
     }
   }

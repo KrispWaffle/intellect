@@ -195,27 +195,6 @@ std::vector<int> gather_shape(const std::vector<int> &table,
   return out;
 }
 
-std::vector<int> scatter_add_shape(const std::vector<int> &ids,
-                                   const std::vector<int> &values, int axis,
-                                   int rows) {
-  checked_numel(ids);
-  checked_numel(values);
-  size_t rank = ids.size();
-  if (axis < 0 || static_cast<size_t>(axis) + rank > values.size() ||
-      !std::equal(ids.begin(), ids.end(), values.begin() + axis))
-    throw std::invalid_argument("scatter-add values " + shape_to_str(values) +
-                                " do not hold ids " + shape_to_str(ids) +
-                                " at axis " + std::to_string(axis));
-  if (rows < 0 || rows > max_gather_rows)
-    throw std::invalid_argument("scatter-add row count " + std::to_string(rows) +
-                                " is outside [0, 2^24]");
-  std::vector<int> out(values.begin(), values.begin() + axis);
-  out.push_back(rows);
-  out.insert(out.end(), values.begin() + axis + rank, values.end());
-  checked_numel(out);
-  return out;
-}
-
 std::vector<int> permuted_shape(const std::vector<int> &shape,
                                 const std::vector<int> &order) {
   checked_numel(shape);
@@ -659,6 +638,32 @@ std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                        gather_shape(table->shape, ids->shape, axis));
   res->axis = axis;
   return res;
+}
+static std::shared_ptr<Tensor> scatter_node(Op op, const std::shared_ptr<Tensor> &table,
+                                            const std::shared_ptr<Tensor> &ids,
+                                            const std::shared_ptr<Tensor> &values,
+                                            int axis) {
+  if (!table || !ids || !values)
+    throw std::invalid_argument(op_to_str(op) + " operand is null");
+  axis = normalize_axes(table->shape, std::vector<int>{axis})[0];
+  auto gathered = gather_shape(table->shape, ids->shape, axis);
+  if (values->shape != gathered)
+    throw std::invalid_argument(op_to_str(op) + " values " + shape_to_str(values->shape) +
+                                " must have shape " + shape_to_str(gathered) +
+                                ", which gather gives for these ids");
+  auto res = make_node(op, {ids, values, table}, table->shape);
+  res->axis = axis;
+  return res;
+}
+std::shared_ptr<Tensor> scatter(const std::shared_ptr<Tensor> &table,
+                                const std::shared_ptr<Tensor> &ids,
+                                const std::shared_ptr<Tensor> &values, int axis) {
+  return scatter_node(Op::SCATTER, table, ids, values, axis);
+}
+std::shared_ptr<Tensor> scatter_add(const std::shared_ptr<Tensor> &table,
+                                    const std::shared_ptr<Tensor> &ids,
+                                    const std::shared_ptr<Tensor> &values, int axis) {
+  return scatter_node(Op::SCATTER_ADD, table, ids, values, axis);
 }
 // A vector shaped to broadcast along axis of a rank-`rank` tensor.
 static std::shared_ptr<Tensor> along(const std::shared_ptr<Tensor> &vector,

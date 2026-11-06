@@ -1222,6 +1222,7 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::EXPAND:
   case Op::DETACH:
   case Op::GATHER:
+  case Op::SCATTER:
   case Op::SCATTER_ADD:
   case Op::INDEX:
   case Op::ITOF:

@@ -180,6 +180,19 @@ void errors() {
   check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
   expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
                "gather rejects more than 2^24 rows");
+  auto rows = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  check(scatter(a, ids, rows)->shape == a->shape && scatter_add(a, ids, rows, -2)->shape == a->shape,
+        "scatter and scatter_add keep the table's shape");
+  expect_throw([&] { scatter(nullptr, ids, rows); }, "scatter into a null table");
+  expect_throw([&] { scatter_add(a, nullptr, rows); }, "scatter_add with null ids");
+  expect_throw([&] { scatter(a, ids, nullptr); }, "scatter of null values");
+  expect_throw([&] { scatter_add(a, ids, rows, 2); }, "scatter_add axis past the table rank");
+  expect_throw([&] { scatter(a, ids, rows, 1); }, "scatter values shaped for another axis");
+  expect_throw([&] { scatter_add(a, ids, tensor({2}, {1, 2})); },
+               "scatter_add values without gather's shape");
+  expect_throw([&] { scatter(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids,
+                             expand(tensor(1.0f), {2, 2})); },
+               "scatter rejects more than 2^24 rows");
   expect_throw([&] { argmax(nullptr, 0); }, "argmax of null");
   expect_throw([&] { argmin(a, 2); }, "argmin axis past the rank");
   expect_throw([&] { argmax(tensor({2, 0}, std::vector<float>{}), 1); }, "argmax over an empty axis");
@@ -209,8 +222,6 @@ void errors() {
   expect_throw([&] { nn::logsumexp(a, -3); }, "logsumexp axis past the rank");
   auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
-  expect_throw([&] { gradients(sum(table_grad), {ids}); },
-               "a scatter-add is not differentiable again");
 }
 
 // Central differences against the analytic gradient.
@@ -277,6 +288,26 @@ void autograd() {
   gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
   check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
         "gather ids get a zero gradient");
+  // Row 1 is never written and 7.5 is not an id, so its values must get 0.
+  auto picks = tensor({3}, {2, 7.5f, 0});
+  auto v = tensor({3, 2}, {0.4f, -0.7f, 1.5f, 0.2f, -0.9f, 0.6f});
+  auto c = tensor({3, 2}, {1, -2, 3, 0.5f, 2, -1});
+  gradcheck("scatter", {w, v}, sum(scatter(w, picks, v) * c));
+  gradcheck("scatter_add", {w, v}, sum((scatter_add(w, rows, v) + scatter_add(w, picks, v)) * c));
+  auto v2 = tensor({2, 2}, {0.3f, -1.1f, 0.8f, 0.5f});
+  gradcheck("scatter last axis", {a, v2, w},
+            sum(scatter(a, tensor({2}, {2, 0}), v2, -1) * weights +
+                scatter_add(a, tensor({3}, {1, 1, 2}), reshape(w, {2, 3}), 1) * weights));
+  check(run(gradients(sum(scatter(w, rows, v) * c), {v})[0]) ==
+            std::vector<float>{3, 0.5f, 1, -2, 3, 0.5f},
+        "every repeated scatter id gets its row's gradient, as in PyTorch");
+  check(run(gradients(sum(scatter(w, rows, v) * c), {w})[0]) ==
+            std::vector<float>{0, 0, 0, 0, 2, -1},
+        "scatter's table gets no gradient in the rows it overwrote");
+  check(run(gradients(sum(scatter_add(w, rows, v) * c), {rows})[0]) == std::vector<float>(3, 0),
+        "scatter ids get a zero gradient");
+  gradcheck("gather's table gradient", {v},
+            sum(gradients(sum(gather(w, picks) * v), {w})[0] * c));
 
   check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
         "unused parameter gets a zero gradient");

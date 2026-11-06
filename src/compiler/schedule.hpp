@@ -79,6 +79,8 @@ std::optional<StridedView> strided_view(const IOpPtr &node);
 // in place through its fused RESHAPE/PERMUTE chain.
 StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
                            const IOpPtr &operand);
+// An EXPAND of a CONST, which has the constant's value at every index.
+bool broadcast_constant(const IOp &node);
 
 // A CUDA row stage launches one block per row of shape [lead..., columns] and
 // evaluates value's unmaterialized reductions in that block, each over the

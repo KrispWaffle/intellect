@@ -1,5 +1,6 @@
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
+#include <algorithm>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -37,17 +38,6 @@ TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
 // The reduction result with its reduced axes kept as 1.
 TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel == 1 ? t : reshape(t, kept);
-}
-
-TensorPtr scatter_add(const TensorPtr &ids, const TensorPtr &g, int axis, int rows) {
-  auto t = std::make_shared<Tensor>(0.0f);
-  t->shape = scatter_add_shape(ids->shape, g->shape, axis, rows);
-  t->numel = checked_numel(t->shape);
-  t->strides = contiguous_strides(t->shape);
-  t->op = Op::SCATTER_ADD;
-  t->axis = axis;
-  t->src = {ids, g};
-  return t;
 }
 
 std::vector<Tensor *> topological_order(const TensorPtr &root) {
@@ -242,8 +232,27 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       break;
     case Op::GATHER:
       if (needs.count(a.get()))
-        contribute(a, scatter_add(b, g, t->axis, a->shape[t->axis]));
+        contribute(a, scatter_add(expand(tensor(0.0f), a->shape), b, g, t->axis));
       break;
+    case Op::SCATTER:
+    case Op::SCATTER_ADD: {
+      // PyTorch's index_copy and index_add gradients. Each position's values
+      // get its row's gradient, even a repeated id that scatter overwrote,
+      // except that an invalid id, which writes nothing, gets +0 where
+      // gather would give NaN.
+      const int axis = t->axis;
+      if (needs.count(b.get())) {
+        auto valid = equal(gather(arange(t->shape[axis]), a), a);
+        std::vector<int> along(b->shape.size(), 1);
+        std::copy(a->shape.begin(), a->shape.end(), along.begin() + axis);
+        contribute(b, where(reshape(valid, along), gather(g, a, axis), tensor(0.0f)));
+      }
+      if (needs.count(t->src[2].get()))
+        contribute(t->src[2], t->op == Op::SCATTER
+                                  ? scatter(g, a, expand(tensor(0.0f), b->shape), axis)
+                                  : g);
+      break;
+    }
     default:
       throw std::invalid_argument("gradients: cannot differentiate " +
                                   op_to_str(t->op));

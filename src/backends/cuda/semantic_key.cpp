@@ -80,6 +80,7 @@ uint8_t op_tag(Op op) {
   case Op::POW: return 25;
   case Op::SIN: return 26;
   case Op::COS: return 27;
+  case Op::SCATTER: return 28;
   default: reject("unsupported operation");
   }
 }
@@ -184,7 +185,9 @@ CanonicalGraph bounded_graph(const IOp *root) {
                    n->op == Op::ABS || n->op == Op::TANH || n->op == Op::ERF ||
                    n->op == Op::SIN || n->op == Op::COS ||
                    n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
-                   n->op == Op::EXPAND ? 1 : n->op == Op::WHERE ? 3 : 2;
+                   n->op == Op::EXPAND ? 1 :
+                   n->op == Op::WHERE || n->op == Op::SCATTER ||
+                   n->op == Op::SCATTER_ADD ? 3 : 2;
     if (n->src.size() != arity) reject("invalid operation arity");
     if (n->op == Op::CONST && (!n->shape.empty() ||
         !std::holds_alternative<float>(n->arg))) reject("invalid float constant");
@@ -281,7 +284,7 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
       record.u8(node->reduction.keepdims ? 1 : 0);
     }
     if (node->op == Op::PERMUTE) record.shape(node->permutation);
-    if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD) {
+    if (has_axis(node->op)) {
       if (node->axis < 0) reject("negative gather axis");
       record.u32(static_cast<uint32_t>(node->axis));
     }

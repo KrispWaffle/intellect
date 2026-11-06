@@ -306,6 +306,7 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
     case Op::EXPAND:
     case Op::DETACH:
     case Op::GATHER:
+    case Op::SCATTER:
     case Op::SCATTER_ADD:
       throw std::logic_error("LLVM: " + op_to_str(u.op) +
                              " is not a kernel instruction");

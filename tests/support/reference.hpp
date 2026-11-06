@@ -250,7 +250,8 @@ inline bool host_valid_id(float id, int rows) {
   return id >= 0.0f && id < static_cast<float>(rows) && std::floor(id) == id;
 }
 
-inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, int axis) {
+inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, int axis,
+                              float invalid = std::numeric_limits<float>::quiet_NaN()) {
   const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
   HostTensor out{{table.shape.begin(), table.shape.begin() + axis}, {}};
   out.shape.insert(out.shape.end(), ids.shape.begin(), ids.shape.end());
@@ -260,7 +261,7 @@ inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, in
     std::vector<int> at(coord.begin() + axis, coord.begin() + axis + rank);
     float id = ids.values[host_offset(at, ids.shape)];
     if (!host_valid_id(id, table.shape[a])) {
-      out.values.push_back(std::numeric_limits<float>::quiet_NaN());
+      out.values.push_back(invalid);
       return;
     }
     for (size_t d = 0; d < source.size(); d++)
@@ -268,6 +269,26 @@ inline HostTensor host_gather(const HostTensor &table, const HostTensor &ids, in
     out.values.push_back(table.values[host_offset(source, table.shape)]);
   });
   return out;
+}
+
+// Applies the positions one after another in row-major order over ids, rather
+// than per table element as the kernels do.
+inline HostTensor host_scatter(HostTensor table, const HostTensor &ids,
+                               const HostTensor &values, int axis, bool add) {
+  const size_t a = static_cast<size_t>(axis), rank = ids.shape.size();
+  std::vector<int> target(table.shape.size());
+  host_each(values.shape, [&](const std::vector<int> &coord) {
+    std::vector<int> at(coord.begin() + axis, coord.begin() + axis + rank);
+    float id = ids.values[host_offset(at, ids.shape)];
+    if (!host_valid_id(id, table.shape[a]))
+      return;
+    for (size_t d = 0; d < target.size(); d++)
+      target[d] = d < a ? coord[d] : d == a ? static_cast<int>(id) : coord[d - 1 + rank];
+    float &element = table.values[host_offset(target, table.shape)];
+    float value = values.values[host_offset(coord, values.shape)];
+    element = add ? element + value : value;
+  });
+  return table;
 }
 
 // Skips an id that differs from the row instead of adding +0, so a kernel that

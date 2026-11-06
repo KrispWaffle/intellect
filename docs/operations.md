@@ -39,7 +39,8 @@ backend checks the id before it loads, so no id reads out of bounds. A lookup
 copies the table's bits, including NaN, infinities and `-0`. With a table of
 zero rows, every id is invalid; empty ids or an empty row give an empty result.
 
-The table gradient is a scatter-add. Each table element starts at +0 and adds,
+The table gradient is `scatter_add(expand(tensor(0.0f), shape), ids, g, axis)`,
+a scatter-add into a +0 table. Each table element starts at +0 and adds,
 in ascending id order (row-major over `ids`), the upstream gradient at every
 position whose id selects its row. An invalid id adds nothing to any row, and
 the ids get zero gradient. The result is bit-identical to the dense
@@ -51,7 +52,43 @@ sorting, so the gradient does one comparison per table element and id position.
 
 A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
-result is stored for its consumers.
+result is stored for its consumers. A gather or scatter reads a broadcast
+constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
+or buffer.
+
+## Scatter
+
+`scatter(table, ids, values, axis = 0)` and `scatter_add(table, ids, values,
+axis = 0)` are gather's inverses. They return `table` with `values` written
+into the rows that `ids` name along `axis`: `scatter` replaces those rows and
+`scatter_add` adds to them. `values` must have the shape that
+`gather(table, ids, axis)` gives, and the result has the table's shape. They
+are `torch.index_copy` and `torch.index_add` for ids of any shape. There is no
+elementwise `torch.scatter`, which takes an index for every value.
+
+Ids follow gather's rule: an id names row `k` when it equals `k`, an integer in
+`[0, rows)`, and `-0` names row 0. Any other id writes nothing. Positions apply
+in row-major order over `ids`. When several name one row, `scatter` keeps the
+last position's value, where PyTorch's result is nondeterministic, and
+`scatter_add` adds each value to the table element in turn, in float32. So
+adding 1 and then 1 to 2^24 gives 2^24, where adding their sum would give
+2^24 + 2. An element that no id names keeps the table's bits, `-0` and NaN
+included, and `scatter` copies the values' bits. Empty ids return the table.
+
+The gradients are PyTorch's. For an upstream gradient `g`, `scatter_add` passes
+`g` to the table and `scatter` passes `g` with the rows that ids name set to
++0. Each position's values get `gather(g, ids, axis)`, the gradient of the row
+it writes, so with repeated ids every position gets that row's gradient, even
+in `scatter`, where only the last one reaches the result. An invalid id writes
+nothing, so its values get +0, where `gather` would give NaN. The ids get zero
+gradient. The values gradient builds `arange(rows)` on the host to tell valid
+ids apart, so its kernel takes one extra input binding.
+
+Each result element is computed by its own loop iteration or CUDA thread, which
+compares every id with its row, so a scatter does one comparison per table
+element and id position, like gather's table gradient. A scatter reads its
+table, ids and values as a gather reads its operands, so the +0 values of
+`scatter`'s table gradient take no buffer.
 
 ## Reductions
 

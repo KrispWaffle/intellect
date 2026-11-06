@@ -363,6 +363,7 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     case Op::EXPAND:
     case Op::DETACH:
     case Op::GATHER:
+    case Op::SCATTER:
     case Op::SCATTER_ADD:
       throw std::logic_error("x86: " + op_to_str(u->op) +
                              " is not a kernel instruction");

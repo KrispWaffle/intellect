@@ -93,6 +93,8 @@ std::string op_to_str(Op op) {
     return "SIN";
   case Op::COS:
     return "COS";
+  case Op::SCATTER:
+    return "SCATTER";
   default:
     return "UNK";
   }
@@ -185,7 +187,7 @@ std::string hash_node(const IOpPtr &node) {
         << (node->reduction.keepdims ? "k" : "") << "_";
   if (node->op == Op::PERMUTE)
     oss << shape_to_str(node->permutation) << "_";
-  if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD)
+  if (has_axis(node->op))
     oss << "axis" << node->axis << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
@@ -272,7 +274,7 @@ std::string intern_key(const IOpPtr &node) {
         << (node->reduction.keepdims ? 'k' : 'd');
   if (node->op == Op::PERMUTE)
     oss << 'p' << shape_to_str(node->permutation);
-  if (node->op == Op::GATHER || node->op == Op::SCATTER_ADD)
+  if (has_axis(node->op))
     oss << 'x' << node->axis;
   for (auto &s : node->src)
     oss << '(' << static_cast<const void *>(s.get()) << ')';
@@ -288,6 +290,8 @@ IOpPtr intern(IOpPtr node, std::unordered_map<std::string, IOpPtr> &table) {
 static size_t source_count(Op op) {
   switch (op) {
   case Op::WHERE:
+  case Op::SCATTER:
+  case Op::SCATTER_ADD:
     return 3;
   case Op::ADD:
   case Op::SUB:
@@ -300,7 +304,6 @@ static size_t source_count(Op op) {
   case Op::CMPEQ:
   case Op::POW:
   case Op::GATHER:
-  case Op::SCATTER_ADD:
     return 2;
   case Op::REDUCE:
   case Op::EXP:
@@ -433,25 +436,25 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     break;
   }
   case Op::GATHER:
+  case Op::SCATTER:
   case Op::SCATTER_ADD: {
-    auto first = lowered.at(t->src[0].get());
-    auto second = lowered.at(t->src[1].get());
+    for (const auto &s : t->src)
+      node->src.push_back(lowered.at(s.get()));
+    const auto &first = node->src[0]->shape, &second = node->src[1]->shape;
     try {
       if (t->op == Op::GATHER) {
-        node->shape = gather_shape(first->shape, second->shape, t->axis);
+        node->shape = gather_shape(first, second, t->axis);
       } else {
-        if (t->axis < 0 || t->axis >= static_cast<int>(t->shape.size()))
-          throw std::invalid_argument("axis " + std::to_string(t->axis) +
-                                      " is out of range for its shape");
-        node->shape = scatter_add_shape(first->shape, second->shape, t->axis,
-                                        t->shape[t->axis]);
+        node->shape = node->src[2]->shape;
+        if (gather_shape(node->shape, first, t->axis) != second)
+          throw std::invalid_argument("values " + shape_to_str(second) +
+                                      " do not have the shape gather gives for these ids");
       }
     } catch (const std::invalid_argument &e) {
       throw std::invalid_argument(where + ": " + e.what());
     }
     check_recorded_shape(t, node->shape, where);
     node->axis = t->axis;
-    node->src = {first, second};
     break;
   }
   case Op::REDUCE: {
@@ -537,7 +540,7 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
                                 "POW, SIN, COS, MATMUL, REDUCE, RESHAPE, PERMUTE, "
-                                "EXPAND, DETACH, GATHER and SCATTER_ADD");
+                                "EXPAND, DETACH, GATHER, SCATTER and SCATTER_ADD");
   }
   return intern(node, interned);
 }
@@ -790,7 +793,7 @@ std::string ComputationGraph::pretty_print(
            (x->reduction.keepdims ? " keepdims" : "");
   if (x->op == Op::PERMUTE)
     out += ", order=" + shape_to_str(x->permutation);
-  if (x->op == Op::GATHER || x->op == Op::SCATTER_ADD)
+  if (has_axis(x->op))
     out += ", axis=" + std::to_string(x->axis);
   if (std::holds_alternative<float>(x->arg))
     out += ", arg=" + std::to_string(std::get<float>(x->arg));
