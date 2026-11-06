@@ -180,6 +180,23 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     case Op::ERF:
       contribute(a, g * (tensor(2 * std::numbers::inv_sqrtpi_v<float>) * exp(-(a * a))));
       break;
+    case Op::POW: {
+      // PyTorch's pow_backward_self and pow_backward_exponent. The base
+      // gradient is 0 wherever y == 0, even for an infinite upstream gradient.
+      // The exponent gradient is g * 0 where x == 0 and y >= 0, where
+      // x^y * log(x) would be NaN or -inf; y >= 0 is false for NaN y.
+      auto zero = tensor(0.0f);
+      contribute(a, where(equal(b, zero), zero, g * (b * pow(a, b - tensor(1.0f)))));
+      auto nonnegative = less(zero, b) + equal(b, zero);
+      contribute(b, g * where(equal(a, zero) * nonnegative, zero, out * log(a)));
+      break;
+    }
+    case Op::SIN:
+      contribute(a, g * cos(a));
+      break;
+    case Op::COS:
+      contribute(a, g * -sin(a));
+      break;
     case Op::MATMUL: {
       auto A = a->shape.size() == 1 ? reshape(a, {1, a->shape[0]}) : a;
       auto B = b->shape.size() == 1 ? reshape(b, {b->shape[0], 1}) : b;

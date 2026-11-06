@@ -87,6 +87,12 @@ std::string op_to_str(Op op) {
     return "TANH";
   case Op::ERF:
     return "ERF";
+  case Op::POW:
+    return "POW";
+  case Op::SIN:
+    return "SIN";
+  case Op::COS:
+    return "COS";
   default:
     return "UNK";
   }
@@ -292,6 +298,7 @@ static size_t source_count(Op op) {
   case Op::MAXIMUM:
   case Op::CMPLT:
   case Op::CMPEQ:
+  case Op::POW:
   case Op::GATHER:
   case Op::SCATTER_ADD:
     return 2;
@@ -302,6 +309,8 @@ static size_t source_count(Op op) {
   case Op::ABS:
   case Op::TANH:
   case Op::ERF:
+  case Op::SIN:
+  case Op::COS:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -396,7 +405,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::MINIMUM:
   case Op::MAXIMUM:
   case Op::CMPLT:
-  case Op::CMPEQ: {
+  case Op::CMPEQ:
+  case Op::POW: {
     auto lhs = lowered.at(t->src[0].get());
     auto rhs = lowered.at(t->src[1].get());
     node->shape = broadcast_shape(lhs->shape, rhs->shape);
@@ -466,7 +476,9 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
-  case Op::ERF: {
+  case Op::ERF:
+  case Op::SIN:
+  case Op::COS: {
     auto operand = lowered.at(t->src[0].get());
     node->shape = operand->shape;
     check_recorded_shape(t, node->shape, where);
@@ -524,8 +536,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "; generation supports ARRAY, CONST, ADD, "
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
-                                "MATMUL, REDUCE, RESHAPE, PERMUTE, EXPAND, DETACH, "
-                                "GATHER and SCATTER_ADD");
+                                "POW, SIN, COS, MATMUL, REDUCE, RESHAPE, PERMUTE, "
+                                "EXPAND, DETACH, GATHER and SCATTER_ADD");
   }
   return intern(node, interned);
 }

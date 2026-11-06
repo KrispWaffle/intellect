@@ -8,12 +8,12 @@
 static bool is_binary_op(Op op) {
   return op == Op::ADD || op == Op::SUB || op == Op::MUL || op == Op::DIV ||
          op == Op::MINIMUM || op == Op::MAXIMUM || op == Op::CMPLT ||
-         op == Op::CMPEQ;
+         op == Op::CMPEQ || op == Op::POW;
 }
 
 static bool is_unary_op(Op op) {
   return op == Op::EXP || op == Op::LOG || op == Op::SQRT || op == Op::ABS ||
-         op == Op::TANH || op == Op::ERF;
+         op == Op::TANH || op == Op::ERF || op == Op::SIN || op == Op::COS;
 }
 
 // Fused loads already broadcast.

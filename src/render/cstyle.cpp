@@ -4,9 +4,14 @@
 #include <cstdio>
 #include <stdexcept>
 
-static const std::pair<Op, const char *> math_functions[] = {
-    {Op::EXP, "expf"}, {Op::LOG, "logf"}, {Op::SQRT, "sqrtf"},
-    {Op::ABS, "fabsf"}, {Op::TANH, "tanhf"}, {Op::ERF, "erff"}};
+static const struct {
+  Op op;
+  const char *name;
+  size_t arity;
+} math_functions[] = {
+    {Op::EXP, "expf", 1},  {Op::LOG, "logf", 1},   {Op::SQRT, "sqrtf", 1},
+    {Op::ABS, "fabsf", 1}, {Op::TANH, "tanhf", 1}, {Op::ERF, "erff", 1},
+    {Op::POW, "powf", 2},  {Op::SIN, "sinf", 1},   {Op::COS, "cosf", 1}};
 
 std::string CodegenC::float_literal(float val) {
   uint32_t bits = float_bits(val);
@@ -86,10 +91,14 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     if (u->op == Op::LOAD || u->op == Op::STORE)
       used[std::get<int>(u->src[0]->arg)] = true;
   // Declared, not included, so the source needs no headers.
-  for (const auto &[op, name] : math_functions)
+  for (const auto &f : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
-                    [op](const IOpPtr &u) { return u->op == op; }))
-      out << "float " << name << "(float);\n";
+                    [&](const IOpPtr &u) { return u->op == f.op; })) {
+      out << "float " << f.name << "(float";
+      for (size_t i = 1; i < f.arity; i++)
+        out << ", float";
+      out << ");\n";
+    }
 
   out << "void " << kernel_name << "(";
   for (size_t i = 0; i < info.num_globals; i++) {
@@ -371,12 +380,18 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   case Op::SQRT:
   case Op::ABS:
   case Op::TANH:
-  case Op::ERF: {
+  case Op::ERF:
+  case Op::POW:
+  case Op::SIN:
+  case Op::COS: {
     std::string name = alloc_tmp();
     const char *fn = std::find_if(std::begin(math_functions), std::end(math_functions),
-                                  [&](const auto &f) { return f.first == u.op; })
-                         ->second;
-    emit("float " + name + " = " + fn + "(" + val(u.src[0]) + ");");
+                                  [&](const auto &f) { return f.op == u.op; })
+                         ->name;
+    std::string args;
+    for (const auto &s : u.src)
+      args += (args.empty() ? "" : ", ") + val(s);
+    emit("float " + name + " = " + fn + "(" + args + ");");
     val_map[u.id] = name;
     break;
   }

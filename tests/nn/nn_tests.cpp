@@ -67,7 +67,7 @@ void expect(const std::string &name, Backend backend, const TensorPtr &e,
 void ops(Backend be) {
   auto a = tensor({2, 3}, {1, -2, 3, 0, 5, -6});
   auto p = tensor({2, 3}, {1, 2, 4, 8, 16, 0.5f});
-  std::vector<float> e, l, s, t, r;
+  std::vector<float> e, l, s, t, r, sn, cs;
   for (float v : {1.f, 2.f, 4.f, 8.f, 16.f, .5f}) {
     e.push_back(std::exp(v));
     l.push_back(std::log(v));
@@ -76,6 +76,8 @@ void ops(Backend be) {
   for (float v : {1.f, -2.f, 3.f, 0.f, 5.f, -6.f}) {
     t.push_back(std::tanh(v));
     r.push_back(std::erf(v));
+    sn.push_back(std::sin(v));
+    cs.push_back(std::cos(v));
   }
   expect("exp", be, exp(p), e, 1e-6f);
   expect("log", be, log(p), l, 1e-6f);
@@ -83,6 +85,12 @@ void ops(Backend be) {
   expect("abs", be, abs(a), {1, 2, 3, 0, 5, 6});
   expect("tanh", be, tanh(a), t, 1e-6f);
   expect("erf", be, erf(a), r, 1e-6f);
+  expect("pow", be, pow(p, a), {1, 0.25f, 64, 1, 1048576, 64}, 1e-6f);
+  expect("pow broadcast", be, pow(p, tensor({3}, {2, 3, 0.5f})),
+         {1, 8, 2, 64, 4096, std::sqrt(0.5f)}, 1e-6f);
+  expect("pow scalar", be, pow(a, 3.0f), {1, -8, 27, 0, 125, -216}, 1e-6f);
+  expect("sin", be, sin(a), sn, 1e-6f);
+  expect("cos", be, cos(a), cs, 1e-6f);
   expect("relu", be, relu(a), {1, 0, 3, 0, 5, 0});
   expect("clamp", be, clamp(a, -1.5f, 3.0f), {1, -1.5f, 3, 0, 3, -1.5f});
   expect("maximum broadcast", be, maximum(a, tensor({3}, {0, 0, 4})), {1, 0, 4, 0, 5, 4});
@@ -124,6 +132,9 @@ void source_only() {
                                          std::pair{"logsumexp", nn::logsumexp(x)},
                                          std::pair{"tanh", tanh(x)},
                                          std::pair{"erf", erf(x)},
+                                         std::pair{"pow", pow(x, x)},
+                                         std::pair{"sin", sin(x)},
+                                         std::pair{"cos", cos(x)},
                                          std::pair{"sigmoid", nn::sigmoid(x)},
                                          std::pair{"silu", nn::silu(x)},
                                          std::pair{"gelu_tanh", nn::gelu_tanh(x)},
@@ -169,6 +180,11 @@ void errors() {
   expect_throw([&] { abs(nullptr); }, "abs of null");
   expect_throw([&] { tanh(nullptr); }, "tanh of null");
   expect_throw([&] { erf(nullptr); }, "erf of null");
+  expect_throw([&] { pow(nullptr, a); }, "pow of a null base");
+  expect_throw([&] { pow(a, nullptr); }, "pow to a null exponent");
+  expect_throw([&] { pow(nullptr, 2.0f); }, "pow of a null base to a scalar");
+  expect_throw([&] { sin(nullptr); }, "sin of null");
+  expect_throw([&] { cos(nullptr); }, "cos of null");
   expect_throw([&] { clamp(nullptr, 0.0f, 1.0f); }, "clamp of null");
   expect_throw([&] { nn::sigmoid(nullptr); }, "sigmoid of null");
   expect_throw([&] { nn::silu(nullptr); }, "silu of null");
@@ -220,6 +236,8 @@ void autograd() {
   gradcheck("vector matmul", {b, w}, sum(matmul(b, w)));
   gradcheck("exp/log/sqrt", {pos}, sum(log(pos) * exp(pos) + sqrt(pos)));
   gradcheck("abs/tanh/erf", {a}, sum(abs(a) * tanh(a) + tanh(a * b) + erf(a) * erf(a * b)));
+  gradcheck("pow/sin/cos", {pos, a, b},
+            sum(pow(pos, a) * sin(a) + pow(pos, b) + cos(pos * b) + pow(a, 3.0f)));
   gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
   gradcheck("sigmoid/silu/gelu_tanh/gelu", {a},
             sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b) + nn::gelu(a) * nn::gelu(a * b)));

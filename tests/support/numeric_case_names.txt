@@ -63,6 +63,10 @@ const_bf800000
 const_cf000000
 const_expr_broadcast
 const_ff800000
+cos_empty
+cos_grad
+cos_pi_multiples
+cos_specials
 div_2x3
 div_one_nan
 div_special
@@ -199,6 +203,13 @@ no_fma_cancellation
 one_div_neg_zero
 one_div_zero
 one_element
+pow_base_grad
+pow_empty
+pow_exponent_grad
+pow_scalar_grad
+pow_signed_zero
+pow_specials
+pow_zero_exponent_grad
 pressure_chain
 pressure_constants
 pressure_live20
@@ -333,6 +344,12 @@ silu_empty
 silu_grad
 silu_signed_zero
 silu_specials
+sin_empty
+sin_grad
+sin_pi_multiples
+sin_relative_error_near_zero
+sin_signed_zero
+sin_specials
 softmax_axis0
 softmax_empty_axis
 softmax_grad_axis0

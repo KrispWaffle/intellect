@@ -70,6 +70,28 @@ Input norm_rows() {
                    -inf,   inf,     0,      1}, true};
 }
 
+// pow's special points, then positive bases with random exponents, as
+// {bases, exponents}. Values that overflow float32 but not float64 are left
+// out, since the float64 reference stays finite there, and so is -0, which the
+// JSON output carries as an integer 0 and the reference reads as +0.
+std::vector<Input> powers() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  std::vector<std::pair<float, float>> pairs = {
+      {0.0f, 0.0f}, {0.0f, 2.0f},  {0.0f, 0.5f}, {0.0f, -1.0f},  {nan, 0.0f},   {1.0f, nan},
+      {2.0f, nan},  {-2.0f, 3.0f}, {-2.0f, -2.0f}, {-2.0f, 0.5f}, {inf, 2.0f},   {inf, -1.0f},
+      {-1.0f, inf}, {2.0f, -inf}};
+  auto bases = inexact_values(24, 46), exponents = inexact_values(24, 47);
+  for (size_t i = 0; i < bases.size(); i++)
+    pairs.push_back({std::fabs(bases[i]) * 7 + 0.0625f, exponents[i] * 5});
+  Input x{{static_cast<int>(pairs.size())}, {}, true}, y = x;
+  for (auto [base, exponent] : pairs) {
+    x.values.push_back(base);
+    y.values.push_back(exponent);
+  }
+  return {x, y};
+}
+
 Input constant_norm_rows() {
   return {{4, 4}, {0.1f,   0.1f,    0.1f,   0.1f,
                    3.3e7f, 3.3e7f,  3.3e7f, 3.3e7f,
@@ -88,6 +110,12 @@ std::vector<Case> cases() {
   const std::vector<float> gelu_large = {-inf, -1e4f, -88.8f, -20.0f, -5.15625f, -0.0f, 0.0f,
                                          1e-8f, 20.0f, 88.8f, 1e4f, inf, nan};
   const std::vector<float> at_bounds = {-inf, -1.0f, -0.5f, -0.0f, 0.0f, 1.0f, 2.0f, inf, nan};
+  // Without values whose float32 cube or square overflows.
+  const std::vector<float> cube_safe = {-inf, -2.0f, -0.0f, 0.0f, 1e-8f, 3.0f, 1e4f, inf, nan};
+  // The reference reads inputs back from 9 significant digits, which moves a
+  // large argument enough to change its sin and cos, so the large arguments
+  // here print exactly. The shared numeric cases cover FLT_MAX and pi multiples.
+  const std::vector<float> angles = {-inf, -1e4f, -20.0f, 0.0f, 1e-8f, 20.0f, 1e4f, inf, nan};
   return {
       {"gather", {random({6, 4}, 1), ids({9}, {0, 5, 2, 2, 1, 3, -0.0f, 4, 2})},
        [](const auto &t) { return gather(t[0], t[1]); }},
@@ -111,6 +139,11 @@ std::vector<Case> cases() {
        [](const auto &t) { return clamp(t[0], 0.0f, 1.0f); }},
       {"tanh", {spread(large, 40, 14, 6.0f)}, [](const auto &t) { return tanh(t[0]); }},
       {"erf", {spread(large, 40, 18, 4.0f)}, [](const auto &t) { return erf(t[0]); }},
+      {"pow", powers(), [](const auto &t) { return pow(t[0], t[1]); }},
+      {"pow_scalar", {spread(cube_safe, 24, 48, 3.0f)}, [](const auto &t) { return pow(t[0], 3.0f); }},
+      {"pow_zero_exponent", {spread(large, 16, 49, 3.0f)}, [](const auto &t) { return pow(t[0], 0.0f); }},
+      {"sin", {spread(angles, 40, 50, 8.0f)}, [](const auto &t) { return sin(t[0]); }},
+      {"cos", {spread(angles, 40, 51, 8.0f)}, [](const auto &t) { return cos(t[0]); }},
       {"sigmoid", {spread(large, 40, 15, 12.0f)}, [](const auto &t) { return nn::sigmoid(t[0]); }},
       {"silu", {spread(large, 40, 16, 12.0f)}, [](const auto &t) { return nn::silu(t[0]); }},
       {"gelu_tanh", {spread(gelu_large, 40, 17, 6.0f)}, [](const auto &t) { return nn::gelu_tanh(t[0]); }},

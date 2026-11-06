@@ -5,10 +5,16 @@
 
 // LLVM before 19 has no llvm.tanh intrinsic and no version has llvm.erf, so
 // TANH and ERF call the C library.
-static const std::pair<Op, const char *> math_functions[] = {
-    {Op::EXP, "llvm.exp.f32"},   {Op::LOG, "llvm.log.f32"},
-    {Op::SQRT, "llvm.sqrt.f32"}, {Op::ABS, "llvm.fabs.f32"},
-    {Op::TANH, "tanhf"},         {Op::ERF, "erff"}};
+static const struct {
+  Op op;
+  const char *name;
+  size_t arity;
+} math_functions[] = {
+    {Op::EXP, "llvm.exp.f32", 1},   {Op::LOG, "llvm.log.f32", 1},
+    {Op::SQRT, "llvm.sqrt.f32", 1}, {Op::ABS, "llvm.fabs.f32", 1},
+    {Op::TANH, "tanhf", 1},         {Op::ERF, "erff", 1},
+    {Op::POW, "llvm.pow.f32", 2},   {Op::SIN, "llvm.sin.f32", 1},
+    {Op::COS, "llvm.cos.f32", 1}};
 
 std::string CodegenLLVM::float_constant(float f) {
   // LLVM spells float constants as the hex bits of the equal double. Widen
@@ -113,10 +119,14 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
   emit("ret void");
   out << "}\n";
-  for (const auto &[op, name] : math_functions)
+  for (const auto &f : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
-                    [op](const IOpPtr &u) { return u->op == op; }))
-      out << "declare float @" << name << "(float)\n";
+                    [&](const IOpPtr &u) { return u->op == f.op; })) {
+      out << "declare float @" << f.name << "(float";
+      for (size_t i = 1; i < f.arity; i++)
+        out << ", float";
+      out << ")\n";
+    }
 
   return out.str();
 }
@@ -257,12 +267,18 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
     case Op::SQRT:
     case Op::ABS:
     case Op::TANH:
-    case Op::ERF: {
+    case Op::ERF:
+    case Op::POW:
+    case Op::SIN:
+    case Op::COS: {
       const char *name =
           std::find_if(std::begin(math_functions), std::end(math_functions),
-                       [&](const auto &f) { return f.first == u.op; })
-              ->second;
-      emit(res + " = call float @" + name + "(float " + get_val(*u.src[0]) + ")");
+                       [&](const auto &f) { return f.op == u.op; })
+              ->name;
+      std::string args;
+      for (const auto &s : u.src)
+        args += (args.empty() ? "float " : ", float ") + get_val(*s);
+      emit(res + " = call float @" + name + "(" + args + ")");
       val_map[u.id] = res;
       break;
     }

@@ -61,7 +61,10 @@ enum class Op {
   SCATTER_ADD,
   ABS,
   TANH,
-  ERF
+  ERF,
+  POW,
+  SIN,
+  COS
 };
 enum class ReduceKind { Sum, Mean, Min, Max };
 // REDUCE metadata. Builders store axes normalized (nonnegative, sorted,
@@ -132,6 +135,8 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::shared_ptr<Tensor> abs();
   std::shared_ptr<Tensor> tanh();
   std::shared_ptr<Tensor> erf();
+  std::shared_ptr<Tensor> sin();
+  std::shared_ptr<Tensor> cos();
   // Forward identity; gradients do not propagate to this operand.
   std::shared_ptr<Tensor> detach();
   // maximum(x, 0)
@@ -270,12 +275,20 @@ std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
 std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
-// exp, log, tanh and erf round as the target's math library does, so they
-// can differ by an ulp between backends.
+// exp, log, tanh, erf, pow, sin and cos round as the target's math library
+// does, so they can differ by a few ulps between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> erf(const std::shared_ptr<Tensor> &a);
+// C's powf, broadcasting like the other binary operations: pow(x, 0) is 1 even
+// for NaN x and pow(1, y) is 1 even for NaN y, and a negative base with a
+// non-integer exponent is NaN.
+std::shared_ptr<Tensor> pow(const std::shared_ptr<Tensor> &base,
+                            const std::shared_ptr<Tensor> &exponent);
+std::shared_ptr<Tensor> pow(const std::shared_ptr<Tensor> &base, float exponent);
+std::shared_ptr<Tensor> sin(const std::shared_ptr<Tensor> &a);
+std::shared_ptr<Tensor> cos(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 // Clears the sign bit, so abs(-0) is +0. The gradient is sign(x), which is 0
 // at both zeros and at NaN.

@@ -409,6 +409,12 @@ std::shared_ptr<Tensor> Tensor::tanh() {
 std::shared_ptr<Tensor> Tensor::erf() {
   return make_unary_op(Op::ERF, shared_from_this(), shape);
 }
+std::shared_ptr<Tensor> Tensor::sin() {
+  return make_unary_op(Op::SIN, shared_from_this(), shape);
+}
+std::shared_ptr<Tensor> Tensor::cos() {
+  return make_unary_op(Op::COS, shared_from_this(), shape);
+}
 std::shared_ptr<Tensor> Tensor::detach() {
   return make_unary_op(Op::DETACH, shared_from_this(), shape);
 }
@@ -681,6 +687,19 @@ std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a) {
 }
 std::shared_ptr<Tensor> erf(const std::shared_ptr<Tensor> &a) {
   return operand(a, "ERF")->erf();
+}
+std::shared_ptr<Tensor> pow(const std::shared_ptr<Tensor> &base,
+                            const std::shared_ptr<Tensor> &exponent) {
+  return make_binary_op(Op::POW, base, exponent);
+}
+std::shared_ptr<Tensor> pow(const std::shared_ptr<Tensor> &base, float exponent) {
+  return make_binary_op(Op::POW, base, tensor(exponent));
+}
+std::shared_ptr<Tensor> sin(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "SIN")->sin();
+}
+std::shared_ptr<Tensor> cos(const std::shared_ptr<Tensor> &a) {
+  return operand(a, "COS")->cos();
 }
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a) {
   return operand(a, "DETACH")->detach();
