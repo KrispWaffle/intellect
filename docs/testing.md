@@ -388,7 +388,9 @@ scalar/block4 boundary and revisit both cached specializations.
 shared matmul exported as a second root. Qualifying matmuls keep the add separate.
 
 `schedule.structure` checks explicit stage and scratch-byte budgets for
-elementwise chains, matmul+bias, shared matmul and shared reduction. It also
+elementwise chains, matmul+bias, shared matmul, shared reduction, and the table
+gradients of `scatter` and `gather`, which read their broadcast constants with
+no buffer. It also
 checks that shared producers are computed once and checks CUDA launch counts
 without a toolkit or GPU. These are upper bounds, so an optimization that
 uses fewer stages or less scratch passes. The cases and budgets live in

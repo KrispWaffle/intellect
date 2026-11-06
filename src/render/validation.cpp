@@ -42,7 +42,7 @@ void validate_kernel_name(const std::string &name) {
     fail("kernel name '" + name + "' is a C keyword");
   if (name == "expf" || name == "logf" || name == "sqrtf" || name == "fabsf" ||
       name == "tanhf" || name == "erff" || name == "powf" || name == "sinf" ||
-      name == "cosf")
+      name == "cosf" || name == "sincosf")
     fail("kernel name '" + name + "' collides with a C math function");
   if (name == "main")
     fail("kernel name 'main' collides with the program entry point, which "
