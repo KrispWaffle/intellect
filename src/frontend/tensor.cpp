@@ -2,6 +2,7 @@
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
 #include <algorithm>
+#include <cfloat>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -267,8 +268,14 @@ std::shared_ptr<Tensor> arange(double start, double stop, double step) {
   if (!(count <= INT_MAX))
     throw std::overflow_error(call.str() + "element count exceeds INT_MAX");
   std::vector<float> values(static_cast<size_t>(count));
-  for (size_t i = 0; i < values.size(); i++)
-    values[i] = static_cast<float>(start + step * static_cast<double>(i));
+  for (size_t i = 0; i < values.size(); i++) {
+    const double value = start + step * static_cast<double>(i);
+    // Converting a double beyond FLT_MAX to float is undefined behavior.
+    if (!(std::abs(value) <= FLT_MAX))
+      throw std::overflow_error(call.str() + "element " + std::to_string(i) +
+                                " is beyond float32's range");
+    values[i] = static_cast<float>(value);
+  }
   return tensor({static_cast<int>(count)}, std::move(values));
 }
 std::shared_ptr<Tensor> eye(int n) { return eye(n, n); }
