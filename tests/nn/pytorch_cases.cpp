@@ -58,6 +58,28 @@ Input edge_rows() {
                    1000,  inf,   FLT_MAX}, true};
 }
 
+// Ties, NaN first and later in a row, and infinities; argmax and argmin have
+// no gradient. -0 is left out, since the JSON output carries it as 0.
+Input extreme_rows() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  return {{6, 4}, {1,    3,    3,    2,
+                   nan,  1,    nan,  5,
+                   1,    5,    nan,  7,
+                   -inf, -inf, -inf, -inf,
+                   inf,  -inf, inf,  2,
+                   5,    4,    4,    5}, false};
+}
+
+Input scan_rows() {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  return {{4, 4}, {1,    nan,  2,    3,
+                   inf,  1,    -inf, 2,
+                   0.1f, 0.2f, 0.3f, -0.6f,
+                   -1,   1,    0,    0.5f}, true};
+}
+
 Input norm_rows() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -121,6 +143,13 @@ std::vector<Case> cases() {
        [](const auto &t) { return gather(t[0], t[1]); }},
       {"gather_middle_axis", {random({2, 5, 3}, 2), ids({2, 3}, {4, 0, 0, 3, 1, 4})},
        [](const auto &t) { return gather(t[0], t[1], 1); }},
+      {"argmax", {extreme_rows()}, [](const auto &t) { return argmax(t[0], 1); }},
+      {"argmin", {extreme_rows()}, [](const auto &t) { return argmin(t[0], -1); }},
+      {"argmax_axis0_keepdims", {Input{{5, 3}, inexact_values(15, 52), false}},
+       [](const auto &t) { return argmax(t[0], 0, true); }},
+      {"cumsum", {random({4, 7}, 53)}, [](const auto &t) { return cumsum(t[0], 1); }},
+      {"cumsum_axis0", {random({6, 3}, 54)}, [](const auto &t) { return cumsum(t[0], 0); }},
+      {"cumsum_edges", {scan_rows()}, [](const auto &t) { return cumsum(t[0], -1); }},
       {"softmax", {random({5, 7}, 3)}, [](const auto &t) { return nn::softmax(t[0]); }},
       {"softmax_middle_axis", {random({2, 3, 4}, 4)}, [](const auto &t) { return nn::softmax(t[0], 1); }},
       {"softmax_edges", {edge_rows()}, [](const auto &t) { return nn::softmax(t[0]); }},

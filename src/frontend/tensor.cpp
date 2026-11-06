@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <sstream>
 int ids = 0;
@@ -658,6 +659,58 @@ std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                        gather_shape(table->shape, ids->shape, axis));
   res->axis = axis;
   return res;
+}
+// A vector shaped to broadcast along axis of a rank-`rank` tensor.
+static std::shared_ptr<Tensor> along(const std::shared_ptr<Tensor> &vector,
+                                     int axis, size_t rank) {
+  std::vector<int> shape(rank - static_cast<size_t>(axis), 1);
+  shape[0] = vector->shape[0];
+  return reshape(vector, std::move(shape));
+}
+static std::shared_ptr<Tensor> arg_extreme(const std::shared_ptr<Tensor> &a,
+                                           ReduceKind kind, int axis,
+                                           bool keepdims, const char *name) {
+  if (!a)
+    throw std::invalid_argument(std::string(name) + ": input is null");
+  axis = normalize_axes(a->shape, std::vector<int>{axis})[0];
+  const int n = a->shape[axis];
+  if (n == 0 || n > max_gather_rows)
+    throw std::invalid_argument(std::string(name) + ": axis " +
+                                std::to_string(axis) + " of shape " +
+                                shape_to_str(a->shape) +
+                                " must hold 1 to 2^24 elements");
+  // A row holding NaN has a NaN extreme, which equals nothing, so its hits are
+  // its NaNs.
+  auto extreme = reduce(a, kind, std::vector<int>{axis}, true);
+  auto hit = where(equal(a, a), equal(a, extreme), tensor(1.0f));
+  auto first = where(hit, along(arange(n), axis, a->shape.size()),
+                     tensor(std::numeric_limits<float>::infinity()));
+  return detach((min)(first, {axis}, keepdims));
+}
+std::shared_ptr<Tensor> argmax(const std::shared_ptr<Tensor> &a, int axis,
+                               bool keepdims) {
+  return arg_extreme(a, ReduceKind::Max, axis, keepdims, "argmax");
+}
+std::shared_ptr<Tensor> argmin(const std::shared_ptr<Tensor> &a, int axis,
+                               bool keepdims) {
+  return arg_extreme(a, ReduceKind::Min, axis, keepdims, "argmin");
+}
+std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis) {
+  if (!a)
+    throw std::invalid_argument("cumsum: input is null");
+  axis = normalize_axes(a->shape, std::vector<int>{axis})[0];
+  const int n = a->shape[axis];
+  // out[..., i, ...] sums the copies x[..., j, ...] along a new axis j after
+  // axis i. Terms with j > i become -0, and x + (-0) is x for every x.
+  std::vector<int> copies = a->shape;
+  copies.insert(copies.begin() + axis, n);
+  std::vector<int> one_copy = copies;
+  one_copy[axis] = 1;
+  const size_t rank = copies.size();
+  auto positions = arange(n);
+  auto later = less(along(positions, axis, rank), along(positions, axis + 1, rank));
+  auto terms = where(later, tensor(-0.0f), expand(reshape(a, one_copy), copies));
+  return sum(terms, {axis + 1});
 }
 // x * -1 is exact negation.
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a) {

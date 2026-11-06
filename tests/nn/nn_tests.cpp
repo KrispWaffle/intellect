@@ -92,6 +92,9 @@ void ops(Backend be) {
   expect("sin", be, sin(a), sn, 1e-6f);
   expect("cos", be, cos(a), cs, 1e-6f);
   expect("relu", be, relu(a), {1, 0, 3, 0, 5, 0});
+  expect("argmax", be, argmax(a, 1), {2, 1});
+  expect("argmin keepdims", be, argmin(a, 0, true), {1, 0, 1});
+  expect("cumsum", be, cumsum(a, -1), {1, -1, 2, 0, 5, -1});
   expect("clamp", be, clamp(a, -1.5f, 3.0f), {1, -1.5f, 3, 0, 3, -1.5f});
   expect("maximum broadcast", be, maximum(a, tensor({3}, {0, 0, 4})), {1, 0, 4, 0, 5, 4});
   expect("minimum", be, minimum(a, tensor(0.0f)), {0, -2, 0, 0, 0, -6});
@@ -177,6 +180,15 @@ void errors() {
   check(gather(unallocated_table, ids)->shape == std::vector<int>{2, 2}, "gather accepts 2^24 rows");
   expect_throw([&] { gather(expand(tensor(1.0f), {max_gather_rows + 1, 2}), ids); },
                "gather rejects more than 2^24 rows");
+  expect_throw([&] { argmax(nullptr, 0); }, "argmax of null");
+  expect_throw([&] { argmin(a, 2); }, "argmin axis past the rank");
+  expect_throw([&] { argmax(tensor({2, 0}, std::vector<float>{}), 1); }, "argmax over an empty axis");
+  check(argmax(expand(tensor(1.0f), {2, max_gather_rows}), 1)->shape == std::vector<int>{2},
+        "argmax accepts 2^24 positions");
+  expect_throw([&] { argmin(expand(tensor(1.0f), {max_gather_rows + 1}), 0); },
+               "argmin rejects more than 2^24 positions");
+  expect_throw([&] { cumsum(nullptr, 0); }, "cumsum of null");
+  expect_throw([&] { cumsum(a, -3); }, "cumsum axis past the rank");
   expect_throw([&] { abs(nullptr); }, "abs of null");
   expect_throw([&] { tanh(nullptr); }, "tanh of null");
   expect_throw([&] { erf(nullptr); }, "erf of null");
@@ -239,6 +251,10 @@ void autograd() {
   gradcheck("pow/sin/cos", {pos, a, b},
             sum(pow(pos, a) * sin(a) + pow(pos, b) + cos(pos * b) + pow(a, 3.0f)));
   gradcheck("clamp", {a}, sum(clamp(a, -1.0f, 1.0f) * a));
+  gradcheck("cumsum", {a}, sum(cumsum(a, 1) * cumsum(a * b, 0) + cumsum(a, 0) * a));
+  check(run(gradients(sum(argmax(a, 1, true) * argmin(a, 0)) + sum(a), {a})[0]) ==
+            std::vector<float>(6, 1.0f),
+        "argmax and argmin add no gradient");
   gradcheck("sigmoid/silu/gelu_tanh/gelu", {a},
             sum(nn::sigmoid(a) * nn::silu(a) + nn::gelu_tanh(a * b) + nn::gelu(a) * nn::gelu(a * b)));
   gradcheck("relu", {a}, sum(relu(a) * a));

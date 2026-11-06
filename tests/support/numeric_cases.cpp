@@ -52,6 +52,7 @@ static void math_library_cases(std::vector<NumericCase> &cases);
 static void softmax_cases(std::vector<NumericCase> &cases);
 static void activation_cases(std::vector<NumericCase> &cases);
 static void power_and_trig_cases(std::vector<NumericCase> &cases);
+static void argmax_cumsum_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -437,6 +438,7 @@ std::vector<NumericCase> numeric_cases() {
   softmax_cases(cases);
   activation_cases(cases);
   power_and_trig_cases(cases);
+  argmax_cumsum_cases(cases);
   return cases;
 }
 
@@ -1450,4 +1452,119 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
   add("pow_zero_exponent_grad", {bases, nan_upstream},
       [](const Tensors &t) { return gradients(sum(pow(t[0], 0.0f) * t[1]), {t[0]})[0]; },
       each([](double, double) { return 0.0; }), true);
+}
+
+// PyTorch's loop: a strictly greater (smaller) value or the first NaN replaces
+// the best so far, and a NaN is never replaced.
+static HostTensor host_arg_extreme(const HostTensor &x, int axis, bool keepdims, bool largest) {
+  HostTensor out{x.shape, {}};
+  if (keepdims)
+    out.shape[axis] = 1;
+  else
+    out.shape.erase(out.shape.begin() + axis);
+  for (const auto &row : host_rows(x.shape, axis)) {
+    size_t best = 0;
+    for (size_t k = 1; k < row.size(); k++) {
+      float b = x.values[row[best]], v = x.values[row[k]];
+      if (!std::isnan(b) && (std::isnan(v) || (largest ? v > b : v < b)))
+        best = k;
+    }
+    out.values.push_back(static_cast<float>(best));
+  }
+  return out;
+}
+
+// Element i of each row sums x[0..i] (from_start) or x[i..n-1], in ascending
+// order from +0 in float32.
+static HostTensor host_running_sum(const HostTensor &x, int axis, bool from_start) {
+  HostTensor out{x.shape, std::vector<float>(x.values.size())};
+  for (const auto &row : host_rows(x.shape, axis))
+    for (size_t i = 0; i < row.size(); i++) {
+      volatile float acc = 0.0f;
+      for (size_t k = from_start ? 0 : i; k < (from_start ? i + 1 : row.size()); k++)
+        acc = acc + x.values[row[k]];
+      out.values[row[i]] = acc;
+    }
+  return out;
+}
+
+static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref)});
+  };
+  HostTensor rows{{9, 4}, {1.0f,  3.0f,  3.0f,  2.0f,
+                           nan,   1.0f,  nan,   5.0f,
+                           1.0f,  5.0f,  nan,   7.0f,
+                           -inf,  -inf,  -inf,  -inf,
+                           -0.0f, 0.0f,  -1.0f, -0.0f,
+                           0.0f,  -0.0f, 1.0f,  -0.0f,
+                           inf,   -inf,  inf,   2.0f,
+                           5.0f,  4.0f,  4.0f,  5.0f,
+                           3.0f,  2.0f,  -inf,  inf}};
+  HostTensor cube{{2, 3, 4}, {}};
+  for (int i = 0; i < 24; i++)
+    cube.values.push_back(i == 9 ? nan : i % 5 == 2 ? -0.0f : static_cast<float>((i * 7) % 5));
+  HostTensor singles{{5, 1}, {-0.0f, inf, -inf, nan, 7.0f}};
+  HostTensor no_rows{{0, 3}, {}};
+  for (bool largest : {true, false}) {
+    std::string name = largest ? "argmax" : "argmin";
+    auto op = largest ? argmax : argmin;
+    auto build = [op](int axis, bool keepdims) -> Build {
+      return [=](const Tensors &t) { return op(t[0], axis, keepdims); };
+    };
+    auto ref = [largest](int axis, bool keepdims) -> Ref {
+      return [=](const Hosts &h) { return host_arg_extreme(h[0], axis, keepdims, largest); };
+    };
+    add(name + "_rows", {rows}, build(1, false), ref(1, false));
+    add(name + "_columns_keepdims", {rows}, build(0, true), ref(0, true));
+    add(name + "_middle_axis", {cube}, build(-2, false), ref(1, false));
+    add(name + "_single", {singles}, build(-1, false), ref(1, false));
+    add(name + "_no_rows", {no_rows}, build(1, true), ref(1, true));
+  }
+
+  HostTensor sums{{7, 4}, {1.0f,    nan,     2.0f,  3.0f,
+                           inf,     1.0f,    -inf,  2.0f,
+                           -0.0f,   -0.0f,   -0.0f, 1.0f,
+                           1.0f,    1e8f,    -1e8f, 1.0f,
+                           FLT_MAX, FLT_MAX, -inf,  0.0f,
+                           0.1f,    0.2f,    0.3f,  -0.6f,
+                           -1.0f,   1.0f,    -0.0f, -0.0f}};
+  HostTensor upstream{{7, 4}, {1.0f,   2.0f,  -3.0f, 0.5f,
+                               inf,    1.0f,  2.0f,  -1.0f,
+                               -0.0f,  -0.0f, -0.0f, -0.0f,
+                               1.0f,   nan,   1.0f,  1.0f,
+                               1e8f,   1.0f,  -1e8f, 1.0f,
+                               0.1f,   0.2f,  0.3f,  -0.6f,
+                               -inf,   inf,   1.0f,  2.0f}};
+  auto scan = [](int axis) -> Build {
+    return [=](const Tensors &t) { return cumsum(t[0], axis); };
+  };
+  auto scan_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_running_sum(h[0], axis, true); };
+  };
+  // The gradient never reads x, so x is a zeros array outside the case inputs.
+  auto scan_grad = [](int axis) -> Build {
+    return [=](const Tensors &t) {
+      auto unread = zeros(t[0]->shape);
+      return gradients(sum(cumsum(unread, axis) * t[0]), {unread})[0];
+    };
+  };
+  auto scan_grad_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_running_sum(h[0], axis, false); };
+  };
+  HostRandom rng(20261105);
+  HostTensor block = host_random(rng, {2, 5, 3}), block_upstream = host_random(rng, {2, 5, 3});
+  add("cumsum_rows", {sums}, scan(1), scan_ref(1));
+  add("cumsum_grad_rows", {upstream}, scan_grad(-1), scan_grad_ref(1));
+  add("cumsum_columns", {sums}, scan(0), scan_ref(0));
+  add("cumsum_grad_columns", {upstream}, scan_grad(0), scan_grad_ref(0));
+  add("cumsum_middle_axis", {block}, scan(-2), scan_ref(1));
+  add("cumsum_grad_middle_axis", {block_upstream}, scan_grad(1), scan_grad_ref(1));
+  add("cumsum_single", {singles}, scan(1), scan_ref(1));
+  add("cumsum_empty_axis", {{{3, 0}, {}}}, scan(1), scan_ref(1));
+  add("cumsum_no_rows", {no_rows}, scan(1), scan_ref(1));
 }

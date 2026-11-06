@@ -358,7 +358,10 @@ the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
 and the ids get zero gradient (see [gather](operations.md#gather)). That
 table gradient is a `SCATTER_ADD` node, which `gradients()` cannot
-differentiate again.
+differentiate again. `argmax` and `argmin` are detached and have no gradient.
+`cumsum` sends position `j` the sum of the upstream gradient from `j` to the
+end of the axis, added in ascending order (see
+[cumsum](operations.md#argmax-argmin-and-cumsum)).
 
 `detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input

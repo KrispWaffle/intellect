@@ -274,6 +274,16 @@ std::shared_ptr<Tensor> where(const std::shared_ptr<Tensor> &condition,
 // that is not an integer in [0, rows) gives a row of quiet NaN.
 std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
+// The float index of the first maximum (minimum) along axis, with no gradient.
+// As in PyTorch, NaN counts as the maximum (minimum) and signed zeros tie.
+// Throws when the axis is empty or longer than max_gather_rows.
+std::shared_ptr<Tensor> argmax(const std::shared_ptr<Tensor> &a, int axis,
+                               bool keepdims = false);
+std::shared_ptr<Tensor> argmin(const std::shared_ptr<Tensor> &a, int axis,
+                               bool keepdims = false);
+// Running float32 sums along axis in ascending order, each starting at +0 like
+// sum. It costs n^2 additions for an axis of length n.
+std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp, log, tanh, erf, pow, sin and cos round as the target's math library
 // does, so they can differ by a few ulps between backends.
