@@ -56,6 +56,7 @@ static void activation_cases(std::vector<NumericCase> &cases);
 static void power_and_trig_cases(std::vector<NumericCase> &cases);
 static void argmax_cumsum_cases(std::vector<NumericCase> &cases);
 static void window_cases(std::vector<NumericCase> &cases);
+static void uniform_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -445,6 +446,7 @@ std::vector<NumericCase> numeric_cases() {
   power_and_trig_cases(cases);
   argmax_cumsum_cases(cases);
   window_cases(cases);
+  uniform_cases(cases);
   return cases;
 }
 
@@ -2122,5 +2124,95 @@ static void window_cases(std::vector<NumericCase> &cases) {
       },
       [=](const Hosts &h) {
         return host_avg_pool2d_grad({{1, 2, 6, 7}, std::vector<float>(84)}, h[0], tall, wide, false);
+      });
+}
+
+// Every backend and schedule must give host_uniform's bits, however a consumer
+// reaches an element: views, broadcasts and reduction loops.
+static void uniform_cases(std::vector<NumericCase> &cases) {
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
+    cases.push_back({"uniform_" + name, std::move(inputs), std::move(build), std::move(ref)});
+  };
+  auto draw = [](std::vector<int> shape, uint32_t stream) -> Build {
+    return [=](const Tensors &t) { return stateless_uniform(t[0], shape, stream); };
+  };
+  auto drawn = [](std::vector<int> shape, uint32_t stream) -> Ref {
+    return [=](const Hosts &h) { return host_uniform(h[0].values[0], stream, shape); };
+  };
+  const HostTensor seed{{}, {7.0f}};
+
+  add("values", {seed}, draw({5, 37}, 3), drawn({5, 37}, 3));
+  add("negative_zero_seed", {{{}, {-0.0f}}}, draw({64}, 0), drawn({64}, 0));
+  add("largest_counter_seed", {{{}, {16777215.0f}}}, draw({64}, 1), drawn({64}, 1));
+  add("high_streams", {seed},
+      [](const Tensors &t) {
+        return stateless_uniform(t[0], {40}, 0x80000000u) -
+               stateless_uniform(t[0], {40}, 0xffffffffu);
+      },
+      [](const Hosts &h) {
+        auto a = host_uniform(h[0].values[0], 0x80000000u, {40});
+        auto b = host_uniform(h[0].values[0], 0xffffffffu, {40});
+        return host_binary('-', a, b);
+      });
+  add("one_element_seed", {{{1, 1}, {7.0f}}}, draw({3, 4}, 3),
+      [](const Hosts &) { return host_uniform(7.0f, 3, {3, 4}); });
+  add("constant_seed", {}, [](const Tensors &) { return stateless_uniform(tensor(5.0f), {9}, 2); },
+      [](const Hosts &) { return host_uniform(5.0f, 2, {9}); });
+  add("empty", {seed}, draw({0, 3}, 1), drawn({0, 3}, 1));
+
+  // Transposed, sliced and padded views and a broadcast each read RAND at its
+  // own flat index.
+  add("transposed_plus_broadcast", {seed},
+      [](const Tensors &t) {
+        return transpose(stateless_uniform(t[0], {3, 5}, 1)) + stateless_uniform(t[0], {5, 1}, 2);
+      },
+      [](const Hosts &h) {
+        auto a = host_permute(host_uniform(h[0].values[0], 1, {3, 5}), {1, 0});
+        return host_binary('+', a, host_uniform(h[0].values[0], 2, {5, 1}));
+      });
+  add("sliced_and_padded", {seed},
+      [](const Tensors &t) {
+        return slice(stateless_uniform(t[0], {6, 9}, 8), 1, 1, 9, 3) +
+               pad(stateless_uniform(t[0], {4, 3}, 9), {{1, 1}, {0, 0}}, -0.5f);
+      },
+      [](const Hosts &h) {
+        auto a = host_slice(host_uniform(h[0].values[0], 8, {6, 9}), 1, 1, 9, 3);
+        auto b = host_pad(host_uniform(h[0].values[0], 9, {4, 3}), {{1, 1}, {0, 0}}, -0.5f);
+        return host_binary('+', a, b);
+      });
+  add("seed_from_slice", {{{3}, {1.0f, 7.0f, 2.0f}}},
+      [](const Tensors &t) { return stateless_uniform(slice(t[0], 0, 1, 2), {2, 5}, 3); },
+      [](const Hosts &) { return host_uniform(7.0f, 3, {2, 5}); });
+  add("expanded_row", {seed},
+      [](const Tensors &t) {
+        return expand(stateless_uniform(t[0], {1, 7}, 4), {3, 7}) * stateless_uniform(t[0], {3, 7}, 4);
+      },
+      [](const Hosts &h) {
+        auto row = host_uniform(h[0].values[0], 4, {1, 7});
+        return host_binary('*', row, host_uniform(h[0].values[0], 4, {3, 7}));
+      });
+
+  // Reduction prologues; min and max stay exact under tree schedules.
+  for (ReduceKind kind : {ReduceKind::Min, ReduceKind::Max, ReduceKind::Sum})
+    for (int axis : {0, 1})
+      add(kind_name(kind) + "_axis" + std::to_string(axis), {seed},
+          [=](const Tensors &t) { return reduce(stateless_uniform(t[0], {6, 40}, 5), kind, std::vector<int>{axis}); },
+          [=](const Hosts &h) {
+            return host_reduce(host_uniform(h[0].values[0], 5, {6, 40}), kind, {axis}, false);
+          });
+
+  // One draw read by a max and by its epilogue, and a per-row draw. Rows of
+  // 32 or more would form a CUDA row group, which execution.row_cuda covers.
+  add("shared_draw", {seed},
+      [](const Tensors &t) {
+        auto rows = stateless_uniform(t[0], {4, 24}, 6);
+        return rows * stateless_uniform(t[0], {4, 1}, 7) - max(rows, {1}, true);
+      },
+      [](const Hosts &h) {
+        auto rows = host_uniform(h[0].values[0], 6, {4, 24});
+        auto scaled = host_binary('*', rows, host_uniform(h[0].values[0], 7, {4, 1}));
+        return host_binary('-', scaled, host_reduce(rows, ReduceKind::Max, {1}, true));
       });
 }

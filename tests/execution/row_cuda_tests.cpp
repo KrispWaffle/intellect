@@ -2,7 +2,7 @@
 // matches Baseline bit for bit, including NaN, infinities and signed zeros,
 // partial thread strides, rank-3 rows, broadcast terminals and training. Fast
 // reassociates row sums, so it matches host references within a tolerance and
-// repeats bit for bit; its min/max stay exact.
+// repeats bit for bit; its min/max and random draws stay exact.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "support/check.hpp"
@@ -234,6 +234,28 @@ void selections() {
   }
 }
 
+// Draws in a row group: one per element, read by the max and by the
+// epilogue, and one per row. Every mode gives host_uniform's exact bits.
+void random_rows() {
+  constexpr int rows = 4, columns = 64;
+  auto seed = tensor(std::vector<int>{}, std::vector<float>{7.0f});
+  auto draws = stateless_uniform(seed, {rows, columns}, 6);
+  auto root = draws * stateless_uniform(seed, {rows, 1}, 7) - (max)(draws, {1}, true);
+  const auto element = host_uniform(7.0f, 6, {rows, columns});
+  const auto expected = host_binary('-', host_binary('*', element, host_uniform(7.0f, 7, {rows, 1})),
+                                    host_reduce(element, ReduceKind::Max, {1}, true));
+  for (bool optimize : {false, true})
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      const auto name = "random rows mode " + std::to_string(static_cast<int>(mode)) +
+                        (optimize ? " optimized" : "");
+      auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
+      const auto kind = mode == ScheduleMode::Fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow;
+      check(row_launches(kernel.generated(), kind) == (mode == ScheduleMode::Baseline ? 0u : 1u),
+            name + " row launches");
+      equal_bits(kernel.run(), expected.values, name + " host_uniform bits");
+    }
+}
+
 // Layer norm into a softmax cross-entropy: the backward pass reuses forward
 // row reductions, which other stages then read from their buffers.
 void training() {
@@ -337,6 +359,7 @@ int main(int argc, char **argv) {
     }
     rows();
     selections();
+    random_rows();
     training();
     views();
     std::cout << "CUDA row groups: " << checks << " checks passed\n";

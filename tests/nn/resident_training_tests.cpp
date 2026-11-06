@@ -1,4 +1,5 @@
 #include "frontend/resident_training.hpp"
+#include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -162,6 +163,59 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   check(same(actual(), expected(), tolerance), "scheduled training resumes checkpoint");
   actual.download_state();
   compare(p->values(), q->values(), "scheduled checkpoint update parity", tolerance);
+}
+
+// Each step call draws a new dropout mask that its loss and gradient share,
+// and every schedule draws the same masks on the host and resident paths. The
+// terms are integers, so the loss is exact in any summation order.
+void dropout_masks() {
+  constexpr int count = 64 * 64;
+  std::vector<std::vector<float>> first;
+  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+    for (bool resident : {false, true}) {
+      const std::string what = std::string(resident ? "resident" : "host") + " dropout, schedule " +
+                               std::to_string(static_cast<int>(schedule));
+      nn::manual_seed(31);
+      std::vector<float> expected(count);
+      for (int i = 0; i < count; ++i)
+        expected[i] = static_cast<float>(i % 13 + 1);
+      const auto w = tensor({64, 64}, expected);
+      const auto loss = sum(nn::dropout(w, 0.5f));
+      const auto draws = host_draws(loss);
+      check(draws.size() == 1, what + ": the loss reads one draw");
+      nn::SGD sgd({w}, 1.0f);
+      auto selected = options;
+      selected.graph.emplace();
+      selected.graph->schedule = schedule;
+      std::vector<std::vector<float>> masks;
+      auto train = [&](auto &step, auto &&download) {
+        for (int call = 0; call < 3; ++call) {
+          const float value = step();
+          download();
+          const auto mask = host_dropout_mask(*draws[0], 0.5f);
+          float total = 0;
+          for (int i = 0; i < count; ++i) {
+            total += expected[i] * mask[i];
+            expected[i] -= mask[i];
+          }
+          const std::string at = what + ", call " + std::to_string(call);
+          check(same(value, total), at + ": the loss reads the stateless_uniform mask");
+          compare(w->values(), expected, at + ": the gradient reads the loss's mask");
+          check(masks.empty() || mask != masks.back(), at + ": the call draws a new mask");
+          masks.push_back(mask);
+        }
+      };
+      if (resident) {
+        auto step = nn::compile_resident(sgd, loss, selected);
+        train(step, [&] { step.download_state(); });
+      } else {
+        auto step = sgd.compile(loss, selected);
+        train(step, [] {});
+      }
+      if (first.empty())
+        first = masks;
+      check(masks == first, what + ": draws Baseline's host masks");
+    }
 }
 
 void checkpoints_and_lease() {
@@ -429,6 +483,7 @@ int main(int argc, char **argv) {
       scheduled_training(schedule, false);
       scheduled_training(schedule, true);
     }
+    dropout_masks();
     checkpoints_and_lease();
     lifetime_and_moves();
     rejection_recovery();

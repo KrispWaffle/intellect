@@ -337,7 +337,8 @@ Examples and tests put artifacts under the project build directory.
 with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
-zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
+zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
+`minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
@@ -412,16 +413,19 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   [normalization](operations.md#normalization) for constant rows, overflow,
   NaN and infinities.
 - `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
-  training with `0 < p < 1` it returns `x * mask`, where `mask` is a new ARRAY
-  of `x`'s shape holding 0 with probability `p` and `1 / (1 - p)` otherwise,
-  drawn from the `manual_seed` generator. The scale is PyTorch's float32
-  `1 / float(1 - p)`, but the masks come from intellect's generator, not
-  PyTorch's. The mask's `resample` draws again, so every optimizer step call
-  masks anew (see below), while a kernel from `Kernel::compile` or a `jit`
-  replay keeps the mask drawn when the graph was built. As in PyTorch,
-  `p = 1` gives `x * 0`, so NaN and infinities become NaN, and `p = 0` or
-  `training = false` returns `x` itself. `p` outside `[0, 1]` throws
-  `std::invalid_argument`.
+  training with `0 < p < 1` it returns `x * mask`, where `mask` is 0 where
+  [`stateless_uniform(seed, x's shape, stream)`](operations.md#random-numbers)
+  is below `p` and `1 / (1 - p)` elsewhere. The kernel computes the mask, so it
+  costs no host work or transfer. Each call takes its `stream` from the
+  `manual_seed` generator and makes `seed` a new one-element ARRAY starting at
+  0. The scale is PyTorch's float32 `1 / float(1 - p)`, but the masks come from
+  intellect's hash, not PyTorch's generator. The seed's `resample` adds 1,
+  wrapping to 0 at 2^24, so every optimizer step call masks anew (see below)
+  and a resident session uploads that one value, while a kernel from
+  `Kernel::compile` or a `jit` replay never advances the seed, so its runs
+  repeat one mask. As in PyTorch, `p = 1` gives `x * 0`, so NaN and infinities
+  become NaN, and `p = 0` or `training = false` returns `x` itself. `p` outside
+  `[0, 1]` throws `std::invalid_argument`.
 - `conv2d(x, weight, bias = nullptr, stride = 1, padding = 0, dilation = 1, groups = 1)`,
   `max_pool2d(x, kernel_size, ...)` and `avg_pool2d(x, kernel_size, ...)` are
   `torch.nn.functional`'s, with zero padding, on `x` `[N, C, H, W]`. A spatial
@@ -716,7 +720,8 @@ tensors under other names, such as two layers swapped, swaps them.
 
 `nn.pytorch_dropout` checks dropout against float32 PyTorch. `F.dropout` with
 `p = 0.3` drops a fraction near `p` and keeps `x * s`, where `s` is the one
-nonzero value in intellect's masks. Given the masks intellect drew, PyTorch
+nonzero value in intellect's masks. Given the masks intellect drew, which the
+worker computes on the host from each draw's seed and stream, PyTorch
 reproduces the training-mode logits and gradients of `Sequential(Linear(4, 8),
 ReLU(), Dropout(0.3), Linear(8, 3))`, four SGD steps on the host and in a
 resident session, and the eval-mode logits of its own `nn.Dropout`, within

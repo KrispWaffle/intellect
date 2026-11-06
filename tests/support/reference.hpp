@@ -716,4 +716,56 @@ inline HostTensor host_random(HostRandom &rng, std::vector<int> shape) {
   return t;
 }
 
+// lowbias32 from github.com/skeeto/hash-prospector.
+inline uint32_t host_lowbias32(uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// stateless_uniform's element at a flat index.
+inline float host_uniform_at(float seed, uint32_t stream, uint32_t index) {
+  const uint32_t key = host_lowbias32(host_lowbias32(std::bit_cast<uint32_t>(seed)) ^ stream);
+  return static_cast<float>(host_lowbias32(host_lowbias32(index) ^ key) >> 8) * 0x1p-24f;
+}
+
+inline HostTensor host_uniform(float seed, uint32_t stream, std::vector<int> shape) {
+  HostTensor t{std::move(shape), {}};
+  t.values.resize(host_count(t.shape));
+  for (size_t i = 0; i < t.values.size(); i++)
+    t.values[i] = host_uniform_at(seed, stream, static_cast<uint32_t>(i));
+  return t;
+}
+
+// The RAND tensors an expression reads.
+inline std::vector<std::shared_ptr<Tensor>> host_draws(const std::shared_ptr<Tensor> &root) {
+  std::vector<std::shared_ptr<Tensor>> found, pending{root};
+  std::vector<const Tensor *> seen;
+  while (!pending.empty()) {
+    auto node = std::move(pending.back());
+    pending.pop_back();
+    if (std::find(seen.begin(), seen.end(), node.get()) != seen.end())
+      continue;
+    seen.push_back(node.get());
+    if (node->op == Op::RAND)
+      found.push_back(node);
+    pending.insert(pending.end(), node->src.begin(), node->src.end());
+  }
+  return found;
+}
+
+// nn::dropout(x, p)'s mask for the draw it reads, at the seed's current value:
+// 0 where the draw is below p, else PyTorch's float32 1 / (1 - p).
+inline std::vector<float> host_dropout_mask(const Tensor &draw, float p) {
+  const float seed = draw.src.at(0)->values()[0];
+  const float scale = 1.0f / static_cast<float>(1.0 - p);
+  std::vector<float> mask(host_count(draw.shape));
+  for (size_t i = 0; i < mask.size(); i++)
+    mask[i] = host_uniform_at(seed, draw.stream, static_cast<uint32_t>(i)) < p ? 0.0f : scale;
+  return mask;
+}
+
 #endif

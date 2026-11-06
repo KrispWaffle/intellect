@@ -4,6 +4,7 @@
 #include "compiler/linearize.hpp"
 #include <bit>
 #include <cstdint>
+#include <cstdio>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -40,6 +41,44 @@ KernelInfo validate_stages(const Linearizer &lin,
                            const std::string &kernel_name);
 
 inline uint32_t float_bits(float f) { return std::bit_cast<uint32_t>(f); }
+
+// RAND(seed, index) with stream s is (h >> 8) * 2^-24, an exact float below 1,
+// where h = mix(mix(index) ^ mix(mix(seed bits) ^ s)) on uint32. mix is
+// lowbias32 from github.com/skeeto/hash-prospector: x ^= x >> shift[0],
+// x *= multiplier[0], x ^= x >> shift[1], x *= multiplier[1], x ^= x >> shift[2].
+inline constexpr int rand_mix_shifts[3] = {16, 15, 16};
+inline constexpr uint32_t rand_mix_multipliers[2] = {0x7feb352du, 0x846ca68bu};
+
+inline std::string c_unsigned_literal(uint32_t value) {
+  char text[16];
+  std::snprintf(text, sizeof(text), "0x%08xu", value);
+  return text;
+}
+
+// C statements, shared by the C and CUDA renderers, that declare the unsigned
+// int h of RAND's definition from C expressions for the seed's bits and the
+// index. They also declare h + "_key".
+inline std::vector<std::string> c_rand_hash(const std::string &h, const std::string &seed_bits,
+                                            const std::string &index, uint32_t stream) {
+  auto mix = [](const std::string &x) {
+    std::string text;
+    for (int k = 0; k < 3; k++) {
+      text += x + " ^= " + x + " >> " + std::to_string(rand_mix_shifts[k]) + ";";
+      if (k < 2)
+        text += " " + x + " *= " + c_unsigned_literal(rand_mix_multipliers[k]) + "; ";
+    }
+    return text;
+  };
+  const std::string key = h + "_key";
+  return {"unsigned int " + key + " = " + seed_bits + ";",
+          mix(key),
+          key + " ^= " + c_unsigned_literal(stream) + ";",
+          mix(key),
+          "unsigned int " + h + " = (unsigned int)(" + index + ");",
+          mix(h),
+          h + " ^= " + key + ";",
+          mix(h)};
+}
 
 // Parameter name of DEFINE_GLOBAL index i.
 inline std::string param_name(const KernelInfo &info, size_t i) {

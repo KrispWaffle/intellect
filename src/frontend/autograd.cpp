@@ -177,6 +177,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     }
     case Op::CMPLT:
     case Op::CMPEQ:
+    case Op::RAND:
       break;
     case Op::WHERE:
       contribute(b, where(a, g, tensor(0.0f)));

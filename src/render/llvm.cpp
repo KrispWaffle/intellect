@@ -297,6 +297,35 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       break;
     }
 
+    case Op::RAND: {
+      int step = 0;
+      auto mix = [&](std::string x) {
+        for (int k = 0; k < 3; k++, step++) {
+          const std::string shifted = res + ".s" + std::to_string(step);
+          emit(shifted + " = lshr i32 " + x + ", " + std::to_string(rand_mix_shifts[k]));
+          emit(res + ".x" + std::to_string(step) + " = xor i32 " + x + ", " + shifted);
+          x = res + ".x" + std::to_string(step);
+          if (k < 2) {
+            emit(res + ".m" + std::to_string(step) + " = mul i32 " + x + ", " +
+                 std::to_string(std::bit_cast<int32_t>(rand_mix_multipliers[k])));
+            x = res + ".m" + std::to_string(step);
+          }
+        }
+        return x;
+      };
+      emit(res + ".seed = bitcast float " + get_val(*u.src[0]) + " to i32");
+      emit(res + ".stream = xor i32 " + mix(res + ".seed") + ", " +
+           std::to_string(std::get<int>(u.arg)));
+      const std::string key = mix(res + ".stream");
+      emit(res + ".index = trunc i64 " + get_val(*u.src[1]) + " to i32");
+      emit(res + ".keyed = xor i32 " + mix(res + ".index") + ", " + key);
+      emit(res + ".top = lshr i32 " + mix(res + ".keyed") + ", 8");
+      emit(res + ".f = uitofp i32 " + res + ".top to float");
+      emit(res + " = fmul float " + res + ".f, " + float_constant(0x1p-24f));
+      val_map[u.id] = res;
+      break;
+    }
+
     case Op::BUFFER:
     case Op::ARRAY:
     case Op::REDUCE:

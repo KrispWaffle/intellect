@@ -72,6 +72,7 @@ static bool is_float_slot(const IOp &u) {
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
   case Op::ITOF:
+  case Op::RAND:
     return true;
   default:
     return false;
@@ -350,6 +351,37 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
                                             : "divss ";
       emit("movss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
       emit(inst + slot(slots.at(u->src[1]->id)) + ", %xmm0");
+      emit("movss %xmm0, " + slot(slots.at(u->id)));
+      break;
+    }
+
+    case Op::RAND: {
+      // mix on eax with edx as scratch. imul's low 32 bits are the same signed
+      // or unsigned.
+      auto mix = [&] {
+        for (int k = 0; k < 3; k++) {
+          emit("movl %eax, %edx");
+          emit("shrl $" + std::to_string(rand_mix_shifts[k]) + ", %edx");
+          emit("xorl %edx, %eax");
+          if (k < 2)
+            emit("imull $" + hex32(rand_mix_multipliers[k]) + ", %eax, %eax");
+        }
+      };
+      emit("movl " + slot(slots.at(u->src[0]->id)) + ", %eax");
+      mix();
+      emit("xorl $" + hex32(static_cast<uint32_t>(std::get<int>(u->arg))) + ", %eax");
+      mix();
+      emit("movl %eax, %ecx");
+      emit("movq " + int_operand(*u->src[1]) + ", %rax");
+      mix();
+      emit("xorl %ecx, %eax");
+      mix();
+      // Below 2^24, so the signed conversion and the scaling are exact.
+      emit("shrl $8, %eax");
+      emit("cvtsi2ssl %eax, %xmm0");
+      emit("movl $" + hex32(float_bits(0x1p-24f)) + ", %edx");
+      emit("movd %edx, %xmm1");
+      emit("mulss %xmm1, %xmm0");
       emit("movss %xmm0, " + slot(slots.at(u->id)));
       break;
     }

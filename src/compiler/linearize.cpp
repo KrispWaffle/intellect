@@ -380,7 +380,7 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
         result = pad_value(*node, valid, read(source, index));
       }
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
-               node->op == Op::WHERE ||
+               node->op == Op::WHERE || node->op == Op::RAND ||
                is_identity_reduce(*node) || is_expand(*node)) {
       frames.push_back({node.get(), 0, nullptr});
       return;
@@ -427,6 +427,12 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
     } else if (is_unary_op(node->op)) {
       result = emit(node->op, Dtype::FLOAT);
       result->src = {std::move(values.back())};
+      values.pop_back();
+    } else if (node->op == Op::RAND) {
+      // The flat index in RAND's own shape, wherever the stage reads it from.
+      IOpPtr index = broadcast_index(node->shape);
+      result = emit(Op::RAND, Dtype::FLOAT, node->arg);
+      result->src = {std::move(values.back()), std::move(index)};
       values.pop_back();
     } else if (node->op == Op::WHERE) {
       IOpPtr rhs = std::move(values.back());

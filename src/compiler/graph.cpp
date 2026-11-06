@@ -99,6 +99,8 @@ std::string op_to_str(Op op) {
     return "SLICE";
   case Op::PAD:
     return "PAD";
+  case Op::RAND:
+    return "RAND";
   default:
     return "UNK";
   }
@@ -195,6 +197,8 @@ std::string hash_node(const IOpPtr &node) {
     oss << "axis" << node->axis << "_";
   if (node->op == Op::SLICE || node->op == Op::PAD)
     oss << shape_to_str(node->starts) << shape_to_str(node->steps) << "_";
+  if (node->op == Op::RAND)
+    oss << "stream" << std::get<int>(node->arg) << "_";
   for (auto &s : node->src) {
     oss << "[" << hash_node(s) << "]";
   }
@@ -328,6 +332,7 @@ static size_t source_count(Op op) {
   case Op::DETACH:
   case Op::SLICE:
   case Op::PAD:
+  case Op::RAND:
     return 1;
   default:
     return 0;
@@ -503,6 +508,17 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
     check_recorded_shape(t, operand->shape, where);
     return operand;
   }
+  case Op::RAND: {
+    auto seed = lowered.at(t->src[0].get());
+    if (!seed->shape.empty())
+      throw std::invalid_argument(where + " needs a scalar seed, not " +
+                                  shape_to_str(seed->shape));
+    checked_numel(t->shape);
+    node->shape = t->shape;
+    node->arg = std::bit_cast<int>(t->stream);
+    node->src = {seed};
+    break;
+  }
   case Op::RESHAPE: {
     auto operand = lowered.at(t->src[0].get());
     if (checked_numel(t->shape) != checked_numel(operand->shape))
@@ -573,8 +589,8 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
                                 "SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, "
                                 "CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, "
                                 "POW, SIN, COS, MATMUL, REDUCE, RESHAPE, PERMUTE, "
-                                "EXPAND, DETACH, SLICE, PAD, GATHER, SCATTER and "
-                                "SCATTER_ADD");
+                                "EXPAND, DETACH, SLICE, PAD, GATHER, SCATTER, "
+                                "SCATTER_ADD and RAND");
   }
   return intern(node, interned);
 }

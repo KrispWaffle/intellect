@@ -224,13 +224,16 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
   // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
   // float32 first.
   const float scale = 1.0f / static_cast<float>(1.0 - p);
-  auto mask = zeros(x->shape);
-  mask->resample = [p, scale](std::span<float> values) {
-    for (float &value : values)
-      value = unit() < p ? 0.0f : scale;
+  // The seed counts step calls, wrapping before float32 stops counting at
+  // 2^24, and the stream keeps this call's masks apart from other calls'.
+  auto seed = scalar_array(0.0f);
+  seed->resample = [](std::span<float> values) {
+    const float next = values[0] + 1.0f;
+    values[0] = next < 0x1p24f ? next : 0.0f;
   };
-  mask->resample(mask->values());
-  return x * mask;
+  const auto stream = static_cast<std::uint32_t>(generator()() >> 32);
+  const auto dropped = less(stateless_uniform(seed, x->shape, stream), tensor(p));
+  return x * where(dropped, tensor(0.0f), tensor(scale));
 }
 
 namespace {

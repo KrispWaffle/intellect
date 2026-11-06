@@ -2,6 +2,7 @@
 #define Tensor_HPP
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -70,7 +71,8 @@ enum class Op {
   // Sources {ids, values, table}: overwrites the table rows the ids name.
   SCATTER,
   SLICE,
-  PAD
+  PAD,
+  RAND
 };
 // The ops whose `axis` names the table axis their ids index.
 constexpr bool has_axis(Op op) {
@@ -113,9 +115,11 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> starts, steps;
   // GATHER, SCATTER and SCATTER_ADD only: the table axis the ids index.
   int axis = 0;
+  // RAND only: draws from one seed differ by stream.
+  std::uint32_t stream = 0;
   // ARRAY only: refills the values once per optimizer step call, before the
-  // call runs, so a random input such as a dropout mask is drawn again for
-  // every step while that call's loss and gradients share one draw.
+  // call runs, so a random input such as dropout's seed changes for every
+  // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
   Tensor(std::vector<int> shape_, std::vector<float> data_);
   Tensor(float data_);
@@ -342,6 +346,14 @@ std::shared_ptr<Tensor> sqrt(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> abs(const std::shared_ptr<Tensor> &a);
 // Forward identity (stop_gradient); retains a live expression, not a copy.
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a);
+// Uniform floats in [0, 1), each a multiple of 2^-24, that the kernel hashes
+// from the seed's bits, the stream and each element's flat index in shape
+// (see docs/operations.md). The same three give the same value on every
+// backend and schedule. seed holds one element; an ARRAY seed whose value
+// changes between runs draws anew. No gradient flows to seed.
+std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
+                                          std::vector<int> shape,
+                                          std::uint32_t stream = 0);
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
 // A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
 // The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
