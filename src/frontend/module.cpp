@@ -136,6 +136,37 @@ TensorPtr Linear::forward(const TensorPtr &x) const {
   return bias ? y + bias : y;
 }
 
+namespace {
+int checked_groups(int in_channels, int out_channels, int groups) {
+  if (groups <= 0 || in_channels % groups != 0 || out_channels % groups != 0)
+    throw std::invalid_argument("Conv2d: groups " + std::to_string(groups) +
+                                " must be positive and divide " + std::to_string(in_channels) +
+                                " input and " + std::to_string(out_channels) + " output channels");
+  return groups;
+}
+
+TensorPtr conv_uniform(std::vector<int> shape, int in_channels, int groups, Size2 kernel) {
+  const float b = bound(checked_numel({in_channels / groups, kernel.height, kernel.width}));
+  return uniform(std::move(shape), -b, b);
+}
+} // namespace
+
+Conv2d::Conv2d(int in_channels, int out_channels, Size2 kernel_size, Size2 stride, Size2 padding,
+               Size2 dilation, int groups, bool bias)
+    : stride(stride), padding(padding), dilation(dilation),
+      groups(checked_groups(in_channels, out_channels, groups)),
+      weight(conv_uniform({out_channels, in_channels / groups, kernel_size.height, kernel_size.width},
+                          in_channels, groups, kernel_size)),
+      bias(bias ? conv_uniform({out_channels}, in_channels, groups, kernel_size) : nullptr) {
+  register_parameter("weight", weight);
+  if (this->bias)
+    register_parameter("bias", this->bias);
+}
+
+TensorPtr Conv2d::forward(const TensorPtr &x) const {
+  return conv2d(x, weight, bias, stride, padding, dilation, groups);
+}
+
 Embedding::Embedding(int num_embeddings, int embedding_dim)
     : weight(normal({num_embeddings, embedding_dim})) {
   register_parameter("weight", weight);

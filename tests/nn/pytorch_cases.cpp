@@ -114,6 +114,22 @@ std::vector<Input> powers() {
   return {x, y};
 }
 
+// Repeats from a few values, so pooling windows hold ties, signed zeros,
+// infinities and NaN.
+Input palette(std::vector<int> shape, unsigned seed) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float values[] = {-inf, -0.5f, -0.0f, 0.0f, 0.25f, 0.25f, 0.75f, 0.75f, 1.0f, -1.0f, inf, nan,
+                          0.5f, -0.25f, 0.125f, 1.0f, -0.75f, 0.25f, 0.0f, -0.0f};
+  auto n = static_cast<size_t>(checked_numel(shape));
+  std::vector<float> v(n);
+  for (float &x : v) {
+    seed = seed * 1103515245u + 12345u;
+    x = values[(seed >> 16) % 20];
+  }
+  return {std::move(shape), std::move(v), true};
+}
+
 Input constant_norm_rows() {
   return {{4, 4}, {0.1f,   0.1f,    0.1f,   0.1f,
                    3.3e7f, 3.3e7f,  3.3e7f, 3.3e7f,
@@ -237,6 +253,22 @@ std::vector<Case> cases() {
          auto parts = split(t[0], 3, 1);
          return concat({parts[2], parts[1], parts[0]}, 1);
        }},
+      {"conv2d", {random({2, 3, 5, 6}, 54), random({4, 3, 3, 3}, 55), random({4}, 56)},
+       [](const auto &t) { return nn::conv2d(t[0], t[1], t[2], 1, 1); }},
+      {"conv2d_stride_dilation_groups", {random({2, 4, 7, 8}, 57), random({6, 2, 3, 2}, 58)},
+       [](const auto &t) { return nn::conv2d(t[0], t[1], nullptr, {2, 3}, {1, 2}, {2, 1}, 2); }},
+      {"conv2d_depthwise", {random({1, 3, 6, 5}, 59), random({3, 1, 3, 3}, 60), random({3}, 61)},
+       [](const auto &t) { return nn::conv2d(t[0], t[1], t[2], 2, 1, 1, 3); }},
+      {"max_pool2d", {random({2, 3, 6, 7}, 62)}, [](const auto &t) { return nn::max_pool2d(t[0], 3, 2, 1); }},
+      {"max_pool2d_ceil_dilation", {random({1, 2, 6, 8}, 63)},
+       [](const auto &t) { return nn::max_pool2d(t[0], {3, 2}, {2, 1}, 1, {1, 2}, true); }},
+      {"max_pool2d_ties", {palette({2, 2, 5, 6}, 64)},
+       [](const auto &t) { return nn::max_pool2d(t[0], 2, 1); }},
+      {"avg_pool2d", {random({2, 3, 6, 7}, 65)}, [](const auto &t) { return nn::avg_pool2d(t[0], 2); }},
+      {"avg_pool2d_ceil_exclude_pad", {random({1, 2, 6, 7}, 66)},
+       [](const auto &t) { return nn::avg_pool2d(t[0], 3, 2, 1, true, false); }},
+      {"avg_pool2d_ceil_include_pad", {random({1, 2, 6, 7}, 67)},
+       [](const auto &t) { return nn::avg_pool2d(t[0], {3, 2}, 2, {1, 0}, true); }},
   };
 }
 

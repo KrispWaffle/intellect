@@ -9,9 +9,9 @@ sum(output * upstream), for the parameters and the float inputs. Initial values
 must follow torch's init, exactly when torch's are constant and by a two-sample
 Kolmogorov-Smirnov test when random. Outputs and gradients must agree within
 test_pytorch_state.py's bar. A case with slack may also miss by twice the
-distance between float32 and float64 PyTorch on that tensor: attention's
-parameter gradients sum enough products that float32 PyTorch itself misses
-float64 by more than the bar's atol.
+distance between float32 and float64 PyTorch on that tensor. Attention and
+convolution get it: their parameter gradients sum enough products that float32
+PyTorch itself can miss float64 by more than the bar's atol, as attention's do.
 """
 
 import argparse
@@ -107,6 +107,13 @@ MODULES = {
     "rms_norm_no_affine": Case(lambda: nn.RMSNorm(6, elementwise_affine=False), lambda: rows(5, 6)),
     "sequential": Case(lambda: nn.Sequential(nn.Embedding(50, 8), nn.LayerNorm(8), nn.Linear(8, 8), nn.RMSNorm(8)),
                        lambda: ids(4, 5, high=50)),
+    "conv2d": Case(lambda: nn.Conv2d(3, 4, 3, padding=1), lambda: {"input": torch.randn(2, 3, 5, 6)}, slack=True),
+    "conv2d_groups": Case(lambda: nn.Conv2d(4, 6, (3, 2), stride=(2, 1), padding=(1, 0), dilation=(1, 2), groups=2,
+                                            bias=False),
+                          lambda: {"input": torch.randn(2, 4, 7, 8)}, slack=True),
+    "cnn": Case(lambda: nn.Sequential(nn.Conv2d(1, 4, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2), nn.Conv2d(4, 2, 3),
+                                      nn.AvgPool2d(2, ceil_mode=True)),
+                lambda: {"input": torch.randn(2, 1, 8, 9)}, slack=True),
     "attention": attention_case(lambda: nn.MultiheadAttention(32, 4), lambda: attention_inputs(32, (5, 32))),
     "attention_cross": attention_case(lambda: nn.MultiheadAttention(8, 4),
                                       lambda: attention_inputs(8, (5, 3, 8), (7, 3, 8))),

@@ -55,6 +55,7 @@ static void softmax_cases(std::vector<NumericCase> &cases);
 static void activation_cases(std::vector<NumericCase> &cases);
 static void power_and_trig_cases(std::vector<NumericCase> &cases);
 static void argmax_cumsum_cases(std::vector<NumericCase> &cases);
+static void window_cases(std::vector<NumericCase> &cases);
 
 std::vector<NumericCase> numeric_cases() {
   const float inf = std::numeric_limits<float>::infinity();
@@ -443,6 +444,7 @@ std::vector<NumericCase> numeric_cases() {
   activation_cases(cases);
   power_and_trig_cases(cases);
   argmax_cumsum_cases(cases);
+  window_cases(cases);
   return cases;
 }
 
@@ -1962,5 +1964,163 @@ static void view_cases(std::vector<NumericCase> &cases) {
         auto both = host_concat({host_arg_extreme(h[0], 1, true, true),
                                  host_arg_extreme(h[0], 1, true, false)}, 1);
         return host_concat({host_slice(both, 0, 3, 4, 1), host_slice(both, 0, 0, 3, 1)}, 0);
+      });
+}
+
+static void window_cases(std::vector<NumericCase> &cases) {
+  const float inf = std::numeric_limits<float>::infinity();
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  using Build = std::function<TensorPtr(const Tensors &)>;
+  using Ref = std::function<HostTensor(const Hosts &)>;
+  HostRandom rng(41);
+  auto r = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  // Multiples of 1/4 in [-2, 2]: every product and sum below is exact in
+  // float32, so the gradients match a reference that adds in another order.
+  auto quarters = [&](std::vector<int> shape, float scale = 0.25f) {
+    HostTensor t{std::move(shape), {}};
+    t.values.resize(host_count(t.shape));
+    for (float &v : t.values)
+      v = static_cast<float>(rng.below(17) - 8) * scale;
+    return t;
+  };
+  auto palette = [&](std::vector<int> shape, std::vector<float> values) {
+    HostTensor t{std::move(shape), {}};
+    t.values.resize(host_count(t.shape));
+    for (float &v : t.values)
+      v = values[static_cast<size_t>(rng.below(static_cast<int>(values.size())))];
+    return t;
+  };
+  auto add = [&](std::string name, Hosts inputs, Build build, Ref ref) {
+    cases.push_back({std::move(name), std::move(inputs), std::move(build), std::move(ref)});
+  };
+
+  struct Conv {
+    HostAxis h, w;
+    int groups = 1;
+  };
+  // nn::conv2d runs these small shapes by taps. A product limit of 0 runs
+  // them by matmul, the body nn::conv2d takes past INT_MAX products.
+  auto conv = [](Conv c, const Tensors &t, const TensorPtr &bias, bool by_matmul) {
+    const nn::Size2 stride{c.h.stride, c.w.stride}, padding{c.h.padding, c.w.padding};
+    const nn::Size2 dilation{c.h.dilation, c.w.dilation};
+    return by_matmul ? nn::detail::conv2d(t[0], t[1], bias, stride, padding, dilation, c.groups, 0)
+                     : nn::conv2d(t[0], t[1], bias, stride, padding, dilation, c.groups);
+  };
+  auto conv_case = [&](std::string name, Conv c, HostTensor x, HostTensor w, bool bias) {
+    Hosts inputs{std::move(x), std::move(w)};
+    if (bias)
+      inputs.push_back(r({inputs[1].shape[0]}));
+    add("conv2d_" + name, inputs,
+        [=](const Tensors &t) { return conv(c, t, bias ? t[2] : nullptr, false); },
+        [=](const Hosts &h) {
+          return host_conv2d_by_taps(h[0], h[1], bias ? &h[2] : nullptr, c.h, c.w, c.groups);
+        });
+    add("conv2d_matmul_" + name, std::move(inputs),
+        [=](const Tensors &t) { return conv(c, t, bias ? t[2] : nullptr, true); },
+        [=](const Hosts &h) {
+          return host_conv2d_by_matmul(h[0], h[1], bias ? &h[2] : nullptr, c.h, c.w, c.groups);
+        });
+  };
+  conv_case("padded_bias", {{3, 1, 1}, {3, 1, 1}}, r({2, 3, 4, 5}), r({4, 3, 3, 3}), true);
+  conv_case("stride_dilation", {{2, 2, 1, 2}, {2, 3, 2, 1}}, r({1, 2, 7, 8}), r({3, 2, 2, 2}), false);
+  conv_case("groups", {{1}, {2, 1, 1}, 2}, r({2, 4, 3, 5}), r({6, 2, 1, 2}), true);
+  conv_case("depthwise", {{2, 2, 1}, {1, 2}, 3}, r({1, 3, 5, 4}), r({3, 1, 2, 1}), true);
+  conv_case("1x1", {{1}, {1}}, r({2, 3, 2, 3}), r({5, 3, 1, 1}), false);
+  conv_case("kernel_past_input", {{3, 1, 1}, {1}}, r({1, 2, 2, 3}), r({2, 2, 3, 1}), true);
+  conv_case("empty_batch", {{1}, {2}}, r({0, 2, 3, 3}), r({2, 2, 1, 2}), true);
+  // inf * +0 padding is NaN, as with an explicit zero pad.
+  conv_case("specials", {{1}, {2, 1, 1}},
+            {{1, 1, 3, 3}, {1.5f, nan, 2.0f, -inf, 0.5f, -0.0f, 3.0f, inf, -2.0f}},
+            {{2, 1, 1, 2}, {0.5f, -1.0f, inf, -0.0f}}, false);
+
+  // A gradient reads only g and the other operand, so the array it
+  // differentiates is an unread zeros().
+  const Conv grad_conv{{2, 2, 1, 1}, {2, 1, 0, 2}, 2};
+  const std::vector<int> xs{2, 4, 5, 6}, ws{4, 2, 2, 2};
+  const HostTensor x = quarters(xs), w = quarters(ws), g = quarters({2, 4, 3, 4});
+  const HostTensor x0{xs, std::vector<float>(host_count(xs))}, w0{ws, std::vector<float>(host_count(ws))};
+  auto grads = [=](const HostTensor &input, const HostTensor &weight, const HostTensor &upstream) {
+    return host_conv2d_grads(input, weight, upstream, grad_conv.h, grad_conv.w, grad_conv.groups);
+  };
+  for (bool by_matmul : {false, true}) {
+    const std::string prefix = by_matmul ? "conv2d_matmul_grad_" : "conv2d_grad_";
+    auto conv_grad = [=](const TensorPtr &input, const TensorPtr &weight, const TensorPtr &bias,
+                         const TensorPtr &upstream, const TensorPtr &wanted) {
+      return gradients(sum(conv(grad_conv, {input, weight}, bias, by_matmul) * upstream), {wanted})[0];
+    };
+    add(prefix + "input", {w, g},
+        [=](const Tensors &t) {
+          auto input = zeros(xs);
+          return conv_grad(input, t[0], zeros({4}), t[1], input);
+        },
+        [=](const Hosts &h) { return grads(x0, h[0], h[1]).input; });
+    add(prefix + "weight", {x, g},
+        [=](const Tensors &t) {
+          auto weight = zeros(ws);
+          return conv_grad(t[0], weight, zeros({4}), t[1], weight);
+        },
+        [=](const Hosts &h) { return grads(h[0], w0, h[1]).weight; });
+    add(prefix + "bias", {g},
+        [=](const Tensors &t) {
+          auto bias = zeros({4});
+          return conv_grad(zeros(xs), zeros(ws), bias, t[0], bias);
+        },
+        [=](const Hosts &h) { return grads(x0, w0, h[0]).bias; });
+  }
+
+  auto max_pool = [](HostAxis h, HostAxis w) -> Build {
+    return [=](const Tensors &t) {
+      return nn::max_pool2d(t[0], {h.kernel, w.kernel}, {h.stride, w.stride}, {h.padding, w.padding},
+                            {h.dilation, w.dilation}, h.ceil_mode);
+    };
+  };
+  auto avg_pool = [](HostAxis h, HostAxis w, bool include) -> Build {
+    return [=](const Tensors &t) {
+      return nn::avg_pool2d(t[0], {h.kernel, w.kernel}, {h.stride, w.stride}, {h.padding, w.padding},
+                            h.ceil_mode, include);
+    };
+  };
+  const HostAxis two{2, 2};
+  // Ties, signed zeros, infinities and the odd NaN.
+  const std::vector<float> ties{-inf, -1.5f, -0.0f, 0.0f, 0.75f, 0.75f, 0.75f, 2.0f, 2.0f, 2.0f,
+                                -1.5f, 0.0f, -0.0f, 1.0f, 1.0f, inf, 0.5f, 0.5f, -3.0f, nan};
+  add("max_pool2d_default_stride", {r({2, 2, 5, 6})},
+      [](const Tensors &t) { return nn::max_pool2d(t[0], 2); },
+      [=](const Hosts &h) { return host_max_pool2d(h[0], two, two).first; });
+  const HostAxis rows{3, 2, 1, 1, true}, columns{3, 2, 1, 2, true};
+  add("max_pool2d_padded_ceil", {palette({2, 2, 6, 7}, ties)}, max_pool(rows, columns),
+      [=](const Hosts &h) { return host_max_pool2d(h[0], rows, columns).first; });
+  add("max_pool2d_empty_batch", {r({0, 3, 4, 4})}, max_pool(two, two),
+      [=](const Hosts &h) { return host_max_pool2d(h[0], two, two).first; });
+  const HostAxis overlap{3, 1, 1};
+  add("max_pool2d_grad", {palette({1, 2, 5, 5}, ties), quarters({1, 2, 5, 5})},
+      [=](const Tensors &t) { return gradients(sum(max_pool(overlap, overlap)(t) * t[1]), {t[0]})[0]; },
+      [=](const Hosts &h) { return host_max_pool2d_grad(h[0], h[1], overlap, overlap); });
+
+  add("avg_pool2d_default_stride", {r({2, 2, 5, 6})},
+      [](const Tensors &t) { return nn::avg_pool2d(t[0], 2); },
+      [=](const Hosts &h) { return host_avg_pool2d(h[0], two, two, true); });
+  // Each axis's ceil-mode last window runs past the padded input.
+  const HostAxis tall{3, 2, 1, 1, true}, wide{2, 2, 0, 1, true};
+  add("avg_pool2d_padded_ceil", {r({1, 2, 6, 7})}, avg_pool(tall, tall, true),
+      [=](const Hosts &h) { return host_avg_pool2d(h[0], tall, tall, true); });
+  const std::vector<float> sums{-0.0f, -0.0f, -0.0f, 0.0f, 1.25f, -2.5f, inf, -inf, 3.0f, -0.0f, nan,
+                                -0.0f, 0.5f, -0.0f};
+  add("avg_pool2d_exclude_pad", {palette({2, 1, 6, 7}, sums)}, avg_pool(tall, wide, false),
+      [=](const Hosts &h) { return host_avg_pool2d(h[0], tall, wide, false); });
+  // The sum starts at +0, so a window of -0 averages to +0, as in PyTorch.
+  add("avg_pool2d_negative_zero", {{{1, 2, 2, 2}, {-0.0f, -0.0f, -0.0f, -0.0f, 1.5f, -0.0f, -1.5f, -0.0f}}},
+      [](const Tensors &t) { return nn::avg_pool2d(t[0], 2); },
+      [=](const Hosts &h) { return host_avg_pool2d(h[0], two, two, true); });
+  add("avg_pool2d_empty_batch", {r({0, 1, 3, 3})}, avg_pool({3, 1, 1}, {3, 1, 1}, false),
+      [=](const Hosts &h) { return host_avg_pool2d(h[0], {3, 1, 1}, {3, 1, 1}, false); });
+  // Upstream multiples of 9/4 divide exactly by every window size up to 3 x 3.
+  add("avg_pool2d_grad", {quarters({1, 2, tall.out(6), wide.out(7)}, 2.25f)},
+      [=](const Tensors &t) {
+        auto input = zeros({1, 2, 6, 7});
+        return gradients(sum(avg_pool(tall, wide, false)({input}) * t[0]), {input})[0];
+      },
+      [=](const Hosts &h) {
+        return host_avg_pool2d_grad({{1, 2, 6, 7}, std::vector<float>(84)}, h[0], tall, wide, false);
       });
 }

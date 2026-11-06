@@ -8,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,16 @@ void ops(Backend be) {
   expect("softmax rows", be,
          sum(exp(a - max(a, {1}, true)) / sum(exp(a - max(a, {1}, true)), {1}, true), {1}),
          {1, 1}, 1e-6f);
+  auto image = tensor({1, 1, 3, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9});
+  expect("conv2d", be, nn::conv2d(image, tensor({1, 1, 2, 2}, {1, 2, 3, 4}), tensor({1}, {10})),
+         {47, 57, 77, 87});
+  expect("conv2d padding and stride", be,
+         nn::conv2d(image, tensor({1, 1, 1, 2}, {1, -1}), nullptr, {2, 1}, {0, 1}),
+         {-1, -1, -1, 3, -7, -1, -1, 9});
+  expect("max_pool2d pairs", be, nn::max_pool2d(image, {2, 3}, {1, 1}), {6, 9});
+  expect("avg_pool2d", be, nn::avg_pool2d(image, 2, 1), {3, 4, 6, 7});
+  expect("avg_pool2d without padding in the count", be, nn::avg_pool2d(image, 2, 2, 1, false, false),
+         {1, 2.5f, 5.5f, 7});
 }
 
 // Slices and pads copy bits, NaN payloads included. Concat adds -0, which
@@ -293,6 +304,67 @@ void errors() {
   check(slice(a, 1, 0, 3) == a && pad(a, {{0, 0}, {0, 0}}) == a && concat({a}, 1) == a &&
             split(a, 3, 1)[0] == a,
         "views that cover their operand return it");
+  auto image = expand(tensor(1.0f), {1, 2, 3, 3});
+  auto kernel = expand(tensor(1.0f), {4, 2, 2, 2});
+  expect_throw([&] { nn::conv2d(nullptr, kernel); }, "conv2d of null");
+  expect_throw([&] { nn::conv2d(image, nullptr); }, "conv2d with a null weight");
+  expect_throw([&] { nn::conv2d(reshape(image, {2, 3, 3}), kernel); }, "conv2d of a rank-3 input");
+  expect_throw([&] { nn::conv2d(image, reshape(kernel, {4, 2, 4})); }, "conv2d with a rank-3 weight");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 1, 0); }, "conv2d with groups 0");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 1, 3); }, "conv2d groups not dividing the outputs");
+  expect_throw([&] { nn::conv2d(image, expand(tensor(1.0f), {1, 2, 2, 2}), nullptr, 1, 0, 1, 2); },
+               "conv2d with fewer outputs than groups");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 1, 2); },
+               "conv2d input channels other than the weight's times groups");
+  expect_throw([&] { nn::conv2d(image, kernel, tensor({3}, {1, 2, 3})); }, "conv2d bias of the wrong length");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 0); }, "conv2d stride 0");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, -1); }, "conv2d negative padding");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 0); }, "conv2d dilation 0");
+  expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 3); }, "conv2d dilated kernel past the padded input");
+  check(nn::conv2d(image, kernel, nullptr, 1, 0, {2, 1})->shape == std::vector<int>{1, 4, 1, 2},
+        "conv2d accepts a dilated kernel as long as the input");
+  auto matmuls = [](const TensorPtr &root) {
+    std::vector<const Tensor *> todo{root.get()};
+    std::set<const Tensor *> seen;
+    int count = 0;
+    while (!todo.empty()) {
+      const Tensor *t = todo.back();
+      todo.pop_back();
+      if (!seen.insert(t).second)
+        continue;
+      count += t->op == Op::MATMUL;
+      for (const auto &s : t->src)
+        todo.push_back(s.get());
+    }
+    return count;
+  };
+  // The products [N, G, out/G, C/G, OH*OW] here are [1, 1, 4, 2, 4], 32
+  // elements, and an empty batch counts as one, as checked_numel bounds it.
+  auto empty_batch = expand(tensor(1.0f), {0, 2, 3, 3});
+  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 32)) == 0 &&
+            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 32)) == 0,
+        "conv2d multiplies by taps while its products fit the limit");
+  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 31)) == 4 &&
+            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 31)) == 4,
+        "conv2d runs one matmul per kernel position past the limit");
+  // A ResNet layer at batch 64: 1.3e10 products, past INT_MAX. Building the
+  // graph checks every tensor's element count.
+  auto resnet = nn::conv2d(expand(tensor(0.0f), {64, 512, 28, 28}),
+                           expand(tensor(0.0f), {512, 512, 3, 3}), nullptr, 1, 1);
+  check(resnet->shape == std::vector<int>{64, 512, 28, 28} && matmuls(resnet) == 9,
+        "conv2d past INT_MAX products builds by matmul");
+  expect_throw([&] { nn::max_pool2d(nullptr, 2); }, "max_pool2d of null");
+  expect_throw([&] { nn::avg_pool2d(reshape(image, {2, 3, 3}), 2); }, "avg_pool2d of a rank-3 input");
+  expect_throw([&] { nn::max_pool2d(expand(tensor(1.0f), {1, 0, 3, 3}), 2); }, "max_pool2d with no channels");
+  expect_throw([&] { nn::avg_pool2d(expand(tensor(1.0f), {1, 2, 0, 3}), 1); }, "avg_pool2d with no rows");
+  check(nn::max_pool2d(expand(tensor(1.0f), {0, 2, 3, 3}), 2)->shape == std::vector<int>{0, 2, 1, 1},
+        "max_pool2d takes an empty batch");
+  expect_throw([&] { nn::max_pool2d(image, 3, 1, 2); }, "max_pool2d padding past half the kernel");
+  expect_throw([&] { nn::avg_pool2d(image, {3, 2}, 1, {1, 2}); }, "avg_pool2d padding past half the kernel");
+  expect_throw([&] { nn::avg_pool2d(image, 2, 0); }, "avg_pool2d stride 0");
+  expect_throw([&] { nn::max_pool2d(image, 2, 1, 0, 0); }, "max_pool2d dilation 0");
+  expect_throw([&] { nn::max_pool2d(image, 4); }, "max_pool2d kernel past the input");
+  expect_throw([&] { nn::avg_pool2d(image, {1, 0}); }, "avg_pool2d kernel width 0");
   auto table_grad = gradients(sum(gather(a, ids)), {a})[0];
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
 }
@@ -387,6 +459,33 @@ void autograd() {
         "scatter ids get a zero gradient");
   gradcheck("gather's table gradient", {v},
             sum(gradients(sum(gather(w, picks) * v), {w})[0] * c));
+  // Distinct multiples of step; at 0.05 no window's maximum changes within
+  // the finite-difference step.
+  auto distinct = [](std::vector<int> shape, int seed, float step) {
+    std::vector<float> v(checked_numel(shape));
+    for (size_t i = 0; i < v.size(); i++)
+      v[i] = static_cast<float>((static_cast<int>(i) * 37 + seed) % 101 - 50) * step;
+    return tensor(std::move(shape), std::move(v));
+  };
+  auto image = distinct({2, 4, 4, 5}, 3, 0.01f), kernel = distinct({6, 2, 3, 2}, 7, 0.01f);
+  auto bias = distinct({6}, 11, 0.01f);
+  auto conv = nn::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2);
+  gradcheck("conv2d", {image, kernel, bias}, sum(conv * conv));
+  conv = nn::detail::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2, 0);
+  gradcheck("conv2d by matmul", {image, kernel, bias}, sum(conv * conv));
+  image = distinct({2, 4, 4, 5}, 3, 0.05f);
+  auto pooled = distinct({2, 4, 3, 3}, 5, 0.05f);
+  gradcheck("max_pool2d", {image}, sum(nn::max_pool2d(image, 3, 2, 1, 1, true) * pooled));
+  gradcheck("avg_pool2d", {image}, sum(nn::avg_pool2d(image, 3, 2, 1, true, false) * pooled));
+  gradcheck("avg_pool2d counting padding", {image}, sum(nn::avg_pool2d(image, 3, 2, 1, true) * pooled));
+  const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+  auto ties = tensor({1, 1, 1, 4}, {2, 2, nan, nan});
+  check(run(gradients(sum(nn::max_pool2d(ties, {1, 2})), {ties})[0]) == std::vector<float>{1, 0, 0, 1},
+        "max_pool2d sends the gradient to the first of tied maxima and the last NaN");
+  auto all_inf = tensor({1, 1, 1, 2}, {-inf, -inf});
+  check(run(gradients(sum(nn::max_pool2d(all_inf, {1, 2}, 1, {0, 1})), {all_inf})[0]) ==
+            std::vector<float>{1, 1},
+        "a window of -inf input keeps its first position, padding included");
 
   check(run(gradients(sum(a), {b})[0]) == std::vector<float>{0, 0, 0},
         "unused parameter gets a zero gradient");

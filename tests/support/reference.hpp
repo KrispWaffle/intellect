@@ -469,6 +469,232 @@ inline HostTensor host_logsumexp_grad(const HostTensor &x, const HostTensor &w, 
   return out;
 }
 
+// One spatial axis of a 2D window op as PyTorch describes it: output o reads
+// input index o * stride - padding + j * dilation for j < kernel.
+struct HostAxis {
+  int kernel, stride = 1, padding = 0, dilation = 1;
+  bool ceil_mode = false;
+  // PyTorch's pooling_output_shape, which conv2d shares without ceil_mode.
+  int out(int size) const {
+    long long span = size + 2LL * padding - static_cast<long long>(dilation) * (kernel - 1) - 1 +
+                     (ceil_mode ? stride - 1 : 0);
+    long long n = (span < 0 ? -((-span + stride - 1) / stride) : span / stride) + 1;
+    if (ceil_mode && (n - 1) * stride >= size + padding)
+      n--;
+    return static_cast<int>(n);
+  }
+};
+
+// conv2d's taps body: for each of the group's input channels, its kernel
+// positions' products added in row-major order starting from the first
+// product; those channel totals summed from +0 in channel order; then the
+// bias. Padding reads +0. The axes' kernels are the weight's [kH, kW].
+inline HostTensor host_conv2d_by_taps(const HostTensor &x, const HostTensor &w, const HostTensor *bias,
+                                      const HostAxis &ah, const HostAxis &aw, int groups) {
+  const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int o = w.shape[0], cg = w.shape[1];
+  const int oh = ah.out(h), ow = aw.out(wd);
+  HostTensor out{{n, o, oh, ow}, std::vector<float>(host_count({n, o, oh, ow}))};
+  size_t next = 0;
+  for (int b = 0; b < n; b++)
+    for (int f = 0; f < o; f++)
+      for (int y = 0; y < oh; y++)
+        for (int z = 0; z < ow; z++) {
+          float acc = 0.0f;
+          for (int k = 0; k < cg; k++) {
+            const int ch = f / (o / groups) * cg + k;
+            float taps = 0.0f;
+            for (int i = 0; i < ah.kernel; i++)
+              for (int j = 0; j < aw.kernel; j++) {
+                int ih = y * ah.stride - ah.padding + i * ah.dilation;
+                int iw = z * aw.stride - aw.padding + j * aw.dilation;
+                float input = ih < 0 || ih >= h || iw < 0 || iw >= wd
+                                  ? 0.0f
+                                  : x.values[((size_t(b) * c + ch) * h + ih) * wd + iw];
+                volatile float product = input * w.values[((size_t(f) * cg + k) * ah.kernel + i) * aw.kernel + j];
+                taps = i == 0 && j == 0 ? product : taps + product;
+              }
+            acc = acc + taps;
+          }
+          out.values[next++] = bias ? acc + bias->values[f] : acc;
+        }
+  return out;
+}
+
+// conv2d's matmul body: for each kernel position in row-major order, the
+// group's channel products summed from +0 in channel order; the positions
+// added left to right; then the bias. Padding reads +0.
+inline HostTensor host_conv2d_by_matmul(const HostTensor &x, const HostTensor &w, const HostTensor *bias,
+                                        const HostAxis &ah, const HostAxis &aw, int groups) {
+  const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int o = w.shape[0], cg = w.shape[1];
+  const int oh = ah.out(h), ow = aw.out(wd);
+  HostTensor out{{n, o, oh, ow}, std::vector<float>(host_count({n, o, oh, ow}))};
+  size_t next = 0;
+  for (int b = 0; b < n; b++)
+    for (int f = 0; f < o; f++)
+      for (int y = 0; y < oh; y++)
+        for (int z = 0; z < ow; z++) {
+          float acc = 0.0f;
+          for (int i = 0; i < ah.kernel; i++)
+            for (int j = 0; j < aw.kernel; j++) {
+              float term = 0.0f;
+              for (int k = 0; k < cg; k++) {
+                int ch = f / (o / groups) * cg + k;
+                int ih = y * ah.stride - ah.padding + i * ah.dilation;
+                int iw = z * aw.stride - aw.padding + j * aw.dilation;
+                float input = ih < 0 || ih >= h || iw < 0 || iw >= wd
+                                  ? 0.0f
+                                  : x.values[((size_t(b) * c + ch) * h + ih) * wd + iw];
+                volatile float product = w.values[((size_t(f) * cg + k) * ah.kernel + i) * aw.kernel + j] * input;
+                term = term + product;
+              }
+              acc = i == 0 && j == 0 ? term : acc + term;
+            }
+          out.values[next++] = bias ? acc + bias->values[f] : acc;
+        }
+  return out;
+}
+
+inline HostTensor host_narrow(std::vector<int> shape, const std::vector<double> &values) {
+  HostTensor t{std::move(shape), {}};
+  for (double v : values)
+    t.values.push_back(static_cast<float>(v));
+  return t;
+}
+
+// Gradients of sum(conv2d(x, w, b) * g), accumulated in double. The cases
+// that use them hold values whose sums are exact in float32 in any order.
+struct HostConvGrads {
+  HostTensor input, weight, bias;
+};
+inline HostConvGrads host_conv2d_grads(const HostTensor &x, const HostTensor &w, const HostTensor &g,
+                                       const HostAxis &ah, const HostAxis &aw, int groups) {
+  const int n = x.shape[0], c = x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int o = w.shape[0], cg = w.shape[1], kh = w.shape[2], kw = w.shape[3];
+  const int oh = g.shape[2], ow = g.shape[3];
+  std::vector<double> dx(x.values.size()), dw(w.values.size()), db(static_cast<size_t>(o));
+  for (int b = 0; b < n; b++)
+    for (int f = 0; f < o; f++)
+      for (int y = 0; y < oh; y++)
+        for (int z = 0; z < ow; z++) {
+          double up = g.values[((size_t(b) * o + f) * oh + y) * ow + z];
+          db[f] += up;
+          for (int i = 0; i < kh; i++)
+            for (int j = 0; j < kw; j++)
+              for (int k = 0; k < cg; k++) {
+                int ih = y * ah.stride - ah.padding + i * ah.dilation;
+                int iw = z * aw.stride - aw.padding + j * aw.dilation;
+                if (ih < 0 || ih >= h || iw < 0 || iw >= wd)
+                  continue;
+                size_t xi = ((size_t(b) * c + f / (o / groups) * cg + k) * h + ih) * wd + iw;
+                size_t wi = ((size_t(f) * cg + k) * kh + i) * kw + j;
+                dx[xi] += up * w.values[wi];
+                dw[wi] += up * x.values[xi];
+              }
+        }
+  return {host_narrow(x.shape, dx), host_narrow(w.shape, dw), host_narrow({o}, db)};
+}
+
+// PyTorch's max_pool2d: each window starts at -inf on its first input
+// position, and a greater value or a NaN takes over. Padding is never read.
+// Returns the output and the flat input index each window chose.
+inline std::pair<HostTensor, std::vector<size_t>> host_max_pool2d(const HostTensor &x, HostAxis ah,
+                                                                  HostAxis aw) {
+  const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int oh = ah.out(h), ow = aw.out(wd);
+  HostTensor out{{x.shape[0], x.shape[1], oh, ow}, {}};
+  std::vector<size_t> chosen;
+  for (int p = 0; p < n; p++)
+    for (int y = 0; y < oh; y++)
+      for (int z = 0; z < ow; z++) {
+        int h0 = y * ah.stride - ah.padding, w0 = z * aw.stride - aw.padding;
+        int h1 = std::min(h0 + (ah.kernel - 1) * ah.dilation + 1, h);
+        int w1 = std::min(w0 + (aw.kernel - 1) * aw.dilation + 1, wd);
+        while (h0 < 0)
+          h0 += ah.dilation;
+        while (w0 < 0)
+          w0 += aw.dilation;
+        size_t best = (size_t(p) * h + h0) * wd + w0;
+        float top = -std::numeric_limits<float>::infinity();
+        for (int ih = h0; ih < h1; ih += ah.dilation)
+          for (int iw = w0; iw < w1; iw += aw.dilation) {
+            size_t at = (size_t(p) * h + ih) * wd + iw;
+            if (x.values[at] > top || std::isnan(x.values[at])) {
+              top = x.values[at];
+              best = at;
+            }
+          }
+        out.values.push_back(top);
+        chosen.push_back(best);
+      }
+  return {out, chosen};
+}
+
+inline HostTensor host_max_pool2d_grad(const HostTensor &x, const HostTensor &g, HostAxis ah,
+                                       HostAxis aw) {
+  HostTensor dx{x.shape, std::vector<float>(x.values.size(), 0.0f)};
+  auto chosen = host_max_pool2d(x, ah, aw).second;
+  for (size_t i = 0; i < chosen.size(); i++)
+    dx.values[chosen[i]] += g.values[i];
+  return dx;
+}
+
+// PyTorch's avg_pool2d: a float sum from +0 over the window's input positions
+// in row-major order, divided by the window's size within the padded input
+// (count_include_pad) or within the input.
+struct HostAvgWindow {
+  int h0, h1, w0, w1, divisor;
+};
+inline HostAvgWindow host_avg_window(int y, int z, int h, int wd, HostAxis ah, HostAxis aw,
+                                     bool count_include_pad) {
+  int h0 = y * ah.stride - ah.padding, w0 = z * aw.stride - aw.padding;
+  int h1 = std::min(h0 + ah.kernel, h + ah.padding), w1 = std::min(w0 + aw.kernel, wd + aw.padding);
+  int padded = (h1 - h0) * (w1 - w0);
+  h0 = std::max(h0, 0);
+  w0 = std::max(w0, 0);
+  h1 = std::min(h1, h);
+  w1 = std::min(w1, wd);
+  return {h0, h1, w0, w1, count_include_pad ? padded : (h1 - h0) * (w1 - w0)};
+}
+
+inline HostTensor host_avg_pool2d(const HostTensor &x, HostAxis ah, HostAxis aw,
+                                  bool count_include_pad) {
+  const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int oh = ah.out(h), ow = aw.out(wd);
+  HostTensor out{{x.shape[0], x.shape[1], oh, ow}, {}};
+  for (int p = 0; p < n; p++)
+    for (int y = 0; y < oh; y++)
+      for (int z = 0; z < ow; z++) {
+        auto win = host_avg_window(y, z, h, wd, ah, aw, count_include_pad);
+        float total = 0.0f;
+        for (int ih = win.h0; ih < win.h1; ih++)
+          for (int iw = win.w0; iw < win.w1; iw++)
+            total = total + x.values[(size_t(p) * h + ih) * wd + iw];
+        out.values.push_back(total / static_cast<float>(win.divisor));
+      }
+  return out;
+}
+
+// Each input position adds g / divisor for every window that averages it, in
+// double. The cases that use it make every quotient and sum exact in float32.
+inline HostTensor host_avg_pool2d_grad(const HostTensor &x, const HostTensor &g, HostAxis ah,
+                                       HostAxis aw, bool count_include_pad) {
+  const int n = x.shape[0] * x.shape[1], h = x.shape[2], wd = x.shape[3];
+  const int oh = g.shape[2], ow = g.shape[3];
+  std::vector<double> dx(x.values.size());
+  for (int p = 0; p < n; p++)
+    for (int y = 0; y < oh; y++)
+      for (int z = 0; z < ow; z++) {
+        auto win = host_avg_window(y, z, h, wd, ah, aw, count_include_pad);
+        double share = g.values[(size_t(p) * oh + y) * ow + z] / static_cast<double>(win.divisor);
+        for (int ih = win.h0; ih < win.h1; ih++)
+          for (int iw = win.w0; iw < win.w1; iw++)
+            dx[(size_t(p) * h + ih) * wd + iw] += share;
+      }
+  return host_narrow(x.shape, dx);
+}
+
 // Deterministic generator for the randomized cases (64-bit LCG).
 struct HostRandom {
   uint64_t state;

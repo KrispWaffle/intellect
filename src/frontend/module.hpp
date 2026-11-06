@@ -84,6 +84,23 @@ public:
   const TensorPtr bias; // null without bias
 };
 
+// torch.nn.Conv2d with zero padding: forward(x) is nn::conv2d(x, weight, bias,
+// stride, padding, dilation, groups). weight [out_channels, in_channels /
+// groups, kH, kW] and bias [out_channels] start uniform in
+// +-1/sqrt(in_channels / groups * kH * kW), the distribution PyTorch uses,
+// drawn with nn::uniform. groups must be positive and divide both channel
+// counts.
+class Conv2d : public Module {
+public:
+  Conv2d(int in_channels, int out_channels, Size2 kernel_size, Size2 stride = 1, Size2 padding = 0,
+         Size2 dilation = 1, int groups = 1, bool bias = true);
+  TensorPtr forward(const TensorPtr &x) const;
+  const Size2 stride, padding, dilation;
+  const int groups;
+  const TensorPtr weight;
+  const TensorPtr bias; // null without bias
+};
+
 // torch.nn.Embedding without padding_idx, max_norm or sparse gradients:
 // weight [num_embeddings, embedding_dim] starts N(0, 1), drawn with
 // nn::normal, and forward(ids) holds the rows that float ids name, shaped

@@ -422,6 +422,18 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `p = 1` gives `x * 0`, so NaN and infinities become NaN, and `p = 0` or
   `training = false` returns `x` itself. `p` outside `[0, 1]` throws
   `std::invalid_argument`.
+- `conv2d(x, weight, bias = nullptr, stride = 1, padding = 0, dilation = 1, groups = 1)`,
+  `max_pool2d(x, kernel_size, ...)` and `avg_pool2d(x, kernel_size, ...)` are
+  `torch.nn.functional`'s, with zero padding, on `x` `[N, C, H, W]`. A spatial
+  argument is an `nn::Size2`, which an `int` or a `{height, width}` pair
+  converts to. Without a `stride`, the pools step by `kernel_size`; a call that
+  passes `stride` may also pass `padding`, then `dilation` and `ceil_mode` for
+  `max_pool2d`, or `ceil_mode` and `count_include_pad` for `avg_pool2d`.
+  `max_pool2d` sends each window's gradient to the first of tied maxima, or to
+  its last NaN, as PyTorch does. See
+  [convolution and pooling](operations.md#convolution-and-pooling) for output
+  sizes, rejected arguments, summation order and the `-inf` window that
+  differs from PyTorch.
 - `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
   `logsumexp(x, axis = -1, keepdims = false)` and
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
@@ -593,6 +605,16 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `+-1/sqrt(in)`, PyTorch's distribution, drawn with `nn::uniform`, so
   `nn::manual_seed` repeats them but the values differ from PyTorch's.
   `in` 0 gives an empty weight and a zero bias.
+- `nn::Conv2d(in, out, kernel_size, stride = 1, padding = 0, dilation = 1, groups = 1, bias = true)`
+  is `torch.nn.Conv2d` with zero padding, and `forward(x)` is `nn::conv2d` with
+  its arguments. `weight` is `[out, in / groups, kH, kW]` and `bias` is `[out]`
+  (null without bias), PyTorch's keys and shapes. Both start uniform in
+  `+-1/sqrt(in / groups * kH * kW)`, PyTorch's distribution, drawn with
+  `nn::uniform`. `groups` must be positive and divide `in` and `out`, or the
+  constructor throws `std::invalid_argument`. The pools have no module: a
+  `Sequential` layer can be a lambda such as
+  `[](const TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
+  index as PyTorch's `MaxPool2d` does.
 - `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
   without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
   `weight` is `[num_embeddings, embedding_dim]` and starts N(0, 1), drawn with

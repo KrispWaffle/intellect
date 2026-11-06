@@ -2,11 +2,11 @@
 
 intellect is a small tensor compiler in C++20. It supports elementwise math,
 broadcasting, matrix multiplication, reductions, argmax, argmin and cumsum,
-activations, softmax and logsumexp, reshapes, transposes, slices, padding,
-concatenation, gathers (embedding lookups) and scatters, with reverse-mode
-gradients, modules, optimizers and PyTorch-compatible checkpoints for training.
-Run expressions as native code or optional CUDA, or generate C, LLVM IR, x86-64
-assembly, or CUDA source.
+activations, softmax and logsumexp, 2D convolution and pooling, reshapes,
+transposes, slices, padding, concatenation, gathers (embedding lookups) and
+scatters, with reverse-mode gradients, modules, optimizers and
+PyTorch-compatible checkpoints for training. Run expressions as native code or
+optional CUDA, or generate C, LLVM IR, x86-64 assembly, or CUDA source.
 
 Inputs are contiguous float32 arrays with shapes fixed when you build the expression.
 Dynamic shapes, arbitrary strides, and multi-output kernels are not supported.
@@ -181,7 +181,7 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 `gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
 losses and optimizers on top. `frontend/module.hpp` adds modules such as
-`nn::Linear`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
+`nn::Linear`, `nn::Conv2d`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
 `nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
 like `torch.nn.Module` and switch dropout off with `eval()`. This trains a two-layer MLP like the one in
 [mnist.cpp](examples/mnist.cpp), on one random batch:
@@ -229,6 +229,9 @@ of infinities and NaN; see [softmax and logsumexp](docs/operations.md#softmax-an
 `nn::gelu`, `nn::gelu_tanh` and `nn::leaky_relu` follow PyTorch on infinities
 and NaN, and the `silu`, `gelu` and `gelu_tanh` gradients turn NaN at extreme
 finite inputs; see [activations](docs/operations.md#activations).
+`nn::conv2d`, `nn::max_pool2d` and `nn::avg_pool2d` take NCHW input and follow
+PyTorch's arguments, output sizes and max-pool tie rule; see
+[convolution and pooling](docs/operations.md#convolution-and-pooling).
 
 ## JIT a function
 
@@ -430,7 +433,8 @@ tile16 schedules for eligible matmul stages.
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
   gather and scatter, reduction axes, argmax and cumsum, math, activations,
-  softmax and shape operations, empty tensors, and float32 rules.
+  softmax, convolution and pooling, shape operations, empty tensors, and
+  float32 rules.
 - [API reference](docs/api.md): buffer bindings, JIT ownership, gradients and
   training, backends, and ABIs.
 - [Build and test](docs/building.md): toolchains and CMake options.

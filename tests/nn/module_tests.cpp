@@ -671,6 +671,53 @@ void linear_values() {
 
 std::vector<float> run(const TensorPtr &e) { return Kernel::compile(e, options).run(); }
 
+void conv2d_values() {
+  nn::manual_seed(3);
+  nn::Conv2d layer(4, 6, {3, 2}, 1, 0, 1, 2);
+  check(keys(layer.state_dict()) == std::vector<std::string>{"bias", "weight"} &&
+            layer.weight->shape == std::vector<int>{6, 2, 3, 2} && layer.bias->shape == std::vector<int>{6},
+        "Conv2d(4, 6, {3, 2}, groups 2) has PyTorch's weight [6, 2, 3, 2] and bias [6]");
+  const float bound = 1 / std::sqrt(12.0f);
+  float largest = 0;
+  for (const auto &tensor : {layer.weight, layer.bias})
+    for (float value : tensor->values()) {
+      check(-bound <= value && value <= bound, "Conv2d draws within 1/sqrt(4 / 2 * 3 * 2)");
+      largest = std::max(largest, std::abs(value));
+    }
+  // 78 uniform draws all stay inside 0.8 of the bound with probability 0.8^78.
+  check(largest > 0.8f * bound, "Conv2d's draws reach toward its bound");
+  nn::manual_seed(3);
+  nn::Conv2d again(4, 6, {3, 2}, 1, 0, 1, 2);
+  same_bits(again.weight->values(), layer.weight->values(), "manual_seed repeats Conv2d's weight");
+  nn::Conv2d plain(2, 3, 1, 1, 0, 1, 1, false);
+  check(!plain.bias && keys(plain.state_dict()) == std::vector<std::string>{"weight"}, "Conv2d without bias");
+  nn::Conv2d empty(0, 3, 2);
+  check(empty.weight->shape == std::vector<int>{3, 0, 2, 2}, "in_channels 0 gives an empty weight");
+  same_bits(empty.bias->values(), std::vector<float>{0, 0, 0}, "in_channels 0 gives a +0 bias");
+  rejects_exactly<std::invalid_argument>([] { nn::Conv2d(4, 6, 3, 1, 0, 1, 4); }, "groups not dividing the outputs",
+                                         "Conv2d: ");
+  rejects_exactly<std::invalid_argument>([] { nn::Conv2d(3, 6, 3, 1, 0, 1, 2); }, "groups not dividing the inputs",
+                                         "Conv2d: ");
+  rejects_exactly<std::invalid_argument>([] { nn::Conv2d(2, 2, 3, 1, 0, 1, 0); }, "groups 0", "Conv2d: ");
+
+  nn::Conv2d padded(1, 1, 2, 1, 1);
+  padded.load_state_dict({{"weight", tensor({1, 1, 2, 2}, {1, 2, 3, 4})}, {"bias", tensor({1}, {0.5f})}});
+  same_bits(run(padded.forward(tensor({1, 1, 2, 2}, {1, 2, 3, 4}))),
+            std::vector<float>{4.5f, 11.5f, 6.5f, 14.5f, 30.5f, 14.5f, 6.5f, 11.5f, 4.5f},
+            "Conv2d applies its padding and bias");
+  nn::Conv2d strided(1, 1, 1, {1, 2}, 0, 1, 1, false);
+  strided.load_state_dict({{"weight", tensor({1, 1, 1, 1}, {2})}});
+  same_bits(run(strided.forward(tensor({1, 1, 1, 5}, {1, 2, 3, 4, 5}))), std::vector<float>{2, 6, 10},
+            "Conv2d applies its stride");
+  nn::Sequential net{std::make_shared<nn::Conv2d>(1, 2, 3), relu,
+                     [](const TensorPtr &x) { return nn::max_pool2d(x, 2); },
+                     std::make_shared<nn::Conv2d>(2, 1, 1, 1, 0, 1, 1, false)};
+  check(keys(net.state_dict()) == std::vector<std::string>{"0.bias", "0.weight", "3.weight"},
+        "Sequential{Conv2d, relu, max_pool2d, Conv2d} has PyTorch's keys");
+  check(net.forward(zeros({2, 1, 6, 6}))->shape == std::vector<int>{2, 1, 2, 2},
+        "the pool in Sequential halves the convolution's 4 x 4");
+}
+
 void normal_values() {
   nn::manual_seed(5);
   const auto first = nn::normal({3, 4});
@@ -1462,6 +1509,17 @@ const std::vector<std::pair<std::string, std::function<BuiltModule()>>> &module_
              std::make_shared<nn::Linear>(4, 8), [](const TensorPtr &x) { return nn::leaky_relu(x, 0.2f); },
              std::make_shared<nn::Linear>(8, 8), nn::gelu, std::make_shared<nn::Linear>(8, 3)});
        }},
+      {"conv2d", [] { return built<nn::Conv2d>(3, 4, 3, 1, 1); }},
+      {"conv2d_groups", [] {
+         return built<nn::Conv2d>(4, 6, nn::Size2{3, 2}, nn::Size2{2, 1}, nn::Size2{1, 0}, nn::Size2{1, 2}, 2,
+                                  false);
+       }},
+      {"cnn", [] {
+         return built<nn::Sequential>(std::initializer_list<nn::Sequential::Layer>{
+             std::make_shared<nn::Conv2d>(1, 4, 3, 1, 1), relu,
+             [](const TensorPtr &x) { return nn::max_pool2d(x, 2); }, std::make_shared<nn::Conv2d>(4, 2, 3),
+             [](const TensorPtr &x) { return nn::avg_pool2d(x, 2, 2, 0, true); }});
+       }},
       {"attention", [] { return attention(std::make_shared<nn::MultiheadAttention>(32, 4)); }},
       {"attention_cross", [] { return attention(std::make_shared<nn::MultiheadAttention>(8, 4)); }},
       {"attention_batch_first_mask",
@@ -1669,6 +1727,7 @@ int main(int argc, char **argv) {
     dropout_values();
     dropout_training();
     linear_values();
+    conv2d_values();
     normal_values();
     embedding_values();
     layer_norm_values();

@@ -157,6 +157,9 @@ struct Group {
 };
 
 static const uint32_t guard_bits = 0xdeadbeef;
+// ih_a's length in the asm harness: a kernel takes its inputs, scratch
+// buffers and output as arguments.
+static constexpr size_t max_kernel_args = 64;
 
 static std::string hex_list(const std::vector<float> &values) {
   if (values.empty())
@@ -319,7 +322,6 @@ static void record(const char *name, int bad) {
 
 static const char *harness_prelude = R"(
 void *ih_k;
-float *ih_a[16];
 uint64_t ih_save[9], ih_rsp[2], ih_gin[8], ih_gout[8], ih_xin[10], ih_xout[10];
 unsigned char ih_xsave[160];
 
@@ -464,8 +466,9 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
         tag + ": kernel name/backend metadata");
   if (g.backend == genType::ASM)
     check(k.x86_abi == g.abi, tag + ": x86_abi metadata");
-  check(k.bindings.size() <= 16, tag + ": fixture supports at most 16 arguments");
-  if (!check_bindings(c, expected, inputs, built, k, tag) || k.bindings.size() > 16)
+  check(k.bindings.size() <= max_kernel_args,
+        tag + ": fixture supports at most " + std::to_string(max_kernel_args) + " arguments");
+  if (!check_bindings(c, expected, inputs, built, k, tag) || k.bindings.size() > max_kernel_args)
     return;
   if (!write_text(root / g.dir / (name + g.ext), k.source))
     return;
@@ -562,7 +565,7 @@ static void write_driver(Group &g, const std::filesystem::path &root) {
   std::ostringstream d;
   d << driver_prelude;
   if (is_asm(g)) {
-    d << harness_prelude;
+    d << harness_prelude << "float *ih_a[" << max_kernel_args << "];\n";
     auto regs = callee_saved(g.abi);
     d << "static const char *const saved_regs[] = {";
     for (size_t i = 0; i < regs.size(); i++)
@@ -1721,7 +1724,7 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking fails here. Update the counts when the corpus changes. Default
   // fuses some stages, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 960 : 1120;
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 976 : 1208;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }
