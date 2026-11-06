@@ -195,9 +195,6 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
   emit("if (lane == 0u) ", entry, "_done[tid] = 0u;");
 }
 
-// The stage's one reduction loop and the accumulator it updates. loop is null
-// for a min/max over one term, which has no loop. update is the ADD, MINIMUM or
-// MAXIMUM that WRITE_ACC stores; its first operand reads acc.
 struct ReductionLoop {
   IOpPtr loop, acc, update;
 };
@@ -226,9 +223,6 @@ ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage
   return r;
 }
 
-// Chunk c of a staged loop holds the terms [first + c * size, min(end, first + (c + 1) * size)).
-// The emitted int arithmetic stays below end <= INT_MAX: a chunk's start is
-// formed only for c < chunks(), where c * size < end - first.
 struct StagedLoop {
   int first, end, size;
   int chunks() const {
@@ -240,9 +234,6 @@ struct StagedLoop {
   }
 };
 
-// Opens the chunk loop and the loader loop; the caller renders the scalar loop
-// body three levels deeper, with index = first + k. Iteration c fills buffer
-// c & 1 with chunk c on warps 1 and up, while thread 0 folds chunk c - 1.
 template <class Emit>
 void staged_open(const StagedLoop &s, const std::string &index, Emit &emit) {
   const int n = s.chunks();
@@ -251,17 +242,14 @@ void staged_open(const StagedLoop &s, const std::string &index, Emit &emit) {
   emit("    float *fill = staged_terms + (chunk & 1) * ", s.size, ";");
   emit("    const int first = ", s.start("chunk"), ";");
   emit("    const int count = min(", s.size, ", ", s.end, " - first);");
-  // A blockDim.x stride, not the literal 224: the literal measured 7% slower on
-  // a 262,144-term sum (RTX 5070).
+  // Keep the blockDim.x stride: a literal 224 measured 7% slower on a
+  // 262,144-term sum (RTX 5070).
   emit("    for (int k = (int)threadIdx.x - 32; k < count; k += (int)blockDim.x - 32) {");
   emit("      int ", index, " = first + k;");
 }
 
-// Closes the loader loop, then folds the previous chunk on thread 0 in index
-// order with the scalar update. Buffer b is filled in iteration c, read in
-// c + 1 and refilled in c + 2, so the barrier ending each iteration orders
-// both hazards. Every thread runs every barrier; threads other than 0 return
-// after the last one.
+// One barrier per iteration is enough: buffer b is filled in iteration c, read
+// in c + 1 and refilled in c + 2, so each barrier orders both hazards.
 template <class Emit>
 void staged_close(const StagedLoop &s, const std::string &acc, const std::string &fold,
                   Emit &emit) {
@@ -283,10 +271,7 @@ void staged_close(const StagedLoop &s, const std::string &acc, const std::string
 // gets reduction_chunk lanes that stride through the reduction loop, then
 // combine their partials with warp shuffles and, past one warp, shared memory.
 // Min/max lanes also track the last index of their selection, so the combine
-// reproduces the sequential result, NaN and signed-zero ties included. With a
-// staged CudaReduction layout, each output gets a block: warps 1 and up load
-// chunks of terms into dynamic shared memory, and thread 0 folds them with the
-// scalar update in index order, so the result is the scalar one bit for bit.
+// reproduces the sequential result, NaN and signed-zero ties included.
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
                    const std::string &entry_name, CudaText &out,
@@ -360,7 +345,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   // All lanes of an output return together, so shuffles and barriers stay uniform.
   emit("if (tid >= ", stage.output_numel, "ull) return;");
   if (staged && !r.loop)
-    emit("if (threadIdx.x != 0u) return;"); // a one-term min/max has nothing to stage
+    emit("if (threadIdx.x != 0u) return;");
   for (auto &u : lin.iops) {
     if (u->op == Op::DEFINE_GLOBAL)
       val_map[u->id] = param_name(info, std::get<int>(u->arg));
@@ -465,7 +450,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::WRITE_ACC:
       if (staged && u->src[0] == r.acc)
-        break; // thread 0 folds the staged terms at ENDLOOP
+        break;
       emit(val(u->src[0]), " = ", val(u->src[1]), ";");
       break;
     case Op::ADD:

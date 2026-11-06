@@ -72,7 +72,6 @@ int main(int argc, char **argv) {
         compile_source(generated);
         ++count;
       }
-    // 32-thread CTAs keep the scalar source, so only the tiled and staged layouts need new compilations.
     size_t shared = 0;
     std::vector<NumericCase> reductions;
     for (auto &c : strict_schedule_cases()) reductions.push_back(std::move(c.numeric));

@@ -60,7 +60,6 @@ def invoke(exe, *args, timeout=100):
 SCHEDULES = ('baseline', 'default', 'tile16')
 # Schema 3 overrides of Default REDUCE stages; None selects ordinary scalar.
 REDUCTION_POLICIES = {'scalar-reduction': None, 'scalar32-reduction': 0, 'staged32-reduction': 32}
-# (output_block, reduction_chunk) -> (block_x, outputs per block, dynamic shared bytes)
 REDUCTION_LAYOUTS = {(32, 0): (32, 32, 0), (32, 32): (256, 32, 4224), (1, 4096): (256, 1, 32768)}
 POLICIES = SCHEDULES + tuple(REDUCTION_POLICIES)
 
@@ -185,8 +184,7 @@ def validate_plan(plan, policy, version=2):
                         assert policy + ' not legal' in stage['reason'], 'reduction fallback without a recorded reason'
             elif reduced:
                 # Old schema 3 captures may keep these stages scalar. Validate a
-                # recorded automatic launch without duplicating today's cost policy:
-                # scalar32 and staged4096 are legal wherever chunk 0 is.
+                # recorded automatic launch without duplicating today's cost policy.
                 assert policy in ('default', 'tile16') and \
                     (stage['output_block'], stage['reduction_chunk']) in ((32, 0), (1, 4096)) and \
                     stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, 0), \
@@ -983,8 +981,7 @@ def schedule_plan(name, policy, a, b, bias=None):
 
 def reduction_plan(name, policy, shape, axes, *, automatic=False, staged=False, kind=0, epilogue=None, prologue=False,
                    keep=False):
-    """Schema 3 plan metadata in the shape cuda_bench writes for sum(a, axes). staged selects
-    the automatic one-output layout."""
+    """Schema 3 plan metadata in the shape cuda_bench writes for sum(a, axes)."""
     out = [1 if i in axes else d for i, d in enumerate(shape)] if keep else \
         [d for i, d in enumerate(shape) if i not in axes]
     count = math.prod(shape[a] for a in axes)

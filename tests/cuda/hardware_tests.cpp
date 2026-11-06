@@ -601,8 +601,6 @@ static void reduction_negative_controls() {
     check(found, std::string(m.name) + " reduction negative case found");
   }
 }
-// A forced staged sum: its launch must declare the staged geometry, and the
-// loaded function must fit its static and dynamic shared memory together.
 static void staged_metadata() {
   HostRandom rng(78);
   auto x = host_random(rng, {5, 4099});
@@ -641,8 +639,6 @@ static void staged_metadata() {
                     "  __shared__ float pad[4097];\n  ((volatile float *)pad)[threadIdx.x] = 0.0f;\n");
   fails_with([&] { CudaJitKernel::compile(bad); }, "loaded-function limits");
 }
-// Value mutants of the staged source must miscompare on the one-output cases
-// built to expose them.
 static void staged_negative_controls() {
   using Mutation = std::function<void(std::string &)>;
   auto replace = [](std::string from, std::string to) -> Mutation {
@@ -665,7 +661,6 @@ static void staged_negative_controls() {
     {"one_sum_subnormal", replace(", terms[k]);", ", test_ftz(terms[k]));")},
     {"one_max_tie_boundary", replace(" > terms[k] || ", " >= terms[k] || ")},
     {"one_max_nan_boundary", [](std::string &source) {
-       // Without its NaN clause, the fold lets a NaN maximum give way to the next term.
        const auto at = source.find(" > terms[k] || "), open = source.rfind('(', at);
        check(at != std::string::npos && open != std::string::npos, "staged max fold anchor");
        const auto acc = source.substr(open + 1, at - open - 1);

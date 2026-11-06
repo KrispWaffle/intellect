@@ -280,7 +280,6 @@ public:
     auto difference = p - target;
     // Both inputs contain 4M elements, but only one or 64 CUDA threads would
     // evaluate their producers in Default's strict sequential reductions.
-    // The loss-shaped mean has one output, which Default stages in one block.
     auto entries = [](const std::string &source) {
       std::vector<std::string> result;
       for (size_t at = source.find("extern \"C\""); at != std::string::npos;) {

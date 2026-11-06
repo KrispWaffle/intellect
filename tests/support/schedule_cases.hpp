@@ -464,8 +464,7 @@ inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
 inline constexpr StageSchedule cuda_staged_schedule() {
   return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
 }
-// Every CudaReduction layout and the launch it must declare, written out here
-// rather than read from the planner's table so tests compare two answers.
+// Written out rather than read from the planner's table, so tests compare two answers.
 inline constexpr StageSchedule cuda_reduction_layouts_under_test[] = {
     cuda_reduction_schedule(0), cuda_reduction_schedule(32), cuda_staged_schedule()};
 struct ReductionGeometry {
@@ -480,16 +479,10 @@ inline ReductionGeometry cuda_reduction_geometry(const StageSchedule &s, std::ui
 inline std::string layout_label(const StageSchedule &s) {
   return std::to_string(s.output_block) + "x" + std::to_string(s.reduction_chunk);
 }
-// The 32x32 tile needs unfused contiguous suffixes; the other layouts render the
-// scalar recurrence, so they reach every stage scalar32 reaches.
 inline size_t expected_forced(const StrictCase &c, const StageSchedule &s) {
   return s.reduction_chunk == 32 ? c.cuda_shared : c.cuda_reductions;
 }
 
-// One-output reductions across the staged layout's 4096-term chunks: counts at
-// each chunk edge, an add order only index order cancels to +0, special values
-// at chunk boundaries, both mean divisions, two fused epilogues, a nonadjacent
-// layout and a permuted source. sum marks the sums and means.
 struct OneOutputCase {
   NumericCase numeric;
   bool sum;
@@ -536,7 +529,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
   reduction("mean_pow2_keepdims", K::Mean, random({8, 4096}), {0, 1}, true);
   reduction("sum_nonadjacent_keepdims", K::Sum, random({3, 1, 4099}), {0, 2}, true);
   reduction("min_1", K::Min, random({1}));
-  // A tie takes the right operand, so the zero at 4096 wins across the chunk edge.
   auto min_tie = filled(4097, 1.0f);
   min_tie.values[4095] = -0.0f;
   min_tie.values[4096] = 0.0f;
@@ -570,7 +562,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
                     [](const Tensors &t) { return sum(transpose(t[0])); },
                     [](const Hosts &h) { return host_reduce_all(host_permute(h[0], {1, 0}), K::Sum); }},
                    true});
-  // A dropout-style loss: in-kernel random draws scale each term.
   cases.push_back({{"one_sum_random_terms", {HostTensor{{}, {7.0f}}, random({8193})},
                     [](const Tensors &t) { return sum(stateless_uniform(t[0], {8193}, 5) * t[1]); },
                     [](const Hosts &h) {
@@ -588,8 +579,6 @@ inline std::vector<OneOutputCase> one_output_cases() {
 inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
                                   const KernelPlan *plan = nullptr) {
   const auto &c = stage.compute;
-  // scalar32 and staged4096 render the scalar recurrence, so they take epilogues
-  // and any axis layout.
   const bool scalar = s.kind == ScheduleKind::CudaReduction &&
                       ((s.output_block == 32 && s.reduction_chunk == 0) ||
                        (s.output_block == 1 && s.reduction_chunk == 4096));
@@ -614,8 +603,6 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
   if (s.kind == ScheduleKind::CudaTreeReduction)
     return backend == genType::CUDA && reduction &&
            checked_numel(c->shape) <= 65536 / std::max(1, s.reduction_blocks);
-  // The scalar layouts reuse scalar indexing, so any reduction layout qualifies; the tile needs
-  // each output's values contiguous, i.e. only size-1 dimensions after the reduced axes.
   if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
   int inner = 1;
   for (size_t d = static_cast<size_t>(axes.back()) + 1; d < in.size(); ++d) inner *= in[d];
@@ -662,7 +649,6 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)
     return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
-  // One output stages its terms in one block; more use 32-thread blocks.
   const bool one = checked_numel(stage.value->shape) == 1;
   return stage.schedule.kind == ScheduleKind::CudaReduction && mode == ScheduleMode::Default &&
          (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&

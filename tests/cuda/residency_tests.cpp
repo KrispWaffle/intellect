@@ -526,9 +526,6 @@ static void numeric_residency(bool retain, bool sharing) {
   for (const auto &[name,runs] : expected)
     check(ran[name] == runs,name + " resident runs: " + std::to_string(ran[name]) + " of " + std::to_string(runs));
 }
-// One-output reductions across the staged layout's chunk edges, device output
-// poisoned: staged4096 must give Baseline's bits, and Baseline the host
-// reference's. Default stages the sums and means itself; min/max are forced.
 // Independent inventory: a renamed or skipped case fails here.
 static void one_output_residency() {
   auto c = CudaContext::create(); CudaJitOptions o; o.context = c;

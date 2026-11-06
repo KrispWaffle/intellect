@@ -9,7 +9,6 @@
 #include <set>
 #include <string_view>
 
-// The three CudaReduction layouts, scalar32, tile32 and staged4096.
 static const StageSchedule reduction_layouts[] = {{ScheduleKind::CudaReduction,0,0,0,32,0},
                                                   {ScheduleKind::CudaReduction,0,0,0,32,32},
                                                   {ScheduleKind::CudaReduction,0,0,0,1,4096}};

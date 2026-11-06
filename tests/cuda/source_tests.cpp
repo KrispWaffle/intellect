@@ -144,8 +144,6 @@ static size_t occurrences(const std::string &text, const std::string &needle) {
   for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
   return n;
 }
-// One block per output whose threads all leave together or run every chunk's
-// one barrier; only thread 0 survives the loop, and it folds in index order.
 static void staged_structure(const std::string &body, const std::string &name) {
   const auto npos = std::string::npos;
   const auto guard = body.find("if (tid >= "), lanes = body.find("if (threadIdx.x != 0u) return;");
@@ -155,7 +153,6 @@ static void staged_structure(const std::string &body, const std::string &name) {
         name + " staged exits only at the output guard and after the loop");
   const auto loop = body.find("for (int chunk = 0; chunk <= ");
   if (loop == npos) {
-    // A one-term min/max has no loop and nothing to stage.
     check(occurrences(body, "__syncthreads") == 0 && body.find("staged_terms[", lanes) == npos,
           name + " staged without a loop");
     return;
@@ -166,7 +163,6 @@ static void staged_structure(const std::string &body, const std::string &name) {
   check(body.find("for (int k = 0; k < count; k++)") != npos && body.find("threadIdx.x == 0u") != npos,
         name + " thread 0 folds each chunk in index order");
 }
-// INT_MAX terms: every index the staged loop forms stays in int range.
 static void staged_int_max_sources() {
   for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
     GenerateOptions options{genType::CUDA};
@@ -185,9 +181,6 @@ static void staged_int_max_sources() {
           "INT_MAX staged loop needs no 64-bit index");
   }
 }
-// 32-thread CTAs reuse the scalar source. Tiled entries own a padded tile, staged
-// entries a double buffer that thread 0 folds in index order; both keep every
-// thread on the path to each barrier.
 static void reduction_sources() {
   size_t scalar = 0, tiled = 0, staged = 0;
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
