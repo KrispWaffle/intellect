@@ -36,6 +36,13 @@ def take(table, ids, axis):
     return rows.reshape(table.shape[:axis] + ids.shape + table.shape[axis + 1:])
 
 
+def put(table, ids, values, axis, add):
+    axis %= table.dim()
+    index = ids.reshape(-1).long()
+    source = values.reshape(table.shape[:axis] + index.shape + table.shape[axis + 1:])
+    return (torch.index_add if add else torch.index_copy)(table, axis, index, source)
+
+
 class Op(NamedTuple):
     reference: Callable
     forward_tolerance: float
@@ -87,6 +94,14 @@ def running_sum(reference):
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
 
 
+def indexed_add(axis):
+    # intellect adds each value to the float32 table element in turn. Every
+    # element takes at most 3 additions and its partial sums stay below 4, so
+    # each rounds by at most half of 2^-22. The gradients are copies.
+    return Op(lambda table, ids, values: put(table, ids, values, axis, True),
+              forward_tolerance=4 * FLOAT32_ULP_AT_1, gradient_tolerance=0.0)
+
+
 OPS = {
     "argmax": Op(lambda x: torch.argmax(x, 1), forward_tolerance=0.0, gradient_tolerance=0.0),
     "argmin": Op(lambda x: torch.argmin(x, -1), forward_tolerance=0.0, gradient_tolerance=0.0),
@@ -99,6 +114,12 @@ OPS = {
                  forward_tolerance=0.0, gradient_tolerance=1e-7),
     "gather_middle_axis": Op(lambda table, ids: take(table, ids, 1),
                              forward_tolerance=0.0, gradient_tolerance=1e-7),
+    "scatter": Op(lambda table, ids, values: put(table, ids, values, 0, False),
+                  forward_tolerance=0.0, gradient_tolerance=0.0),
+    "scatter_middle_axis": Op(lambda table, ids, values: put(table, ids, values, 1, False),
+                              forward_tolerance=0.0, gradient_tolerance=0.0),
+    "scatter_add": indexed_add(0),
+    "scatter_add_last_axis": indexed_add(-1),
     "softmax": math_library(lambda x: torch.softmax(x, -1)),
     "softmax_middle_axis": math_library(lambda x: torch.softmax(x, 1)),
     "softmax_edges": math_library(lambda x: torch.softmax(x, -1)),

@@ -1,5 +1,6 @@
 #include "frontend/autograd.hpp"
 #include "compiler/graph.hpp"
+#include <algorithm>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -244,6 +245,25 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       if (needs.count(a.get()))
         contribute(a, scatter_add(b, g, t->axis, a->shape[t->axis]));
       break;
+    case Op::SCATTER:
+    case Op::SCATTER_ADD: {
+      // PyTorch's index_copy and index_add gradients. Each position's values
+      // get its row's gradient, even a repeated id that scatter overwrote,
+      // except that an invalid id, which writes nothing, gets +0 where
+      // gather would give NaN.
+      const int axis = t->axis;
+      if (needs.count(b.get())) {
+        auto valid = equal(gather(arange(t->shape[axis]), a), a);
+        std::vector<int> along(b->shape.size(), 1);
+        std::copy(a->shape.begin(), a->shape.end(), along.begin() + axis);
+        contribute(b, where(reshape(valid, along), gather(g, a, axis), tensor(0.0f)));
+      }
+      if (t->src.size() == 3 && needs.count(t->src[2].get()))
+        contribute(t->src[2], t->op == Op::SCATTER
+                                  ? scatter(g, a, expand(tensor(0.0f), b->shape), axis)
+                                  : g);
+      break;
+    }
     default:
       throw std::invalid_argument("gradients: cannot differentiate " +
                                   op_to_str(t->op));

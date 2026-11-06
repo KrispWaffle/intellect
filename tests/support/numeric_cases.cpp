@@ -1101,6 +1101,46 @@ static void scatter_cases(std::vector<NumericCase> &cases) {
        {{7}, {1.0f, 1.0f, -0.0f, -5.0f, -inf, FLT_MAX, -FLT_MAX}}},
       [](const Tensors &t) { return scatter_add(t[0], t[1], t[2]); },
       [](const Hosts &h) { return host_scatter(h[0], h[1], h[2], 0, true); });
+  // The gradients read neither the table nor the values, so both are zeros
+  // arrays outside the case inputs; the upstream gradient has the table's shape.
+  auto grad = [](bool accumulate, bool of_table, std::vector<int> table_shape,
+                 std::vector<int> values_shape, int axis) -> Build {
+    return [=](const Tensors &t) {
+      auto unread_table = zeros(table_shape), unread_values = zeros(values_shape);
+      auto out = accumulate ? scatter_add(unread_table, t[0], unread_values, axis)
+                            : scatter(unread_table, t[0], unread_values, axis);
+      return gradients(sum(out * t[1]), {of_table ? unread_table : unread_values})[0];
+    };
+  };
+  auto values_grad_ref = [](int axis) -> Ref {
+    return [=](const Hosts &h) { return host_gather(h[1], h[0], axis, 0.0f); };
+  };
+  auto table_grad_ref = [](std::vector<int> values_shape, int axis) -> Ref {
+    return [=](const Hosts &h) {
+      HostTensor zero{values_shape, std::vector<float>(host_count(values_shape), 0.0f)};
+      return host_scatter(h[1], h[0], zero, axis, false);
+    };
+  };
+  HostTensor upstream{{5, 3}, {-0.0f, nan,   1.0f,
+                               inf,   2.0f,  -0.0f,
+                               -inf,  tiny,  3.0f,
+                               4.0f,  -5.0f, nan,
+                               6.0f,  -0.0f, FLT_MAX}};
+  add("scatter_grad_values", {ids, upstream}, grad(false, false, {5, 3}, {16, 3}, 0),
+      values_grad_ref(0));
+  add("scatter_add_grad_values", {ids, upstream}, grad(true, false, {5, 3}, {16, 3}, 0),
+      values_grad_ref(0));
+  add("scatter_grad_table", {ids, upstream}, grad(false, true, {5, 3}, {16, 3}, 0),
+      table_grad_ref({16, 3}, 0));
+  HostTensor cube_upstream{{2, 4, 3}, {}};
+  for (int i = 0; i < 24; i++)
+    cube_upstream.values.push_back(i == 4 ? nan : i % 5 == 1 ? -0.0f : static_cast<float>(i) - 8.0f);
+  add("scatter_add_grad_values_middle_axis", {grid, cube_upstream},
+      grad(true, false, {2, 4, 3}, {2, 2, 2, 3}, -2), values_grad_ref(1));
+  add("scatter_grad_table_middle_axis", {grid, cube_upstream},
+      grad(false, true, {2, 4, 3}, {2, 2, 2, 3}, 1), table_grad_ref({2, 2, 2, 3}, 1));
+  add("scatter_grad_values_scalar_id", {{{}, {2.0f}}, four}, grad(false, false, {4, 3}, {3}, 0),
+      values_grad_ref(0));
   // Expression operands take stages of their own, and so does the consumer.
   add("scatter_expressions", {table, ids, values},
       [](const Tensors &t) {

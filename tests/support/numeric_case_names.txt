@@ -356,6 +356,8 @@ scalar_rhs_sub
 scatter_add_empty_ids
 scatter_add_empty_table
 scatter_add_empty_width
+scatter_add_grad_values
+scatter_add_grad_values_middle_axis
 scatter_add_last_axis
 scatter_add_middle_axis
 scatter_add_order
@@ -366,6 +368,10 @@ scatter_empty_ids
 scatter_empty_table
 scatter_empty_width
 scatter_expressions
+scatter_grad_table
+scatter_grad_table_middle_axis
+scatter_grad_values
+scatter_grad_values_scalar_id
 scatter_last_axis
 scatter_middle_axis
 scatter_rows

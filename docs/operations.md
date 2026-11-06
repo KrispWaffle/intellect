@@ -72,6 +72,15 @@ adding 1 and then 1 to 2^24 gives 2^24, where adding their sum would give
 2^24 + 2. An element that no id names keeps the table's bits, `-0` and NaN
 included, and `scatter` copies the values' bits. Empty ids return the table.
 
+The gradients are PyTorch's. For an upstream gradient `g`, `scatter_add` passes
+`g` to the table and `scatter` passes `g` with the rows that ids name set to
++0. Each position's values get `gather(g, ids, axis)`, the gradient of the row
+it writes, so with repeated ids every position gets that row's gradient, even
+in `scatter`, where only the last one reaches the result. An invalid id writes
+nothing, so its values get +0, where `gather` would give NaN. The ids get zero
+gradient. The values gradient builds `arange(rows)` on the host to tell valid
+ids apart, so its kernel takes one extra input binding.
+
 Each result element is computed by its own loop iteration or CUDA thread, which
 compares every id with its row, so a scatter does one comparison per table
 element and id position, like gather's table gradient. The table, ids and
