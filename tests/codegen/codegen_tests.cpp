@@ -700,7 +700,7 @@ static void test_kernel_names() {
     // main: the generated void function cannot be a hosted C entry point.
     for (const char *bad : {"", "1abc", "a-b", "a b", "a;b", "k()", "a.b",
                             "x\n", "caf\xc3\xa9", "main", "expf", "fabsf", "tanhf", "erff",
-                            "powf", "sinf", "cosf"}) {
+                            "powf", "sinf", "cosf", "sincosf"}) {
       expect_throw([&] { generate(a + a, options_for(backend, bad)); },
                    "names: " + backend_name(backend) + " rejects '" + bad + "'");
     }
