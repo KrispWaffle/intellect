@@ -91,7 +91,8 @@ So `cumsum` of `[-0]` is `+0`, as in PyTorch, and once a NaN or `inf + -inf`
 appears every later sum in the row is NaN. PyTorch's CPU kernel accumulates
 float32 in double, so its results can differ by rounding. The gradient at `j`
 adds the upstream gradient at positions `j` to the end of the axis in ascending
-order from +0, where PyTorch adds from the end. `cumsum` sums `n` copies of
+order from +0, where PyTorch adds from the end. On an axis of length 1 it is
+the upstream gradient itself, so an upstream `-0` stays `-0`. `cumsum` sums `n` copies of
 each row, masked to `-0` past position `i`, which is exact because
 `x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
 additions, and the masked copies, `n` times the input's element count, must fit
