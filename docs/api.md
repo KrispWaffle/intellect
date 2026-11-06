@@ -357,7 +357,7 @@ NaN, as in PyTorch. A negative base gives the exponent a NaN gradient, since
 the condition. `gather` sends each position's gradient to the table row its id
 selects, summing repeated ids in ascending id order; invalid ids send nothing,
 and the ids get zero gradient (see [gather](operations.md#gather)). That
-table gradient is a `SCATTER_ADD` node without a table, which `gradients()`
+table gradient is a `scatter_add` into a +0 table, which `gradients()`
 can differentiate again. `scatter` and `scatter_add` have the gradients of
 PyTorch's `index_copy` and `index_add`, which they generalize to ids of any
 shape; there is no elementwise `torch.scatter`. The table gets the upstream

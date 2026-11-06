@@ -40,17 +40,6 @@ TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
   return t->numel == 1 ? t : reshape(t, kept);
 }
 
-TensorPtr scatter_add(const TensorPtr &ids, const TensorPtr &g, int axis, int rows) {
-  auto t = std::make_shared<Tensor>(0.0f);
-  t->shape = scatter_add_shape(ids->shape, g->shape, axis, rows);
-  t->numel = checked_numel(t->shape);
-  t->strides = contiguous_strides(t->shape);
-  t->op = Op::SCATTER_ADD;
-  t->axis = axis;
-  t->src = {ids, g};
-  return t;
-}
-
 std::vector<Tensor *> topological_order(const TensorPtr &root) {
   std::vector<Tensor *> order;
   std::unordered_set<const Tensor *> done, visiting;
@@ -243,7 +232,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
       break;
     case Op::GATHER:
       if (needs.count(a.get()))
-        contribute(a, scatter_add(b, g, t->axis, a->shape[t->axis]));
+        contribute(a, scatter_add(expand(tensor(0.0f), a->shape), b, g, t->axis));
       break;
     case Op::SCATTER:
     case Op::SCATTER_ADD: {
@@ -258,7 +247,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
         std::copy(a->shape.begin(), a->shape.end(), along.begin() + axis);
         contribute(b, where(reshape(valid, along), gather(g, a, axis), tensor(0.0f)));
       }
-      if (t->src.size() == 3 && needs.count(t->src[2].get()))
+      if (needs.count(t->src[2].get()))
         contribute(t->src[2], t->op == Op::SCATTER
                                   ? scatter(g, a, expand(tensor(0.0f), b->shape), axis)
                                   : g);

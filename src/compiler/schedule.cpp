@@ -112,10 +112,8 @@ void validate_node(const IOp &node, const std::string &where) {
     break;
   case Op::WHERE:
   case Op::SCATTER:
-    arity = 3;
-    break;
   case Op::SCATTER_ADD:
-    arity = node.src.size() == 2 ? 2 : 3;
+    arity = 3;
     break;
   case Op::ADD:
   case Op::SUB:
@@ -160,12 +158,10 @@ void validate_result(const IOp &node, const std::string &where) {
     } else if (node.op == Op::GATHER) {
       expect = gather_shape(node.src[0]->shape, node.src[1]->shape, node.axis);
     } else if (node.op == Op::SCATTER || node.op == Op::SCATTER_ADD) {
-      if (node.axis < 0 || node.axis >= static_cast<int>(node.shape.size()))
-        throw std::invalid_argument("axis is out of range for its shape");
-      expect = scatter_add_shape(node.src[0]->shape, node.src[1]->shape, node.axis,
-                                 node.shape[node.axis]);
-      if (node.src.size() == 3 && node.src[2]->shape != expect)
-        throw std::invalid_argument("table does not have the result's shape");
+      if (gather_shape(node.src[2]->shape, node.src[0]->shape, node.axis) !=
+          node.src[1]->shape)
+        throw std::invalid_argument("values do not have the shape gather gives for these ids");
+      expect = node.src[2]->shape;
     } else if (node.op == Op::EXP || node.op == Op::LOG ||
                node.op == Op::SQRT || node.op == Op::ABS || node.op == Op::TANH ||
                node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
@@ -443,11 +439,10 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
          reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
         (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0))
       continue;
-    // With no ids, a scatter reads only its table, if it has one.
+    // With no ids, a scatter reads only its table.
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
         checked_numel(node->src[0]->shape) == 0) {
-      if (node->src.size() == 3)
-        stack.push_back(node->src[2]);
+      stack.push_back(node->src[2]);
       continue;
     }
     for (const auto &s : node->src)

@@ -59,7 +59,7 @@ enum class Op {
   ITOF,
   GATHER,
   // Sources {ids, values, table}: adds the values into the table rows their
-  // ids name. Gather's gradient has no table and adds into +0.
+  // ids name.
   SCATTER_ADD,
   ABS,
   TANH,
@@ -212,11 +212,6 @@ constexpr int max_gather_rows = 1 << 24;
 // axis is out of range or the table has more than max_gather_rows rows on it.
 std::vector<int> gather_shape(const std::vector<int> &table,
                               const std::vector<int> &ids, int axis);
-// The shape of gather's table gradient: values[:axis] + [rows] +
-// values[axis+rank(ids):], where values[axis:axis+rank(ids)] must equal ids.
-std::vector<int> scatter_add_shape(const std::vector<int> &ids,
-                                   const std::vector<int> &values, int axis,
-                                   int rows);
 
 std::shared_ptr<Tensor> tensor(std::vector<int> shape,
                                std::initializer_list<float> values);

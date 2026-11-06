@@ -39,7 +39,8 @@ backend checks the id before it loads, so no id reads out of bounds. A lookup
 copies the table's bits, including NaN, infinities and `-0`. With a table of
 zero rows, every id is invalid; empty ids or an empty row give an empty result.
 
-The table gradient is a scatter-add. Each table element starts at +0 and adds,
+The table gradient is `scatter_add(expand(tensor(0.0f), shape), ids, g, axis)`,
+a scatter-add into a +0 table. Each table element starts at +0 and adds,
 in ascending id order (row-major over `ids`), the upstream gradient at every
 position whose id selects its row. An invalid id adds nothing to any row, and
 the ids get zero gradient. The result is bit-identical to the dense

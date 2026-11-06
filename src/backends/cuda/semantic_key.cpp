@@ -186,9 +186,8 @@ CanonicalGraph bounded_graph(const IOp *root) {
                    n->op == Op::SIN || n->op == Op::COS ||
                    n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
                    n->op == Op::EXPAND ? 1 :
-                   n->op == Op::WHERE || n->op == Op::SCATTER ? 3 : 2;
-    // SCATTER_ADD has a table unless it is a gather's gradient.
-    if (n->op == Op::SCATTER_ADD && n->src.size() == 3) arity = 3;
+                   n->op == Op::WHERE || n->op == Op::SCATTER ||
+                   n->op == Op::SCATTER_ADD ? 3 : 2;
     if (n->src.size() != arity) reject("invalid operation arity");
     if (n->op == Op::CONST && (!n->shape.empty() ||
         !std::holds_alternative<float>(n->arg))) reject("invalid float constant");
