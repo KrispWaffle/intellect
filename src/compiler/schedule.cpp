@@ -36,6 +36,7 @@ bool is_elementwise(const IOp &node) {
   case Op::SIN: case Op::COS:
   case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::MINIMUM:
   case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::POW: case Op::WHERE:
+  case Op::RAND:
     return true;
   default:
     return false;
@@ -96,6 +97,11 @@ void validate_node(const IOp &node, const std::string &where) {
     if (!node.src.empty())
       throw std::invalid_argument(where + " must have no sources");
     return;
+  case Op::RAND:
+    if (!std::holds_alternative<int>(node.arg))
+      throw std::invalid_argument(where + " must have an int stream");
+    arity = 1;
+    break;
   case Op::REDUCE:
   case Op::EXP:
   case Op::LOG:
@@ -137,7 +143,7 @@ void validate_node(const IOp &node, const std::string &where) {
                                 "MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
                                 "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS, "
                                 "REDUCE, MATMUL, RESHAPE, PERMUTE, EXPAND, SLICE, "
-                                "PAD, GATHER, SCATTER and SCATTER_ADD");
+                                "PAD, GATHER, SCATTER, SCATTER_ADD and RAND");
   }
   if (node.src.size() != arity)
     throw std::invalid_argument(where + " needs " + std::to_string(arity) +
@@ -187,6 +193,10 @@ void validate_result(const IOp &node, const std::string &where) {
       check_pad(node.src[0]->shape, node.starts, node.shape);
       if (!node.steps.empty() || !std::holds_alternative<float>(node.arg))
         throw std::invalid_argument("pad needs a float fill and no steps");
+      expect = node.shape;
+    } else if (node.op == Op::RAND) {
+      if (!node.src[0]->shape.empty())
+        throw std::invalid_argument("seed is not a scalar");
       expect = node.shape;
     } else if (node.op == Op::WHERE) {
       expect = broadcast_shape(node.src[0]->shape,

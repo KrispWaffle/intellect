@@ -185,6 +185,9 @@ static void semantics() {
   auto filled = [&](float fill, int before) { return key(fixture(pad(grid,{{before,1-before},{0,0}},fill))); };
   check(filled(0.0f,0).bytes != filled(-0.0f,0).bytes,"pad fill bits");
   check(filled(0.0f,0).bytes != filled(0.0f,1).bytes,"pad starts");
+  auto seed = std::make_shared<Tensor>(std::vector<int>{},std::vector<float>{1});
+  auto stream = [&](uint32_t s) { return key(fixture(stateless_uniform(seed,{4},s))).bytes; };
+  check(stream(1) != stream(2) && stream(0x80000000U) != stream(0),"random stream");
   auto scalar256 = neg, chunk0 = neg, chunk32 = neg;
   scalar256.plan.stages[0].schedule = {};
   chunk0.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0};

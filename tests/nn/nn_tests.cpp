@@ -158,6 +158,77 @@ void view_bits(Backend be) {
         "concat keeps signed zeros and infinities, and NaN stays NaN");
 }
 
+double correlation(const std::vector<float> &a, const std::vector<float> &b, size_t lag = 0) {
+  const size_t n = a.size() - lag;
+  double ma = 0, mb = 0;
+  for (size_t i = 0; i < n; i++) {
+    ma += a[i];
+    mb += b[i + lag];
+  }
+  ma /= n;
+  mb /= n;
+  double ab = 0, aa = 0, bb = 0;
+  for (size_t i = 0; i < n; i++) {
+    ab += (a[i] - ma) * (b[i + lag] - mb);
+    aa += (a[i] - ma) * (a[i] - ma);
+    bb += (b[i + lag] - mb) * (b[i + lag] - mb);
+  }
+  return ab / std::sqrt(aa * bb);
+}
+
+// A draw of n = 2^20 values against the uniform distribution on multiples of
+// 2^-24 in [0, 1). Hoeffding bounds each check's chance to fail an ideal draw
+// by 2 exp(-2 n t^2 / range^2): below 1e-8 for the mean (t = 0.003), 1e-14 for
+// the variance (t = 0.001, range 1/4) and 1e-13 for each of 16 bucket counts
+// (t = 4096 / n). Uncorrelated draws give a correlation near 1 / sqrt(n),
+// a tenth of the 0.01 bar.
+void uniform_draws(Backend be) {
+  constexpr int n = 1 << 20;
+  const std::string tag = be == Backend::C ? " (C)" : " (LLVM)";
+  auto options = base_options;
+  options.backend = be;
+  auto seed = tensor(std::vector<int>{}, std::vector<float>{41.0f});
+  Kernel kernel = Kernel::compile(stateless_uniform(seed, {n}, 9), options);
+  const auto u = kernel.run();
+  check(kernel.run() == u, "stateless_uniform repeats its draw" + tag);
+  seed->values()[0] = 42.0f;
+  const auto next_seed = kernel.run();
+  seed->values()[0] = 41.0f;
+  const auto next_stream = Kernel::compile(stateless_uniform(seed, {n}, 10), options).run();
+
+  double mean = 0, variance = 0;
+  bool lattice = true;
+  std::vector<int> high(16), low(16);
+  for (float v : u) {
+    const float scaled = v * 0x1p24f;
+    lattice = lattice && v >= 0.0f && v < 1.0f && scaled == std::floor(scaled);
+    const auto k = static_cast<uint32_t>(scaled);
+    high[k >> 20]++;
+    low[k & 15]++;
+    mean += v;
+  }
+  mean /= n;
+  for (float v : u)
+    variance += (v - 0.5) * (v - 0.5);
+  variance /= n;
+  check(lattice, "stateless_uniform gives multiples of 2^-24 in [0, 1)" + tag);
+  check(std::fabs(mean - 0.5) < 0.003, "stateless_uniform mean " + std::to_string(mean) + tag);
+  check(std::fabs(variance - 1.0 / 12) < 0.001,
+        "stateless_uniform variance " + std::to_string(variance) + tag);
+  for (int b = 0; b < 16; b++)
+    check(std::abs(high[b] - n / 16) < 4096 && std::abs(low[b] - n / 16) < 4096,
+          "stateless_uniform bucket " + std::to_string(b) + " is near n / 16" + tag);
+  for (const auto &[name, other] : {std::pair{"the next seed", next_seed}, std::pair{"the next stream", next_stream}}) {
+    size_t equal = 0;
+    for (int i = 0; i < n; i++)
+      equal += u[i] == other[i];
+    // Independent 24-bit values agree about n / 2^24 = 1/16 times.
+    check(equal < 8, std::string(name) + " draws anew" + tag);
+    check(std::fabs(correlation(u, other)) < 0.01, std::string(name) + " is uncorrelated" + tag);
+  }
+  check(std::fabs(correlation(u, u, 1)) < 0.01, "neighboring elements are uncorrelated" + tag);
+}
+
 void source_only() {
   GenerateOptions g;
   g.backend = genType::ASM;
@@ -250,6 +321,13 @@ void errors() {
   expect_throw([&] { pow(nullptr, 2.0f); }, "pow of a null base to a scalar");
   expect_throw([&] { sin(nullptr); }, "sin of null");
   expect_throw([&] { cos(nullptr); }, "cos of null");
+  expect_throw([&] { stateless_uniform(nullptr, {2}); }, "stateless_uniform with a null seed");
+  expect_throw([&] { stateless_uniform(tensor({2}, {1, 2}), {2}); },
+               "stateless_uniform with a two-element seed");
+  expect_throw([&] { stateless_uniform(tensor(1.0f), {-1}); }, "stateless_uniform with a negative dimension");
+  auto seed = tensor(std::vector<int>{}, std::vector<float>{3.0f});
+  check(run(gradients(sum(stateless_uniform(seed, {4})), {seed})[0]) == std::vector<float>{0.0f},
+        "stateless_uniform sends no gradient to its seed");
   expect_throw([&] { clamp(nullptr, 0.0f, 1.0f); }, "clamp of null");
   expect_throw([&] { nn::sigmoid(nullptr); }, "sigmoid of null");
   expect_throw([&] { nn::silu(nullptr); }, "silu of null");
@@ -650,12 +728,14 @@ int main(int argc, char **argv) {
       base_options.native.compiler = cc;
     ops(Backend::C);
     view_bits(Backend::C);
+    uniform_draws(Backend::C);
     crossentropy(Backend::C);
     if (!clang.empty()) {
       CompileOptions keep = base_options;
       base_options.native.compiler = clang;
       ops(Backend::LLVM);
       view_bits(Backend::LLVM);
+      uniform_draws(Backend::LLVM);
       crossentropy(Backend::LLVM);
       base_options = keep;
       host_step_paths(clang);

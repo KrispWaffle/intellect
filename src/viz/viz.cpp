@@ -6,6 +6,7 @@
 #include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -191,6 +192,8 @@ std::string iop_arg(const IOp &n) {
     return "starts=" + shape_to_str(n.starts) + " steps=" + shape_to_str(n.steps);
   if (n.op == Op::PAD && std::holds_alternative<float>(n.arg))
     return "starts=" + shape_to_str(n.starts) + " fill=" + float_text(std::get<float>(n.arg));
+  if (n.op == Op::RAND && std::holds_alternative<int>(n.arg))
+    return "stream=" + std::to_string(std::bit_cast<uint32_t>(std::get<int>(n.arg)));
   if (std::holds_alternative<float>(n.arg))
     return float_text(std::get<float>(n.arg));
   if (std::holds_alternative<int>(n.arg)) {
@@ -351,6 +354,8 @@ struct KernelRecord {
         node.arg = "starts=" + shape_to_str(t->starts) + " steps=" + shape_to_str(t->steps);
       else if (t->op == Op::PAD)
         node.arg = "starts=" + shape_to_str(t->starts) + " fill=" + float_text(t->const_value);
+      else if (t->op == Op::RAND)
+        node.arg = "stream=" + std::to_string(t->stream);
       node.detail = preview(t);
       node.shape = t->shape;
       node.id = t->id;

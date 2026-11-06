@@ -1179,6 +1179,7 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::ITOF:
   case Op::SLICE:
   case Op::PAD:
+  case Op::RAND:
     return 0;
   }
   return std::nullopt;
@@ -1538,6 +1539,9 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
       break;
     }
     case Op::ITOF: f[pc] = static_cast<float>(iv(0)); break;
+    case Op::RAND:
+      f[pc] = host_uniform_at(in(0), static_cast<uint32_t>(std::get<int>(u.arg)), static_cast<uint32_t>(iv(1)));
+      break;
     default: throw std::runtime_error("interpret: unexpected " + op_to_str(u.op));
     }
   }
@@ -1672,7 +1676,7 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking fails here. Update the counts when the corpus changes. Default
   // fuses some stages, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 972 : 1136;
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 976 : 1176;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }

@@ -864,6 +864,16 @@ std::shared_ptr<Tensor> cos(const std::shared_ptr<Tensor> &a) {
 std::shared_ptr<Tensor> detach(const std::shared_ptr<Tensor> &a) {
   return operand(a, "DETACH")->detach();
 }
+std::shared_ptr<Tensor> stateless_uniform(const std::shared_ptr<Tensor> &seed,
+                                          std::vector<int> shape, std::uint32_t stream) {
+  if (checked_numel(operand(seed, "RAND")->shape) != 1)
+    throw std::invalid_argument("stateless_uniform: seed " + shape_to_str(seed->shape) +
+                                " must hold one element");
+  auto res = make_node(Op::RAND, {seed->shape.empty() ? seed : reshape(seed, {})},
+                       std::move(shape));
+  res->stream = stream;
+  return res;
+}
 std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a) {
   return operand(a, "MAXIMUM")->relu();
 }

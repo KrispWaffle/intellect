@@ -72,6 +72,7 @@ static bool is_float_value(const IOp &u) {
   case Op::POW:
   case Op::SIN:
   case Op::COS:
+  case Op::RAND:
   case Op::READ_ACC:
   case Op::ITOF:
     return true;
@@ -507,12 +508,21 @@ KernelInfo Verifier::run() {
       if (!is_int_value(*u->src[0]))
         fail(where(*u) + " operand must be an int value, got " + where(*u->src[0]));
       break;
+    case Op::RAND:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 2);
+      expect_float(*u, *u->src[0]);
+      if (!is_int_value(*u->src[1]))
+        fail(where(*u) + " index must be an int value, got " + where(*u->src[1]));
+      if (!std::holds_alternative<int>(u->arg))
+        fail(where(*u) + " has no int stream");
+      break;
     default:
       fail("unsupported op " + where(*u) +
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
            "IMUL, IDIV, IREM, INDEX, ITOF, LOAD, STORE, DEFINE_ACC, READ_ACC, "
            "WRITE_ACC, ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
-           "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN and COS");
+           "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS and RAND");
     }
     if (u->op != Op::LOOP)
       scope[u] = loops.empty() ? nullptr : loops.back();

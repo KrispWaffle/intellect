@@ -83,6 +83,7 @@ uint8_t op_tag(Op op) {
   case Op::SCATTER: return 28;
   case Op::SLICE: return 29;
   case Op::PAD: return 30;
+  case Op::RAND: return 31;
   default: reject("unsupported operation");
   }
 }
@@ -185,7 +186,7 @@ CanonicalGraph bounded_graph(const IOp *root) {
                    n->op == Op::REDUCE || n->op == Op::EXP ||
                    n->op == Op::LOG || n->op == Op::SQRT ||
                    n->op == Op::ABS || n->op == Op::TANH || n->op == Op::ERF ||
-                   n->op == Op::SIN || n->op == Op::COS ||
+                   n->op == Op::SIN || n->op == Op::COS || n->op == Op::RAND ||
                    n->op == Op::RESHAPE || n->op == Op::PERMUTE ||
                    n->op == Op::EXPAND || n->op == Op::SLICE ||
                    n->op == Op::PAD ? 1 :
@@ -285,6 +286,10 @@ std::optional<CudaSemanticKey> make_key(const KernelPlan &plan,
     if (node->op == Op::ARRAY) record.u32(inputs.at(node));
     if (node->op == Op::CONST || node->op == Op::PAD)
       record.u32(std::bit_cast<uint32_t>(std::get<float>(node->arg)));
+    if (node->op == Op::RAND) {
+      if (!std::holds_alternative<int>(node->arg)) reject("invalid random stream");
+      record.u32(std::bit_cast<uint32_t>(std::get<int>(node->arg)));
+    }
     if (node->op == Op::REDUCE) {
       record.u8(reduction_tag(node->reduction.kind));
       record.shape(node->reduction.axes);

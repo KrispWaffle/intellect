@@ -310,7 +310,8 @@ static void row_elementwise_ops() {
   t = (t - b) * b / b / tensor(4.0f);
   t = minimum(maximum(t, b), a);
   t = where(less(t, b), t, b) + equal(t, a);
-  auto root = cos(sin(pow(erf(tanh(abs(sqrt(log(exp(t)))))), b)));
+  auto root = cos(sin(pow(erf(tanh(abs(sqrt(log(exp(t)))))), b))) *
+              stateless_uniform(tensor(2.0f), {3, 40}, 1);
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
     GenerateOptions options{genType::CUDA};
     options.schedule = mode;

@@ -418,6 +418,18 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
     break;
   }
 
+  case Op::RAND: {
+    std::string name = alloc_tmp();
+    emit("union { float f; unsigned int u; } " + name + "_seed = {" + val(u.src[0]) + "};");
+    for (const auto &line : c_rand_hash(name + "_h", name + "_seed.u", val(u.src[1]),
+                                        static_cast<uint32_t>(std::get<int>(u.arg))))
+      emit(line);
+    emit("float " + name + " = (float)(" + name + "_h >> 8) * " + float_literal(0x1p-24f) +
+         ";");
+    val_map[u.id] = name;
+    break;
+  }
+
   case Op::BUFFER:
   case Op::ARRAY:
   case Op::REDUCE:

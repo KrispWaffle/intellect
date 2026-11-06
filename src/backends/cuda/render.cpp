@@ -44,6 +44,17 @@ public:
   }
 };
 
+// RAND's float from the unsigned int h that c_rand_hash declares.
+std::string rand_value(const std::string &h) {
+  return "__fmul_rn(__uint2float_rn(" + h + " >> 8), " + float_literal(0x1p-24f) + ")";
+}
+
+std::vector<std::string> rand_hash(const std::string &h, const std::string &seed,
+                                   const std::string &index, const IOp &node) {
+  return c_rand_hash(h, "__float_as_uint(" + seed + ")", index,
+                     static_cast<uint32_t>(std::get<int>(node.arg)));
+}
+
 // MINIMUM/MAXIMUM keep a when it is better or NaN and otherwise take b, so NaN
 // propagates and a tie takes the right operand, as the scalar recurrence does.
 std::string keeps_left(Op op, const std::string &a, const std::string &b) {
@@ -401,6 +412,12 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       val_map[u->id] = name;
       break;
     }
+    case Op::RAND:
+      for (const auto &line : rand_hash(name + "_h", val(u->src[0]), val(u->src[1]), *u))
+        emit(line);
+      emit("float ", name, " = ", rand_value(name + "_h"), ";");
+      val_map[u->id] = name;
+      break;
     case Op::DEFINE_GLOBAL:
     case Op::BUFFER:
     case Op::ARRAY:
@@ -710,6 +727,13 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
       pending.pop_back();
       if (known(node, scope))
         continue;
+      if (!terminal(node) && !ready) {
+        pending.push_back({node, scope, true});
+        for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+          pending.push_back({*it, scope_of(*it, scope), false});
+        continue;
+      }
+      std::string name = "v" + std::to_string(next++);
       std::string value;
       if (terminal(node)) {
         const auto source = materialized.count(node.get()) || node->op == Op::ARRAY
@@ -717,18 +741,19 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
                                 : *strided_view(node);
         value = param_name(info, buffer_index(plan, source.source)) + "[" +
                 index(node->shape, source.strides, scope) + "]";
-      } else if (!ready) {
-        pending.push_back({node, scope, true});
-        for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
-          pending.push_back({*it, scope_of(*it, scope), false});
-        continue;
       } else {
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
-        value = elementwise_expression(*node, args);
+        if (node->op == Op::RAND) {
+          const auto at = index(node->shape, contiguous_strides(node->shape), scope);
+          for (auto &line : rand_hash(name + "_h", args[0], at, *node))
+            lines[scope].push_back(std::move(line));
+          value = rand_value(name + "_h");
+        } else {
+          value = elementwise_expression(*node, args);
+        }
       }
-      std::string name = "v" + std::to_string(next++);
       lines[scope].push_back("const float " + name + " = " + value + ";");
       names[scope].emplace(node.get(), std::move(name));
     }

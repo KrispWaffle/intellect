@@ -412,6 +412,31 @@ each operand element many times. Reduction operands outside a
 returned outputs also still materialize, so a `reshape` or `permute` in one of
 those positions takes a stage of its own.
 
+## Random numbers
+
+`stateless_uniform(seed, shape, stream = 0)` draws uniform floats in `[0, 1)`
+inside the kernel, so a draw costs no host work or transfer. `seed` is a tensor
+with one element and `stream` an unsigned 32-bit integer. Element `i`, its
+row-major index in `shape`, is `(h >> 8) * 2^-24`, where
+
+```text
+h = mix(mix(i) ^ mix(mix(bits(seed)) ^ stream))
+```
+
+on unsigned 32-bit integers, `bits(seed)` is the seed's float32 bit pattern and
+`mix` is lowbias32 from [hash-prospector](https://github.com/skeeto/hash-prospector):
+`x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16`.
+Each value is a multiple of 2^-24 below 1, which float32 holds exactly.
+
+The value depends only on the seed's bits, the stream and the index, never on
+how the expression reads it: a view, a broadcast, a reduction loop or a CUDA
+row group gets the same bits on every backend and schedule. The compiled tests
+hold C, LLVM, assembly and CUDA to this formula bit for bit. An ARRAY seed can
+change between runs of one compiled kernel, which draws anew; `+0` and `-0`
+are different seeds. On one stream, different seed bits give different draws.
+Pairs on different streams share their mixed key with probability 2^-32, and
+then draw the same values. No gradient flows to `seed`.
+
 ## Limits
 
 Views that share storage, arbitrary strides, symbolic dynamic dimensions and

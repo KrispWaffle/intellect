@@ -681,4 +681,29 @@ inline HostTensor host_random(HostRandom &rng, std::vector<int> shape) {
   return t;
 }
 
+// lowbias32 from github.com/skeeto/hash-prospector.
+inline uint32_t host_lowbias32(uint32_t x) {
+  x ^= x >> 16;
+  x *= 0x7feb352du;
+  x ^= x >> 15;
+  x *= 0x846ca68bu;
+  x ^= x >> 16;
+  return x;
+}
+
+// stateless_uniform's element at a flat index.
+inline float host_uniform_at(float seed, uint32_t stream, uint32_t index) {
+  const uint32_t key = host_lowbias32(host_lowbias32(std::bit_cast<uint32_t>(seed)) ^ stream);
+  return static_cast<float>(host_lowbias32(host_lowbias32(index) ^ key) >> 8) * 0x1p-24f;
+}
+
+inline HostTensor host_uniform(float seed, uint32_t stream, std::vector<int> shape) {
+  HostTensor t{std::move(shape), {}};
+  t.values.resize(host_count(t.shape));
+  for (size_t i = 0; i < t.values.size(); i++)
+    t.values[i] = host_uniform_at(seed, stream, static_cast<uint32_t>(i));
+  return t;
+}
+
+
 #endif

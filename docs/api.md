@@ -337,7 +337,8 @@ Examples and tests put artifacts under the project build directory.
 with one element and returns one expression per parameter, each with that
 parameter's shape. Nothing runs: compile a gradient like any other expression.
 A parameter the output does not depend on gets zeros. `less` and `equal` have
-zero gradient. `maximum`, `minimum` and `relu` send the gradient to the operand
+zero gradient, and `stateless_uniform` sends none to its seed. `maximum`,
+`minimum` and `relu` send the gradient to the operand
 they selected (the rhs on ties, so `relu` has gradient 0 at 0), and max/min
 reductions split it evenly between tied elements. `clamp(x, lo, hi)` is built
 from them, so its gradient is 1 strictly inside `(lo, hi)` and 0 at a bound,
