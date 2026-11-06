@@ -350,7 +350,8 @@ static void lowering_helpers() {
 }
 
 static const StageSchedule strict_candidates[] = {
-  cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32)};
+  cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32),
+  cuda_staged_schedule()};
 static std::string schedule_label(const StageSchedule &s) {
   return schedule_name(s.kind) + "{" + std::to_string(s.tile_m) + "," + std::to_string(s.tile_n) + "," +
          std::to_string(s.tile_k) + "," + std::to_string(s.output_block) + "," +
@@ -524,12 +525,12 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
             l.shared_bytes == old.shared_bytes, what + " neighbouring launch unchanged");
       continue;
     }
-    bool staged = s.reduction_chunk == 32;
+    const auto geometry = cuda_reduction_geometry(s, numel);
     check(l.schedule.kind == ScheduleKind::CudaReduction && !l.schedule.tile_m && !l.schedule.tile_n &&
-          !l.schedule.tile_k && l.schedule.output_block == 32 && l.schedule.reduction_chunk == s.reduction_chunk,
-          what + " launch schedule fields");
-    check(l.block_x == (staged ? 256u : 32u) && l.shared_bytes == (staged ? 4224u : 0u) &&
-          l.grid_x == (numel + 31) / 32 && !l.lhs_buffer && !l.rhs_buffer, what + " launch geometry");
+          !l.schedule.tile_k && l.schedule.output_block == s.output_block &&
+          l.schedule.reduction_chunk == s.reduction_chunk, what + " launch schedule fields");
+    check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
+          l.grid_x == geometry.grid_x && !l.lhs_buffer && !l.rhs_buffer, what + " launch geometry");
     check(l.output_numel == numel && l.destination_buffer == st.destination_buffer &&
           l.read_buffers == st.read_buffers, what + " launch plan identity");
   }
@@ -595,7 +596,9 @@ static void strict_legality() {
       check(count(genType::C, cpu_block_schedule(4)) == c.cpu_blocks &&
             count(genType::LLVM, cpu_block_schedule(8)) == c.cpu_blocks, name + " expected CPU blocks");
       check(count(genType::CUDA, cuda_reduction_schedule(0)) == c.cuda_reductions, name + " expected CUDA reductions");
-      check(count(genType::CUDA, cuda_reduction_schedule(32)) == c.cuda_shared, name + " expected staged reductions");
+      check(count(genType::CUDA, cuda_reduction_schedule(32)) == c.cuda_shared, name + " expected tiled reductions");
+      check(count(genType::CUDA, cuda_staged_schedule()) == c.cuda_reductions,
+            name + " staged4096 is legal exactly where scalar32 is");
       check(count(genType::ASM, cpu_block_schedule(4)) == 0, name + " ASM stays scalar");
     }
   }
@@ -625,6 +628,7 @@ static void strict_tampering() {
   using SK = ScheduleKind;
   const StageSchedule scalar{}, tile{SK::CudaMatmul, 16, 16, 16};
   const auto cpu4 = cpu_block_schedule(4), cuda0 = cuda_reduction_schedule(0), cuda32 = cuda_reduction_schedule(32);
+  const auto staged = cuda_staged_schedule();
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
     {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
@@ -642,7 +646,8 @@ static void strict_tampering() {
     {"block width negative", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
     {"CUDA reduction on CPU", Op::REDUCE, cpu4, cuda0},
-    {"CUDA staged reduction on CPU", Op::REDUCE, cpu4, cuda32},
+    {"CUDA tiled reduction on CPU", Op::REDUCE, cpu4, cuda32},
+    {"CUDA staged reduction on CPU", Op::REDUCE, cpu4, staged},
     {"CUDA tile on CPU", Op::MATMUL, cpu4, tile},
   };
   sets.push_back({genType::C, cpu});
@@ -651,6 +656,7 @@ static void strict_tampering() {
     {"block on ASM reduction", Op::REDUCE, scalar, cpu4},
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
     {"CUDA reduction on ASM", Op::REDUCE, scalar, cuda0},
+    {"CUDA staged reduction on ASM", Op::REDUCE, scalar, staged},
     {"ASM scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
   }});
   sets.push_back({genType::CUDA, {
@@ -674,9 +680,21 @@ static void strict_tampering() {
     {"reduction chunk 64", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, 64}},
     {"reduction chunk 256", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, 256}},
     {"reduction chunk negative", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, -32}},
+    {"staged block 32", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 32, 4096}},
+    {"staged block 2", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 2, 4096}},
+    {"staged block 0", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 0, 4096}},
+    {"staged chunk 0", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 0}},
+    {"staged chunk 32", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 32}},
+    {"staged chunk 2048", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 2048}},
+    {"staged chunk 8192", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 8192}},
+    {"staged chunk negative", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, -4096}},
+    {"staged tile m", Op::REDUCE, staged, {SK::CudaReduction, 16, 0, 0, 1, 4096}},
+    {"staged split", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 4096, 2}},
     {"reduction on matmul", Op::MATMUL, tile, cuda0},
-    {"staged reduction on matmul", Op::MATMUL, scalar, cuda32},
+    {"tiled reduction on matmul", Op::MATMUL, scalar, cuda32},
+    {"staged reduction on matmul", Op::MATMUL, tile, staged},
     {"reduction on elementwise", Op::ADD, scalar, cuda0},
+    {"staged reduction on elementwise", Op::ADD, scalar, staged},
     {"CPU block on CUDA", Op::REDUCE, cuda0, cpu4},
     {"CPU block on CUDA matmul", Op::MATMUL, tile, cpu_block_schedule(8)},
   }});

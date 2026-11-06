@@ -9,6 +9,11 @@
 #include <set>
 #include <string_view>
 
+// The three CudaReduction layouts, scalar32, tile32 and staged4096.
+static const StageSchedule reduction_layouts[] = {{ScheduleKind::CudaReduction,0,0,0,32,0},
+                                                  {ScheduleKind::CudaReduction,0,0,0,32,32},
+                                                  {ScheduleKind::CudaReduction,0,0,0,1,4096}};
+
 using namespace cuda_detail;
 static std::shared_ptr<Tensor> input(std::vector<int> shape) {
   auto n = checked_numel(shape);
@@ -185,14 +190,15 @@ static void legality() {
           (!constant || t.generated.source.find("0x80000000u") != std::string::npos), "fused bias and exact constant bits");
     paired(t); paired(s);
   }
-  for (int chunk : {0,32}) {
+  for (const auto &layout : reduction_layouts) {
     auto g = kernel(sum(matmul(input({2,3}),input({3,5})),{1},true));
-    g.plan.stages.back().schedule = {ScheduleKind::CudaReduction,0,0,0,32,chunk}; render(g);
+    g.plan.stages.back().schedule = layout; render(g);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
     for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tile16}) {
       auto c = p->candidate(choice,"fixed",true);
       check(same_schedule(c.generated.plan.stages.back().schedule,g.plan.stages.back().schedule),
-            "reduction chunk0 and chunk32 fixed byte-for-byte");
+            "reduction layout " + std::to_string(layout.output_block) + "x" +
+            std::to_string(layout.reduction_chunk) + " fixed byte-for-byte");
       paired(c);
     }
   }
@@ -301,8 +307,8 @@ static void limits() {
   for (ReduceKind kind : {ReduceKind::Sum,ReduceKind::Mean,ReduceKind::Min,ReduceKind::Max}) {
     auto g = kernel(reduce(input({3,37}),kind,std::vector<int>{1},true));
     capped(g);
-    for (int chunk : {0,32}) {
-      g.plan.stages.back().schedule = {ScheduleKind::CudaReduction,0,0,0,32,chunk}; render(g); capped(g);
+    for (const auto &layout : reduction_layouts) {
+      g.plan.stages.back().schedule = layout; render(g); capped(g);
     }
   }
   auto g = kernel(input({2,1}) / input({1,3}) - input({2,3}) * tensor(0.5f)); capped(g);

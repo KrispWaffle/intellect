@@ -74,7 +74,7 @@ public:
 
   static std::vector<StageSchedule> schedules() {
     return {StageSchedule{}, cuda_reduction_schedule(0), cuda_reduction_schedule(32),
-            tree_reduction_schedule(32), tree_reduction_schedule(64),
+            cuda_staged_schedule(), tree_reduction_schedule(32), tree_reduction_schedule(64),
             tree_reduction_schedule(64, 4)};
   }
 

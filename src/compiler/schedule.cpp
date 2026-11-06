@@ -849,7 +849,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
     if (layout->tile && contiguous_layout(*stage.compute).inner != 1)
-      throw std::invalid_argument("staged CUDA reduction needs contiguous suffix axes");
+      throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
     return;
   }
   if (s.kind == ScheduleKind::CudaTreeReduction) {

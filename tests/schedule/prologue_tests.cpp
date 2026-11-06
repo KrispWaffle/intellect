@@ -195,7 +195,8 @@ public:
     // Buffer-based forced block renderers do not support expression inputs.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
-          ? std::vector<StageSchedule>{cuda_reduction_schedule(0), cuda_reduction_schedule(32)}
+          ? std::vector<StageSchedule>{std::begin(cuda_reduction_layouts_under_test),
+                                       std::end(cuda_reduction_layouts_under_test)}
           : std::vector<StageSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));

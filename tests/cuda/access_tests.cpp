@@ -208,16 +208,36 @@ static void verification() {
     auto bad = chain(); mutate(bad);
     rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
   }
-  for (int chunk : {0,32}) {
+  for (const auto &layout : cuda_reduction_layouts_under_test) {
     auto reduction = chain();
-    check(force_test_schedule(reduction,cuda_reduction_schedule(chunk)) == 4, "reduction fixture");
-    check(prepare_cuda_access(reduction,true)->verified_access(), "verified step5 reduction " + std::to_string(chunk));
+    const auto label = layout_label(layout);
+    check(force_test_schedule(reduction,layout) == 4, "reduction fixture " + label);
+    check(prepare_cuda_access(reduction,true)->verified_access(), "verified step5 reduction " + label);
     auto bad = reduction; bad.plan = {};
-    rejects([&] { prepare_cuda_access(bad,true); }, "planless CudaReduction stays rejected");
-    bad = reduction; bad.launches[0].block_x = chunk ? 32 : 256;
-    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch geometry matters");
-    bad = reduction; bad.launches[0].schedule.reduction_chunk = chunk ? 0 : 32;
-    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch chunk matters");
+    rejects([&] { prepare_cuda_access(bad,true); }, "planless CudaReduction stays rejected " + label);
+    bad = reduction; bad.launches[0].block_x = layout.reduction_chunk ? 32 : 256;
+    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch geometry matters " + label);
+    bad = reduction; bad.launches[0].schedule.reduction_chunk = layout.reduction_chunk == 32 ? 0 : 32;
+    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch chunk matters " + label);
+  }
+  {
+    auto staged = chain();
+    check(force_test_schedule(staged,cuda_staged_schedule()) == 4 && staged.launches[1].grid_x == 4,
+          "staged fixture");
+    const std::vector<std::pair<std::string, Mutation>> staged_mutations = {
+      {"block 128", [](auto &k) { k.launches[0].block_x = 128; }},
+      {"shared bytes", [](auto &k) { k.launches[0].shared_bytes -= 4; }},
+      {"no shared bytes", [](auto &k) { k.launches[0].shared_bytes = 0; }},
+      {"grid", [](auto &k) { ++k.launches[1].grid_x; }},
+      {"grid of 32-output blocks", [](auto &k) { k.launches[1].grid_x = 1; }},
+      {"output block 32", [](auto &k) { k.launches[0].schedule.output_block = 32; }},
+      {"output block 2", [](auto &k) { k.launches[0].schedule.output_block = 2; }},
+      {"chunk 2048", [](auto &k) { k.launches[0].schedule.reduction_chunk = 2048; }},
+    };
+    for (const auto &[name, mutate] : staged_mutations) {
+      auto bad = staged; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, "staged launch " + name);
+    }
   }
   {
     auto x = std::make_shared<Tensor>(std::vector<int>{5,40},std::vector<float>(200,1));

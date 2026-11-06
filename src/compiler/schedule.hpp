@@ -63,6 +63,9 @@ struct CudaReductionLayout {
 inline constexpr CudaReductionLayout cuda_reduction_layouts[] = {
     {32, 0, 32, 0, false},                        // scalar32: Scalar's source in smaller blocks
     {32, 32, 256, 32 * 33 * sizeof(float), true}, // tile32: float tile[32][33]
+    // staged4096: one block per output; warps 1-7 load the next chunk into one
+    // of two buffers while thread 0 adds the current one.
+    {1, 4096, 256, 2 * 4096 * sizeof(float), false},
 };
 // Without cuFuncSetAttribute a block gets at most 48 KiB of dynamic shared memory.
 static_assert(std::ranges::all_of(cuda_reduction_layouts,

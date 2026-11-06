@@ -2,6 +2,7 @@
 #include "support/schedule_cases.hpp"
 #include "support/cuda_division_cases.hpp"
 #include <nvrtc.h>
+#include <climits>
 #include <iostream>
 #include <stdexcept>
 
@@ -71,32 +72,47 @@ int main(int argc, char **argv) {
         compile_source(generated);
         ++count;
       }
-    // 32-thread CTAs keep the scalar source, so only staged reductions need new compilations.
-    size_t staged = 0, strict_staged = 0;
+    // 32-thread CTAs keep the scalar source, so only the tiled and staged layouts need new compilations.
+    size_t shared = 0;
     std::vector<NumericCase> reductions;
     for (auto &c : strict_schedule_cases()) reductions.push_back(std::move(c.numeric));
     // The strict cases must reach each forced path on their own, as under --schedule-only.
     const size_t strict = reductions.size();
     if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
-    for (size_t i = 0; i < reductions.size(); ++i) for (bool optimize : {false, true}) {
-      const auto &c = reductions[i];
-      auto inputs = host_inputs(c);
+    for (const auto &layout : {cuda_reduction_schedule(32), cuda_staged_schedule()}) {
+      size_t strict_entries = 0;
+      for (size_t i = 0; i < reductions.size(); ++i) for (bool optimize : {false, true}) {
+        const auto &c = reductions[i];
+        auto inputs = host_inputs(c);
+        GenerateOptions options{genType::CUDA};
+        options.optimize = optimize;
+        options.kernel_name = "test_" + c.name;
+        auto generated = generate(c.build(inputs), options);
+        size_t forced = force_test_schedule(generated, layout);
+        size_t entries = 0;
+        for (const auto &launch : generated.launches)
+          entries += launch.schedule.kind == ScheduleKind::CudaReduction &&
+                     launch.shared_bytes == cuda_reduction_geometry(layout, launch.output_numel).shared_bytes;
+        if (entries != forced)
+          throw std::runtime_error(c.name + ": did not compile expected " + layout_label(layout) + " path");
+        if (!forced) continue;
+        shared += entries;
+        if (i < strict) strict_entries += entries;
+        compile_source(generated);
+        ++count;
+      }
+      if (!strict_entries)
+        throw std::runtime_error("no " + layout_label(layout) + " reductions compiled for strict cases");
+    }
+    for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
       GenerateOptions options{genType::CUDA};
-      options.optimize = optimize;
-      options.kernel_name = "test_" + c.name;
-      auto generated = generate(c.build(inputs), options);
-      size_t forced = force_test_schedule(generated, cuda_reduction_schedule(32));
-      size_t entries = 0;
-      for (const auto &launch : generated.launches)
-        entries += launch.schedule.kind == ScheduleKind::CudaReduction && launch.shared_bytes == 4224;
-      if (entries != forced) throw std::runtime_error(c.name + ": did not compile expected staged path");
-      if (!forced) continue;
-      staged += entries;
-      if (i < strict) strict_staged += entries;
+      options.optimize = false; options.kernel_name = "huge";
+      auto generated = generate(reduce(expand(tensor(1.0f), {INT_MAX}), kind, std::vector<int>{0}), options);
+      if (force_test_schedule(generated, cuda_staged_schedule()) != 1)
+        throw std::runtime_error("INT_MAX staged reduction was not forced");
       compile_source(generated);
       ++count;
     }
-    if (!strict_staged) throw std::runtime_error("no staged reductions compiled for strict cases");
     // Tree entries: one warp, a block of 1024 lanes and a split, for every reduction kind.
     size_t trees = 0, strict_trees = 0;
     for (size_t i = 0; i < reductions.size(); ++i) for (const auto &s : {tree_reduction_schedule(32),
@@ -116,7 +132,7 @@ int main(int argc, char **argv) {
     }
     if (!strict_trees) throw std::runtime_error("no tree reductions compiled for strict cases");
     std::cout << "CUDA NVRTC: " << count << " sources compiled, " << tiled << " tiled entries, "
-              << staged << " staged reduction entries, " << trees << " tree reduction entries\n";
+              << shared << " shared-memory reduction entries, " << trees << " tree reduction entries\n";
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

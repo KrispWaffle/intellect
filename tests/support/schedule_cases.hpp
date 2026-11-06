@@ -461,6 +461,117 @@ inline constexpr StageSchedule cpu_block_schedule(int width) {
 inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
   return {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
 }
+inline constexpr StageSchedule cuda_staged_schedule() {
+  return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
+}
+// Every CudaReduction layout and the launch it must declare, written out here
+// rather than read from the planner's table so tests compare two answers.
+inline constexpr StageSchedule cuda_reduction_layouts_under_test[] = {
+    cuda_reduction_schedule(0), cuda_reduction_schedule(32), cuda_staged_schedule()};
+struct ReductionGeometry {
+  std::uint32_t block_x, shared_bytes;
+  std::uint64_t grid_x;
+};
+inline ReductionGeometry cuda_reduction_geometry(const StageSchedule &s, std::uint64_t outputs) {
+  if (s.output_block == 1) return {256, 2 * 4096 * 4, outputs};
+  if (s.reduction_chunk == 32) return {256, 32 * 33 * 4, (outputs + 31) / 32};
+  return {32, 0, (outputs + 31) / 32};
+}
+inline std::string layout_label(const StageSchedule &s) {
+  return std::to_string(s.output_block) + "x" + std::to_string(s.reduction_chunk);
+}
+// The 32x32 tile needs unfused contiguous suffixes; the other layouts render the
+// scalar recurrence, so they reach every stage scalar32 reaches.
+inline size_t expected_forced(const StrictCase &c, const StageSchedule &s) {
+  return s.reduction_chunk == 32 ? c.cuda_shared : c.cuda_reductions;
+}
+
+// One-output reductions across the staged layout's 4096-term chunks: counts at
+// each chunk edge, an add order only index order cancels to +0, special values
+// at chunk boundaries, both mean divisions, two fused epilogues, a nonadjacent
+// layout and a permuted source. sum marks the sums and means.
+struct OneOutputCase {
+  NumericCase numeric;
+  bool sum;
+};
+inline std::vector<OneOutputCase> one_output_cases() {
+  HostRandom rng(20261106);
+  std::vector<OneOutputCase> cases;
+  using K = ReduceKind;
+  auto random = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto filler = [](int n) {
+    HostTensor x{{n}, std::vector<float>(static_cast<size_t>(n))};
+    for (int i = 0; i < n; ++i) x.values[i] = static_cast<float>(i % 7 - 3) / 7.0f;
+    return x;
+  };
+  auto filled = [](int n, float value) {
+    return HostTensor{{n}, std::vector<float>(static_cast<size_t>(n), value)};
+  };
+  auto reduction = [&](std::string name, K kind, HostTensor x, std::vector<int> axes = {0},
+                       bool keepdims = false) {
+    cases.push_back({{"one_" + name, {std::move(x)},
+                      [=](const Tensors &t) { return reduce(t[0], kind, axes, keepdims); },
+                      [=](const Hosts &h) { return host_reduce(h[0], kind, axes, keepdims); }},
+                     kind == K::Sum || kind == K::Mean});
+  };
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  for (int n : {1, 7, 4095, 4096, 4097}) reduction("sum_" + std::to_string(n), K::Sum, random({n}));
+  // 2^24 + 1 rounds back to 2^24, so only index order gives +0.
+  auto order = filled(8193, 1.0f);
+  order.values.front() = 16777216.0f;
+  order.values.back() = -16777216.0f;
+  reduction("sum_order", K::Sum, order);
+  auto tail = filler(3 * 4096 + 37);
+  tail.values.back() = nan;
+  reduction("sum_nan_tail", K::Sum, tail);
+  auto infinities = filler(8193);
+  infinities.values[4095] = inf;
+  infinities.values[4096] = -inf;
+  reduction("sum_infinities_boundary", K::Sum, infinities);
+  reduction("sum_signed_zero", K::Sum, filled(4097, -0.0f));
+  reduction("mean_signed_zero", K::Mean, filled(4097, -0.0f));
+  reduction("sum_subnormal", K::Sum, filled(4097, std::bit_cast<float>(0x00000001u)));
+  reduction("mean_odd", K::Mean, random({4099}));
+  reduction("mean_pow2_keepdims", K::Mean, random({8, 4096}), {0, 1}, true);
+  reduction("sum_nonadjacent_keepdims", K::Sum, random({3, 1, 4099}), {0, 2}, true);
+  reduction("min_1", K::Min, random({1}));
+  // A tie takes the right operand, so the zero at 4096 wins across the chunk edge.
+  auto min_tie = filled(4097, 1.0f);
+  min_tie.values[4095] = -0.0f;
+  min_tie.values[4096] = 0.0f;
+  reduction("min_tie_boundary", K::Min, min_tie);
+  auto max_tie = filled(4097, -1.0f);
+  max_tie.values[4095] = 0.0f;
+  max_tie.values[4096] = -0.0f;
+  reduction("max_tie_boundary", K::Max, max_tie);
+  auto max_nan = filler(8193);
+  max_nan.values[4096] = nan;
+  reduction("max_nan_boundary", K::Max, max_nan);
+
+  auto positive = random({4099});
+  for (float &v : positive.values) v = std::fabs(v) + 0.25f;
+  cases.push_back({{"one_mean_sqrt_epilogue", {std::move(positive)},
+                    [](const Tensors &t) { return sqrt(mean(t[0]) + tensor(0.25f)); },
+                    [](const Hosts &h) {
+                      auto result = host_reduce(h[0], K::Mean, {0}, false);
+                      result.values[0] = std::sqrt(result.values[0] + 0.25f);
+                      return result;
+                    }},
+                   true});
+  cases.push_back({{"one_sum_noncommutative_epilogue", {random({1}), random({4099})},
+                    [](const Tensors &t) { return tensor(3.0f) / (t[0] - sum(t[1], {0}, true)); },
+                    [](const Hosts &h) {
+                      return host_binary('/', host_scalar(3.0f),
+                                         host_binary('-', h[0], host_reduce(h[1], K::Sum, {0}, true)));
+                    }},
+                   true});
+  cases.push_back({{"one_sum_permuted", {random({65, 129})},
+                    [](const Tensors &t) { return sum(transpose(t[0])); },
+                    [](const Hosts &h) { return host_reduce_all(host_permute(h[0], {1, 0}), K::Sum); }},
+                   true});
+  return cases;
+}
 
 // The step-5 contract's legality for canonical new schedules, derived here rather than asked
 // of the planner so the matrix tests compare two independent answers.
@@ -469,8 +580,12 @@ inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
 inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
                                   const KernelPlan *plan = nullptr) {
   const auto &c = stage.compute;
-  const bool scalar32 = s.kind == ScheduleKind::CudaReduction && s.reduction_chunk == 0;
-  if (!c || (c != stage.value && !scalar32) || checked_numel(c->shape) == 0) return false;
+  // scalar32 and staged4096 render the scalar recurrence, so they take epilogues
+  // and any axis layout.
+  const bool scalar = s.kind == ScheduleKind::CudaReduction &&
+                      ((s.output_block == 32 && s.reduction_chunk == 0) ||
+                       (s.output_block == 1 && s.reduction_chunk == 4096));
+  if (!c || (c != stage.value && !scalar) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
@@ -491,12 +606,12 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
   if (s.kind == ScheduleKind::CudaTreeReduction)
     return backend == genType::CUDA && reduction &&
            checked_numel(c->shape) <= 65536 / std::max(1, s.reduction_blocks);
-  // The 32-thread CTA reuses scalar indexing, so any reduction layout qualifies; staging needs
+  // The scalar layouts reuse scalar indexing, so any reduction layout qualifies; the tile needs
   // each output's values contiguous, i.e. only size-1 dimensions after the reduced axes.
   if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
   int inner = 1;
   for (size_t d = static_cast<size_t>(axes.back()) + 1; d < in.size(); ++d) inner *= in[d];
-  return s.reduction_chunk == 0 || (adjacent && inner == 1);
+  return scalar || (s.output_block == 32 && s.reduction_chunk == 32 && adjacent && inner == 1);
 }
 
 // Re-renders source and launches from generated.plan through the public plan entry points.
