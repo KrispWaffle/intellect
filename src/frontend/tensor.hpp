@@ -60,7 +60,7 @@ enum class Op {
   ITOF,
   GATHER,
   // Sources {ids, values, table}: adds the values into the table rows their
-  // ids name. Gather's gradient has no table and adds into +0.
+  // ids name.
   SCATTER_ADD,
   ABS,
   TANH,
@@ -229,11 +229,6 @@ constexpr int max_gather_rows = 1 << 24;
 // axis is out of range or the table has more than max_gather_rows rows on it.
 std::vector<int> gather_shape(const std::vector<int> &table,
                               const std::vector<int> &ids, int axis);
-// The shape of gather's table gradient: values[:axis] + [rows] +
-// values[axis+rank(ids):], where values[axis:axis+rank(ids)] must equal ids.
-std::vector<int> scatter_add_shape(const std::vector<int> &ids,
-                                   const std::vector<int> &values, int axis,
-                                   int rows);
 // Throws unless a SLICE of source with these starts and steps has this shape:
 // equal ranks, steps >= 1, starts in [0, source[d]] and every read in range.
 void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
@@ -254,8 +249,8 @@ std::shared_ptr<Tensor> full(std::vector<int> shape, float value);
 // torch.arange: the arguments are doubles, as torch's scalars are, so the
 // length ceil((stop - start) / step) is computed in double and arange(0, 0.3,
 // 0.1) has torch's 3 elements. Element i is start + i * step in double, rounded
-// to float32. Throws on a nonfinite argument, a zero step, or a step pointing
-// away from stop.
+// to float32. Throws on a nonfinite argument, a zero step, a step pointing
+// away from stop, or an element beyond float32's range.
 std::shared_ptr<Tensor> arange(double stop);
 std::shared_ptr<Tensor> arange(double start, double stop, double step = 1);
 std::shared_ptr<Tensor> eye(int n);
@@ -332,7 +327,7 @@ std::shared_ptr<Tensor> argmin(const std::shared_ptr<Tensor> &a, int axis,
 std::shared_ptr<Tensor> cumsum(const std::shared_ptr<Tensor> &a, int axis);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp, log, tanh, erf, pow, sin and cos round as the target's math library
-// does, so they can differ by an ulp between backends.
+// does, so they can differ by a few ulps between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);

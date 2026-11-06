@@ -346,17 +346,20 @@ TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &b
   const auto padded = pad_windows(x, h, w, 0.0f);
   const int n = x->shape[0], per_group = out_channels / groups;
   const int positions = checked_numel({h.out, w.out});
-  // Groups are a batch axis: [G, out/G, C/G] @ [N, G, C/G, OH*OW].
-  TensorPtr y;
+  // Each kernel position's window [N, G, 1, C/G, OH*OW] times its taps
+  // [1, G, out/G, C/G, 1]. The positions add elementwise, so the only
+  // reduction is one sum over the group's input channels, which Default can
+  // fuse the products into.
+  TensorPtr products;
   for (int i = 0; i < h.kernel; i++)
     for (int j = 0; j < w.kernel; j++) {
       auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
-                          {groups, per_group, group_channels});
-      auto columns = reshape(window(padded, h, w, i, j), {n, groups, group_channels, positions});
-      auto term = matmul(taps, columns);
-      y = y ? y + term : term;
+                          {1, groups, per_group, group_channels, 1});
+      auto columns = reshape(window(padded, h, w, i, j), {n, groups, 1, group_channels, positions});
+      auto term = columns * taps;
+      products = products ? products + term : term;
     }
-  y = reshape(y, {n, out_channels, h.out, w.out});
+  auto y = reshape(sum(products, {3}), {n, out_channels, h.out, w.out});
   return bias ? y + reshape(bias, {out_channels, 1, 1}) : y;
 }
 

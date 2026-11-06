@@ -39,7 +39,8 @@ backend checks the id before it loads, so no id reads out of bounds. A lookup
 copies the table's bits, including NaN, infinities and `-0`. With a table of
 zero rows, every id is invalid; empty ids or an empty row give an empty result.
 
-The table gradient is a scatter-add. Each table element starts at +0 and adds,
+The table gradient is `scatter_add(expand(tensor(0.0f), shape), ids, g, axis)`,
+a scatter-add into a +0 table. Each table element starts at +0 and adds,
 in ascending id order (row-major over `ids`), the upstream gradient at every
 position whose id selects its row. An invalid id adds nothing to any row, and
 the ids get zero gradient. The result is bit-identical to the dense
@@ -51,7 +52,9 @@ sorting, so the gradient does one comparison per table element and id position.
 
 A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
-result is stored for its consumers.
+result is stored for its consumers. A gather or scatter reads a broadcast
+constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
+or buffer.
 
 ## Scatter
 
@@ -83,8 +86,9 @@ ids apart, so its kernel takes one extra input binding.
 
 Each result element is computed by its own loop iteration or CUDA thread, which
 compares every id with its row, so a scatter does one comparison per table
-element and id position, like gather's table gradient. The table, ids and
-values are read from buffers, as a gather's operands are.
+element and id position, like gather's table gradient. A scatter reads its
+table, ids and values as a gather reads its operands, so the +0 values of
+`scatter`'s table gradient take no buffer.
 
 ## Reductions
 
@@ -162,9 +166,11 @@ by zero. Both input expressions may still be evaluated.
 `logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf` in C and CUDA, and the
 `llvm.exp`, `llvm.log`, `llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics and
 calls to `tanhf` and `erff` in LLVM IR, because LLVM before 19 has no
-`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Their results can differ
-by an ulp between backends and from the host. The bit-for-bit guarantees below
-do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
+`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Each math library has
+its own error bound, so their results can differ by a few ulps between backends
+and from the host. The tests hold every backend within
+`1e-6 * max(1, |reference|)` of a float64 reference. The bit-for-bit guarantees
+below do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
 overflow and keep the sign of `-0`. `tanh` stays accurate near zero, including
 subnormals, and `erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a
 subnormal that cannot hold `2/sqrt(pi) x` to full precision.
@@ -210,7 +216,7 @@ is the upstream gradient times `exp(x - logsumexp(x))`, so `[1000, +inf, FLT_MAX
 gradient, because the result does not depend on the shift in exact arithmetic.
 
 Each step rounds in float32, and `exp` and `log` round as described above, so
-results can differ by an ulp or so between backends. The tests hold C, LLVM and
+results can differ by a few ulps between backends. The tests hold C, LLVM and
 CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
 ## Activations
@@ -304,7 +310,7 @@ and
 follow `torch.nn.functional` on `x` `[N, C, H, W]`. Each spatial argument is an
 `int` for both axes or a `{height, width}` pair, and `weight` is
 `[out, C / groups, kH, kW]`. They are expressions of `pad`, strided `slice`,
-`matmul` and elementwise operations, so they run on every backend, x86 assembly
+`sum` and elementwise operations, so they run on every backend, x86 assembly
 included, and their gradients come from those operations.
 
 - An axis of `size` gives `(size + 2 padding - dilation (kernel - 1) - 1) / stride + 1`
@@ -316,13 +322,13 @@ included, and their gradients come from those operations.
   other than `[out]`. As in PyTorch, the pools take an empty batch but reject
   an empty channel or spatial axis and padding above half the kernel. A padded
   axis holds at most 2^24 elements, the limit of `pad`.
-- `conv2d` pads `x` with +0 once. For each kernel position in row-major order,
-  one matmul multiplies the weight's taps by that position's window and sums
-  over the group's input channels from +0 in channel order. The positions'
-  results are added left to right, then the bias. Padding takes part in the
-  products, so an infinite or NaN weight that meets padding gives NaN, as an
-  explicit zero `pad` before `conv2d` would. PyTorch adds in another order, so
-  results differ from it by rounding.
+- `conv2d` pads `x` with +0 once. For each of the group's input channels, an
+  output adds that channel's `kH * kW` products of input and weight in
+  row-major kernel order, starting from the first product. It sums those
+  channel totals from +0 in channel order, then adds the bias. Padding takes
+  part in the products, so an infinite or NaN weight that meets padding gives
+  NaN, as an explicit zero `pad` before `conv2d` would. PyTorch adds in another
+  order, so results differ from it by rounding.
 - `max_pool2d` keeps each window's first maximum in row-major order, and a NaN
   takes over from any value, so a window holding NaN gives its last NaN. The
   kept element gets the gradient: the first of tied maxima and the last NaN,
@@ -338,10 +344,14 @@ included, and their gradients come from those operations.
   input never counts. That is PyTorch's float32 sum and division, so a window
   of `-0` averages to +0.
 
-`conv2d` runs as `kH * kW` matmuls, each reading its window and its weight taps
-from stages of their own, so a 3x3 convolution with a bias takes 35 stages
-forward. A pool fuses into a few stages, forward or backward: at most 11 for
-kernels up to 7x7.
+`conv2d` multiplies each kernel position's window by that position's weight
+taps with broadcasting and adds the `kH * kW` products elementwise, so its only
+reduction is one `sum` over the group's input channels. `Default` fuses the
+products into that sum, so a 3x3 convolution takes 9 stages forward, with or
+without a bias. `Baseline` first stores the products, `N * out * C / groups * OH * OW`
+floats of scratch, in a tenth stage. Those products must fit in `INT_MAX`
+elements, or `conv2d` throws `std::overflow_error`. A pool fuses into a few
+stages, forward or backward: at most 11 for kernels up to 7x7.
 
 The shared numeric cases hold every backend, x86 assembly and CUDA included, bit
 for bit to references that add in the orders above, including NaN, infinities,
