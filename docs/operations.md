@@ -51,7 +51,9 @@ sorting, so the gradient does one comparison per table element and id position.
 
 A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
-result is stored for its consumers.
+result is stored for its consumers. A gather or scatter reads a broadcast
+constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
+or buffer.
 
 ## Scatter
 
@@ -83,8 +85,9 @@ ids apart, so its kernel takes one extra input binding.
 
 Each result element is computed by its own loop iteration or CUDA thread, which
 compares every id with its row, so a scatter does one comparison per table
-element and id position, like gather's table gradient. The table, ids and
-values are read from buffers, as a gather's operands are.
+element and id position, like gather's table gradient. A scatter reads its
+table, ids and values as a gather reads its operands, so the +0 values of
+`scatter`'s table gradient take no buffer.
 
 ## Reductions
 

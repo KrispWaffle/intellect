@@ -19,6 +19,13 @@ bool needs_stage(const IOp &node) {
          (node.op == Op::REDUCE && !node.reduction.axes.empty());
 }
 
+// A gather or scatter stage is always scalar and reads each operand element
+// through Linearizer::read, so a broadcast constant operand needs no buffer.
+// Matmul and reduction schedules address their operand buffers directly.
+bool inline_operand(const IOp &compute, const IOp &operand) {
+  return has_axis(compute.op) && broadcast_constant(operand);
+}
+
 bool is_movement(const IOp &node) {
   return node.op == Op::RESHAPE || node.op == Op::PERMUTE;
 }
@@ -324,8 +331,9 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
-      auto [entry, fresh] = owner.try_emplace(s.get(), own ? s.get() : stage);
-      if (!fresh && (own || entry->second != stage))
+      const bool separate = own && !inline_operand(*node, *s);
+      auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
+      if (!fresh && (separate || entry->second != stage))
         entry->second = s.get();
     }
   }
@@ -1139,6 +1147,10 @@ StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
   return *view;
 }
 
+bool broadcast_constant(const IOp &node) {
+  return node.op == Op::EXPAND && node.src[0]->op == Op::CONST;
+}
+
 std::vector<IOpPtr> schedule_detail::validate_forest(std::span<const IOpPtr> roots) {
   return validate_graph(roots).order;
 }
@@ -1320,7 +1332,8 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     if (stage.compute) {
       for (const auto &s : stage.compute->src) {
         if (!is_leaf(*s) && !produced.count(s.get()) &&
-            !prologues.count(stage.compute.get()) && !views.count(s.get()))
+            !prologues.count(stage.compute.get()) && !views.count(s.get()) &&
+            !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
       // These forced schedules address the compute operand buffer directly.

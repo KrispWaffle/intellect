@@ -181,12 +181,15 @@ IOpPtr Linearizer::broadcast_index(const std::vector<int> &shape) {
   return index;
 }
 
-// Element of a leaf or of an already computed stage buffer.
+// Element of a leaf, of an already computed stage buffer or of an unstored
+// broadcast constant.
 IOpPtr Linearizer::read(const IOpPtr &node, const IOpPtr &index) {
   if (node->op == Op::CONST)
     return emit(Op::CONST, Dtype::FLOAT, node->arg);
   auto &globals = node->op == Op::ARRAY ? cache : stage_global;
   auto it = globals.find(node.get());
+  if (it == globals.end() && broadcast_constant(*node))
+    return read(node->src[0], index);
   if (it == globals.end())
     throw std::logic_error(op_to_str(node->op) + " id " +
                            std::to_string(node->id) + " has no DEFINE_GLOBAL");
