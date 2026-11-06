@@ -99,9 +99,11 @@ by zero. Both input expressions may still be evaluated.
 `logf`, `tanhf`, `erff`, `powf`, `sinf` and `cosf` in C and CUDA, and the
 `llvm.exp`, `llvm.log`, `llvm.pow`, `llvm.sin` and `llvm.cos` intrinsics and
 calls to `tanhf` and `erff` in LLVM IR, because LLVM before 19 has no
-`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Their results can differ
-by an ulp between backends and from the host. The bit-for-bit guarantees below
-do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
+`llvm.tanh` intrinsic and LLVM has no `erf` intrinsic. Each math library has
+its own error bound, so their results can differ by a few ulps between backends
+and from the host. The tests hold every backend within
+`1e-6 * max(1, |reference|)` of a float64 reference. The bit-for-bit guarantees
+below do not cover them. `tanh` and `erf` return `+-1` for large `|x|` without
 overflow and keep the sign of `-0`. `tanh` stays accurate near zero, including
 subnormals, and `erf` stays accurate down to `FLT_MIN`; below it, `erf(x)` is a
 subnormal that cannot hold `2/sqrt(pi) x` to full precision.
@@ -147,7 +149,7 @@ is the upstream gradient times `exp(x - logsumexp(x))`, so `[1000, +inf, FLT_MAX
 gradient, because the result does not depend on the shift in exact arithmetic.
 
 Each step rounds in float32, and `exp` and `log` round as described above, so
-results can differ by an ulp or so between backends. The tests hold C, LLVM and
+results can differ by a few ulps between backends. The tests hold C, LLVM and
 CUDA within `1e-6 * max(1, |reference|)` of PyTorch's float64 formulas.
 
 ## Activations

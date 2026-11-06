@@ -276,7 +276,7 @@ std::shared_ptr<Tensor> gather(const std::shared_ptr<Tensor> &table,
                                const std::shared_ptr<Tensor> &ids, int axis = 0);
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a);
 // exp, log, tanh, erf, pow, sin and cos round as the target's math library
-// does, so they can differ by an ulp between backends.
+// does, so they can differ by a few ulps between backends.
 std::shared_ptr<Tensor> exp(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> log(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> tanh(const std::shared_ptr<Tensor> &a);
