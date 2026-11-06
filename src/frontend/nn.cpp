@@ -318,10 +318,54 @@ TensorPtr window_counts(const WindowAxis &a, bool count_include_pad) {
   }
   return count;
 }
+
+// Each kernel position's window [N, G, 1, C/G, OH*OW] times its taps
+// [1, G, out/G, C/G, 1]. The positions add elementwise, so the only
+// reduction is one sum over the group's input channels, which Default can
+// fuse the products into.
+TensorPtr conv2d_by_taps(const TensorPtr &padded, const TensorPtr &weight, const WindowAxis &h,
+                         const WindowAxis &w, int groups) {
+  const int n = padded->shape[0], out_channels = weight->shape[0], group_channels = weight->shape[1];
+  const int per_group = out_channels / groups, positions = checked_numel({h.out, w.out});
+  TensorPtr products;
+  for (int i = 0; i < h.kernel; i++)
+    for (int j = 0; j < w.kernel; j++) {
+      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
+                          {1, groups, per_group, group_channels, 1});
+      auto columns = reshape(window(padded, h, w, i, j), {n, groups, 1, group_channels, positions});
+      auto term = columns * taps;
+      products = products ? products + term : term;
+    }
+  return reshape(sum(products, {3}), {n, out_channels, h.out, w.out});
+}
+
+// One matmul per kernel position, the results added in row-major order.
+// Groups are a batch axis: [G, out/G, C/G] @ [N, G, C/G, OH*OW].
+TensorPtr conv2d_by_matmul(const TensorPtr &padded, const TensorPtr &weight, const WindowAxis &h,
+                           const WindowAxis &w, int groups) {
+  const int n = padded->shape[0], out_channels = weight->shape[0], group_channels = weight->shape[1];
+  const int per_group = out_channels / groups, positions = checked_numel({h.out, w.out});
+  TensorPtr y;
+  for (int i = 0; i < h.kernel; i++)
+    for (int j = 0; j < w.kernel; j++) {
+      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
+                          {groups, per_group, group_channels});
+      auto columns = reshape(window(padded, h, w, i, j), {n, groups, group_channels, positions});
+      auto term = matmul(taps, columns);
+      y = y ? y + term : term;
+    }
+  return reshape(y, {n, out_channels, h.out, w.out});
+}
 } // namespace
 
 TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias, Size2 stride,
                  Size2 padding, Size2 dilation, int groups) {
+  return detail::conv2d(x, weight, bias, stride, padding, dilation, groups,
+                        std::numeric_limits<int>::max());
+}
+
+TensorPtr detail::conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias,
+                         Size2 stride, Size2 padding, Size2 dilation, int groups, int product_limit) {
   if (!x || !weight)
     throw std::invalid_argument("conv2d: input and weight must not be null");
   if (x->shape.size() != 4 || weight->shape.size() != 4)
@@ -344,22 +388,14 @@ TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &b
   const auto w = window_axis("conv2d", "width", x->shape[3], weight->shape[3], stride.width,
                              padding.width, dilation.width, false);
   const auto padded = pad_windows(x, h, w, 0.0f);
-  const int n = x->shape[0], per_group = out_channels / groups;
-  const int positions = checked_numel({h.out, w.out});
-  // Each kernel position's window [N, G, 1, C/G, OH*OW] times its taps
-  // [1, G, out/G, C/G, 1]. The positions add elementwise, so the only
-  // reduction is one sum over the group's input channels, which Default can
-  // fuse the products into.
-  TensorPtr products;
-  for (int i = 0; i < h.kernel; i++)
-    for (int j = 0; j < w.kernel; j++) {
-      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
-                          {1, groups, per_group, group_channels, 1});
-      auto columns = reshape(window(padded, h, w, i, j), {n, groups, 1, group_channels, positions});
-      auto term = columns * taps;
-      products = products ? products + term : term;
-    }
-  auto y = reshape(sum(products, {3}), {n, out_channels, h.out, w.out});
+  // The taps body's products [N, G, out/G, C/G, OH*OW], counted as
+  // checked_numel bounds a shape and capped just past the limit so the count
+  // cannot overflow.
+  long long products = 1;
+  for (int d : {x->shape[0], out_channels, group_channels, h.out, w.out})
+    products = std::min(products * std::max(d, 1), product_limit + 1LL);
+  auto y = products <= product_limit ? conv2d_by_taps(padded, weight, h, w, groups)
+                                     : conv2d_by_matmul(padded, weight, h, w, groups);
   return bias ? y + reshape(bias, {out_channels, 1, 1}) : y;
 }
 
