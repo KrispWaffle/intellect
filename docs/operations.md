@@ -437,6 +437,18 @@ are different seeds. On one stream, different seed bits give different draws.
 Pairs on different streams share their mixed key with probability 2^-32, and
 then draw the same values. No gradient flows to `seed`.
 
+## Integer and boolean values
+
+Every tensor is float32, by design. Token ids, class labels, gather and scatter
+ids and the indices `argmax` and `argmin` return are float32 integers, exact up
+to 2^24 in magnitude. Comparisons return `1.0f` or `0.0f`, and `where` treats
+any nonzero condition as true, so a mask is a float32 tensor of zeros and
+ones. There is no integer or boolean dtype and no integer arithmetic: `/`
+divides in float32 and does not truncate. `nn::load` widens integer, BOOL, F16
+and BF16 safetensors to float32 and rejects values float32 cannot hold exactly
+(see [checkpoint files](api.md#checkpoint-files)). Computing in float16 or
+bfloat16 is future work.
+
 ## Limits
 
 Views that share storage, arbitrary strides, symbolic dynamic dimensions and

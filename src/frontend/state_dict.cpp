@@ -6,11 +6,13 @@
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <random>
 #include <set>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 
 namespace nn {
 namespace {
@@ -100,8 +102,60 @@ std::string escaped(std::string_view text) {
   return out;
 }
 
+// widen turns one element, read little-endian, into float32 bits, or describes
+// in bad a value that float32 cannot hold exactly. F32 has no widen: its bytes
+// move straight into storage.
+struct Dtype {
+  std::string_view name;
+  int size;
+  std::uint32_t (*widen)(std::uint64_t raw, std::string &bad);
+};
+
+std::uint32_t widen_f16(std::uint64_t raw, std::string &) {
+  const std::uint32_t sign = std::uint32_t(raw & 0x8000) << 16, exponent = (raw >> 10) & 0x1F,
+                      mantissa = raw & 0x3FF;
+  if (exponent == 0)
+    return sign | std::bit_cast<std::uint32_t>(static_cast<float>(mantissa) * 0x1p-24f);
+  if (exponent == 0x1F)
+    return sign | 0x7F800000 | mantissa << 13;
+  return sign | (exponent + 112) << 23 | mantissa << 13;
+}
+
+std::uint32_t widen_bf16(std::uint64_t raw, std::string &) { return std::uint32_t(raw) << 16; }
+
+std::uint32_t widen_bool(std::uint64_t raw, std::string &bad) {
+  if (raw > 1)
+    bad = "byte " + std::to_string(raw) + ", but a BOOL is 0 or 1";
+  return std::bit_cast<std::uint32_t>(static_cast<float>(raw));
+}
+
+// Past 2^24 float32 skips integers, so a larger id would load rounded.
+template <class T> std::uint32_t widen_integer(std::uint64_t raw, std::string &bad) {
+  constexpr std::int64_t limit = 1 << 24;
+  const T value = static_cast<T>(raw);
+  if (std::cmp_greater(value, limit) || std::cmp_less(value, -limit))
+    bad = std::to_string(value) + ", outside the +-2^24 range float32 holds exactly";
+  return std::bit_cast<std::uint32_t>(static_cast<float>(value));
+}
+
+constexpr Dtype dtypes[] = {
+    {"F32", 4, nullptr},
+    {"F16", 2, widen_f16},
+    {"BF16", 2, widen_bf16},
+    {"BOOL", 1, widen_bool},
+    {"U8", 1, widen_integer<std::uint8_t>},
+    {"I8", 1, widen_integer<std::int8_t>},
+    {"U16", 2, widen_integer<std::uint16_t>},
+    {"I16", 2, widen_integer<std::int16_t>},
+    {"U32", 4, widen_integer<std::uint32_t>},
+    {"I32", 4, widen_integer<std::int32_t>},
+    {"U64", 8, widen_integer<std::uint64_t>},
+    {"I64", 8, widen_integer<std::int64_t>},
+};
+
 struct Entry {
   std::string name;
+  const Dtype *dtype;
   std::vector<int> shape;
   std::uint64_t begin, end;
 };
@@ -156,10 +210,14 @@ public:
     StateDict dict;
     for (const auto &e : entries) {
       auto value = zeros(e.shape);
-      auto *bytes = reinterpret_cast<char *>(value->values().data());
-      take(bytes, e.end - e.begin);
-      if constexpr (std::endian::native == std::endian::big)
-        swap_words(bytes, e.end - e.begin);
+      if (e.dtype->widen) {
+        widen(e, value->values());
+      } else {
+        auto *bytes = reinterpret_cast<char *>(value->values().data());
+        take(bytes, e.end - e.begin);
+        if constexpr (std::endian::native == std::endian::big)
+          swap_words(bytes, e.end - e.begin);
+      }
       dict.emplace(e.name, std::move(value));
     }
     return dict;
@@ -173,6 +231,22 @@ private:
   void take(char *out, std::uint64_t count) {
     if (count && !in.read(out, static_cast<std::streamsize>(count)))
       throw std::runtime_error("load: cannot read " + path.string());
+  }
+
+  void widen(const Entry &e, std::span<float> out) {
+    char chunk[4096];
+    const size_t size = e.dtype->size, per_chunk = sizeof chunk / size;
+    for (size_t at = 0; at < out.size(); at += per_chunk) {
+      const size_t count = std::min(per_chunk, out.size() - at);
+      take(chunk, count * size);
+      for (size_t i = 0; i < count; ++i) {
+        std::string bad;
+        const auto bits = e.dtype->widen(get_le(chunk + i * size, e.dtype->size), bad);
+        if (!bad.empty())
+          fail("'" + e.name + "' element " + std::to_string(at + i) + " holds " + bad);
+        std::memcpy(&out[at + i], &bits, sizeof bits);
+      }
+    }
   }
 
   [[noreturn]] void fail(const std::string &what) const {
@@ -205,10 +279,16 @@ private:
     if (!info.is(Kind::Object) || !dtype || !dtype->is(Kind::String) || !shape ||
         !shape->is(Kind::Array) || !offsets || !offsets->is(Kind::Array) || offsets->items.size() != 2)
       fail("'" + name + "' needs a dtype string, a shape array and data_offsets [begin, end]");
-    if (dtype->text != "F32")
-      fail("'" + name + "' has dtype " + dtype->text +
-           "; only float32 (F32) is supported, so convert it to float32 before saving");
-    Entry e{name, {}, 0, 0};
+    const auto *known = std::find_if(std::begin(dtypes), std::end(dtypes),
+                                     [&](const Dtype &d) { return d.name == dtype->text; });
+    if (known == std::end(dtypes)) {
+      std::string names;
+      for (const auto &d : dtypes)
+        names += (names.empty() ? "" : ", ") + std::string(d.name);
+      fail("'" + name + "' has dtype " + dtype->text + "; load reads " + names +
+           ", so convert it to float32 before saving");
+    }
+    Entry e{name, known, {}, 0, 0};
     for (const auto &dim : shape->items) {
       const auto d = whole(dim, "'" + name + "' shape dimension");
       if (d > INT_MAX)
@@ -223,9 +303,10 @@ private:
     }
     e.begin = whole(offsets->items[0], "'" + name + "' data_offsets");
     e.end = whole(offsets->items[1], "'" + name + "' data_offsets");
-    if (e.end < e.begin || e.end - e.begin != 4 * std::uint64_t(numel))
+    const std::uint64_t bytes = std::uint64_t(known->size) * std::uint64_t(numel);
+    if (e.end < e.begin || e.end - e.begin != bytes)
       fail("'" + name + "' data_offsets [" + std::to_string(e.begin) + ", " + std::to_string(e.end) +
-           "] do not hold the " + std::to_string(4 * std::uint64_t(numel)) + " bytes of shape " +
+           "] do not hold the " + std::to_string(bytes) + " bytes of " + dtype->text + " shape " +
            shape_to_str(e.shape));
     return e;
   }

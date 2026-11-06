@@ -202,7 +202,7 @@ def run_case(args, config):
     torch.manual_seed(1234)
     x = torch.randn(total, ROWS, 4)
     y = torch.randint(0, 3, (total, ROWS))
-    st.save_file({"x": x, "y": y.float()}, directory / "batches.safetensors")
+    st.save_file({"x": x, "y": y}, directory / "batches.safetensors")
 
     reference = Trainer(config, 0, x, y)
     st.save_file(reference.model_state(), directory / "initial.model.safetensors")

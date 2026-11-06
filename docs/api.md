@@ -443,7 +443,8 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `sparse_categorical_crossentropy(logits, labels)`. The first three follow
   PyTorch on rows of infinities, NaN and empty axes (see
   [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
-  The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats,
+  The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats
+  (see [integer and boolean values](operations.md#integer-and-boolean-values)),
   and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
@@ -740,13 +741,21 @@ float32 ARRAY tensors, like the dictionary PyTorch's `state_dict()` returns.
 `nn::load(path)` reads one into new ARRAY tensors, bit for bit, including NaN,
 `-0`, infinities, rank-0 and empty tensors. The files open with
 `safetensors.torch.load_file` and the files `safetensors.torch.save_file` writes
-open with `nn::load`, as long as every tensor is float32. Neither holds the
-file in memory: `save` writes each tensor from its own storage and `load`
-reads each into its new storage. `save` writes a temporary file beside `path`
-and renames it over `path` once it is complete, so a save that fails leaves
-the previous file whole. `load` rejects any
-other dtype with an error naming the tensor and its dtype; convert such tensors
-with `.float()` before saving. It also rejects a name repeated in the header or
+open with `nn::load`. `save` writes every tensor as F32. `load` reads F32
+bit for bit and widens the dtypes float32 holds exactly: F16 and BF16
+(subnormals, `-0`, infinities and NaN payloads included), BOOL, and the
+integers U8, I8, U16, I16, U32, I32, U64 and I64, so a file with int64
+position ids, label tensors or boolean masks loads as float32 tensors, and
+saving it again writes F32. An integer outside `[-2^24, 2^24]` or a BOOL byte
+other than 0 or 1 is rejected with an error naming the tensor, the element and
+the value, because float32 would round it (see
+[integer and boolean values](operations.md#integer-and-boolean-values)). Any
+other dtype, such as F64, is rejected with an error naming the tensor and its
+dtype; convert such tensors with `.float()` before saving. Neither function
+holds the file in memory: `save` writes each tensor from its own storage and
+`load` reads each into its new storage. `save` writes a temporary file beside
+`path` and renames it over `path` once it is complete, so a save that fails
+leaves the previous file whole. `load` also rejects a name repeated in the header or
 in any object inside it, such as two `dtype` keys in one tensor's entry, data
 offsets that overlap, leave a hole, disagree with the shape or run past the end
 of the file, and a header length past the end of the file. It ignores

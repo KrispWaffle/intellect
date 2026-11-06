@@ -12,6 +12,7 @@
 #include <functional>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -50,19 +51,26 @@ void same_dicts(const nn::StateDict &a, const nn::StateDict &b, const std::strin
 
 TensorPtr scalar(float value) { return tensor(std::vector<int>{}, std::vector<float>{value}); }
 
-fs::path raw_file(const std::string &name, const std::string &header,
-                  const std::vector<float> &data, std::uint64_t length = UINT64_MAX) {
+std::string little_endian(std::uint64_t value, int bytes) {
+  std::string out;
+  for (int b = 0; b < bytes; ++b) out += static_cast<char>(value >> (8 * b));
+  return out;
+}
+
+fs::path raw_bytes(const std::string &name, const std::string &header, const std::string &data,
+                   std::uint64_t length = UINT64_MAX) {
   if (length == UINT64_MAX) length = header.size();
-  std::string bytes;
-  for (int b = 0; b < 8; ++b) bytes += static_cast<char>(length >> (8 * b));
-  bytes += header;
-  for (float value : data) {
-    const auto bits = std::bit_cast<std::uint32_t>(value);
-    for (int b = 0; b < 4; ++b) bytes += static_cast<char>(bits >> (8 * b));
-  }
+  const std::string bytes = little_endian(length, 8) + header + data;
   const auto path = files / name;
   std::ofstream(path, std::ios::binary).write(bytes.data(), std::streamsize(bytes.size()));
   return path;
+}
+
+fs::path raw_file(const std::string &name, const std::string &header, const std::vector<float> &data,
+                  std::uint64_t length = UINT64_MAX) {
+  std::string bytes;
+  for (float value : data) bytes += little_endian(std::bit_cast<std::uint32_t>(value), 4);
+  return raw_bytes(name, header, bytes, length);
 }
 
 std::string info(const std::string &dtype, const std::string &shape, int begin, int end) {
@@ -98,16 +106,104 @@ void file_accepts_valid_layouts() {
   check(loaded.at("z")->shape == std::vector<int>{0, 2}, "zero-size tensor shape");
 }
 
+std::vector<float> from_bits(const std::vector<std::uint32_t> &bits) {
+  std::vector<float> out(bits.size());
+  std::memcpy(out.data(), bits.data(), 4 * bits.size());
+  return out;
+}
+
+void file_widens_other_dtypes() {
+  const std::int64_t edge = 1 << 24;
+  const std::vector<std::tuple<std::string, int, std::vector<std::int64_t>>> integers = {
+      {"BOOL", 1, {0, 1, 1}},
+      {"U8", 1, {0, 1, 255}},
+      {"I8", 1, {-128, -1, 0, 127}},
+      {"U16", 2, {0, 65535}},
+      {"I16", 2, {-32768, -1, 32767}},
+      {"U32", 4, {0, 7, edge}},
+      {"I32", 4, {-edge, -1, edge}},
+      {"U64", 8, {0, edge - 1, edge}},
+      {"I64", 8, {-edge, -3, 0, edge}}};
+  for (const auto &[dtype, size, values] : integers) {
+    std::string data;
+    std::vector<float> expected;
+    for (const auto value : values) {
+      data += little_endian(static_cast<std::uint64_t>(value), size);
+      expected.push_back(static_cast<float>(value));
+    }
+    const auto shape = "[" + std::to_string(values.size()) + "]";
+    const auto loaded = nn::load(raw_bytes(dtype + ".safetensors",
+                                          "{\"t\":" + info(dtype, shape, 0, int(data.size())) + "}", data));
+    same_bits(loaded.at("t")->values(), expected, dtype + " widens exactly");
+  }
+
+  std::string data;
+  for (const std::uint32_t bits : {0x3C00, 0xC000, 0x0001, 0x03FF, 0x8000, 0x7BFF, 0x7C00, 0xFC00, 0x7E00, 0x7C01})
+    data += little_endian(bits, 2);
+  same_bits(nn::load(raw_bytes("f16.safetensors", "{\"t\":" + info("F16", "[10]", 0, 20) + "}", data))
+                .at("t")->values(),
+            from_bits({0x3F800000, 0xC0000000, 0x33800000, 0x387FC000, 0x80000000, 0x477FE000, 0x7F800000,
+                       0xFF800000, 0x7FC00000, 0x7F802000}),
+            "F16 widens exactly, subnormals, -0, infinities and NaN payloads included");
+  data.clear();
+  for (const std::uint32_t bits : {0x3F80, 0x8001, 0xFF80, 0x7FC1})
+    data += little_endian(bits, 2);
+  same_bits(nn::load(raw_bytes("bf16.safetensors", "{\"t\":" + info("BF16", "[2,2]", 0, 8) + "}", data))
+                .at("t")->values(),
+            from_bits({0x3F800000, 0x80010000, 0xFF800000, 0x7FC10000}), "BF16 widens exactly");
+
+  data = little_endian(std::bit_cast<std::uint32_t>(-0.0f), 4) + little_endian(std::bit_cast<std::uint32_t>(2.5f), 4) +
+         little_endian(5, 8) + little_endian(static_cast<std::uint64_t>(-1), 8) + little_endian(1, 1);
+  const auto mixed = nn::load(raw_bytes("mixed.safetensors",
+                                       "{\"w\":" + info("F32", "[2]", 0, 8) + ",\"ids\":" + info("I64", "[2]", 8, 24) +
+                                           ",\"none\":" + info("I64", "[0,3]", 24, 24) +
+                                           ",\"mask\":" + info("BOOL", "[]", 24, 25) + "}",
+                                       data));
+  same_bits(mixed.at("w")->values(), std::vector<float>{-0.0f, 2.5f}, "F32 beside widened tensors");
+  same_bits(mixed.at("ids")->values(), std::vector<float>{5, -1}, "I64 beside F32");
+  check(mixed.at("none")->shape == std::vector<int>{0, 3}, "an empty I64 tensor keeps its shape");
+  check(mixed.at("mask")->shape.empty(), "a rank-0 BOOL keeps its shape");
+  same_bits(mixed.at("mask")->values(), std::vector<float>{1}, "rank-0 BOOL");
+
+  const auto path = files / "widened.safetensors";
+  nn::save(mixed, path);
+  same_dicts(mixed, nn::load(path), "a widened dict round-trips");
+  std::ifstream saved(path, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+  check(text.find("I64") == std::string::npos && text.find("BOOL") == std::string::npos &&
+            text.find("\"F32\"") != std::string::npos,
+        "save writes widened tensors as F32");
+}
+
 void file_rejections() {
   auto rejected = [](const fs::path &path, const std::string &what) {
     return rejects_exactly<std::invalid_argument>([&] { nn::load(path); }, what, "load: ");
   };
   const auto dtype = rejected(
-      raw_file("f16.safetensors", "{\"half\":" + info("F16", "[2]", 0, 4) + "}", {0}),
-      "a non-F32 dtype");
-  check(dtype.find("half") != std::string::npos && dtype.find("F16") != std::string::npos &&
+      raw_file("f64.safetensors", "{\"double\":" + info("F64", "[1]", 0, 8) + "}", {0, 0}),
+      "a dtype that does not widen to float32 exactly");
+  check(dtype.find("double") != std::string::npos && dtype.find("F64") != std::string::npos &&
             dtype.find("float32") != std::string::npos,
         "the dtype error names the tensor and dtype and asks for float32: " + dtype);
+  const std::int64_t edge = 1 << 24;
+  for (const auto &[dtype, size, value, text] : std::vector<std::tuple<std::string, int, std::int64_t, std::string>>{
+           {"I64", 8, edge + 1, "16777217"},
+           {"I64", 8, -edge - 1, "-16777217"},
+           {"I32", 4, edge + 1, "16777217"},
+           {"U32", 4, 0xFFFFFFFF, "4294967295"},
+           {"U64", 8, -1, "18446744073709551615"},
+           {"BOOL", 1, 2, "byte 2"}}) {
+    const auto data = little_endian(0, size) + little_endian(static_cast<std::uint64_t>(value), size);
+    const auto error = rejected(
+        raw_bytes("inexact.safetensors", "{\"ids\":" + info(dtype, "[2]", 0, 2 * size) + "}", data),
+        dtype + " value " + text);
+    check(error.find("'ids' element 1 holds " + text) != std::string::npos,
+          "the error names the tensor, element and value: " + error);
+  }
+  rejected(raw_file("i64_length.safetensors", "{\"ids\":" + info("I64", "[2]", 0, 8) + "}", {1, 2}),
+           "I64 offsets sized for four-byte elements");
+  rejected(raw_file("bool_length.safetensors", "{\"mask\":" + info("BOOL", "[3]", 0, 4) + "}", {1}),
+           "BOOL offsets one byte too long");
   check(rejected(raw_file("truncated.safetensors", "{\"a\":" + info("F32", "[2]", 0, 8) + "}", {1}),
                  "truncated data").find("truncated") != std::string::npos,
         "the error says the file may be truncated");
@@ -1726,6 +1822,7 @@ int main(int argc, char **argv) {
     }
     file_round_trip();
     file_accepts_valid_layouts();
+    file_widens_other_dtypes();
     file_rejections();
     files_stream_their_data();
     failed_save_keeps_the_old_file();
