@@ -605,6 +605,16 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   `+-1/sqrt(in)`, PyTorch's distribution, drawn with `nn::uniform`, so
   `nn::manual_seed` repeats them but the values differ from PyTorch's.
   `in` 0 gives an empty weight and a zero bias.
+- `nn::Conv2d(in, out, kernel_size, stride = 1, padding = 0, dilation = 1, groups = 1, bias = true)`
+  is `torch.nn.Conv2d` with zero padding, and `forward(x)` is `nn::conv2d` with
+  its arguments. `weight` is `[out, in / groups, kH, kW]` and `bias` is `[out]`
+  (null without bias), PyTorch's keys and shapes. Both start uniform in
+  `+-1/sqrt(in / groups * kH * kW)`, PyTorch's distribution, drawn with
+  `nn::uniform`. `groups` must be positive and divide `in` and `out`, or the
+  constructor throws `std::invalid_argument`. The pools have no module: a
+  `Sequential` layer can be a lambda such as
+  `[](const TensorPtr &x) { return nn::max_pool2d(x, 2); }`, which takes its
+  index as PyTorch's `MaxPool2d` does.
 - `nn::Embedding(num_embeddings, embedding_dim)` is `torch.nn.Embedding`
   without `padding_idx`, `max_norm`, `scale_grad_by_freq` or sparse gradients.
   `weight` is `[num_embeddings, embedding_dim]` and starts N(0, 1), drawn with
