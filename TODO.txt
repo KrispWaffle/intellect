@@ -62,7 +62,7 @@
     - Math: pow, abs, tanh, sigmoid, sin/cos, clamp, softmax, logsumexp, argmax, cumsum
     - Constructors: ones, full, arange, eye, randn/normal
     - conv2d and pooling
-    - Int and bool dtypes (labels are floats, masks are 0/1 floats); fp16/bf16 later
+    - Int and bool dtypes: decided against. Ids, labels and masks stay float32 (exact up to 2^24), and nn::load widens int, bool, f16 and bf16 safetensors to float32 (docs/operations.md "Integer and boolean values"). fp16/bf16 compute later
     - In-graph RNG for dropout
 13. Add an nn module layer
     - Module base with parameters() collection instead of hand-listed parameter vectors (see mnist/transformer examples)
