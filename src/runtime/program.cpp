@@ -209,6 +209,8 @@ struct ProgramExecutor::Impl {
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
   std::uint64_t first_id = 0, last_id = 0;
+  // The timeline row Kernel uses for this device.
+  std::string lane;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
                                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
@@ -233,6 +235,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
+    impl->lane = "CUDA device " + std::to_string(cuda.device);
+    viz::Span span("compile", 0, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(
         impl->plan, cuda, std::move(swaps));
   }
@@ -287,8 +291,10 @@ void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
 void ProgramExecutor::run() {
   auto &self = checked();
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
-  if (self.native) self.native->run();
-  else self.cuda->run();
+  if (self.native) return self.native->run();
+  viz::Span span("run", 0, self.lane);
+  self.cuda->run();
+  if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
 }
 void ProgramExecutor::run(std::span<const ProgramUpload> inputs) {
   auto &self = checked();
