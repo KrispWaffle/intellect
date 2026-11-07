@@ -209,16 +209,27 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "combined module reuses code with new inputs");
   }
   check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
+  // Every symbol a stage's source defines starts with its kernel name.
+  auto rename = [](GeneratedKernel &kernel, const std::string &name) {
+    check(kernel.source.find("void " + kernel.kernel_name + "(") != std::string::npos,
+          "renamed fixture locates stage definition");
+    for (size_t at = 0; (at = kernel.source.find(kernel.kernel_name, at)) != std::string::npos;
+         at += name.size())
+      kernel.source.replace(at, kernel.kernel_name.size(), name);
+    kernel.kernel_name = name;
+  };
+  {
+    // The program's adapters take args, begin and end, which must not
+    // shadow a stage's entry or be renamed with it.
+    auto named = plan;
+    rename(named.stages[1].kernel, "end");
+    named.stages[1].kernel.cpu_stages.clear();
+    ProgramExecutor program(named, options);
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[1]), {20, 12}, "program stage named end");
+  }
   auto duplicate = plan;
-  auto &renamed = duplicate.stages[1].kernel;
-  check(renamed.source.find("void " + renamed.kernel_name + "(") != std::string::npos,
-        "duplicate-name fixture locates stage definition");
-  // Every symbol the source defines starts with the kernel name.
-  const auto &name = duplicate.stages[0].kernel.kernel_name;
-  for (size_t at = 0; (at = renamed.source.find(renamed.kernel_name, at)) != std::string::npos;
-       at += name.size())
-    renamed.source.replace(at, renamed.kernel_name.size(), name);
-  renamed.kernel_name = name;
+  rename(duplicate.stages[1].kernel, duplicate.stages[0].kernel.kernel_name);
   {
     ProgramExecutor program(duplicate, options);
     upload_inputs(program); program.run();

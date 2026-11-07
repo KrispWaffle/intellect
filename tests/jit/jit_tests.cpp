@@ -265,6 +265,23 @@ int main(int argc, char **argv) {
     parallel_kernels(opts, root);
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");
+    {
+      // The JIT's adapter takes args, begin and end; a kernel of the same name
+      // must still be the function it calls.
+      auto graph=tensor({3},{1,2,3})+tensor(2.0f);
+      for (const char *name : {"args", "end"}) {
+        GenerateOptions named; named.kernel_name=name;
+        auto whole=generate(graph,named);
+        whole.cpu_stages.clear();
+        equal(run_poisoned(JitKernel::compile(std::move(whole),opts),
+                           std::string("C kernel named ")+name),{3,4,5});
+      }
+      if (!clang.empty()) {
+        auto llvm=opts; llvm.compiler=clang;
+        GenerateOptions named; named.backend=genType::LLVM; named.kernel_name="begin";
+        equal(run_poisoned(JitKernel::compile(graph,named,llvm),"LLVM kernel named begin"),{3,4,5});
+      }
+    }
     check(entries(opts.work_root)==0, "backend module unload cleanup");
     {
       // Negative control: run() reports the expected zero for a kernel that

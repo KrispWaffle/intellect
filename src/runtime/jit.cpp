@@ -765,38 +765,6 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   return calls;
 }
 
-// Exports entries[s] as a RangeEntry that calls calls[s] with the binding
-// pointers.
-static std::string entry_source(const GeneratedKernel &k, const std::vector<StageCall> &calls,
-                                const std::vector<std::string> &entries) {
-  std::string pointers, arguments;
-  for (size_t i = 0; i < k.bindings.size(); i++) {
-    pointers += std::string(i ? ", " : "") + "float *";
-    arguments += std::string(i ? ", " : "") + "args[" + std::to_string(i) + "]";
-  }
-  std::ostringstream out;
-  for (size_t s = 0; s < calls.size(); s++) {
-    const auto &call = calls[s];
-    out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
-        << ");\n"
-        << "#if defined(_WIN32)\n"
-           "__declspec(dllexport)\n"
-           "#elif defined(__GNUC__)\n"
-           "__attribute__((visibility(\"default\")))\n"
-           "#endif\n"
-        << "void " << entries[s] << "(float **args, int begin, int end) {\n  " << call.callee
-        << "(" << arguments
-        << (call.ranged ? ", begin, end);\n" : ");\n  (void)begin;\n  (void)end;\n") << "}\n";
-  }
-  return out.str();
-}
-
-static std::string unique_symbol(std::string name, std::unordered_set<std::string> &symbols) {
-  while (!symbols.insert(name).second)
-    name += '_';
-  return name;
-}
-
 // Stage functions a kernel's generated source defines. C source defines one
 // per nonempty stage even when cpu_stages is cleared to run the entry whole.
 static size_t source_stages(const GeneratedKernel &k) {
@@ -808,6 +776,52 @@ static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::str
   symbols.insert(k.kernel_name);
   for (size_t s = 0; s < source_stages(k); s++)
     symbols.insert(stage_name(k.kernel_name, s));
+}
+
+// Exports entries[s] as a RangeEntry that calls calls[s] with the binding
+// pointers.
+static std::string entry_source(const GeneratedKernel &k, const std::vector<StageCall> &calls,
+                                const std::vector<std::string> &entries) {
+  // A parameter named like a callee would shadow it, and in a program module
+  // the macro that renames a kernel's symbols would rename the parameter too.
+  std::unordered_set<std::string> defined;
+  insert_symbols(k, defined);
+  auto local = [&](std::string name) {
+    while (defined.count(name))
+      name += '_';
+    return name;
+  };
+  const auto args = local("args"), begin = local("begin"), end = local("end");
+  std::string pointers, arguments;
+  for (size_t i = 0; i < k.bindings.size(); i++) {
+    pointers += std::string(i ? ", " : "") + "float *";
+    arguments += std::string(i ? ", " : "") + args + "[" + std::to_string(i) + "]";
+  }
+  std::ostringstream out;
+  for (size_t s = 0; s < calls.size(); s++) {
+    const auto &call = calls[s];
+    out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
+        << ");\n"
+        << "#if defined(_WIN32)\n"
+           "__declspec(dllexport)\n"
+           "#elif defined(__GNUC__)\n"
+           "__attribute__((visibility(\"default\")))\n"
+           "#endif\n"
+        << "void " << entries[s] << "(float **" << args << ", int " << begin << ", int " << end
+        << ") {\n  " << call.callee << "(" << arguments;
+    if (call.ranged)
+      out << ", " << begin << ", " << end << ");\n";
+    else
+      out << ");\n  (void)" << begin << ";\n  (void)" << end << ";\n";
+    out << "}\n";
+  }
+  return out.str();
+}
+
+static std::string unique_symbol(std::string name, std::unordered_set<std::string> &symbols) {
+  while (!symbols.insert(name).second)
+    name += '_';
+  return name;
 }
 
 static void write_file(const fs::path &file, const std::string &text) {
