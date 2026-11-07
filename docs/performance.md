@@ -319,10 +319,13 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 
 The cross-entropy loss sums each row's selected log-probability first, so its
 row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
-Because each row holds at most one nonzero term, the result is bit-identical to
-one sum over every term. Measured on an RTX 3060 Ti (CUDA 12.9, GCC Release)
-with `kernel_analysis --cuda --case loss --size 512`, three alternating runs of
-100 samples, device-resident GPU medians in ms:
+Float32 holds every integer up to 2^24, so up to 2^24 + 1 classes the class IDs
+are distinct, each row holds at most one nonzero term, and the result is
+bit-identical to one sum over every term. Past that, IDs repeat and one label
+can select several terms in a row, so the loss keeps the single sum. Measured
+on an RTX 3060 Ti (CUDA 12.9, GCC Release) with
+`kernel_analysis --cuda --case loss --size 512`, three alternating runs of 100
+samples, device-resident GPU medians in ms:
 
 | Loss, N=512 | Baseline | Default | Fast |
 |---|---:|---:|---:|
