@@ -237,6 +237,12 @@ def main():
         assert [r["kernel_id"] for r in mixed_profile if r["kind"] == "kernel"] == ["1"], mixed_profile
         assert [r["source"] for r in mixed_inventory[:2]] == [site(resident, "JitKernel::compile("), training]
 
+        step = source("profile", fixture / "source_capture_step.cpp")
+        assert "host training ok" in step.stderr, step.stderr
+        for kind in ("program", "step"):
+            selected = [r for r in rows(step) if r["kind"] == kind]
+            assert len(selected) == 1 and selected[0]["calls"] == "3", rows(step)
+
         many = source("profile", fixture / "source_profile_many.cpp")
         assert "250007 executions verified" in many.stderr, many.stderr
         assert len(rows(many)) == 1 and rows(many)[0]["calls"] == "250007", many.stdout

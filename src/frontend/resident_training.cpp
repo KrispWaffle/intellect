@@ -144,17 +144,11 @@ struct ResidentTrainStep::Impl {
   void download_state() {
     require_initialized();
     const auto spans = host_storage();
-    std::vector<std::vector<float>> downloaded;
-    downloaded.reserve(state_bindings.size());
-    for (const auto &binding : state_bindings) {
-      downloaded.emplace_back(spans[binding.value].size());
-      executor->download(binding.value, downloaded.back());
-    }
-    // No operation below can fail: publish all arrays and matching scalar
-    // metadata only after every backend readback has succeeded.
-    for (size_t index = 0; index < state_bindings.size(); ++index)
-      std::copy(downloaded[index].begin(), downloaded[index].end(),
-                spans[state_bindings[index].value].begin());
+    std::vector<program_detail::ProgramDownload> downloads;
+    downloads.reserve(state_bindings.size());
+    for (const auto &binding : state_bindings)
+      downloads.push_back({binding.value, spans[binding.value]});
+    executor->download(downloads);
     lease.state->mark_host_current();
   }
 

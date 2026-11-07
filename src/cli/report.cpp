@@ -176,9 +176,9 @@ std::string table(std::string_view command, std::string_view csv, int warmups) {
            "Times include synchronous CUDA transfers.\n";
   } else {
     out << "Execution profile\n";
-    constexpr std::string_view kinds[]{"kernel", "stage", "program", "resident", "function"};
+    constexpr std::string_view kinds[]{"kernel", "stage", "program", "resident", "function", "step"};
     constexpr std::string_view titles[]{"Kernels", "Native stages", "Programs", "Resident steps",
-                                        "Functions"};
+                                        "Functions", "Training steps"};
     for (const auto &row : rows)
       if (std::find(std::begin(kinds), std::end(kinds), row[0]) == std::end(kinds))
         throw std::invalid_argument("unknown kernel report row kind");

@@ -68,10 +68,14 @@ viz::serve();                      // or serve it: 127.0.0.1:8000 until Ctrl+C
 kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
 `train/loss`. `nn::Optimizer::compile` times its compilation as
 `optimizer compile`, and every `TrainStep` call is timed as `train step`. With
-the LLVM or assembly backend, or on CUDA, the step labels its kernels `loss`,
+the LLVM or assembly backend, the step labels its kernels `loss`,
 `param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, the
 step is one program instead, and its stage runs appear inside `train step`
-without kernel names, like other program stages. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
+without kernel names, like other program stages. On CUDA the step is also one
+program. Its stages are listed as `kernel_stage_N` kernels. The timeline shows
+one `compile` event for the program inside `optimizer compile` and one `run`
+event per call inside `train step`, both on `CUDA device N`, without per-stage
+runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
 and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows
@@ -119,9 +123,9 @@ traces without a profile show only the timeline.
 The **Profiler** tab's timeline has a lane per device: `host` holds
 `generate()` calls and scopes, `CPU` and `CUDA device N` hold compiles and
 runs. Scroll to zoom (or `W`/`S`), drag to pan (or `A`/`D`), and click an event
-for its details. CUDA runs list their allocation, upload, execution and
-download times. Below the timeline, a sortable table totals codegen, compile
-and run time per kernel, which is the quickest way to find the slowest one.
+for its details. CUDA kernel runs list their allocation, upload, execution and
+download times, and CUDA program runs list their execution time. Below the
+timeline, a sortable table totals codegen, compile and run time per kernel, which is the quickest way to find the slowest one.
 
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
 kernel, `[`/`]` move between kernels, `/` filters the list, `1`/`2` switch

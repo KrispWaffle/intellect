@@ -79,7 +79,7 @@ struct NativeProgram {
     std::copy(data.begin(), data.end(), values[id].begin());
     initialized[id] = true;
   }
-  void download(ValueId id, std::span<float> data) const {
+  void validate_download(ValueId id, std::span<float> data) const {
     if (id < values.size() && borrowed && plan.values[id].input)
       reject("borrowed inputs cannot be downloaded");
     if (id >= values.size() || data.size() != values[id].size() ||
@@ -87,6 +87,9 @@ struct NativeProgram {
       reject("download size differs from value shape");
     if (!initialized[id])
       throw std::logic_error("program: cannot download an uninitialized value");
+  }
+  void download(ValueId id, std::span<float> data) const {
+    validate_download(id, data);
     std::copy(values[id].begin(), values[id].end(), data.begin());
   }
   float *storage(ValueId id) {
@@ -206,6 +209,8 @@ struct ProgramExecutor::Impl {
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
   std::uint64_t first_id = 0, last_id = 0;
+  // The timeline row Kernel uses for this device.
+  std::string lane;
 };
 ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options,
                                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
@@ -230,6 +235,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
+    impl->lane = "CUDA device " + std::to_string(cuda.device);
+    viz::Span span("compile", 0, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(
         impl->plan, cuda, std::move(swaps));
   }
@@ -274,16 +281,27 @@ void ProgramExecutor::download(ValueId id, std::span<float> data) const {
   if (self.native) self.native->download(id, data);
   else self.cuda->download(id, data);
 }
+void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
+  const auto &self = checked();
+  if (!self.native) return self.cuda->download(outputs);
+  // A host copy cannot fail once every entry is valid.
+  for (const auto &[id, data] : outputs) self.native->validate_download(id, data);
+  for (const auto &[id, data] : outputs) self.native->download(id, data);
+}
 void ProgramExecutor::run() {
   auto &self = checked();
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
-  if (self.native) self.native->run();
-  else self.cuda->run();
+  if (self.native) return self.native->run();
+  viz::Span span("run", 0, self.lane);
+  self.cuda->run();
+  if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
 }
 void ProgramExecutor::run(std::span<const ProgramUpload> inputs) {
   auto &self = checked();
-  if (!self.native)
-    reject("only a program with borrowed inputs runs on caller spans");
+  if (!self.native || !self.native->borrowed) {
+    upload_inputs(inputs);
+    return run();
+  }
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   self.native->run(inputs);
 }

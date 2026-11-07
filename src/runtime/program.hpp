@@ -18,6 +18,11 @@ struct ProgramUpload {
   std::span<const float> data;
 };
 
+struct ProgramDownload {
+  ValueId value;
+  std::span<float> data;
+};
+
 // Owned inputs are copied into executor storage by each upload. Borrowed
 // inputs, CPU only, have no executor storage: run(inputs) reads the caller's
 // spans in place, so each run names every input.
@@ -41,9 +46,13 @@ public:
   // inputs; explicit state/checkpoint uploads use the default forced copy.
   void upload_inputs(std::span<const ProgramUpload>, bool skip_unchanged = false);
   void download(ValueId, std::span<float>) const;
+  // All or nothing: validates every entry first, and on any failure leaves
+  // every destination unchanged.
+  void download(std::span<const ProgramDownload>) const;
   void run();
-  // Borrowed inputs only. Each span must hold its value and stay unchanged
-  // until run returns; inputs cannot be downloaded.
+  // Borrowed inputs: names every input, read in place. Each span must hold its
+  // value and stay unchanged until run returns; inputs cannot be downloaded.
+  // Owned inputs: upload_inputs(inputs) with a forced copy, then run().
   void run(std::span<const ProgramUpload> inputs);
   // Publishes the fixed state swaps once, only after a successful run. No-op
   // before a run or after an upload. Readback does not invalidate readiness.
