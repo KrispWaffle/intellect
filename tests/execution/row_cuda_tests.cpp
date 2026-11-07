@@ -1,11 +1,13 @@
 // CUDA row groups on the GPU: Default runs each row group in one launch and
 // matches Baseline bit for bit, including NaN, infinities and signed zeros,
-// partial thread strides, rank-3 rows, broadcast terminals and training. Fast
+// partial thread strides, rank-3 rows, broadcast terminals, values computed at
+// broadcast shapes, causal attention and training. Fast
 // reassociates row sums, so it matches host references within a tolerance and
 // repeats bit for bit; its min/max and random draws stay exact.
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "support/check.hpp"
+#include "support/cuda_poison.hpp"
 #include "support/reference.hpp"
 #include <algorithm>
 #include <bit>
@@ -96,13 +98,13 @@ std::vector<float> compare(const TensorPtr &root, size_t rows, const std::string
     const auto baseline = CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, optimize)).run();
     auto kernel = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, optimize));
     check(row_launches(kernel.generated(), ScheduleKind::CudaRow) == rows, label + " row launches");
-    result = kernel.run();
+    result = run_cuda_poisoned(kernel, label);
     equal_bits(result, baseline, label + " Default matches Baseline");
     equal_bits(kernel.run(), result, label + " repeat");
 
     auto fast = CudaJitKernel::compile(root, cuda(ScheduleMode::Fast, optimize));
     check(row_launches(fast.generated(), ScheduleKind::CudaTreeRow) == rows, label + " Fast tree row launches");
-    const auto first = fast.run();
+    const auto first = run_cuda_poisoned(fast, label + " Fast");
     const auto &expected = reference.empty() ? baseline : reference;
     check(first.size() == expected.size(), label + " Fast size");
     for (size_t i = 0; i < first.size(); ++i)
@@ -174,6 +176,62 @@ void rows() {
   }
 }
 
+std::vector<float> varied(const std::vector<int> &shape, int salt) {
+  std::vector<float> v(checked_numel(shape));
+  for (size_t i = 0; i < v.size(); ++i)
+    v[i] = static_cast<float>(static_cast<int>((i * 7 + salt) % 19) - 9) / 8.0f;
+  return v;
+}
+
+// Values the group computes at shapes that broadcast into its [2,3,5,33] rows:
+// a causal mask and a sine of a permuted input over the last two axes, a lower
+// rank and an internal singleton term, and per-row and scalar terms after the
+// softmax, where its shift invariance cannot hide a term read at the wrong
+// column.
+void broadcasts() {
+  auto in = [](std::vector<int> shape, int salt) { return tensor(shape, varied(shape, salt)); };
+  auto mask = where(less(reshape(arange(5), {5, 1}), arange(33)), tensor(-inf), tensor(0.0f));
+  auto column = sin(permute(in({33, 5}, 1), {1, 0}));
+  auto weights = nn::softmax(in({2, 3, 5, 33}, 0) * cos(in({33}, 2)) + exp(in({2, 1, 5, 33}, 3)) + column + mask);
+  compare(weights * exp(in({5, 1}, 4)) + exp(in({}, 5)) + column, 1, "computed broadcasts");
+}
+
+// Causal attention computes its [L,S] mask in the row group of its [H,L,S]
+// or [B,H,L,S] scores. The output and the input gradients match Baseline and
+// the same module with an uploaded dense mask bit for bit.
+void attention() {
+  constexpr int L = 5, S = 33, E = 8, H = 2;
+  std::vector<float> dense(L * S, 0.0f);
+  for (int i = 0; i < L; ++i)
+    for (int j = i + 1; j < S; ++j) dense[i * S + j] = -inf;
+  for (bool batched : {false, true}) {
+    const auto name = std::string(batched ? "batched " : "") + "causal attention";
+    nn::manual_seed(3);
+    nn::MultiheadAttention mha(E, H, 0.0f, true, true);
+    auto shape = [&](int length) { return batched ? std::vector<int>{2, length, E} : std::vector<int>{length, E}; };
+    auto q = tensor(shape(L), varied(shape(L), 0)), k = tensor(shape(S), varied(shape(S), 5)),
+         v = tensor(shape(S), varied(shape(S), 11)), upstream = tensor(shape(L), varied(shape(L), 2));
+    auto causal = mha.forward(q, k, v, nullptr, true), masked = mha.forward(q, k, v, tensor({L, S}, dense), false);
+    auto roots = gradients(sum(causal * upstream), {q, k, v}), references = gradients(sum(masked * upstream), {q, k, v});
+    roots.insert(roots.begin(), causal);
+    references.insert(references.begin(), masked);
+    const auto scores = batched ? std::vector<int>{2, H, L, S} : std::vector<int>{H, L, S};
+    const auto forward = CudaJitKernel::compile(causal, cuda(ScheduleMode::Default, true));
+    check(std::any_of(forward.generated().plan.stages.begin(), forward.generated().plan.stages.end(),
+                      [&](const StagePlan &s) { return is_row_kind(s.schedule.kind) && s.value->shape == scores; }),
+          name + " weights are a row group");
+    // The gradient plans hold no row group, with either mask.
+    for (size_t i = 0; i < roots.size(); ++i) {
+      const auto label = name + (i ? " gradient " + std::to_string(i) : " output");
+      check(generate(roots[i], cuda(ScheduleMode::Default, true)).launches.size() ==
+                generate(references[i], cuda(ScheduleMode::Default, true)).launches.size(),
+            label + " launches as many kernels as the dense mask");
+      const auto reference = CudaJitKernel::compile(references[i], cuda(ScheduleMode::Baseline, true)).run();
+      equal_bits(compare(roots[i], i ? 0 : 1, label), reference, label + " matches the dense mask");
+    }
+  }
+}
+
 // Min/max rows fold across the block in every mode and keep the sequential
 // fold's exact bits: the first NaN's payload, and on a tie, +0 against -0
 // included, the later column. Columns 33, 100 and 300 leave threads idle in
@@ -235,25 +293,38 @@ void selections() {
 }
 
 // Draws in a row group: one per element, read by the max and by the
-// epilogue, and one per row. Every mode gives host_uniform's exact bits.
+// epilogue, and one per row. In a [2,3,64] group, smaller draws of [3,64],
+// [2,1,64] and [3,1] are indexed in their own shapes and then broadcast.
+// Every mode gives host_uniform's exact bits.
 void random_rows() {
   constexpr int rows = 4, columns = 64;
   auto seed = tensor(std::vector<int>{}, std::vector<float>{7.0f});
   auto draws = stateless_uniform(seed, {rows, columns}, 6);
-  auto root = draws * stateless_uniform(seed, {rows, 1}, 7) - (max)(draws, {1}, true);
   const auto element = host_uniform(7.0f, 6, {rows, columns});
-  const auto expected = host_binary('-', host_binary('*', element, host_uniform(7.0f, 7, {rows, 1})),
-                                    host_reduce(element, ReduceKind::Max, {1}, true));
-  for (bool optimize : {false, true})
-    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
-      const auto name = "random rows mode " + std::to_string(static_cast<int>(mode)) +
-                        (optimize ? " optimized" : "");
-      auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
-      const auto kind = mode == ScheduleMode::Fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow;
-      check(row_launches(kernel.generated(), kind) == (mode == ScheduleMode::Baseline ? 0u : 1u),
-            name + " row launches");
-      equal_bits(kernel.run(), expected.values, name + " host_uniform bits");
-    }
+  auto cube = stateless_uniform(seed, {2, 3, columns}, 8) * stateless_uniform(seed, {2, 1, columns}, 9) +
+              stateless_uniform(seed, {3, columns}, 10);
+  const auto host_cube = host_binary('+', host_binary('*', host_uniform(7.0f, 8, {2, 3, columns}),
+                                                      host_uniform(7.0f, 9, {2, 1, columns})),
+                                     host_uniform(7.0f, 10, {3, columns}));
+  const std::pair<TensorPtr, HostTensor> cases[] = {
+    {draws * stateless_uniform(seed, {rows, 1}, 7) - (max)(draws, {1}, true),
+     host_binary('-', host_binary('*', element, host_uniform(7.0f, 7, {rows, 1})),
+                 host_reduce(element, ReduceKind::Max, {1}, true))},
+    {cube * stateless_uniform(seed, {3, 1}, 11) - (max)(cube, {2}, true),
+     host_binary('-', host_binary('*', host_cube, host_uniform(7.0f, 11, {3, 1})),
+                 host_reduce(host_cube, ReduceKind::Max, {2}, true))},
+  };
+  for (const auto &[root, expected] : cases)
+    for (bool optimize : {false, true})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        const auto name = "random rows " + shape_to_str(root->shape) + " mode " +
+                          std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : "");
+        auto kernel = CudaJitKernel::compile(root, cuda(mode, optimize));
+        const auto kind = mode == ScheduleMode::Fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow;
+        check(row_launches(kernel.generated(), kind) == (mode == ScheduleMode::Baseline ? 0u : 1u),
+              name + " row launches");
+        equal_bits(run_cuda_poisoned(kernel, name), expected.values, name + " host_uniform bits");
+      }
 }
 
 // Layer norm into a softmax cross-entropy: the backward pass reuses forward
@@ -358,6 +429,8 @@ int main(int argc, char **argv) {
       return required ? 1 : 77;
     }
     rows();
+    broadcasts();
+    attention();
     selections();
     random_rows();
     training();

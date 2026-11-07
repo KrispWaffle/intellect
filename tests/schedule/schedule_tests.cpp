@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -1273,7 +1274,10 @@ static void row_fusion() {
       return is_row_kind(s.schedule.kind);
     }));
   };
-  auto x = input({5, 64}), small = input({3, 64});
+  auto x = input({5, 64}), small = input({3, 64}), heads = input({2, 3, 5, 33});
+  const float inf = std::numeric_limits<float>::infinity();
+  auto causal = where(less(input({5, 1}), input({33})), tensor(-inf), tensor(0.0f));
+  nn::MultiheadAttention attention(8, 2), batched_attention(8, 2, 0.0f, true, true);
   struct Case {
     std::string name;
     TensorPtr root;
@@ -1300,6 +1304,19 @@ static void row_fusion() {
     {"min_columns", nn::softmax(input({3, 32})), 1, 1, 3, 32},
     {"wide_columns", nn::softmax(input({2, 300})), 1, 1, 2, 256},
     {"max_columns", nn::softmax(input({2, 4096})), 1, 1, 2, 256},
+    // Values computed at any shape that broadcasts into the [2,3,5,33] group:
+    // a mask over the last two axes, lower rank, an internal singleton, and
+    // per-row and scalar terms after the softmax.
+    {"computed_mask", nn::softmax(heads + causal), 1, 1, 30, 64},
+    {"computed_lower_rank", nn::softmax(heads * exp(input({33}))), 1, 1, 30, 64},
+    {"computed_singleton", nn::softmax(heads + exp(input({2, 1, 5, 33}))), 1, 1, 30, 64},
+    {"computed_row_terms", nn::softmax(heads) * exp(input({5, 1})) + exp(input({})), 1, 1, 30, 64},
+    {"computed_per_row_result", nn::logsumexp(heads + exp(input({5, 33})), -1, true), 1, 1, 30, 64},
+    // Causal attention's [L,S] mask inside its [H,L,S] and [B,H,L,S] scores.
+    {"causal_attention", attention.forward(input({5, 8}), input({33, 8}), input({33, 8}), nullptr, true),
+     0, 1, 10, 64},
+    {"batched_causal_attention",
+     batched_attention.forward(input({2, 5, 8}), input({2, 33, 8}), input({2, 33, 8}), nullptr, true), 0, 1, 20, 64},
     // Ungrouped cases keep their previous stages; only the row count is pinned.
     {"short_columns", nn::softmax(input({3, 31})), 0, 0, 0, 0},
     {"long_columns", nn::softmax(input({2, 4097})), 0, 0, 0, 0},
@@ -1356,6 +1373,25 @@ static void row_fusion() {
     auto single = plan(e / sum(e, {1}, true) + m, genType::CUDA, ScheduleMode::Default);
     check(single.stages.size() == 1 && row_stages(single) == 1,
           "a consumer in the same group keeps the reduction inline");
+
+    // A computed mask the program also returns is stored once, and the row
+    // group reads its buffer.
+    auto masked = program_detail::plan_program({nn::softmax(heads + causal), causal}, options);
+    program_detail::validate_program(masked);
+    const auto &mask_rows = masked.stages.back().kernel;
+    const auto &mask_reads = masked.stages.back().binding_values;
+    check(masked.stages.size() == 2 && mask_rows.plan.stages.size() == 1 &&
+          mask_rows.plan.stages[0].schedule.kind == ScheduleKind::CudaRow &&
+          std::find(mask_reads.begin(), mask_reads.end(), masked.results[1]) != mask_reads.end(),
+          "row group reads the stored mask");
+  }
+
+  // The result of a group is its shape or its per-row shape, even when the
+  // graph broadcasts the group into a larger one.
+  for (const auto &root : {nn::softmax(x) + input({2, 5, 64}), nn::softmax(input({1, 5, 64})) + input({3, 5, 64}),
+                           nn::logsumexp(x, -1, true) + input({2, 5, 1})}) {
+    ComputationGraph graph;
+    check(!row_group(graph.lower(root), {}), "a broadcast result is no row group");
   }
 
   // A group holds at most four reductions: above that it stores its earliest
