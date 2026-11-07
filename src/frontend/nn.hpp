@@ -328,7 +328,7 @@ public:
   float &lr;
   std::span<float> lrs();
   std::span<const float> lrs() const;
-  int steps() const;
+  std::int64_t steps() const;
   // First and second moments in parameter order, as host arrays. A resident
   // session updates them on download_state().
   const std::vector<TensorPtr> &exp_avg() const;

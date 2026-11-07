@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <map>
@@ -664,8 +665,8 @@ public:
   TensorPtr apply = scalar_array(1.0f);
   std::vector<TensorPtr> accumulated;
   int accumulation = 0, microsteps = 0;
-  // Applied updates, torch.optim's state.<i>.step. 64 bits, so an optimizer
-  // that never saves the count cannot overflow it.
+  // Applied updates, torch.optim's state.<i>.step. 64 bits, so no realistic
+  // run overflows it.
   std::int64_t updates = 0;
 
 protected:
@@ -759,7 +760,7 @@ StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<Tensor
 
 struct LoadedOptimizer {
   float lr;
-  int steps;
+  std::int64_t steps;
 };
 
 LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
@@ -767,26 +768,23 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
   const std::string who = "Optimizer::load_state_dict";
   const bool has_state = std::any_of(dict.begin(), dict.end(),
                                      [](const auto &entry) { return entry.first.starts_with("state."); });
+  std::map<std::string, std::span<const float>> values;
+  auto read = [&](const std::map<std::string, std::vector<int>> &shapes) {
+    for (const auto &[key, shape] : shapes) {
+      const auto found = dict.find(key);
+      if (found == dict.end())
+        throw std::invalid_argument(who + ": missing key " + key +
+                                    (key.starts_with("state.") ? "; state must be complete, or absent for fresh state" : ""));
+      values[key] = detail::checked_entry_values(who, key, found->second, shape);
+    }
+  };
+  // The hyperparameters decide which state keys exist, so a dict saved with
+  // other settings is reported by the setting, not by a state key.
   std::map<std::string, std::vector<int>> shapes{{group_key + "lr", {}},
                                                  {group_key + "params", {static_cast<int>(parameters.size())}}};
   for (const auto &[key, value] : layout.compiled_hyperparameters)
     shapes[key] = value->shape;
-  for (size_t i = 0; has_state && i < parameters.size(); ++i) {
-    if (layout.has_step_count) shapes[state_key(i, "step")] = {};
-    for (const auto &entry : layout.arrays)
-      shapes[state_key(i, entry.first)] = parameters[i]->shape;
-  }
-  for (const auto &entry : dict)
-    if (!shapes.contains(entry.first))
-      throw std::invalid_argument(who + ": unexpected key " + entry.first);
-  std::map<std::string, std::span<const float>> values;
-  for (const auto &[key, shape] : shapes) {
-    const auto found = dict.find(key);
-    if (found == dict.end())
-      throw std::invalid_argument(who + ": missing key " + key +
-                                  (key.starts_with("state.") ? "; state must be complete, or absent for fresh state" : ""));
-    values[key] = detail::checked_entry_values(who, key, found->second, shape);
-  }
+  read(shapes);
   for (const auto &[key, value] : layout.compiled_hyperparameters) {
     const std::span<const float> ours = value->values(), theirs = values[key];
     for (size_t i = 0; i < ours.size(); ++i)
@@ -799,25 +797,50 @@ LoadedOptimizer load_optimizer(const OptimizerLayout &layout, const std::vector<
     if (indices[i] != static_cast<float>(i))
       throw std::invalid_argument(who + ": " + group_key + "params is " + format(indices) +
                                   ", not the parameter indices 0 to " + std::to_string(indices.size() - 1));
-  int steps = 0;
+  std::map<std::string, std::vector<int>> state_shapes;
+  for (size_t i = 0; has_state && i < parameters.size(); ++i) {
+    if (layout.has_step_count) state_shapes[state_key(i, "step")] = {};
+    for (const auto &entry : layout.arrays)
+      state_shapes[state_key(i, entry.first)] = parameters[i]->shape;
+  }
+  for (const auto &entry : dict)
+    if (!shapes.contains(entry.first) && !state_shapes.contains(entry.first))
+      throw std::invalid_argument(who + ": unexpected key " + entry.first);
+  read(state_shapes);
+  std::int64_t steps = 0;
   if (has_state && layout.has_step_count && !parameters.empty()) {
     const float first = values[state_key(0, "step")][0];
     for (size_t i = 1; i < parameters.size(); ++i)
       if (values[state_key(i, "step")][0] != first)
         throw std::invalid_argument(who + ": the parameters' step counts differ");
-    if (!(first >= 0 && first < 0x1p31f && first == std::floor(first)))
-      throw std::invalid_argument(who + ": step " + format({&first, 1}) + " is not a nonnegative int");
-    steps = static_cast<int>(first);
+    if (!(first >= 0 && first < 0x1p63f && first == std::floor(first)))
+      throw std::invalid_argument(who + ": step " + format({&first, 1}) + " is not a nonnegative integer");
+    steps = static_cast<std::int64_t>(first);
   }
+  // A dict may hold this optimizer's own arrays from its accessors, under any
+  // keys, so lr and every source that overlaps a state array are read before
+  // the first write.
+  const float lr = values[group_key + "lr"][0];
+  std::vector<std::span<float>> targets;
   for (const auto &[name, arrays] : layout.arrays)
-    for (size_t i = 0; i < parameters.size(); ++i) {
-      const auto target = (*arrays)[i]->values();
-      if (!has_state)
-        std::fill(target.begin(), target.end(), 0.0f);
-      else if (const auto source = values[state_key(i, name)]; source.data() != target.data())
-        std::copy(source.begin(), source.end(), target.begin());
+    for (const auto &array : *arrays)
+      targets.push_back(array->values());
+  std::vector<std::span<const float>> sources;
+  std::deque<std::vector<float>> copies;
+  for (const auto &[name, arrays] : layout.arrays)
+    for (size_t i = 0; has_state && i < parameters.size(); ++i) {
+      auto source = values[state_key(i, name)];
+      if (std::any_of(targets.begin(), targets.end(),
+                      [&](std::span<const float> target) { return detail::overlaps(source, target); }))
+        source = copies.emplace_back(source.begin(), source.end());
+      sources.push_back(source);
     }
-  return {values[group_key + "lr"][0], steps};
+  for (size_t t = 0; t < targets.size(); ++t)
+    if (has_state)
+      std::copy(sources[t].begin(), sources[t].end(), targets[t].begin());
+    else
+      std::fill(targets[t].begin(), targets[t].end(), 0.0f);
+  return {lr, steps};
 }
 
 OptimizerLayout sgd_layout(float momentum, float weight_decay, bool nesterov,
@@ -1326,10 +1349,7 @@ struct Adam::State : detail::BuiltinState {
   }
   void on_prepare() override {
     BuiltinState::on_prepare();
-    if (!updating()) return;
-    if (updates == std::numeric_limits<int>::max())
-      throw std::overflow_error("Adam: step count overflow");
-    correct(updates + 1);
+    if (updating()) correct(updates + 1);
   }
   void on_rollback() noexcept override { correct(updates); }
   void on_restore_checkpoint() noexcept override {
@@ -1405,7 +1425,7 @@ void Adam::load_state_dict(const StateDict &dict) {
 
 std::span<float> Adam::lrs() { return state->rates; }
 std::span<const float> Adam::lrs() const { return state->rates; }
-int Adam::steps() const { return static_cast<int>(state->updates); }
+std::int64_t Adam::steps() const { return state->updates; }
 const std::vector<TensorPtr> &Adam::exp_avg() const { return state->m; }
 const std::vector<TensorPtr> &Adam::exp_avg_sq() const { return state->v; }
 

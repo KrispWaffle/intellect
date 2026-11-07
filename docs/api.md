@@ -779,6 +779,10 @@ parameter's position in the optimizer's list:
 | `RMSprop` | `step` (rank 0), `square_avg`; `momentum_buffer` when momentum is nonzero; `grad_avg` when centered | `params`, `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, `centered` (0 or 1) |
 
 `params` is PyTorch's list of parameter indices, `[0, 1, ..., n - 1]` as floats.
+`step` is a float32, as in PyTorch, so it holds update counts exactly up to
+2^24 (16,777,216). A larger count saves rounded to the nearest float32, and
+an optimizer that loads it continues from the rounded count. RMSprop's updates
+do not read the count; Adam's bias corrections do.
 
 A checkpoint is the model's dict and the optimizer's dict:
 
@@ -806,10 +810,14 @@ Where intellect differs from PyTorch:
   not nonnegative integers, and missing or unexpected keys.
 - It restores `lr`, as PyTorch does. The other hyperparameters are compiled
   into the kernels, so a value different from the optimizer's throws
-  `std::invalid_argument` naming the key, where PyTorch overwrites it. Build the
-  optimizer with the saved settings.
+  `std::invalid_argument` naming the key, where PyTorch overwrites it. It
+  checks them before the state keys, so a dict saved with a different
+  `momentum` or `centered` names that setting rather than a buffer it lacks.
+  Build the optimizer with the saved settings.
 - It checks the whole dict before it copies anything into the existing state
-  arrays, so after a throw the state is unchanged.
+  arrays, so after a throw the state is unchanged. A dict may hold the
+  optimizer's own arrays, such as `exp_avg()[1]` under `state.0.exp_avg`; each
+  key loads the value its array held before the call.
 - Both throw `std::logic_error` while gradients are accumulating
   (`microsteps() != 0`). The accumulated sums are not part of the state, as
   PyTorch keeps them in `.grad`; save after the update.

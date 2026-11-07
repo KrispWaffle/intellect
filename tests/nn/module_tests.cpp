@@ -1492,7 +1492,7 @@ void optimizer_load_rejections() {
   rejected(edited(older, [](auto &d) { d["param_groups.0.weight_decay"] = scalar(0.01f); }),
            "a weight decay this Adam lacks");
   rejected(edited(older, [](auto &d) { d["state.1.step"] = scalar(2); }), "unequal step counts");
-  for (float step_count : {2.5f, -1.0f, 3e9f})
+  for (float step_count : {2.5f, -1.0f, 0x1p63f, std::numeric_limits<float>::infinity()})
     rejected(edited(older, [&](auto &d) {
                for (int i = 0; i < 4; ++i) d["state." + std::to_string(i) + ".step"] = scalar(step_count);
              }),
@@ -1508,6 +1508,12 @@ void optimizer_load_rejections() {
   check(adam.lr == 0.5f && adam.steps() == 1, "load_state_dict restores lr and the step count");
   same_dicts(edited(older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); }), s.optim->state_dict(),
              "load_state_dict restores every state array");
+  const auto large = edited(older, [](auto &d) {
+    for (int i = 0; i < 4; ++i) d["state." + std::to_string(i) + ".step"] = scalar(0x1p32f);
+  });
+  s.optim->load_state_dict(large);
+  check(adam.steps() == std::int64_t{1} << 32, "a step count above INT_MAX loads");
+  same_dicts(large, s.optim->state_dict(), "a step count above INT_MAX saves as it loaded");
 
   auto empty = before;
   std::erase_if(empty, [](const auto &entry) { return entry.first.starts_with("state."); });
@@ -1573,6 +1579,62 @@ void optimizer_load_rejections() {
   r.optim->load_state_dict(rmsprop_empty);
   same_dicts(make(configs()[5], r.model->parameters())->state_dict(), r.optim->state_dict(),
              "a dict without state loads RMSprop as fresh state: step 0 and zero buffers");
+}
+
+void fill(const TensorPtr &array, float value) {
+  std::fill(array->values().begin(), array->values().end(), value);
+}
+
+void optimizer_loads_its_own_arrays() {
+  auto p = tensor({2}, {1, 2}), q = tensor({2}, {3, 4}), r = scalar(5);
+  nn::RMSprop rms({p, q, r}, 0.01f, 0.99f, 1e-8f, 0.0f, 0.9f, true);
+  const std::vector<std::pair<std::string, const std::vector<TensorPtr> *>> arrays{
+      {"square_avg", &rms.square_avg()}, {"momentum_buffer", &rms.momentum_buffer()}, {"grad_avg", &rms.grad_avg()}};
+  for (size_t a = 0; a < arrays.size(); ++a)
+    for (size_t i = 0; i < 3; ++i)
+      fill((*arrays[a].second)[i], 10.0f * a + i);
+  auto dict = rms.state_dict();
+  for (const auto &[name, live] : arrays) {
+    dict["state.0." + name] = (*live)[1];
+    dict["state.1." + name] = (*live)[0];
+  }
+  dict["param_groups.0.lr"] = rms.square_avg()[2];
+  dict["state.2.square_avg"] = scalar(7);
+  rms.load_state_dict(dict);
+  for (size_t a = 0; a < arrays.size(); ++a) {
+    const float zero = 10.0f * a, one = zero + 1;
+    same_bits((*arrays[a].second)[0]->values(), std::vector<float>{one, one},
+              "RMSprop loads parameter 1's live " + arrays[a].first + " into parameter 0");
+    same_bits((*arrays[a].second)[1]->values(), std::vector<float>{zero, zero},
+              "RMSprop loads parameter 0's live " + arrays[a].first + " into parameter 1");
+  }
+  check(rms.lr == 2.0f, "an lr entry that is a state array loads the value it held before the call");
+  same_bits(rms.square_avg()[2]->values(), std::vector<float>{7}, "the state array behind that lr entry loads");
+
+  nn::Adam adam({p, q});
+  fill(adam.exp_avg()[0], 4);
+  fill(adam.exp_avg()[1], 9);
+  auto adam_dict = adam.state_dict();
+  adam_dict["state.0.exp_avg"] = adam.exp_avg()[1];
+  adam_dict["state.1.exp_avg"] = adam.exp_avg()[0];
+  adam.load_state_dict(adam_dict);
+  same_bits(adam.exp_avg()[0]->values(), std::vector<float>{9, 9}, "Adam swaps its live exp_avg arrays");
+  same_bits(adam.exp_avg()[1]->values(), std::vector<float>{4, 4}, "Adam swaps its live exp_avg arrays back");
+}
+
+void optimizer_load_names_the_setting() {
+  auto p = tensor({2}, {1, 2});
+  auto names = [](nn::Optimizer &into, const nn::StateDict &dict, const std::string &key, const std::string &what) {
+    rejects_exactly<std::invalid_argument>([&] { into.load_state_dict(dict); }, what,
+                                           "Optimizer::load_state_dict: param_groups.0." + key + " is ");
+  };
+  nn::RMSprop plain({p}), momentum({p}, 0.01f, 0.99f, 1e-8f, 0.0f, 0.9f),
+      both({p}, 0.01f, 0.99f, 1e-8f, 0.0f, 0.9f, true);
+  names(both, plain.state_dict(), "centered", "a plain RMSprop dict into centered RMSprop with momentum");
+  names(momentum, plain.state_dict(), "momentum", "a plain RMSprop dict into RMSprop with momentum");
+  names(plain, both.state_dict(), "centered", "a centered RMSprop dict with momentum into plain RMSprop");
+  nn::SGD sgd({p}, 0.1f), sgd_momentum({p}, 0.1f, 0.9f);
+  names(sgd, sgd_momentum.state_dict(), "momentum", "an SGD dict with momentum into SGD without it");
 }
 
 class Plain : public nn::Optimizer {
@@ -1923,6 +1985,8 @@ int main(int argc, char **argv) {
     load_swaps_shared_storage();
     optimizer_dict_format();
     optimizer_load_rejections();
+    optimizer_loads_its_own_arrays();
+    optimizer_load_names_the_setting();
     optimizer_state_dict_timing();
     resume_host_exactly();
     resume_resident_exactly();
