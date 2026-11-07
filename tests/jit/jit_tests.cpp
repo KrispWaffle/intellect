@@ -83,19 +83,6 @@ void backend(genType type, const JitOptions &opts) {
   equal(wide.run(), expected);
 }
 
-std::vector<float> pattern(size_t n, unsigned salt) {
-  std::vector<float> v(n);
-  for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
-  return v;
-}
-
-std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &g) {
-  std::vector<std::pair<std::string, size_t>> names;
-  for (size_t s = 0; s < g.cpu_stages.size(); ++s)
-    names.emplace_back(stage_name(g.kernel_name, s), g.cpu_stages[s].output_numel);
-  return names;
-}
-
 struct ParallelCase {
   std::string name;
   std::shared_ptr<Tensor> graph;

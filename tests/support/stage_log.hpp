@@ -15,7 +15,24 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+// n deterministic test values in [-5.5, 6.35) that vary with salt.
+inline std::vector<float> pattern(size_t n, unsigned salt) {
+  std::vector<float> v(n);
+  for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
+  return v;
+}
+
+// k's stage functions with their output counts, in execution order, as
+// check_stage_log takes them.
+inline std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &k) {
+  std::vector<std::pair<std::string, size_t>> names;
+  for (size_t s = 0; s < k.cpu_stages.size(); ++s)
+    names.emplace_back(stage_name(k.kernel_name, s), k.cpu_stages[s].output_numel);
+  return names;
+}
 
 struct StageCall {
   std::string name;

@@ -250,11 +250,6 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
-std::vector<float> pattern(size_t n, unsigned salt) {
-  std::vector<float> v(n);
-  for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
-  return v;
-}
 // Program stages split across threads like JitKernel stages, with the same bits.
 void parallel_stages() {
   auto x = tensor({128, 300}, pattern(128 * 300, 3));
@@ -268,9 +263,7 @@ void parallel_stages() {
   std::vector<std::pair<std::string, size_t>> names;
   for (auto &stage : logged.stages) {
     log_stages(stage.kernel, log);
-    for (size_t s = 0; s < stage.kernel.cpu_stages.size(); ++s)
-      names.emplace_back(stage_name(stage.kernel.kernel_name, s),
-                         stage.kernel.cpu_stages[s].output_numel);
+    for (auto &name : stage_names(stage.kernel)) names.push_back(std::move(name));
   }
   auto results = [&](const ProgramPlan &p, unsigned threads) {
     set_cpu_threads(threads);
