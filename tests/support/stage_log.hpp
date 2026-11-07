@@ -60,7 +60,7 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
   // outputs entered while only the waiting call had entered its run.
   std::string head =
       "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
-      "static unsigned long stage_log_clock;\nstatic int stage_log_threads;\n"
+      "static unsigned long stage_log_clock;\nstatic int stage_log_threads, stage_log_lock;\n"
       "static _Thread_local int stage_log_thread;\n"
       "static void stage_log_wait(unsigned long long *entered, unsigned long long alone,\n"
       "                           int seconds, const char *name) {\n"
@@ -98,11 +98,15 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
               "    stage_log_wait(&" + entered + ", before / " + n + " * " + n + " + end, " +
               std::to_string(rendezvous_seconds) + ", \"" + name + "\");\n";
     }
+    // Windows' C runtime appends by seeking to the end and then writing, so
+    // appends from several threads at once overwrite each other's lines.
     tail += "  " + inner + "(" + args + "begin, end);\n"
             "  unsigned long stop = __atomic_fetch_add(&stage_log_clock, 1, __ATOMIC_SEQ_CST);\n"
+            "  while (__atomic_exchange_n(&stage_log_lock, 1, __ATOMIC_ACQUIRE)) {}\n"
             "  FILE *f = fopen(\"" + path + "\", \"a\");\n"
             "  fprintf(f, \"" + name + " %d %d %d %lu %lu\\n\", begin, end, stage_log_thread, start, stop);\n"
-            "  fclose(f);\n}\n";
+            "  fclose(f);\n"
+            "  __atomic_store_n(&stage_log_lock, 0, __ATOMIC_RELEASE);\n}\n";
   }
   k.source = head + k.source + tail;
 }
