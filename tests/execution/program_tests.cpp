@@ -1,5 +1,7 @@
 #include "runtime/program.hpp"
+#include "frontend/nn.hpp"
 #include "support/check.hpp"
+#include "support/stage_log.hpp"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -248,6 +250,53 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
+std::vector<float> pattern(size_t n, unsigned salt) {
+  std::vector<float> v(n);
+  for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
+  return v;
+}
+// Program stages split across threads like JitKernel stages, with the same bits.
+void parallel_stages() {
+  auto x = tensor({128, 300}, pattern(128 * 300, 3));
+  auto a = tensor({90, 70}, pattern(90 * 70, 5)), b = tensor({70, 80}, pattern(70 * 80, 7));
+  auto plan = plan_program({nn::softmax(x, 1), matmul(a, b) + tensor({80}, pattern(80, 11)),
+                            sum(x)},
+                           generate_options(options));
+  // Beside the work root, which the suite checks is left empty.
+  const auto log = fs::absolute(options.native.work_root).parent_path() / "program-stage-log.txt";
+  auto logged = plan;
+  std::vector<std::pair<std::string, size_t>> names;
+  for (auto &stage : logged.stages) {
+    log_stages(stage.kernel, log);
+    for (size_t s = 0; s < stage.kernel.cpu_stages.size(); ++s)
+      names.emplace_back(cpu_stage_name(stage.kernel.kernel_name, s),
+                         stage.kernel.cpu_stages[s].output_numel);
+  }
+  auto results = [&](const ProgramPlan &p, unsigned threads) {
+    set_cpu_threads(threads);
+    ProgramExecutor program(p, options);
+    upload_inputs(program);
+    fs::remove(log);
+    program.run();
+    std::vector<std::vector<float>> values;
+    for (auto id : p.results) values.push_back(read(program, id));
+    return values;
+  };
+  const auto serial = results(plan, 1);
+  for (const auto &[p, threads] : {std::pair{&plan, 8u}, {&logged, 8u}, {&logged, 1u}}) {
+    const auto values = results(*p, threads);
+    for (size_t r = 0; r < values.size(); ++r)
+      same(values[r], serial[r], "program result " + std::to_string(r) + " on " +
+                                     std::to_string(threads) + " threads");
+  }
+  check(check_stage_log(read_stage_log(log), names, "one thread").ranges == 1,
+        "one thread runs each program stage whole");
+  results(logged, 8);
+  check(check_stage_log(read_stage_log(log), names, "eight threads").ranges >= 2,
+        "a large program stage runs as several ranges");
+  fs::remove(log);
+  set_cpu_threads(0);
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -260,6 +309,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); combined_module();
+    parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;

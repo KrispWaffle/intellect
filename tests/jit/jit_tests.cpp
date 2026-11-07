@@ -2,6 +2,8 @@
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include "support/reference.hpp"
+#include "support/stage_log.hpp"
+#include "frontend/nn.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -10,8 +12,10 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 
 namespace fs = std::filesystem;
@@ -78,6 +82,173 @@ void backend(genType type, const JitOptions &opts) {
   check(wide.generated().bindings.size() > 7, "pointer-table arity");
   equal(wide.run(), expected);
 }
+
+std::vector<float> pattern(size_t n, unsigned salt) {
+  std::vector<float> v(n);
+  for (size_t i = 0; i < n; ++i) v[i] = float((i * salt + 7) % 1013) * 0.0117f - 5.5f;
+  return v;
+}
+
+std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &g) {
+  std::vector<std::pair<std::string, size_t>> names;
+  for (size_t s = 0; s < g.cpu_stages.size(); ++s)
+    names.emplace_back(cpu_stage_name(g.kernel_name, s), g.cpu_stages[s].output_numel);
+  return names;
+}
+
+struct ParallelCase {
+  std::string name;
+  std::shared_ptr<Tensor> graph;
+  std::optional<HostTensor> reference; // exact unless tolerance > 0
+  float tolerance = 0;
+  bool splits = true; // some stage is large enough to run as several ranges
+};
+
+std::vector<ParallelCase> parallel_cases() {
+  std::vector<ParallelCase> cases;
+  auto matmul_case = [&](std::string name, int m, int k, int n) {
+    HostTensor a{{m, k}, pattern(size_t(m) * k, 3)}, b{{k, n}, pattern(size_t(k) * n, 5)};
+    cases.push_back({name, matmul(tensor(a.shape, a.values), tensor(b.shape, b.values)),
+                     host_matmul(a, b)});
+  };
+  matmul_case("matmul", 96, 80, 72);
+  matmul_case("matmul below block thresholds", 100, 30, 90);
+  matmul_case("matmul in 4-output blocks", 70, 64, 37);
+  matmul_case("matmul in 8-output blocks", 41, 256, 520);
+  {
+    HostTensor x{{64, 96}, pattern(64 * 96, 11)}, w{{96, 80}, pattern(96 * 80, 13)},
+        bias{{80}, pattern(80, 17)};
+    auto ref = host_binary('+', host_matmul(x, w), bias);
+    for (auto &v : ref.values) v = v > 0 ? v : 0.0f;
+    cases.push_back({"bias and relu", relu(matmul(tensor(x.shape, x.values), tensor(w.shape, w.values)) +
+                                           tensor(bias.shape, bias.values)),
+                     ref});
+  }
+  {
+    HostTensor x{{256, 512}, pattern(256 * 512, 19)};
+    cases.push_back({"softmax", nn::softmax(tensor(x.shape, x.values), 1), host_softmax(x, 1, false),
+                     1e-6f});
+  }
+  cases.push_back({"layer norm",
+                   nn::layer_norm(tensor({256, 384}, pattern(256 * 384, 23)), {384},
+                                  tensor({384}, pattern(384, 29)), tensor({384}, pattern(384, 31))),
+                   std::nullopt});
+  {
+    HostTensor x{{200000}, pattern(200000, 37)};
+    cases.push_back({"sum to one output", sum(tensor(x.shape, x.values)),
+                     host_reduce_all(x, ReduceKind::Sum), 0, false});
+  }
+  {
+    HostTensor table{{2000, 48}, pattern(2000 * 48, 41)}, ids{{700}, {}};
+    for (int i = 0; i < 700; ++i)
+      ids.values.push_back(i % 97 == 5 ? -1.0f : i % 89 == 3 ? 2000.5f : float((i * 53) % 2000));
+    cases.push_back({"gather", gather(tensor(table.shape, table.values), tensor(ids.shape, ids.values)),
+                     host_gather(table, ids, 0)});
+  }
+  {
+    HostTensor table{{300, 32}, std::vector<float>(300 * 32, 0.0f)}, ids{{400}, {}},
+        values{{400, 32}, pattern(400 * 32, 43)};
+    for (int i = 0; i < 400; ++i) ids.values.push_back(float((i * 7) % 300));
+    cases.push_back({"scatter_add",
+                     scatter_add(tensor(table.shape, table.values), tensor(ids.shape, ids.values),
+                                 tensor(values.shape, values.values)),
+                     host_scatter(table, ids, values, 0, true)});
+  }
+  {
+    HostTensor x{{300, 400}, pattern(300 * 400, 47)};
+    cases.push_back({"random draws", tensor(x.shape, x.values) +
+                                         stateless_uniform(tensor({1}, {0.625f}), x.shape, 3),
+                     host_binary('+', x, host_uniform(0.625f, 3, x.shape))});
+  }
+  return cases;
+}
+
+// Splitting stages across threads leaves each output's arithmetic alone, so
+// every schedule gives the bits of a single-threaded run. The stage log shows
+// that the large stages really ran as several ranges.
+void parallel_kernels(const JitOptions &opts, const fs::path &root) {
+  const auto log = root / "stage-log.txt";
+  for (const auto &c : parallel_cases()) {
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      GenerateOptions go;
+      go.schedule = mode;
+      const auto g = generate(c.graph, go);
+      const std::string tag = c.name + "/" + std::to_string(static_cast<int>(mode));
+      auto k = JitKernel::compile(g, opts);
+      set_cpu_threads(1);
+      const auto serial = run_poisoned(k, tag + " on one thread");
+      set_cpu_threads(8);
+      equal(run_poisoned(k, tag + " on eight threads"), serial);
+      if (c.reference) {
+        check(c.reference->values.size() == serial.size(), tag + ": reference size");
+        for (size_t i = 0; i < serial.size(); ++i)
+          check(host_matches(serial[i], c.reference->values[i], c.tolerance),
+                tag + ": host reference at " + std::to_string(i));
+      }
+      if (mode != ScheduleMode::Default) continue;
+      auto logged = g;
+      log_stages(logged, log);
+      auto observed = JitKernel::compile(logged, opts);
+      for (unsigned threads : {8u, 1u}) {
+        set_cpu_threads(threads);
+        fs::remove(log);
+        equal(observed.run(), serial);
+        auto split = check_stage_log(read_stage_log(log), stage_names(g), tag);
+        if (threads == 1 || !c.splits)
+          check(split.ranges == 1 && split.threads == 1, tag + ": runs whole on one thread");
+        else
+          check(split.ranges >= 2, tag + ": a large stage runs as several ranges");
+      }
+    }
+  }
+  set_cpu_threads(0);
+  check(cpu_threads() == std::max(1u, std::thread::hardware_concurrency()),
+        "0 restores the hardware thread count");
+
+  // With several threads allowed, more than one thread runs a large stage.
+  auto big = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
+                             tensor({192, 192}, pattern(192 * 192, 5))));
+  log_stages(big, log);
+  auto k = JitKernel::compile(big, opts);
+  set_cpu_threads(4);
+  fs::remove(log);
+  k.run();
+  const auto calls = read_stage_log(log);
+  check(check_stage_log(calls, stage_names(big), "large stage").threads >= 2,
+        "a large stage runs on several threads");
+  // Kernels called from several threads at once. One caller holds the workers
+  // and the others run their stages alone, all with the single-threaded bits.
+  {
+    auto plain = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
+                                 tensor({192, 192}, pattern(192 * 192, 5))));
+    std::vector<JitKernel> kernels;
+    for (int i = 0; i < 4; ++i) kernels.push_back(JitKernel::compile(plain, opts));
+    set_cpu_threads(1);
+    const auto expected = kernels[0].run();
+    set_cpu_threads(8);
+    std::vector<std::vector<float>> results(kernels.size());
+    {
+      std::vector<std::jthread> callers;
+      for (size_t i = 0; i < kernels.size(); ++i)
+        callers.emplace_back([&, i] {
+          for (int run = 0; run < 10; ++run) results[i] = kernels[i].run();
+        });
+    }
+    for (const auto &r : results) equal(r, expected);
+  }
+  // The log check rejects a missing range and a stage that overlaps the next.
+  auto missing = calls;
+  missing.pop_back();
+  rejects([&] { check_stage_log(missing, stage_names(big), "missing range"); }, "missing range");
+  auto two = stage_names(big);
+  two.emplace_back("second", calls.size());
+  auto overlapping = calls;
+  for (int i = 0; i < static_cast<int>(calls.size()); ++i)
+    overlapping.push_back({"second", i, i + 1, 1, 0, 1});
+  rejects([&] { check_stage_log(overlapping, two, "overlap"); }, "stage overlapping the previous one");
+  set_cpu_threads(0);
+  fs::remove(log);
+}
 }
 
 int main(int argc, char **argv) {
@@ -104,6 +275,7 @@ int main(int argc, char **argv) {
     check(entries(opts.work_root)==0, "work root initially clean");
     backend(genType::C, opts);
     backend(genType::ASM, opts);
+    parallel_kernels(opts, root);
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");
     check(entries(opts.work_root)==0, "backend module unload cleanup");

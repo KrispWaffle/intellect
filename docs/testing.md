@@ -241,7 +241,15 @@ that the helpers reject bad registrations and set the documented properties.
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
   sleeper stands in for a compiler that never exits), and the configured
-  default compilers.
+  default compilers. It also runs representative kernels in every schedule on
+  one and on eight CPU threads, which must give the same bits and match host
+  references, including from several calling threads at once.
+  `tests/support/stage_log.hpp` wraps each stage function so every call logs
+  its range, thread and start and stop ticks. The log shows that large stages
+  ran as several ranges, that each stage's ranges covered its outputs once, and
+  that each stage finished before the next began. `execution.program` checks
+  the same for a CPU program, and `nn` checks that training steps give the same
+  bits on one and eight threads.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module

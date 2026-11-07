@@ -1,0 +1,116 @@
+#ifndef INTELLECT_TESTS_STAGE_LOG_HPP
+#define INTELLECT_TESTS_STAGE_LOG_HPP
+
+// Observes how the native runtime calls a C kernel's stage functions, from
+// inside the kernel. log_stages wraps each stage function so every call
+// appends one line, "name begin end thread start stop", to a file. Threads are
+// numbered in first-call order, and start and stop are ticks of one counter
+// that every logged call in the module shares. Needs a GCC-compatible JIT
+// compiler for __atomic builtins and _Thread_local.
+#include "compiler/kernel.hpp"
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct StageCall {
+  std::string name;
+  int begin, end, thread;
+  unsigned long start, stop;
+};
+
+inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log) {
+  const std::string path = log.generic_string();
+  if (k.backend != genType::C || path.find_first_of("\"\\") != std::string::npos)
+    throw std::invalid_argument("log_stages needs C source and a plain log path");
+  std::string params, args;
+  for (size_t i = 0; i < k.bindings.size(); ++i) {
+    params += "float *a" + std::to_string(i) + ", ";
+    args += "a" + std::to_string(i) + ", ";
+  }
+  // Several logged kernels may share one translation unit in a program module.
+  std::string head = "#include <stdio.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
+                     "static unsigned long stage_log_clock;\nstatic int stage_log_threads;\n"
+                     "static _Thread_local int stage_log_thread;\n#endif\n";
+  std::string tail;
+  for (size_t s = 0; s < k.cpu_stages.size(); ++s) {
+    const std::string name = cpu_stage_name(k.kernel_name, s), inner = name + "_logged";
+    const auto at = k.source.find("void " + name + "(");
+    if (at == std::string::npos)
+      throw std::invalid_argument("log_stages: no definition of " + name);
+    k.source.replace(at, 5 + name.size(), "static void " + inner);
+    head += "void " + name + "(" + params + "int, int);\n";
+    tail += "void " + name + "(" + params + "int begin, int end) {\n"
+            "  unsigned long start = __atomic_fetch_add(&stage_log_clock, 1, __ATOMIC_SEQ_CST);\n"
+            "  if (!stage_log_thread)\n"
+            "    stage_log_thread = __atomic_add_fetch(&stage_log_threads, 1, __ATOMIC_SEQ_CST);\n"
+            "  " + inner + "(" + args + "begin, end);\n"
+            "  unsigned long stop = __atomic_fetch_add(&stage_log_clock, 1, __ATOMIC_SEQ_CST);\n"
+            "  FILE *f = fopen(\"" + path + "\", \"a\");\n"
+            "  fprintf(f, \"" + name + " %d %d %d %lu %lu\\n\", begin, end, stage_log_thread, start, stop);\n"
+            "  fclose(f);\n}\n";
+  }
+  k.source = head + k.source + tail;
+}
+
+inline std::vector<StageCall> read_stage_log(const std::filesystem::path &log) {
+  std::vector<StageCall> calls;
+  std::ifstream in(log);
+  for (StageCall c; in >> c.name >> c.begin >> c.end >> c.thread >> c.start >> c.stop;)
+    calls.push_back(c);
+  return calls;
+}
+
+struct StageSplit {
+  size_t ranges = 0; // of the stage that used the most
+  size_t threads = 0;
+};
+
+// Throws unless every stage in stages, named with its output count in
+// execution order, ran its outputs exactly once over disjoint ranges, and
+// every range of a stage stopped before any range of the next one started.
+// Reports the widest split any stage used.
+inline StageSplit check_stage_log(const std::vector<StageCall> &calls,
+                                  const std::vector<std::pair<std::string, size_t>> &stages,
+                                  const std::string &what) {
+  StageSplit widest;
+  unsigned long previous_stop = 0;
+  size_t matched = 0;
+  for (const auto &[name, count] : stages) {
+    std::vector<StageCall> ranges;
+    for (const auto &c : calls)
+      if (c.name == name) ranges.push_back(c);
+    matched += ranges.size();
+    std::sort(ranges.begin(), ranges.end(),
+              [](const StageCall &a, const StageCall &b) { return a.begin < b.begin; });
+    long covered = 0;
+    std::set<int> threads;
+    unsigned long first_start = ~0ul, last_stop = 0;
+    for (const auto &r : ranges) {
+      if (r.begin != covered || r.end <= r.begin)
+        throw std::runtime_error(what + ": " + name + " ranges do not tile its outputs at " +
+                                 std::to_string(r.begin));
+      covered = r.end;
+      threads.insert(r.thread);
+      first_start = std::min(first_start, r.start);
+      last_stop = std::max(last_stop, r.stop);
+    }
+    if (covered != static_cast<long>(count))
+      throw std::runtime_error(what + ": " + name + " covered " + std::to_string(covered) +
+                               " of " + std::to_string(count) + " outputs");
+    if (first_start < previous_stop)
+      throw std::runtime_error(what + ": " + name + " started before the previous stage finished");
+    previous_stop = last_stop;
+    widest.ranges = std::max(widest.ranges, ranges.size());
+    widest.threads = std::max(widest.threads, threads.size());
+  }
+  if (matched != calls.size())
+    throw std::runtime_error(what + ": log has calls of unlisted stages");
+  return widest;
+}
+
+#endif
