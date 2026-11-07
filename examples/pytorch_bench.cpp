@@ -358,6 +358,8 @@ public:
       std::cout << ']' << std::endl;
       return 0;
     }
+    // PyTorch runs with one intra-op thread, so intellect's CPU kernels do too.
+    set_cpu_threads(1);
     State state;
     state.options = options;
     const auto all = cases();

@@ -77,12 +77,13 @@ intellect_add_test(example.jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY 
     EXPECT_OUTPUT "55 118" PROPERTIES ${cpu_only})
 
 # CPU benchmarks, at smoke sizes. EXPECT_OUTPUT names the line printed after the
-# timed outputs are checked.
+# timed outputs are checked. "2 kernel threads" shows that --kernel-threads
+# reached set_cpu_threads; a 16x16 matmul never splits, and jit checks splits.
 intellect_test_work_dir(matmul_dir examples/matmul-bench-test)
 intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
-    COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
+    COMMAND example_matmul_bench --size 16 --reports 1 --threads 2 --kernel-threads 2
         --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
-    EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
+    EXPECT_OUTPUT "Each call may use 2 kernel threads.*GFLOP/s.*Timed results verified")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
     EXPECT_OUTPUT "GFLOP/s.*Timed results verified")

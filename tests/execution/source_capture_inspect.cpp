@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
   auto input = tensor({2}, {1, 2});
   auto broken = generate(input + tensor(1.f));
   broken.source = "invalid C source";
+  broken.cpu_stages.clear();
   bool compile_failed = false;
   try { JitKernel::compile(std::move(broken)); }
   catch (const std::runtime_error &) { compile_failed = true; }

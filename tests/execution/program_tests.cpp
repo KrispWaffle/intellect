@@ -1,5 +1,7 @@
 #include "runtime/program.hpp"
+#include "frontend/nn.hpp"
 #include "support/check.hpp"
+#include "support/stage_log.hpp"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -224,27 +226,77 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "combined module reuses code with new inputs");
   }
   check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
+  // Every symbol a stage's source defines starts with its kernel name.
+  auto rename = [](GeneratedKernel &kernel, const std::string &name) {
+    check(kernel.source.find("void " + kernel.kernel_name + "(") != std::string::npos,
+          "renamed fixture locates stage definition");
+    for (size_t at = 0; (at = kernel.source.find(kernel.kernel_name, at)) != std::string::npos;
+         at += name.size())
+      kernel.source.replace(at, kernel.kernel_name.size(), name);
+    kernel.kernel_name = name;
+  };
+  {
+    // The program's adapters take args, begin and end, which must not
+    // shadow a stage's entry or be renamed with it.
+    auto named = plan;
+    rename(named.stages[1].kernel, "end");
+    named.stages[1].kernel.cpu_stages.clear();
+    ProgramExecutor program(named, options);
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[1]), {20, 12}, "program stage named end");
+  }
   auto duplicate = plan;
-  auto &renamed = duplicate.stages[1].kernel;
-  const auto definition = renamed.source.find("void " + renamed.kernel_name + "(");
-  check(definition != std::string::npos, "duplicate-name fixture locates stage definition");
-  renamed.source.replace(definition + 5, renamed.kernel_name.size(),
-                         duplicate.stages[0].kernel.kernel_name);
-  renamed.kernel_name = duplicate.stages[0].kernel.kernel_name;
+  rename(duplicate.stages[1].kernel, duplicate.stages[0].kernel.kernel_name);
   {
     ProgramExecutor program(duplicate, options);
     upload_inputs(program); program.run();
     same(read(program, plan.results[0]), {25}, "duplicate stage names retain separate definitions");
     same(read(program, plan.results[1]), {20, 12}, "duplicate stage names preserve producer mapping");
   }
-  auto mismatched = plan;
-  mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
-  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
-                              "metadata-only duplicate name cannot dispatch another stage's code");
-  mismatched = plan;
-  std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
-  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
-                              "metadata-only swapped names cannot dispatch another stage's code");
+  // Without cpu_stages each entry runs whole, but both sources still define
+  // the same stage function names.
+  for (auto &stage : duplicate.stages) stage.kernel.cpu_stages.clear();
+  {
+    ProgramExecutor program(duplicate, options);
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[0]), {25}, "duplicate names without cpu_stages keep their code");
+    same(read(program, plan.results[1]), {20, 12}, "duplicate names without cpu_stages keep their mapping");
+  }
+  // Without cpu_stages the module calls each entry by name and fails to load;
+  // with them, the missing generated entry rejects the kernel before compiling.
+  for (bool listed : {false, true}) {
+    auto rejected = [&](const ProgramPlan &bad, const std::string &what) {
+      if (listed)
+        rejects<std::invalid_argument>([&] { ProgramExecutor program(bad, options); }, what);
+      else
+        rejects<std::runtime_error>([&] { ProgramExecutor program(bad, options); }, what);
+    };
+    auto mismatched = plan;
+    mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
+    if (!listed) mismatched.stages[1].kernel.cpu_stages.clear();
+    rejected(mismatched, "metadata-only duplicate name cannot dispatch another stage's code");
+    mismatched = plan;
+    std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
+    if (!listed)
+      for (auto &stage : mismatched.stages) stage.kernel.cpu_stages.clear();
+    rejected(mismatched, "metadata-only swapped names cannot dispatch another stage's code");
+  }
+  {
+    auto edited = plan;
+    auto &kernel = edited.stages[1].kernel;
+    kernel.source.insert(kernel.source.rfind('}'), "  output[0] = 99.0f;\n");
+    rejects_exactly<std::invalid_argument>([&] { ProgramExecutor program(edited, options); },
+                                           "an edited program entry with cpu_stages", "jit:");
+  }
+  for (int mutation = 0; mutation < 2; ++mutation) {
+    auto bad = plan;
+    auto &stages = bad.stages[1].kernel.cpu_stages;
+    if (mutation == 0) stages.push_back(stages[0]);
+    if (mutation == 1) stages[0].work = std::numeric_limits<double>::quiet_NaN();
+    rejects_exactly<std::invalid_argument>([&] { ProgramExecutor program(bad, options); },
+                                           "malformed program CPU stages " + std::to_string(mutation),
+                                           "jit:");
+  }
   check(fs::is_empty(options.native.work_root), "stage-name failures clean their artifacts");
   plan.stages.back().kernel.source += "\n#error injected_last_stage_compile_failure\n";
   const auto error = rejects<std::runtime_error>([&] { ProgramExecutor bad(plan, options); },
@@ -262,6 +314,46 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
+// Program stages split across threads like JitKernel stages, with the same bits.
+void parallel_stages() {
+  auto x = tensor({128, 300}, pattern(128 * 300, 3));
+  auto a = tensor({90, 70}, pattern(90 * 70, 5)), b = tensor({70, 80}, pattern(70 * 80, 7));
+  auto plan = plan_program({nn::softmax(x, 1), matmul(a, b) + tensor({80}, pattern(80, 11)),
+                            sum(x)},
+                           generate_options(options));
+  // Beside the work root, which the suite checks is left empty.
+  const auto log = fs::absolute(options.native.work_root).parent_path() / "program-stage-log.txt";
+  auto logged = plan;
+  std::vector<std::pair<std::string, size_t>> names;
+  for (auto &stage : logged.stages) {
+    log_stages(stage.kernel, log);
+    for (auto &name : stage_names(stage.kernel)) names.push_back(std::move(name));
+  }
+  auto results = [&](const ProgramPlan &p, unsigned threads) {
+    set_cpu_threads(threads);
+    ProgramExecutor program(p, options);
+    upload_inputs(program);
+    fs::remove(log);
+    program.run();
+    std::vector<std::vector<float>> values;
+    for (auto id : p.results) values.push_back(read(program, id));
+    return values;
+  };
+  const auto serial = results(plan, 1);
+  for (const auto &[p, threads] : {std::pair{&plan, 8u}, {&logged, 8u}, {&logged, 1u}}) {
+    const auto values = results(*p, threads);
+    for (size_t r = 0; r < values.size(); ++r)
+      same(values[r], serial[r], "program result " + std::to_string(r) + " on " +
+                                     std::to_string(threads) + " threads");
+  }
+  check(check_stage_log(read_stage_log(log), names, "one thread").ranges == 1,
+        "one thread runs each program stage whole");
+  results(logged, 8);
+  check(check_stage_log(read_stage_log(log), names, "eight threads").ranges >= 2,
+        "a large program stage runs as several ranges");
+  fs::remove(log);
+  set_cpu_threads(0);
+}
 } // namespace
 int main(int argc, char **argv) {
   try {
@@ -274,6 +366,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); combined_module();
+    parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;

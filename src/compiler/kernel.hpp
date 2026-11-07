@@ -44,8 +44,34 @@ struct KernelLaunch {
   std::uint32_t shared_bytes = 0;
 };
 
+// Name of stage k of a kernel: its C range function or CUDA entry, or the
+// kernel of a program's stage k.
+inline std::string stage_name(const std::string &kernel_name, size_t stage) {
+  return kernel_name + "_stage_" + std::to_string(stage);
+}
+
+// One stage of a C kernel, in execution order. Stage k writes the k-th
+// nonempty scratch or output binding, whose numel n cpu_stage_outputs gives.
+// Its source defines
+//   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
+//                                   int begin, int end)
+// which writes outputs [begin, end) of that binding, for 0 <= begin <= end <= n.
+// Calls on disjoint ranges of one stage may run concurrently. A stage reads
+// earlier stages' scratch, so every range of stage k must finish before stage
+// k + 1 starts.
+struct CpuStage {
+  // Estimated scalar instructions for the whole stage. Each instruction of one
+  // output counts once per trip of its enclosing inner loops, times n.
+  double work;
+};
+
+// The output count n of each C stage, in execution order: the numel of each
+// nonempty scratch or output binding.
+std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings);
+
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).
+// In C source that function calls each stage over its full range.
 // CUDA source qualifies input pointers as const float *__restrict__.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
 // is unnecessary. These buffers must not overlap each other or any input.
@@ -56,7 +82,8 @@ struct GeneratedKernel {
   genType backend;
   X86ABI x86_abi;
   std::vector<BufferBinding> bindings;
-  std::vector<KernelLaunch> launches;
+  std::vector<KernelLaunch> launches; // CUDA only
+  std::vector<CpuStage> cpu_stages;   // C only
   KernelPlan plan;
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };

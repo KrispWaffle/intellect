@@ -260,6 +260,25 @@ For CPU backends, the callable entry has this C signature:
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
+C source also defines one function per stage, which that entry calls in order
+over each stage's full range:
+
+```c
+void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begin, int end);
+```
+
+`k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
+Stage `k` writes the `k`-th scratch or output binding that has elements, and
+`cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
+function writes outputs `[begin, end)` of that binding, for
+`0 <= begin <= end <= n`. Each output's arithmetic does not depend on
+the range, so splitting a stage into disjoint ranges gives the same results as
+one call, apart from unspecified NaN payload bits. Ranges of one stage may run
+concurrently, but every range of a stage must finish before the next stage
+starts, because later stages read earlier stages' scratch. `work` estimates the
+stage's scalar instructions. LLVM IR and assembly define only the entry, and
+their `cpu_stages` is empty.
+
 CUDA emits `__global__` stage entries with the same pointer argument order.
 `k.launches` lists their names and launch dimensions.
 
@@ -314,6 +333,47 @@ that does not overlap active inputs, including borrowed spans. Both allocate
 fresh scratch per call. Do not concurrently execute, mutate inputs or rebind
 the same kernel. Separate kernels may run concurrently. `JitKernel` can be moved but not copied.
 Its destructor unloads the module before removing its work directory.
+
+### CPU threads
+
+A C kernel runs its stages in order. A stage with enough work splits its
+outputs into contiguous ranges, and the calling thread and up to
+`cpu_threads() - 1` worker threads run them. Every range of a stage
+finishes before the next stage starts. Each output's arithmetic is the same on
+any number of threads, so results match a single-threaded run bit for bit, NaN
+payloads aside. `Kernel`, CPU `CompiledFunction`, training steps and resident
+CPU training share this process-wide setting:
+
+```cpp
+set_cpu_threads(4); // the caller and at most 3 workers per stage
+set_cpu_threads(1); // every kernel runs on its caller's thread
+set_cpu_threads(0); // the default: the CPUs this process may run on
+unsigned n = cpu_threads();
+```
+
+The default counts the CPUs in the process's affinity mask, as `taskset` or a
+cpuset sets it; on Linux that is the main thread's mask. On Linux a cgroup v2
+CPU quota, such as `docker --cpus 2.5`, caps it at the quota rounded up to
+whole CPUs. The default is fixed at its first use.
+
+The workers start on first use and stay for the life of the process. They run
+on the process's CPUs even when the thread that starts them is pinned to fewer.
+If the process cannot start another thread, stages split across the workers it
+already has, or run on the caller alone. One stage at a time uses the workers.
+A kernel that finds them busy, for example one called from another thread,
+runs its stage on its own thread. Stages with little work run whole on the
+caller; [CPU threads](performance.md#cpu-threads) gives the rule and its
+measurements. LLVM and assembly kernels always run on the caller's thread.
+
+A C source you supply must define the `cpu_stages` functions its
+`GeneratedKernel` lists, and each must be safe to call concurrently on
+disjoint ranges. `cpu_stages` must be empty or list one stage for each
+scratch or output binding that has elements, each with finite, nonnegative
+`work`; the JIT rejects anything else. With stages listed, the JIT calls the
+stage functions and never the entry, so it also rejects a source that does not
+contain the entry exactly as the C renderer writes it. To run a source whose
+entry you changed, clear `cpu_stages`: the JIT then calls the entry once on
+the caller's thread, as it does for LLVM and assembly.
 
 JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
 library is built with MSVC. C is the default; LLVM needs clang, and assembly

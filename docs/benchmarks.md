@@ -486,9 +486,10 @@ No changes to the library or existing benchmarks are needed.
   Intellect also uses `-fno-fast-math -ffp-contract=off`; the Python report records
   PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
-  Intellect CPU kernels are serial, so PyTorch intra-op/inter-op threads and the
-  BLAS/OpenMP environment are fixed at **one**. This measures latency, unlike
-  `matmul_bench`'s parallel independent-call throughput.
+  Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,
+  and PyTorch intra-op/inter-op threads and the BLAS/OpenMP environment are fixed
+  at one. This measures single-thread latency, unlike `matmul_bench`'s parallel
+  independent-call throughput.
 - Each engine gets the same warmup batches and measured batches. Engine order
   alternates each measured round. `--batch-calls N` (default **10**, range
   1–100000) times **N back-to-back calls inside one timer**, then divides elapsed
@@ -722,6 +723,37 @@ while the main thread prints reports. The benchmark uses the C backend and the J
 Each worker reuses the same inputs for every call. It does not measure peak hardware throughput.
 Use `--compiler FILE` to select a GCC-compatible compiler and `--work-root DIR`
 to change the default artifact directory, `build/matmul-bench-jit`.
+
+`--kernel-threads N` calls `set_cpu_threads(N)`, so each call may split across
+N threads; 0 uses the library's default, every CPU the process may run on. The benchmark
+defaults to 1, so each call runs on its worker's thread and the commands and
+captures above keep measuring independent single-threaded calls. Use
+`--threads 1 --kernel-threads 0` to measure one call split across the machine.
+
+On 2026-11-07 the Intel Core i7-12700 (8 performance cores with two threads
+each, 4 efficiency cores, 20 logical processors) ran Linux 6.8 with the
+`powersave` governor. The library and JIT used GCC 13.3, Release, `Baseline`.
+Each entry is the median of three runs, each the median of five one-second
+reports, with runs alternating between binaries; ranges span the three runs.
+"Before" is the binary built just before CPU threads. Another process held
+about one logical processor throughout.
+
+| Size | Workers | Before | `--kernel-threads 1` | `--kernel-threads 0` |
+|---:|---:|---:|---:|---:|
+| 256 | 1 | 3.87 (3.83-3.87) | 3.81 (3.80-3.83) | 28.06 (27.98-28.08) |
+| 512 | 1 | 2.40 (2.14-2.40) | 2.40 (2.40-2.67) | 22.97 (22.48-23.57) |
+| 256 | 20 | - | 20.81 (20.81-20.88) | 20.91 (20.84-20.98) |
+
+Values are GFLOP/s. A 512 call takes about 0.1 s on one thread, so its
+one-second reports count whole calls and step by about 0.27 GFLOP/s. At 256
+with one kernel thread, the new binary measured 1.5% below the old one, with
+ranges that meet at 3.83. Other single-thread runs of the same matmul that day
+measured 3.64 to 3.99, so this is within run-to-run variation. With 20 workers,
+splitting each call made no measurable difference. Most calls find the workers
+busy and run on their own thread. One split call was faster than
+20 independent calls at 256, probably because the 20 calls each read their own
+inputs while one split call shares them; this was not profiled.
+[CPU threads](performance.md#cpu-threads) explains what limits the split call.
 
 ## Matmul without the JIT
 

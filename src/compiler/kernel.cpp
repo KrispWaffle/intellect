@@ -15,6 +15,14 @@ static BufferBinding make_binding(size_t index, BufferRole role,
           std::move(input)};
 }
 
+std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings) {
+  std::vector<size_t> outputs;
+  for (const auto &b : bindings)
+    if (b.role != BufferRole::Input && b.numel)
+      outputs.push_back(b.numel);
+  return outputs;
+}
+
 GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
                          const GenerateOptions &options) {
   // Same rule the renderers enforce; checked first so bad names fail fast.
@@ -81,9 +89,12 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
     kernel.launches = std::move(code.launches);
     break;
   }
-  case genType::C:
-    kernel.source = generate_c(plan, options.kernel_name);
+  case genType::C: {
+    auto code = generate_c(plan, options.kernel_name);
+    kernel.source = std::move(code.source);
+    kernel.cpu_stages = std::move(code.stages);
     break;
+  }
   case genType::LLVM:
     kernel.source = generate_llvm(plan, options.kernel_name);
     break;

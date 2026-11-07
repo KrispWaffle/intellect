@@ -7,7 +7,8 @@ sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
 reductions. Everything except tree sum/mean keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
-calibrated on one machine. Eligible CPU blocks take priority over bias fusion.
+calibrated on one machine. Every schedule splits large C stages across
+[CPU threads](#cpu-threads). Eligible CPU blocks take priority over bias fusion.
 CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
 for strict sum/mean with one output and small scalar blocks for other strict
@@ -465,8 +466,9 @@ selection. This is not a tree reduction or a reassociated dot product. The nativ
 compiler may vectorize independent outputs without changing those recurrences.
 
 Full blocks use the requested width; remaining outputs use the scalar tail.
-An output smaller than the block is legal and can render exactly the scalar
-source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
+In C, a stage function's blocks start at its range's `begin`, so a range of any
+length gives the same results. An output smaller than the block is legal and
+renders exactly the scalar source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
 batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
 does not accept CPU blocks. Fused CPU blocks are unsupported. To force blocking
 for matmul plus bias, start from `Baseline`, which keeps the matmul and add
@@ -489,15 +491,19 @@ int main() {
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8, 0};
     stage.reason = "explicit 8-output block";
-    generated.source = generate_c(generated.plan, generated.kernel_name);
+    auto code = generate_c(generated.plan, generated.kernel_name);
+    generated.source = std::move(code.source);
+    generated.cpu_stages = std::move(code.stages);
     auto kernel = JitKernel::compile(std::move(generated));
     std::cout << kernel.run().front() << '\n'; // 16
 }
 ```
 
-For LLVM, generate with `genType::LLVM` and call `generate_llvm` instead of
-`generate_c`. Both functions return source text and are declared in
-`render/cstyle.hpp` and `render/llvm.hpp`, also included by `intellect.hpp`.
+`generate_c` returns the source and its CPU stages, which must replace both
+fields. For LLVM, generate with `genType::LLVM` and assign the source text that
+`generate_llvm` returns; LLVM kernels have no CPU stages. The functions are
+declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
+`intellect.hpp`.
 The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
 alone does not. Set `JitOptions::compiler` for an explicit executable path.
 
@@ -505,6 +511,146 @@ To force block4, set `output_block` to 4 in the example. To force unblocked
 execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
+
+## CPU threads
+
+A C kernel runs its stages in order, and a stage with enough work splits its
+outputs across threads ([API](api.md#cpu-threads)). Each range calls the
+stage's generated function with its own `begin` and `end`. Plans, schedules
+and each output's arithmetic do not change, so every schedule keeps its bits.
+LLVM and assembly kernels run whole on the calling thread.
+
+`CpuStage::work` estimates a stage's scalar instructions. It counts each
+instruction of one output once per trip of its inner loops and multiplies by
+the output count. With `T = cpu_threads()`, `src/runtime/cpu_pool.cpp`
+computes, rounding down,
+
+```text
+ranges  = min(outputs, 8 * T, work / 20000)
+threads = min(T, ranges)
+```
+
+and cuts the stage into that many equal contiguous ranges. With fewer than two
+threads the stage runs whole on the caller. The caller and the woken workers claim ranges in
+order from a shared counter, so a thread on a slower core claims fewer of
+them. A woken worker joins the stage only while it is open. The caller closes
+it once every range is claimed, then waits only for workers that joined, so a
+worker that wakes late, from a deep idle state or behind another process,
+delays nothing. One stage at a time uses the workers. A stage that finds them
+busy runs whole on its own thread.
+
+### Measurements
+
+These ran on 2026-11-07 on an Intel Core i7-12700 (8 performance cores with
+two threads each, 4 efficiency cores) under Linux 6.8 with the `powersave`
+governor, GCC 13.3 and a Release build. A sampler of `/proc/stat` recorded
+under 0.3 CPUs of other load during each run unless noted.
+
+One stage of one output per thread, forced to split, measures what a split
+costs. Medians of 7 x 20000 back-to-back runs, and of 400 runs that each
+followed 2 ms of idle:
+
+| Threads | Back to back (us) | After 2 ms idle (us) |
+|---:|---:|---:|
+| 1 | 0.11 | 1.8 |
+| 2 | 0.32 | 3.5 |
+| 4 | 0.70 | 6.8 |
+| 8 | 2.57 | 15.5 |
+| 12 | 5.02 | 24.7 |
+| 16 | 7.05 | 30.9 |
+| 20 | 10.19 | 44.7 |
+
+The idle cores reach C6, whose exit latency this machine reports as 220 us.
+Before the caller stopped waiting for workers that had not joined, a split
+after idle cost 117 to 176 us at any thread count.
+
+One unit of `work` took 0.03 ns (a blocked matmul) to 0.3 ns (`expf`) on one
+thread, about 0.1 ns typically, so a 20000-unit range is a few microseconds.
+The threshold comes from timing real stages at 20 threads against one, back to
+back (median of 200 runs) and after 2 ms of idle (median of 40):
+
+| Stage | Work | 1 thread (us) | 20 threads (us) | After idle, 1 / 20 threads (us) |
+|---|---:|---:|---:|---:|
+| exp, 16384 outputs | 8.2e4 | 24.1 | 23.7 | 85.3 / 139.6 |
+| exp, 65536 outputs | 3.3e5 | 98.7 | 30.1 | 516.5 / 231.0 |
+| exp, 262144 outputs | 1.3e6 | 387.2 | 61.0 | 1245.6 / 366.9 |
+| 32x32 matmul | 3.7e5 | 33.8 | 9.9 | 77.5 / 82.5 |
+| 64x64 matmul | 2.9e6 | 116.5 | 19.5 | 562.9 / 181.1 |
+
+With a threshold of 100000, large stages split less, and the 262144-element
+exp took 87.7 us instead of 61.0. With 5000, the smallest stages split too. A
+24x24 matmul then took 23.2 us on 20 threads against 10.5 on one, and a 16x16
+matmul after idle took 27.2 us against 14.0. Small stages are noisy on this processor. The
+same unsplit 4096-element exp measured 6.2 us in one run and 19.6 in another,
+so differences under 2x at that size are noise. One thread after idle is also
+slower, probably because the `powersave` governor starts the core at a low
+clock; the clock was not sampled in that run.
+
+Eight ranges per thread let threads on fast cores claim more. In two
+interleaved rounds, while another process held one logical processor, one
+range per thread gave a 256 Baseline matmul 12.2 GFLOP/s on 12 threads, and
+eight ranges gave 19.2 and 19.3. At 20 threads, eight ranges also beat one:
+20.4 to 20.5 against 15.8 to 16.2 GFLOP/s for 256 Baseline, 33.5 to 33.8
+against 28.6 for 256 Default, and 16.4 to 16.6 against 14.1 to 14.2 for 512
+Baseline. Two and four ranges per thread fell in between.
+
+A rule that woke one thread per 160000 units of work, with eight ranges each,
+was slower on the transformer below. It took 8.88 ms per large training step
+instead of 7.66, and 0.712 ms per default-size step instead of 0.667.
+
+`cpu_threads()` defaults to the CPUs the process may run on, all 20 here.
+One thread per physical core, 12 here, was not faster. With 6 s of idle before
+each run and the order rotated over three rounds, the medians were, in GFLOP/s:
+
+| Matmul | 8 threads | 12 | 16 | 20 |
+|---|---:|---:|---:|---:|
+| 256 Baseline | 27.35 | 28.24 | 28.20 | 28.78 |
+| 256 Default | 41.02 | 48.48 | 50.10 | 48.84 |
+| 512 Baseline | 19.03 | 20.01 | 21.56 | 22.57 |
+
+Run back to back without the idle gaps, the same counts made 16 and 20 threads
+look up to 28% slower than 12 for 256 Default, because they ran last.
+
+Split across 20 threads, the 256 Baseline matmul runs 7.2 times as fast as on
+one, not 12 or 20 times. Pinning the threads with `taskset` shows why, in
+GFLOP/s:
+
+| Threads pinned to | 256 Baseline | 256 Default |
+|---|---:|---:|
+| One performance core | 3.89 | 5.60 |
+| Both threads of one performance core | 3.60 | 5.77 |
+| One efficiency core | 1.97 | 3.39 |
+| Four efficiency cores | 3.43 | 11.28 |
+| Eight performance cores, one thread each | 28.48 | 41.08 |
+| Eight performance cores, both threads each | 27.28 | 40.91 |
+| One thread per physical core | 27.76 | 49.14 |
+| Every logical processor | 28.82 | 48.93 |
+
+A second thread on a performance core adds nothing to either loop, and the
+efficiency cores add nothing to Baseline. All four together are slower than
+one performance core. The clocks in `scaling_cur_freq` put one busy performance
+core at 4.7 to 4.85 GHz and every performance core at 4.35 to 4.5 GHz with all
+20 threads busy, and the efficiency cores at 3.4 GHz. So the split Baseline
+matmul runs about as fast as eight performance cores at the lower all-core
+clock, and 8 x 0.92 x 3.89 = 28.6 GFLOP/s. Default's blocked loop gains about 8
+GFLOP/s from the efficiency cores. Hardware counters are not readable on this
+machine (`perf_event_paranoid` is 4), so which core resource two threads
+share was not measured.
+
+`examples/transformer` on the CPU, timed in the example's own progress output
+over 400 training steps, so compilation is excluded. Each entry is the median
+of three runs, alternating with the binary built before CPU threads:
+
+| Model | Training step before (ms) | After (ms) |
+|---|---:|---:|
+| Default (context 16, width 32, 2 heads) | 0.806 (0.799-0.808) | 0.667 (0.662-0.692) |
+| Context 64, width 128, 4 heads | 43.52 (43.51-43.54) | 7.66 (7.64-7.69) |
+
+`--inspect` times ten `Kernel::run` calls after one warm-up. For the larger
+model, medians of five runs fell from 15.47 to 3.62 ms for the loss and from
+15.42 to 6.90 ms for the prediction, whose runs ranged from 3.58 to 8.49 ms.
+At the default size those ten calls take about 0.3 ms, and the same binary's
+median moved by 2x between sessions, so they show no measurable difference.
 
 ## CUDA reduction launch selection
 

@@ -5,7 +5,9 @@
 
 int main() {
   auto generated = generate(tensor({1}, {1}) + tensor(1.f));
-  generated.source.insert(generated.source.rfind('}'),
+  // Counts calls of the kernel's one stage function, which ends at the first
+  // top-level brace and, with one output, runs once per execution.
+  generated.source.insert(generated.source.find("\n}\n") + 1,
       "static unsigned calls = 0; output[0] = (float)++calls;\n");
   auto kernel = JitKernel::compile(std::move(generated));
   std::vector<float> output(1);

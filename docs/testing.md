@@ -20,7 +20,7 @@ ctest --preset debug -R '^deep\.'            # by name
 |---|---|---|
 | `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
-| `tests/jit/` | Native JIT compilation, loading, timeouts | `jit` |
+| `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
 | `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout and profile ranking | `viz`, `viz.layout`, `viz.profile` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
@@ -229,7 +229,9 @@ that the helpers reject bad registrations and set the documented properties.
   `sin` or `cos` match a float64 reference within `1e-6 * max(1, |reference|)`
   instead, with NaN and infinities still exact, because each math library rounds
   those functions its own way; the assembly groups check that the assembly backend rejects them
-  with an error naming the C and LLVM backends. It checks output bounds and
+  with an error naming the C and LLVM backends. The `c` group also calls each
+  stage function over three uneven ranges, last range first, and requires the
+  same bits as the whole-kernel call (any NaN matches NaN). It checks output bounds and
   unchanged inputs, calls empty kernels with NULL buffers, and checks
   callee-saved registers and the stack pointer through a raw ABI harness for
   assembly. `unit` writes each driver's check count to `driver-checks.txt`,
@@ -239,7 +241,27 @@ that the helpers reject bad registrations and set the documented properties.
   compiled and run from C and assembly.
 - `jit`: native compilation and loading, compiler failures and timeouts (the
   sleeper stands in for a compiler that never exits), and the configured
-  default compilers.
+  default compilers. It also runs representative kernels in every schedule on
+  one and on eight CPU threads, which must give the same bits and match host
+  references, including from several calling threads at once.
+  `tests/support/stage_log.hpp` wraps each stage function so every call logs
+  its range, thread and start and stop ticks. The log shows that large stages
+  ran as several ranges, that each stage's ranges covered its outputs once, and
+  that each stage finished before the next began. To show that a large stage
+  ran on several threads without depending on how fast workers wake, the
+  wrapper can make a split stage's first range wait, up to 60 s, until a
+  second thread enters the stage. `execution.program` checks the same for a
+  CPU program, and `nn` checks that training steps give the same bits on one
+  and eight threads.
+- `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
+  start, a kernel whose stages split still runs twice on eight CPU threads with
+  the bits of one thread. The same wait, with a 1 s limit, times out there and
+  the stage shows one thread. It skips with 77 off Linux and when threads still
+  start, as they do for root.
+- `jit.cpu_affinity`: a process restricted to one CPU defaults to one CPU
+  thread, and the worker that a caller pinned to one CPU starts runs on the
+  process's two CPUs. It runs on Linux and Windows, and skips with 77
+  elsewhere and on a single CPU.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module

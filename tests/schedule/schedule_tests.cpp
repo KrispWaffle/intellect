@@ -518,7 +518,7 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
   size_t numel = static_cast<size_t>(checked_numel(st.value->shape));
   for (size_t i = 0; i < after.size(); ++i) {
     const auto &l = after[i], &old = i == j ? l : before[i];
-    check(l.entry_name == cuda_stage_name("matrix", i) && l.output_numel == old.output_numel &&
+    check(l.entry_name == stage_name("matrix", i) && l.output_numel == old.output_numel &&
           l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
           what + " launch identity " + std::to_string(i));
     if (i != j) {

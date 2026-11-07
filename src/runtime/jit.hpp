@@ -10,6 +10,15 @@
 #include <span>
 #include <vector>
 
+// Threads, the calling thread included, that may split one stage of a C
+// kernel run by JitKernel, Kernel or a CPU program. Process-wide; 0 restores
+// the default, the CPUs the process may run on: its affinity mask (on Linux,
+// the main thread's), capped on Linux by a cgroup v2 CPU quota. 1 runs every
+// kernel on its caller's thread. Results do not depend on the count, apart
+// from NaN payloads.
+void set_cpu_threads(unsigned threads);
+unsigned cpu_threads();
+
 struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
   // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.

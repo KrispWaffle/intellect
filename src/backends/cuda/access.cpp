@@ -92,7 +92,7 @@ bool validate_metadata(const GeneratedKernel &k) {
   bool first = true;
   for (size_t i = 0; i < k.launches.size(); ++i) {
     const auto &l = k.launches[i];
-    if (l.entry_name != cuda_stage_name(k.kernel_name, i) ||
+    if (l.entry_name != stage_name(k.kernel_name, i) ||
         l.destination_buffer >= k.bindings.size())
       reject("invalid stage entry or destination");
     auto d = l.destination_buffer;
@@ -440,7 +440,7 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto p = std::make_unique<Impl>();
   p->allocate(f.bindings, &code.launches, reuse_scratch);
   GeneratedKernel generated{std::move(code.source), name, genType::CUDA, f.x86_abi,
-                            f.bindings, std::move(code.launches), std::move(plan)};
+                            f.bindings, std::move(code.launches), {}, std::move(plan)};
   auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
   return {std::move(generated), std::move(access), matches};
 }

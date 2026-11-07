@@ -752,6 +752,49 @@ std::vector<float> training_run(const CompileOptions &options, bool adam) {
   return result;
 }
 
+// Losses and parameters after four steps of an MLP whose stages are large
+// enough to run on several threads, with a dropout mask drawn in the kernel.
+std::vector<float> threaded_training_run(unsigned threads, bool adam, bool resident) {
+  set_cpu_threads(threads);
+  nn::manual_seed(9);
+  auto x = nn::uniform({64, 96}, -1, 1);
+  auto y = nn::uniform({64}, 0, 9.99f);
+  for (auto &label : y->values()) label = std::floor(label);
+  auto w1 = nn::uniform({96, 160}, -0.2f, 0.2f), b1 = nn::uniform({160}, -0.1f, 0.1f);
+  auto w2 = nn::uniform({160, 10}, -0.2f, 0.2f);
+  const std::vector<TensorPtr> parameters{w1, b1, w2};
+  auto hidden = nn::dropout(relu(matmul(x, w1) + b1), 0.25f);
+  auto loss = nn::sparse_categorical_crossentropy(matmul(hidden, w2), y);
+  std::unique_ptr<nn::Optimizer> optimizer;
+  if (adam) optimizer = std::make_unique<nn::Adam>(parameters, 0.01f);
+  else optimizer = std::make_unique<nn::SGD>(parameters, 0.1f, 0.9f);
+  std::vector<float> result;
+  if (resident) {
+    auto step = nn::compile_resident(*optimizer, loss, base_options);
+    for (int i = 0; i < 4; i++) result.push_back(step());
+    step.download_state();
+  } else {
+    auto step = optimizer->compile(loss, base_options);
+    for (int i = 0; i < 4; i++) result.push_back(step());
+  }
+  for (const auto &p : parameters)
+    result.insert(result.end(), p->values().begin(), p->values().end());
+  set_cpu_threads(0);
+  return result;
+}
+
+void threaded_training() {
+  for (auto [adam, resident] : {std::pair{true, false}, {false, true}}) {
+    const auto one = threaded_training_run(1, adam, resident);
+    const auto eight = threaded_training_run(8, adam, resident);
+    bool same = one.size() == eight.size();
+    for (size_t i = 0; same && i < one.size(); i++)
+      same = std::bit_cast<std::uint32_t>(one[i]) == std::bit_cast<std::uint32_t>(eight[i]);
+    check(same, std::string(resident ? "resident " : "") + (adam ? "Adam" : "SGD") +
+                    " steps give the same bits on one and eight threads");
+  }
+}
+
 // C host steps run as one program and LLVM host steps as a kernel per output.
 void host_step_paths(const std::string &clang) {
   CompileOptions llvm = base_options;
@@ -812,6 +855,7 @@ int main(int argc, char **argv) {
     errors();
     autograd();
     nn_module();
+    threaded_training();
   } catch (const std::exception &e) {
     std::printf("FAIL unexpected exception: %s\n", e.what());
     failures++;

@@ -401,6 +401,7 @@ void artifacts() {
   auto mutant = custom;
   mutant.source = "void " + mutant.kernel_name +
                   "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
+  mutant.cpu_stages.clear();
   {
     auto k = Kernel::compile(mutant, for_generated(Backend::C));
     check(k.generated().source == mutant.source, "changed source preserved");
@@ -408,6 +409,7 @@ void artifacts() {
   }
   auto malformed = custom;
   malformed.source = "this is not valid C !!!";
+  malformed.cpu_stages.clear();
   auto diagnostic = rejects_exactly<std::runtime_error>([&] { Kernel::compile(malformed, for_generated(Backend::C)); },
                                                 "malformed source reaches the compiler", "jit:");
   check(diagnostic.find("custom_entry") != std::string::npos && diagnostic.size() > 40,
@@ -598,7 +600,7 @@ void ownership() {
   keep.native.keep_artifacts = true;
   { auto k = Kernel::compile(graph, keep); equal_bits(k.run(), {3, 4, 5}, "kept run"); }
   check(entries(work()) == 1, "keep_artifacts forwarded");
-  auto bad = generated; bad.source = "not C at all !!!";
+  auto bad = generated; bad.source = "not C at all !!!"; bad.cpu_stages.clear();
   auto keep_generated = for_generated(Backend::C);
   keep_generated.native.keep_artifacts = true;
   rejects_exactly<std::runtime_error>([&] { Kernel::compile(bad, keep_generated); }, "kept failed compile", "jit:");

@@ -66,18 +66,54 @@ std::string CodegenC::int_literal(int val) {
 
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
-  KernelInfo info = validate_kernel(lin, kernel_name);
+  KernelInfo info = validate_stages(lin, kernel_name);
   return render(lin, info, kernel_name, {});
 }
 
-std::string generate_c(const KernelPlan &plan, const std::string &kernel_name) {
+// Instructions one output executes, each counted once per trip of its
+// enclosing inner loops.
+static double output_work(const Linearizer &lin, const StageDescriptor &stage) {
+  double work = 0;
+  std::vector<double> trips{1};
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+    const IOp &u = *lin.iops[pos];
+    if (u.op == Op::LOOP && pos != stage.instruction_begin)
+      trips.push_back(trips.back() *
+                      std::max(0, std::get<int>(u.src[0]->arg) - std::get<int>(u.arg)));
+    work += trips.back();
+    if (u.op == Op::ENDLOOP && pos + 1 != stage.instruction_end)
+      trips.pop_back();
+  }
+  return work;
+}
+
+CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::C);
   Linearizer lin;
   lin.linearize(plan);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
-  return codegen.render(lin, info, kernel_name, lowered_stages(plan, lin));
+  CCode code{codegen.render(lin, info, kernel_name, lowered_stages(plan, lin)), {}};
+  // GeneratedKernel keeps no stage sizes: cpu_stage_outputs finds them in the
+  // bindings, so stage k must write the k-th nonempty scratch or output buffer.
+  size_t next = 0;
+  for (size_t b = 0; b < lin.buffer_specs.size(); b++) {
+    const auto numel = static_cast<size_t>(checked_numel(lin.buffer_specs[b].shape));
+    if (lin.buffer_specs[b].role == BufferRole::Input || numel == 0)
+      continue;
+    if (next == lin.stage_specs.size() || lin.stage_specs[next].destination_buffer != b ||
+        lin.stage_specs[next].output_numel != numel)
+      throw std::logic_error("C: stage " + std::to_string(next) +
+                             " does not write the next nonempty scratch or output buffer, " +
+                             std::to_string(b));
+    next++;
+  }
+  if (next != lin.stage_specs.size())
+    throw std::logic_error("C: a stage writes no nonempty scratch or output buffer");
+  for (const auto &stage : lin.stage_specs)
+    code.stages.push_back({output_work(lin, stage) * static_cast<double>(stage.output_numel)});
+  return code;
 }
 
 std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
@@ -86,10 +122,6 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
   reset();
   next_tmp = 0;
 
-  std::vector<bool> used(info.num_globals, false);
-  for (auto &u : lin.iops)
-    if (u->op == Op::LOAD || u->op == Op::STORE)
-      used[std::get<int>(u->src[0]->arg)] = true;
   // Declared, not included, so the source needs no headers.
   for (const auto &f : math_functions)
     if (std::any_of(lin.iops.begin(), lin.iops.end(),
@@ -100,54 +132,77 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
       out << ");\n";
     }
 
-  out << "void " << kernel_name << "(";
-  for (size_t i = 0; i < info.num_globals; i++) {
-    if (i > 0)
-      out << ", ";
-    out << "float *" << param_name(info, i);
+  for (size_t k = 0; k < lin.stage_specs.size(); k++)
+    emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k],
+               k < stages.size() ? stages[k] : nullptr);
+
+  std::vector<size_t> outputs;
+  for (const auto &stage : lin.stage_specs)
+    outputs.push_back(stage.output_numel);
+  out << c_entry_source(kernel_name, info.roles, outputs);
+  return out.str();
+}
+
+std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
+                           const std::vector<size_t> &stage_outputs) {
+  std::string parameters, arguments, body;
+  for (size_t i = 0; i < roles.size(); i++) {
+    const auto name = param_name(roles[i], i);
+    parameters += (i ? ", float *" : "float *") + name;
+    arguments += name + ", ";
+    if (stage_outputs.empty())
+      body += "  (void)" + name + ";\n";
   }
-  out << ") {\n";
+  for (size_t k = 0; k < stage_outputs.size(); k++)
+    body += "  " + stage_name(kernel_name, k) + "(" + arguments + "0, " +
+            std::to_string(stage_outputs[k]) + ");\n";
+  return "void " + kernel_name + "(" + parameters + ") {\n" + body + "}\n";
+}
+
+void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
+                          const std::string &name, const StageDescriptor &spec,
+                          const StagePlan *plan) {
+  std::vector<bool> used(info.num_globals, false);
+  used[spec.destination_buffer] = true;
+  for (size_t b : spec.read_buffers)
+    used[b] = true;
+  out << "void " << name << "(";
+  for (size_t i = 0; i < info.num_globals; i++)
+    out << "float *" << param_name(info, i) << ", ";
+  out << "int begin, int end) {\n";
   indent_level = 1;
-  for (size_t i = 0; i < info.num_globals; i++) {
+  for (size_t i = 0; i < info.num_globals; i++)
     if (!used[i])
       emit("(void)" + param_name(info, i) + ";");
-  }
+  for (const auto &u : spec.external_dependencies)
+    emit_op(info, *u);
 
-  size_t next_stage = 0;
-  for (size_t pos = 0; pos < lin.iops.size(); pos++) {
-    const IOp &u = *lin.iops[pos];
-    int start = u.op == Op::LOOP ? std::get<int>(u.arg) : 0;
-    if (next_stage < stages.size() &&
-        pos == lin.stage_specs[next_stage].instruction_begin) {
-      const auto &spec = lin.stage_specs[next_stage];
-      const StagePlan &stage = *stages[next_stage++];
-      if (stage.schedule.kind == ScheduleKind::CpuOutputBlock) {
-        int numel = static_cast<int>(spec.output_numel);
-        int full = numel / stage.schedule.output_block *
-                   stage.schedule.output_block;
-        if (full)
-          emit_blocks(lin, info, stage, full);
-        // The scalar lowering of the same stage finishes the tail.
-        if (full == numel) {
-          pos = spec.instruction_end - 1;
-          continue;
-        }
-        start = full;
-      }
-    }
-    emit_op(info, u, start);
+  std::string start = "begin";
+  // A range shorter than one block is all tail, so such stages stay scalar.
+  if (plan && plan->schedule.kind == ScheduleKind::CpuOutputBlock &&
+      spec.output_numel >= static_cast<size_t>(plan->schedule.output_block)) {
+    const std::string width = std::to_string(plan->schedule.output_block);
+    emit("int full = begin + (end - begin) / " + width + " * " + width + ";");
+    emit_blocks(lin, info, *plan);
+    // The scalar lowering of the same stage finishes the tail.
+    start = "full";
   }
-
+  const IOp &outer = *spec.outer_loop;
+  const std::string index = "i" + std::to_string(outer.id);
+  val_map[outer.id] = index;
+  emit("for (int " + index + " = " + start + "; " + index + " < end; " + index + "++) {");
+  indent_level++;
+  for (size_t pos = spec.instruction_begin + 1; pos < spec.instruction_end; pos++)
+    emit_op(info, *lin.iops[pos]);
   indent_level = 0;
   emit("}");
-
-  return out.str();
 }
 
 // Each lane owns one output and keeps the scalar schedule's ascending
 // recurrence, seed and rounding; only independent outputs are interleaved.
+// Lanes cover [begin, full) of the stage function's range.
 void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                           const StagePlan &stage, int full) {
+                           const StagePlan &stage) {
   const IOp &compute = *stage.compute;
   const auto layout = contiguous_layout(compute);
   const bool matmul = compute.op == Op::MATMUL;
@@ -182,8 +237,7 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   const std::string inner = int_literal(layout.inner);
   const int width = stage.schedule.output_block;
 
-  emit("for (int q = 0; q < " + int_literal(full) + "; q += " +
-       std::to_string(width) + ") {");
+  emit("for (int q = begin; q < full; q += " + std::to_string(width) + ") {");
   indent_level++;
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j), o = "o" + l;
@@ -249,7 +303,7 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit("}");
 }
 
-void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
+void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   auto val = [&](const IOpPtr &v) { return val_map.at(v->id); };
   std::string id = std::to_string(u.id);
   switch (u.op) {
@@ -270,7 +324,7 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   case Op::LOOP: {
     std::string idx = "i" + id;
     val_map[u.id] = idx;
-    emit("for (int " + idx + " = " + std::to_string(loop_start) +
+    emit("for (int " + idx + " = " + int_literal(std::get<int>(u.arg)) +
          "; " + idx + " < " + val(u.src[0]) + "; " + idx + "++) {");
     indent_level++;
     break;
