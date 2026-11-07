@@ -1,7 +1,6 @@
 #ifndef INTELLECT_CPU_POOL_HPP
 #define INTELLECT_CPU_POOL_HPP
 
-#include "compiler/kernel.hpp"
 #include <cstddef>
 
 // Runs loaded CPU stages on the process's worker threads. Internal to the
@@ -13,10 +12,11 @@ using RangeEntry = void (*)(float **arguments, int begin, int end);
 
 struct LoadedStage {
   RangeEntry entry;
-  CpuStage stage;
+  size_t outputs; // at most INT_MAX
+  double work;    // CpuStage::work
 };
 
-// Runs the stage over [0, output_numel) and returns once every range is done.
+// Runs the stage over [0, outputs) and returns once every range is done.
 // Only one stage at a time uses the workers. A caller that finds them busy
 // runs its stage alone instead of waiting.
 void run(const LoadedStage &, float **arguments);

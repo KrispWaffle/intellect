@@ -558,12 +558,13 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << "    static float full[" << out.numel + 1 << "];\n";
     b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
-    for (size_t j = 0; j < k.cpu_stages.size(); j++) {
+    const auto outputs = cpu_stage_outputs(k.bindings);
+    for (size_t j = 0; j < outputs.size(); j++) {
       const std::string stage = stage_name(name, j);
       g.decls << "void " << stage << "(";
       for (size_t i = 0; i < nargs; i++) g.decls << "float *, ";
       g.decls << "int, int);\n";
-      const size_t n = k.cpu_stages[j].output_numel;
+      const size_t n = outputs[j];
       const size_t cuts[] = {0, n / 3, n - n / 5, n};
       for (size_t piece = 3; piece-- > 0;) {
         b << "    " << stage << "(";

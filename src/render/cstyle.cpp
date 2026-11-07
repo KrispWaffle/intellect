@@ -95,8 +95,8 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
   CCode code{codegen.render(lin, info, kernel_name, lowered_stages(plan, lin)), {}};
-  // Stage k writes the k-th nonempty scratch or output buffer, so the bindings
-  // alone give each stage's outputs.
+  // GeneratedKernel keeps no stage sizes: cpu_stage_outputs finds them in the
+  // bindings, so stage k must write the k-th nonempty scratch or output buffer.
   size_t next = 0;
   for (size_t b = 0; b < lin.buffer_specs.size(); b++) {
     const auto numel = static_cast<size_t>(checked_numel(lin.buffer_specs[b].shape));
@@ -112,8 +112,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   if (next != lin.stage_specs.size())
     throw std::logic_error("C: a stage writes no nonempty scratch or output buffer");
   for (const auto &stage : lin.stage_specs)
-    code.stages.push_back(
-        {stage.output_numel, output_work(lin, stage) * static_cast<double>(stage.output_numel)});
+    code.stages.push_back({output_work(lin, stage) * static_cast<double>(stage.output_numel)});
   return code;
 }
 

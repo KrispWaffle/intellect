@@ -7,6 +7,7 @@
 #include <atomic>
 #include <bit>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -196,19 +197,6 @@ static void validate_kernel(const GeneratedKernel &k) {
       tensor_storage(b, b.input, "retained input");
     else if (b.input)
       reject(name + " must not carry an input Tensor");
-  }
-  if (k.backend != genType::C && !k.cpu_stages.empty())
-    reject(backend_name(k.backend) + " kernels have no CPU stages");
-  for (size_t s = 0; s < k.cpu_stages.size(); s++) {
-    const CpuStage &stage = k.cpu_stages[s];
-    // Ranges are int arguments that index the stage's destination.
-    if (std::none_of(k.bindings.begin(), k.bindings.end(), [&](const BufferBinding &b) {
-          return b.role != BufferRole::Input && b.numel == stage.output_numel;
-        }))
-      reject("CPU stage " + std::to_string(s) + " has " + std::to_string(stage.output_numel) +
-             " outputs, the size of no scratch or output binding");
-    if (!(stage.work >= 0))
-      reject("CPU stage " + std::to_string(s) + " has negative or NaN work");
   }
 }
 
@@ -741,35 +729,64 @@ static ProcessResult run_process(const fs::path &program,
 }
 #endif
 
-// The stages a module runs in order. A kernel that lists no stages (LLVM,
-// assembly, or C source supplied without them) runs whole as one stage with
-// one output, so its entry still runs exactly once.
-static std::vector<CpuStage> loaded_stages(const GeneratedKernel &k) {
-  return k.cpu_stages.empty() ? std::vector<CpuStage>{{1, 0}} : k.cpu_stages;
+namespace {
+// One function of a kernel's source that the module exports an adapter for,
+// in run order.
+struct StageCall {
+  std::string callee;
+  bool ranged; // a stage function; else the whole entry, which takes no range
+  size_t outputs;
+  double work;
+};
+} // namespace
+
+// Checks the kernel's cpu_stages against its bindings and lists the calls that
+// run it. A C kernel that lists its stages runs each stage function over
+// ranges of its outputs. Any other kernel runs its whole entry once, as one
+// call that never splits.
+static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
+  if (k.cpu_stages.empty())
+    return {{k.kernel_name, false, 1, 0}};
+  if (k.backend != genType::C)
+    reject(backend_name(k.backend) + " kernels have no CPU stages");
+  const auto outputs = cpu_stage_outputs(k.bindings);
+  if (k.cpu_stages.size() != outputs.size())
+    reject("kernel lists " + std::to_string(k.cpu_stages.size()) +
+           " CPU stages, but its bindings have " + std::to_string(outputs.size()) +
+           " nonempty scratch or output buffers");
+  std::vector<StageCall> calls;
+  for (size_t s = 0; s < outputs.size(); s++) {
+    const double work = k.cpu_stages[s].work;
+    if (!(std::isfinite(work) && work >= 0))
+      reject("CPU stage " + std::to_string(s) + " has work " + std::to_string(work) +
+             ", not a finite nonnegative estimate");
+    calls.push_back({stage_name(k.kernel_name, s), true, outputs[s], work});
+  }
+  return calls;
 }
 
-// Exports entries[s] as a RangeEntry that calls stage s with the binding
-// pointers, or the whole kernel when it has no range functions.
-static std::string entry_source(const GeneratedKernel &k,
+// Exports entries[s] as a RangeEntry that calls calls[s] with the binding
+// pointers.
+static std::string entry_source(const GeneratedKernel &k, const std::vector<StageCall> &calls,
                                 const std::vector<std::string> &entries) {
-  const bool ranged = !k.cpu_stages.empty();
   std::string pointers, arguments;
   for (size_t i = 0; i < k.bindings.size(); i++) {
     pointers += std::string(i ? ", " : "") + "float *";
     arguments += std::string(i ? ", " : "") + "args[" + std::to_string(i) + "]";
   }
   std::ostringstream out;
-  for (size_t s = 0; s < entries.size(); s++) {
-    const auto callee = ranged ? stage_name(k.kernel_name, s) : k.kernel_name;
-    out << "void " << callee << "(" << pointers << (ranged ? ", int, int" : "") << ");\n"
+  for (size_t s = 0; s < calls.size(); s++) {
+    const auto &call = calls[s];
+    out << "void " << call.callee << "(" << pointers << (call.ranged ? ", int, int" : "")
+        << ");\n"
         << "#if defined(_WIN32)\n"
            "__declspec(dllexport)\n"
            "#elif defined(__GNUC__)\n"
            "__attribute__((visibility(\"default\")))\n"
            "#endif\n"
-        << "void " << entries[s] << "(float **args, int begin, int end) {\n  " << callee << "("
-        << arguments << (ranged ? ", begin, end);\n" : ");\n  (void)begin;\n  (void)end;\n")
-        << "}\n";
+        << "void " << entries[s] << "(float **args, int begin, int end) {\n  " << call.callee
+        << "(" << arguments
+        << (call.ranged ? ", begin, end);\n" : ");\n  (void)begin;\n  (void)end;\n") << "}\n";
   }
   return out.str();
 }
@@ -821,10 +838,12 @@ jit_detail::ProgramModule::ProgramModule(
   if (kernels.empty())
     return;
   std::unordered_set<std::string> symbols;
+  std::vector<std::vector<StageCall>> calls;
   for (const auto *kernel : kernels) {
     if (!kernel || kernel->backend != genType::C || kernel->source.empty())
       reject("program stages require nonempty C source");
     insert_symbols(*kernel, symbols);
+    calls.push_back(stage_calls(*kernel));
   }
   const auto compiler = compiler_path(options, genType::C);
   auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
@@ -838,23 +857,23 @@ jit_detail::ProgramModule::ProgramModule(
   std::string combined;
   std::vector<std::vector<std::string>> entries;
   const auto prefix = "intellect_program_" + random_hex() + "_";
-  for (const auto *kernel : kernels) {
-    const auto base = prefix + std::to_string(entries.size());
+  for (size_t k = 0; k < kernels.size(); k++) {
+    const auto &kernel = *kernels[k];
+    const auto base = prefix + std::to_string(k);
     // Rename every symbol the source defines, so each program stage's entries
     // bind its own code even when generated names repeat. Missing or
     // mismatched definitions must not bind another stage's code.
     std::vector<std::pair<std::string, std::string>> renames{
-        {kernel->kernel_name, unique_symbol(base + "_kernel", symbols)}};
+        {kernel.kernel_name, unique_symbol(base + "_kernel", symbols)}};
+    for (size_t s = 0; s < kernel.cpu_stages.size(); s++)
+      renames.emplace_back(stage_name(kernel.kernel_name, s),
+                           unique_symbol(stage_name(base, s), symbols));
     auto &stage_entries = entries.emplace_back();
-    for (size_t s = 0; s < loaded_stages(*kernel).size(); s++) {
-      if (s < kernel->cpu_stages.size())
-        renames.emplace_back(stage_name(kernel->kernel_name, s),
-                             unique_symbol(stage_name(base, s), symbols));
+    for (size_t s = 0; s < calls[k].size(); s++)
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
-    }
     for (const auto &[from, to] : renames)
       combined += "#define " + from + " " + to + "\n";
-    combined += kernel->source + "\n" + entry_source(*kernel, stage_entries);
+    combined += kernel.source + "\n" + entry_source(kernel, calls[k], stage_entries);
     for (const auto &[from, to] : renames)
       combined += "#undef " + from + "\n";
     combined += "\n";
@@ -878,9 +897,8 @@ jit_detail::ProgramModule::ProgramModule(
   impl->module.load(module);
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
-    const auto stages = loaded_stages(*kernels[k]);
-    for (size_t s = 0; s < stages.size(); s++)
-      loaded.push_back({impl->module.symbol(entries[k][s]), stages[s]});
+    for (size_t s = 0; s < calls[k].size(); s++)
+      loaded.push_back({impl->module.symbol(entries[k][s]), calls[k][s].outputs, calls[k][s].work});
   }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));
@@ -940,6 +958,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
                              std::source_location where) {
   source_capture::Site site(where);
   validate_kernel(kernel);
+  const auto calls = stage_calls(kernel);
   if (options.compile_timeout.count() <= 0)
     reject("compile_timeout must be positive");
   fs::path compiler = jit_detail::compiler_path(options, kernel.backend);
@@ -951,12 +970,11 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   auto impl = std::make_unique<Impl>();
   impl->dir.create(root, options.keep_artifacts);
   const fs::path &dir = impl->dir.path;
-  const auto stages = loaded_stages(kernel);
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
   const auto prefix = "intellect_jit_entry_" + random_hex() + "_";
   std::vector<std::string> entries;
-  for (size_t s = 0; s < stages.size(); s++)
+  for (size_t s = 0; s < calls.size(); s++)
     entries.push_back(unique_symbol(prefix + std::to_string(s), symbols));
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
@@ -966,7 +984,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   fs::path module = dir / (std::string("module") + module_extension());
   fs::path log = dir / "compiler.log";
   write_file(source, kernel.source);
-  write_file(wrapper, entry_source(kernel, entries));
+  write_file(wrapper, entry_source(kernel, calls, entries));
 
   std::vector<fs::path> args = {"-std=c11", "-O2", "-fno-fast-math",
                                 "-ffp-contract=off"};
@@ -989,8 +1007,8 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
   impl->module.load(module);
-  for (size_t s = 0; s < stages.size(); s++)
-    impl->stages.push_back({impl->module.symbol(entries[s]), stages[s]});
+  for (size_t s = 0; s < calls.size(); s++)
+    impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].outputs, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
   impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);

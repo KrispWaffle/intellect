@@ -50,23 +50,28 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
   return kernel_name + "_stage_" + std::to_string(stage);
 }
 
-// One stage of a C kernel, in execution order. Stage k's source defines
+// One stage of a C kernel, in execution order. Stage k writes the k-th
+// nonempty scratch or output binding, whose numel n cpu_stage_outputs gives.
+// Its source defines
 //   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
 //                                   int begin, int end)
-// which writes outputs [begin, end) of the stage's destination, for
-// 0 <= begin <= end <= output_numel. Calls on disjoint ranges of one stage may
-// run concurrently. A stage reads earlier stages' scratch, so every range of
-// stage k must finish before stage k + 1 starts.
+// which writes outputs [begin, end) of that binding, for 0 <= begin <= end <= n.
+// Calls on disjoint ranges of one stage may run concurrently. A stage reads
+// earlier stages' scratch, so every range of stage k must finish before stage
+// k + 1 starts.
 struct CpuStage {
-  size_t output_numel;
   // Estimated scalar instructions for the whole stage. Each instruction of one
-  // output counts once per trip of its enclosing inner loops, times output_numel.
+  // output counts once per trip of its enclosing inner loops, times n.
   double work;
 };
 
+// The output count n of each C stage, in execution order: the numel of each
+// nonempty scratch or output binding.
+std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings);
+
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).
-// C source runs the cpu_stages entries over their full ranges from that function.
+// In C source that function calls each stage over its full range.
 // CUDA source qualifies input pointers as const float *__restrict__.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
 // is unnecessary. These buffers must not overlap each other or any input.

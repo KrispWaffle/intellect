@@ -346,17 +346,27 @@ int main(int argc, char **argv) {
     auto foreign=go; foreign.backend=genType::ASM;
     foreign.x86_abi=native_x86_abi==X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
     rejects([&]{ JitKernel::compile(graph,foreign,opts); },"foreign ASM ABI");
-    for (int mutation=0;mutation<8;++mutation) {
+    for (int mutation=0;mutation<10;++mutation) {
       auto g=generated;
       if (mutation==0) g.bindings[0].numel++;
       if (mutation==1) g.bindings[0].byte_size++;
       if (mutation==2) g.bindings[0].argument_index++;
       if (mutation==3) g.bindings[0].shape={1,3};
       if (mutation==4) g.bindings.back().role=BufferRole::Input;
-      if (mutation==5) g.cpu_stages[0].output_numel++;
+      if (mutation==5) g.cpu_stages.push_back(g.cpu_stages[0]);
       if (mutation==6) g.cpu_stages[0].work=std::numeric_limits<double>::quiet_NaN();
       if (mutation==7) g.backend=genType::LLVM;
-      rejects([&]{ JitKernel::compile(g,opts); },"malformed metadata " + std::to_string(mutation));
+      if (mutation==8) g.cpu_stages[0].work=std::numeric_limits<double>::infinity();
+      if (mutation==9) g.cpu_stages[0].work=-1;
+      rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(g,opts); },
+                                             "malformed metadata " + std::to_string(mutation), "jit:");
+    }
+    {
+      auto staged=generate(nn::softmax(tensor({2,3},{1,2,3,4,5,6}),1));
+      check(staged.cpu_stages.size()>=2,"softmax has several CPU stages");
+      staged.cpu_stages.pop_back();
+      rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(staged,opts); },
+                                             "a kernel listing too few CPU stages", "jit:");
     }
     auto sleeper_dir=root/"compiler path & ; $()";
     fs::create_directories(sleeper_dir);

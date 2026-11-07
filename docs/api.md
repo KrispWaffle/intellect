@@ -268,8 +268,10 @@ void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begi
 ```
 
 `k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
-Its function writes outputs `[begin, end)` of the stage's destination, for
-`0 <= begin <= end <= output_numel`. Each output's arithmetic does not depend on
+Stage `k` writes the `k`-th scratch or output binding that has elements, and
+`cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
+function writes outputs `[begin, end)` of that binding, for
+`0 <= begin <= end <= n`. Each output's arithmetic does not depend on
 the range, so splitting a stage into disjoint ranges gives the same results as
 one call, apart from unspecified NaN payload bits. Ranges of one stage may run
 concurrently, but every range of a stage must finish before the next stage
@@ -358,8 +360,11 @@ the caller's thread.
 
 A C source you supply must define the `cpu_stages` functions its
 `GeneratedKernel` lists, and each must be safe to call concurrently on
-disjoint ranges. With an empty `cpu_stages`, the JIT calls the source's
-entry once on the caller's thread, as it does for LLVM and assembly.
+disjoint ranges. `cpu_stages` must be empty or list one stage for each
+scratch or output binding that has elements, each with finite, nonnegative
+`work`; the JIT rejects anything else. With an empty `cpu_stages`, the JIT
+calls the source's entry once on the caller's thread, as it does for LLVM and
+assembly.
 
 JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
 library is built with MSVC. C is the default; LLVM needs clang, and assembly

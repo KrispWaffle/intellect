@@ -233,6 +233,15 @@ void combined_module() {
   std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
   rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
                               "metadata-only swapped names cannot dispatch another stage's code");
+  for (int mutation = 0; mutation < 2; ++mutation) {
+    auto bad = plan;
+    auto &stages = bad.stages[1].kernel.cpu_stages;
+    if (mutation == 0) stages.push_back(stages[0]);
+    if (mutation == 1) stages[0].work = std::numeric_limits<double>::quiet_NaN();
+    rejects_exactly<std::invalid_argument>([&] { ProgramExecutor program(bad, options); },
+                                           "malformed program CPU stages " + std::to_string(mutation),
+                                           "jit:");
+  }
   check(fs::is_empty(options.native.work_root), "stage-name failures clean their artifacts");
   plan.stages.back().kernel.source += "\n#error injected_last_stage_compile_failure\n";
   const auto error = rejects<std::runtime_error>([&] { ProgramExecutor bad(plan, options); },

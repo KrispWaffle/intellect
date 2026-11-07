@@ -135,17 +135,16 @@ unsigned cpu_threads() {
   return requested ? requested : hardware;
 }
 
-void cpu_detail::run(const LoadedStage &loaded, float **arguments) {
-  const auto &stage = loaded.stage;
+void cpu_detail::run(const LoadedStage &stage, float **arguments) {
   const unsigned threads = cpu_threads();
   const double by_work = stage.work / min_range_work;
-  std::uint64_t ranges = std::min<std::uint64_t>(stage.output_numel,
+  std::uint64_t ranges = std::min<std::uint64_t>(stage.outputs,
                                                  std::uint64_t{threads} * ranges_per_thread);
   if (!(by_work >= static_cast<double>(ranges)))
     ranges = by_work >= 1 ? static_cast<std::uint64_t>(by_work) : 1;
   const auto participants = static_cast<unsigned>(std::min<std::uint64_t>(threads, ranges));
   if (participants > 1 &&
-      pool().try_run({loaded.entry, arguments, stage.output_numel, ranges, participants}))
+      pool().try_run({stage.entry, arguments, stage.outputs, ranges, participants}))
     return;
-  loaded.entry(arguments, 0, static_cast<int>(stage.output_numel));
+  stage.entry(arguments, 0, static_cast<int>(stage.outputs));
 }
