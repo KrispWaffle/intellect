@@ -441,7 +441,7 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto p = std::make_unique<Impl>();
   p->allocate(f.bindings, &code.launches, reuse_scratch);
   GeneratedKernel generated{std::move(code.source), name, genType::CUDA, f.x86_abi,
-                            f.bindings, std::move(code.launches), std::move(plan)};
+                            f.bindings, std::move(code.launches), {}, std::move(plan)};
   auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
   return {std::move(generated), std::move(access), matches};
 }

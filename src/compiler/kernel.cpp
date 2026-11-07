@@ -81,9 +81,12 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
     kernel.launches = std::move(code.launches);
     break;
   }
-  case genType::C:
-    kernel.source = generate_c(plan, options.kernel_name);
+  case genType::C: {
+    auto code = generate_c(plan, options.kernel_name);
+    kernel.source = std::move(code.source);
+    kernel.cpu_stages = std::move(code.stages);
     break;
+  }
   case genType::LLVM:
     kernel.source = generate_llvm(plan, options.kernel_name);
     break;

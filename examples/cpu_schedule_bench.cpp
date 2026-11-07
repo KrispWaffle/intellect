@@ -180,8 +180,13 @@ size_t force_block(GeneratedKernel &g, int width) {
   }
   try {
     validate_plan(g.plan, g.backend);
-    g.source = g.backend == genType::C ? generate_c(g.plan, g.kernel_name)
-                                       : generate_llvm(g.plan, g.kernel_name);
+    if (g.backend == genType::C) {
+      auto code = generate_c(g.plan, g.kernel_name);
+      g.source = std::move(code.source);
+      g.cpu_stages = std::move(code.stages);
+    } else {
+      g.source = generate_llvm(g.plan, g.kernel_name);
+    }
   } catch (const std::invalid_argument &e) {
     throw std::runtime_error(label + " was rejected for a contract-legal stage: " + e.what());
   }

@@ -229,7 +229,9 @@ that the helpers reject bad registrations and set the documented properties.
   `sin` or `cos` match a float64 reference within `1e-6 * max(1, |reference|)`
   instead, with NaN and infinities still exact, because each math library rounds
   those functions its own way; the assembly groups check that the assembly backend rejects them
-  with an error naming the C and LLVM backends. It checks output bounds and
+  with an error naming the C and LLVM backends. The `c` group also calls each
+  stage function over three uneven ranges, last range first, and requires the
+  same bits as the whole-kernel call (any NaN matches NaN). It checks output bounds and
   unchanged inputs, calls empty kernels with NULL buffers, and checks
   callee-saved registers and the stack pointer through a raw ABI harness for
   assembly. `unit` writes each driver's check count to `driver-checks.txt`,

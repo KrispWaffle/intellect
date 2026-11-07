@@ -44,8 +44,27 @@ struct KernelLaunch {
   std::uint32_t shared_bytes = 0;
 };
 
+// One stage of a C kernel, in execution order. Stage k's source defines
+//   void cpu_stage_name(kernel_name, k)(float *buf0, ..., float *output,
+//                                       int begin, int end)
+// which writes outputs [begin, end) of the stage's destination, for
+// 0 <= begin <= end <= output_numel. Calls on disjoint ranges of one stage may
+// run concurrently. A stage reads earlier stages' scratch, so every range of
+// stage k must finish before stage k + 1 starts.
+struct CpuStage {
+  size_t output_numel;
+  // Estimated scalar instructions for the whole stage. Each instruction of one
+  // output counts once per trip of its enclosing inner loops, times output_numel.
+  double work;
+};
+
+inline std::string cpu_stage_name(const std::string &kernel_name, size_t stage) {
+  return kernel_name + "_stage_" + std::to_string(stage);
+}
+
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).
+// C source runs the cpu_stages entries over their full ranges from that function.
 // CUDA source qualifies input pointers as const float *__restrict__.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
 // is unnecessary. These buffers must not overlap each other or any input.
@@ -56,7 +75,8 @@ struct GeneratedKernel {
   genType backend;
   X86ABI x86_abi;
   std::vector<BufferBinding> bindings;
-  std::vector<KernelLaunch> launches;
+  std::vector<KernelLaunch> launches; // CUDA only
+  std::vector<CpuStage> cpu_stages;   // C only
   KernelPlan plan;
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };

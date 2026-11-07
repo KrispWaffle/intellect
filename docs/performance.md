@@ -437,8 +437,9 @@ selection. This is not a tree reduction or a reassociated dot product. The nativ
 compiler may vectorize independent outputs without changing those recurrences.
 
 Full blocks use the requested width; remaining outputs use the scalar tail.
-An output smaller than the block is legal and can render exactly the scalar
-source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
+In C, a stage function's blocks start at its range's `begin`, so a range of any
+length gives the same results. An output smaller than the block is legal and
+renders exactly the scalar source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
 batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
 does not accept CPU blocks. Fused CPU blocks are unsupported. To force blocking
 for matmul plus bias, start from `Baseline`, which keeps the matmul and add
@@ -461,15 +462,19 @@ int main() {
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8, 0};
     stage.reason = "explicit 8-output block";
-    generated.source = generate_c(generated.plan, generated.kernel_name);
+    auto code = generate_c(generated.plan, generated.kernel_name);
+    generated.source = std::move(code.source);
+    generated.cpu_stages = std::move(code.stages);
     auto kernel = JitKernel::compile(std::move(generated));
     std::cout << kernel.run().front() << '\n'; // 16
 }
 ```
 
-For LLVM, generate with `genType::LLVM` and call `generate_llvm` instead of
-`generate_c`. Both functions return source text and are declared in
-`render/cstyle.hpp` and `render/llvm.hpp`, also included by `intellect.hpp`.
+`generate_c` returns the source and its CPU stages, which must replace both
+fields. For LLVM, generate with `genType::LLVM` and assign the source text that
+`generate_llvm` returns; LLVM kernels have no CPU stages. The functions are
+declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
+`intellect.hpp`.
 The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
 alone does not. Set `JitOptions::compiler` for an explicit executable path.
 

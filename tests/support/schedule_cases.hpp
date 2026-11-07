@@ -499,7 +499,7 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
   return s.reduction_chunk == 0 || (adjacent && inner == 1);
 }
 
-// Re-renders source and launches from generated.plan through the public plan entry points.
+// Re-renders source, launches and CPU stages from generated.plan through the public plan entry points.
 inline void render_test_plan(GeneratedKernel &generated) {
   switch (generated.backend) {
   case genType::CUDA: {
@@ -508,9 +508,12 @@ inline void render_test_plan(GeneratedKernel &generated) {
     generated.launches = std::move(code.launches);
     break;
   }
-  case genType::C:
-    generated.source = generate_c(generated.plan, generated.kernel_name);
+  case genType::C: {
+    auto code = generate_c(generated.plan, generated.kernel_name);
+    generated.source = std::move(code.source);
+    generated.cpu_stages = std::move(code.stages);
     break;
+  }
   case genType::LLVM:
     generated.source = generate_llvm(generated.plan, generated.kernel_name);
     break;

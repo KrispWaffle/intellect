@@ -309,6 +309,20 @@ static int verify(const char *name, float **storage, const uint32_t **bits,
   return bad;
 }
 
+static int same_output(const char *name, float **storage, const unsigned long *sizes,
+                       int nargs, const float *full) {
+  int j = nargs - 1; unsigned long i; uint32_t got, want;
+  for (i = 0; i < sizes[j]; i++) {
+    memcpy(&got, storage[j] + i + 1, 4); memcpy(&want, full + i, 4);
+    if (!same_bits(got, want)) {
+      printf("FAIL %s: out[%lu] = 0x%08x, whole-kernel call wrote 0x%08x\n", name, i,
+             (unsigned)got, (unsigned)want);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 static void record(const char *name, int bad) {
   if (bad) {
     failed++;
@@ -537,6 +551,30 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   b << ");\n";
   b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
   g.records++;
+  if (g.backend == genType::C) {
+    // Each stage runs as three uneven ranges, last first; one may be empty,
+    // and none needs to be a multiple of an output block.
+    const auto &out = k.bindings.back();
+    b << "    static float full[" << out.numel + 1 << "];\n";
+    b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
+    b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
+    for (size_t j = 0; j < k.cpu_stages.size(); j++) {
+      const std::string stage = cpu_stage_name(name, j);
+      g.decls << "void " << stage << "(";
+      for (size_t i = 0; i < nargs; i++) g.decls << "float *, ";
+      g.decls << "int, int);\n";
+      const size_t n = k.cpu_stages[j].output_numel;
+      const size_t cuts[] = {0, n / 3, n - n / 5, n};
+      for (size_t piece = 3; piece-- > 0;) {
+        b << "    " << stage << "(";
+        for (size_t i = 0; i < nargs; i++) b << "args[" << i << "], ";
+        b << cuts[piece] << ", " << cuts[piece + 1] << ");\n";
+      }
+    }
+    b << "    record(\"" << name << "[ranges]\", " << verify_call << " + same_output(\"" << name
+      << "[ranges]\", storage, sizes, " << nargs << ", full));\n";
+    g.records++;
+  }
   if (is_asm(g)) {
     g.harness_arities.insert(nargs);
     auto regs = callee_saved(g.abi);

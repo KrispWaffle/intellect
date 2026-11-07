@@ -260,6 +260,23 @@ For CPU backends, the callable entry has this C signature:
 void forward_pass(float *buf0, float *buf1, ..., float *output);
 ```
 
+C source also defines one function per stage, which that entry calls in order
+over each stage's full range:
+
+```c
+void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begin, int end);
+```
+
+`k.cpu_stages[k]` describes stage `k`, named `cpu_stage_name("forward_pass", k)`.
+Its function writes outputs `[begin, end)` of the stage's destination, for
+`0 <= begin <= end <= output_numel`. Each output's arithmetic does not depend on
+the range, so splitting a stage into disjoint ranges gives the same results as
+one call, apart from unspecified NaN payload bits. Ranges of one stage may run
+concurrently, but every range of a stage must finish before the next stage
+starts, because later stages read earlier stages' scratch. `work` estimates the
+stage's scalar instructions. LLVM IR and assembly define only the entry, and
+their `cpu_stages` is empty.
+
 CUDA emits `__global__` stage entries with the same pointer argument order.
 `k.launches` lists their names and launch dimensions.
 
