@@ -197,6 +197,8 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
 
 struct ReductionLoop {
   IOpPtr loop, acc, update;
+  // The linearizer emits no loop for a min/max over one term.
+  bool one_term() const { return !loop; }
 };
 ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage) {
   ReductionLoop r;
@@ -218,7 +220,7 @@ ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage
                     (r.update->op == Op::ADD || r.update->op == Op::MINIMUM ||
                      r.update->op == Op::MAXIMUM) &&
                     r.update->src[0]->op == Op::READ_ACC && r.update->src[0]->src[0] == r.acc;
-  if (!r.acc || (r.loop && !fold))
+  if (!r.acc || (!r.one_term() && !fold))
     throw std::invalid_argument("CUDA: a tree or staged reduction needs a sum, min or max accumulator");
   return r;
 }
@@ -235,34 +237,43 @@ struct StagedLoop {
 };
 
 template <class Emit>
-void staged_open(const StagedLoop &s, const std::string &index, Emit &emit) {
+void staged_open(const StagedLoop &s, const std::string &index, Emit &emit, size_t &indent) {
   const int n = s.chunks();
   emit("for (int chunk = 0; chunk <= ", n, "; chunk++) {");
-  emit("  if (chunk < ", n, " && threadIdx.x >= 32u) {");
-  emit("    float *fill = staged_terms + (chunk & 1) * ", s.size, ";");
-  emit("    const int first = ", s.start("chunk"), ";");
-  emit("    const int count = min(", s.size, ", ", s.end, " - first);");
+  indent++;
+  emit("if (chunk < ", n, " && threadIdx.x >= 32u) {");
+  indent++;
+  emit("float *fill = staged_terms + (chunk & 1) * ", s.size, ";");
+  emit("const int first = ", s.start("chunk"), ";");
+  emit("const int count = min(", s.size, ", ", s.end, " - first);");
   // Keep the blockDim.x stride: a literal 224 measured 7% slower on a
   // 262,144-term sum (RTX 5070).
-  emit("    for (int k = (int)threadIdx.x - 32; k < count; k += (int)blockDim.x - 32) {");
-  emit("      int ", index, " = first + k;");
+  emit("for (int k = (int)threadIdx.x - 32; k < count; k += (int)blockDim.x - 32) {");
+  indent++;
+  emit("int ", index, " = first + k;");
 }
 
 // One barrier per iteration is enough: buffer b is filled in iteration c, read
 // in c + 1 and refilled in c + 2, so each barrier orders both hazards.
 template <class Emit>
 void staged_close(const StagedLoop &s, const std::string &acc, const std::string &fold,
-                  Emit &emit) {
-  emit("    }");
-  emit("  }");
-  emit("  if (chunk > 0 && threadIdx.x == 0u) {");
-  emit("    const float *terms = staged_terms + ((chunk - 1) & 1) * ", s.size, ";");
-  emit("    const int count = min(", s.size, ", ", s.end, " - (", s.start("(chunk - 1)"), "));");
-  emit("    #pragma unroll 16");
-  emit("    for (int k = 0; k < count; k++)");
-  emit("      ", acc, " = ", fold, ";");
-  emit("  }");
-  emit("  __syncthreads();");
+                  Emit &emit, size_t &indent) {
+  indent--;
+  emit("}");
+  indent--;
+  emit("}");
+  emit("if (chunk > 0 && threadIdx.x == 0u) {");
+  indent++;
+  emit("const float *terms = staged_terms + ((chunk - 1) & 1) * ", s.size, ";");
+  emit("const int count = min(", s.size, ", ", s.end, " - (", s.start("(chunk - 1)"), "));");
+  emit("#pragma unroll 16");
+  emit("for (int k = 0; k < count; k++)");
+  indent++;
+  emit(acc, " = ", fold, ";");
+  indent -= 2;
+  emit("}");
+  emit("__syncthreads();");
+  indent--;
   emit("}");
   emit("if (threadIdx.x != 0u) return;");
 }
@@ -301,11 +312,11 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
 
   const bool tree = schedule.kind == ScheduleKind::CudaTreeReduction;
   const auto *layout = cuda_reduction_layout(schedule);
-  const bool staged = layout && layout->reduction_chunk && !layout->tile;
+  const bool staged = layout && layout->kernel == CudaReductionKernel::Staged;
   const ReductionLoop r = tree || staged ? reduction_loop(lin, stage) : ReductionLoop{};
   const Op tree_op = r.update ? r.update->op : Op::ADD;
   std::optional<StagedLoop> chunks;
-  if (staged && r.loop)
+  if (staged && !r.one_term())
     chunks = StagedLoop{std::get<int>(r.loop->arg), std::get<int>(r.loop->src[0]->arg),
                         layout->reduction_chunk};
   const int lanes = tree ? schedule.reduction_chunk : 1;
@@ -344,7 +355,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   }
   // All lanes of an output return together, so shuffles and barriers stay uniform.
   emit("if (tid >= ", stage.output_numel, "ull) return;");
-  if (staged && !r.loop)
+  if (staged && r.one_term())
     emit("if (threadIdx.x != 0u) return;");
   for (auto &u : lin.iops) {
     if (u->op == Op::DEFINE_GLOBAL)
@@ -369,8 +380,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       if (u == stage.outer_loop) {
         emit("int ", index, " = (int)tid;");
       } else if (staged && u == r.loop) {
-        staged_open(*chunks, index, emit);
-        indent_level += 3;
+        staged_open(*chunks, index, emit, indent_level);
       } else if (tree && u == r.loop) {
         // 64-bit stepping: the int bound may sit within one stride of INT_MAX.
         std::string first = split > 1 ? "(long long)(part * " + std::to_string(lanes) +
@@ -390,9 +400,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     }
     case Op::ENDLOOP:
       if (staged && u->src[0] == r.loop) {
-        indent_level -= 3;
         staged_close(*chunks, val(r.acc),
-                     elementwise_expression(*r.update, {val(r.acc), "terms[k]"}), emit);
+                     elementwise_expression(*r.update, {val(r.acc), "terms[k]"}), emit,
+                     indent_level);
         break;
       }
       if (pos + 1 != stage.instruction_end) {
@@ -995,7 +1005,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       launch.shared_bytes = 2048;
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;
-      if (!layout || !reduce || reduce->op != Op::REDUCE || (layout->tile && stage.value != reduce) ||
+      const bool tile = layout && layout->kernel == CudaReductionKernel::Tile;
+      if (!layout || !reduce || reduce->op != Op::REDUCE || (tile && stage.value != reduce) ||
           s.tile_m || s.tile_n || s.tile_k)
         throw std::invalid_argument("CUDA: unsupported reduction schedule");
       grid = layout->blocks(count);
@@ -1031,7 +1042,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       tiled_stage(plan, info, stage, launch, text);
     else if (group)
       row_stage(plan, info, stage, *group, materialized, launch, text);
-    else if (layout && layout->tile)
+    else if (layout && layout->kernel == CudaReductionKernel::Tile)
       reduction_stage(plan, info, stage, launch, text);
     else
       scalar_stage(lin, info, scalar, launch.entry_name, text, s);

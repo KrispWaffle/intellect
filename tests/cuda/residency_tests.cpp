@@ -555,7 +555,7 @@ static void one_output_residency() {
       check(l.schedule.kind == ScheduleKind::Scalar && l.block_x == 256,name + " Baseline scalar256");
     go.schedule = ScheduleMode::Default;
     auto staged = generate(root,go);
-    if (test.sum)
+    if (test.default_staged)
       check(staged.plan.stages.back().reason.starts_with("strict sequential sum staged by one 256-thread block"),
             name + " Default stages the one-output sum");
     else

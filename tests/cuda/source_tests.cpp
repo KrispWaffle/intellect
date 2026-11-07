@@ -230,7 +230,7 @@ static void reduction_sources() {
                 l.schedule.output_block == layout.output_block &&
                 l.schedule.reduction_chunk == layout.reduction_chunk &&
                 !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
-          const auto geometry = cuda_reduction_geometry(layout, l.output_numel);
+          const auto geometry = expected_reduction_geometry(layout, l.output_numel);
           check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
                 l.grid_x == geometry.grid_x, name + " reduction geometry");
           auto body = entry_body(g.source, l.entry_name);

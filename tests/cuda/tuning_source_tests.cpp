@@ -8,10 +8,15 @@
 #include <limits>
 #include <set>
 #include <string_view>
+#include <vector>
 
-static const StageSchedule reduction_layouts[] = {{ScheduleKind::CudaReduction,0,0,0,32,0},
-                                                  {ScheduleKind::CudaReduction,0,0,0,32,32},
-                                                  {ScheduleKind::CudaReduction,0,0,0,1,4096}};
+// Tuning must keep whatever layout the plan holds, so cover every listed one.
+static std::vector<StageSchedule> reduction_layouts() {
+  std::vector<StageSchedule> layouts;
+  for (const auto &l : cuda_reduction_layouts)
+    layouts.push_back({ScheduleKind::CudaReduction,0,0,0,l.output_block,l.reduction_chunk});
+  return layouts;
+}
 
 using namespace cuda_detail;
 static std::shared_ptr<Tensor> input(std::vector<int> shape) {
@@ -189,7 +194,7 @@ static void legality() {
           (!constant || t.generated.source.find("0x80000000u") != std::string::npos), "fused bias and exact constant bits");
     paired(t); paired(s);
   }
-  for (const auto &layout : reduction_layouts) {
+  for (const auto &layout : reduction_layouts()) {
     auto g = kernel(sum(matmul(input({2,3}),input({3,5})),{1},true));
     g.plan.stages.back().schedule = layout; render(g);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
@@ -306,7 +311,7 @@ static void limits() {
   for (ReduceKind kind : {ReduceKind::Sum,ReduceKind::Mean,ReduceKind::Min,ReduceKind::Max}) {
     auto g = kernel(reduce(input({3,37}),kind,std::vector<int>{1},true));
     capped(g);
-    for (const auto &layout : reduction_layouts) {
+    for (const auto &layout : reduction_layouts()) {
       g.plan.stages.back().schedule = layout; render(g); capped(g);
     }
   }

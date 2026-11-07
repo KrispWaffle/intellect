@@ -525,7 +525,7 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
             l.shared_bytes == old.shared_bytes, what + " neighbouring launch unchanged");
       continue;
     }
-    const auto geometry = cuda_reduction_geometry(s, numel);
+    const auto geometry = expected_reduction_geometry(s, numel);
     check(l.schedule.kind == ScheduleKind::CudaReduction && !l.schedule.tile_m && !l.schedule.tile_n &&
           !l.schedule.tile_k && l.schedule.output_block == s.output_block &&
           l.schedule.reduction_chunk == s.reduction_chunk, what + " launch schedule fields");

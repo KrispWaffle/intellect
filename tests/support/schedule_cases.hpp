@@ -471,7 +471,7 @@ struct ReductionGeometry {
   std::uint32_t block_x, shared_bytes;
   std::uint64_t grid_x;
 };
-inline ReductionGeometry cuda_reduction_geometry(const StageSchedule &s, std::uint64_t outputs) {
+inline ReductionGeometry expected_reduction_geometry(const StageSchedule &s, std::uint64_t outputs) {
   if (s.output_block == 1) return {256, 2 * 4096 * 4, outputs};
   if (s.reduction_chunk == 32) return {256, 32 * 33 * 4, (outputs + 31) / 32};
   return {32, 0, (outputs + 31) / 32};
@@ -485,7 +485,7 @@ inline size_t expected_forced(const StrictCase &c, const StageSchedule &s) {
 
 struct OneOutputCase {
   NumericCase numeric;
-  bool sum;
+  bool default_staged;
 };
 inline std::vector<OneOutputCase> one_output_cases() {
   HostRandom rng(20261106);

@@ -330,7 +330,7 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, con
   check(forced == expected, c.name + " forced reductions");
   size_t dispatched = 0;
   for (const auto &launch : generated.launches) {
-    const auto geometry = cuda_reduction_geometry(layout, launch.output_numel);
+    const auto geometry = expected_reduction_geometry(layout, launch.output_numel);
     dispatched += launch.schedule.kind == ScheduleKind::CudaReduction &&
                   launch.block_x == geometry.block_x && launch.shared_bytes == geometry.shared_bytes &&
                   launch.grid_x == geometry.grid_x;

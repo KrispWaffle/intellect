@@ -78,7 +78,9 @@ int main(int argc, char **argv) {
     // The strict cases must reach each forced path on their own, as under --schedule-only.
     const size_t strict = reductions.size();
     if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
-    for (const auto &layout : {cuda_reduction_schedule(32), cuda_staged_schedule()}) {
+    // scalar32 renders Scalar's source, which the loop above already compiles.
+    const StageSchedule new_source_layouts[] = {cuda_reduction_schedule(32), cuda_staged_schedule()};
+    for (const auto &layout : new_source_layouts) {
       size_t strict_entries = 0;
       for (size_t i = 0; i < reductions.size(); ++i) for (bool optimize : {false, true}) {
         const auto &c = reductions[i];
@@ -91,7 +93,7 @@ int main(int argc, char **argv) {
         size_t entries = 0;
         for (const auto &launch : generated.launches)
           entries += launch.schedule.kind == ScheduleKind::CudaReduction &&
-                     launch.shared_bytes == cuda_reduction_geometry(layout, launch.output_numel).shared_bytes;
+                     launch.shared_bytes == expected_reduction_geometry(layout, launch.output_numel).shared_bytes;
         if (entries != forced)
           throw std::runtime_error(c.name + ": did not compile expected " + layout_label(layout) + " path");
         if (!forced) continue;

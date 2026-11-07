@@ -85,20 +85,20 @@ def reduce_count(stage):
     return math.prod(shape[a] for a in axes)
 
 
-def reduction_legal(stage, chunk):
+def reduction_legal(stage, tile):
     """Renderer legality, independent of automatic scheduling cost thresholds."""
-    if stage['compute_op'] != 'REDUCE' or stage.get('prologue', False) or (chunk and stage['fused']):
+    if stage['compute_op'] != 'REDUCE' or stage.get('prologue', False) or (tile and stage['fused']):
         return False
     if elements(stage['output_shape']) == 0 or reduce_count(stage) == 0:
         return False
     axes, shape = stage['axes'], stage['input_shape']
     suffix = all(b == a + 1 for a, b in zip(axes, axes[1:])) and all(d == 1 for d in shape[axes[-1] + 1:])
-    return not chunk or suffix
+    return not tile or suffix
 
 
 def must_reduce(stage, policy):
     chunk = REDUCTION_POLICIES.get(policy)
-    return chunk is not None and reduction_legal(stage, chunk)
+    return chunk is not None and reduction_legal(stage, chunk == 32)
 
 
 def must_tile(stage, policy):
@@ -187,7 +187,7 @@ def validate_plan(plan, policy, version=2):
                 # recorded automatic launch without duplicating today's cost policy.
                 assert policy in ('default', 'tile16') and \
                     (stage['output_block'], stage['reduction_chunk']) in ((32, 0), (1, 4096)) and \
-                    stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, 0), \
+                    stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, tile=False), \
                     'stage reduction does not match its policy'
         if stage['compute_op'] == 'MATMUL':
             a, b, out = stage['lhs_shape'], stage['rhs_shape'], stage['output_shape']

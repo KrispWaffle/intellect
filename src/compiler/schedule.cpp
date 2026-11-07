@@ -849,10 +849,11 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto *layout = cuda_reduction_layout(s);
     if (!layout)
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction", !layout->tile);
+    const bool tile = layout->kernel == CudaReductionKernel::Tile;
+    validate_blocked(stage, "CUDA reduction", !tile);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
-    if (layout->tile && contiguous_layout(*stage.compute).inner != 1)
+    if (tile && contiguous_layout(*stage.compute).inner != 1)
       throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
     return;
   }
