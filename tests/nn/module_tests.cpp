@@ -1034,6 +1034,18 @@ void attention_values() {
   same_bits(run(mean.forward(rows_of(query, 0, 2), values, values, nullptr, true)), std::vector<float>{1.5f, 1, 2.5f, -2},
             "is_causal lets query i see keys 0 to i");
 
+  // One head per component. Scores at least 200 apart give exactly one-hot
+  // weights, so each output is one key's value projection plus its bias.
+  nn::MultiheadAttention parts(2, 2);
+  parts.load_state_dict({{"in_proj_weight", tensor({6, 2}, {1, 0, 0, 1, 100, 0, 0, 100, 0, 1, 1, 0})},
+                         {"in_proj_bias", tensor({6}, {3, -3, 7, -7, 0.5f, -0.25f})},
+                         {"out_proj.weight", tensor({2, 2}, {1, 0, 0, 1})},
+                         {"out_proj.bias", zeros({2})}});
+  same_bits(run(parts.forward(tensor({2, 2}, {1, 1, -5, 1}), tensor({3, 2}, {1, 0, 0, 1, -1, -1}),
+                              tensor({3, 2}, {1, 2, 3, 4, 5, 6}))),
+            std::vector<float>{2.5f, 4.75f, 6.5f, 4.75f},
+            "query, key and value each use their own rows of in_proj_weight and in_proj_bias");
+
   nn::manual_seed(32);
   nn::MultiheadAttention causal(8, 2);
   const auto x = nn::normal({5, 8}), key = nn::normal({7, 8}), value = nn::normal({7, 8});
