@@ -232,13 +232,6 @@ int checked_embed_dim(int embed_dim, int num_heads, float dropout) {
   return embed_dim;
 }
 
-TensorPtr third(const TensorPtr &packed, int part) {
-  auto shape = packed->shape;
-  shape[0] /= 3;
-  shape.insert(shape.begin(), 3);
-  return gather(reshape(packed, shape), tensor(static_cast<float>(part)), 0);
-}
-
 // Softmax over the last axis, except that a row of scores that are all -inf
 // gets zero weights where nn::softmax gives NaN, as PyTorch's
 // scaled_dot_product_attention. Adding the all -inf indicator to the sum keeps
@@ -309,9 +302,9 @@ TensorPtr MultiheadAttention::forward(const TensorPtr &query, const TensorPtr &k
   for (size_t axis = 0; axis < to_heads.size(); ++axis)
     from_heads[to_heads[axis]] = static_cast<int>(axis);
   auto project = [&](const TensorPtr &x, int part) {
-    auto y = matmul(x, transpose(third(in_proj_weight, part)));
+    auto y = matmul(x, transpose(slice(in_proj_weight, 0, part * embed_dim, (part + 1) * embed_dim)));
     if (in_proj_bias)
-      y = y + third(in_proj_bias, part);
+      y = y + slice(in_proj_bias, 0, part * embed_dim, (part + 1) * embed_dim);
     auto split = x->shape;
     split.back() = num_heads;
     split.push_back(head_dim);
