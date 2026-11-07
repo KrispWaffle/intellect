@@ -1204,8 +1204,11 @@ static void test_ir_validation() {
        }},
   };
   for (auto &[name, mutate] : mutations) {
+    // The C renderer also checks stage_specs, which a mutation of the
+    // instructions alone leaves stale, so only the verifier pins each rule.
     std::vector<std::pair<std::string, std::function<void(const Linearizer &)>>>
         renderers = {
+            {"verifier", [](const Linearizer &l) { validate_kernel(l, "k"); }},
             {"c", [](const Linearizer &l) { CodegenC().generate(l, "k"); }},
             {"llvm", [](const Linearizer &l) { CodegenLLVM().generate(l, "k"); }},
             {"asm", [](const Linearizer &l) { CodegenX86().generate(l, "k"); }},

@@ -20,7 +20,9 @@ CCode generate_c(const KernelPlan &plan,
 // Generates standalone C with no includes: one range function per stage,
 // stage_name(name, k)(float *buf0, ..., float *output, int begin, int end),
 // then void name(float *buf0, ..., float *scratchK, ..., float *output), which
-// calls every stage over its full range. Needs the Linearizer's stage_specs.
+// calls every stage over its full range. Like CUDA, it renders per stage, so it
+// rejects IR whose stage_specs, which Linearizer::linearize always fills, are
+// missing or do not match the instructions.
 class CodegenC : public Codegen {
 public:
   std::string generate(const Linearizer &lin,
