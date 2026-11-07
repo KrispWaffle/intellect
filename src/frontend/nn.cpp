@@ -11,6 +11,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -878,31 +879,31 @@ struct TrainStep::Impl {
     std::vector<int> shape;
   };
   using Spans = std::span<const std::span<float>>;
-  // CPU/C: the loss, gradients and updates are one program, so they share one
-  // forward pass. It reads the host arrays in place.
+  // CPU/C and CUDA: the loss, gradients and updates are one program, so they
+  // share one forward pass. The CPU reads the host arrays in place; CUDA
+  // copies every array to the device on each call.
   struct Program {
     program_detail::ProgramExecutor executor;
     // One per Impl::reads, in order; each call points them at its storage.
     std::vector<program_detail::ProgramUpload> inputs;
-    // Produced values: the loss and each target's new value.
-    program_detail::ValueId loss;
-    std::vector<program_detail::ValueId> updates;
+    // The loss, then each target's new value; each call points them at its
+    // destinations. The batch is all or nothing, so a failed download leaves
+    // every target unchanged.
+    std::vector<program_detail::ProgramDownload> outputs;
     float run(Spans reads, Spans destinations) {
       for (size_t i = 0; i < inputs.size(); ++i)
         inputs[i].data = reads[i];
       executor.run(inputs);
       float value = 0;
-      executor.download(loss, std::span<float>(&value, 1));
-      // Straight into the targets: a CPU download cannot fail after a
-      // successful run, and no update is a host input that a later download
-      // would read after an earlier one overwrote it.
-      for (size_t i = 0; i < updates.size(); ++i)
-        executor.download(updates[i], destinations[i]);
+      outputs[0].data = std::span<float>(&value, 1);
+      for (size_t i = 0; i < destinations.size(); ++i)
+        outputs[1 + i].data = destinations[i];
+      executor.download(outputs);
       return value;
     }
   };
-  // Other backends: a kernel per output. Each gradient kernel recomputes the
-  // forward pass it needs.
+  // LLVM and assembly: a kernel per output. Each gradient kernel recomputes
+  // the forward pass it needs.
   struct Kernels {
     Kernel loss;
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
@@ -1080,48 +1081,59 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
-  // Programs run only C and CUDA stages, and CUDA host steps keep a kernel per output.
-  const bool program = options.device.value_or(Device::cpu()).kind() == Device::Kind::CPU &&
-                       options.backend.value_or(Backend::C) == Backend::C;
-  auto recipe = detail::prepare_recipe(*this, loss, !program);
+  const Device device = options.device.value_or(Device::cpu());
+  const bool cpu = device.kind() == Device::Kind::CPU;
+  const Backend backend = options.backend.value_or(cpu ? Backend::C : Backend::CUDA);
+  // Programs run only C stages on the CPU and CUDA stages on a GPU.
+  const bool program = cpu ? backend == Backend::C : backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
   std::vector<Impl::Array> reads, targets;
+  std::unordered_set<const Tensor *> seen;
+  auto compile = [&](const TensorPtr &output, const std::string &label) {
+    viz::Scope scope(label);
+    auto kernel = Kernel::compile(output, options);
+    for (const auto &binding : kernel.generated().bindings)
+      if (binding.role == BufferRole::Input && seen.insert(binding.input.get()).second)
+        reads.push_back({binding.input, binding.shape});
+    return kernel;
+  };
+  // Reject unusable options before building the gradient graph.
+  std::optional<GenerateOptions> generate;
+  std::optional<Kernel> loss_kernel;
+  if (program) generate = program_detail::generate_options(options);
+  else loss_kernel.emplace(compile(loss, "loss"));
+  auto recipe = detail::prepare_recipe(*this, loss, !program);
   for (const auto &update : recipe.updates)
     targets.push_back({update.target, update.target->shape});
   auto executor = [&]() -> std::variant<Impl::Program, Impl::Kernels> {
     if (program) {
       using program_detail::ValueId;
-      const auto generate = program_detail::generate_options(options);
-      auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
+      auto plan = program_detail::plan_program(detail::program_roots(recipe), *generate);
       std::vector<program_detail::ProgramUpload> inputs;
       for (ValueId id = 0; id < plan.values.size(); ++id)
         if (plan.values[id].input) {
           reads.push_back({plan.values[id].input, plan.values[id].shape});
           inputs.push_back({id, {}});
         }
-      // A result can be an input itself, which a program cannot download from
-      // borrowed storage.
+      // A result can be an input itself, which the CPU reads in place and
+      // cannot download.
       auto produced = [&](ValueId id) {
-        return plan.values[id].input ? program_detail::append_program_copy(plan, id, generate) : id;
+        return cpu && plan.values[id].input ? program_detail::append_program_copy(plan, id, *generate)
+                                            : id;
       };
-      const ValueId loss = produced(plan.results.front());
-      std::vector<ValueId> updates;
+      std::vector<program_detail::ProgramDownload> outputs{{produced(plan.results.front()), {}}};
       for (size_t i = 0; i < recipe.updates.size(); ++i)
-        updates.push_back(produced(plan.results[1 + recipe.gradients.size() + i]));
-      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options, {},
-                                                           program_detail::InputStorage::Borrowed),
-                           std::move(inputs), loss, std::move(updates)};
+        outputs.push_back({produced(plan.results[1 + recipe.gradients.size() + i]), {}});
+      // CUDA can download only inputs and results. Leaving the gradients out
+      // lets their device storage be reused within the step.
+      plan.results.clear();
+      for (const auto &output : outputs) plan.results.push_back(output.value);
+      const auto storage = cpu ? program_detail::InputStorage::Borrowed
+                               : program_detail::InputStorage::Owned;
+      return Impl::Program{program_detail::ProgramExecutor(std::move(plan), options, {}, storage),
+                           std::move(inputs), std::move(outputs)};
     }
-    std::unordered_set<const Tensor *> seen;
-    auto compile = [&](const TensorPtr &output, const std::string &label) {
-      viz::Scope scope(label);
-      auto kernel = Kernel::compile(output, options);
-      for (const auto &binding : kernel.generated().bindings)
-        if (binding.role == BufferRole::Input && seen.insert(binding.input.get()).second)
-          reads.push_back({binding.input, binding.shape});
-      return kernel;
-    };
-    Impl::Kernels kernels{compile(recipe.loss, "loss"), {}, {}, {}};
+    Impl::Kernels kernels{std::move(*loss_kernel), {}, {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
       const auto &[buffer, value] = recipe.materialized[i];
       const std::string label = i < recipe.gradients.size()

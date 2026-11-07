@@ -552,17 +552,16 @@ of a resident session, which uploads the new values. After a call the array
 holds the values that call used. Neither a kernel from `Kernel::compile` nor
 a `jit` replay calls `resample`.
 
-On the CPU with the C backend, the default, the step compiles as one program.
-The loss, the gradients and the updates share one forward pass. Each call runs
-the program on the host arrays in place, without copying them, and writes the
-updated values back after the whole program has run. With the LLVM or
-assembly backend, or on CUDA, the step is a set of single-output kernels
-instead: one for the loss, one per gradient, one for the clipping scale when
-clipping is on, and one per updated buffer (Adam has three per parameter, SGD
-with momentum two, and accumulation adds one gradient sum per parameter).
-Each gradient kernel recomputes the forward pass it needs. On every path, the
-step copies new values into the parameters only after it has computed every
-update, so each update reads the old state. The learning rates and Adam's bias
+On the CPU with the C backend, the default, and on CUDA, the step compiles as
+one program. The loss, the gradients and the updates share one forward pass.
+On the CPU, each call runs the program on the host arrays in place, without
+copying them. With the LLVM or assembly backend, the step is a set of
+single-output kernels instead: one for the loss, one per gradient, one for the
+clipping scale when clipping is on, and one per updated buffer (Adam has three
+per parameter, SGD with momentum two, and accumulation adds one gradient sum per
+parameter). Each gradient kernel recomputes the forward pass it needs. On every
+path, the step copies new values into the parameters only after it has computed
+every update, so each update reads the old state. The learning rates and Adam's bias
 corrections are scalar inputs.
 Set `optim.lr` or `optim.lrs()[g]` between calls to change the next update
 without recompiling, including with `compile_resident`.
@@ -575,13 +574,16 @@ or writes before the hook and again after it, so a step rejected for an array
 changed before the call does not run the hook. Failed built-in Adam updates
 leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
-`optim.compile(loss, Device::cuda(0))` trains on the GPU. CUDA uploads the
-inputs and parameters on every call and copies the results back.
+`optim.compile(loss, Device::cuda(0))` trains on the GPU. Each call copies
+every array the step reads to the device once, and copies back the loss and
+the updated values together. A failed copy leaves every parameter and state
+array unchanged. The CUDA program needs persistent device buffers and does not
+support tuning, so `compile` rejects `cuda.tune.enabled` and
+`cuda.reuse_device_buffers = false`.
 
-For persistent state, and for a shared forward pass on CUDA, opt into
-`nn::compile_resident(optim, loss, options)`. It compiles loss, gradients and
-updates together and keeps parameters and Adam moments in owned buffers, so
-they are not copied on every call.
+To keep state on the device, opt into
+`nn::compile_resident(optim, loss, options)`. It keeps parameters and Adam
+moments in owned buffers, so they are not copied on every call.
 Call `download_state()` to export a host checkpoint and `upload_state()` to
 restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps

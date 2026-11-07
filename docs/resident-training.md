@@ -13,8 +13,8 @@ metadata for intermediate arrays without allocating unused host arrays.
 
 This is an explicit opt-in API. `Optimizer::compile()` continues to return a
 host-updating `TrainStep`, and `Tensor::values()` continues to expose host data.
-On CPU/C that step runs the same program on the host arrays in place and
-writes every updated target back on each call.
+On CPU/C and CUDA that step runs the same program and writes every updated
+target back to the host on each call.
 Existing single-output kernel source and binding metadata keep their meanings.
 
 ```cpp
@@ -109,8 +109,8 @@ and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
 Custom optimizer subclasses, LLVM/assembly program execution and CUDA
-autotuning are rejected explicitly. Existing APIs retain their wider backend
-support.
+autotuning are rejected explicitly. `Optimizer::compile` still accepts custom
+subclasses and the LLVM and assembly backends.
 
 CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
 to capture the complete stage sequence; the two buffer parities have separate
@@ -152,8 +152,7 @@ always refreshes all state targets together, including after a buffer swap.
 Floating-point operation and reduction order remain part of the selected
 schedule's correctness contract. Only explicit `Fast` CUDA sum/mean reductions
 permit reassociation; no mode enables fast math or FMA contraction. Performance
-depends on the amount of shared work and transfer overhead; on CUDA, small
-programs may cost more than the host path's separate kernels. Measure warmed
+depends on the amount of shared work and transfer overhead. Measure warmed
 complete calls in the target environment, and include explicit checkpoint
 costs when the application needs a checkpoint every step.
 
@@ -205,9 +204,9 @@ Clipping follows PyTorch's formula choices. The epsilon 1e-6 is added to the
 norm, not to its square, and the coefficient is clamped to at most 1 and then
 always applied. intellect sums every squared gradient element and takes one
 square root; PyTorch takes the norm of the per-parameter norms, which is equal
-in exact arithmetic. Resident steps and CPU/C host steps compute the norm
-inside the program. Other host steps compute it in one kernel after the
-gradient kernels, so the update kernels share it.
+in exact arithmetic. Resident steps and CPU/C and CUDA host steps compute the
+norm inside the program. LLVM and assembly host steps compute it in one kernel
+after the gradient kernels, so the update kernels share it.
 
 AdamW places the decay as PyTorch does: `p *= 1 - lr * weight_decay` before the
 moment-based step, not added to the gradient and not scaled by the bias

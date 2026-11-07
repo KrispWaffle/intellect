@@ -4,8 +4,10 @@
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include "frontend/resident_training.hpp"
 #include <bit>
 #include <climits>
+#include <cmath>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -672,6 +674,78 @@ static void qualified_inputs(bool retain, bool sharing) {
     }
   }
 }
+static std::vector<float> values(const std::shared_ptr<Tensor> &t) {
+  return {t->values().begin(), t->values().end()};
+}
+// One host step computes the loss, gradients and updates together, so each
+// array it reads crosses to the GPU exactly once per call.
+static void host_train_step() {
+  struct Model {
+    std::shared_ptr<Tensor> x = zeros({64,256}), w = zeros({256,4}), b = zeros({4});
+    nn::SGD sgd{std::vector<std::shared_ptr<Tensor>>{w,b},0.05f};
+    std::shared_ptr<Tensor> loss = [&] { auto y = matmul(x,w) + b; return mean(y * y); }();
+    Model() {
+      for (int i = 0; i < w->numel; ++i) w->values()[i] = 0.01f * float(i % 17) - 0.08f;
+      for (int i = 0; i < b->numel; ++i) b->values()[i] = 0.25f * float(i);
+    }
+    void batch(int call) {
+      for (int i = 0; i < x->numel; ++i) x->values()[i] = std::sin(0.37f * float(i) + float(call));
+    }
+  };
+  Model host, resident;
+  const CompileOptions options{Device::cuda()};
+  auto step = host.sgd.compile(host.loss,options);
+  auto reference = nn::compile_resident(resident.sgd,resident.loss,options);
+  const uint64_t read_bytes = (host.x->numel + host.w->numel + host.b->numel + 1) * sizeof(float);
+  std::vector<float> losses;
+  for (int call = 0; call < 6; ++call) {
+    host.batch(call); resident.batch(call);
+    ScopedDriverProbe probe;
+    const float loss = step();
+    const auto p = probe.counters();
+    check(p.htod_bytes == read_bytes,"host step uploads each array once, call " + std::to_string(call) +
+          ": " + std::to_string(p.htod_bytes) + " != " + std::to_string(read_bytes) + " bytes");
+    losses.push_back(loss);
+    equal_bits({reference()},{loss},"host step loss equals resident, call " + std::to_string(call));
+    reference.download_state();
+    equal_bits(values(host.w),values(resident.w),"host step weight equals resident, call " + std::to_string(call));
+    equal_bits(values(host.b),values(resident.b),"host step bias equals resident, call " + std::to_string(call));
+  }
+  check(losses.back() < losses.front(),"host step trains");
+  {
+    // The batch download copies the loss, then w's update, then b's: failing
+    // the third follows a successful weight copy.
+    Model failing, fresh;
+    auto failing_step = failing.sgd.compile(failing.loss,options);
+    auto fresh_step = fresh.sgd.compile(fresh.loss,options);
+    failing.batch(0); fresh.batch(0);
+    const auto w = values(failing.w), b = values(failing.b);
+    {
+      ScopedDriverProbe probe; probe.fail_on(FaultPoint::ProgramDownload,3);
+      rejects<std::runtime_error>([&] { failing_step(); },"host step download failure");
+      check(probe.counters().injected_failures == 1,"host step reached the injected download failure");
+    }
+    equal_bits(values(failing.w),w,"failed download leaves the weight unchanged");
+    equal_bits(values(failing.b),b,"failed download leaves the bias unchanged");
+    const float retried = failing_step();
+    equal_bits({retried},{fresh_step()},"retried host step loss equals a fresh step");
+    equal_bits(values(failing.w),values(fresh.w),"retried host step weight equals a fresh step");
+    equal_bits(values(failing.b),values(fresh.b),"retried host step bias equals a fresh step");
+  }
+  {
+    Model llvm;
+    CompileOptions mismatched{Device::cuda(0)}; mismatched.backend = Backend::LLVM;
+    const auto message = rejects<std::invalid_argument>(
+        [&] { llvm.sgd.compile(llvm.loss,mismatched); },"host step rejects LLVM on CUDA");
+    check(message.find("cannot run on") != std::string::npos,"LLVM on CUDA rejects with Kernel::compile's message: " + message);
+  }
+  nn::SGD other({zeros({4})});
+  CompileOptions tuning{Device::cuda()}; tuning.cuda.tune.enabled = true;
+  rejects<std::invalid_argument>([&] { other.compile(sum(other.parameters()[0]),tuning); },"host step rejects CUDA tuning");
+  CompileOptions transient{Device::cuda()}; transient.cuda.reuse_device_buffers = false;
+  rejects<std::invalid_argument>([&] { other.compile(sum(other.parameters()[0]),transient); },
+                                "host step rejects non-persistent CUDA buffers");
+}
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -684,6 +758,7 @@ int main(int argc, char **argv) {
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     batched_host_launches();
     one_output_residency();
+    host_train_step();
     for (bool retain : {false,true}) for (bool sharing : {false,true}) {
       empty_output_with_scratch(retain,sharing);
       qualified_inputs(retain,sharing);

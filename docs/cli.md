@@ -295,7 +295,9 @@ recorded. `emit` includes the compiled stages of Program and resident training
 execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
 them would change the program's state. CUDA `jit()` functions run as a Program,
 so `bench` rejects them too, while `profile` reports each call as a `function`
-row and its executor time as a `program` row. A CUDA `jit()` function whose
+row and its executor time as a `program` row. `Optimizer::compile` steps on
+CPU/C and CUDA also run as a Program, so `bench` rejects them too. A CUDA
+`jit()` function whose
 outputs are all its inputs or captured tensors compiles no stages, so capture
 commands do not see its calls. Benchmarking CUDA device-buffer or batched execution is also
 unsupported; the command reports an error after

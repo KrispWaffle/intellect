@@ -56,6 +56,11 @@ def main():
         refused = run("bench", resident, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 
+        step = fixture / "source_capture_step.cpp"
+        assert "host training ok" in run(step, "cuda").stdout
+        refused = run("bench", step, "cuda", code=1)
+        assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
+
         function = fixture / "source_capture_function.cpp"
         profiled = run("profile", function)
         assert "function calls verified" in profiled.stderr, profiled.stderr
