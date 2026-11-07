@@ -464,7 +464,7 @@ The default suite runs both CPU and CUDA, covering these workloads:
 |---|---|
 | Matmul | M/K/N = 256/256/256, 512/512/512, 1024/1024/1024 |
 | Existing odd matmuls | 7/13/11, 9/21/13, 63/127/95, 63/257/65, 192/257/160, 127/129/65 |
-| Softmax: exp(log_softmax) | 64 x 256, last axis; intellect `exp(nn::log_softmax(x))` versus PyTorch `torch.softmax(x)` |
+| Softmax | 64 x 256, last axis; intellect `nn::softmax(x)` versus PyTorch `torch.softmax(x)` |
 | Cross-entropy | 64 x 256 logits, 64 class labels, stable mean sparse categorical loss |
 | Layernorm | 64 x 256, last axis, affine gain/bias, population variance, epsilon 1e-5 |
 | MLP training step | Batch 32, 64 inputs, 128 ReLU hidden units, 10 classes; mean cross-entropy; SGD learning rate 0.01, no momentum or weight decay |

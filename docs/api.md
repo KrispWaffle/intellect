@@ -668,6 +668,8 @@ auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(x), 
   Each head's scores are `q k^T / sqrt(E / num_heads)`. A float `attn_mask`
   `[L, S]` is added to the scores, and `is_causal` adds `-inf` where a key
   comes after its query, so query `i` sees keys `0` to `i`, as in PyTorch.
+  The kernel computes that causal mask from index vectors, so no `[L, S]` mask
+  is uploaded.
   PyTorch requires the causal `attn_mask` beside `is_causal` and then ignores
   it. intellect needs no mask and adds one if you pass it. A query whose
   scores are all `-inf` attends to nothing, so its row before `out_proj` is

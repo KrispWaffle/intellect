@@ -328,15 +328,14 @@ class Report:
                 stat = row[engine]
                 cells.append(f"{stat['median_ms']:.4f} [{stat['p10_ms']:.4f}, {stat['p90_ms']:.4f}]")
             result = "inconclusive (spread overlap)" if row["spread_overlap"] else f"{row['conclusion']}; {row['ratio']:.2f}x"
-            name = row["case"] + (" (exp(log_softmax))" if row["case"].startswith("softmax-") else "")
-            lines.append(f"| {row['device']} | {name} | {' | '.join(cells)} | {result} |")
+            lines.append(f"| {row['device']} | {row['case']} | {' | '.join(cells)} | {result} |")
         lines += ["", "CPU: intellect C JIT -O2, no -march, versus the tested PyTorch MKL/oneDNN build;",
                   "the actual PyTorch configuration is recorded in report.json. Default intellect schedule vs eager PyTorch.",
                   "Compilation, setup, input transfers, validation and pipe round trips are excluded. Each CUDA call synchronizes;",
                   "training includes forward, backward, SGD and scalar loss readback. PyTorch inference mode is entered once outside timing.",
                   "PyTorch matmul/softmax use preallocated out= buffers. Cross-entropy/layernorm allocate outputs; intellect reuses output storage.",
                   "Runtime scratch/intermediate allocation and loop/API dispatch are included. Graph capture is off.",
-                  "Softmax compares intellect exp(log_softmax) with native torch.softmax. Spread overlap is a reporting filter, not a significance test.",
+                  "Spread overlap is a reporting filter, not a significance test.",
                   "", "Contention: " + report["contention_note"], ""]
         missing = sum("error" in snapshot for snapshot in report.get("gpu_snapshots", []))
         if missing:

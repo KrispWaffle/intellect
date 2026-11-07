@@ -101,6 +101,51 @@ int main() {
               context + ": singleton mean gradient adds no division stage");
       }
     }
+    // 2^24 + 1 classes is the largest count whose float class IDs are all
+    // distinct, so its loss still sums each row before the batch.
+    for (const auto &[rows, classes] :
+         std::vector<std::pair<int, int>>{{64, 512}, {512, 7}, {2, (1 << 24) + 1}}) {
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions options{genType::CUDA};
+        options.schedule = schedule;
+        const auto loss = nn::sparse_categorical_crossentropy(input({rows, classes}), input({rows}));
+        const std::string context = "cross-entropy [" + std::to_string(rows) + ", " +
+            std::to_string(classes) + "] schedule=" + std::to_string(static_cast<int>(schedule));
+        for (const auto &stage : generate(loss, options).plan.stages) {
+          const auto &compute = stage.compute ? stage.compute : stage.value;
+          if (compute->op != Op::REDUCE) continue;
+          const size_t terms = checked_numel(compute->src[0]->shape) / checked_numel(compute->shape);
+          check(terms <= static_cast<size_t>(std::max(rows, classes)),
+                context + ": a stage folds " + std::to_string(terms) + " terms into one output");
+        }
+      }
+    }
+    {
+      constexpr int L = 512, E = 64, H = 4;
+      nn::MultiheadAttention mha(E, H);
+      auto q = input({L, E});
+      const auto causal = mha.forward(q, q, q, nullptr, true), open = mha.forward(q, q, q, nullptr, false);
+      for (auto schedule : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        GenerateOptions options{genType::CUDA};
+        options.schedule = schedule;
+        const auto context = std::string("causal attention schedule=") + std::to_string(static_cast<int>(schedule));
+        const auto generated = generate(causal, options);
+        within_budget(generated, {19, 9537024}, context);
+        check(std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(), [&](const StagePlan &s) {
+                return is_row_kind(s.schedule.kind) && s.value->shape == std::vector<int>{H, L, L};
+              }), context + ": the [H,L,S] attention weights are a row group");
+        std::vector<std::shared_ptr<const Tensor>> open_inputs;
+        for (const auto &b : generate(open, options).bindings)
+          if (b.role == BufferRole::Input) open_inputs.push_back(b.input);
+        size_t mask_input_bytes = 0;
+        for (const auto &b : generated.bindings)
+          if (b.role == BufferRole::Input &&
+              std::find(open_inputs.begin(), open_inputs.end(), b.input) == open_inputs.end())
+            mask_input_bytes += b.byte_size;
+        check(mask_input_bytes <= 2 * L * sizeof(float),
+              context + ": mask input bytes exceed the index-vector budget");
+      }
+    }
     // Check that the budgets actually reject both kinds of regression.
     auto kernel = generate(cases[2].build());
     auto extra_stage = kernel;

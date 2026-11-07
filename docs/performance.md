@@ -271,15 +271,18 @@ legality for selection, validation and rendering alike:
   32 <= C <= 4096. Only C = 256 and 512 were measured, in a prototype of this
   kernel; the named constants `cuda_row_min_columns` and
   `cuda_row_max_columns` bound an unmeasured envelope around them.
-- Every other value the stage computes is unary, binary, a comparison or
-  `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
+- Every other value the stage computes is unary, binary, a comparison,
+  `where` or a random draw, at any shape that broadcasts into `[lead..., C]`,
+  such as causal attention's `[L,S]` mask inside its `[H,L,S]` scores. A value
+  whose last extent is C is computed at each column, and any other value once
+  per row; a random draw is indexed in its own shape. An `expand`, identity
   reduction, `slice`, `pad`, matmul, gather or scatter inside the stage ends
   the group.
 - The group reads inputs, constants, stored values, and `reshape` or `permute`
   views of inputs or stored values, at any broadcast shape. A row group
   therefore reads only its own row of anything it computes.
-- A group holds two or more reductions, or writes the full `[lead..., C]`
-  shape. One reduction with a per-row result, such as
+- A group writes `[lead..., C]`, or `[lead..., 1]` from two or more
+  reductions. One reduction with a per-row result, such as
   `sqrt(mean(x, {-1}, true) + eps)`, keeps its
   [reduction epilogue](#reduction-epilogues).
 
@@ -322,7 +325,25 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 | norm | 5 | 1 | 1 |
 | attention | 8 | 3 | 3 |
 | attention_exp_log_softmax | 9 | 3 | 3 |
-| loss | 7 | 2 | 2 |
+| loss | 8 | 2 | 2 |
+
+The cross-entropy loss sums each row's selected log-probability first, so its
+row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
+Float32 holds every integer up to 2^24, so up to 2^24 + 1 classes the class IDs
+are distinct, each row holds at most one nonzero term, and the result is
+bit-identical to one sum over every term. Past that, IDs repeat and one label
+can select several terms in a row, so the loss keeps the single sum. Measured
+on an RTX 3060 Ti (CUDA 12.9, GCC Release) with
+`kernel_analysis --cuda --case loss --size 512`, three alternating runs of 100
+samples, device-resident GPU medians in ms:
+
+| Loss, N=512 | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| one sum over N x C terms | 2.024 | 1.903 | 0.017 |
+| row sums, then N terms | 0.266 | 0.028 | 0.020 |
+
+Fast is 0.003 ms slower because its row stage now evaluates three reductions
+per row instead of two.
 
 An explicit plan may give a legal row group either row kind and set its
 `reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty

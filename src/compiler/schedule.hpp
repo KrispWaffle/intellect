@@ -121,9 +121,9 @@ bool broadcast_constant(const IOp &node);
 // evaluates value's unmaterialized reductions in that block, each over the
 // last axis of shape. Terminals are constants, inputs, materialized values and
 // in-place views of inputs or materialized values; they may have any shape.
-// Every other node has shape or [lead..., 1], so each block reads only its own
-// row of anything this stage computes. reductions is in dependency order and
-// includes value when it is a reduction.
+// value has shape or [lead..., 1], and every other node broadcasts into shape,
+// so each block computes only its own row's values. reductions is in
+// dependency order and includes value when it is a reduction.
 struct RowGroup {
   std::vector<int> shape;
   int rows;

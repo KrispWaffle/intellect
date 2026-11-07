@@ -1044,6 +1044,14 @@ void attention_values() {
               "causal query " + std::to_string(i) + " attends as if later keys did not exist");
   same_bits(run(causal.forward(x, key, value, zeros({5, 7}), true)), seen,
             "is_causal with a zero attn_mask is is_causal alone");
+  auto mask_inputs = [&](const TensorPtr &attn_mask) {
+    size_t found = 0;
+    for (const auto &binding : generate(causal.forward(x, key, value, attn_mask, true)).bindings)
+      found += binding.role == BufferRole::Input && binding.numel == 5 * 7;
+    return found;
+  };
+  check(mask_inputs(nullptr) == 0 && mask_inputs(nn::normal({5, 7})) == 1,
+        "is_causal binds no [L, S] input, and an attn_mask binds one");
 
   std::vector<float> blocked(5 * 7, 0.0f);
   std::fill(blocked.begin() + 3 * 7, blocked.begin() + 4 * 7, -inf);
@@ -1072,10 +1080,13 @@ void attention_values() {
                     std::to_string(n) + " attends alone");
   }
 
-  same_bits(run(mean.forward(query, zeros({0, 2}), zeros({0, 2}))), std::vector<float>{0.5f, -1, 0.5f, -1, 0.5f, -1},
-            "no keys gives out_proj.bias");
-  const auto none = mean.forward(zeros({0, 2}), values, values);
-  check(none->shape == std::vector<int>{0, 2} && run(none).empty(), "no queries gives an empty output");
+  for (const bool is_causal : {false, true}) {
+    const std::string mode = is_causal ? " with is_causal" : "";
+    same_bits(run(mean.forward(query, zeros({0, 2}), zeros({0, 2}), nullptr, is_causal)),
+              std::vector<float>{0.5f, -1, 0.5f, -1, 0.5f, -1}, "no keys gives out_proj.bias" + mode);
+    const auto none = mean.forward(zeros({0, 2}), values, values, nullptr, is_causal);
+    check(none->shape == std::vector<int>{0, 2} && run(none).empty(), "no queries gives an empty output" + mode);
+  }
 
   nn::manual_seed(34);
   nn::MultiheadAttention dropped(4, 2, 0.5f);

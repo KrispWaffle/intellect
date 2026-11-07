@@ -26,12 +26,13 @@
     - [x] Fuse single-consumer, same-shape reduction epilogues before broadcasting: layernorm sqrt(mean+eps), softmax/CE log(sum), and scalar loss division; tree mean/epilogues execute only on the result lane. Preserve shared outputs and strict division semantics; broader fusion stays in 6
     - [x] Both Optimizer::compile and nn::compile_resident support explicit Default/Fast schedules for loss, gradients and updates; Baseline remains the default, Fast reassociation remains opt-in. CPU/CUDA/graph/checkpoint regressions passed
     - Validation: all 90 CUDA-enabled CTests covered after rerunning four corrected legacy fixtures; four CUDA-disabled Debug checks passed. RTX 5070 loss Fast GPU time improved ~19% in both capture orders (8 -> 7 launches); synthetic resident SGD/Adam steps improved 11.35x/12.43x versus Baseline, not a universal training claim. Evidence: C:/Users/krisp/.codex/worktrees/cuda-reduction-followups/intellect-git/build/verification.md and build/measurements/benchmark-results.md
-8. Add algebraic graph rewrites before lowering
-    - exp(log_softmax(x)) -> softmax(x); currently computes expf twice per element plus a per-element logf
-    - Sparse categorical cross-entropy as a gather x[i, label_i] instead of a dense one-hot compare against an uploaded arange (O(N) vs O(N*C))
-    - Generate causal masks from indices (j > i) instead of uploading a dense N*N tensor; skip masked work in the matmul where possible
+8. [x] Add algebraic graph rewrites before lowering (board #6)
+    - exp(log_softmax(x)) -> softmax(x): not a rewrite. The forms differ bitwise in 82-94% of elements (up to 60 ulp) and the optimizer only applies exact rewrites on every schedule. The last in-repo producer, pytorch_bench's softmax case, now builds nn::softmax
+    - [x] Sparse categorical cross-entropy sums each row's selected term, then the N row values, up to 2^24 + 1 classes, where float class IDs stay distinct (past that it keeps the flat sum): bit-identical, and CUDA Default loss N=512 1.903 -> 0.028 ms (RTX 3060 Ti). A flat gather was rejected: its table gradient compares every element with every id (512x4096 gradient 5.8 vs 3.9 ms) and it rejects tables over 2^24 rows
+    - [x] MultiheadAttention's causal mask is computed in the kernel from two index vectors; no [L, S] mask is uploaded. Same for kernel_analysis attention
+    - Skipping masked work in the matmul is not exact while is_causal adds -inf (a NaN or +inf dot still makes the score NaN); it needs where-semantics plus a predicated matmul. Ceiling: QK^T is 0.217 of 0.451 ms in attention N=512 Default (RTX 3060 Ti)
 9. [ ] Improve CUDA codegen quality
-    - Default's strict full sum dominates the loss: 1.646 of ~1.72 ms GPU time at N=512, while Fast runs the whole loss in ~0.02 ms (board #7). Faster loads around the same serial add chain might help without breaking bitwise equality; untested
+    - Default's strict full sum dominated the loss (1.646 of ~1.72 ms at N=512); the loss now sums rows first (item 8), so it adds N terms. Staged loads for other one-output strict sums: PR #68
     - [x] Mark input-only buffers const __restrict__ (keep aliased scratch unrestricted) (implemented, tested and reviewed; PR #10, merged: https://github.com/KrispWaffle/intellect/pull/10)
     - Decide an FMA policy: strict __fmul_rn/__fadd_rn blocks contraction, while errors sit ~1000x under the 2e-4 tolerance
         - JAX/XLA, torch.compile and tinygrad let fused kernels change rounding (FMA, reassociation, TF32/bf16 Tensor Cores); intellect forbids this outside Fast's tree sum/mean
@@ -73,7 +74,7 @@
 14. Expand losses
     - MSE, L1/Huber, BCE-with-logits, cross-entropy on probabilities with label smoothing, NLL
     - Reduction mode (mean/sum/none) and ignore_index
-    - sparse_categorical_crossentropy: labels outside [0, C) silently contribute 0 instead of erroring; use gather (see 8)
+    - sparse_categorical_crossentropy: labels outside [0, C) silently contribute 0 instead of erroring (gather was rejected in 8; a per-row match count could make them NaN)
 15. Expand optimizers
     - Learning rate is baked in as a constant (tensor(lr)), so changing it recompiles; make it a runtime input like Adam's corrections
     - LR schedulers: warmup, cosine, step

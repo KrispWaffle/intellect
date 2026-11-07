@@ -52,7 +52,7 @@ struct DetachTests {
     std::vector<float> indices(classes);
     for (int c = 0; c < classes; ++c) indices[c] = static_cast<float>(c);
     auto one_hot = equal(reshape(labels, {rows, 1}), tensor({classes}, indices));
-    return sum(where(one_hot, original_log_softmax(logits, 1), tensor(0.0f))) /
+    return sum(sum(where(one_hot, original_log_softmax(logits, 1), tensor(0.0f)), {1}, true)) /
            tensor(-static_cast<float>(rows));
   }
 
@@ -229,8 +229,9 @@ struct DetachTests {
             check(kernel.plan.stages.size() < old_kernel.plan.stages.size(),
                   context + ": fewer backward stages");
             // Fixed budgets also catch regressions shared by both expressions.
-            // CE includes the constant zero for WHERE's false branch.
-            const size_t node_budget = crossentropy ? (optimize ? 20u : 22u) : 16u;
+            // CE includes the constant zero for WHERE's false branch and the view
+            // that broadcasts its row sums' gradient.
+            const size_t node_budget = crossentropy ? (optimize ? 21u : 23u) : 16u;
             check(lowered_counts.nodes <= node_budget, context + ": backward node budget: " +
                   std::to_string(old_lowered_counts.nodes) + " -> " +
                   std::to_string(lowered_counts.nodes) + ", budget " + std::to_string(node_budget));

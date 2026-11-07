@@ -467,8 +467,14 @@ TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
     indices[c] = static_cast<float>(c);
   auto one_hot = equal(reshape(labels, {rows, 1}), tensor({classes}, indices));
   // Select instead of multiplying: a masked-out -inf must not become 0 * -inf.
-  return sum(where(one_hot, log_softmax(logits, 1), tensor(0.0f))) /
-         tensor(-static_cast<float>(rows));
+  auto picked = where(one_hot, log_softmax(logits, 1), tensor(0.0f));
+  // Floats hold every integer up to 2^24, so up to 2^24 + 1 classes the IDs
+  // are distinct and each row has at most one nonzero term. Summing rows first
+  // then equals one full sum bit for bit, and a strict schedule adds N terms on
+  // one thread instead of N * C. Past that, IDs repeat, one label can select
+  // several terms in a row, and only the full sum keeps their rounding.
+  auto total = classes <= (1 << 24) + 1 ? sum(sum(picked, {1}, true)) : sum(picked);
+  return total / tensor(-static_cast<float>(rows));
 }
 
 float linear_lr(float base_lr, int step, int total_steps, float start_factor,
