@@ -635,6 +635,37 @@ void crossentropy(Backend be) {
          gradients(impossible_loss, {masked_logits})[0], {1, -1});
 }
 
+// Class IDs are floats, exact only up to 2^24: with 2^24 + 2 classes, IDs
+// 2^24 and 2^24 + 1 both become 16777216, so label 2^24 selects two terms in
+// one row. The loss must still add every selected term in one flat sum.
+void crossentropy_duplicate_class_ids(Backend be) {
+  const int classes = (1 << 24) + 2;
+  // Each row's max is 0 at class 0 and every other exp underflows to +0, so
+  // each log-probability equals its logit and the expected loss needs no libm.
+  const float far = -33554432.0f, near = -202.0f;
+  std::vector<float> values(size_t(2) * classes, -1000.0f);
+  values[0] = values[classes] = 0;
+  values[1] = far;
+  values[size_t(classes) + (1 << 24)] = values[size_t(classes) + (1 << 24) + 1] = near;
+  auto loss = nn::sparse_categorical_crossentropy(tensor({2, classes}, std::move(values)),
+                                                  tensor({2}, {1, 16777216.0f}));
+  const float flat = (far + near) + near, rows_first = far + (near + near);
+  check(flat != rows_first, "duplicate class IDs: the two sum orders round differently");
+  const float want = flat / -2.0f;
+  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    CompileOptions o = base_options;
+    o.backend = be;
+    o.graph = GraphCompileOptions{};
+    o.graph->schedule = schedule;
+    auto got = Kernel::compile(loss, o).run();
+    check(got.size() == 1 && std::bit_cast<uint32_t>(got[0]) == std::bit_cast<uint32_t>(want),
+          std::string("cross-entropy with duplicate class IDs keeps the flat sum") +
+              (be == Backend::C ? " (C" : " (LLVM") +
+              (schedule == ScheduleMode::Baseline ? ", Baseline):" : ", Default):") + show(got) +
+              ", want " + std::to_string(want));
+  }
+}
+
 void nn_module() {
   nn::manual_seed(3);
   auto r1 = nn::rand({64});
@@ -763,6 +794,7 @@ int main(int argc, char **argv) {
     view_bits(Backend::C);
     uniform_draws(Backend::C);
     crossentropy(Backend::C);
+    crossentropy_duplicate_class_ids(Backend::C);
     if (!clang.empty()) {
       CompileOptions keep = base_options;
       base_options.native.compiler = clang;
@@ -770,6 +802,7 @@ int main(int argc, char **argv) {
       view_bits(Backend::LLVM);
       uniform_draws(Backend::LLVM);
       crossentropy(Backend::LLVM);
+      crossentropy_duplicate_class_ids(Backend::LLVM);
       base_options = keep;
       host_step_paths(clang);
     } else {

@@ -101,7 +101,10 @@ int main() {
               context + ": singleton mean gradient adds no division stage");
       }
     }
-    for (const auto &[rows, classes] : std::vector<std::pair<int, int>>{{64, 512}, {512, 7}}) {
+    // 2^24 + 1 classes is the largest count whose float class IDs are all
+    // distinct, so its loss still sums each row before the batch.
+    for (const auto &[rows, classes] :
+         std::vector<std::pair<int, int>>{{64, 512}, {512, 7}, {2, (1 << 24) + 1}}) {
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         GenerateOptions options{genType::CUDA};
         options.schedule = schedule;
