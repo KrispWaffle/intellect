@@ -65,7 +65,7 @@ std::vector<int> checked_normalized_axes(const char *op, const TensorPtr &x,
   return axes;
 }
 
-float bias_correction(float b, int t) {
+float bias_correction(float b, std::int64_t t) {
   return t == 0 ? 1.0f : static_cast<float>(1.0 / (1.0 - std::pow(double(b), t)));
 }
 } // namespace
@@ -592,9 +592,9 @@ void StepState::release_resident() noexcept {
   host_current_ = true;
 }
 
-// Learning rates and gradient accumulation shared by the built-in optimizers.
-// Compiled steps share this state, so they keep the last rates after their
-// optimizer is destroyed.
+// Learning rates, gradient accumulation and the update count shared by the
+// built-in optimizers. Compiled steps share this state, so they keep the last
+// rates after their optimizer is destroyed.
 class BuiltinState : public StepState {
 public:
   BuiltinState(const std::vector<std::vector<TensorPtr>> &groups, std::vector<float> lr)
@@ -664,15 +664,28 @@ public:
   TensorPtr apply = scalar_array(1.0f);
   std::vector<TensorPtr> accumulated;
   int accumulation = 0, microsteps = 0;
+  // Applied updates, torch.optim's state.<i>.step. 64 bits, so an optimizer
+  // that never saves the count cannot overflow it.
+  std::int64_t updates = 0;
 
 protected:
   void on_prepare() override {
     next_microsteps = microsteps + 1 < accumulation ? microsteps + 1 : 0;
+    next_updates = updating() ? updates + 1 : updates;
     *apply_value = updating() ? 1.0f : 0.0f;
   }
-  void on_commit() noexcept override { microsteps = next_microsteps; }
-  void on_checkpoint() noexcept override { checkpoint_microsteps = microsteps; }
-  void on_restore_checkpoint() noexcept override { microsteps = checkpoint_microsteps; }
+  void on_commit() noexcept override {
+    microsteps = next_microsteps;
+    updates = next_updates;
+  }
+  void on_checkpoint() noexcept override {
+    checkpoint_microsteps = microsteps;
+    checkpoint_updates = updates;
+  }
+  void on_restore_checkpoint() noexcept override {
+    microsteps = checkpoint_microsteps;
+    updates = checkpoint_updates;
+  }
 
 private:
   std::vector<TensorPtr> learning_rates;
@@ -680,6 +693,7 @@ private:
   std::vector<size_t> group_of;
   float *apply_value = apply->values().data();
   int next_microsteps = 0, checkpoint_microsteps = 0;
+  std::int64_t next_updates = 0, checkpoint_updates = 0;
 };
 } // namespace detail
 
@@ -728,7 +742,7 @@ TensorPtr parameter_indices(size_t count) {
 }
 
 StateDict save_optimizer(const OptimizerLayout &layout, const std::vector<TensorPtr> &parameters,
-                         float lr, int steps) {
+                         float lr, std::int64_t steps) {
   StateDict dict = layout.compiled_hyperparameters;
   dict[group_key + "lr"] = scalar_array(lr);
   dict[group_key + "params"] = parameter_indices(parameters.size());
@@ -1249,13 +1263,11 @@ std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &paramet
 
 struct Adam::State : detail::BuiltinState {
   float b1, b2;
-  int t = 0, candidate = 0, checkpoint_t = 0;
-  // 1 / (1 - b^t), scalar inputs so steps never recompile.
+  // 1 / (1 - b^t) for t updates, scalar inputs so steps never recompile. They
+  // follow updates, and the pending update's count while one is prepared.
   TensorPtr correction1 = scalar_array(1.0f), correction2 = scalar_array(1.0f);
   std::vector<TensorPtr> m, v;
-  float previous1 = 1, previous2 = 1, checkpoint1 = 1, checkpoint2 = 1;
   float *c1 = correction1->values().data(), *c2 = correction2->values().data();
-  bool saved = false;
 
   State(const Groups &groups, std::vector<float> lr, const std::vector<TensorPtr> &parameters,
         float b1, float b2)
@@ -1270,40 +1282,21 @@ struct Adam::State : detail::BuiltinState {
     inputs.insert(inputs.begin(), {correction1, correction2});
     return inputs;
   }
+  void correct(std::int64_t t) noexcept {
+    *c1 = bias_correction(b1, t);
+    *c2 = bias_correction(b2, t);
+  }
   void on_prepare() override {
     BuiltinState::on_prepare();
-    // The step count and corrections advance only on calls that update.
-    if (!updating()) {
-      candidate = t;
-      return;
-    }
-    if (t == std::numeric_limits<int>::max())
+    if (!updating()) return;
+    if (updates == std::numeric_limits<int>::max())
       throw std::overflow_error("Adam: step count overflow");
-    candidate = t + 1;
-    const float next1 = bias_correction(b1, candidate), next2 = bias_correction(b2, candidate);
-    previous1 = *c1; previous2 = *c2; saved = true;
-    *c1 = next1; *c2 = next2;
+    correct(updates + 1);
   }
-  void load_steps(int steps) noexcept {
-    t = steps;
-    *c1 = bias_correction(b1, steps);
-    *c2 = bias_correction(b2, steps);
-  }
-  void on_commit() noexcept override {
-    BuiltinState::on_commit();
-    t = candidate;
-    saved = false;
-  }
-  void on_rollback() noexcept override {
-    if (saved) { *c1 = previous1; *c2 = previous2; saved = false; }
-  }
-  void on_checkpoint() noexcept override {
-    BuiltinState::on_checkpoint();
-    checkpoint_t = t; checkpoint1 = *c1; checkpoint2 = *c2;
-  }
+  void on_rollback() noexcept override { correct(updates); }
   void on_restore_checkpoint() noexcept override {
     BuiltinState::on_restore_checkpoint();
-    t = checkpoint_t; *c1 = checkpoint1; *c2 = checkpoint2;
+    correct(updates);
   }
 };
 
@@ -1360,7 +1353,7 @@ OptimizerLayout adam_layout(float b1, float b2, float eps, float weight_decay,
 StateDict Adam::state_dict() const {
   state->check_saveable();
   return save_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), lr,
-                        state->t);
+                        state->updates);
 }
 
 void Adam::load_state_dict(const StateDict &dict) {
@@ -1368,12 +1361,13 @@ void Adam::load_state_dict(const StateDict &dict) {
   const auto loaded =
       load_optimizer(adam_layout(b1, b2, eps, weight_decay, state->m, state->v), parameters(), dict);
   lr = loaded.lr;
-  state->load_steps(loaded.steps);
+  state->updates = loaded.steps;
+  state->correct(loaded.steps);
 }
 
 std::span<float> Adam::lrs() { return state->rates; }
 std::span<const float> Adam::lrs() const { return state->rates; }
-int Adam::steps() const { return state->t; }
+int Adam::steps() const { return static_cast<int>(state->updates); }
 const std::vector<TensorPtr> &Adam::exp_avg() const { return state->m; }
 const std::vector<TensorPtr> &Adam::exp_avg_sq() const { return state->v; }
 
