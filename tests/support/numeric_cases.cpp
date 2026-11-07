@@ -1705,7 +1705,7 @@ static void argmax_cumsum_cases(std::vector<NumericCase> &cases) {
 }
 
 static void view_cases(std::vector<NumericCase> &cases) {
-  const float inf = std::numeric_limits<float>::infinity();
+  constexpr float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float tiny = bits_to_float(0x00000005);
   HostRandom rng(31);
