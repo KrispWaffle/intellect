@@ -100,9 +100,10 @@ cmake --build build --config Release --parallel
 For Visual Studio builds, run `./build/Release/my_app.exe` instead.
 For other Windows builds, use `./build/my_app.exe`.
 
-CPU kernels split large stages across every logical processor, and the results
-match a single-threaded run bit for bit. Call `set_cpu_threads(n)` to change the
-count; see [CPU threads](docs/api.md#cpu-threads).
+C kernels, the CPU default, split large stages across the CPUs the process may
+use. Results match a single-threaded run bit for bit, apart from NaN payload
+bits. LLVM and assembly kernels run on the calling thread. Call
+`set_cpu_threads(n)` to change the count; see [CPU threads](docs/api.md#cpu-threads).
 
 `compile()` compiles the expression once. Each `run()` call reuses that code
 and returns a new output vector, reading the current input values. Changing
