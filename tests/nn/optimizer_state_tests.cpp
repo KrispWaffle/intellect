@@ -273,6 +273,17 @@ void legacy_hooks() {
   equal_bits(values(q), previous, "Adam subclass refreshes rate");
   check(adam_calls == 2 && derived_adam.steps() == 2,
         "zero rate still advances legacy Adam history");
+
+  struct DerivedRMSprop : nn::RMSprop {
+    using RMSprop::RMSprop;
+  };
+  auto r = tensor({1}, {1});
+  DerivedRMSprop derived_rmsprop(std::vector<TensorPtr>{r});
+  auto rmsprop_step = derived_rmsprop.compile(objective(r), options);
+  rmsprop_step();
+  rmsprop_step();
+  equal_bits(values(derived_rmsprop.state_dict().at("state.0.step")), {2},
+             "an RMSprop subclass counts its updates");
 }
 
 // Adam's before_update() advances the step count and both corrections, so a

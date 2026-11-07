@@ -767,8 +767,8 @@ written throws `std::runtime_error`.
 ### Optimizer state
 
 `optim.state_dict()` and `optim.load_state_dict(dict)` save and restore a
-built-in `SGD`, `Adam` or `AdamW` with one parameter group; one with several
-groups throws `std::logic_error`. The keys are `torch.optim`'s
+built-in `SGD`, `Adam`, `AdamW` or `RMSprop` with one parameter group; one
+with several groups throws `std::logic_error`. The keys are `torch.optim`'s
 `state_dict()` for one parameter group, flattened with dots, where `i` is a
 parameter's position in the optimizer's list:
 
@@ -776,6 +776,7 @@ parameter's position in the optimizer's list:
 |---|---|---|
 | `Adam`, `AdamW` | `step` (rank 0), `exp_avg`, `exp_avg_sq` | `params`, `lr`, `betas` (`[2]`), `eps`, `weight_decay` (0 for `Adam`) |
 | `SGD` | `momentum_buffer`, when momentum is nonzero | `params`, `lr`, `momentum`, `dampening` (always 0), `weight_decay`, `nesterov` (0 or 1) |
+| `RMSprop` | `step` (rank 0), `square_avg`; `momentum_buffer` when momentum is nonzero; `grad_avg` when centered | `params`, `lr`, `alpha`, `eps`, `weight_decay`, `momentum`, `centered` (0 or 1) |
 
 `params` is PyTorch's list of parameter indices, `[0, 1, ..., n - 1]` as floats.
 
@@ -821,7 +822,7 @@ the flat keys. `nn.pytorch_state` runs this code:
 import torch
 
 def flatten_optimizer(optimizer):
-    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    """A torch.optim SGD, Adam, AdamW or RMSprop's state_dict() as intellect's flat keys."""
     state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
     # Only recent torch records decoupled_weight_decay in the group.
@@ -829,8 +830,12 @@ def flatten_optimizer(optimizer):
     if group.get("maximize") or group.get("amsgrad") or (
             "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
-    names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
-        "lr", "momentum", "dampening", "weight_decay", "nesterov"]
+    if "betas" in group:
+        names = ["lr", "betas", "eps", "weight_decay"]
+    elif "alpha" in group:
+        names = ["lr", "alpha", "eps", "weight_decay", "momentum", "centered"]
+    else:
+        names = ["lr", "momentum", "dampening", "weight_decay", "nesterov"]
     flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names + ["params"]}
     for index, state in state_dict["state"].items():
         for name, value in state.items():
@@ -849,7 +854,7 @@ def unflatten_optimizer(flat, optimizer):
             state.setdefault(int(index), {})[name] = value
         elif name == "betas":
             group[name] = tuple(value.tolist())
-        elif name == "nesterov":
+        elif name in ("nesterov", "centered"):
             group[name] = bool(value)
         elif name == "params":
             group[name] = [int(index) for index in value.tolist()]
@@ -874,12 +879,15 @@ rather than let it load into an `AdamW`, whose keys are the same. It takes the
 optimizer rather than its `state_dict()` because only recent torch records
 `decoupled_weight_decay` in the group; older torch is told apart by class.
 `nn.pytorch_state` trains `torch.nn.Sequential(Linear(4, 8), ReLU(),
-Linear(8, 3))` with SGD (momentum with weight decay, and Nesterov), Adam and
-AdamW in float32. intellect loads PyTorch's files after 3 steps and trains 4
+Linear(8, 3))` with SGD (momentum with weight decay, and Nesterov), Adam,
+AdamW and RMSprop (plain, and centered with momentum and weight decay) in
+float32. intellect loads PyTorch's files after 3 steps and trains 4
 more, and PyTorch loads intellect's files and trains 4 more. Every model
 tensor, optimizer tensor and loss matches PyTorch within `rtol=1e-5,
 atol=5e-7`, and so does training from a PyTorch optimizer saved before its
-first step. The test exits 77 when the configured Python
+first step. As in `nn.pytorch_optimizers`, an optimizer tensor's `atol` is
+multiplied by its largest magnitude when that exceeds 1, which RMSprop's
+momentum buffers do. The test exits 77 when the configured Python
 (`INTELLECT_TORCH_PYTHON`) lacks `safetensors` or `torch` 2.3 or later.
 
 During a resident session, call `download_state()` before saving. An optimizer

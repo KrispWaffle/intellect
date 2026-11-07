@@ -1203,6 +1203,8 @@ struct Config {
   float lr, momentum = 0, weight_decay = 0;
   bool nesterov = false;
   float b1 = 0.9f, b2 = 0.999f, eps = 1e-8f;
+  float alpha = 0.99f;
+  bool centered = false;
 };
 
 const std::vector<Config> &configs() {
@@ -1211,6 +1213,9 @@ const std::vector<Config> &configs() {
       {"sgd_nesterov", "sgd", 0.1f, 0.9f, 0.0f, true},
       {"adam", "adam", 0.01f},
       {"adamw", "adamw", 0.01f, 0.0f, 0.1f},
+      {"rmsprop", "rmsprop", 0.01f},
+      {.name = "rmsprop_centered_momentum", .optimizer = "rmsprop", .lr = 0.01f, .momentum = 0.9f,
+       .weight_decay = 0.01f, .centered = true},
   };
   return all;
 }
@@ -1220,6 +1225,9 @@ std::unique_ptr<nn::Optimizer> make(const Config &c, std::vector<TensorPtr> para
     return std::make_unique<nn::SGD>(std::move(parameters), c.lr, c.momentum, c.weight_decay, c.nesterov);
   if (c.optimizer == "adam")
     return std::make_unique<nn::Adam>(std::move(parameters), c.lr, c.b1, c.b2, c.eps);
+  if (c.optimizer == "rmsprop")
+    return std::make_unique<nn::RMSprop>(std::move(parameters), c.lr, c.alpha, c.eps, c.weight_decay, c.momentum,
+                                         c.centered);
   return std::make_unique<nn::AdamW>(std::move(parameters), c.lr, c.b1, c.b2, c.eps, c.weight_decay);
 }
 
@@ -1408,6 +1416,44 @@ void optimizer_dict_format() {
   same_bits(sgd.at("param_groups.0.momentum")->values(), std::vector<float>{0.9f}, "momentum");
   nn::SGD plain(nesterov.model->parameters(), 0.1f);
   check(keys(plain.state_dict()) == sorted(groups), "SGD without momentum has no state");
+
+  const std::vector<std::string> rmsprop_groups{
+      "param_groups.0.params", "param_groups.0.lr", "param_groups.0.alpha", "param_groups.0.eps",
+      "param_groups.0.weight_decay", "param_groups.0.momentum", "param_groups.0.centered"};
+  auto rmsprop_keys = [&](const std::vector<std::string> &names) {
+    auto all = rmsprop_groups;
+    for (int i = 0; i < 4; ++i)
+      for (const auto &name : names)
+        all.push_back("state." + std::to_string(i) + "." + name);
+    return sorted(all);
+  };
+  Session rmsprop(configs()[4], 64);
+  auto rmsprop_step = rmsprop.optim->compile(rmsprop.loss, options);
+  const auto rmsprop_fresh = rmsprop.optim->state_dict();
+  check(keys(rmsprop_fresh) == rmsprop_keys({"step", "square_avg"}), "RMSprop's flattened torch.optim keys");
+  for (int i = 0; i < 4; ++i) {
+    const auto prefix = "state." + std::to_string(i) + ".";
+    same_bits(rmsprop_fresh.at(prefix + "step")->values(), std::vector<float>{0},
+              "RMSprop's step 0 before the first update");
+    check(rmsprop_fresh.at(prefix + "step")->shape.empty(), "RMSprop's step is rank 0");
+    const auto square_avg = rmsprop_fresh.at(prefix + "square_avg")->values();
+    same_bits(square_avg, std::vector<float>(square_avg.size(), 0.0f), "zero square_avg before the first update");
+  }
+  same_bits(rmsprop_fresh.at("param_groups.0.lr")->values(), std::vector<float>{0.01f}, "RMSprop's lr");
+  same_bits(rmsprop_fresh.at("param_groups.0.alpha")->values(), std::vector<float>{0.99f}, "alpha");
+  same_bits(rmsprop_fresh.at("param_groups.0.eps")->values(), std::vector<float>{1e-8f}, "RMSprop's eps");
+  same_bits(rmsprop_fresh.at("param_groups.0.centered")->values(), std::vector<float>{0}, "centered is 0");
+  rmsprop.train(rmsprop_step, 0, 1);
+  same_bits(rmsprop.optim->state_dict().at("state.3.step")->values(), std::vector<float>{1},
+            "RMSprop's step count after one update");
+
+  Session centered(configs()[5], 65);
+  const auto full = centered.optim->state_dict();
+  check(keys(full) == rmsprop_keys({"step", "square_avg", "momentum_buffer", "grad_avg"}),
+        "centered RMSprop with momentum adds momentum_buffer and grad_avg");
+  same_bits(full.at("param_groups.0.centered")->values(), std::vector<float>{1}, "centered is 1");
+  same_bits(full.at("param_groups.0.momentum")->values(), std::vector<float>{0.9f}, "RMSprop's momentum");
+  same_bits(full.at("param_groups.0.weight_decay")->values(), std::vector<float>{0.01f}, "RMSprop's weight decay");
 }
 
 void rejected_load(nn::Optimizer &optim, const nn::StateDict &before, const nn::StateDict &dict,
@@ -1496,6 +1542,37 @@ void optimizer_load_rejections() {
   for (const auto &buffer : static_cast<nn::SGD &>(*g.optim).momentum_buffer())
     same_bits(buffer->values(), std::vector<float>(buffer->values().size(), 0.0f),
               "a dict without state zeroes the momentum buffers");
+
+  Session r(configs()[5], 73);
+  auto rmsprop_step = r.optim->compile(r.loss, options);
+  r.train(rmsprop_step, 0, 1);
+  const auto rmsprop_older = r.optim->state_dict();
+  r.train(rmsprop_step, 1, 2);
+  const auto rmsprop_before = r.optim->state_dict();
+  auto rmsprop_rejected = [&](const std::string &key, float value) {
+    rejected_load(*r.optim, rmsprop_before, edited(rmsprop_older, [&](auto &d) { d[key] = scalar(value); }),
+                  "RMSprop with a different " + key);
+  };
+  rmsprop_rejected("param_groups.0.alpha", 0.9f);
+  rmsprop_rejected("param_groups.0.eps", 1e-7f);
+  rmsprop_rejected("param_groups.0.weight_decay", 0.0f);
+  rmsprop_rejected("param_groups.0.momentum", 0.8f);
+  rmsprop_rejected("param_groups.0.centered", 0.0f);
+  rejected_load(*r.optim, rmsprop_before, make(configs()[4], r.model->parameters())->state_dict(),
+                "a plain RMSprop dict into centered RMSprop with momentum");
+  rejected_load(*r.optim, rmsprop_before, older, "an Adam dict into RMSprop");
+
+  const auto rmsprop_loaded = edited(rmsprop_older, [](auto &d) { d["param_groups.0.lr"] = scalar(0.5f); });
+  r.optim->load_state_dict(rmsprop_loaded);
+  check(static_cast<nn::RMSprop &>(*r.optim).lr == 0.5f, "RMSprop's load_state_dict restores lr");
+  same_bits(r.optim->state_dict().at("state.0.step")->values(), std::vector<float>{1},
+            "RMSprop's load_state_dict restores the step count");
+  same_dicts(rmsprop_loaded, r.optim->state_dict(), "RMSprop's load_state_dict restores every state array");
+  auto rmsprop_empty = rmsprop_before;
+  std::erase_if(rmsprop_empty, [](const auto &entry) { return entry.first.starts_with("state."); });
+  r.optim->load_state_dict(rmsprop_empty);
+  same_dicts(make(configs()[5], r.model->parameters())->state_dict(), r.optim->state_dict(),
+             "a dict without state loads RMSprop as fresh state: step 0 and zero buffers");
 }
 
 class Plain : public nn::Optimizer {
@@ -1542,7 +1619,8 @@ void describe(std::ostream &out, const Config &c) {
   out << std::setprecision(9) << "{\"name\":\"" << c.name << "\",\"optimizer\":\"" << c.optimizer
       << "\",\"lr\":" << c.lr << ",\"momentum\":" << c.momentum << ",\"weight_decay\":" << c.weight_decay
       << ",\"nesterov\":" << (c.nesterov ? "true" : "false") << ",\"b1\":" << c.b1 << ",\"b2\":" << c.b2
-      << ",\"eps\":" << c.eps << '}';
+      << ",\"eps\":" << c.eps << ",\"alpha\":" << c.alpha
+      << ",\"centered\":" << (c.centered ? "true" : "false") << '}';
 }
 
 void pytorch_worker(const std::string &name, const fs::path &dir, int resume_at, int steps) {

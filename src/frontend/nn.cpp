@@ -1177,11 +1177,11 @@ std::span<float> SGD::lrs() { return state->rates; }
 std::span<const float> SGD::lrs() const { return state->rates; }
 
 StateDict Optimizer::state_dict() const {
-  throw std::logic_error("Optimizer: state_dict() requires a built-in SGD, Adam or AdamW");
+  throw std::logic_error("Optimizer: state_dict() requires a built-in SGD, Adam, AdamW or RMSprop");
 }
 
 void Optimizer::load_state_dict(const StateDict &) {
-  throw std::logic_error("Optimizer: load_state_dict() requires a built-in SGD, Adam or AdamW");
+  throw std::logic_error("Optimizer: load_state_dict() requires a built-in SGD, Adam, AdamW or RMSprop");
 }
 
 StateDict SGD::state_dict() const {
@@ -1234,6 +1234,44 @@ RMSprop::RMSprop(Groups groups, std::vector<float> lr, float alpha, float eps,
 
 std::span<float> RMSprop::lrs() { return state->rates; }
 std::span<const float> RMSprop::lrs() const { return state->rates; }
+
+namespace {
+OptimizerLayout rmsprop_layout(float alpha, float eps, float weight_decay, float momentum, bool centered,
+                               const std::vector<TensorPtr> &square_avgs, const std::vector<TensorPtr> &buffers,
+                               const std::vector<TensorPtr> &grad_avgs) {
+  OptimizerLayout layout;
+  layout.arrays = {{"square_avg", &square_avgs}};
+  if (momentum != 0.0f) layout.arrays.push_back({"momentum_buffer", &buffers});
+  if (centered) layout.arrays.push_back({"grad_avg", &grad_avgs});
+  layout.has_step_count = true;
+  layout.compiled_hyperparameters = {{group_key + "alpha", scalar_array(alpha)},
+                  {group_key + "eps", scalar_array(eps)},
+                  {group_key + "weight_decay", scalar_array(weight_decay)},
+                  {group_key + "momentum", scalar_array(momentum)},
+                  {group_key + "centered", scalar_array(centered ? 1.0f : 0.0f)}};
+  return layout;
+}
+} // namespace
+
+StateDict RMSprop::state_dict() const {
+  state->check_saveable();
+  return save_optimizer(rmsprop_layout(alpha, eps, weight_decay, momentum, centered, square_avgs, buffers, grad_avgs),
+                        params, lr, state->updates);
+}
+
+void RMSprop::load_state_dict(const StateDict &dict) {
+  state->check_loadable();
+  const auto loaded = load_optimizer(
+      rmsprop_layout(alpha, eps, weight_decay, momentum, centered, square_avgs, buffers, grad_avgs), params, dict);
+  lr = loaded.lr;
+  state->updates = loaded.steps;
+}
+
+void RMSprop::before_update() {
+  // As Adam's: subclasses step through the legacy hook, which counts updates here.
+  state->prepare();
+  state->commit();
+}
 
 std::vector<Optimizer::Assignment> RMSprop::assignments(const TensorPtr &parameter,
                                                         const TensorPtr &gradient) {

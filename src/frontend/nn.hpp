@@ -244,8 +244,8 @@ public:
   int microsteps() const;
   // torch.optim's state_dict() for one parameter group, flattened with dots:
   // state.<i>.<name> for parameter i and param_groups.0.<name>, including
-  // params, the indices 0 to n - 1. SGD, Adam
-  // and AdamW with one parameter group only; others throw std::logic_error. Both throw
+  // params, the indices 0 to n - 1. SGD, Adam, AdamW and RMSprop with one
+  // parameter group only; others throw std::logic_error. Both throw
   // std::logic_error mid-accumulation, state_dict() while a resident
   // session's state differs from the host's, and load_state_dict() while a
   // resident session owns the state. state_dict() returns copies,
@@ -388,10 +388,16 @@ public:
   const std::vector<TensorPtr> &square_avg() const { return square_avgs; }
   const std::vector<TensorPtr> &momentum_buffer() const { return buffers; }
   const std::vector<TensorPtr> &grad_avg() const { return grad_avgs; }
+  // state.<i>.step (rank 0, the same for every parameter), state.<i>.square_avg,
+  // momentum_buffer when momentum is nonzero and grad_avg when centered;
+  // param_groups.0.lr, alpha, eps, weight_decay, momentum and centered (0 or 1).
+  StateDict state_dict() const override;
+  void load_state_dict(const StateDict &) override;
 
 protected:
   std::vector<Assignment> assignments(const TensorPtr &parameter,
                                       const TensorPtr &gradient) override;
+  void before_update() override;
 
 private:
   float alpha, eps, weight_decay, momentum;
