@@ -101,6 +101,22 @@ int main() {
               context + ": singleton mean gradient adds no division stage");
       }
     }
+    for (const auto &[rows, classes] : std::vector<std::pair<int, int>>{{64, 512}, {512, 7}}) {
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions options{genType::CUDA};
+        options.schedule = schedule;
+        const auto loss = nn::sparse_categorical_crossentropy(input({rows, classes}), input({rows}));
+        const std::string context = "cross-entropy [" + std::to_string(rows) + ", " +
+            std::to_string(classes) + "] schedule=" + std::to_string(static_cast<int>(schedule));
+        for (const auto &stage : generate(loss, options).plan.stages) {
+          const auto &compute = stage.compute ? stage.compute : stage.value;
+          if (compute->op != Op::REDUCE) continue;
+          const size_t terms = checked_numel(compute->src[0]->shape) / checked_numel(compute->shape);
+          check(terms <= static_cast<size_t>(std::max(rows, classes)),
+                context + ": a stage folds " + std::to_string(terms) + " terms into one output");
+        }
+      }
+    }
     // Check that the budgets actually reject both kinds of regression.
     auto kernel = generate(cases[2].build());
     auto extra_stage = kernel;
