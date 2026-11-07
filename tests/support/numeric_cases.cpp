@@ -1828,7 +1828,7 @@ static void view_cases(std::vector<NumericCase> &cases) {
       [](const Tensors &t) { return matmul(pad(t[0], {{0, 0}, {0, 1}}), t[1]); },
       [](const Hosts &h) { return host_matmul(host_pad(h[0], {{0, 0}, {0, 1}}, 0.0f), h[1]); });
   add("pad_reduce", {r({3, 4})},
-      [](const Tensors &t) { return (max)(pad(t[0] * t[0], {{0, 0}, {1, 1}}, -inf), {1}); },
+      [=](const Tensors &t) { return (max)(pad(t[0] * t[0], {{0, 0}, {1, 1}}, -inf), {1}); },
       [=](const Hosts &h) {
         return host_reduce(host_pad(host_binary('*', h[0], h[0]), {{0, 0}, {1, 1}}, -inf),
                            ReduceKind::Max, {1}, false);

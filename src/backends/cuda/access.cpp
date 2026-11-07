@@ -175,11 +175,10 @@ bool validate_metadata(const GeneratedKernel &k) {
       // Layout is only derivable from the plan's REDUCE operand.
       if (!has_plan)
         reject("CUDA reduction schedule requires its stage plan");
-      bool staged = s.reduction_chunk == 32;
-      if (s.tile_m || s.tile_n || s.tile_k || s.output_block != 32 ||
-          (s.reduction_chunk && !staged) || l.lhs_buffer || l.rhs_buffer ||
-          l.block_x != (staged ? 256u : 32u) || l.shared_bytes != (staged ? 4224u : 0u) ||
-          (static_cast<uint64_t>(l.output_numel) + 31) / 32 != l.grid_x)
+      const auto *layout = cuda_reduction_layout(s);
+      if (!layout || s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
+          l.block_x != layout->threads || l.shared_bytes != layout->shared_bytes ||
+          layout->blocks(l.output_numel) != l.grid_x)
         reject("invalid CUDA reduction schedule or grid");
     } else if (s.kind == ScheduleKind::CudaTreeReduction) {
       // Lane strides follow the plan's REDUCE loop, so the plan is required too.
