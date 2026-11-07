@@ -95,6 +95,22 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
   CCode code{codegen.render(lin, info, kernel_name, lowered_stages(plan, lin)), {}};
+  // Stage k writes the k-th nonempty scratch or output buffer, so the bindings
+  // alone give each stage's outputs.
+  size_t next = 0;
+  for (size_t b = 0; b < lin.buffer_specs.size(); b++) {
+    const auto numel = static_cast<size_t>(checked_numel(lin.buffer_specs[b].shape));
+    if (lin.buffer_specs[b].role == BufferRole::Input || numel == 0)
+      continue;
+    if (next == lin.stage_specs.size() || lin.stage_specs[next].destination_buffer != b ||
+        lin.stage_specs[next].output_numel != numel)
+      throw std::logic_error("C: stage " + std::to_string(next) +
+                             " does not write the next nonempty scratch or output buffer, " +
+                             std::to_string(b));
+    next++;
+  }
+  if (next != lin.stage_specs.size())
+    throw std::logic_error("C: a stage writes no nonempty scratch or output buffer");
   for (const auto &stage : lin.stage_specs)
     code.stages.push_back(
         {stage.output_numel, output_work(lin, stage) * static_cast<double>(stage.output_numel)});
