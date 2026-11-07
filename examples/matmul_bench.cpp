@@ -60,6 +60,8 @@ int main(int argc, char **argv) {
 #ifndef MATMUL_BENCH_AOT_SIZE
   CompileOptions jit{Device::cpu()};
   jit.native.work_root = "build/matmul-bench-jit";
+  // Workers measure independent calls, so by default each runs on its own thread.
+  int kernel_threads = 1;
 #endif
   try {
     for (int i = 1; i < argc; ++i) {
@@ -71,16 +73,17 @@ int main(int argc, char **argv) {
                      "Defaults: all logical CPU processors, run until Ctrl+C.\n";
 #else
         std::cout << "usage: matmul_bench [--size N] [--reports N] [--threads N] "
-                     "[--compiler FILE] [--work-root DIR]\n"
+                     "[--kernel-threads N] [--compiler FILE] [--work-root DIR]\n"
                      "Defaults: size 256, reports 0 (run until Ctrl+C).\n"
-                     "Threads default to all available logical CPU processors.\n"
+                     "Threads (workers) default to all available logical CPU processors.\n"
+                     "Kernel threads, which split each call, default to 1; 0 uses all.\n"
                      "Reports completed matmuls approximately every second.\n";
 #endif
         return 0;
       }
       if (option != "--size" && option != "--reports" && option != "--threads"
 #ifndef MATMUL_BENCH_AOT_SIZE
-          && option != "--compiler" && option != "--work-root"
+          && option != "--kernel-threads" && option != "--compiler" && option != "--work-root"
 #endif
           )
         throw std::invalid_argument("unknown option: " + std::string(option));
@@ -93,6 +96,8 @@ int main(int argc, char **argv) {
       else if (option == "--threads")
         thread_count = number(argv[i], 1, 2147483647);
 #ifndef MATMUL_BENCH_AOT_SIZE
+      else if (option == "--kernel-threads")
+        kernel_threads = number(argv[i], 0, 65536);
       else if (option == "--compiler")
         jit.native.compiler = argv[i];
       else
@@ -117,6 +122,8 @@ int main(int argc, char **argv) {
     std::cout << "Ahead-of-time generated C; no runtime compilation.\n";
 #else
     std::vector<Kernel> kernels;
+    set_cpu_threads(static_cast<unsigned>(kernel_threads));
+    std::cout << "Each call may use " << cpu_threads() << " kernel threads.\n";
 #endif
     std::vector<std::vector<float>> outputs;
     // These binary fractions accumulate exactly for every supported size.

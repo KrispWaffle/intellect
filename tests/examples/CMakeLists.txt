@@ -83,6 +83,11 @@ intellect_add_test(example.matmul_bench TIMEOUT 90 LABELS examples jit WORKING_D
     COMMAND example_matmul_bench --size 16 --reports 1 --threads 2
         --work-root "${matmul_dir}" --compiler "${INTELLECT_TEST_CC}"
     EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
+intellect_test_work_dir(matmul_split_dir examples/matmul-bench-split-test)
+intellect_add_test(example.matmul_bench_split TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
+    COMMAND example_matmul_bench --size 64 --reports 1 --threads 1 --kernel-threads 4
+        --work-root "${matmul_split_dir}" --compiler "${INTELLECT_TEST_CC}"
+    EXPECT_OUTPUT "4 kernel threads.*GFLOP/s.*Timed results verified")
 intellect_add_test(example.matmul_bench_aot TIMEOUT 90 LABELS examples WORKING_DIRECTORY "${example_dir}"
     COMMAND example_matmul_bench_aot --reports 1 --threads 2
     EXPECT_OUTPUT "GFLOP/s.*Timed results verified")
