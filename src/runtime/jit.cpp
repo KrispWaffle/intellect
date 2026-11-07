@@ -797,10 +797,16 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
   return name;
 }
 
+// Stage functions a kernel's generated source defines. C source defines one
+// per nonempty stage even when cpu_stages is cleared to run the entry whole.
+static size_t source_stages(const GeneratedKernel &k) {
+  return k.backend == genType::C ? cpu_stage_outputs(k.bindings).size() : 0;
+}
+
 // The symbols a kernel's source defines.
 static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::string> &symbols) {
   symbols.insert(k.kernel_name);
-  for (size_t s = 0; s < k.cpu_stages.size(); s++)
+  for (size_t s = 0; s < source_stages(k); s++)
     symbols.insert(stage_name(k.kernel_name, s));
 }
 
@@ -865,7 +871,7 @@ jit_detail::ProgramModule::ProgramModule(
     // mismatched definitions must not bind another stage's code.
     std::vector<std::pair<std::string, std::string>> renames{
         {kernel.kernel_name, unique_symbol(base + "_kernel", symbols)}};
-    for (size_t s = 0; s < kernel.cpu_stages.size(); s++)
+    for (size_t s = 0; s < source_stages(kernel); s++)
       renames.emplace_back(stage_name(kernel.kernel_name, s),
                            unique_symbol(stage_name(base, s), symbols));
     auto &stage_entries = entries.emplace_back();

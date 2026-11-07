@@ -225,6 +225,15 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "duplicate stage names retain separate definitions");
     same(read(program, plan.results[1]), {20, 12}, "duplicate stage names preserve producer mapping");
   }
+  // Without cpu_stages each entry runs whole, but both sources still define
+  // the same stage function names.
+  for (auto &stage : duplicate.stages) stage.kernel.cpu_stages.clear();
+  {
+    ProgramExecutor program(duplicate, options);
+    upload_inputs(program); program.run();
+    same(read(program, plan.results[0]), {25}, "duplicate names without cpu_stages keep their code");
+    same(read(program, plan.results[1]), {20, 12}, "duplicate names without cpu_stages keep their mapping");
+  }
   auto mismatched = plan;
   mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
   rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
