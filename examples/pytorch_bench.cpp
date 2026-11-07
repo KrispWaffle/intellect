@@ -235,7 +235,7 @@ class PytorchBenchmark {
                                    parameter.tensor->shape});
     } else {
       auto x = input(state, "x", s);
-      if (kind == "softmax") expression = exp(nn::log_softmax(x));
+      if (kind == "softmax") expression = nn::softmax(x);
       else if (kind == "cross_entropy")
         expression = nn::sparse_categorical_crossentropy(x, labels(state, s[0], s[1]));
       else if (kind == "layernorm") {
