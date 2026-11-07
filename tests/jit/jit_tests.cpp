@@ -193,9 +193,11 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   check(cpu_threads() == default_threads, "0 restores the default thread count");
 
   // With several threads allowed, more than one thread runs a large stage.
+  // Its first range waits for a second thread, so the check does not depend
+  // on how fast the workers wake.
   auto big = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
                              tensor({192, 192}, pattern(192 * 192, 5))));
-  log_stages(big, log);
+  log_stages(big, log, 60);
   auto k = JitKernel::compile(big, opts);
   set_cpu_threads(4);
   fs::remove(log);

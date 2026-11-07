@@ -5,6 +5,7 @@
 #include "support/poison.hpp"
 #include "support/stage_log.hpp"
 #include <bit>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -36,9 +37,13 @@ int main(int argc, char **argv) {
     options.work_root = root;
     options.compiler = cc;
     // Compiling starts the compiler as a child process, so it comes first.
-    auto kernel = JitKernel::compile(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
-                                            tensor({192, 192}, pattern(192 * 192, 5))),
-                                     {}, options);
+    const auto graph = matmul(tensor({192, 192}, pattern(192 * 192, 3)),
+                              tensor({192, 192}, pattern(192 * 192, 5)));
+    auto kernel = JitKernel::compile(graph, {}, options);
+    auto logged = generate(graph);
+    const auto log = root / "stage-log.txt";
+    log_stages(logged, log, 1);
+    auto observed = JitKernel::compile(logged, options);
     set_cpu_threads(1);
     const auto serial = run_poisoned(kernel, "one thread");
 
@@ -62,6 +67,16 @@ int main(int argc, char **argv) {
               "run " + std::to_string(run) + " output " + std::to_string(i) +
                   " matches one thread");
     }
+    // The rendezvous that jit's several-threads check relies on fails here,
+    // where no worker can join: the first range waits out its timeout and the
+    // split stage shows one thread.
+    std::filesystem::remove(log);
+    const auto start = std::chrono::steady_clock::now();
+    observed.run();
+    const auto waited = std::chrono::steady_clock::now() - start;
+    const auto split = check_stage_log(read_stage_log(log), stage_names(logged), "no workers");
+    check(split.ranges >= 2 && split.threads == 1, "without workers a stage splits on its caller alone");
+    check(waited >= std::chrono::seconds(1), "the first range waited for a second thread");
     std::cout << "Thread limit: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

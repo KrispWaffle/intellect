@@ -247,12 +247,16 @@ that the helpers reject bad registrations and set the documented properties.
   `tests/support/stage_log.hpp` wraps each stage function so every call logs
   its range, thread and start and stop ticks. The log shows that large stages
   ran as several ranges, that each stage's ranges covered its outputs once, and
-  that each stage finished before the next began. `execution.program` checks
-  the same for a CPU program, and `nn` checks that training steps give the same
-  bits on one and eight threads.
+  that each stage finished before the next began. To show that a large stage
+  ran on several threads without depending on how fast workers wake, the
+  wrapper can make a split stage's first range wait, up to 60 s, until a
+  second thread enters the stage. `execution.program` checks the same for a
+  CPU program, and `nn` checks that training steps give the same bits on one
+  and eight threads.
 - `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
   start, a kernel whose stages split still runs twice on eight CPU threads with
-  the bits of one thread. It skips with 77 off Linux and when threads still
+  the bits of one thread. The same wait, with a 1 s limit, times out there and
+  the stage shows one thread. It skips with 77 off Linux and when threads still
   start, as they do for root.
 - `jit.cpu_affinity`: a process restricted to one CPU defaults to one CPU
   thread, and the worker that a caller pinned to one CPU starts runs on the
