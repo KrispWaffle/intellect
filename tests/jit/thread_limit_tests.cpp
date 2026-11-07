@@ -23,6 +23,13 @@ int main(int argc, char **argv) {
   std::cout << "skipped: RLIMIT_NPROC limits threads only on Linux\n";
   return 77;
 #else
+  // LeakSanitizer starts a thread at exit, so every exit restores the limit.
+  rlimit original{};
+  if (getrlimit(RLIMIT_NPROC, &original) != 0) {
+    std::cout << "Thread limit failure: cannot read RLIMIT_NPROC\n";
+    return 1;
+  }
+  auto restore = [&] { setrlimit(RLIMIT_NPROC, &original); };
   try {
     std::filesystem::path root, cc;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -47,12 +54,12 @@ int main(int argc, char **argv) {
     set_cpu_threads(1);
     const auto serial = run_poisoned(kernel, "one thread");
 
-    rlimit limit{};
-    check(getrlimit(RLIMIT_NPROC, &limit) == 0, "read RLIMIT_NPROC");
+    rlimit limit = original;
     limit.rlim_cur = 0;
     check(setrlimit(RLIMIT_NPROC, &limit) == 0, "set RLIMIT_NPROC to 0");
     try {
       std::thread([] {}).join();
+      restore();
       std::cout << "skipped: threads still start with RLIMIT_NPROC 0, as for root\n";
       return 77;
     } catch (const std::system_error &) {
@@ -77,9 +84,11 @@ int main(int argc, char **argv) {
     const auto split = check_stage_log(read_stage_log(log), stage_names(logged), "no workers");
     check(split.ranges >= 2 && split.threads == 1, "without workers a stage splits on its caller alone");
     check(waited >= std::chrono::seconds(1), "the first range waited for a second thread");
+    restore();
     std::cout << "Thread limit: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {
+    restore();
     std::cout << "Thread limit failure after " << checks << " checks: " << e.what() << "\n";
     return 1;
   }
