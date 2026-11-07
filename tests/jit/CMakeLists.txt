@@ -12,8 +12,9 @@ intellect_test_work_dir(thread_limit_work thread-limit-work)
 intellect_add_test(jit.thread_limit TIMEOUT 120 LABELS jit
     COMMAND intellect_thread_limit_tests --work-root "${thread_limit_work}" --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
-# Linux only: the default thread count follows the affinity mask, and workers
-# started by a pinned caller run on the process's mask.
+# The default thread count follows the affinity mask, and workers started by a
+# pinned caller run on the process's mask. Skips with 77 off Linux and Windows
+# and on one CPU.
 intellect_add_test_program(intellect_cpu_affinity_tests SOURCES cpu_affinity_tests.cpp)
 intellect_test_work_dir(cpu_affinity_work cpu-affinity-work)
 intellect_add_test(jit.cpu_affinity TIMEOUT 120 LABELS jit

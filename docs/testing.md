@@ -260,7 +260,8 @@ that the helpers reject bad registrations and set the documented properties.
   start, as they do for root.
 - `jit.cpu_affinity`: a process restricted to one CPU defaults to one CPU
   thread, and the worker that a caller pinned to one CPU starts runs on the
-  process's two CPUs. It skips with 77 off Linux and on a single CPU.
+  process's two CPUs. It runs on Linux and Windows, and skips with 77
+  elsewhere and on a single CPU.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module
