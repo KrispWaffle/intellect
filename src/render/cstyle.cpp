@@ -145,11 +145,9 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
                           const std::string &name, const StageDescriptor &spec,
                           const StagePlan *plan) {
   std::vector<bool> used(info.num_globals, false);
-  for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
-    const IOp &u = *lin.iops[pos];
-    if (u.op == Op::LOAD || u.op == Op::STORE)
-      used[std::get<int>(u.src[0]->arg)] = true;
-  }
+  used[spec.destination_buffer] = true;
+  for (size_t b : spec.read_buffers)
+    used[b] = true;
   out << "void " << name << "(";
   for (size_t i = 0; i < info.num_globals; i++)
     out << "float *" << param_name(info, i) << ", ";
