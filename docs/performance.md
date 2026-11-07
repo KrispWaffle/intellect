@@ -315,7 +315,22 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 | norm | 5 | 1 | 1 |
 | attention | 8 | 3 | 3 |
 | attention_exp_log_softmax | 9 | 3 | 3 |
-| loss | 7 | 2 | 2 |
+| loss | 8 | 2 | 2 |
+
+The cross-entropy loss sums each row's selected log-probability first, so its
+row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
+Because each row holds at most one nonzero term, the result is bit-identical to
+one sum over every term. Measured on an RTX 3060 Ti (CUDA 12.9, GCC Release)
+with `kernel_analysis --cuda --case loss --size 512`, three alternating runs of
+100 samples, device-resident GPU medians in ms:
+
+| Loss, N=512 | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| one sum over N x C terms | 2.024 | 1.903 | 0.017 |
+| row sums, then N terms | 0.266 | 0.028 | 0.020 |
+
+Fast is 0.003 ms slower because its row stage now evaluates three reductions
+per row instead of two.
 
 An explicit plan may give a legal row group either row kind and set its
 `reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty
