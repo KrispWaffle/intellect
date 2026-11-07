@@ -20,7 +20,7 @@ ctest --preset debug -R '^deep\.'            # by name
 |---|---|---|
 | `tests/support/` | Shared C++ code: `check.hpp`, host references, the numeric and schedule corpora, the sleeper program | none |
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
-| `tests/jit/` | Native JIT compilation, loading, timeouts | `jit` |
+| `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
 | `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout and profile ranking | `viz`, `viz.layout`, `viz.profile` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
@@ -250,6 +250,10 @@ that the helpers reject bad registrations and set the documented properties.
   that each stage finished before the next began. `execution.program` checks
   the same for a CPU program, and `nn` checks that training steps give the same
   bits on one and eight threads.
+- `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
+  start, a kernel whose stages split still runs twice on eight CPU threads with
+  the bits of one thread. It skips with 77 off Linux and when threads still
+  start, as they do for root.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module

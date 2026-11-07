@@ -36,25 +36,22 @@ public:
   bool try_run(const Job &job) {
     if (busy.exchange(true, std::memory_order_acquire))
       return false;
-    try {
-      while (workers.size() + 1 < job.threads) {
-        auto &worker = workers.emplace_back();
-        try {
-          worker.thread = std::thread(&Pool::serve, this, std::ref(worker));
-        } catch (...) {
-          workers.pop_back();
-          throw;
-        }
+    // A process may be out of threads (RLIMIT_NPROC, a cgroup pids limit).
+    // Ranges are claimed, not assigned, so the job runs with the workers that
+    // exist, even none, and the pool stops asking for more.
+    while (can_grow && workers.size() + 1 < job.threads) {
+      try {
+        start_worker();
+      } catch (...) {
+        can_grow = false;
       }
-    } catch (...) {
-      busy.store(false, std::memory_order_release);
-      throw;
     }
+    const auto threads = static_cast<unsigned>(std::min<std::size_t>(job.threads, workers.size() + 1));
     current = job;
     next.store(0, std::memory_order_relaxed);
     const std::uint32_t generation = ++last_generation;
     state.store(std::uint64_t{generation} << 32 | open, std::memory_order_release);
-    for (unsigned w = 0; w + 1 < job.threads; ++w) {
+    for (unsigned w = 0; w + 1 < threads; ++w) {
       workers[w].epoch.store(generation, std::memory_order_release);
       workers[w].epoch.notify_one();
     }
@@ -75,6 +72,16 @@ private:
 
   // state holds the job's generation, whether it is open, and how many workers joined.
   static constexpr std::uint64_t open = std::uint64_t{1} << 31, joined = open - 1;
+
+  void start_worker() {
+    auto &worker = workers.emplace_back();
+    try {
+      worker.thread = std::thread(&Pool::serve, this, std::ref(worker));
+    } catch (...) {
+      workers.pop_back();
+      throw;
+    }
+  }
 
   void claim() {
     const Job &job = current;
@@ -115,6 +122,7 @@ private:
   std::atomic<std::uint64_t> next{0};
   std::atomic<std::uint64_t> state{0};
   std::deque<Worker> workers; // grows only while busy; never shrinks
+  bool can_grow = true;        // false once a worker failed to start
 };
 
 Pool &pool() {

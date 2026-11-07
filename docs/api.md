@@ -351,12 +351,13 @@ set_cpu_threads(0); // the default: std::thread::hardware_concurrency()
 unsigned n = cpu_threads();
 ```
 
-The workers start on first use and stay for the life of the process. One
-stage at a time uses them. A kernel that finds them busy, for example
-one called from another thread, runs its stage on its own thread. Stages with
-little work run whole on the caller; [CPU threads](performance.md#cpu-threads)
-gives the rule and its measurements. LLVM and assembly kernels always run on
-the caller's thread.
+The workers start on first use and stay for the life of the process. If the
+process cannot start another thread, stages split across the workers it
+already has, or run on the caller alone. One stage at a time uses the workers.
+A kernel that finds them busy, for example one called from another thread,
+runs its stage on its own thread. Stages with little work run whole on the
+caller; [CPU threads](performance.md#cpu-threads) gives the rule and its
+measurements. LLVM and assembly kernels always run on the caller's thread.
 
 A C source you supply must define the `cpu_stages` functions its
 `GeneratedKernel` lists, and each must be safe to call concurrently on
