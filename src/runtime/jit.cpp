@@ -3,6 +3,7 @@
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
 #include "render/codegen.hpp"
+#include "render/cstyle.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -740,10 +741,10 @@ struct StageCall {
 };
 } // namespace
 
-// Checks the kernel's cpu_stages against its bindings and lists the calls that
-// run it. A C kernel that lists its stages runs each stage function over
-// ranges of its outputs. Any other kernel runs its whole entry once, as one
-// call that never splits.
+// Checks the kernel's cpu_stages against its bindings and source and lists
+// the calls that run it. A C kernel that lists its stages runs each stage
+// function over ranges of its outputs. Any other kernel runs its whole entry
+// once, as one call that never splits.
 static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   if (k.cpu_stages.empty())
     return {{k.kernel_name, false, 1, 0}};
@@ -754,6 +755,15 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     reject("kernel lists " + std::to_string(k.cpu_stages.size()) +
            " CPU stages, but its bindings have " + std::to_string(outputs.size()) +
            " nonempty scratch or output buffers");
+  std::vector<BufferRole> roles;
+  for (const auto &b : k.bindings)
+    roles.push_back(b.role);
+  // An edited entry would never run, because the stage functions are called directly.
+  if (k.source.find(c_entry_source(k.kernel_name, roles, outputs)) == std::string::npos)
+    reject("C kernel '" + k.kernel_name +
+           "' lists cpu_stages, so the JIT calls its stage functions and not its entry, "
+           "but the source does not contain the generated entry; clear cpu_stages to run "
+           "a custom entry");
   std::vector<StageCall> calls;
   for (size_t s = 0; s < outputs.size(); s++) {
     const double work = k.cpu_stages[s].work;

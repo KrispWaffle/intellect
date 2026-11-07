@@ -245,14 +245,32 @@ void combined_module() {
     same(read(program, plan.results[0]), {25}, "duplicate names without cpu_stages keep their code");
     same(read(program, plan.results[1]), {20, 12}, "duplicate names without cpu_stages keep their mapping");
   }
-  auto mismatched = plan;
-  mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
-  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
-                              "metadata-only duplicate name cannot dispatch another stage's code");
-  mismatched = plan;
-  std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
-  rejects<std::runtime_error>([&] { ProgramExecutor bad(mismatched, options); },
-                              "metadata-only swapped names cannot dispatch another stage's code");
+  // Without cpu_stages the module calls each entry by name and fails to load;
+  // with them, the missing generated entry rejects the kernel before compiling.
+  for (bool listed : {false, true}) {
+    auto rejected = [&](const ProgramPlan &bad, const std::string &what) {
+      if (listed)
+        rejects<std::invalid_argument>([&] { ProgramExecutor program(bad, options); }, what);
+      else
+        rejects<std::runtime_error>([&] { ProgramExecutor program(bad, options); }, what);
+    };
+    auto mismatched = plan;
+    mismatched.stages[1].kernel.kernel_name = mismatched.stages[0].kernel.kernel_name;
+    if (!listed) mismatched.stages[1].kernel.cpu_stages.clear();
+    rejected(mismatched, "metadata-only duplicate name cannot dispatch another stage's code");
+    mismatched = plan;
+    std::swap(mismatched.stages[0].kernel.kernel_name, mismatched.stages[1].kernel.kernel_name);
+    if (!listed)
+      for (auto &stage : mismatched.stages) stage.kernel.cpu_stages.clear();
+    rejected(mismatched, "metadata-only swapped names cannot dispatch another stage's code");
+  }
+  {
+    auto edited = plan;
+    auto &kernel = edited.stages[1].kernel;
+    kernel.source.insert(kernel.source.rfind('}'), "  output[0] = 99.0f;\n");
+    rejects_exactly<std::invalid_argument>([&] { ProgramExecutor program(edited, options); },
+                                           "an edited program entry with cpu_stages", "jit:");
+  }
   for (int mutation = 0; mutation < 2; ++mutation) {
     auto bad = plan;
     auto &stages = bad.stages[1].kernel.cpu_stages;

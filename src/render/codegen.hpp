@@ -81,8 +81,8 @@ inline std::vector<std::string> c_rand_hash(const std::string &h, const std::str
 }
 
 // Parameter name of DEFINE_GLOBAL index i.
-inline std::string param_name(const KernelInfo &info, size_t i) {
-  switch (info.roles[i]) {
+inline std::string param_name(BufferRole role, size_t i) {
+  switch (role) {
   case BufferRole::Output:
     return "output";
   case BufferRole::Scratch:
@@ -90,6 +90,10 @@ inline std::string param_name(const KernelInfo &info, size_t i) {
   default:
     return "buf" + std::to_string(i);
   }
+}
+
+inline std::string param_name(const KernelInfo &info, size_t i) {
+  return param_name(info.roles[i], i);
 }
 
 class Codegen {

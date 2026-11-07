@@ -17,6 +17,14 @@ struct CCode {
 CCode generate_c(const KernelPlan &plan,
                  const std::string &kernel_name = "kernel");
 
+// The entry the C renderer emits after the stage functions, for parameters
+// with these roles: void kernel_name(float *buf0, ..., float *output), which
+// calls stage k over [0, stage_outputs[k]), in order. With no stages it only
+// casts each parameter to void. The JIT calls a kernel's stage functions
+// itself, so it requires this exact text in C source that lists cpu_stages.
+std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
+                           const std::vector<size_t> &stage_outputs);
+
 // Generates standalone C with no includes: one range function per stage,
 // stage_name(name, k)(float *buf0, ..., float *output, int begin, int end),
 // then void name(float *buf0, ..., float *scratchK, ..., float *output), which

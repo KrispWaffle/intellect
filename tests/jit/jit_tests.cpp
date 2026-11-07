@@ -288,10 +288,9 @@ int main(int argc, char **argv) {
       // writes nothing; run_poisoned must reject it.
       auto noop = generate(matmul(tensor({0}, {}), tensor({0}, {})));
       std::string params;
-      for (size_t i = 0; i < noop.bindings.size(); ++i) params += "float *a" + std::to_string(i) + ", ";
-      noop.source.clear();
-      for (size_t s = 0; s < noop.cpu_stages.size(); ++s)
-        noop.source += "void " + stage_name(noop.kernel_name, s) + "(" + params + "int b, int e) {}\n";
+      for (size_t i = 0; i < noop.bindings.size(); ++i) params += (i ? ", float *a" : "float *a") + std::to_string(i);
+      noop.source = "void " + noop.kernel_name + "(" + params + ") {}\n";
+      noop.cpu_stages.clear();
       auto k = JitKernel::compile(std::move(noop), opts);
       equal(k.run(), {0});
       rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
@@ -352,10 +351,22 @@ int main(int argc, char **argv) {
     auto generated=generate(graph);
     // The numeric oracle must reject a natively compiled wrong implementation.
     auto mutant=generated;
-    mutant.source="void " + stage_name(mutant.kernel_name,0) + "(float *a, float *out, int b, int e) { for(int i=b;i<e;++i) out[i]=a[i]-2.0f; }";
+    mutant.source="void " + mutant.kernel_name + "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
+    mutant.cpu_stages.clear();
     { auto wrong=JitKernel::compile(mutant,opts);
       rejects([&]{ equal(wrong.run(),{3,4,5}); },"numeric negative control"); }
-    auto bad=generated; bad.source="this is not valid C !!!";
+    {
+      // With cpu_stages listed the JIT calls the stage functions, so it
+      // rejects a source whose entry differs from the generated one.
+      auto edited=generated;
+      edited.source.insert(edited.source.rfind('}'), "  output[0] = 99.0f;\n");
+      auto message=rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(edited,opts); },
+                                                          "an edited entry with cpu_stages", "jit:");
+      check(message.find("clear cpu_stages") != std::string::npos, "edited entry diagnostic says how to run it");
+      edited.cpu_stages.clear();
+      equal(run_poisoned(JitKernel::compile(edited,opts),"edited entry without cpu_stages"),{99,4,5});
+    }
+    auto bad=generated; bad.source="this is not valid C !!!"; bad.cpu_stages.clear();
     auto diagnostic=rejects([&]{ JitKernel::compile(bad,opts); },"bad source");
     check(diagnostic.size()>20,"compiler diagnostic detail");
     auto missing=opts; missing.compiler=root/"nonexistent compiler &.exe";

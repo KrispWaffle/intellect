@@ -136,24 +136,27 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k],
                k < stages.size() ? stages[k] : nullptr);
 
-  std::string arguments;
-  out << "void " << kernel_name << "(";
-  for (size_t i = 0; i < info.num_globals; i++) {
-    out << (i ? ", " : "") << "float *" << param_name(info, i);
-    arguments += param_name(info, i) + ", ";
-  }
-  out << ") {\n";
-  indent_level = 1;
-  if (lin.stage_specs.empty())
-    for (size_t i = 0; i < info.num_globals; i++)
-      emit("(void)" + param_name(info, i) + ";");
-  for (size_t k = 0; k < lin.stage_specs.size(); k++)
-    emit(stage_name(kernel_name, k) + "(" + arguments + "0, " +
-         int_literal(static_cast<int>(lin.stage_specs[k].output_numel)) + ");");
-  indent_level = 0;
-  emit("}");
-
+  std::vector<size_t> outputs;
+  for (const auto &stage : lin.stage_specs)
+    outputs.push_back(stage.output_numel);
+  out << c_entry_source(kernel_name, info.roles, outputs);
   return out.str();
+}
+
+std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
+                           const std::vector<size_t> &stage_outputs) {
+  std::string parameters, arguments, body;
+  for (size_t i = 0; i < roles.size(); i++) {
+    const auto name = param_name(roles[i], i);
+    parameters += (i ? ", float *" : "float *") + name;
+    arguments += name + ", ";
+    if (stage_outputs.empty())
+      body += "  (void)" + name + ";\n";
+  }
+  for (size_t k = 0; k < stage_outputs.size(); k++)
+    body += "  " + stage_name(kernel_name, k) + "(" + arguments + "0, " +
+            std::to_string(stage_outputs[k]) + ");\n";
+  return "void " + kernel_name + "(" + parameters + ") {\n" + body + "}\n";
 }
 
 void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
