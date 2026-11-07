@@ -44,9 +44,15 @@ struct KernelLaunch {
   std::uint32_t shared_bytes = 0;
 };
 
+// Name of stage k of a kernel: its C range function or CUDA entry, or the
+// kernel of a program's stage k.
+inline std::string stage_name(const std::string &kernel_name, size_t stage) {
+  return kernel_name + "_stage_" + std::to_string(stage);
+}
+
 // One stage of a C kernel, in execution order. Stage k's source defines
-//   void cpu_stage_name(kernel_name, k)(float *buf0, ..., float *output,
-//                                       int begin, int end)
+//   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
+//                                   int begin, int end)
 // which writes outputs [begin, end) of the stage's destination, for
 // 0 <= begin <= end <= output_numel. Calls on disjoint ranges of one stage may
 // run concurrently. A stage reads earlier stages' scratch, so every range of
@@ -57,10 +63,6 @@ struct CpuStage {
   // output counts once per trip of its enclosing inner loops, times output_numel.
   double work;
 };
-
-inline std::string cpu_stage_name(const std::string &kernel_name, size_t stage) {
-  return kernel_name + "_stage_" + std::to_string(stage);
-}
 
 // Parameters follow binding order: surviving inputs, scratch, then output.
 // Pointer ABI: void kernel_name(float *buf0, ..., float *output).

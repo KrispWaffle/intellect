@@ -269,7 +269,7 @@ void parallel_stages() {
   for (auto &stage : logged.stages) {
     log_stages(stage.kernel, log);
     for (size_t s = 0; s < stage.kernel.cpu_stages.size(); ++s)
-      names.emplace_back(cpu_stage_name(stage.kernel.kernel_name, s),
+      names.emplace_back(stage_name(stage.kernel.kernel_name, s),
                          stage.kernel.cpu_stages[s].output_numel);
   }
   auto results = [&](const ProgramPlan &p, unsigned threads) {

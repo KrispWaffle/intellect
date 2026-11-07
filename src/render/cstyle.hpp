@@ -18,7 +18,7 @@ CCode generate_c(const KernelPlan &plan,
                  const std::string &kernel_name = "kernel");
 
 // Generates standalone C with no includes: one range function per stage,
-// cpu_stage_name(name, k)(float *buf0, ..., float *output, int begin, int end),
+// stage_name(name, k)(float *buf0, ..., float *output, int begin, int end),
 // then void name(float *buf0, ..., float *scratchK, ..., float *output), which
 // calls every stage over its full range. Needs the Linearizer's stage_specs.
 class CodegenC : public Codegen {

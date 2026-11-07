@@ -858,7 +858,7 @@ std::string CodegenCUDA::generate(const Linearizer &lin,
   reset();
   CudaText text(std::numeric_limits<size_t>::max());
   for (size_t i = 0; i < lin.stage_specs.size(); i++)
-    scalar_stage(lin, info, lin.stage_specs[i], cuda_stage_name(kernel_name, i), text);
+    scalar_stage(lin, info, lin.stage_specs[i], stage_name(kernel_name, i), text);
   return text.take();
 }
 
@@ -884,9 +884,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     const auto &scalar = lin.stage_specs[emitted];
     size_t count = scalar.output_numel;
     uint64_t grid = (static_cast<uint64_t>(count) + 255) / 256;
-    CudaText entry(max_source_bytes);
-    entry << kernel_name << "_stage_" << emitted;
-    KernelLaunch launch{entry.take(), 0, 256, count,
+    KernelLaunch launch{stage_name(kernel_name, emitted), 0, 256, count,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;

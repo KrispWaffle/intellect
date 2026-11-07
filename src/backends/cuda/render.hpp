@@ -12,10 +12,6 @@ public:
 };
 }
 
-inline std::string cuda_stage_name(const std::string &name, size_t index) {
-  return name + "_stage_" + std::to_string(index);
-}
-
 struct CudaCode {
   std::string source;
   std::vector<KernelLaunch> launches;

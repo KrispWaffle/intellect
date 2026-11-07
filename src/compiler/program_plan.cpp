@@ -121,7 +121,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
     if (local.stages.size() != 1)
       throw std::logic_error("program partition did not produce one ordinary stage");
     GenerateOptions stage_options = options;
-    stage_options.kernel_name += "_stage_" + std::to_string(result.stages.size());
+    stage_options.kernel_name = stage_name(options.kernel_name, result.stages.size());
     auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
     const ValueId destination = result.values.size();
     result.values.push_back({root->shape, {}});
@@ -239,7 +239,7 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   if (plan.values[source].input)
     placeholder->tensor = plan.values[source].input;
   GenerateOptions stage_options = options;
-  stage_options.kernel_name += "_stage_" + std::to_string(plan.stages.size());
+  stage_options.kernel_name = stage_name(options.kernel_name, plan.stages.size());
   auto local = plan_stages(placeholder, options.backend, options.schedule);
   ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();

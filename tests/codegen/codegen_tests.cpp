@@ -559,7 +559,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
     for (size_t j = 0; j < k.cpu_stages.size(); j++) {
-      const std::string stage = cpu_stage_name(name, j);
+      const std::string stage = stage_name(name, j);
       g.decls << "void " << stage << "(";
       for (size_t i = 0; i < nargs; i++) g.decls << "float *, ";
       g.decls << "int, int);\n";

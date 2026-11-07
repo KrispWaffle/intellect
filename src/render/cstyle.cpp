@@ -118,7 +118,7 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     }
 
   for (size_t k = 0; k < lin.stage_specs.size(); k++)
-    emit_stage(lin, info, cpu_stage_name(kernel_name, k), lin.stage_specs[k],
+    emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k],
                k < stages.size() ? stages[k] : nullptr);
 
   std::string arguments;
@@ -133,7 +133,7 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     for (size_t i = 0; i < info.num_globals; i++)
       emit("(void)" + param_name(info, i) + ";");
   for (size_t k = 0; k < lin.stage_specs.size(); k++)
-    emit(cpu_stage_name(kernel_name, k) + "(" + arguments + "0, " +
+    emit(stage_name(kernel_name, k) + "(" + arguments + "0, " +
          int_literal(static_cast<int>(lin.stage_specs[k].output_numel)) + ");");
   indent_level = 0;
   emit("}");

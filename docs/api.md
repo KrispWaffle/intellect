@@ -267,7 +267,7 @@ over each stage's full range:
 void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begin, int end);
 ```
 
-`k.cpu_stages[k]` describes stage `k`, named `cpu_stage_name("forward_pass", k)`.
+`k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
 Its function writes outputs `[begin, end)` of the stage's destination, for
 `0 <= begin <= end <= output_numel`. Each output's arithmetic does not depend on
 the range, so splitting a stage into disjoint ranges gives the same results as

@@ -92,7 +92,7 @@ bool validate_metadata(const GeneratedKernel &k) {
   bool first = true;
   for (size_t i = 0; i < k.launches.size(); ++i) {
     const auto &l = k.launches[i];
-    if (l.entry_name != cuda_stage_name(k.kernel_name, i) ||
+    if (l.entry_name != stage_name(k.kernel_name, i) ||
         l.destination_buffer >= k.bindings.size())
       reject("invalid stage entry or destination");
     auto d = l.destination_buffer;

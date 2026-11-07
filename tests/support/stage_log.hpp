@@ -38,7 +38,7 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log) {
                      "static _Thread_local int stage_log_thread;\n#endif\n";
   std::string tail;
   for (size_t s = 0; s < k.cpu_stages.size(); ++s) {
-    const std::string name = cpu_stage_name(k.kernel_name, s), inner = name + "_logged";
+    const std::string name = stage_name(k.kernel_name, s), inner = name + "_logged";
     const auto at = k.source.find("void " + name + "(");
     if (at == std::string::npos)
       throw std::invalid_argument("log_stages: no definition of " + name);

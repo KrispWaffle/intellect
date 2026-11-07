@@ -760,7 +760,7 @@ static std::string entry_source(const GeneratedKernel &k,
   }
   std::ostringstream out;
   for (size_t s = 0; s < entries.size(); s++) {
-    const auto callee = ranged ? cpu_stage_name(k.kernel_name, s) : k.kernel_name;
+    const auto callee = ranged ? stage_name(k.kernel_name, s) : k.kernel_name;
     out << "void " << callee << "(" << pointers << (ranged ? ", int, int" : "") << ");\n"
         << "#if defined(_WIN32)\n"
            "__declspec(dllexport)\n"
@@ -784,7 +784,7 @@ static std::string unique_symbol(std::string name, std::unordered_set<std::strin
 static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::string> &symbols) {
   symbols.insert(k.kernel_name);
   for (size_t s = 0; s < k.cpu_stages.size(); s++)
-    symbols.insert(cpu_stage_name(k.kernel_name, s));
+    symbols.insert(stage_name(k.kernel_name, s));
 }
 
 static void write_file(const fs::path &file, const std::string &text) {
@@ -848,8 +848,8 @@ jit_detail::ProgramModule::ProgramModule(
     auto &stage_entries = entries.emplace_back();
     for (size_t s = 0; s < loaded_stages(*kernel).size(); s++) {
       if (s < kernel->cpu_stages.size())
-        renames.emplace_back(cpu_stage_name(kernel->kernel_name, s),
-                             unique_symbol(cpu_stage_name(base, s), symbols));
+        renames.emplace_back(stage_name(kernel->kernel_name, s),
+                             unique_symbol(stage_name(base, s), symbols));
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
     }
     for (const auto &[from, to] : renames)

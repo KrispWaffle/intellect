@@ -92,7 +92,7 @@ std::vector<float> pattern(size_t n, unsigned salt) {
 std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &g) {
   std::vector<std::pair<std::string, size_t>> names;
   for (size_t s = 0; s < g.cpu_stages.size(); ++s)
-    names.emplace_back(cpu_stage_name(g.kernel_name, s), g.cpu_stages[s].output_numel);
+    names.emplace_back(stage_name(g.kernel_name, s), g.cpu_stages[s].output_numel);
   return names;
 }
 
@@ -287,7 +287,7 @@ int main(int argc, char **argv) {
       for (size_t i = 0; i < noop.bindings.size(); ++i) params += "float *a" + std::to_string(i) + ", ";
       noop.source.clear();
       for (size_t s = 0; s < noop.cpu_stages.size(); ++s)
-        noop.source += "void " + cpu_stage_name(noop.kernel_name, s) + "(" + params + "int b, int e) {}\n";
+        noop.source += "void " + stage_name(noop.kernel_name, s) + "(" + params + "int b, int e) {}\n";
       auto k = JitKernel::compile(std::move(noop), opts);
       equal(k.run(), {0});
       rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
@@ -348,7 +348,7 @@ int main(int argc, char **argv) {
     auto generated=generate(graph);
     // The numeric oracle must reject a natively compiled wrong implementation.
     auto mutant=generated;
-    mutant.source="void " + cpu_stage_name(mutant.kernel_name,0) + "(float *a, float *out, int b, int e) { for(int i=b;i<e;++i) out[i]=a[i]-2.0f; }";
+    mutant.source="void " + stage_name(mutant.kernel_name,0) + "(float *a, float *out, int b, int e) { for(int i=b;i<e;++i) out[i]=a[i]-2.0f; }";
     { auto wrong=JitKernel::compile(mutant,opts);
       rejects([&]{ equal(wrong.run(),{3,4,5}); },"numeric negative control"); }
     auto bad=generated; bad.source="this is not valid C !!!";
