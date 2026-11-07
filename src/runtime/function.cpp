@@ -282,10 +282,11 @@ struct CompiledFunction::Impl {
       auto &executor = program->executor;
       source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
                                       program->last_id);
-      executor.upload_inputs(uploaded);
-      executor.run();
+      executor.run(uploaded);
+      std::vector<program_detail::ProgramDownload> downloads;
       for (size_t i = 0; i < outputs.size(); i++)
-        executor.download(executor.plan().results[i], outputs[i]->values());
+        downloads.push_back({executor.plan().results[i], outputs[i]->values()});
+      executor.download(downloads);
       return;
     }
     auto &kernels = std::get<Kernels>(plan.execution);

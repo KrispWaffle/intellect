@@ -81,7 +81,7 @@ void ScopedDriverProbe::fail_on(FaultPoint point, size_t occurrence) {
   if (!occurrence) throw std::invalid_argument("cuda probe: zero occurrence");
   if (point != FaultPoint::Allocation && point != FaultPoint::Launch &&
       point != FaultPoint::ExecutionSync && point != FaultPoint::Free &&
-      point != FaultPoint::Unload)
+      point != FaultPoint::Unload && point != FaultPoint::ProgramDownload)
     throw std::invalid_argument("cuda probe: unknown checkpoint");
   impl->point = point;
   impl->remaining = occurrence;

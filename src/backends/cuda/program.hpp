@@ -30,6 +30,9 @@ public:
   // Inputs and requested results remain readable. An intermediate whose slot
   // is reused must be included in plan.results to preserve it for readback.
   void download(program_detail::ValueId, std::span<float>) const;
+  // Copies every value through host staging with one wait, so a failure
+  // leaves every destination unchanged.
+  void download(std::span<const program_detail::ProgramDownload>) const;
   void run();
   void commit() noexcept;
   // upload_ms sums successful explicit uploads since the preceding run; run()

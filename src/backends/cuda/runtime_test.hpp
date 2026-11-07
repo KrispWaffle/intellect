@@ -13,7 +13,7 @@ enum class DriverCall {
   ModuleLoad, ModuleUnload, Allocate, Free, HtoD, DtoH,
   Launch, StreamSync, EventSync, Compile, DtoD, GraphCapture, GraphLaunch, Count
 };
-enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload };
+enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
 struct DriverCounters {
   std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};

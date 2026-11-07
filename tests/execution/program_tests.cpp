@@ -176,8 +176,25 @@ void borrowed_inputs() {
   rejects<std::invalid_argument>([&] { program.run(duplicate); }, "a duplicate input");
   rejects<std::invalid_argument>([&] { program.upload(p_id, first); }, "an upload");
   rejects<std::invalid_argument>([&] { read(program, p_id); }, "an input download");
-  ProgramExecutor owned(plan_program({sum(p)}, generate_options(options)), options);
-  rejects<std::invalid_argument>([&] { owned.run(inputs); }, "caller spans for owned inputs");
+  std::vector<float> product{-7, -7}, total{-7}, input{-7, -7};
+  const std::array<ProgramDownload, 2> valid{{{results[0], product}, {results[1], total}}};
+  program.run(inputs);
+  program.download(valid);
+  same(product, {-5, 24}, "a batch download");
+  same(total, {3}, "a batch download's second value");
+  product = {-7, -7};
+  const std::array<ProgramDownload, 2> batch{{{results[0], product}, {p_id, input}}};
+  rejects<std::invalid_argument>([&] { program.download(batch); }, "a batch with an input");
+  same(product, {-7, -7}, "a rejected batch writes no destination");
+  auto owned_plan = plan_program({p * q}, generate_options(options));
+  const std::array<ProgramUpload, 2> owned_inputs{
+      {{input_id(owned_plan, p), first}, {input_id(owned_plan, q), second}}};
+  const auto owned_result = owned_plan.results[0];
+  ProgramExecutor owned(std::move(owned_plan), options);
+  owned.run(owned_inputs);
+  first[0] = 100;
+  same(read(owned, owned_result), {-5, 24}, "owned inputs are copied before the run");
+  same(read(owned, owned_inputs[0].value), {-1, 4}, "an owned input download");
 }
 void combined_module() {
   auto x = tensor({2}, {2, 3});

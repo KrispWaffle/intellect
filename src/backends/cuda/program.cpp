@@ -66,6 +66,8 @@ struct ProgramExecutor::Impl {
   size_t launch_count = 0;
   // Pinned snapshots of skip-checked inputs, allocated by the first such upload.
   void *upload_staging = nullptr;
+  // Pageable: a batch download lands here so a failure modifies no destination.
+  std::vector<char> download_staging;
 
   void abandon_staging() noexcept {
     // cuCtxDestroy reclaims cuMemAllocHost allocations as well as device
@@ -162,6 +164,15 @@ struct ProgramExecutor::Impl {
   }
   void healthy() const {
     if (!usable) throw std::runtime_error("cuda program: earlier work could not be drained");
+  }
+  size_t download_slot(ValueId id, std::span<float> output) const {
+    const size_t s = slot(id), size = bytes[id];
+    if (output.size() != size / sizeof(float) || (size && !output.data()))
+      reject("download size or storage is invalid");
+    if (!ready[s]) throw std::logic_error("cuda program: value is uninitialized");
+    if (!readable[id])
+      throw std::logic_error("cuda program: intermediate storage was recycled; request it as a result");
+    return s;
   }
 };
 
@@ -385,11 +396,7 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 void ProgramExecutor::download(ValueId id, std::span<float> output) const {
   auto &p = checked();
   p.healthy();
-  const size_t slot = p.slot(id), bytes = p.bytes[id];
-  if (output.size() != bytes / sizeof(float) || (bytes && !output.data())) reject("download size or storage is invalid");
-  if (!p.ready[slot]) throw std::logic_error("cuda program: value is uninitialized");
-  if (!p.readable[id])
-    throw std::logic_error("cuda program: intermediate storage was recycled; request it as a result");
+  const size_t slot = p.download_slot(id, output), bytes = p.bytes[id];
 #if INTELLECT_ENABLE_CUDA
   try {
     ContextOperation op(p.state);
@@ -412,6 +419,57 @@ void ProgramExecutor::download(ValueId id, std::span<float> output) const {
   } catch (...) {
     // Context push/pop failures also disarm commit. Do not attempt another
     // stream operation here: a failed finish may have popped the context.
+    p.committable = false;
+    throw;
+  }
+#endif
+}
+
+void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> outputs) const {
+  auto &p = checked();
+  p.healthy();
+  std::vector<size_t> offsets;
+  offsets.reserve(outputs.size());
+  size_t total = 0;
+  for (const auto &[id, output] : outputs) {
+    (void)p.download_slot(id, output);
+    offsets.push_back(total);
+    if (p.bytes[id] > std::numeric_limits<size_t>::max() - total)
+      reject("download staging size overflows");
+    total += p.bytes[id];
+  }
+#if INTELLECT_ENABLE_CUDA
+  try {
+    if (p.download_staging.size() < total) p.download_staging.resize(total);
+    ContextOperation op(p.state);
+    const auto started = Clock::now();
+    if (total) {
+      try {
+        for (size_t i = 0; i < outputs.size(); ++i) {
+          const auto id = outputs[i].value;
+          const size_t bytes = p.bytes[id];
+          if (!bytes) continue;
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+          test::record_call(test::DriverCall::DtoH);
+#endif
+          check(cuMemcpyDtoHAsync(p.download_staging.data() + offsets[i],
+                                  p.values[p.slot(id)].pointer(), bytes, p.stream),
+                "cuMemcpyDtoHAsync program", &op.state());
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+          test::record_transfer(test::DriverCall::DtoH, bytes);
+          if (test::fault(test::FaultPoint::ProgramDownload))
+            check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoHAsync program injected", &op.state());
+#endif
+        }
+        check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
+      } catch (...) { p.failed(op); throw; }
+    }
+    op.finish();
+    for (size_t i = 0; i < outputs.size(); ++i)
+      if (const size_t bytes = p.bytes[outputs[i].value])
+        std::memcpy(outputs[i].data.data(), p.download_staging.data() + offsets[i], bytes);
+    p.times.download_ms += elapsed(started);
+  } catch (...) {
     p.committable = false;
     throw;
   }
