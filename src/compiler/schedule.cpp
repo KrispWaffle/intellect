@@ -503,6 +503,10 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   std::uint64_t count = reduction_size(shape, axes);
   const bool contiguous = contiguous_reduction(reduce);
   if (!exact && mode != ScheduleMode::Fast) {
+    if (outputs == 1 && count) {
+      reason = "strict sequential sum staged by one 256-thread block";
+      return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
+    }
     const auto limit = count < cuda_scalar32_min_terms ? cuda_scalar32_short_output_limit
                      : contiguous ? cuda_scalar32_contiguous_output_limit
                                   : cuda_scalar32_strided_output_limit;
@@ -842,13 +846,15 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (s.kind == ScheduleKind::CudaReduction) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
-    if (s.output_block != 32 || (s.reduction_chunk != 0 && s.reduction_chunk != 32))
+    const auto *layout = cuda_reduction_layout(s);
+    if (!layout)
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction", s.reduction_chunk == 0);
+    const bool tile = layout->kernel == CudaReductionKernel::Tile;
+    validate_blocked(stage, "CUDA reduction", !tile);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
-    if (s.reduction_chunk && contiguous_layout(*stage.compute).inner != 1)
-      throw std::invalid_argument("staged CUDA reduction needs contiguous suffix axes");
+    if (tile && contiguous_layout(*stage.compute).inner != 1)
+      throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
     return;
   }
   if (s.kind == ScheduleKind::CudaTreeReduction) {
@@ -1234,9 +1240,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
     stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
-    if (selected.prologues.count(stage.compute.get()) &&
-        stage.schedule.kind == ScheduleKind::CudaReduction) {
-      // Fused producers use the measured scalar256 path; scalar32 needs a buffer.
+    const auto *layout = cuda_reduction_layout(stage.schedule);
+    if (selected.prologues.count(stage.compute.get()) && layout &&
+        layout->kernel != CudaReductionKernel::Staged) {
+      // scalar32 and the tile kernel take only a materialized operand;
+      // staged4096's loaders evaluate the fused producer per term.
       stage.schedule = {};
       stage.reason = "strict sequential sum";
     }
@@ -1359,11 +1367,12 @@ void validate_plan(const KernelPlan &plan, genType backend) {
             !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
-      // These forced schedules address the compute operand buffer directly.
+      const auto *layout = cuda_reduction_layout(stage.schedule);
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
-          stage.schedule.kind != ScheduleKind::CudaTreeReduction)
-        throw std::invalid_argument("reduction prologue needs a scalar or CUDA tree schedule");
+          stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
+          !(layout && layout->kernel == CudaReductionKernel::Staged))
+        throw std::invalid_argument("reduction prologue needs a scalar, staged or CUDA tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)

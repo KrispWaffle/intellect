@@ -501,7 +501,7 @@ size_t force_tile16(GeneratedKernel &g) {
   g.launches = std::move(code.launches);
   return forced;
 }
-// Same rule as the staged renderer: each output reads one contiguous run.
+// Same rule as the 32x32 tile renderer: each output reads one contiguous run.
 bool suffix_reduction(const IOp &r) {
   const auto &shape = r.src[0]->shape;
   const auto &axes = r.reduction.axes;
@@ -582,10 +582,18 @@ void launched_stages(Variant &v, const std::string &name) {
     if (s.kind == ScheduleKind::Scalar &&
         (l.block_x != 256 || l.grid_x != (n + 255) / 256 || l.shared_bytes))
       throw std::runtime_error(name + ": scalar launch geometry is not canonical");
-    if (s.kind == ScheduleKind::CudaReduction &&
-        (l.block_x != (s.reduction_chunk ? 256u : 32u) || l.grid_x != (n + 31) / 32 ||
-         l.shared_bytes != (s.reduction_chunk ? 4224u : 0u) || l.lhs_buffer || l.rhs_buffer))
-      throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    if (s.kind == ScheduleKind::CudaReduction) {
+      // Written out rather than read from the planner's table, so a wrong table
+      // row cannot also pass this check.
+      struct Geometry { int block, chunk; uint32_t threads, shared; };
+      static constexpr Geometry layouts[] = {{32, 0, 32, 0}, {32, 32, 256, 4224}, {1, 4096, 256, 32768}};
+      const auto *row = std::find_if(std::begin(layouts), std::end(layouts), [&](const Geometry &r) {
+        return r.block == s.output_block && r.chunk == s.reduction_chunk;
+      });
+      if (row == std::end(layouts) || l.block_x != row->threads || l.shared_bytes != row->shared ||
+          l.grid_x != (n + row->block - 1) / row->block || l.lhs_buffer || l.rhs_buffer)
+        throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    }
     if (s.kind == ScheduleKind::CudaTreeReduction &&
         (l.block_x != uint64_t(s.output_block) * s.reduction_chunk ||
          l.grid_x != (n + s.output_block - 1) / s.output_block * s.reduction_blocks ||
@@ -767,7 +775,14 @@ void schedule_self_test(std::string_view inject) {
     if (c.inputs.size() != 2 || c.inputs[0].shape != shape || c.inputs[1].shape != shape)
       throw std::runtime_error(std::string("schedule self-test: wrong regression input shape ") + name);
     expect(c, "baseline", 2, 0, 0, "baseline scalar");
-    expect(c, "default", 2, 0, 0, "strict sequential sum with 32-thread blocks", 1, 1);
+    const bool one_output = std::string_view(name) == "mse-4194304-all";
+    auto automatic = expect(c, "default", 2, 0, 0,
+                            one_output ? "strict sequential sum staged by one 256-thread block"
+                                       : "strict sequential sum with 32-thread blocks", 1, 1);
+    const auto &l = automatic.g.launches.at(1);
+    if (l.block_x != (one_output ? 256u : 32u) || l.grid_x != (one_output ? 1u : 2u) ||
+        l.shared_bytes != (one_output ? 32768u : 0u))
+      throw std::runtime_error(std::string("schedule self-test: Default reduction launch for ") + name);
   }
   std::cout << "CUDA benchmark schedule self-test passed\n";
 }
@@ -1180,7 +1195,8 @@ int main(int argc, char **argv) {
       config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
-                "\"default\":\"ScheduleMode::Default; automatic tiles, shape-selected strict 32-thread sum/mean, "
+                "\"default\":\"ScheduleMode::Default; automatic tiles, one-output strict sum/mean staged in one "
+                "256-thread block, other shape-selected strict 32-thread sum/mean, "
                 "matmul bias and reduction fusion, exact min/max tree reductions\","
                 "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
                 "illegal matmuls stay scalar with a reason; non-matmul stages retain Default schedules\","

@@ -350,7 +350,8 @@ static void lowering_helpers() {
 }
 
 static const StageSchedule strict_candidates[] = {
-  cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32)};
+  cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32),
+  cuda_staged_schedule()};
 static std::string schedule_label(const StageSchedule &s) {
   return schedule_name(s.kind) + "{" + std::to_string(s.tile_m) + "," + std::to_string(s.tile_n) + "," +
          std::to_string(s.tile_k) + "," + std::to_string(s.output_block) + "," +
@@ -524,12 +525,12 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
             l.shared_bytes == old.shared_bytes, what + " neighbouring launch unchanged");
       continue;
     }
-    bool staged = s.reduction_chunk == 32;
+    const auto geometry = expected_reduction_geometry(s, numel);
     check(l.schedule.kind == ScheduleKind::CudaReduction && !l.schedule.tile_m && !l.schedule.tile_n &&
-          !l.schedule.tile_k && l.schedule.output_block == 32 && l.schedule.reduction_chunk == s.reduction_chunk,
-          what + " launch schedule fields");
-    check(l.block_x == (staged ? 256u : 32u) && l.shared_bytes == (staged ? 4224u : 0u) &&
-          l.grid_x == (numel + 31) / 32 && !l.lhs_buffer && !l.rhs_buffer, what + " launch geometry");
+          !l.schedule.tile_k && l.schedule.output_block == s.output_block &&
+          l.schedule.reduction_chunk == s.reduction_chunk, what + " launch schedule fields");
+    check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
+          l.grid_x == geometry.grid_x && !l.lhs_buffer && !l.rhs_buffer, what + " launch geometry");
     check(l.output_numel == numel && l.destination_buffer == st.destination_buffer &&
           l.read_buffers == st.read_buffers, what + " launch plan identity");
   }
@@ -595,7 +596,9 @@ static void strict_legality() {
       check(count(genType::C, cpu_block_schedule(4)) == c.cpu_blocks &&
             count(genType::LLVM, cpu_block_schedule(8)) == c.cpu_blocks, name + " expected CPU blocks");
       check(count(genType::CUDA, cuda_reduction_schedule(0)) == c.cuda_reductions, name + " expected CUDA reductions");
-      check(count(genType::CUDA, cuda_reduction_schedule(32)) == c.cuda_shared, name + " expected staged reductions");
+      check(count(genType::CUDA, cuda_reduction_schedule(32)) == c.cuda_shared, name + " expected tiled reductions");
+      check(count(genType::CUDA, cuda_staged_schedule()) == c.cuda_reductions,
+            name + " staged4096 is legal exactly where scalar32 is");
       check(count(genType::ASM, cpu_block_schedule(4)) == 0, name + " ASM stays scalar");
     }
   }
@@ -625,6 +628,7 @@ static void strict_tampering() {
   using SK = ScheduleKind;
   const StageSchedule scalar{}, tile{SK::CudaMatmul, 16, 16, 16};
   const auto cpu4 = cpu_block_schedule(4), cuda0 = cuda_reduction_schedule(0), cuda32 = cuda_reduction_schedule(32);
+  const auto staged = cuda_staged_schedule();
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
     {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
@@ -642,7 +646,8 @@ static void strict_tampering() {
     {"block width negative", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
     {"CUDA reduction on CPU", Op::REDUCE, cpu4, cuda0},
-    {"CUDA staged reduction on CPU", Op::REDUCE, cpu4, cuda32},
+    {"CUDA tiled reduction on CPU", Op::REDUCE, cpu4, cuda32},
+    {"CUDA staged reduction on CPU", Op::REDUCE, cpu4, staged},
     {"CUDA tile on CPU", Op::MATMUL, cpu4, tile},
   };
   sets.push_back({genType::C, cpu});
@@ -651,6 +656,7 @@ static void strict_tampering() {
     {"block on ASM reduction", Op::REDUCE, scalar, cpu4},
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
     {"CUDA reduction on ASM", Op::REDUCE, scalar, cuda0},
+    {"CUDA staged reduction on ASM", Op::REDUCE, scalar, staged},
     {"ASM scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
   }});
   sets.push_back({genType::CUDA, {
@@ -661,7 +667,7 @@ static void strict_tampering() {
     {"tile reduction chunk", Op::MATMUL, tile, {SK::CudaMatmul, 16, 16, 16, 0, 32}},
     {"tile both reduction fields", Op::MATMUL, tile, {SK::CudaMatmul, 16, 16, 16, 4, 32}},
     {"reduction tile m", Op::REDUCE, cuda0, {SK::CudaReduction, 16, 0, 0, 32, 0}},
-    {"staged reduction tile k", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 16, 32, 32}},
+    {"tiled reduction tile k", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 16, 32, 32}},
     {"reduction output block 0", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 0, 0}},
     {"reduction output block 16", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 16, 0}},
     {"reduction output block 64", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 64, 0}},
@@ -674,9 +680,21 @@ static void strict_tampering() {
     {"reduction chunk 64", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, 64}},
     {"reduction chunk 256", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, 256}},
     {"reduction chunk negative", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 0, 32, -32}},
+    {"staged block 32", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 32, 4096}},
+    {"staged block 2", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 2, 4096}},
+    {"staged block 0", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 0, 4096}},
+    {"staged chunk 0", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 0}},
+    {"staged chunk 32", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 32}},
+    {"staged chunk 2048", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 2048}},
+    {"staged chunk 8192", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 8192}},
+    {"staged chunk negative", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, -4096}},
+    {"staged tile m", Op::REDUCE, staged, {SK::CudaReduction, 16, 0, 0, 1, 4096}},
+    {"staged split", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 4096, 2}},
     {"reduction on matmul", Op::MATMUL, tile, cuda0},
-    {"staged reduction on matmul", Op::MATMUL, scalar, cuda32},
+    {"tiled reduction on matmul", Op::MATMUL, scalar, cuda32},
+    {"staged reduction on matmul", Op::MATMUL, tile, staged},
     {"reduction on elementwise", Op::ADD, scalar, cuda0},
+    {"staged reduction on elementwise", Op::ADD, scalar, staged},
     {"CPU block on CUDA", Op::REDUCE, cuda0, cpu4},
     {"CPU block on CUDA matmul", Op::MATMUL, tile, cpu_block_schedule(8)},
   }});
@@ -984,27 +1002,30 @@ static void native(const JitOptions &cc, const JitOptions &clang) {
 }
 
 static void reduction_launch_policy() {
+  enum Layout { Scalar256, Scalar32, Staged };
   struct Case {
     std::vector<int> shape, axes;
-    bool scalar32;
+    Layout layout;
   };
   const Case cases[] = {
-    {{1024, 1024}, {1}, true}, {{1024, 1024}, {0}, true},
-    {{257, 513}, {1}, true}, {{257, 513}, {0}, true},
-    {{1023, 3}, {1}, true}, {{1024, 3}, {1}, true}, {{1025, 3}, {1}, false},
-    {{3, 1023}, {0}, true}, {{3, 1024}, {0}, true}, {{3, 1025}, {0}, false},
-    {{4095, 64}, {1}, true}, {{4096, 64}, {1}, true}, {{4097, 64}, {1}, true},
-    {{64, 4095}, {0}, true}, {{64, 4096}, {0}, true}, {{64, 4097}, {0}, false},
-    {{65535, 64}, {1}, true}, {{65536, 64}, {1}, true}, {{65537, 64}, {1}, false},
-    {{4096, 63}, {1}, false}, {{63, 4096}, {0}, false},
-    {{4096, 65}, {1}, true}, {{65, 4096}, {0}, true},
-    {{65536, 8, 8, 1}, {1, 2}, true}, {{64, 4096, 1}, {0}, true},
-    {{8, 4096, 8}, {0, 2}, true}, {{8, 4097, 8}, {0, 2}, false},
-    {{3, 5, 33}, {1}, true}, {{3, 33, 5}, {0, 2}, true},
-    {{33, 65, 1}, {1}, true}, {{65}, {0}, true},
-    {{33, 1}, {1}, true}, {{1, 33}, {0}, true},
-    {{0, 33}, {1}, false}, {{33, 0}, {0}, false},
-    {{33, 0}, {1}, false}, {{0, 33}, {0}, false},
+    {{1024, 1024}, {1}, Scalar32}, {{1024, 1024}, {0}, Scalar32},
+    {{257, 513}, {1}, Scalar32}, {{257, 513}, {0}, Scalar32},
+    {{1023, 3}, {1}, Scalar32}, {{1024, 3}, {1}, Scalar32}, {{1025, 3}, {1}, Scalar256},
+    {{3, 1023}, {0}, Scalar32}, {{3, 1024}, {0}, Scalar32}, {{3, 1025}, {0}, Scalar256},
+    {{4095, 64}, {1}, Scalar32}, {{4096, 64}, {1}, Scalar32}, {{4097, 64}, {1}, Scalar32},
+    {{64, 4095}, {0}, Scalar32}, {{64, 4096}, {0}, Scalar32}, {{64, 4097}, {0}, Scalar256},
+    {{65535, 64}, {1}, Scalar32}, {{65536, 64}, {1}, Scalar32}, {{65537, 64}, {1}, Scalar256},
+    {{4096, 63}, {1}, Scalar256}, {{63, 4096}, {0}, Scalar256},
+    {{4096, 65}, {1}, Scalar32}, {{65, 4096}, {0}, Scalar32},
+    {{65536, 8, 8, 1}, {1, 2}, Scalar32}, {{64, 4096, 1}, {0}, Scalar32},
+    {{8, 4096, 8}, {0, 2}, Scalar32}, {{8, 4097, 8}, {0, 2}, Scalar256},
+    {{3, 5, 33}, {1}, Scalar32}, {{3, 33, 5}, {0, 2}, Scalar32},
+    {{33, 65, 1}, {1}, Scalar32}, {{65}, {0}, Staged},
+    {{1}, {0}, Staged}, {{4096}, {0}, Staged}, {{4097}, {0}, Staged}, {{1, 1}, {0, 1}, Staged},
+    {{512, 512}, {0, 1}, Staged}, {{3, 1, 4099}, {0, 2}, Staged}, {{1, 33}, {1}, Staged},
+    {{33, 1}, {1}, Scalar32}, {{1, 33}, {0}, Scalar32},
+    {{0, 33}, {1}, Scalar256}, {{33, 0}, {0}, Scalar256},
+    {{33, 0}, {1}, Scalar256}, {{0, 33}, {0}, Scalar256},
   };
   for (const auto &c : cases)
     for (auto kind : {ReduceKind::Sum, ReduceKind::Mean})
@@ -1015,23 +1036,27 @@ static void reduction_launch_policy() {
         options.schedule = ScheduleMode::Default;
         auto generated = generate(root, options);
         check(generated.plan.stages.size() == 1, "shape-selected reduction has one stage");
-        const auto &schedule = generated.plan.stages[0].schedule;
-        check(schedule.kind == (c.scalar32 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar),
+        const auto &stage = generated.plan.stages[0];
+        const auto &schedule = stage.schedule;
+        check(schedule.kind == (c.layout != Scalar256 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar),
               "strict launch selected by output count on every axis");
-        check(schedule.output_block == (c.scalar32 ? 32 : 0) &&
-              schedule.reduction_chunk == 0 && schedule.reduction_blocks == 0,
-              "shape-selected strict reduction never stages or reassociates");
+        check(schedule.output_block == (c.layout == Staged ? 1 : c.layout == Scalar32 ? 32 : 0) &&
+              schedule.reduction_chunk == (c.layout == Staged ? 4096 : 0) && schedule.reduction_blocks == 0,
+              "shape-selected strict reduction stages only one output and never reassociates");
+        check((c.layout == Staged) == (stage.reason == "strict sequential sum staged by one 256-thread block"),
+              "staged reduction reason");
         auto scalar = generated.plan;
         scalar.stages[0].schedule = {};
-        check(generate_cuda(scalar, generated.kernel_name).source == generated.source,
-              "shape selection changes launch geometry without changing arithmetic source");
+        check((generate_cuda(scalar, generated.kernel_name).source == generated.source) == (c.layout != Staged),
+              "scalar32 changes launch geometry only; staging changes the source");
         const auto outputs = checked_numel(root->shape);
         check(generated.launches.size() == (outputs ? 1u : 0u), "empty output has no launch");
         if (outputs) {
           const auto &launch = generated.launches[0];
-          const unsigned threads = c.scalar32 ? 32 : 256;
-          check(launch.block_x == threads && launch.grid_x == (outputs + threads - 1) / threads &&
-                launch.shared_bytes == 0, "shape-selected launch geometry");
+          const unsigned threads = c.layout == Scalar32 ? 32 : 256;
+          const unsigned per_block = c.layout == Staged ? 1 : threads;
+          check(launch.block_x == threads && launch.grid_x == (outputs + per_block - 1) / per_block &&
+                launch.shared_bytes == (c.layout == Staged ? 32768u : 0u), "shape-selected launch geometry");
         }
         options.schedule = ScheduleMode::Baseline;
         check(generate(root, options).plan.stages[0].schedule.kind == ScheduleKind::Scalar,
@@ -1057,7 +1082,21 @@ static void reduction_launch_policy() {
           "32-thread epilogue uses identical scalar source");
     generated.plan.stages[0].schedule.reduction_chunk = 32;
     rejects([&] { generate_cuda(generated.plan, generated.kernel_name); },
-            "shared-staged reduction still rejects fused epilogues");
+            "shared-tile reduction still rejects fused epilogues");
+  }
+  {
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Default;
+    auto generated = generate(sqrt(mean(input) + tensor(0.25f)), options);
+    const auto &stage = generated.plan.stages.at(0);
+    const auto &launch = generated.launches.at(0);
+    check(generated.plan.stages.size() == 1 && stage.compute != stage.value &&
+          stage.schedule.output_block == 1 && stage.schedule.reduction_chunk == 4096 &&
+          launch.block_x == 256 && launch.grid_x == 1 && launch.shared_bytes == 32768,
+          "one-output staged reduction retains its fused epilogue");
+    generated.plan.stages[0].schedule.output_block = 32;
+    rejects([&] { generate_cuda(generated.plan, generated.kernel_name); },
+            "a 4096-term chunk needs one output per block");
   }
   for (int axis : {0, 1}) for (int delta : {0, 1}) {
     const int limit = axis == 0 ? 4096 : 65536;
@@ -1137,6 +1176,13 @@ static void tree_policy() {
             "CPU backends never select trees");
   check(only(plan((max)(rows, {1}), genType::CUDA, M::Baseline)).schedule.kind == ScheduleKind::Scalar,
         "Baseline never selects trees");
+  {
+    auto total = plan(sum(t({512, 512})), genType::CUDA, M::Default);
+    check(only(total).schedule.kind == ScheduleKind::CudaReduction && only(total).schedule.output_block == 1 &&
+          only(total).schedule.reduction_chunk == 4096 &&
+          pretty_print_plan(total).find("schedule=cuda_reduction block=1 chunk=4096") != std::string::npos,
+          "Default stages a one-output sum");
+  }
   const auto &short_rows = only(plan(sum(t({4096, 31}), {1}), genType::CUDA, M::Fast));
   check(short_rows.schedule.kind == ScheduleKind::Scalar && short_rows.reason == "reduction below tree threshold",
         "31-term rows stay scalar");

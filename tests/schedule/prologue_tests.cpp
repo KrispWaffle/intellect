@@ -193,13 +193,22 @@ public:
       }
 
     // Buffer-based forced block renderers do not support expression inputs.
+    // staged4096's loaders evaluate the fused producer per term instead.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
-          ? std::vector<StageSchedule>{cuda_reduction_schedule(0), cuda_reduction_schedule(32)}
+          ? std::vector<StageSchedule>{std::begin(cuda_reduction_layouts_under_test),
+                                       std::end(cuda_reduction_layouts_under_test)}
           : std::vector<StageSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
         generated.plan.stages.front().schedule = schedule;
+        if (schedule.output_block == 1) {
+          validate_plan(generated.plan, backend);
+          render_test_plan(generated);
+          check(generated.source.find("staged_terms") != std::string::npos,
+                "staged prologue renders the staged block");
+          continue;
+        }
         rejects([&] { validate_plan(generated.plan, backend); }, "blocked prologue validation");
         rejects([&] { render_test_plan(generated); }, "blocked prologue rendering");
       }
@@ -279,7 +288,17 @@ public:
     auto difference = p - target;
     // Both inputs contain 4M elements, but only one or 64 CUDA threads would
     // evaluate their producers in Default's strict sequential reductions.
+    auto entries = [](const std::string &source) {
+      std::vector<std::string> result;
+      for (size_t at = source.find("extern \"C\""); at != std::string::npos;) {
+        const size_t next = source.find("extern \"C\"", at + 1);
+        result.push_back(source.substr(at, next == std::string::npos ? std::string::npos : next - at));
+        at = next;
+      }
+      return result;
+    };
     for (const auto &root : {mean(difference * difference), sum(p * target, {1})}) {
+      const bool one = checked_numel(root->shape) == 1;
       for (bool optimize : {false, true}) {
         auto baseline = generate(root, options(genType::CUDA, ScheduleMode::Baseline, optimize));
         auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, optimize));
@@ -287,18 +306,35 @@ public:
               "large few-output Default reduction retains its producer stage");
         const auto &stage = selected.plan.stages.back();
         check(stage.schedule.kind == ScheduleKind::CudaReduction &&
-              stage.schedule.output_block == 32 && stage.schedule.reduction_chunk == 0 &&
-              selected.launches.back().block_x == 32 &&
+              stage.schedule.output_block == (one ? 1 : 32) &&
+              stage.schedule.reduction_chunk == (one ? 4096 : 0) &&
+              selected.launches.back().block_x == (one ? 256u : 32u) &&
               materialized(selected.plan, stage.compute->src[0]),
               "large few-output Default reduction reads the parallel producer");
-        check(selected.source == baseline.source,
-              "large few-output Default generates exactly the Baseline CUDA source");
+        const auto chosen = entries(selected.source), scalar = entries(baseline.source);
+        check(chosen.size() == 2 && scalar.size() == 2 && chosen[0] == scalar[0] &&
+              (chosen[1] == scalar[1]) == !one,
+              "large few-output Default generates the Baseline CUDA source but for a one-output stage");
         auto fast = generate(root, options(genType::CUDA, ScheduleMode::Fast, optimize));
         check(fast.plan.stages.size() == 1 &&
               fast.plan.stages.front().schedule.kind == ScheduleKind::CudaTreeReduction &&
               !materialized(fast.plan, fast.plan.stages.front().compute->src[0]),
               "Fast still fuses large few-output tree reductions");
       }
+    }
+    // One-output producers that Default fuses (short, or over nonadjacent axes)
+    // stage their terms on the loaders instead of one scalar256 thread.
+    auto nonadjacent = input({3, 1, 4099});
+    for (const auto &root : {mean((input({100}) - input({100})) * input({100})),
+                             sum(nonadjacent * nonadjacent, {0, 2}, true)}) {
+      auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default));
+      const auto &stage = selected.plan.stages.back();
+      check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
+            stage.schedule.output_block == 1 && stage.schedule.reduction_chunk == 4096 &&
+            selected.launches.back().block_x == 256,
+            "Default stages a fused one-output producer");
+      selected.plan.stages.back().schedule = cuda_reduction_schedule(0);
+      rejects([&] { validate_plan(selected.plan, genType::CUDA); }, "scalar32 rejects a fused producer");
     }
     auto columns = generate(sum(p * target, {0}), options(genType::CUDA, ScheduleMode::Default));
     check(columns.plan.stages.size() == 1 && columns.plan.stages[0].schedule.kind == ScheduleKind::Scalar,

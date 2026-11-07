@@ -2,6 +2,9 @@
 #define SCHEDULE_HPP
 
 #include "compiler/graph.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -40,6 +43,38 @@ struct StageSchedule {
   int reduction_chunk = 0;  // row kinds: threads per block
   int reduction_blocks = 0; // CudaTreeReduction only
 };
+
+// The tile kernel loads a 32x32 operand tile itself, so it takes only unfused
+// stages over contiguous suffix axes. Scalar and Staged render the linearized
+// stage, epilogues and any axis layout included.
+enum class CudaReductionKernel { Scalar, Tile, Staged };
+
+struct CudaReductionLayout {
+  int output_block;
+  int reduction_chunk;
+  std::uint32_t threads;
+  std::uint32_t shared_bytes;
+  CudaReductionKernel kernel;
+  std::uint64_t blocks(std::uint64_t outputs) const {
+    return (outputs + output_block - 1) / output_block;
+  }
+};
+inline constexpr CudaReductionLayout cuda_reduction_layouts[] = {
+    {32, 0, 32, 0, CudaReductionKernel::Scalar},                           // scalar32
+    {32, 32, 256, 32 * 33 * sizeof(float), CudaReductionKernel::Tile},     // tile32
+    {1, 4096, 256, 2 * 4096 * sizeof(float), CudaReductionKernel::Staged}, // staged4096
+};
+// Without cuFuncSetAttribute a block gets at most 48 KiB of dynamic shared memory.
+static_assert(std::all_of(std::begin(cuda_reduction_layouts), std::end(cuda_reduction_layouts),
+                          [](const auto &l) { return l.shared_bytes <= 48 * 1024; }));
+
+inline const CudaReductionLayout *cuda_reduction_layout(const StageSchedule &s) {
+  if (s.kind != ScheduleKind::CudaReduction) return nullptr;
+  for (const auto &layout : cuda_reduction_layouts)
+    if (layout.output_block == s.output_block && layout.reduction_chunk == s.reduction_chunk)
+      return &layout;
+  return nullptr;
+}
 
 struct StagePlan {
   IOpPtr value;

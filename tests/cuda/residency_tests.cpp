@@ -493,9 +493,9 @@ static void numeric_residency(bool retain, bool sharing) {
   std::map<std::string,size_t> expected;
   for (const char *kind : {"sum","mean","min","max"})
     for (const char *layout : {"suffix","prefix","middle_keepdims"})
-      expected[std::string("strict_") + kind + "_specials_" + layout] = 2;
+      expected[std::string("strict_") + kind + "_specials_" + layout] = 3;
   for (const char *name : {"strict_matmul_order_specials","strict_mixed_matmul_reductions",
-                           "strict_reduce_of_reduce","strict_mean_empty_domain"}) expected[name] = 2;
+                           "strict_reduce_of_reduce","strict_mean_empty_domain"}) expected[name] = 3;
   for (const char *name : {"schedule_no_fma","schedule_cancellation","schedule_subnormal","schedule_signed_zero",
                            "schedule_nonfinite","schedule_k0_bias_right","schedule_batch_bias_left"}) expected[name] = 1;
   std::map<std::string,size_t> ran;
@@ -509,11 +509,11 @@ static void numeric_residency(bool retain, bool sharing) {
   };
   for (const auto &test : strict_schedule_cases()) {
     if (!expected.count(test.numeric.name)) continue;
-    for (int chunk : {0,32}) {
+    for (const auto &layout : cuda_reduction_layouts_under_test) {
       auto tensors = host_inputs(test.numeric);
       auto g = generate(test.numeric.build(tensors),{genType::CUDA});
-      check(force_test_schedule(g,cuda_reduction_schedule(chunk)) == (chunk ? test.cuda_shared : test.cuda_reductions),
-            test.numeric.name + " forced reductions");
+      check(force_test_schedule(g,layout) == expected_forced(test,layout),
+            test.numeric.name + " forced reductions " + layout_label(layout));
       run(test.numeric,g);
     }
   }
@@ -525,6 +525,53 @@ static void numeric_residency(bool retain, bool sharing) {
   }
   for (const auto &[name,runs] : expected)
     check(ran[name] == runs,name + " resident runs: " + std::to_string(ran[name]) + " of " + std::to_string(runs));
+}
+// Independent inventory: a renamed or skipped case fails here.
+static void one_output_residency() {
+  auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
+  std::map<std::string,size_t> expected;
+  for (const char *name : {"one_sum_1","one_sum_7","one_sum_4095","one_sum_4096","one_sum_4097",
+                           "one_sum_order","one_sum_nan_tail","one_sum_infinities_boundary",
+                           "one_sum_signed_zero","one_mean_signed_zero","one_sum_subnormal","one_mean_odd",
+                           "one_mean_pow2_keepdims","one_sum_nonadjacent_keepdims","one_min_1",
+                           "one_min_tie_boundary","one_max_tie_boundary","one_max_nan_boundary",
+                           "one_mean_sqrt_epilogue","one_sum_noncommutative_epilogue","one_sum_permuted",
+                           "one_sum_random_terms","one_mean_fused_short","one_sum_fused_nonadjacent"})
+    expected[name] = 1;
+  std::map<std::string,size_t> ran;
+  auto run = [&](const GeneratedKernel &g, const std::string &what) {
+    auto k = CudaJitKernel::compile(g,o); Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
+    return poisoned(g.bindings.back().numel, what, [&](std::span<float> host) {
+      out.upload(host); k.run_device(inputs.args,out); out.download(host);
+    });
+  };
+  for (const auto &test : one_output_cases()) {
+    const auto &name = test.numeric.name;
+    auto tensors = host_inputs(test.numeric);
+    auto root = test.numeric.build(tensors);
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Baseline;
+    auto baseline = generate(root,go);
+    for (const auto &l : baseline.launches)
+      check(l.schedule.kind == ScheduleKind::Scalar && l.block_x == 256,name + " Baseline scalar256");
+    go.schedule = ScheduleMode::Default;
+    auto staged = generate(root,go);
+    if (test.default_staged)
+      check(staged.plan.stages.back().reason.starts_with("strict sequential sum staged by one 256-thread block"),
+            name + " Default stages the one-output sum");
+    else
+      check(force_test_schedule(staged,cuda_staged_schedule()) == 1,name + " one forced staged stage");
+    const auto &l = staged.launches.back();
+    check(l.output_numel == 1 && l.schedule.kind == ScheduleKind::CudaReduction &&
+          l.schedule.output_block == 1 && l.schedule.reduction_chunk == 4096 &&
+          l.grid_x == 1 && l.block_x == 256 && l.shared_bytes == 32768,name + " staged launch");
+    const auto want = run(baseline,name + " Baseline");
+    equal_bits(want,test.numeric.ref(test.numeric.inputs).values,name + " Baseline host reference");
+    equal_bits(run(staged,name + " staged"),want,name + " staged versus Baseline");
+    ++ran[name];
+  }
+  check(ran.size() == expected.size(),"one-output cases are all listed");
+  for (const auto &[name,runs] : expected)
+    check(ran[name] == runs,name + " one-output runs: " + std::to_string(ran[name]) + " of " + std::to_string(runs));
 }
 static void contexts() {
   check(current_context() == nullptr,"context tests start empty");
@@ -636,6 +683,7 @@ int main(int argc, char **argv) {
     if (!available.available) { std::cout << available.reason << '\n'; return required ? 1 : 77; }
     buffers(); descriptors(); unread_and_empty(); provenance_and_unread(); host_observation(); chaining_and_lifetime(); contexts();
     batched_host_launches();
+    one_output_residency();
     for (bool retain : {false,true}) for (bool sharing : {false,true}) {
       empty_output_with_scratch(retain,sharing);
       qualified_inputs(retain,sharing);
