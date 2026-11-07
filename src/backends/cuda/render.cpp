@@ -701,9 +701,10 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
            (node->op == Op::ARRAY || node->op == Op::RESHAPE || node->op == Op::PERMUTE ||
             materialized.count(node.get()));
   };
-  // A terminal is read in its consumer's scope; any other value has its own.
+  // A terminal is read in its consumer's scope. Any other value broadcasts
+  // into shape, so it varies with the column exactly when its last extent does.
   auto scope_of = [&](const IOpPtr &node, bool consumer) {
-    return terminal(node) ? consumer : node->shape == shape;
+    return terminal(node) ? consumer : !node->shape.empty() && node->shape.back() != 1;
   };
   auto known = [&](const IOpPtr &node, bool scope) -> std::optional<std::string> {
     if (node->op == Op::CONST)

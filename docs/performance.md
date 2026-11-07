@@ -264,15 +264,18 @@ legality for selection, validation and rendering alike:
   32 <= C <= 4096. Only C = 256 and 512 were measured, in a prototype of this
   kernel; the named constants `cuda_row_min_columns` and
   `cuda_row_max_columns` bound an unmeasured envelope around them.
-- Every other value the stage computes is unary, binary, a comparison or
-  `where`, with shape `[lead..., C]` or `[lead..., 1]`. An `expand`, identity
+- Every other value the stage computes is unary, binary, a comparison,
+  `where` or a random draw, at any shape that broadcasts into `[lead..., C]`,
+  such as causal attention's `[L,S]` mask inside its `[H,L,S]` scores. A value
+  whose last extent is C is computed at each column, and any other value once
+  per row; a random draw is indexed in its own shape. An `expand`, identity
   reduction, `slice`, `pad`, matmul, gather or scatter inside the stage ends
   the group.
 - The group reads inputs, constants, stored values, and `reshape` or `permute`
   views of inputs or stored values, at any broadcast shape. A row group
   therefore reads only its own row of anything it computes.
-- A group holds two or more reductions, or writes the full `[lead..., C]`
-  shape. One reduction with a per-row result, such as
+- A group writes `[lead..., C]`, or `[lead..., 1]` from two or more
+  reductions. One reduction with a per-row result, such as
   `sqrt(mean(x, {-1}, true) + eps)`, keeps its
   [reduction epilogue](#reduction-epilogues).
 

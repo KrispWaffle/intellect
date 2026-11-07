@@ -1101,7 +1101,6 @@ std::optional<StridedView> strided_view(const IOpPtr &node) {
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized) {
   RowGroup group{};
-  std::vector<IOpPtr> body;
   std::unordered_set<const IOp *> seen;
   // Post-order, so each reduction follows the reductions in its operand.
   std::vector<std::pair<IOpPtr, bool>> pending{{value, false}};
@@ -1110,8 +1109,7 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
     pending.pop_back();
     if (expanded) {
       if (node->op == Op::REDUCE)
-        group.reductions.push_back(node);
-      body.push_back(std::move(node));
+        group.reductions.push_back(std::move(node));
       continue;
     }
     if (!seen.insert(node.get()).second)
@@ -1146,10 +1144,10 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
   for (const auto &reduce : group.reductions)
     if (reduce->src[0]->shape != group.shape)
       return std::nullopt;
-  for (const auto &node : body)
-    if (node->shape != group.shape && node->shape != per_row)
-      return std::nullopt;
-  if (group.reductions.size() < 2 && value->shape != group.shape)
+  // Every operand of an elementwise node broadcasts into its result, and each
+  // reduction keeps the per-row shape of its operand, so a result of shape or
+  // per_row leaves every other node broadcastable into shape.
+  if (value->shape != group.shape && (value->shape != per_row || group.reductions.size() < 2))
     return std::nullopt;
   group.columns = group.shape.back();
   group.rows = checked_numel(group.shape) / group.columns;
