@@ -6,7 +6,78 @@
 #include <deque>
 #include <thread>
 
+#if defined(__linux__)
+#include <cmath>
+#include <fstream>
+#include <pthread.h>
+#include <sched.h>
+#include <string>
+#include <unistd.h>
+#elif defined(_WIN32)
+#include <bit>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace {
+#if defined(__linux__)
+// Linux has no process-wide CPU mask. The main thread's, which taskset and
+// cpuset cgroups set, stands for it; a caller that pins itself does not.
+bool process_cpus(cpu_set_t &cpus) {
+  return sched_getaffinity(getpid(), sizeof cpus, &cpus) == 0;
+}
+
+// The tightest cgroup v2 CPU quota on this process's cgroup or an ancestor,
+// rounded up to whole CPUs; 0 when none applies or none can be read.
+unsigned cgroup_cpu_quota() {
+  std::ifstream groups("/proc/self/cgroup");
+  std::string line;
+  while (std::getline(groups, line) && line.rfind("0::", 0) != 0) {
+  }
+  if (line.rfind("0::", 0) != 0)
+    return 0;
+  const std::string root = "/sys/fs/cgroup";
+  std::string dir = root + line.substr(3);
+  if (dir.back() == '/')
+    dir.pop_back();
+  unsigned quota = 0;
+  for (;; dir.resize(dir.rfind('/'))) {
+    // "max <period>" sets no quota and does not parse as a number.
+    std::ifstream file(dir + "/cpu.max");
+    double limit, period;
+    if (file >> limit >> period && limit > 0 && period > 0) {
+      const auto cpus = static_cast<unsigned>(std::ceil(limit / period));
+      quota = quota ? std::min(quota, cpus) : cpus;
+    }
+    if (dir.size() <= root.size())
+      return quota;
+  }
+}
+#endif
+
+// The CPUs this process may run on: its affinity mask, capped on Linux by a
+// cgroup v2 CPU quota such as docker --cpus.
+unsigned available_cpus() {
+#if defined(__linux__)
+  if (cpu_set_t cpus; process_cpus(cpus)) {
+    unsigned count = static_cast<unsigned>(CPU_COUNT(&cpus));
+    if (const unsigned quota = cgroup_cpu_quota())
+      count = std::min(count, quota);
+    return std::max(1u, count);
+  }
+#elif defined(_WIN32)
+  DWORD_PTR process = 0, system = 0;
+  if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process)
+    return static_cast<unsigned>(std::popcount(process));
+#endif
+  return std::max(1u, std::thread::hardware_concurrency());
+}
+
 // Smallest estimated work, in scalar instructions, worth a range of its own,
 // and ranges per thread. Threads that finish early claim more ranges, so a
 // slow core (an efficiency core or a busy hyperthread) delays a stage by one
@@ -81,6 +152,12 @@ private:
       workers.pop_back();
       throw;
     }
+#if defined(__linux__)
+    // A Linux thread starts with its creator's mask, and the first caller may
+    // be pinned. Windows threads start with the process's mask already.
+    if (cpu_set_t cpus; process_cpus(cpus))
+      pthread_setaffinity_np(worker.thread.native_handle(), sizeof cpus, &cpus);
+#endif
   }
 
   void claim() {
@@ -138,9 +215,9 @@ void set_cpu_threads(unsigned threads) {
 }
 
 unsigned cpu_threads() {
-  static const unsigned hardware = std::max(1u, std::thread::hardware_concurrency());
+  static const unsigned available = available_cpus();
   const unsigned requested = requested_threads.load(std::memory_order_relaxed);
-  return requested ? requested : hardware;
+  return requested ? requested : available;
 }
 
 void cpu_detail::run(const LoadedStage &stage, float **arguments) {

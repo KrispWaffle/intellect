@@ -570,7 +570,7 @@ A rule that woke one thread per 160000 units of work, with eight ranges each,
 was slower on the transformer below. It took 8.88 ms per large training step
 instead of 7.66, and 0.712 ms per default-size step instead of 0.667.
 
-`cpu_threads()` defaults to `std::thread::hardware_concurrency()`, 20 here.
+`cpu_threads()` defaults to the CPUs the process may run on, all 20 here.
 One thread per physical core, 12 here, was not faster. With 6 s of idle before
 each run and the order rotated over three rounds, the medians were, in GFLOP/s:
 

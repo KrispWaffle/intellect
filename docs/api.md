@@ -347,12 +347,18 @@ CPU training share this process-wide setting:
 ```cpp
 set_cpu_threads(4); // the caller and at most 3 workers per stage
 set_cpu_threads(1); // every kernel runs on its caller's thread
-set_cpu_threads(0); // the default: std::thread::hardware_concurrency()
+set_cpu_threads(0); // the default: the CPUs this process may run on
 unsigned n = cpu_threads();
 ```
 
-The workers start on first use and stay for the life of the process. If the
-process cannot start another thread, stages split across the workers it
+The default counts the CPUs in the process's affinity mask, as `taskset` or a
+cpuset sets it; on Linux that is the main thread's mask. On Linux a cgroup v2
+CPU quota, such as `docker --cpus 2.5`, caps it at the quota rounded up to
+whole CPUs. The default is fixed at its first use.
+
+The workers start on first use and stay for the life of the process. They run
+on the process's CPUs even when the thread that starts them is pinned to fewer.
+If the process cannot start another thread, stages split across the workers it
 already has, or run on the caller alone. One stage at a time uses the workers.
 A kernel that finds them busy, for example one called from another thread,
 runs its stage on its own thread. Stages with little work run whole on the

@@ -254,6 +254,9 @@ that the helpers reject bad registrations and set the documented properties.
   start, a kernel whose stages split still runs twice on eight CPU threads with
   the bits of one thread. It skips with 77 off Linux and when threads still
   start, as they do for root.
+- `jit.cpu_affinity`: a process restricted to one CPU defaults to one CPU
+  thread, and the worker that a caller pinned to one CPU starts runs on the
+  process's two CPUs. It skips with 77 off Linux and on a single CPU.
 - `nn`: the math, comparison and shape operations on C (and LLVM when clang
   is found) against host values, generated x86 assembly and CUDA source for
   them, finite-difference checks of every gradient rule, and the nn module

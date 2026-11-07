@@ -155,6 +155,7 @@ std::vector<ParallelCase> parallel_cases() {
 // that the large stages really ran as several ranges.
 void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   const auto log = root / "stage-log.txt";
+  const unsigned default_threads = cpu_threads();
   for (const auto &c : parallel_cases()) {
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
       GenerateOptions go;
@@ -189,8 +190,7 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
     }
   }
   set_cpu_threads(0);
-  check(cpu_threads() == std::max(1u, std::thread::hardware_concurrency()),
-        "0 restores the hardware thread count");
+  check(cpu_threads() == default_threads, "0 restores the default thread count");
 
   // With several threads allowed, more than one thread runs a large stage.
   auto big = generate(matmul(tensor({192, 192}, pattern(192 * 192, 3)),
