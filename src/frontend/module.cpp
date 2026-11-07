@@ -301,23 +301,30 @@ TensorPtr MultiheadAttention::forward(const TensorPtr &query, const TensorPtr &k
   std::vector<int> from_heads(to_heads.size());
   for (size_t axis = 0; axis < to_heads.size(); ++axis)
     from_heads[to_heads[axis]] = static_cast<int>(axis);
-  auto project = [&](const TensorPtr &x, int part) {
-    auto y = matmul(x, transpose(slice(in_proj_weight, 0, part * embed_dim, (part + 1) * embed_dim)));
+  auto project = [&](const TensorPtr &x, int first, int parts) {
+    const int start = first * embed_dim, stop = (first + parts) * embed_dim;
+    auto y = matmul(x, transpose(slice(in_proj_weight, 0, start, stop)));
     if (in_proj_bias)
-      y = y + slice(in_proj_bias, 0, part * embed_dim, (part + 1) * embed_dim);
-    auto split = x->shape;
-    split.back() = num_heads;
-    split.push_back(head_dim);
-    return permute(reshape(y, split), to_heads);
+      y = y + slice(in_proj_bias, 0, start, stop);
+    return y;
   };
-  auto scores = matmul(project(query, 0), transpose(project(key, 1))) /
+  auto heads = [&](const TensorPtr &y) {
+    auto shape = y->shape;
+    shape.back() = num_heads;
+    shape.push_back(head_dim);
+    return permute(reshape(y, shape), to_heads);
+  };
+  const auto qkv = query == key && key == value
+                       ? split(project(query, 0, 3), embed_dim, -1)
+                       : std::vector<TensorPtr>{project(query, 0, 1), project(key, 1, 1), project(value, 2, 1)};
+  auto scores = matmul(heads(qkv[0]), transpose(heads(qkv[1]))) /
                 tensor(std::sqrt(static_cast<float>(head_dim)));
   if (attn_mask)
     scores = scores + attn_mask;
   if (is_causal)
     scores = scores + causal_mask(queries, keys);
   const auto weights = nn::dropout(attention_weights(scores), dropout, is_training());
-  return out_proj->forward(reshape(permute(matmul(weights, project(value, 2)), from_heads), query->shape));
+  return out_proj->forward(reshape(permute(matmul(weights, heads(qkv[2])), from_heads), query->shape));
 }
 
 Sequential::Sequential(std::initializer_list<Layer> list) {
