@@ -27,7 +27,7 @@ except ImportError as error:
 
 RTOL, ATOL = 1e-5, 5e-7
 RESUME_AT, STEPS, ROWS = 3, 4, 6
-CASES = {"sgd_momentum", "sgd_nesterov", "adam", "adamw"}
+CASES = {"sgd_momentum", "sgd_nesterov", "adam", "adamw", "rmsprop", "rmsprop_centered_momentum"}
 OUTPUTS = ["losses", "intellect.model", "intellect.optim", "continued.model", "continued.optim",
            "fresh.model", "fresh.optim"]
 
@@ -50,7 +50,7 @@ def configure():
 
 
 def flatten_optimizer(optimizer):
-    """A torch.optim SGD, Adam or AdamW's state_dict() as intellect's flat keys."""
+    """A torch.optim SGD, Adam, AdamW or RMSprop's state_dict() as intellect's flat keys."""
     state_dict = optimizer.state_dict()
     (group,) = state_dict["param_groups"]
     # Only recent torch records decoupled_weight_decay in the group.
@@ -58,8 +58,12 @@ def flatten_optimizer(optimizer):
     if group.get("maximize") or group.get("amsgrad") or (
             "betas" in group and group["weight_decay"] and not decoupled):
         raise ValueError("intellect has no maximize, amsgrad, or Adam L2 weight decay")
-    names = ["lr", "betas", "eps", "weight_decay"] if "betas" in group else [
-        "lr", "momentum", "dampening", "weight_decay", "nesterov"]
+    if "betas" in group:
+        names = ["lr", "betas", "eps", "weight_decay"]
+    elif "alpha" in group:
+        names = ["lr", "alpha", "eps", "weight_decay", "momentum", "centered"]
+    else:
+        names = ["lr", "momentum", "dampening", "weight_decay", "nesterov"]
     flat = {f"param_groups.0.{name}": torch.tensor(group[name], dtype=torch.float32) for name in names + ["params"]}
     for index, state in state_dict["state"].items():
         for name, value in state.items():
@@ -78,7 +82,7 @@ def unflatten_optimizer(flat, optimizer):
             state.setdefault(int(index), {})[name] = value
         elif name == "betas":
             group[name] = tuple(value.tolist())
-        elif name == "nesterov":
+        elif name in ("nesterov", "centered"):
             group[name] = bool(value)
         elif name == "params":
             group[name] = [int(index) for index in value.tolist()]
@@ -96,7 +100,8 @@ def converter_rejects_unsupported_options():
 
     for unsupported in (torch.optim.Adam(parameters, weight_decay=0.1),
                         as_older_torch(torch.optim.Adam(parameters, weight_decay=0.1)),
-                        torch.optim.Adam(parameters, amsgrad=True), torch.optim.SGD(parameters, lr=0.1, maximize=True)):
+                        torch.optim.Adam(parameters, amsgrad=True), torch.optim.SGD(parameters, lr=0.1, maximize=True),
+                        torch.optim.RMSprop(parameters, maximize=True)):
         try:
             flatten_optimizer(unsupported)
         except ValueError:
@@ -104,7 +109,8 @@ def converter_rejects_unsupported_options():
         return f"flatten_optimizer accepted {unsupported.state_dict()['param_groups'][0]}"
     for supported in (torch.optim.AdamW(parameters, weight_decay=0.1),
                       as_older_torch(torch.optim.AdamW(parameters, weight_decay=0.1)),
-                      torch.optim.SGD(parameters, lr=0.1, weight_decay=0.1)):
+                      torch.optim.SGD(parameters, lr=0.1, weight_decay=0.1),
+                      torch.optim.RMSprop(parameters, momentum=0.9, centered=True)):
         try:
             flatten_optimizer(supported)
         except ValueError as error:
@@ -124,6 +130,12 @@ def make_optimizer(config, parameters):
     if config["optimizer"] == "adamw":
         return torch.optim.AdamW(parameters, lr=float32(config["lr"]), betas=betas, eps=float32(config["eps"]),
                                  weight_decay=float32(config["weight_decay"]), foreach=False, fused=False)
+    if config["optimizer"] == "rmsprop":
+        # RMSprop has no fused implementation.
+        return torch.optim.RMSprop(parameters, lr=float32(config["lr"]), alpha=float32(config["alpha"]),
+                                   eps=float32(config["eps"]), weight_decay=float32(config["weight_decay"]),
+                                   momentum=float32(config["momentum"]), centered=config["centered"],
+                                   foreach=False)
     raise ValueError(f"unknown optimizer: {config['optimizer']}")
 
 
@@ -194,6 +206,11 @@ def compare(label, actual, expected, report, slack=None):
             report["failures"].append(f"{name}: max abs error {worst:.3e} uses {bar:.2f} of the bar")
 
 
+def magnitude_slack(expected):
+    """compare() slack that multiplies atol by a tensor's largest magnitude above 1, as test_pytorch_optimizers.py does."""
+    return {key: ATOL * (max(1.0, value.abs().max().item()) - 1.0) for key, value in expected.items() if value.numel()}
+
+
 def run_case(args, config):
     directory = args.work_dir / config["name"]
     shutil.rmtree(directory, ignore_errors=True)
@@ -241,10 +258,10 @@ def run_case(args, config):
     compare("torch->intellect loss", {"loss": out["losses"]["resume"]},
             {"loss": losses[RESUME_AT:]}, report)
     compare("torch->intellect model", out["intellect.model"], final_model, report)
-    compare("torch->intellect optimizer", out["intellect.optim"], final_optim, report)
+    compare("torch->intellect optimizer", out["intellect.optim"], final_optim, report, magnitude_slack(final_optim))
     compare("fresh loss", {"loss": out["losses"]["fresh"]}, {"loss": losses[:STEPS]}, report)
     compare("fresh model", out["fresh.model"], states[STEPS][0], report)
-    compare("fresh optimizer", out["fresh.optim"], states[STEPS][1], report)
+    compare("fresh optimizer", out["fresh.optim"], states[STEPS][1], report, magnitude_slack(states[STEPS][1]))
 
     resumed = Trainer(config, 1, x, y)
     resumed.model.load_state_dict(st.load_file(directory / "intellect.model.safetensors"), strict=True)
@@ -252,7 +269,8 @@ def run_case(args, config):
     compare("intellect->torch loss", {"loss": resumed.train(RESUME_AT + STEPS, total)},
             {"loss": out["losses"]["continue"]}, report)
     compare("intellect->torch model", resumed.model_state(), out["continued.model"], report)
-    compare("intellect->torch optimizer", resumed.optim_state(), out["continued.optim"], report)
+    compare("intellect->torch optimizer", resumed.optim_state(), out["continued.optim"], report,
+            magnitude_slack(out["continued.optim"]))
     return report
 
 
