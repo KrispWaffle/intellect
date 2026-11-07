@@ -741,17 +741,18 @@ static ProcessResult run_process(const fs::path &program,
 }
 #endif
 
-// The stages a module runs in order. LLVM and assembly kernels define no
-// range functions, so each runs whole as one stage with one output.
+// The stages a module runs in order. A kernel that lists no stages (LLVM,
+// assembly, or C source supplied without them) runs whole as one stage with
+// one output, so its entry still runs exactly once.
 static std::vector<CpuStage> loaded_stages(const GeneratedKernel &k) {
-  return k.backend == genType::C ? k.cpu_stages : std::vector<CpuStage>{{1, 0}};
+  return k.cpu_stages.empty() ? std::vector<CpuStage>{{1, 0}} : k.cpu_stages;
 }
 
 // Exports entries[s] as a RangeEntry that calls stage s with the binding
 // pointers, or the whole kernel when it has no range functions.
 static std::string entry_source(const GeneratedKernel &k,
                                 const std::vector<std::string> &entries) {
-  const bool ranged = k.backend == genType::C;
+  const bool ranged = !k.cpu_stages.empty();
   std::string pointers, arguments;
   for (size_t i = 0; i < k.bindings.size(); i++) {
     pointers += std::string(i ? ", " : "") + "float *";
@@ -845,9 +846,10 @@ jit_detail::ProgramModule::ProgramModule(
     std::vector<std::pair<std::string, std::string>> renames{
         {kernel->kernel_name, unique_symbol(base + "_kernel", symbols)}};
     auto &stage_entries = entries.emplace_back();
-    for (size_t s = 0; s < kernel->cpu_stages.size(); s++) {
-      renames.emplace_back(cpu_stage_name(kernel->kernel_name, s),
-                           unique_symbol(cpu_stage_name(base, s), symbols));
+    for (size_t s = 0; s < loaded_stages(*kernel).size(); s++) {
+      if (s < kernel->cpu_stages.size())
+        renames.emplace_back(cpu_stage_name(kernel->kernel_name, s),
+                             unique_symbol(cpu_stage_name(base, s), symbols));
       stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
     }
     for (const auto &[from, to] : renames)
@@ -876,8 +878,9 @@ jit_detail::ProgramModule::ProgramModule(
   impl->module.load(module);
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
-    for (size_t s = 0; s < entries[k].size(); s++)
-      loaded.push_back({impl->module.symbol(entries[k][s]), kernels[k]->cpu_stages[s]});
+    const auto stages = loaded_stages(*kernels[k]);
+    for (size_t s = 0; s < stages.size(); s++)
+      loaded.push_back({impl->module.symbol(entries[k][s]), stages[s]});
   }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));

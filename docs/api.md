@@ -358,7 +358,8 @@ the caller's thread.
 
 A C source you supply must define the `cpu_stages` functions its
 `GeneratedKernel` lists, and each must be safe to call concurrently on
-disjoint ranges.
+disjoint ranges. With an empty `cpu_stages`, the JIT calls the source's
+entry once on the caller's thread, as it does for LLVM and assembly.
 
 JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
 library is built with MSVC. C is the default; LLVM needs clang, and assembly

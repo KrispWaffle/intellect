@@ -292,6 +292,16 @@ int main(int argc, char **argv) {
       equal(k.run(), {0});
       rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
     }
+    {
+      // C source supplied without cpu_stages must still run its entry.
+      auto whole = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+      check(whole.bindings.size() == 2, "whole-entry kernel has one input");
+      whole.cpu_stages.clear();
+      whole.source = "void " + whole.kernel_name +
+                     "(float *a, float *out) { for (int i = 0; i < 3; ++i) out[i] = a[i] * 10.0f; }";
+      auto k = JitKernel::compile(std::move(whole), opts);
+      equal(run_poisoned(k, "C kernel without cpu_stages"), {10, 20, 30});
+    }
     auto a=tensor({3}, {1,2,3});
     auto graph=a+tensor(2.0f);
     GenerateOptions go;
