@@ -57,7 +57,12 @@ def main():
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 
         step = fixture / "source_capture_step.cpp"
-        assert "host training ok" in run(step, "cuda").stdout
+        profiled = run("profile", step, "cuda")
+        assert "host training ok" in profiled.stderr, profiled.stderr
+        profile = {r["kind"]: r for r in csv.DictReader(io.StringIO(profiled.stdout))}
+        assert set(profile) == {"program", "step"}, profile
+        assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile.values()), profile
+        assert float(profile["step"]["total_ms"]) >= float(profile["program"]["total_ms"]), profile
         refused = run("bench", step, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 

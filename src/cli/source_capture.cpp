@@ -22,8 +22,8 @@
 namespace source_capture {
 namespace {
 enum class Mode { None, Emit, Bench, Inspect, Profile };
-constexpr std::array kind_names{"kernel", "stage", "program", "resident", "function"};
-static_assert(kind_names.size() == static_cast<size_t>(Kind::Function) + 1);
+constexpr std::array kind_names{"kernel", "stage", "program", "resident", "function", "step"};
+static_assert(kind_names.size() == static_cast<size_t>(Kind::Step) + 1);
 
 struct Stats {
   std::uint64_t calls = 0, failures = 0, last = 0;

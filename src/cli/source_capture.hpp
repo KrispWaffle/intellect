@@ -17,7 +17,7 @@ struct Token {
   std::uint64_t id = 0;
   bool sampled = false;
 };
-enum class Kind { Kernel, Stage, Program, Resident, Function };
+enum class Kind { Kernel, Stage, Program, Resident, Function, Step };
 using Run = void (*)(const void *, std::span<float>);
 
 // Call through compiled(), which records last_id.

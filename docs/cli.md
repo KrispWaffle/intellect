@@ -155,8 +155,8 @@ The profile table shows successful calls, failures, total time, and average time
 in milliseconds, slowest first within each section. CSV keeps ID order and also
 includes minimum and maximum times. Failed calls do not contribute to durations;
 a row with only failures displays dashes and sorts last.
-Program, resident, and stage timings appear in separate sections because their
-durations overlap.
+Program, resident, function, training step, and stage timings appear in
+separate sections because their durations overlap.
 
 Tables for C++ files show each kernel's source location, such as
 `train.cpp:12`, and CSV adds it as a final `source` column. See
@@ -260,9 +260,10 @@ CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,m
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
 stages. `program` rows time the executor, and `resident` rows include uploads,
 execution, loss readback, and state commit. `function` rows cover a CUDA `jit()`
-call: uploads, execution, and downloads. The last three use their first stage's
-ID and label the stage range. These durations overlap, so do not sum different
-kinds. CUDA Programs report aggregate executor time;
+call: uploads, execution, and downloads. `step` rows cover an
+`Optimizer::compile` step call: uploads, execution, and downloads. The last
+four use their first stage's or kernel's ID and label the range. These
+durations overlap, so do not sum different kinds. CUDA Programs report aggregate executor time;
 profiling does not change graph replay or enable per-stage CUDA timing.
 One `run_batched_into()` invocation counts as one host call, regardless of its
 number of launches.
@@ -287,7 +288,7 @@ the same timings. The ranking uses the profile's aggregate counts, so it covers
 every call even when the viewer's own event timeline reaches its limit.
 With `VIZ_PATH`, the trace is written there instead, including the profile.
 Recording the trace adds graph tracing to compilation, which profile timings
-exclude. Program, resident and function rows also include recording each
+exclude. Program, resident, function and step rows also include recording each
 stage's timeline event; kernel and stage rows do not.
 
 Capture is currently limited to the main thread. Worker-thread kernels are not
@@ -296,8 +297,8 @@ execution on CPU and CUDA. `bench` rejects those stateful paths because repeatin
 them would change the program's state. CUDA `jit()` functions run as a Program,
 so `bench` rejects them too, while `profile` reports each call as a `function`
 row and its executor time as a `program` row. `Optimizer::compile` steps on
-CPU/C and CUDA also run as a Program, so `bench` rejects them too. A CUDA
-`jit()` function whose
+CPU/C and CUDA also run as a Program, so `bench` rejects them, while `profile`
+reports each call as a `step` row. A CUDA `jit()` function whose
 outputs are all its inputs or captured tensors compiles no stages, so capture
 commands do not see its calls. Benchmarking CUDA device-buffer or batched execution is also
 unsupported; the command reports an error after

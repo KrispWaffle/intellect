@@ -467,7 +467,7 @@ function prepare(trace) {
     r.k = byCompiled.get(r.id) || null;
     if (!r.k) continue;
     r.k.profile.push(r);
-    // Program, resident and function rows span several stages and overlap stage rows.
+    // Program, resident, function and step rows span several stages or kernels and overlap their rows.
     if (r.calls && (r.kind === 'kernel' || r.kind === 'stage')) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
   }
   for (const e of trace.events) {
@@ -1910,10 +1910,10 @@ function openKernel(k, kind = 'schedule') {
 }
 
 // ---------------------------------------------------------------- hotspots
-const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions' };
-const SPANS_STAGES = new Set(['program', 'resident', 'function']);
+const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions', step: 'Training steps' };
+const SPANS_STAGES = new Set(['program', 'resident', 'function', 'step']);
 function profileLabel(r) {
-  const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function' }[r.kind] || r.kind;
+  const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function', step: 'Training step' }[r.kind] || r.kind;
   return SPANS_STAGES.has(r.kind) ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
 }
 

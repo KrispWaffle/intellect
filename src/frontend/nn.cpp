@@ -928,6 +928,8 @@ struct TrainStep::Impl {
   std::vector<Array> targets;
   std::variant<Program, Kernels> executor;
   std::vector<TensorPtr> resampled;
+  // The captured IDs of the step's kernels or stages, for its profile row.
+  std::uint64_t first_id = 0, last_id = 0;
 };
 
 TrainStep::TrainStep(std::unique_ptr<Impl> impl) noexcept : impl(std::move(impl)) {}
@@ -939,7 +941,7 @@ float TrainStep::operator()() {
   viz::Scope scope("train step");
   if (!impl)
     throw std::logic_error("Optimizer: TrainStep was moved from");
-  auto &[state, reads, targets, executor, resampled] = *impl;
+  auto &[state, reads, targets, executor, resampled, first_id, last_id] = *impl;
   // Before PendingUpdate exists: a nested call from a hook must not roll back
   // the outer call's pending update.
   state->check();
@@ -961,7 +963,10 @@ float TrainStep::operator()() {
   for (const auto &array : resampled)
     array->resample(array->values());
   const auto inputs = storage(reads), destinations = storage(targets);
-  const float loss = std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
+  const float loss = [&] {
+    source_capture::Profile profile(source_capture::Kind::Step, first_id, last_id);
+    return std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
+  }();
   state->commit();
   return loss;
 }
@@ -1081,6 +1086,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                              const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
+  const auto first_id = source_capture::last_id + 1;
   const Device device = options.device.value_or(Device::cpu());
   const bool cpu = device.kind() == Device::Kind::CPU;
   const Backend backend = options.backend.value_or(cpu ? Backend::C : Backend::CUDA);
@@ -1147,8 +1153,9 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
     return kernels;
   }();
   detail::recipe_compiled(recipe);
-  return TrainStep(std::make_unique<Impl>(
-      Impl{recipe.state, std::move(reads), std::move(targets), std::move(executor), recipe.resampled}));
+  return TrainStep(std::make_unique<Impl>(Impl{recipe.state, std::move(reads), std::move(targets),
+                                               std::move(executor), recipe.resampled, first_id,
+                                               source_capture::last_id}));
 }
 
 SGD::SGD(std::vector<TensorPtr> parameters, float lr, float momentum, float weight_decay,
