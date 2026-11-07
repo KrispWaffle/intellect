@@ -193,6 +193,7 @@ public:
       }
 
     // Buffer-based forced block renderers do not support expression inputs.
+    // staged4096's loaders evaluate the fused producer per term instead.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
           ? std::vector<StageSchedule>{std::begin(cuda_reduction_layouts_under_test),
@@ -201,6 +202,13 @@ public:
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
         generated.plan.stages.front().schedule = schedule;
+        if (schedule.output_block == 1) {
+          validate_plan(generated.plan, backend);
+          render_test_plan(generated);
+          check(generated.source.find("staged_terms") != std::string::npos,
+                "staged prologue renders the staged block");
+          continue;
+        }
         rejects([&] { validate_plan(generated.plan, backend); }, "blocked prologue validation");
         rejects([&] { render_test_plan(generated); }, "blocked prologue rendering");
       }
@@ -313,6 +321,20 @@ public:
               !materialized(fast.plan, fast.plan.stages.front().compute->src[0]),
               "Fast still fuses large few-output tree reductions");
       }
+    }
+    // One-output producers that Default fuses (short, or over nonadjacent axes)
+    // stage their terms on the loaders instead of one scalar256 thread.
+    auto nonadjacent = input({3, 1, 4099});
+    for (const auto &root : {mean((input({100}) - input({100})) * input({100})),
+                             sum(nonadjacent * nonadjacent, {0, 2}, true)}) {
+      auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default));
+      const auto &stage = selected.plan.stages.back();
+      check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
+            stage.schedule.output_block == 1 && stage.schedule.reduction_chunk == 4096 &&
+            selected.launches.back().block_x == 256,
+            "Default stages a fused one-output producer");
+      selected.plan.stages.back().schedule = cuda_reduction_schedule(0);
+      rejects([&] { validate_plan(selected.plan, genType::CUDA); }, "scalar32 rejects a fused producer");
     }
     auto columns = generate(sum(p * target, {0}), options(genType::CUDA, ScheduleMode::Default));
     check(columns.plan.stages.size() == 1 && columns.plan.stages[0].schedule.kind == ScheduleKind::Scalar,

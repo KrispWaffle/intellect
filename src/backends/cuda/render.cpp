@@ -197,8 +197,9 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
 
 struct ReductionLoop {
   IOpPtr loop, acc, update;
-  // The linearizer emits no loop for a min/max over one term.
-  bool one_term() const { return !loop; }
+  // Only a min/max over one term has no loop: the linearizer seeds it with the
+  // term. A one-term sum still has a one-step loop.
+  bool loopless() const { return !loop; }
 };
 ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage) {
   ReductionLoop r;
@@ -220,7 +221,7 @@ ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage
                     (r.update->op == Op::ADD || r.update->op == Op::MINIMUM ||
                      r.update->op == Op::MAXIMUM) &&
                     r.update->src[0]->op == Op::READ_ACC && r.update->src[0]->src[0] == r.acc;
-  if (!r.acc || (!r.one_term() && !fold))
+  if (!r.acc || (!r.loopless() && !fold))
     throw std::invalid_argument("CUDA: a tree or staged reduction needs a sum, min or max accumulator");
   return r;
 }
@@ -246,8 +247,8 @@ void staged_open(const StagedLoop &s, const std::string &index, Emit &emit, size
   emit("float *fill = staged_terms + (chunk & 1) * ", s.size, ";");
   emit("const int first = ", s.start("chunk"), ";");
   emit("const int count = min(", s.size, ", ", s.end, " - first);");
-  // Keep the blockDim.x stride: a literal 224 measured 7% slower on a
-  // 262,144-term sum (RTX 5070).
+  // Keep the blockDim.x stride: a literal 224 made the stage 7% slower
+  // (kernel_analysis --case loss --size 512, RTX 5070, CUDA 13.3, MSVC Release).
   emit("for (int k = (int)threadIdx.x - 32; k < count; k += (int)blockDim.x - 32) {");
   indent++;
   emit("int ", index, " = first + k;");
@@ -282,7 +283,9 @@ void staged_close(const StagedLoop &s, const std::string &acc, const std::string
 // gets reduction_chunk lanes that stride through the reduction loop, then
 // combine their partials with warp shuffles and, past one warp, shared memory.
 // Min/max lanes also track the last index of their selection, so the combine
-// reproduces the sequential result, NaN and signed-zero ties included.
+// reproduces the sequential result, NaN and signed-zero ties included. With the
+// staged4096 layout each output gets a block: warps 1 and up load chunks of
+// terms into shared memory, and thread 0 folds them in index order.
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
                    const std::string &entry_name, CudaText &out,
@@ -316,7 +319,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   const ReductionLoop r = tree || staged ? reduction_loop(lin, stage) : ReductionLoop{};
   const Op tree_op = r.update ? r.update->op : Op::ADD;
   std::optional<StagedLoop> chunks;
-  if (staged && !r.one_term())
+  if (staged && !r.loopless())
     chunks = StagedLoop{std::get<int>(r.loop->arg), std::get<int>(r.loop->src[0]->arg),
                         layout->reduction_chunk};
   const int lanes = tree ? schedule.reduction_chunk : 1;
@@ -355,7 +358,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   }
   // All lanes of an output return together, so shuffles and barriers stay uniform.
   emit("if (tid >= ", stage.output_numel, "ull) return;");
-  if (staged && r.one_term())
+  if (staged && r.loopless())
     emit("if (threadIdx.x != 0u) return;");
   for (auto &u : lin.iops) {
     if (u->op == Op::DEFINE_GLOBAL)
@@ -653,7 +656,8 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   out << "    " << name(stage.destination_buffer) << "[index] = acc;\n  }\n}\n";
 }
 
-// Stages 32 outputs x 32 consecutive terms; each owner keeps its scalar order.
+// Loads a 32x32 tile of 32 outputs x 32 consecutive terms; each owner keeps
+// its scalar order.
 void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
                       const StagePlan &stage, const KernelLaunch &launch,
                       CudaText &out) {
@@ -663,7 +667,7 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
   auto layout = contiguous_layout(*reduce);
   if (layout.inner != 1 || layout.extent <= 0 ||
       static_cast<size_t>(layout.outer) != launch.output_numel)
-    throw std::invalid_argument("CUDA: staged reduction needs contiguous suffix axes");
+    throw std::invalid_argument("CUDA: tiled reduction needs contiguous suffix axes");
   uint64_t count = layout.extent, outputs = layout.outer;
   std::string r = std::to_string(count) + "ull", o = std::to_string(outputs) + "ull";
   auto x = param_name(info, buffer_index(plan, reduce->src[0]));

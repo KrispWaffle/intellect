@@ -1240,8 +1240,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
     stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
-    if (selected.prologues.count(stage.compute.get()) &&
-        stage.schedule.kind == ScheduleKind::CudaReduction) {
+    const auto *layout = cuda_reduction_layout(stage.schedule);
+    if (selected.prologues.count(stage.compute.get()) && layout &&
+        layout->kernel != CudaReductionKernel::Staged) {
+      // scalar32 and the tile kernel take only a materialized operand;
+      // staged4096's loaders evaluate the fused producer per term.
       stage.schedule = {};
       stage.reason = "strict sequential sum";
     }
@@ -1364,11 +1367,12 @@ void validate_plan(const KernelPlan &plan, genType backend) {
             !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
-      // These forced schedules address the compute operand buffer directly.
+      const auto *layout = cuda_reduction_layout(stage.schedule);
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
-          stage.schedule.kind != ScheduleKind::CudaTreeReduction)
-        throw std::invalid_argument("reduction prologue needs a scalar or CUDA tree schedule");
+          stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
+          !(layout && layout->kernel == CudaReductionKernel::Staged))
+        throw std::invalid_argument("reduction prologue needs a scalar, staged or CUDA tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)

@@ -4,6 +4,7 @@
 #include "compiler/graph.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -64,8 +65,8 @@ inline constexpr CudaReductionLayout cuda_reduction_layouts[] = {
     {1, 4096, 256, 2 * 4096 * sizeof(float), CudaReductionKernel::Staged}, // staged4096
 };
 // Without cuFuncSetAttribute a block gets at most 48 KiB of dynamic shared memory.
-static_assert(std::ranges::all_of(cuda_reduction_layouts,
-                                  [](const auto &l) { return l.shared_bytes <= 48 * 1024; }));
+static_assert(std::all_of(std::begin(cuda_reduction_layouts), std::end(cuda_reduction_layouts),
+                          [](const auto &l) { return l.shared_bytes <= 48 * 1024; }));
 
 inline const CudaReductionLayout *cuda_reduction_layout(const StageSchedule &s) {
   if (s.kind != ScheduleKind::CudaReduction) return nullptr;

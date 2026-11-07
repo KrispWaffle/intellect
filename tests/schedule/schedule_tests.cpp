@@ -667,7 +667,7 @@ static void strict_tampering() {
     {"tile reduction chunk", Op::MATMUL, tile, {SK::CudaMatmul, 16, 16, 16, 0, 32}},
     {"tile both reduction fields", Op::MATMUL, tile, {SK::CudaMatmul, 16, 16, 16, 4, 32}},
     {"reduction tile m", Op::REDUCE, cuda0, {SK::CudaReduction, 16, 0, 0, 32, 0}},
-    {"staged reduction tile k", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 16, 32, 32}},
+    {"tiled reduction tile k", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 0, 16, 32, 32}},
     {"reduction output block 0", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 0, 0}},
     {"reduction output block 16", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 16, 0}},
     {"reduction output block 64", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 64, 0}},

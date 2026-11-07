@@ -85,9 +85,11 @@ def reduce_count(stage):
     return math.prod(shape[a] for a in axes)
 
 
-def reduction_legal(stage, tile):
-    """Renderer legality, independent of automatic scheduling cost thresholds."""
-    if stage['compute_op'] != 'REDUCE' or stage.get('prologue', False) or (tile and stage['fused']):
+def reduction_legal(stage, tile, prologue=False):
+    """Renderer legality, independent of automatic scheduling cost thresholds.
+    prologue allows a fused producer, which only the staged layout evaluates."""
+    if stage['compute_op'] != 'REDUCE' or (stage.get('prologue', False) and not prologue) or \
+            (tile and stage['fused']):
         return False
     if elements(stage['output_shape']) == 0 or reduce_count(stage) == 0:
         return False
@@ -185,9 +187,11 @@ def validate_plan(plan, policy, version=2):
             elif reduced:
                 # Old schema 3 captures may keep these stages scalar. Validate a
                 # recorded automatic launch without duplicating today's cost policy.
+                staged = (stage['output_block'], stage['reduction_chunk']) == (1, 4096)
                 assert policy in ('default', 'tile16') and \
-                    (stage['output_block'], stage['reduction_chunk']) in ((32, 0), (1, 4096)) and \
-                    stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, tile=False), \
+                    (staged or (stage['output_block'], stage['reduction_chunk']) == (32, 0)) and \
+                    (not staged or elements(stage['output_shape']) == 1) and \
+                    stage.get('reduce_kind') in (0, 1) and reduction_legal(stage, tile=False, prologue=staged), \
                     'stage reduction does not match its policy'
         if stage['compute_op'] == 'MATMUL':
             a, b, out = stage['lhs_shape'], stage['rhs_shape'], stage['output_shape']
@@ -1306,6 +1310,14 @@ class ReductionArtifactTests(ScheduleArtifactTests):
         plan = reduction_plan('staged', 'scalar32-reduction', [4097], [0], automatic=True, staged=True)
         with self.assertRaisesRegex(AssertionError, 'reduction fields do not match policy'):
             validate_plan(plan, 'scalar32-reduction', 3)
+        plan = reduction_plan('staged', 'default', [2, 4097], [1], automatic=True, staged=True)
+        with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+            validate_plan(plan, 'default', 3)
+        validate_plan(reduction_plan('staged', 'default', [100], [0], automatic=True, staged=True, prologue=True),
+                      'default', 3)
+        plan = reduction_plan('scalar32', 'default', [3, 100], [1], automatic=True, prologue=True)
+        with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
+            validate_plan(plan, 'default', 3)
 
     def test_reduction_policy_requires_actual_schedule(self):
         for name, policy, chunk in (('suffix', 'scalar32-reduction', None), ('suffix', 'staged32-reduction', None),

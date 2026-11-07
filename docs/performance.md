@@ -54,8 +54,9 @@ setting makes host input values resident. The schedule modes are:
   [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
   so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
-  256-thread scalar path, including a `[64,16]` axis-1 sum; it does not inherit
-  Default's scalar32 launch for that shape. On C, LLVM and assembly it equals `Default`.
+  256-thread scalar path, including a `[64,16]` axis-1 sum and a one-output sum;
+  it does not inherit Default's scalar32 or staged launch for those shapes. On C,
+  LLVM and assembly it equals `Default`.
 
 ```cpp
 GenerateOptions options{genType::CUDA};
@@ -192,10 +193,11 @@ selection. The rule adopts the sweep's broad regions; tiny-output fusion wins
 and the unmeasured lengths between sampled shapes do not establish exact
 crossovers for arbitrary producer expressions.
 
-Materialized strict reductions can use scalar32, or staged4096 with one
-output. Fused strict prologues use the measured scalar256 path because
-`CudaReduction` layouts require a materialized input. Raising scalar32's output limit therefore does not prevent
-profitable fusion. Exact min/max retains its previous tree and scalar fusion
+Materialized strict reductions can use scalar32. Fused strict prologues use the
+measured scalar256 path because scalar32 and the 32x32 tile require a
+materialized input. Raising scalar32's output limit therefore does not prevent
+profitable fusion. A reduction with one output uses staged4096 either way: its
+loader threads evaluate a fused producer per term. Exact min/max retains its previous tree and scalar fusion
 policy, including the separate 1,024-output scalar cutoff.
 CPU backends retain prologue fusion without this CUDA Default cost guard, and
 `Fast` skips it except for the permute rule below.
@@ -486,11 +488,11 @@ thresholds and still undergo schedule validation.
 ## CUDA reduction launch selection
 
 CUDA `Default` selects a `CudaReduction` layout for strict sum and mean with
-materialized inputs, nonempty outputs and nonempty reduction domains. A
-reduction with one output, such as a loss, gets staged4096 (`output_block = 1`,
-`reduction_chunk = 4096`) at every term count and axis layout. Others get
-32-thread scalar blocks up to an output limit that depends on the reduction's
-layout and term count.
+nonempty outputs and nonempty reduction domains. A reduction with one output,
+such as a loss, gets staged4096 (`output_block = 1`, `reduction_chunk = 4096`)
+at every term count and axis layout, with a materialized or fused producer.
+Others with materialized inputs get 32-thread scalar blocks up to an output
+limit that depends on the reduction's layout and term count.
 
 | Reduction | Maximum outputs for scalar32 |
 |---|---:|
@@ -524,29 +526,39 @@ index order. Thread 0 then runs the same mean division and fused epilogue, so
 results equal `Baseline` bit for bit.
 
 Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release) with
-`kernel_analysis --cuda --require --samples 100`, 5 alternating processes per
-side, device-resident GPU medians in ms (run range in parentheses):
+`kernel_analysis --cuda --require --case loss --size N`, built at `main` `cb493f5`
+(before) and with staged4096 (after), 5 alternating processes per side and 100
+samples per process (200 below N=256). Values are device-resident GPU medians of
+the whole loss in ms, with the run range in parentheses:
 
-| Case | scalar32 | staged4096 |
+| Loss size (terms) | Before | staged4096 |
 |---|---:|---:|
-| loss N=512 (262,144 terms) | 1.658 (1.654–1.659) | 0.621 (0.619–0.621) |
-| loss N=256 (65,536 terms) | 0.423 (0.422–0.424) | 0.166 (0.165–0.167) |
+| N=512 (262,144) | 1.658 (1.654–1.659) | 0.621 (0.619–0.621) |
+| N=256 (65,536) | 0.423 (0.422–0.424) | 0.166 (0.165–0.167) |
+| N=128 (16,384) | 0.115 (0.115–0.116) | 0.053 (0.053–0.053) |
+| N=64 (4,096) | 0.038 (0.038–0.056) | 0.024 (0.023–0.026) |
+| N=32 (1,024) | 0.019 (0.019–0.020) | 0.015 (0.015–0.015) |
+| N=16 (256) | 0.026 (0.026–0.040) | 0.025 (0.024–0.026) |
+| N=8 (64) | 0.020 (0.020–0.021) | 0.020 (0.020–0.021) |
+| N=4 (16) | 0.020 (0.020–0.023) | 0.020 (0.020–0.020) |
+| N=2 (4) | 0.020 (0.020–0.025) | 0.020 (0.020–0.025) |
 
+Before used scalar32 from 256 terms and a fused scalar256 thread below that.
+staged4096 was no slower beyond run-to-run spread at any measured size, so
+`Default` uses it at every term count; sums of 1 to 3 terms were not measured.
 The other `kernel_analysis` workloads have no one-output sum, and their times
 did not change. Thread 0's dependent `__fadd_rn` chain sets a floor: a separate
 add-chain microbenchmark measured about 4 cycles per add, about 0.40 ms for
 262,144 terms. The staged sum stage takes 0.607 ms at N=512; the remaining
-0.2 ms has not been profiled. A
-prototype sweep of one-output losses from 64 to 65,536 terms found staging no
-slower than scalar32 beyond run-to-run spread at any size, so `Default` uses it
-at every term count.
+0.2 ms has not been profiled.
 
 ## Explicit CUDA reduction schedules
 
 The three layouts use `ScheduleKind::CudaReduction` with zero tile fields. They
-require a nonempty output, a positive reduction count and a materialized
-reduction input. All four reduction kinds are supported. Chunk0 and staged4096
-support same-shape reduction epilogues; chunk32 requires an unfused REDUCE stage.
+require a nonempty output and a positive reduction count. Chunk0 and chunk32
+require a materialized reduction input; staged4096 also accepts a fused
+producer. All four reduction kinds are supported. Chunk0 and staged4096 support
+same-shape reduction epilogues; chunk32 requires an unfused REDUCE stage.
 
 | `output_block` | `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
 |---:|---:|---|---:|---:|---|
@@ -579,7 +591,7 @@ int main() {
     auto generated = generate(sum(x, std::vector<int>{1}), {genType::CUDA});
     auto &stage = generated.plan.stages.at(0);
     stage.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
-    stage.reason = "explicit staged suffix reduction";
+    stage.reason = "explicit 32x32 tile suffix reduction";
     auto code = generate_cuda(generated.plan, generated.kernel_name);
     generated.source = std::move(code.source);
     generated.launches = std::move(code.launches);

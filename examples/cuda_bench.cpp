@@ -501,7 +501,7 @@ size_t force_tile16(GeneratedKernel &g) {
   g.launches = std::move(code.launches);
   return forced;
 }
-// Same rule as the staged renderer: each output reads one contiguous run.
+// Same rule as the 32x32 tile renderer: each output reads one contiguous run.
 bool suffix_reduction(const IOp &r) {
   const auto &shape = r.src[0]->shape;
   const auto &axes = r.reduction.axes;
@@ -582,11 +582,18 @@ void launched_stages(Variant &v, const std::string &name) {
     if (s.kind == ScheduleKind::Scalar &&
         (l.block_x != 256 || l.grid_x != (n + 255) / 256 || l.shared_bytes))
       throw std::runtime_error(name + ": scalar launch geometry is not canonical");
-    const auto *layout = cuda_reduction_layout(s);
-    if (s.kind == ScheduleKind::CudaReduction &&
-        (!layout || l.block_x != layout->threads || l.grid_x != layout->blocks(n) ||
-         l.shared_bytes != layout->shared_bytes || l.lhs_buffer || l.rhs_buffer))
-      throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    if (s.kind == ScheduleKind::CudaReduction) {
+      // Written out rather than read from the planner's table, so a wrong table
+      // row cannot also pass this check.
+      struct Geometry { int block, chunk; uint32_t threads, shared; };
+      static constexpr Geometry layouts[] = {{32, 0, 32, 0}, {32, 32, 256, 4224}, {1, 4096, 256, 32768}};
+      const auto *row = std::find_if(std::begin(layouts), std::end(layouts), [&](const Geometry &r) {
+        return r.block == s.output_block && r.chunk == s.reduction_chunk;
+      });
+      if (row == std::end(layouts) || l.block_x != row->threads || l.shared_bytes != row->shared ||
+          l.grid_x != (n + row->block - 1) / row->block || l.lhs_buffer || l.rhs_buffer)
+        throw std::runtime_error(name + ": reduction launch geometry is not canonical");
+    }
     if (s.kind == ScheduleKind::CudaTreeReduction &&
         (l.block_x != uint64_t(s.output_block) * s.reduction_chunk ||
          l.grid_x != (n + s.output_block - 1) / s.output_block * s.reduction_blocks ||

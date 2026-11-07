@@ -569,6 +569,21 @@ inline std::vector<OneOutputCase> one_output_cases() {
                           host_binary('*', host_uniform(h[0].values[0], 5, {8193}), h[1]), K::Sum);
                     }},
                    true});
+  // Default fuses these producers (too short, or nonadjacent axes), so the
+  // loaders evaluate each term.
+  cases.push_back({{"one_mean_fused_short", {random({100}), random({100})},
+                    [](const Tensors &t) { return mean((t[0] - t[1]) * (t[0] - t[1])); },
+                    [](const Hosts &h) {
+                      const auto d = host_binary('-', h[0], h[1]);
+                      return host_reduce_all(host_binary('*', d, d), K::Mean);
+                    }},
+                   true});
+  cases.push_back({{"one_sum_fused_nonadjacent", {random({3, 1, 4099})},
+                    [](const Tensors &t) { return sum(t[0] * t[0], {0, 2}, true); },
+                    [](const Hosts &h) {
+                      return host_reduce(host_binary('*', h[0], h[0]), K::Sum, {0, 2}, true);
+                    }},
+                   true});
   return cases;
 }
 
@@ -579,15 +594,17 @@ inline std::vector<OneOutputCase> one_output_cases() {
 inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
                                   const KernelPlan *plan = nullptr) {
   const auto &c = stage.compute;
-  const bool scalar = s.kind == ScheduleKind::CudaReduction &&
-                      ((s.output_block == 32 && s.reduction_chunk == 0) ||
-                       (s.output_block == 1 && s.reduction_chunk == 4096));
+  const bool staged = s.kind == ScheduleKind::CudaReduction && s.output_block == 1 &&
+                      s.reduction_chunk == 4096;
+  const bool scalar = staged || (s.kind == ScheduleKind::CudaReduction && s.output_block == 32 &&
+                                 s.reduction_chunk == 0);
   if (!c || (c != stage.value && !scalar) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
   bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
-  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction &&
+  // Trees and staged4096 evaluate a fused producer per term; the others read a buffer.
+  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction && !staged &&
       c->src[0]->op != Op::CONST &&
       std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
                    [&](const auto &buffer) { return buffer.source == c->src[0]; }))

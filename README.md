@@ -157,8 +157,8 @@ and those of at least 32x32 outputs that read a transposed operand in place, run
 [row groups](docs/performance.md#cuda-row-groups) such as layer normalization
 and softmax in one launch, gives min/max reductions parallel tree kernels, uses
 32-thread blocks for strict sums and means with few outputs on any axis, and sums
-a one-output reduction such as a loss in one block whose other threads load the
-terms while thread 0 adds them in order.
+a nonempty one-output strict sum or mean such as a loss in one block whose other
+threads load or compute the terms while thread 0 adds them in order.
 Results are bit-identical to the default `ScheduleMode::Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
 reassociate additions: results are deterministic but round differently from

@@ -592,11 +592,11 @@ loads each tile element so neighboring threads still load neighboring
 addresses. A planless launch without operand shapes reads each buffer in its
 own shape.
 
-A strict `Default` sum or mean with one output, such as a loss, and a
-materialized input uses the staged4096 layout below. Other strict `Default` sums
-and means choose 32-thread blocks for nonempty reductions with materialized
-inputs when the output count fits the layout and term-count limits. Fused strict
-prologues use 256-thread blocks. The measured candidates
+A nonempty strict `Default` sum or mean with one output, such as a loss, uses
+the staged4096 layout below, whether its producer is materialized or fused.
+Other strict `Default` sums and means choose 32-thread blocks for nonempty
+reductions with materialized inputs when the output count fits the layout and
+term-count limits. Their fused strict prologues use 256-thread blocks. The measured candidates
 and their tested bounds are documented under
 [launch selection](performance.md#cuda-reduction-launch-selection).
 
@@ -610,7 +610,7 @@ reassociates:
 |---|---|---|---|---|
 | `32` | `0` | Any nonempty reduction with a positive count and materialized input, including nonadjacent axes and same-shape epilogues. Same scalar code as `Scalar`. | 32 (`Scalar` uses 256) | None |
 | `32` | `32` | Unfused reductions over adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | 256 | 4224 bytes, a padded `float tile[32][33]` |
-| `1` | `4096` | The same reductions as chunk 0. | 256 | 32768 bytes, two 4,096-float chunk buffers |
+| `1` | `4096` | The same reductions as chunk 0, plus fused strict producers, which the loader threads evaluate per term. | 256 | 32768 bytes, two 4,096-float chunk buffers |
 
 With chunk 32, up to 32 owners consume the loaded terms sequentially in ascending
 order, skipping padding. With staged4096, each output gets a block: warps 1 to 7
