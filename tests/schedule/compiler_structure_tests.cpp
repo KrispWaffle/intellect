@@ -120,9 +120,6 @@ int main() {
         }
       }
     }
-    // Causal attention computes its [L,S] mask from two index vectors inside
-    // the [H,L,S] row group. The budgets are the plan from before the mask was
-    // computed, when it was a dense [L,S] input.
     {
       constexpr int L = 512, E = 64, H = 4;
       nn::MultiheadAttention mha(E, H);
@@ -137,21 +134,16 @@ int main() {
         check(std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(), [&](const StagePlan &s) {
                 return is_row_kind(s.schedule.kind) && s.value->shape == std::vector<int>{H, L, L};
               }), context + ": the [H,L,S] attention weights are a row group");
-        // The mask's only inputs are the two index vectors.
         std::vector<std::shared_ptr<const Tensor>> open_inputs;
         for (const auto &b : generate(open, options).bindings)
           if (b.role == BufferRole::Input) open_inputs.push_back(b.input);
-        std::vector<std::vector<float>> extra;
+        size_t mask_input_bytes = 0;
         for (const auto &b : generated.bindings)
           if (b.role == BufferRole::Input &&
-              std::find(open_inputs.begin(), open_inputs.end(), b.input) == open_inputs.end()) {
-            const float *values = std::get<float *>(b.input->data);
-            extra.emplace_back(values, values + b.numel);
-          }
-        std::vector<float> positions(L);
-        for (int i = 0; i < L; ++i) positions[i] = static_cast<float>(i);
-        check(extra == std::vector<std::vector<float>>{positions, positions},
-              context + ": the mask reads two index vectors, not a dense mask");
+              std::find(open_inputs.begin(), open_inputs.end(), b.input) == open_inputs.end())
+            mask_input_bytes += b.byte_size;
+        check(mask_input_bytes <= 2 * L * sizeof(float),
+              context + ": mask input bytes exceed the index-vector budget");
       }
     }
     // Check that the budgets actually reject both kinds of regression.

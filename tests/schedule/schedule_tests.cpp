@@ -1304,15 +1304,11 @@ static void row_fusion() {
     {"min_columns", nn::softmax(input({3, 32})), 1, 1, 3, 32},
     {"wide_columns", nn::softmax(input({2, 300})), 1, 1, 2, 256},
     {"max_columns", nn::softmax(input({2, 4096})), 1, 1, 2, 256},
-    // Values computed at any shape that broadcasts into the [2,3,5,33] group:
-    // a mask over the last two axes, lower rank, an internal singleton, and
-    // per-row and scalar terms after the softmax.
     {"computed_mask", nn::softmax(heads + causal), 1, 1, 30, 64},
     {"computed_lower_rank", nn::softmax(heads * exp(input({33}))), 1, 1, 30, 64},
     {"computed_singleton", nn::softmax(heads + exp(input({2, 1, 5, 33}))), 1, 1, 30, 64},
     {"computed_row_terms", nn::softmax(heads) * exp(input({5, 1})) + exp(input({})), 1, 1, 30, 64},
     {"computed_per_row_result", nn::logsumexp(heads + exp(input({5, 33})), -1, true), 1, 1, 30, 64},
-    // Causal attention's [L,S] mask inside its [H,L,S] and [B,H,L,S] scores.
     {"causal_attention", attention.forward(input({5, 8}), input({33, 8}), input({33, 8}), nullptr, true),
      0, 1, 10, 64},
     {"batched_causal_attention",
@@ -1374,8 +1370,6 @@ static void row_fusion() {
     check(single.stages.size() == 1 && row_stages(single) == 1,
           "a consumer in the same group keeps the reduction inline");
 
-    // A computed mask the program also returns is stored once, and the row
-    // group reads its buffer.
     auto masked = program_detail::plan_program({nn::softmax(heads + causal), causal}, options);
     program_detail::validate_program(masked);
     const auto &mask_rows = masked.stages.back().kernel;

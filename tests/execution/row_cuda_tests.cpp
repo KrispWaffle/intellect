@@ -183,11 +183,8 @@ std::vector<float> varied(const std::vector<int> &shape, int salt) {
   return v;
 }
 
-// Values the group computes at shapes that broadcast into its [2,3,5,33] rows:
-// a causal mask and a sine of a permuted input over the last two axes, a lower
-// rank and an internal singleton term, and per-row and scalar terms after the
-// softmax, where its shift invariance cannot hide a term read at the wrong
-// column.
+// Softmax cancels terms that are constant along a row, so put the per-row and
+// scalar terms after it to make their evaluation observable.
 void broadcasts() {
   auto in = [](std::vector<int> shape, int salt) { return tensor(shape, varied(shape, salt)); };
   auto mask = where(less(reshape(arange(5), {5, 1}), arange(33)), tensor(-inf), tensor(0.0f));
@@ -220,7 +217,7 @@ void attention() {
     check(std::any_of(forward.generated().plan.stages.begin(), forward.generated().plan.stages.end(),
                       [&](const StagePlan &s) { return is_row_kind(s.schedule.kind) && s.value->shape == scores; }),
           name + " weights are a row group");
-    // The gradient plans hold no row group, with either mask.
+    // The gradient plans hold no row group.
     for (size_t i = 0; i < roots.size(); ++i) {
       const auto label = name + (i ? " gradient " + std::to_string(i) : " output");
       check(generate(roots[i], cuda(ScheduleMode::Default, true)).launches.size() ==
