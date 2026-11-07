@@ -290,8 +290,9 @@ Recording the trace adds graph tracing to compilation, which profile timings
 exclude. Program, resident and function rows also include recording each
 stage's timeline event; kernel and stage rows do not.
 
-Capture is currently limited to the main thread. Worker-thread kernels are not
-recorded. `emit` includes the compiled stages of Program and resident training
+Capture is currently limited to the main thread. Kernels a program calls from
+its own worker threads are not recorded. A main-thread call is recorded whole,
+even when its stages also run on intellect's [CPU threads](api.md#cpu-threads). `emit` includes the compiled stages of Program and resident training
 execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
 them would change the program's state. CUDA `jit()` functions run as a Program,
 so `bench` rejects them too, while `profile` reports each call as a `function`

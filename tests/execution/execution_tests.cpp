@@ -399,8 +399,8 @@ void artifacts() {
   }
   // A changed valid source must execute as supplied: no regeneration from the plan.
   auto mutant = custom;
-  mutant.source = "void " + mutant.kernel_name +
-                  "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
+  mutant.source = "void " + cpu_stage_name(mutant.kernel_name, 0) +
+                  "(float *a, float *out, int b, int e) { for(int i=b;i<e;++i) out[i]=a[i]-2.0f; }";
   {
     auto k = Kernel::compile(mutant, for_generated(Backend::C));
     check(k.generated().source == mutant.source, "changed source preserved");

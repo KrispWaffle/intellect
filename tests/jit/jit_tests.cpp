@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -111,8 +112,10 @@ int main(int argc, char **argv) {
       // writes nothing; run_poisoned must reject it.
       auto noop = generate(matmul(tensor({0}, {}), tensor({0}, {})));
       std::string params;
-      for (size_t i = 0; i < noop.bindings.size(); ++i) params += (i ? ", float *a" : "float *a") + std::to_string(i);
-      noop.source = "void " + noop.kernel_name + "(" + params + ") {}\n";
+      for (size_t i = 0; i < noop.bindings.size(); ++i) params += "float *a" + std::to_string(i) + ", ";
+      noop.source.clear();
+      for (size_t s = 0; s < noop.cpu_stages.size(); ++s)
+        noop.source += "void " + cpu_stage_name(noop.kernel_name, s) + "(" + params + "int b, int e) {}\n";
       auto k = JitKernel::compile(std::move(noop), opts);
       equal(k.run(), {0});
       rejects([&] { run_poisoned(k, "no-op kernel"); }, "no-op kernel output poison");
@@ -163,7 +166,7 @@ int main(int argc, char **argv) {
     auto generated=generate(graph);
     // The numeric oracle must reject a natively compiled wrong implementation.
     auto mutant=generated;
-    mutant.source="void " + mutant.kernel_name + "(float *a, float *out) { for(int i=0;i<3;++i) out[i]=a[i]-2.0f; }";
+    mutant.source="void " + cpu_stage_name(mutant.kernel_name,0) + "(float *a, float *out, int b, int e) { for(int i=b;i<e;++i) out[i]=a[i]-2.0f; }";
     { auto wrong=JitKernel::compile(mutant,opts);
       rejects([&]{ equal(wrong.run(),{3,4,5}); },"numeric negative control"); }
     auto bad=generated; bad.source="this is not valid C !!!";
@@ -174,13 +177,16 @@ int main(int argc, char **argv) {
     auto foreign=go; foreign.backend=genType::ASM;
     foreign.x86_abi=native_x86_abi==X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
     rejects([&]{ JitKernel::compile(graph,foreign,opts); },"foreign ASM ABI");
-    for (int mutation=0;mutation<5;++mutation) {
+    for (int mutation=0;mutation<8;++mutation) {
       auto g=generated;
       if (mutation==0) g.bindings[0].numel++;
       if (mutation==1) g.bindings[0].byte_size++;
       if (mutation==2) g.bindings[0].argument_index++;
       if (mutation==3) g.bindings[0].shape={1,3};
       if (mutation==4) g.bindings.back().role=BufferRole::Input;
+      if (mutation==5) g.cpu_stages[0].output_numel++;
+      if (mutation==6) g.cpu_stages[0].work=std::numeric_limits<double>::quiet_NaN();
+      if (mutation==7) g.backend=genType::LLVM;
       rejects([&]{ JitKernel::compile(g,opts); },"malformed metadata " + std::to_string(mutation));
     }
     auto sleeper_dir=root/"compiler path & ; $()";

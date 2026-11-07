@@ -209,11 +209,14 @@ void combined_module() {
   check(fs::is_empty(options.native.work_root), "shared module unload cleans its directory");
   auto duplicate = plan;
   auto &renamed = duplicate.stages[1].kernel;
-  const auto definition = renamed.source.find("void " + renamed.kernel_name + "(");
-  check(definition != std::string::npos, "duplicate-name fixture locates stage definition");
-  renamed.source.replace(definition + 5, renamed.kernel_name.size(),
-                         duplicate.stages[0].kernel.kernel_name);
-  renamed.kernel_name = duplicate.stages[0].kernel.kernel_name;
+  check(renamed.source.find("void " + renamed.kernel_name + "(") != std::string::npos,
+        "duplicate-name fixture locates stage definition");
+  // Every symbol the source defines starts with the kernel name.
+  const auto &name = duplicate.stages[0].kernel.kernel_name;
+  for (size_t at = 0; (at = renamed.source.find(renamed.kernel_name, at)) != std::string::npos;
+       at += name.size())
+    renamed.source.replace(at, renamed.kernel_name.size(), name);
+  renamed.kernel_name = name;
   {
     ProgramExecutor program(duplicate, options);
     upload_inputs(program); program.run();

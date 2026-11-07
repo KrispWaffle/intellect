@@ -601,6 +601,8 @@ std::string host_compiler() {
 } // namespace
 
 int main(int argc, char **argv) {
+  // Schedules are compared, and were calibrated, one call per thread.
+  set_cpu_threads(1);
   if (argc > 1 && std::string_view(argv[1]) == "--self-test") {
     const std::string_view inject =
         argc == 4 && std::string_view(argv[2]) == "--inject-failure" ? argv[3] : "";

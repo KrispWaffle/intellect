@@ -332,6 +332,34 @@ fresh scratch per call. Do not concurrently execute, mutate inputs or rebind
 the same kernel. Separate kernels may run concurrently. `JitKernel` can be moved but not copied.
 Its destructor unloads the module before removing its work directory.
 
+### CPU threads
+
+A C kernel runs its stages in order. A stage with enough work splits its
+outputs into contiguous ranges, and the calling thread and up to
+`cpu_threads() - 1` worker threads run them. Every range of a stage
+finishes before the next stage starts. Each output's arithmetic is the same on
+any number of threads, so results match a single-threaded run bit for bit, NaN
+payloads aside. `Kernel`, CPU `CompiledFunction`, training steps and resident
+CPU training share this process-wide setting:
+
+```cpp
+set_cpu_threads(4); // the caller and at most 3 workers per stage
+set_cpu_threads(1); // every kernel runs on its caller's thread
+set_cpu_threads(0); // the default: std::thread::hardware_concurrency()
+unsigned n = cpu_threads();
+```
+
+The workers start on first use and stay for the life of the process. One
+stage at a time uses them. A kernel that finds them busy, for example
+one called from another thread, runs its stage on its own thread. Stages with
+little work run whole on the caller; [CPU threads](performance.md#cpu-threads)
+gives the rule and its measurements. LLVM and assembly kernels always run on
+the caller's thread.
+
+A C source you supply must define the `cpu_stages` functions its
+`GeneratedKernel` lists, and each must be safe to call concurrently on
+disjoint ranges.
+
 JIT needs a native GCC-compatible driver, such as GCC or clang, even when the
 library is built with MSVC. C is the default; LLVM needs clang, and assembly
 must use the native ABI. Foreign assembly ABIs are rejected. Compiler selection

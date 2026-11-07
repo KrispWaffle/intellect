@@ -5,7 +5,8 @@
 
 int main() {
   auto generated = generate(tensor({1}, {1}) + tensor(1.f));
-  generated.source.insert(generated.source.rfind('}'),
+  // The JIT runs the stage function, which ends at the first top-level brace.
+  generated.source.insert(generated.source.find("\n}\n") + 1,
       "static unsigned calls = 0; output[0] = (float)++calls;\n");
   auto kernel = JitKernel::compile(std::move(generated));
   std::vector<float> output(1);

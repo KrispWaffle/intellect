@@ -51,6 +51,7 @@ add_library(intellect_core STATIC
     src/render/cstyle.cpp
     src/render/llvm.cpp
     src/render/validation.cpp
+    src/runtime/cpu_pool.cpp
     src/runtime/jit.cpp
     src/runtime/execution.cpp
     src/runtime/function.cpp
@@ -85,7 +86,8 @@ if(WIN32)
     target_link_libraries(intellect_core PUBLIC ws2_32) # the viewer's local server
 endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
-target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS})
+find_package(Threads REQUIRED) # the CPU kernel worker pool
+target_link_libraries(intellect_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 target_compile_definitions(intellect_core PUBLIC INTELLECT_ENABLE_CUDA=$<BOOL:${INTELLECT_ENABLE_CUDA}>)
 if(INTELLECT_ENABLE_CUDA)
     target_link_libraries(intellect_core PUBLIC CUDA::nvrtc CUDA::cuda_driver)

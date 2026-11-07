@@ -486,9 +486,10 @@ No changes to the library or existing benchmarks are needed.
   Intellect also uses `-fno-fast-math -ffp-contract=off`; the Python report records
   PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
-  Intellect CPU kernels are serial, so PyTorch intra-op/inter-op threads and the
-  BLAS/OpenMP environment are fixed at **one**. This measures latency, unlike
-  `matmul_bench`'s parallel independent-call throughput.
+  Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,
+  and PyTorch intra-op/inter-op threads and the BLAS/OpenMP environment are fixed
+  at one. This measures single-thread latency, unlike `matmul_bench`'s parallel
+  independent-call throughput.
 - Each engine gets the same warmup batches and measured batches. Engine order
   alternates each measured round. `--batch-calls N` (default **10**, range
   1–100000) times **N back-to-back calls inside one timer**, then divides elapsed

@@ -1,5 +1,6 @@
 #include "runtime/jit.hpp"
 #include "cli/source_capture.hpp"
+#include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
 #include "render/codegen.hpp"
 #include <algorithm>
@@ -43,7 +44,8 @@ extern char **environ;
 
 namespace fs = std::filesystem;
 
-using Entry = void (*)(float **);
+using cpu_detail::LoadedStage;
+using cpu_detail::RangeEntry;
 
 [[noreturn]] static void fail(const std::string &msg) {
   throw std::runtime_error("jit: " + msg);
@@ -194,6 +196,19 @@ static void validate_kernel(const GeneratedKernel &k) {
       tensor_storage(b, b.input, "retained input");
     else if (b.input)
       reject(name + " must not carry an input Tensor");
+  }
+  if (k.backend != genType::C && !k.cpu_stages.empty())
+    reject(backend_name(k.backend) + " kernels have no CPU stages");
+  for (size_t s = 0; s < k.cpu_stages.size(); s++) {
+    const CpuStage &stage = k.cpu_stages[s];
+    // Ranges are int arguments that index the stage's destination.
+    if (std::none_of(k.bindings.begin(), k.bindings.end(), [&](const BufferBinding &b) {
+          return b.role != BufferRole::Input && b.numel == stage.output_numel;
+        }))
+      reject("CPU stage " + std::to_string(s) + " has " + std::to_string(stage.output_numel) +
+             " outputs, the size of no scratch or output binding");
+    if (!(stage.work >= 0))
+      reject("CPU stage " + std::to_string(s) + " has negative or NaN work");
   }
 }
 
@@ -382,20 +397,20 @@ public:
 #endif
   }
 
-  Entry symbol(const std::string &name) const {
+  RangeEntry symbol(const std::string &name) const {
 #ifdef _WIN32
     FARPROC proc = GetProcAddress(handle, name.c_str());
     if (!proc)
       throw std::system_error(static_cast<int>(GetLastError()),
                               std::system_category(),
                               "jit: module does not export " + name);
-    return std::bit_cast<Entry>(proc);
+    return std::bit_cast<RangeEntry>(proc);
 #else
     dlerror();
     void *sym = dlsym(handle, name.c_str());
     if (!sym)
       fail("module does not export " + name);
-    return std::bit_cast<Entry>(sym);
+    return std::bit_cast<RangeEntry>(sym);
 #endif
   }
 
@@ -726,24 +741,49 @@ static ProcessResult run_process(const fs::path &program,
 }
 #endif
 
+// The stages a module runs in order. LLVM and assembly kernels define no
+// range functions, so each runs whole as one stage with one output.
+static std::vector<CpuStage> loaded_stages(const GeneratedKernel &k) {
+  return k.backend == genType::C ? k.cpu_stages : std::vector<CpuStage>{{1, 0}};
+}
+
+// Exports entries[s] as a RangeEntry that calls stage s with the binding
+// pointers, or the whole kernel when it has no range functions.
 static std::string entry_source(const GeneratedKernel &k,
-                                const std::string &entry) {
-  size_t n = k.bindings.size();
+                                const std::vector<std::string> &entries) {
+  const bool ranged = k.backend == genType::C;
+  std::string pointers, arguments;
+  for (size_t i = 0; i < k.bindings.size(); i++) {
+    pointers += std::string(i ? ", " : "") + "float *";
+    arguments += std::string(i ? ", " : "") + "args[" + std::to_string(i) + "]";
+  }
   std::ostringstream out;
-  out << "void " << k.kernel_name << "(";
-  for (size_t i = 0; i < n; i++)
-    out << (i ? ", " : "") << "float *";
-  out << ");\n\n"
-         "#if defined(_WIN32)\n"
-         "__declspec(dllexport)\n"
-         "#elif defined(__GNUC__)\n"
-         "__attribute__((visibility(\"default\")))\n"
-         "#endif\n"
-      << "void " << entry << "(float **args) {\n  " << k.kernel_name << "(";
-  for (size_t i = 0; i < n; i++)
-    out << (i ? ", " : "") << "args[" << i << "]";
-  out << ");\n}\n";
+  for (size_t s = 0; s < entries.size(); s++) {
+    const auto callee = ranged ? cpu_stage_name(k.kernel_name, s) : k.kernel_name;
+    out << "void " << callee << "(" << pointers << (ranged ? ", int, int" : "") << ");\n"
+        << "#if defined(_WIN32)\n"
+           "__declspec(dllexport)\n"
+           "#elif defined(__GNUC__)\n"
+           "__attribute__((visibility(\"default\")))\n"
+           "#endif\n"
+        << "void " << entries[s] << "(float **args, int begin, int end) {\n  " << callee << "("
+        << arguments << (ranged ? ", begin, end);\n" : ");\n  (void)begin;\n  (void)end;\n")
+        << "}\n";
+  }
   return out.str();
+}
+
+static std::string unique_symbol(std::string name, std::unordered_set<std::string> &symbols) {
+  while (!symbols.insert(name).second)
+    name += '_';
+  return name;
+}
+
+// The symbols a kernel's source defines.
+static void insert_symbols(const GeneratedKernel &k, std::unordered_set<std::string> &symbols) {
+  symbols.insert(k.kernel_name);
+  for (size_t s = 0; s < k.cpu_stages.size(); s++)
+    symbols.insert(cpu_stage_name(k.kernel_name, s));
 }
 
 static void write_file(const fs::path &file, const std::string &text) {
@@ -767,7 +807,7 @@ static const char *module_extension() {
 struct jit_detail::ProgramModule::Impl {
   WorkDir dir; // Remove artifacts only after unloading the shared module.
   NativeModule module;
-  std::vector<Entry> entries;
+  std::vector<std::vector<LoadedStage>> stages; // per program stage
   std::vector<std::uint64_t> capture_ids;
 };
 
@@ -783,7 +823,7 @@ jit_detail::ProgramModule::ProgramModule(
   for (const auto *kernel : kernels) {
     if (!kernel || kernel->backend != genType::C || kernel->source.empty())
       reject("program stages require nonempty C source");
-    symbols.insert(kernel->kernel_name);
+    insert_symbols(*kernel, symbols);
   }
   const auto compiler = compiler_path(options, genType::C);
   auto root = options.work_root.empty() ? fs::current_path() / ".intellect-jit"
@@ -795,22 +835,27 @@ jit_detail::ProgramModule::ProgramModule(
   const auto module = dir / (std::string("module") + module_extension());
   const auto log = dir / "compiler.log";
   std::string combined;
-  std::vector<std::string> entries;
-  entries.reserve(kernels.size());
-  const auto entry_prefix = "intellect_program_entry_" + random_hex() + "_";
+  std::vector<std::vector<std::string>> entries;
+  const auto prefix = "intellect_program_" + random_hex() + "_";
   for (const auto *kernel : kernels) {
-    auto entry = entry_prefix + std::to_string(entries.size());
-    while (!symbols.insert(entry).second)
-      entry += '_';
-    auto stage = entry + "_stage";
-    while (!symbols.insert(stage).second)
-      stage += '_';
-    // Keep each stage's source-to-entry association even when generated names
-    // repeat. Missing/mismatched definitions must not bind another stage's code.
-    combined += "#define " + kernel->kernel_name + " " + stage + "\n" +
-                kernel->source + "\n" + entry_source(*kernel, entry) +
-                "#undef " + kernel->kernel_name + "\n\n";
-    entries.push_back(std::move(entry));
+    const auto base = prefix + std::to_string(entries.size());
+    // Rename every symbol the source defines, so each program stage's entries
+    // bind its own code even when generated names repeat. Missing or
+    // mismatched definitions must not bind another stage's code.
+    std::vector<std::pair<std::string, std::string>> renames{
+        {kernel->kernel_name, unique_symbol(base + "_kernel", symbols)}};
+    auto &stage_entries = entries.emplace_back();
+    for (size_t s = 0; s < kernel->cpu_stages.size(); s++) {
+      renames.emplace_back(cpu_stage_name(kernel->kernel_name, s),
+                           unique_symbol(cpu_stage_name(base, s), symbols));
+      stage_entries.push_back(unique_symbol(base + "_entry_" + std::to_string(s), symbols));
+    }
+    for (const auto &[from, to] : renames)
+      combined += "#define " + from + " " + to + "\n";
+    combined += kernel->source + "\n" + entry_source(*kernel, stage_entries);
+    for (const auto &[from, to] : renames)
+      combined += "#undef " + from + "\n";
+    combined += "\n";
   }
   write_file(source, combined);
   std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
@@ -829,8 +874,11 @@ jit_detail::ProgramModule::ProgramModule(
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
   impl->module.load(module);
-  for (const auto &entry : entries)
-    impl->entries.push_back(impl->module.symbol(entry));
+  for (size_t k = 0; k < kernels.size(); k++) {
+    auto &loaded = impl->stages.emplace_back();
+    for (size_t s = 0; s < entries[k].size(); s++)
+      loaded.push_back({impl->module.symbol(entries[k][s]), kernels[k]->cpu_stages[s]});
+  }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));
 }
@@ -838,17 +886,18 @@ jit_detail::ProgramModule::ProgramModule(
 jit_detail::ProgramModule::~ProgramModule() noexcept = default;
 
 void jit_detail::ProgramModule::run(size_t stage, float **arguments) const {
-  const auto entry = impl->entries.at(stage);
+  const auto &loaded = impl->stages.at(stage);
   const auto id = impl->capture_ids[stage];
   source_capture::Profile profile(source_capture::Kind::Stage, id, id);
-  entry(arguments);
+  for (const auto &range : loaded)
+    cpu_detail::run(range, arguments);
 }
 
 struct JitKernel::Impl {
   WorkDir dir;          // declared first: removed after the module unloads
   NativeModule module;
   GeneratedKernel kernel;
-  Entry entry = nullptr;
+  std::vector<LoadedStage> stages;
   mutable source_capture::Token capture;
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
@@ -899,9 +948,13 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   auto impl = std::make_unique<Impl>();
   impl->dir.create(root, options.keep_artifacts);
   const fs::path &dir = impl->dir.path;
-  std::string entry = "intellect_jit_entry_" + random_hex();
-  if (entry == kernel.kernel_name)
-    entry += "_";
+  const auto stages = loaded_stages(kernel);
+  std::unordered_set<std::string> symbols;
+  insert_symbols(kernel, symbols);
+  const auto prefix = "intellect_jit_entry_" + random_hex() + "_";
+  std::vector<std::string> entries;
+  for (size_t s = 0; s < stages.size(); s++)
+    entries.push_back(unique_symbol(prefix + std::to_string(s), symbols));
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
@@ -910,7 +963,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   fs::path module = dir / (std::string("module") + module_extension());
   fs::path log = dir / "compiler.log";
   write_file(source, kernel.source);
-  write_file(wrapper, entry_source(kernel, entry));
+  write_file(wrapper, entry_source(kernel, entries));
 
   std::vector<fs::path> args = {"-std=c11", "-O2", "-fno-fast-math",
                                 "-ffp-contract=off"};
@@ -933,7 +986,8 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
   impl->module.load(module);
-  impl->entry = impl->module.symbol(entry);
+  for (size_t s = 0; s < stages.size(); s++)
+    impl->stages.push_back({impl->module.symbol(entries[s]), stages[s]});
   impl->replacements.resize(kernel.bindings.size());
   impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);
@@ -1015,7 +1069,8 @@ void JitKernel::run_into(std::span<float> output) const {
     }
   }
   args.back() = out.numel ? output.data() : nullptr;
-  k.entry(args.data());
+  for (const auto &stage : k.stages)
+    cpu_detail::run(stage, args.data());
 }
 
 std::vector<float> JitKernel::run() const {
