@@ -258,12 +258,11 @@ float xavier_bound(int fan_in, int fan_out) {
   return static_cast<float>(std::sqrt(6.0 / (fan_in + fan_out)));
 }
 
+// Built from index vectors so the kernel computes it, and no [L, S] tensor is
+// uploaded. Key j is masked from query i where i < j.
 TensorPtr causal_mask(int queries, int keys) {
-  std::vector<float> values(checked_numel({queries, keys}), 0.0f);
-  for (int i = 0; i < queries; ++i)
-    for (int j = i + 1; j < keys; ++j)
-      values[static_cast<size_t>(i) * keys + j] = -std::numeric_limits<float>::infinity();
-  return tensor({queries, keys}, std::move(values));
+  return where(less(reshape(arange(queries), {queries, 1}), arange(keys)),
+               tensor(-std::numeric_limits<float>::infinity()), tensor(0.0f));
 }
 } // namespace
 

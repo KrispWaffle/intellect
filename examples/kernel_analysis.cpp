@@ -105,11 +105,7 @@ Workload workload(const std::string &name, int n) {
     }
   } else if (attention) {
     auto keys = input(w, "key", {n, n}), values = input(w, "value", {n, n});
-    std::vector<float> mask_values(n * n, 0);
-    for (int i = 0; i < n; ++i)
-      for (int j = i + 1; j < n; ++j) mask_values[i * n + j] = -1e9f;
-    auto mask = tensor({n, n}, mask_values);
-    w.inputs.push_back({"causal_mask", mask});
+    auto mask = where(less(reshape(arange(n), {n, 1}), arange(n)), tensor(-1e9f), tensor(0.0f));
     float scale = std::sqrt(float(n));
     auto scores = matmul(x, transpose(keys)) / tensor(scale) + mask;
     auto weights = name == "attention" ? nn::softmax(scores) : exp(nn::log_softmax(scores));

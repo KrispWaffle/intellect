@@ -33,7 +33,8 @@ path. `--size N` accepts 2 through 512; activations and matrices are `N x N`.
 Smaller sizes are launch-bound: at `N=32` each CUDA launch costs about 5 us
 regardless of schedule, and identical Baseline/Default code differed by up to
 45% between runs. The report prints a warning below 256 or 100 samples.
-Attention has `N` tokens, `N` features, and a causal mask. `attention` weights
+Attention has `N` tokens, `N` features, and a causal mask that the kernel
+computes from index vectors, so no `[N,N]` mask is uploaded. `attention` weights
 the values with `nn::softmax`; `attention_exp_log_softmax` uses
 `exp(nn::log_softmax(scores))`, the formulation `nn::softmax` replaced in the
 transformer example. The loss case has
