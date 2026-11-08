@@ -6,3 +6,11 @@ intellect_add_test(webgpu.source TIMEOUT 120 LABELS webgpu source unit
 intellect_add_test_program(intellect_webgpu_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
 intellect_add_test(webgpu.hardware GPU TIMEOUT 600 LABELS webgpu
     COMMAND intellect_webgpu_tests PROPERTIES SKIP_RETURN_CODE 77)
+intellect_add_test_program(intellect_webgpu_export_tests SOURCES export_tests.cpp)
+intellect_add_test(webgpu.export TIMEOUT 120 LABELS webgpu source unit
+    COMMAND intellect_webgpu_export_tests)
+intellect_test_work_dir(webgpu_export_work webgpu-export)
+intellect_add_test(webgpu.export_cli TIMEOUT 600 LABELS webgpu cli
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_export_cli.py"
+        --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
+        --scratch "${webgpu_export_work}")

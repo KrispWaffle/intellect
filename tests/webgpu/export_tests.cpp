@@ -1,0 +1,148 @@
+#include "intellect.hpp"
+#include "backends/webgpu/render.hpp"
+#include "support/check.hpp"
+#include "support/json.hpp"
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <cstring>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+static std::string read(const fs::path &path) {
+  std::ifstream file(path, std::ios::binary);
+  check(static_cast<bool>(file), "wrote " + path.string());
+  std::ostringstream text;
+  text << file.rdbuf();
+  return text.str();
+}
+
+static const json::Value &member(const json::Value &value, const std::string &key) {
+  const auto *found = value.find(key);
+  check(found != nullptr, "has " + key);
+  return *found;
+}
+
+static float half_to_float(std::uint16_t h) {
+  const float sign = h & 0x8000 ? -1.0f : 1.0f;
+  const int exponent = (h >> 10) & 0x1f, fraction = h & 0x3ff;
+  if (exponent == 0) return sign * std::ldexp(static_cast<float>(fraction), -24);
+  if (exponent == 31) return fraction ? std::numeric_limits<float>::quiet_NaN() : sign * INFINITY;
+  return sign * std::ldexp(static_cast<float>(fraction + 1024), exponent - 25);
+}
+
+struct Safetensors {
+  json::Value header;
+  std::string data;
+  std::vector<float> values(const std::string &name) const {
+    const auto &info = member(header, name);
+    const auto &offsets = member(info, "data_offsets").items;
+    const auto begin = static_cast<size_t>(offsets[0].number), end = static_cast<size_t>(offsets[1].number);
+    std::vector<float> out;
+    if (member(info, "dtype").text == "F16") {
+      for (size_t at = begin; at < end; at += 2) {
+        std::uint16_t h;
+        std::memcpy(&h, data.data() + at, 2);
+        out.push_back(half_to_float(h));
+      }
+    } else {
+      out.resize((end - begin) / 4);
+      std::memcpy(out.data(), data.data() + begin, end - begin);
+    }
+    return out;
+  }
+};
+
+static Safetensors parse_safetensors(const std::string &file) {
+  check(file.size() >= 8, "safetensors length prefix");
+  std::uint64_t length = 0;
+  for (int byte = 7; byte >= 0; --byte) length = length << 8 | static_cast<unsigned char>(file[byte]);
+  check((8 + length) % 8 == 0, "safetensors data starts 8-byte aligned");
+  return {json::parse(file.substr(8, length)), file.substr(8 + length)};
+}
+
+int main() {
+  try {
+    const fs::path dir = fs::temp_directory_path() / ("intellect-export-test-" + std::to_string(std::rand()));
+    const float inf = std::numeric_limits<float>::infinity();
+    // Weights that float16 holds exactly or rounds, one with an integer it
+    // cannot hold and one that overflows it, plus two runtime inputs.
+    auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
+    auto ids = tensor({2}, {4097.0f, 1.0f});
+    auto big = tensor({2}, {1e5f, -1.0f});
+    auto tokens = tensor({8}, {0, 1, 2, 3, 4, 5, 6, 7});
+    auto scale = tensor({1}, {2.0f});
+    auto out = (weights + tokens) * scale + sum(ids) + sum(big);
+    GenerateOptions options{genType::WGSL, "toy"};
+    const auto kernel = generate(out, options);
+    export_webgpu(kernel, dir, {{"tokens", tokens}, {"scale", scale}});
+
+    for (const char *file : {"toy.wgsl", "toy.json", "toy.safetensors", "intellect-webgpu.js"})
+      check(fs::is_regular_file(dir / file), std::string("exported ") + file);
+    check(read(dir / "toy.wgsl") == kernel.source, "the WGSL is the generated module");
+    check(read(dir / "intellect-webgpu.js").find("export async function loadKernel") != std::string::npos,
+          "the runtime is the embedded loader");
+
+    const auto meta = json::parse(read(dir / "toy.json"));
+    check(member(meta, "kernel").text == "toy", "kernel name");
+    const auto &buffers = member(meta, "buffers").items;
+    const auto &launches = member(meta, "launches").items;
+    check(launches.size() == kernel.launches.size(), "one launch per stage");
+    for (size_t i = 0; i < launches.size(); ++i) {
+      check(member(launches[i], "entry").text == kernel.launches[i].entry_name, "launch entry");
+      check(static_cast<std::uint32_t>(member(launches[i], "workgroups").number) == kernel.launches[i].grid_x,
+            "launch workgroups");
+      const auto &bound = member(launches[i], "buffers").items;
+      check(bound.size() == wgsl_stage_bindings(kernel.launches[i]).size(), "launch binds its buffers");
+      for (const auto &b : bound) check(b.number < buffers.size(), "launch buffer exists");
+    }
+    const auto &inputs = member(meta, "inputs");
+    check(inputs.members.size() == 2, "two runtime inputs");
+    for (const char *name : {"tokens", "scale"}) {
+      const auto &buffer = buffers[static_cast<size_t>(member(member(inputs, name), "buffer").number)];
+      check(member(buffer, "role").text == "input" && !buffer.find("weight"), std::string(name) + " is set per run");
+    }
+    const auto &output = member(meta, "output");
+    check(member(output, "shape").items.size() == 1 && member(output, "shape").items[0].number == 8, "output shape");
+    check(member(buffers[static_cast<size_t>(member(output, "buffer").number)], "role").text == "output",
+          "output buffer");
+
+    const auto tensors = parse_safetensors(read(dir / "toy.safetensors"));
+    std::map<std::string, std::string> dtypes;
+    for (const auto &b : buffers)
+      if (const auto *weight = b.find("weight"))
+        dtypes[weight->text] = member(member(tensors.header, weight->text), "dtype").text;
+    check(dtypes.size() == 3, "only the unnamed inputs are weights");
+    for (const auto &[name, dtype] : dtypes) {
+      const auto v = tensors.values(name);
+      if (v.size() == 8) {
+        check(dtype == "F16", "fractional weights are float16");
+        const std::vector<float> want{0.5f, -2.0f, 65504.0f, 1.0f, 1.0f + 0x1p-9f, 0x1p-24f, -inf, 3.0f};
+        for (size_t i = 0; i < 8; ++i)
+          check(v[i] == want[i], "float16 rounds weight " + std::to_string(i) + " to nearest even");
+      } else {
+        check(dtype == "F32", "an integer float16 cannot hold or an overflow keeps float32");
+        check(v[0] == 4097.0f || v[0] == 1e5f, "float32 values are exact");
+      }
+    }
+
+    rejects<std::invalid_argument>([&] { export_webgpu(generate(out, {genType::C}), dir); }, "a C kernel");
+    rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"x", zeros({8})}}); },
+                                   "a runtime input outside the kernel");
+    rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"t", scale}}); },
+                                   "a repeated runtime input name");
+    fs::remove_all(dir);
+    std::cout << "webgpu export tests passed: " << checks << " checks\n";
+    return 0;
+  } catch (const std::exception &e) {
+    std::cerr << "FAIL: " << e.what() << '\n';
+    return 1;
+  }
+}

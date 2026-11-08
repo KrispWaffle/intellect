@@ -21,6 +21,7 @@ nav = [
     { "API reference" = "api.md" },
     { "Resident training" = "resident-training.md" },
     { "CUDA execution" = "cuda.md" },
+    { "WebGPU execution" = "webgpu.md" },
   ] },
   { "Inspect and optimize" = [
     { "Visualizing compilation" = "viz.md" },

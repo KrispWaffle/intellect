@@ -13,6 +13,7 @@
 #include "backends/cuda/device.hpp"
 #include "backends/cuda/jit.hpp"
 #include "runtime/execution.hpp"
+#include "backends/webgpu/export.hpp"
 #include "runtime/function.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/state_dict.hpp"

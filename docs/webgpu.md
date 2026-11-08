@@ -1,0 +1,192 @@
+# WebGPU execution
+
+intellect generates WGSL in every build and runs it through
+[Dawn](https://dawn.googlesource.com/dawn), Chrome's WebGPU implementation,
+when Dawn is installed. The same kernels export to a folder that runs in a
+browser with WebGPU and nothing else installed.
+
+Source generation never needs Dawn. intellect loads Dawn when a program first
+asks for a WebGPU device, so a build without Dawn compiles, links, and runs
+everything else. An explicit WebGPU request without Dawn fails; it never falls
+back to the CPU.
+
+## Install Dawn
+
+intellect is built against the `webgpu.h` of Dawn release
+`v20261016.190333` (`src/backends/webgpu/dawn/webgpu.h`), and loads a
+library built from that release. Dawn's C interface changes between releases,
+so a library from another release can fail to load or misbehave.
+
+On Windows, `scripts/fetch_dawn.py` downloads the release, checks its SHA-256,
+links `webgpu_dawn.dll` from its static library with Visual Studio's linker,
+and copies the DirectX shader compiler (`dxcompiler.dll`, `dxil.dll`) from the
+newest Windows SDK beside it:
+
+```sh
+python scripts/fetch_dawn.py --output build/dawn
+```
+
+It needs Visual Studio 2022 with the C++ x64 tools and a Windows 10 or 11 SDK.
+Then point intellect at the library:
+
+```sh
+set INTELLECT_DAWN=C:\path\to\build\dawn\webgpu_dawn.dll
+```
+
+On Linux and macOS, build Dawn from source at the same commit with
+`-DDAWN_BUILD_MONOLITHIC_LIBRARY=SHARED` and set `INTELLECT_DAWN` to
+`libwebgpu_dawn.so` or `libwebgpu_dawn.dylib`.
+
+intellect looks for Dawn in this order:
+
+1. The file `INTELLECT_DAWN` names.
+2. `webgpu_dawn.dll`, `libwebgpu_dawn.so`, or `libwebgpu_dawn.dylib` through
+   the platform's library search: the executable's directory and `PATH` on
+   Windows, `LD_LIBRARY_PATH` and the system directories on Linux.
+
+Programs that `intellect` compiles run from its cache, so set
+`INTELLECT_DAWN` rather than relying on the copy beside `intellect.exe`.
+
+Check the setup with the CLI:
+
+```sh
+intellect doctor
+intellect list devices --probe
+```
+
+`doctor` prints the Dawn library it loaded and its adapters, or why Dawn did
+not load. `list devices` shows one `webgpu:N` row per adapter, and `--probe`
+runs `x * 2 + 1` on each.
+
+## Run a kernel
+
+Pass `Device::webgpu()` where you would pass `Device::cpu()` or
+`Device::cuda()`:
+
+```cpp
+#include "intellect.hpp"
+#include <iostream>
+
+int main() {
+    auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+    auto w = tensor({3, 2}, {1, 0, 0, 1, 1, 1});
+    auto kernel = Kernel::compile(matmul(x, w), Device::webgpu());
+    for (float value : kernel.run())
+        std::cout << value << ' ';
+    std::cout << '\n'; // 4 5 10 11
+}
+```
+
+Adapter 0 is the one Dawn picks for high performance. Adapter 1, when it is a
+different device, is the one it picks for low power, such as an integrated GPU
+beside a discrete one. `webgpu_adapters()` lists them and
+`webgpu_availability(n)` says whether one can run. On Windows intellect uses
+Dawn's D3D12 backend, on Linux Vulkan, and on macOS Metal.
+
+`Kernel` is the only WebGPU executor. Shared programs (`jit()` on CUDA,
+`Optimizer::compile` programs, resident training) support the CPU and CUDA
+only and reject a WebGPU device.
+
+### What a run does
+
+Compiling creates one compute pipeline per stage and allocates every buffer
+once. Scratch buffers whose lifetimes do not overlap share storage. The device
+requests the adapter's largest limits, because some kernels bind more than
+WebGPU's 128 MiB default: GPT-2's 154 MB token embedding table, for example.
+
+Each `run()` or `run_into()` uploads every input, dispatches all stages in one
+compute pass, and reads the output back. Inputs are uploaded on every run, as
+on CUDA, so a program can change tensor values between runs.
+
+## Generate WGSL
+
+`generate(expression, {genType::WGSL})` returns one WGSL module with an entry
+point per stage, `kernel_stage_0`, `kernel_stage_1`, and so on. Each entry
+point declares only the buffers its stage binds, in group 0 from binding 0:
+the buffers it reads, in argument order, then the one it writes.
+`GeneratedKernel::launches` gives each stage's buffers and workgroup count.
+Stages use 256 invocations per workgroup, one per output.
+
+```sh
+intellect --emit wgsl emit matmul
+intellect --emit wgsl run matmul
+```
+
+## Export for the browser
+
+`export_webgpu(kernel, dir, runtime_inputs)` writes a generated WGSL kernel
+into a folder:
+
+| File | Contents |
+| --- | --- |
+| `NAME.wgsl` | The WGSL module. |
+| `NAME.json` | Buffers, stages, named inputs, the output, and the limits the kernel needs. |
+| `NAME.safetensors` | Every other input's current values. |
+| `intellect-webgpu.js` | The browser runtime that loads and runs them. |
+
+`runtime_inputs` names the inputs a page sets on each run, such as token ids.
+Every other input is stored as float16 unless a finite value would overflow
+float16 or an integer value would change; those inputs stay float32. The
+runtime widens float16 back to float32 when it loads.
+
+`intellect export` runs a program with an export folder:
+
+```sh
+intellect export examples/gpt2_chat.cpp path/to/gpt2 -o gpt2-chat
+python -m http.server --directory gpt2-chat
+```
+
+The program reads the folder with `webgpu_export_directory()`, which is empty
+when the program runs any other way, and writes it with `export_webgpu()`
+along with any page files it copies there. The CLI runs the program in a fresh
+folder and copies its files into `-o` only after a successful exit. A program
+that writes nothing fails. `-o DIR` is also accepted after the program's
+arguments. Exporting does not need Dawn or a GPU.
+
+In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the three
+files, requests a device with the adapter's largest limits, and returns an
+object whose `run({input: Float32Array})` resolves to the output:
+
+```js
+import { loadKernel } from './intellect-webgpu.js';
+const gpt2 = await loadKernel('gpt2');
+const logits = await gpt2.run({ tokens, last });
+```
+
+[gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/gpt2_chat)
+holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
+the model, and sampling, and the page streams each token as it arrives.
+
+## Numerical behavior
+
+WGSL does not promise IEEE-correct rounding, so WebGPU results are compared
+with host references within a tolerance rather than bit for bit. The WebGPU
+tests run the shared numeric corpus with relative tolerance `1e-5`, or `1e-4`
+for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12:
+
+- Subnormal inputs flush to zero. `log` of the smallest negative subnormal is
+  `-inf` instead of NaN, and gradients that branch on a subnormal's sign
+  treat it as zero.
+- `sin` and `cos` reduce their argument by `pi / 2` and stay within 4 ulp of
+  the exact result for `|x| <= 1e5`. Beyond that they return some value in
+  `[-1, 1]`, and infinities and NaN return NaN.
+- WGSL has no `erf`; intellect evaluates a polynomial within one float32 ulp.
+- `pow` follows C's `powf` for negative bases, signed zeros, and the bases
+  and exponents C fixes at 1, which WGSL's `pow` leaves undefined.
+- The shader compiler may fuse a multiply and an add into one rounding. A
+  result that divides by a sum that cancels can then differ by more than the
+  tolerance.
+- Infinities keep their sign and NaN stays NaN.
+
+`tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
+reason, and still runs it to check that every output is written.
+
+## Limits
+
+- Every stage is a scalar loop: one invocation per output, with reductions and
+  matmul inner loops sequential in each invocation.
+- A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
+  buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
+  bytes. Compiling checks both.
+- A stage's workgroup count must fit in two dimensions of
+  `maxComputeWorkgroupsPerDimension`.

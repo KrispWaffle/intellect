@@ -929,6 +929,51 @@ int run(const Settings &settings, std::string_view command, const fs::path &file
   return cli_process::run(args, cli_process::Output::Inherit, &env).status;
 }
 
+int export_program(const Settings &settings, const fs::path &file, const fs::path &output,
+                   const std::vector<std::string> &tail) {
+  const auto source = fs::canonical(file);
+  const auto manifest = load_manifest(config_path(settings));
+  auto env = execution_environment(manifest);
+  Built built;
+  try {
+    built = build(source, manifest, cache_path(settings), env, settings.verbose);
+  } catch (const Interrupted &) {
+    std::cerr << "intellect: interrupted" << std::endl;
+    return 130;
+  }
+  if (built.kind != "program") throw UsageError("export needs a program with main()");
+  const auto destination = fs::absolute(output).lexically_normal();
+  if (fs::exists(destination) && !fs::is_directory(destination))
+    throw UsageError("--output " + output.string() + " is not a directory");
+  fs::create_directories(destination.parent_path());
+  // A failed or empty export leaves the destination as it was.
+  ScratchDirectory staging(destination.parent_path(), ".intellect-export-");
+  env["INTELLECT_EXPORT_DIR"] = staging.path.string();
+  // An inherited VIZ=1 would make the program serve its trace at exit and
+  // never return.
+  env["VIZ"] = "0";
+  std::vector<std::string> args{built.executable.string()};
+  args.insert(args.end(), tail.begin(), tail.end());
+  const auto status = cli_process::run(args, cli_process::Output::Inherit, &env).status;
+  if (status) return status;
+  if (fs::is_empty(staging.path))
+    throw std::runtime_error("the program exported nothing; it should call export_webgpu(kernel, "
+                             "webgpu_export_directory(), ...) when webgpu_export_directory() is not empty");
+  fs::create_directories(destination);
+  size_t files = 0;
+  for (const auto &entry : fs::recursive_directory_iterator(staging.path)) {
+    const auto target = destination / fs::relative(entry.path(), staging.path);
+    if (entry.is_directory()) {
+      fs::create_directories(target);
+    } else {
+      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing);
+      ++files;
+    }
+  }
+  std::cerr << "intellect: exported " << files << " files to " << destination.string() << std::endl;
+  return 0;
+}
+
 int doctor(const Settings &settings) {
   const auto config = config_path(settings);
   const auto cache = cache_path(settings);

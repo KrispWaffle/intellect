@@ -383,6 +383,17 @@ the CPU otherwise, so they need no edits for your machine.
   `nn::MultiheadAttention` and `nn::Linear`, on built-in text and generate from
   it. Pass `--cpu` or `--cuda` to choose the device, or `--help` for model
   options.
+- [gpt2.cpp](examples/gpt2.cpp): load pretrained GPT-2 from
+  `model.safetensors`, `vocab.json` and `merges.txt` (download them from
+  [openai-community/gpt2](https://huggingface.co/openai-community/gpt2)) and
+  show the most likely next tokens for each prompt, for example
+  `intellect examples/gpt2.cpp path/to/gpt2 --webgpu "The capital of France is"`.
+  Pass `--cpu`, `--cuda` or `--webgpu` to choose the device. Without a prompt
+  it reads one per line from stdin until an empty line.
+- [gpt2_chat.cpp](examples/gpt2_chat.cpp): chat with the same model in the
+  terminal. Each reply is sampled and streamed one token at a time; GPT-2 is a
+  completion model, so it is autocomplete dressed as a chat. It uses WebGPU
+  when Dawn loads (see [WebGPU](docs/webgpu.md)), otherwise CUDA or the CPU.
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the
@@ -440,6 +451,15 @@ finite CPU/CUDA schedule benchmarks. CUDA also supports explicit synchronous
 and [optional autotuning](docs/cuda.md#optional-autotuning) of strict scalar and
 tile16 schedules for eligible matmul stages.
 
+## Optional WebGPU execution
+
+WGSL source generation works in every build. To run WGSL, install Dawn with
+`python scripts/fetch_dawn.py` (Windows) and set `INTELLECT_DAWN` to the
+`webgpu_dawn.dll` it prints; then `Device::webgpu()` runs a `Kernel` on the
+GPU, with no CUDA toolkit or CPU fallback. `export_webgpu()` and
+`intellect export` write a kernel, its weights and a JavaScript runtime that
+run in a browser with WebGPU. See the [WebGPU guide](docs/webgpu.md).
+
 ## Documentation
 
 - [Operations and numerical behavior](docs/operations.md): broadcasting, matmul,
@@ -453,6 +473,7 @@ tile16 schedules for eligible matmul stages.
 - [Command line](docs/cli.md): running C++ files, source output, and execution.
 - [Visualizing compilation](docs/viz.md): the `VIZ=1` viewer and profiler.
 - [CUDA execution](docs/cuda.md): optional runtime, stage launches and buffer reuse.
+- [WebGPU execution](docs/webgpu.md): Dawn setup, WGSL generation, browser export and numerical differences.
 - [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
   bias fusion, explicit CPU/reduction schedules and finite latency benchmarks.
