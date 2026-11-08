@@ -1,6 +1,7 @@
 #include "compiler/graph.hpp"
 #include <bit>
 #include <cstdint>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 int unique{};

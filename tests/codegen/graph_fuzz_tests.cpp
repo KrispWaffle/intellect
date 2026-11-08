@@ -5,6 +5,7 @@
 #include "support/poison.hpp"
 #include "support/reference.hpp"
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>

@@ -2,6 +2,7 @@
 #include "backends/cuda/nvrtc_cache.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <exception>
 #include <iostream>
 #include <thread>
