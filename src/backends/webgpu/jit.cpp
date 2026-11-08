@@ -60,6 +60,7 @@ struct WebGpuKernel::Impl {
   // version. Borrowed spans have no version, so they upload on every run.
   struct Upload {
     const Tensor *tensor = nullptr;
+    const float *data = nullptr;
     std::uint64_t version = 0;
   };
   mutable std::vector<Upload> uploads;
@@ -275,9 +276,11 @@ void WebGpuKernel::run_into(std::span<float> output) const {
       if (b.role != BufferRole::Input || !b.numel) continue;
       const size_t i = b.argument_index;
       const Tensor *tensor = k.input_tensor(i);
-      if (tensor && k.uploads[i].tensor == tensor && k.uploads[i].version == tensor->version) continue;
-      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, k.input_data(i), b.byte_size);
-      k.uploads[i] = {tensor, tensor ? tensor->version : 0};
+      const float *data = k.input_data(i);
+      const auto &last = k.uploads[i];
+      if (tensor && last.tensor == tensor && last.data == data && last.version == tensor->version) continue;
+      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, data, b.byte_size);
+      k.uploads[i] = {tensor, data, tensor ? tensor->version : 0};
     }
     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
                                     p.CommandEncoderRelease);

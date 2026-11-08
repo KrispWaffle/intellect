@@ -1,4 +1,4 @@
-// Generate a 512x512 image with Stable Diffusion 1.4 or 1.5.
+// Generate a 512x512 image with Stable Diffusion 1.5.
 //
 // stable_diffusion MODEL_DIR PROMPT... [-o FILE.png] [--steps N] [--guidance G]
 //                  [--seed S] [--cpu|--cuda|--webgpu]

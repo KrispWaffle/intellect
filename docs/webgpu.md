@@ -100,9 +100,10 @@ GPT-2's 154 MB token embedding table, for example.
 
 Each `run()` or `run_into()` uploads the inputs that may have changed,
 dispatches all stages in one compute pass, and reads the output back. An input
-counts as changed when its tensor's `values()` was called since the last run,
-when `bind_input()` or `reset_inputs()` changed what it reads, or always when
-it is a borrowed span. Writing through a tensor's raw `data` pointer without
+counts as changed when its tensor's `values()` was called since the last run
+(an optimizer's in-place update counts too), when `bind_input()` or
+`reset_inputs()` changed what it reads, or always when it is a borrowed
+span. Writing through a tensor's raw `data` pointer without
 calling `values()` is not seen. Skipping unchanged weights matters: GPT-2's
 500 MB of weights took about 130 ms to upload on every token.
 
@@ -175,7 +176,7 @@ the model, and sampling, and the page streams each token as it arrives.
 ## Stable Diffusion
 
 [stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/stable_diffusion.cpp)
-generates a 512x512 image with Stable Diffusion 1.4 or 1.5 from the diffusers
+generates a 512x512 image with Stable Diffusion 1.5 from the diffusers
 files of
 [stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
 (`text_encoder/`, `unet/`, `vae/`, and `tokenizer/`; the fp16 files load too):

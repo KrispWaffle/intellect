@@ -31,20 +31,48 @@ static std::string mismatch(const std::vector<float> &got, const std::vector<flo
   return {};
 }
 
-static const std::map<std::string, std::string> documented_differences{
-    {"log_specials", "subnormal inputs flush to zero"},
-    {"abs_grad", "subnormal inputs flush to zero"},
-    {"clamp_grad_zero_bound", "subnormal inputs flush to zero"},
-    {"leaky_relu_grad", "subnormal inputs flush to zero"},
-    {"leaky_relu_zero_slope_grad", "subnormal inputs flush to zero"},
-    {"tanh_relative_error_near_zero", "subnormal inputs flush to zero"},
-    {"sin_relative_error_near_zero", "subnormal inputs flush to zero"},
-    {"sin_specials", "sin and cos arguments beyond 1e5"},
-    {"cos_specials", "sin and cos arguments beyond 1e5"},
-    {"sin_grad", "sin and cos arguments beyond 1e5"},
-    {"cos_grad", "sin and cos arguments beyond 1e5"},
-    {"composed_batched_attention_like", "fused multiply-adds change a division by a cancelling sum"},
+// Cases whose WebGPU results differ from the host reference for a documented
+// reason (docs/webgpu.md#numerical-behavior), each compared under that
+// reason's condition instead.
+enum class Difference {
+  FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
+  TrigRange,       // every output except those of first inputs beyond 1e5
+  Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
 };
+static const std::map<std::string, Difference> documented_differences{
+    {"log_specials", Difference::FlushSubnormals},
+    {"abs_grad", Difference::FlushSubnormals},
+    {"clamp_grad_zero_bound", Difference::FlushSubnormals},
+    {"leaky_relu_grad", Difference::FlushSubnormals},
+    {"leaky_relu_zero_slope_grad", Difference::FlushSubnormals},
+    {"tanh_relative_error_near_zero", Difference::FlushSubnormals},
+    {"sin_relative_error_near_zero", Difference::FlushSubnormals},
+    {"sin_specials", Difference::TrigRange},
+    {"cos_specials", Difference::TrigRange},
+    {"sin_grad", Difference::TrigRange},
+    {"cos_grad", Difference::TrigRange},
+    {"composed_batched_attention_like", Difference::Cancelling},
+};
+
+static std::string documented_mismatch(const NumericCase &c, Difference difference,
+                                       const std::vector<float> &got) {
+  const float tolerance = c.calls_math_library ? 1e-4f : 1e-5f;
+  if (difference == Difference::Cancelling) return mismatch(got, c.ref(c.inputs).values, 1e-3f);
+  if (difference == Difference::FlushSubnormals) {
+    auto flushed = c.inputs;
+    for (auto &h : flushed)
+      for (float &v : h.values)
+        if (std::fpclassify(v) == FP_SUBNORMAL) v = std::copysign(0.0f, v);
+    return mismatch(got, c.ref(flushed).values, tolerance);
+  }
+  const auto &angles = c.inputs.at(0).values;
+  auto want = c.ref(c.inputs).values;
+  if (angles.size() != got.size()) return "trig case output is not elementwise in its first input";
+  auto kept = got;
+  for (size_t i = 0; i < angles.size(); ++i)
+    if (std::isfinite(angles[i]) && std::fabs(angles[i]) > 1e5f) kept[i] = want[i] = 0;
+  return mismatch(kept, want, tolerance);
+}
 
 static void numeric_corpus(bool report_only) {
   size_t failures = 0, runs = 0, documented = 0;
@@ -63,10 +91,12 @@ static void numeric_corpus(bool report_only) {
       try {
         auto kernel = Kernel::compile(c.build(inputs), options);
         const auto got = run_poisoned(kernel, name);
-        if (difference == documented_differences.end())
+        if (difference == documented_differences.end()) {
           error = mismatch(got, expected, c.calls_math_library ? 1e-4f : 1e-5f);
-        else
+        } else {
+          error = documented_mismatch(c, difference->second, got);
           ++documented;
+        }
       } catch (const std::exception &e) {
         error = std::string("threw: ") + e.what();
       }
@@ -213,6 +243,14 @@ static void input_updates() {
   expect({-10, -20, -30}, "a rebound tensor");
   other->values()[2] = 2;
   expect({-10, -20, 60}, "a write to the rebound tensor");
+  // An optimizer updates parameters in place without values().
+  auto p = tensor({3}, {1, 2, 3});
+  auto doubled = Kernel::compile(p * tensor(2.0f), Device::webgpu());
+  check(run_poisoned(doubled, "parameter before a step") == std::vector<float>{2, 4, 6}, "parameter before a step");
+  nn::SGD sgd({p}, 0.25f);
+  auto step = sgd.compile(sum(p * p));
+  step(); // p -= 0.25 * 2p
+  check(run_poisoned(doubled, "parameter after a step") == std::vector<float>{1, 2, 3}, "parameter after a step");
   std::vector<float> span{1, 1, 1};
   kernel.bind_input(xi, std::span<const float>(span));
   expect({10, 20, 30}, "a borrowed span");

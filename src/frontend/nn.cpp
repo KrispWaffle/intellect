@@ -904,6 +904,7 @@ std::span<float> detail::host_storage(const Tensor &array, const std::vector<int
   float *data = std::get<float *>(array.data);
   if (!data && count)
     throw std::invalid_argument("Optimizer: array has no storage");
+  ++array.version;
   return {data, static_cast<size_t>(count)};
 }
 
