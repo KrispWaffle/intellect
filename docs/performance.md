@@ -1331,7 +1331,8 @@ are not evidence for blocking.
 Compiled-object inspection of the exact captured sources found packed
 multiply/add across independent LLVM matmul outputs, packed reduction updates,
 and no FMA or horizontal-add instructions in the 30 inspected objects. The C
-matmul retains volatile product-rounding storage. Packed instructions alone do
+matmul then stored each product through a `volatile` temporary, which the
+C renderer no longer emits. Packed instructions alone do
 not establish a speedup, as the odd/tiny cases show.
 
 The estimator can even change the direction of a noisy comparison. For the
