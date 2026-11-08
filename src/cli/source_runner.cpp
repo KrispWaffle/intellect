@@ -965,7 +965,12 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
     if (entry.is_directory()) {
       fs::create_directories(target);
     } else {
-      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing);
+      std::error_code copy_error;
+      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copy_error);
+      if (copy_error)
+        throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
+                                 "; close programs that have it open, such as a web server serving " +
+                                 destination.string() + ", and export again");
       ++files;
     }
   }
