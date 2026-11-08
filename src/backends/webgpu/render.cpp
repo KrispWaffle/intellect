@@ -155,12 +155,10 @@ private:
     return std::string(names[h]) + "(" + args + ")";
   }
 
-  std::string float_literal(float value) {
-    const uint32_t bits = float_bits(value);
-    if (!std::isfinite(value))
-      return helper(Bits, hex(bits));
-    return "bitcast<f32>(" + hex(bits) + ")";
-  }
+  // A runtime value, never a constant expression: WGSL evaluates those when
+  // it creates the shader and rejects one that is or computes an infinity or
+  // NaN, such as sqrt(-1.0) or exp(100.0).
+  std::string float_literal(float value) { return helper(Bits, hex(float_bits(value))); }
 
   static std::string int_literal(int value) {
     return value == INT_MIN ? std::string("bitcast<i32>(0x80000000u)") : std::to_string(value);

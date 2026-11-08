@@ -33,8 +33,8 @@ static std::string mismatch(const std::vector<float> &got, const std::vector<flo
 }
 
 // Cases whose WebGPU results differ from the host reference for a documented
-// reason (docs/webgpu.md#numerical-behavior). They still run, and every
-// output must be written, but their values are not compared.
+// reason (docs/webgpu.md#numerical-behavior). They still run, but their
+// values are not compared.
 static const std::map<std::string, std::string> documented_differences{
     {"log_specials", "subnormal inputs flush to zero"},
     {"abs_grad", "subnormal inputs flush to zero"},
@@ -85,6 +85,29 @@ static void numeric_corpus(bool report_only) {
   if (!report_only) check(failures == 0, "every numeric case matches its host reference");
 }
 
+// WGSL rejects a shader whose constant expression computes an infinity or
+// NaN, so constants must reach the shader as runtime values.
+static void computed_constants() {
+  auto x = tensor({2}, {1, 2});
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::pair<const char *, std::shared_ptr<Tensor>> cases[] = {
+      {"sqrt(-1)", x * sqrt(tensor(-1.0f))},
+      {"log(0)", x * log(tensor(0.0f))},
+      {"exp(100)", x * exp(tensor(100.0f))},
+  };
+  const float want[] = {std::numeric_limits<float>::quiet_NaN(), -inf, inf};
+  for (size_t i = 0; i < std::size(cases); ++i) {
+    std::string error;
+    try {
+      error = mismatch(run_poisoned(Kernel::compile(cases[i].second, Device::webgpu()), cases[i].first),
+                       {want[i], want[i]}, 0.0f);
+    } catch (const std::exception &e) {
+      error = std::string("threw: ") + e.what();
+    }
+    check(error.empty(), std::string(cases[i].first) + " on a constant: " + error);
+  }
+}
+
 // The documented trig range: within 4 ulp of the double-precision result for
 // |x| <= 1e5, signed zero kept, and bounded beyond it.
 static void trig_range() {
@@ -125,6 +148,7 @@ int main(int argc, char **argv) {
   }
   try {
     numeric_corpus(report);
+    computed_constants();
     trig_range();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

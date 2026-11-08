@@ -29,8 +29,9 @@ std::vector<float> poisoned(size_t numel, const std::string &what, RunInto run_i
   return first;
 }
 
-// Poisons host kernels (JitKernel, CPU Kernel). For a CUDA kernel it only
-// checks that two runs agree.
+// Poisons host kernels (JitKernel, CPU Kernel). For a CUDA or WebGPU kernel,
+// whose run_into copies the device output over the span, it only checks that
+// two runs agree.
 template <class Kernel>
 std::vector<float> run_poisoned(const Kernel &kernel, const std::string &what) {
   return poisoned(kernel.generated().bindings.back().numel, what,

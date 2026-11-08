@@ -58,10 +58,11 @@ static void constants() {
   auto x = tensor({3}, {1, 2, 3});
   const float inf = std::numeric_limits<float>::infinity();
   auto g = generate(maximum(x, tensor(-inf)) + tensor(0.5f), {genType::WGSL});
-  // A constant expression may not be infinite, so infinity is a runtime value.
+  // A constant expression may not be or compute an infinity, so every float
+  // constant is a runtime value.
   check(g.source.find("f32_bits(0xff800000u)") != std::string::npos, "negative infinity is a runtime value");
-  check(g.source.find("bitcast<f32>(0x3f000000u)") != std::string::npos, "finite constants keep their bits");
-  check(g.source.find("bitcast<f32>(0xff800000u)") == std::string::npos, "no constant-expression infinity");
+  check(g.source.find("f32_bits(0x3f000000u)") != std::string::npos, "finite constants keep their bits");
+  check(g.source.find("bitcast<f32>(0x") == std::string::npos, "no constant-expression float");
   rejects([&] { generate(x * tensor(2.0f), {genType::WGSL, "_"}); }, "kernel name '_'");
 }
 
