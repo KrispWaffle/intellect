@@ -98,9 +98,13 @@ scratch this way, beside 3.4 GB of weights. The device requests the adapter's
 largest limits, because some kernels bind more than WebGPU's 128 MiB default:
 GPT-2's 154 MB token embedding table, for example.
 
-Each `run()` or `run_into()` uploads every input, dispatches all stages in one
-compute pass, and reads the output back. Inputs are uploaded on every run, as
-on CUDA, so a program can change tensor values between runs.
+Each `run()` or `run_into()` uploads the inputs that may have changed,
+dispatches all stages in one compute pass, and reads the output back. An input
+counts as changed when its tensor's `values()` was called since the last run,
+when `bind_input()` or `reset_inputs()` changed what it reads, or always when
+it is a borrowed span. Writing through a tensor's raw `data` pointer without
+calling `values()` is not seen. Skipping unchanged weights matters: GPT-2's
+500 MB of weights took about 130 ms to upload on every token.
 
 ## Generate WGSL
 
@@ -189,8 +193,8 @@ to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
 operations in the example. Everything runs in float32.
 
-On an RTX 5070 with D3D12, compiling the three kernels takes about 20 s, each
-of the 20 default steps about 1.9 s, and decoding about 6 s.
+On an RTX 5070 with D3D12, compiling the three kernels takes about 21 s, each
+of the 20 default steps about 1.3 s, and decoding about 6 s.
 
 ## Numerical behavior
 

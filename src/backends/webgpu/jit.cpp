@@ -56,6 +56,21 @@ struct WebGpuKernel::Impl {
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   mutable source_capture::Token capture;
+  // What each input buffer last received: its tensor and that tensor's
+  // version. Borrowed spans have no version, so they upload on every run.
+  struct Upload {
+    const Tensor *tensor = nullptr;
+    std::uint64_t version = 0;
+  };
+  mutable std::vector<Upload> uploads;
+
+  // The input's tensor when it is a tensor, else null.
+  const Tensor *input_tensor(size_t i) const {
+    const auto &r = replacements[i];
+    if (!r) return kernel.bindings[i].input.get();
+    if (auto *t = std::get_if<std::shared_ptr<const Tensor>>(&*r)) return t->get();
+    return nullptr;
+  }
 
   const float *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
@@ -200,6 +215,7 @@ WebGpuKernel WebGpuKernel::compile(GeneratedKernel kernel, const WebGpuOptions &
   impl->state = device(options.device);
   impl->kernel = std::move(kernel);
   impl->replacements.resize(impl->kernel.bindings.size());
+  impl->uploads.resize(impl->kernel.bindings.size());
   impl->check_limits();
   {
     std::lock_guard lock(impl->state->mutex);
@@ -220,16 +236,19 @@ void WebGpuKernel::bind_input(size_t argument_index, std::span<const float> valu
     reject("replacement for input " + std::to_string(argument_index) + " has " +
            std::to_string(values.size()) + " elements, expected " + std::to_string(b.numel));
   impl->replacements[argument_index] = values;
+  impl->uploads[argument_index] = {};
 }
 
 void WebGpuKernel::bind_input(size_t argument_index, std::shared_ptr<const Tensor> input) {
   storage(input_binding(checked().kernel, argument_index), input);
   impl->replacements[argument_index] = std::move(input);
+  impl->uploads[argument_index] = {};
 }
 
 void WebGpuKernel::reset_inputs() {
   checked();
   for (auto &r : impl->replacements) r.reset();
+  for (auto &u : impl->uploads) u = {};
 }
 
 void WebGpuKernel::run_into(std::span<float> output) const {
@@ -252,10 +271,14 @@ void WebGpuKernel::run_into(std::span<float> output) const {
   DeviceState &state = *k.state;
   std::lock_guard lock(state.mutex);
   scoped(lock, state, "running " + k.kernel.kernel_name, [&] {
-    for (const auto &b : bindings)
-      if (b.role == BufferRole::Input && b.numel)
-        p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[b.argument_index], 0,
-                           k.input_data(b.argument_index), b.byte_size);
+    for (const auto &b : bindings) {
+      if (b.role != BufferRole::Input || !b.numel) continue;
+      const size_t i = b.argument_index;
+      const Tensor *tensor = k.input_tensor(i);
+      if (tensor && k.uploads[i].tensor == tensor && k.uploads[i].version == tensor->version) continue;
+      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, k.input_data(i), b.byte_size);
+      k.uploads[i] = {tensor, tensor ? tensor->version : 0};
+    }
     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
                                     p.CommandEncoderRelease);
     {

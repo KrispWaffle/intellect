@@ -192,6 +192,36 @@ static void tree_reductions() {
   }
 }
 
+// A run uploads an input only when it may have changed, so every way to
+// change one must reach the next run.
+static void input_updates() {
+  auto x = tensor({3}, {1, 2, 3});
+  auto w = tensor({3}, {10, 20, 30});
+  auto kernel = Kernel::compile(x * w, Device::webgpu());
+  auto expect = [&](std::vector<float> want, const std::string &what) {
+    check(run_poisoned(kernel, what) == want, what);
+  };
+  expect({10, 40, 90}, "first run");
+  expect({10, 40, 90}, "unchanged inputs");
+  x->values()[0] = 5;
+  expect({50, 40, 90}, "a write through values()");
+  size_t xi = 0;
+  for (const auto &b : kernel.generated().bindings)
+    if (b.input == x) xi = b.argument_index;
+  auto other = tensor({3}, {-1, -1, -1});
+  kernel.bind_input(xi, other);
+  expect({-10, -20, -30}, "a rebound tensor");
+  other->values()[2] = 2;
+  expect({-10, -20, 60}, "a write to the rebound tensor");
+  std::vector<float> span{1, 1, 1};
+  kernel.bind_input(xi, std::span<const float>(span));
+  expect({10, 20, 30}, "a borrowed span");
+  span[1] = 3;
+  expect({10, 60, 30}, "a borrowed span changed without values()");
+  kernel.reset_inputs();
+  expect({50, 40, 90}, "the retained input after reset");
+}
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const bool report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
@@ -205,6 +235,7 @@ int main(int argc, char **argv) {
     computed_constants();
     trig_range();
     tree_reductions();
+    input_updates();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

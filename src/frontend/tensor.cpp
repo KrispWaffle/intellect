@@ -569,6 +569,7 @@ std::span<float> Tensor::values() {
                            op_to_str(op));
   if (!std::holds_alternative<float *>(data) || !std::get<float *>(data))
     throw std::logic_error("values() of an ARRAY placeholder without storage");
+  ++version;
   return {std::get<float *>(data), static_cast<size_t>(numel)};
 }
 
