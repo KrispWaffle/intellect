@@ -167,7 +167,7 @@ struct NativeProgram {
 } // namespace
 
 GenerateOptions generate_options(const CompileOptions &options) {
-  const Device device = options.device.value_or(default_device());
+  const Device device = options.device.value_or(Device::cpu());
   if (device.kind() == Device::Kind::WebGPU)
     reject("shared programs support CPU/C and CUDA only; WebGPU runs Kernel");
   const Backend backend = options.backend.value_or(default_backend(device));
@@ -229,7 +229,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps), inputs);
   } else {
     CudaJitOptions cuda;
-    cuda.device = options.device.value_or(default_device()).ordinal();
+    cuda.device = options.device.value_or(Device::cpu()).ordinal();
     cuda.context = options.cuda.context;
     cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
     cuda.reuse_scratch = options.cuda.reuse_scratch;

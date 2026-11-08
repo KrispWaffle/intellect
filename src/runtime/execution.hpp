@@ -10,7 +10,6 @@
 #include <source_location>
 #include <span>
 #include <string>
-#include <string_view>
 #include <vector>
 
 class Device {
@@ -21,9 +20,6 @@ public:
   static Device cuda(int ordinal = 0);
   // Ordinal 0 is the high-performance adapter; see webgpu_adapters().
   static Device webgpu(int ordinal = 0);
-  // "cpu", "cuda", "cuda:N", "webgpu" or "webgpu:N". Throws
-  // std::invalid_argument for anything else.
-  static Device parse(std::string_view text);
 
   constexpr Kind kind() const noexcept { return kind_; }
   constexpr int ordinal() const noexcept { return ordinal_; }
@@ -36,11 +32,6 @@ private:
   int ordinal_;
 };
 
-// The device an expression compiles for when CompileOptions::device is unset:
-// the one INTELLECT_DEVICE names, in Device::parse's spelling, or the CPU.
-// `intellect run --device` sets INTELLECT_DEVICE for the program it runs.
-// Throws std::invalid_argument when INTELLECT_DEVICE is malformed.
-Device default_device();
 // The backend a device runs when CompileOptions::backend is unset: C on the
 // CPU, CUDA on CUDA and WGSL on WebGPU.
 Backend default_backend(Device device);
@@ -64,8 +55,8 @@ struct CudaExecutionOptions {
 };
 
 struct CompileOptions {
-  // Unset: default_device() for expressions; for a GeneratedKernel, ordinal
-  // 0 of the device its backend runs on.
+  // Unset: CPU for expressions; for a GeneratedKernel, ordinal 0 of the
+  // device its backend runs on.
   std::optional<Device> device;
   std::optional<Backend> backend;
   // Unset uses graph defaults. Any supplied graph options require an expression.

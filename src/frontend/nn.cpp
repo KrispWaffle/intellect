@@ -1130,7 +1130,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   source_capture::Site site(where);
   viz::Scope compiling("optimizer compile");
   const auto first_id = source_capture::last_id + 1;
-  const Device device = options.device.value_or(default_device());
+  const Device device = options.device.value_or(Device::cpu());
   const bool cpu = device.kind() == Device::Kind::CPU;
   const Backend backend = options.backend.value_or(default_backend(device));
   // Programs run only C stages on the CPU and CUDA stages on a GPU.

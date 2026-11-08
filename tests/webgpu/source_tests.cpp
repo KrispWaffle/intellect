@@ -2,7 +2,6 @@
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
-#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <sstream>
@@ -77,13 +76,6 @@ static void helpers() {
 }
 
 static void devices() {
-  check(Device::parse("cpu") == Device::cpu(), "parse cpu");
-  check(Device::parse("cuda") == Device::cuda(0), "parse cuda");
-  check(Device::parse("cuda:2") == Device::cuda(2), "parse cuda:2");
-  check(Device::parse("webgpu") == Device::webgpu(0), "parse webgpu");
-  check(Device::parse("webgpu:1") == Device::webgpu(1), "parse webgpu:1");
-  for (const char *bad : {"", "gpu", "webgpu:", "webgpu:-1", "webgpu:1x", "cuda:", "CPU"})
-    rejects<std::invalid_argument>([&] { Device::parse(bad); }, std::string("device '") + bad + "'");
   CompileOptions c_on_webgpu{Device::webgpu()};
   c_on_webgpu.backend = Backend::C;
   rejects<std::invalid_argument>([&] { Kernel::compile(tensor({1}, {1}) * tensor(2.0f), c_on_webgpu); },

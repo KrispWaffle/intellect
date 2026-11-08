@@ -1,9 +1,7 @@
 #include "runtime/execution.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/trace.hpp"
-#include <charconv>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -136,39 +134,6 @@ Device Device::webgpu(int ordinal) {
   return Device(Kind::WebGPU, ordinal);
 }
 
-Device Device::parse(std::string_view text) {
-  auto with_ordinal = [&](std::string_view kind, Device (*make)(int)) -> std::optional<Device> {
-    if (text == kind)
-      return make(0);
-    if (!text.starts_with(kind) || text.size() <= kind.size() + 1 || text[kind.size()] != ':')
-      return std::nullopt;
-    const std::string_view digits = text.substr(kind.size() + 1);
-    int ordinal = 0;
-    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), ordinal);
-    if (error != std::errc{} || end != digits.data() + digits.size() || ordinal < 0)
-      return std::nullopt;
-    return make(ordinal);
-  };
-  if (text == "cpu")
-    return Device::cpu();
-  if (auto device = with_ordinal("cuda", &Device::cuda))
-    return *device;
-  if (auto device = with_ordinal("webgpu", &Device::webgpu))
-    return *device;
-  reject("device must be cpu, cuda, cuda:N, webgpu or webgpu:N, not '" + std::string(text) + "'");
-}
-
-Device default_device() {
-  const char *text = std::getenv("INTELLECT_DEVICE");
-  if (!text || !*text)
-    return Device::cpu();
-  try {
-    return Device::parse(text);
-  } catch (const std::invalid_argument &error) {
-    reject(std::string("INTELLECT_DEVICE: ") + error.what());
-  }
-}
-
 struct Kernel::Impl {
   Device device;
   std::variant<JitKernel, CudaJitKernel, WebGpuKernel> executor;
@@ -256,7 +221,7 @@ const Kernel::Impl &Kernel::checked() const {
 Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
                        const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
-  Device device = options.device.value_or(default_device());
+  Device device = options.device.value_or(Device::cpu());
   Backend backend = options.backend.value_or(default_backend(device));
   check_known(backend, "options.backend");
   check_pair(device, backend);
