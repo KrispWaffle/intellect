@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <vector>
 
@@ -466,27 +467,12 @@ void errors() {
   check(table_grad->op == Op::SCATTER_ADD, "gather's table gradient is a scatter-add");
 }
 
-// Central differences against the analytic gradient.
 void gradcheck(const std::string &name, const std::vector<TensorPtr> &params,
                const TensorPtr &loss) {
-  auto grads = gradients(loss, params);
-  Kernel k = Kernel::compile(loss, base_options);
-  for (size_t p = 0; p < params.size(); p++) {
-    auto analytic = run(grads[p]);
-    auto v = params[p]->values();
-    for (size_t i = 0; i < v.size(); i++) {
-      float keep = v[i], h = 1e-2f;
-      v[i] = keep + h;
-      float up = k.run()[0];
-      v[i] = keep - h;
-      float down = k.run()[0];
-      v[i] = keep;
-      float numeric = (up - down) / (2 * h);
-      check(std::fabs(numeric - analytic[i]) <= 2e-2f * std::max(1.0f, std::fabs(numeric)),
-            "gradient " + name + " parameter " + std::to_string(p) + "[" +
-                std::to_string(i) + "]: analytic " + std::to_string(analytic[i]) +
-                ", numeric " + std::to_string(numeric));
-    }
+  try {
+    nn::gradcheck(loss, params, base_options);
+  } catch (const std::exception &e) {
+    check(false, "gradient " + name + ": " + e.what());
   }
 }
 
@@ -697,12 +683,6 @@ void nn_module() {
   }
   check(same, "manual_seed repeats rand");
   check(in_range, "rand in [0, 1)");
-  auto k = nn::kaiming_uniform({600, 10}, 0.0f);
-  float bound = std::sqrt(6.0f / 600), biggest = 0;
-  for (float v : k->values())
-    biggest = std::max(biggest, std::fabs(v));
-  check(biggest <= bound && biggest > 0.9f * bound, "kaiming_uniform bound");
-  expect_throw([] { nn::kaiming_uniform({5}); }, "kaiming_uniform of a vector");
 
   auto p = tensor({2}, {1, 1});
   expect_throw([&] { nn::SGD({p + p}); }, "optimizer over an expression");
@@ -802,6 +782,206 @@ std::vector<float> threaded_training_run(unsigned threads, bool adam, bool resid
   return result;
 }
 
+std::vector<float> host(const TensorPtr &t) {
+  auto v = t->values();
+  return {v.begin(), v.end()};
+}
+
+float largest(const TensorPtr &t) {
+  float m = 0;
+  for (float v : t->values())
+    m = std::max(m, std::fabs(v));
+  return m;
+}
+
+float rms(const TensorPtr &t) {
+  double total = 0;
+  for (float v : t->values())
+    total += double(v) * v;
+  return static_cast<float>(std::sqrt(total / t->numel));
+}
+
+void generators() {
+  nn::Generator a(11), b(11);
+  nn::manual_seed(5);
+  const auto from_default = host(nn::rand({8}));
+  nn::manual_seed(5);
+  const auto first = host(nn::uniform({64}, -1, 1, a));
+  check(host(nn::uniform({64}, -1, 1, b)) == first, "generators with one seed repeat");
+  check(host(nn::rand({8})) == from_default, "a generator leaves the default one alone");
+  a.manual_seed(11);
+  check(host(nn::uniform({64}, -1, 1, a)) == first, "Generator::manual_seed restarts it");
+  nn::Generator five(5);
+  check(host(nn::rand({8}, five)) == from_default, "the default generator is a Generator");
+
+  // Each call holds the lock for all its draws, so threads sharing the default
+  // generator get the serial calls' runs in some order.
+  constexpr int threads = 4, n = 4096;
+  nn::manual_seed(9);
+  std::set<std::vector<float>> serial, parallel;
+  for (int t = 0; t < threads; t++)
+    serial.insert(host(nn::rand({n})));
+  nn::manual_seed(9);
+  std::vector<std::vector<float>> drawn(threads);
+  std::vector<std::thread> workers;
+  for (int t = 0; t < threads; t++)
+    workers.emplace_back([&drawn, t] { drawn[t] = host(nn::rand({n})); });
+  for (auto &worker : workers)
+    worker.join();
+  parallel.insert(drawn.begin(), drawn.end());
+  check(parallel == serial, "threads sharing the default generator draw whole runs");
+
+  // Threads with their own generators repeat their serial draws, and the
+  // tensors they build get distinct ids.
+  constexpr int tensors = 20000;
+  auto draw = [](int t, std::vector<float> &values, std::vector<int> &ids) {
+    nn::Generator own(100 + t);
+    for (int i = 0; i < tensors; i++) {
+      auto r = nn::rand({1}, own);
+      values.push_back(r->values()[0]);
+      ids.push_back(r->id);
+    }
+  };
+  std::vector<std::vector<float>> alone(threads), together(threads);
+  std::vector<std::vector<int>> ids(threads), unused(threads);
+  for (int t = 0; t < threads; t++)
+    draw(t, alone[t], unused[t]);
+  workers.clear();
+  for (int t = 0; t < threads; t++)
+    workers.emplace_back([&, t] { draw(t, together[t], ids[t]); });
+  for (auto &worker : workers)
+    worker.join();
+  std::set<int> distinct;
+  for (const auto &list : ids)
+    distinct.insert(list.begin(), list.end());
+  check(together == alone, "threads with their own generators repeat their draws");
+  check(distinct.size() == size_t(threads) * tensors, "tensors built on many threads get distinct ids");
+}
+
+void initializers() {
+  auto bounded = [](const TensorPtr &t, double bound, const std::string &what) {
+    const float m = largest(t);
+    check(m <= static_cast<float>(bound) && m > 0.9 * bound,
+          what + " bound " + std::to_string(bound) + ", largest " + std::to_string(m));
+  };
+  auto spread = [](const TensorPtr &t, double std, const std::string &what) {
+    const float r = rms(t);
+    check(std::fabs(r - std) < 0.05 * std,
+          what + " std " + std::to_string(std) + ", rms " + std::to_string(r));
+  };
+  bounded(nn::kaiming_uniform({600, 10}, 0.0f), std::sqrt(6.0 / 600), "kaiming_uniform [in, out]");
+  // A conv weight [out, in, kH, kW] has fan_in in * kH * kW, not out * in * kH.
+  bounded(nn::kaiming_uniform({20, 3, 5, 5}, 0.0f), std::sqrt(6.0 / 75), "kaiming_uniform conv");
+  bounded(nn::kaiming_uniform({20, 3, 5}, 1.0f), std::sqrt(3.0 / 15), "kaiming_uniform conv1d, a = 1");
+  spread(nn::kaiming_normal({300, 200}, 0.0f), std::sqrt(2.0 / 300), "kaiming_normal [in, out]");
+  spread(nn::kaiming_normal({64, 16, 3, 3}), std::sqrt(2.0 / (1.0001 * 144)), "kaiming_normal conv");
+  bounded(nn::xavier_uniform({200, 400}), std::sqrt(6.0 / 600), "xavier_uniform");
+  bounded(nn::xavier_uniform({8, 4, 3, 3}, 2.0f), 2 * std::sqrt(6.0 / 108), "xavier_uniform conv, gain 2");
+  spread(nn::xavier_normal({300, 500}), std::sqrt(2.0 / 800), "xavier_normal");
+  spread(nn::xavier_normal({32, 16, 5, 5}, 0.5f), 0.5 * std::sqrt(2.0 / 1200), "xavier_normal conv, gain 0.5");
+
+  // MultiheadAttention's in_proj_weight keeps its draws from before xavier_uniform.
+  nn::Generator g(3), h(3);
+  const auto bound = static_cast<float>(std::sqrt(6.0 / (96 + 32)));
+  check(host(nn::xavier_uniform({96, 32}, 1.0f, g)) == host(nn::uniform({96, 32}, -bound, bound, h)),
+        "xavier_uniform is uniform over its bound");
+
+  expect_throw([] { nn::kaiming_uniform({5}); }, "kaiming_uniform of a vector");
+  expect_throw([] { nn::kaiming_normal({}); }, "kaiming_normal of a scalar");
+  expect_throw([] { nn::xavier_uniform({7}); }, "xavier_uniform of a vector");
+  expect_throw([] { nn::xavier_normal({0, 0, 3}); }, "xavier_normal with no fans");
+  expect_throw([] { nn::kaiming_normal({0, 5}); }, "kaiming_normal with fan_in 0");
+  expect_throw([] { nn::kaiming_uniform({4, -1}); }, "kaiming_uniform of a negative shape");
+  check(nn::xavier_uniform({0, 5})->numel == 0, "xavier_uniform of an empty weight");
+}
+
+void parameter_counts() {
+  nn::Linear linear(3, 4);
+  check(nn::parameter_count(linear.parameters()) == 16, "Linear(3, 4) has 16 parameters");
+  auto w = tensor({2, 5}, std::vector<float>(10));
+  check(nn::parameter_count({w, w, tensor({3}, {1, 2, 3})}) == 13, "a repeated tensor counts once");
+  check(nn::parameter_count({}) == 0, "no parameters");
+  expect_throw([] { nn::parameter_count({nullptr}); }, "parameter_count of null");
+}
+
+void batches() {
+  // Row r of data holds r in each of its 2 elements; labels hold 10 r.
+  constexpr int rows = 10;
+  std::vector<float> values, labels;
+  for (int r = 0; r < rows; r++) {
+    values.insert(values.end(), {float(r), float(r)});
+    labels.push_back(10.0f * r);
+  }
+  auto data = tensor({rows, 1, 2}, values), label_data = tensor({rows}, labels);
+  auto x = zeros({3, 1, 2}), y = zeros({3});
+  // Poison before each fill, so a skipped row cannot pass.
+  auto fill = [&](nn::Batches &b) {
+    for (auto &v : x->values())
+      v = std::numeric_limits<float>::quiet_NaN();
+    for (auto &v : y->values())
+      v = std::numeric_limits<float>::quiet_NaN();
+    b.next();
+    std::vector<int> picked;
+    for (int r = 0; r < 3; r++) {
+      const float row = x->values()[2 * r];
+      check(x->values()[2 * r + 1] == row && y->values()[r] == 10 * row,
+            "a batch row keeps its data and label together");
+      picked.push_back(static_cast<int>(row));
+    }
+    return picked;
+  };
+
+  nn::Batches ordered({data, label_data}, {x, y}, false);
+  check(ordered.size() == 3, "10 rows give 3 batches of 3");
+  std::vector<int> seen;
+  for (int i = 0; i < 4; i++)
+    for (int r : fill(ordered))
+      seen.push_back(r);
+  check(seen == std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2},
+        "unshuffled batches visit rows in order and drop the last partial batch");
+
+  auto epochs = [&](std::uint64_t seed) {
+    nn::Generator g(seed);
+    nn::Batches shuffled({data, label_data}, {x, y}, true, g);
+    std::vector<std::vector<int>> orders(3);
+    for (auto &order : orders)
+      for (int i = 0; i < shuffled.size(); i++)
+        for (int r : fill(shuffled))
+          order.push_back(r);
+    return orders;
+  };
+  const auto orders = epochs(4);
+  for (const auto &order : orders)
+    check(std::set<int>(order.begin(), order.end()).size() == 9 && order.size() == 9,
+          "a shuffled epoch visits 9 distinct rows");
+  check(orders[0] != orders[1] && orders[1] != orders[2], "each epoch reshuffles");
+  check(epochs(4) == orders, "a generator's seed repeats the shuffles");
+
+  expect_throw([&] { nn::Batches({data}, {x, y}); }, "Batches with a missing dataset");
+  expect_throw([&] { nn::Batches({data, tensor({9}, std::vector<float>(9))}, {x, y}); },
+               "Batches over datasets of different rows");
+  expect_throw([&] { nn::Batches({data}, {zeros({3, 2})}); }, "Batches with another row shape");
+  expect_throw([&] { nn::Batches({data, label_data}, {x, zeros({2})}); },
+               "Batches of different sizes");
+  expect_throw([&] { nn::Batches({data}, {zeros({11, 1, 2})}); }, "Batches past the rows");
+  expect_throw([&] { nn::Batches({data}, {zeros({0, 1, 2})}); }, "Batches of size 0");
+  expect_throw([&] { nn::Batches({data + data}, {x}); }, "Batches over an expression");
+  expect_throw([&] { nn::Batches({zeros({4})}, {zeros({})}); }, "Batches into a scalar");
+}
+
+void gradcheck_rejects() {
+  auto x = tensor({3}, {0.5f, -1.0f, 2.0f});
+  const auto before = host(x);
+  nn::gradcheck(sum(x * x), {x}, base_options);
+  // detach drops half of x * x's gradient, so the check must fail.
+  expect_throw([&] { nn::gradcheck(sum(x * detach(x)), {x}, base_options); },
+               "gradcheck of a wrong gradient");
+  check(host(x) == before, "gradcheck restores its inputs after a failure");
+  expect_throw([&] { nn::gradcheck(x * x, {x}, base_options); }, "gradcheck of a vector loss");
+  expect_throw([&] { nn::gradcheck(sum(x * x), {x * x}, base_options); },
+               "gradcheck of an expression input");
+}
+
 void threaded_training() {
   for (auto [adam, resident] : {std::pair{true, false}, {false, true}}) {
     const auto one = threaded_training_run(1, adam, resident);
@@ -874,6 +1054,11 @@ int main(int argc, char **argv) {
     errors();
     autograd();
     nn_module();
+    generators();
+    initializers();
+    parameter_counts();
+    batches();
+    gradcheck_rejects();
     threaded_training();
   } catch (const std::exception &e) {
     std::printf("FAIL unexpected exception: %s\n", e.what());

@@ -2,13 +2,11 @@
 //   examples/mnist DIR   one epoch on the uncompressed MNIST IDX files in DIR
 //   examples/mnist       10 steps on one random batch
 #include "intellect.hpp"
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <numeric>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -74,29 +72,20 @@ std::vector<unsigned char> read_idx(const std::string &path,
 }
 
 struct Split {
-  std::vector<unsigned char> images;
-  std::vector<unsigned char> labels;
-  int size() const { return static_cast<int>(labels.size()); }
+  TensorPtr images, labels;
 };
 
 Split load(const std::string &dir, const std::string &prefix) {
-  Split s{read_idx(dir + "/" + prefix + "-images-idx3-ubyte", 2051, {28, 28}),
-          read_idx(dir + "/" + prefix + "-labels-idx1-ubyte", 2049, {})};
-  if (s.images.size() != s.labels.size() * 784)
+  auto images = read_idx(dir + "/" + prefix + "-images-idx3-ubyte", 2051, {28, 28});
+  auto labels = read_idx(dir + "/" + prefix + "-labels-idx1-ubyte", 2049, {});
+  if (images.size() != labels.size() * 784)
     throw std::runtime_error(prefix + " images and labels disagree in count");
-  return s;
-}
-
-void fill(const Split &data, const std::vector<int> &order, int first,
-          const TensorPtr &x, const TensorPtr &y) {
-  auto pixels = x->values();
-  auto labels = y->values();
-  for (int r = 0; r < static_cast<int>(labels.size()); r++) {
-    int i = order[first + r];
-    for (int p = 0; p < 784; p++)
-      pixels[r * 784 + p] = data.images[i * 784 + p] / 255.0f;
-    labels[r] = data.labels[i];
-  }
+  const int n = static_cast<int>(labels.size());
+  std::vector<float> pixels(images.size());
+  for (std::size_t i = 0; i < images.size(); i++)
+    pixels[i] = images[i] / 255.0f;
+  return {tensor({n, 1, 28, 28}, std::move(pixels)),
+          tensor({n}, std::vector<float>(labels.begin(), labels.end()))};
 }
 
 int train(const std::string &dir, Device device) {
@@ -109,12 +98,10 @@ int train(const std::string &dir, Device device) {
   auto y = zeros({batch});
   auto step = optim.compile(nn::sparse_categorical_crossentropy(model.forward(flatten(x, 1)), y), device);
 
-  std::vector<int> order(train_set.size());
-  std::iota(order.begin(), order.end(), 0);
-  std::shuffle(order.begin(), order.end(), std::mt19937(1));
-  int steps = train_set.size() / batch;
+  nn::Batches batches({train_set.images, train_set.labels}, {x, y});
+  int steps = batches.size();
   for (int i = 0; i < steps; i++) {
-    fill(train_set, order, i * batch, x, y);
+    batches.next();
     float loss = step();
     if (i % 50 == 0 || i == steps - 1)
       std::printf("step %3d/%d  loss %.4f\n", i, steps, loss);
@@ -129,14 +116,13 @@ int train(const std::string &dir, Device device) {
   auto correct = sum(one_hot * equal(logits, max(logits, {1}, true)));
   Kernel count = Kernel::compile(correct, device);
 
-  std::vector<int> test_order(test_set.size());
-  std::iota(test_order.begin(), test_order.end(), 0);
+  nn::Batches test_batches({test_set.images, test_set.labels}, {test_x, test_y}, false);
   float right = 0;
-  int seen = 0;
-  for (; seen + eval_batch <= test_set.size(); seen += eval_batch) {
-    fill(test_set, test_order, seen, test_x, test_y);
+  for (int i = 0; i < test_batches.size(); i++) {
+    test_batches.next();
     right += count.run().at(0);
   }
+  int seen = test_batches.size() * eval_batch;
   std::printf("test accuracy %.2f%% (%d images)\n", 100.0f * right / seen, seen);
   return 0;
 }

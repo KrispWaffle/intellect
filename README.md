@@ -187,8 +187,9 @@ an optional skip. See the [execution reference](docs/api.md#execution).
 
 ## Train a model
 
-`gradients()` differentiates an expression, and `frontend/nn.hpp` adds initializers,
-losses and optimizers on top. `frontend/module.hpp` adds modules such as
+`gradients()` differentiates an expression, and `frontend/nn.hpp` adds seeded
+generators, initializers, losses, optimizers, a shuffling batch iterator
+(`nn::Batches`) and `nn::gradcheck` on top. `frontend/module.hpp` adds modules such as
 `nn::Linear`, `nn::Conv2d`, `nn::Embedding`, `nn::LayerNorm`, `nn::RMSNorm`, `nn::Dropout`,
 `nn::MultiheadAttention` and `nn::Sequential`, which collect their parameters
 like `torch.nn.Module` and switch dropout off with `eval()`. Dropout draws its

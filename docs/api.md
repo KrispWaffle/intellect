@@ -452,14 +452,45 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
 
 `frontend/nn.hpp` builds on it, in `namespace nn`:
 
-- `manual_seed(seed)`, `rand(shape)`, `uniform(shape, low, high)`,
+- `rand(shape)`, `uniform(shape, low, high)`,
   `normal(shape, mean = 0, std = 1)`, `randn(shape)` (the same draws as
-  `normal(shape)`) and `kaiming_uniform(shape, a = 0.01)` create ARRAY tensors. The sequence for a seed is the same on every platform,
-  except that `normal` applies Box-Muller in double to the same generator's
-  draws, so a math library whose double `log` or `cos` rounds differently can
-  change a value's last float32 bit. `normal` rejects a negative or NaN `std`.
-  `kaiming_uniform` takes `fan_in` as the product of every dimension but the
-  last, which is the input size for `x @ W`.
+  `normal(shape)`), `kaiming_uniform(shape, a = 0.01)`,
+  `kaiming_normal(shape, a = 0.01)`, `xavier_uniform(shape, gain = 1)` and
+  `xavier_normal(shape, gain = 1)` create ARRAY tensors. Each takes an
+  `nn::Generator &` last, by default `default_generator()`, which
+  `manual_seed(seed)` reseeds. A `Generator(seed)` is its own mt19937_64
+  stream, reseeded by its `manual_seed(seed)`. Each call holds the
+  generator's lock for all its draws, so threads may share one, but give each
+  thread its own generator when the order of their draws must repeat. The
+  sequence for a seed is the same on every platform, except that `normal`
+  applies Box-Muller in double to the same generator's draws, so a math
+  library whose double `log` or `cos` rounds differently can change a value's
+  last float32 bit. `normal` rejects a negative or NaN `std`.
+  The `kaiming_*` and `xavier_*` initializers are `torch.nn.init`'s, with a
+  leaky_relu slope `a` and a `gain`. They read a rank-2 shape as `[in, out]`,
+  as `W` in `x @ W`, and a higher rank as a convolution weight
+  `[out, in / groups, kernel...]`, whose fans are those channels times the
+  kernel's element count, as PyTorch computes them. A shape of rank 0 or 1
+  throws, as does a zero `fan_in` for `kaiming_*` or zero fans for `xavier_*`.
+- `parameter_count(parameters)` adds the element counts of the distinct
+  tensors in `parameters`, such as `module.parameters()`.
+- `Batches(data, batch, shuffle = true, generator = default_generator())`
+  copies rows of whole datasets into fixed-shape batch inputs, as a PyTorch
+  `DataLoader` with `drop_last`. `data[i]` holds one example per row of its
+  first axis, and `batch[i]` is an ARRAY `[B, ...]` with the same trailing
+  shape that a compiled kernel or training step reads. Every dataset has the
+  same rows and every batch the same `B`. `next()` fills each batch with the
+  next `B` rows; an epoch is `size()` calls, `rows / B` rounded down, and the
+  following call starts the next epoch. With `shuffle`, each epoch visits the
+  rows in a new order drawn from `generator`, which must outlive the
+  `Batches`; without it, rows go in order.
+- `gradcheck(loss, inputs, options = {}, step = 0.01, tolerance = 0.02)`
+  compares `gradients(loss, inputs)` with central differences
+  `(f(x + step) - f(x - step)) / (2 step)` of the one-element `loss`, compiled
+  with `options`, one input element at a time. It throws
+  `std::runtime_error` naming the first element where the two differ by more
+  than `tolerance * max(1, |numeric|)`. `inputs` must be ARRAY tensors, and
+  their values are restored afterwards.
 - `sigmoid(x)`, `silu(x)`, `gelu(x)` (PyTorch's default `gelu`, built on
   `erf`), `gelu_tanh(x)` (PyTorch's `gelu` with `approximate="tanh"`) and
   `leaky_relu(x, negative_slope = 0.01)`. Their gradients come from the same
@@ -477,7 +508,7 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   [`stateless_uniform(seed, x's shape, stream)`](operations.md#random-numbers)
   is below `p` and `1 / (1 - p)` elsewhere. The kernel computes the mask, so it
   costs no host work or transfer. Each call takes its `stream` from the
-  `manual_seed` generator and makes `seed` a new one-element ARRAY starting at
+  `default_generator()` and makes `seed` a new one-element ARRAY starting at
   0. The scale is PyTorch's float32 `1 / float(1 - p)`, but the masks come from
   intellect's hash, not PyTorch's generator. The seed's `resample` adds 1,
   wrapping to 0 at 2^24, so every optimizer step call masks anew (see below)

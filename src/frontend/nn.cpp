@@ -11,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -22,16 +23,24 @@
 #include <variant>
 
 namespace nn {
-namespace {
-std::mt19937_64 &generator() {
-  static std::mt19937_64 engine(0);
-  return engine;
-}
+namespace detail {
+// One call's draws, under the generator's lock. Not the std distributions, so
+// a seed gives the same values everywhere.
+class Draws {
+public:
+  explicit Draws(Generator &generator) : lock(generator.mutex), engine(generator.engine) {}
+  std::uint64_t next() { return engine(); }
+  float unit() { return static_cast<float>(next() >> 40) * 0x1p-24f; }
+  double unit_above_zero() { return static_cast<double>((next() >> 11) + 1) * 0x1p-53; }
 
-// Not std::uniform_real_distribution, so seeds give the same values everywhere.
-float unit() {
-  return static_cast<float>(generator()() >> 40) * 0x1p-24f;
-}
+private:
+  std::lock_guard<std::mutex> lock;
+  std::mt19937_64 &engine;
+};
+} // namespace detail
+
+namespace {
+using detail::Draws;
 
 TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
@@ -39,10 +48,6 @@ TensorPtr scalar_array(float value) {
 
 bool empty_axis(const TensorPtr &x, int axis) {
   return x->shape[normalize_axes(x->shape, std::vector<int>{axis})[0]] == 0;
-}
-
-double unit_above_zero() {
-  return static_cast<double>((generator()() >> 11) + 1) * 0x1p-53;
 }
 
 std::vector<int> checked_normalized_axes(const char *op, const TensorPtr &x,
@@ -72,42 +77,195 @@ float bias_correction(float b, std::int64_t t) {
 }
 } // namespace
 
-void manual_seed(std::uint64_t seed) { generator().seed(seed); }
+void Generator::manual_seed(std::uint64_t seed) {
+  std::lock_guard lock(mutex);
+  engine.seed(seed);
+}
 
-TensorPtr uniform(std::vector<int> shape, float low, float high) {
+Generator &default_generator() {
+  static Generator generator;
+  return generator;
+}
+
+void manual_seed(std::uint64_t seed) { default_generator().manual_seed(seed); }
+
+TensorPtr uniform(std::vector<int> shape, float low, float high, Generator &generator) {
   std::vector<float> values(checked_numel(shape));
+  Draws draws(generator);
   for (float &value : values)
-    value = low + (high - low) * unit();
+    value = low + (high - low) * draws.unit();
   return tensor(std::move(shape), std::move(values));
 }
 
-TensorPtr rand(std::vector<int> shape) { return uniform(std::move(shape)); }
+TensorPtr rand(std::vector<int> shape, Generator &generator) {
+  return uniform(std::move(shape), 0.0f, 1.0f, generator);
+}
 
-TensorPtr normal(std::vector<int> shape, float mean, float std) {
+TensorPtr normal(std::vector<int> shape, float mean, float std, Generator &generator) {
   if (!(std >= 0.0f))
     throw std::invalid_argument("normal: std must be nonnegative");
   std::vector<float> values(checked_numel(shape));
   const double two_pi = 6.283185307179586;
+  Draws draws(generator);
   for (float &value : values) {
-    const double radius = std::sqrt(-2.0 * std::log(unit_above_zero()));
-    value = static_cast<float>(mean + std * radius * std::cos(two_pi * unit_above_zero()));
+    const double radius = std::sqrt(-2.0 * std::log(draws.unit_above_zero()));
+    value = static_cast<float>(mean + std * radius * std::cos(two_pi * draws.unit_above_zero()));
   }
   return tensor(std::move(shape), std::move(values));
 }
 
-TensorPtr randn(std::vector<int> shape) { return normal(std::move(shape)); }
+TensorPtr randn(std::vector<int> shape, Generator &generator) {
+  return normal(std::move(shape), 0.0f, 1.0f, generator);
+}
 
-TensorPtr kaiming_uniform(std::vector<int> shape, float a) {
+namespace {
+struct Fans {
+  double in, out;
+};
+
+// torch.nn.init's fans, except that a rank-2 weight is [in, out].
+Fans fans(const char *op, const std::vector<int> &shape) {
   if (shape.size() < 2)
-    throw std::invalid_argument("kaiming_uniform: shape needs at least two "
-                                "dimensions, not " + shape_to_str(shape));
-  long long fan_in = 1;
-  for (size_t d = 0; d + 1 < shape.size(); d++)
-    fan_in *= shape[d];
-  if (fan_in <= 0)
-    throw std::invalid_argument("kaiming_uniform: fan_in must be positive");
-  float bound = std::sqrt(6.0f / ((1.0f + a * a) * static_cast<float>(fan_in)));
-  return uniform(std::move(shape), -bound, bound);
+    throw std::invalid_argument(std::string(op) + ": shape needs at least two dimensions, not " +
+                                shape_to_str(shape));
+  checked_numel(shape);
+  if (shape.size() == 2)
+    return {double(shape[0]), double(shape[1])};
+  double kernel = 1;
+  for (size_t d = 2; d < shape.size(); d++)
+    kernel *= shape[d];
+  return {shape[1] * kernel, shape[0] * kernel};
+}
+
+// fan_in * (1 + a^2) / 2, the variance divisor of torch.nn.init's leaky_relu gain.
+double kaiming_fan(const char *op, const std::vector<int> &shape, float a) {
+  const double fan_in = fans(op, shape).in;
+  if (!(fan_in > 0))
+    throw std::invalid_argument(std::string(op) + ": fan_in must be positive");
+  return fan_in * (1.0 + double(a) * a) / 2.0;
+}
+
+double xavier_fan(const char *op, const std::vector<int> &shape) {
+  const Fans f = fans(op, shape);
+  if (!(f.in + f.out > 0))
+    throw std::invalid_argument(std::string(op) + ": fan_in + fan_out must be positive");
+  return (f.in + f.out) / 2.0;
+}
+} // namespace
+
+TensorPtr kaiming_uniform(std::vector<int> shape, float a, Generator &generator) {
+  const auto bound = static_cast<float>(std::sqrt(3.0 / kaiming_fan("kaiming_uniform", shape, a)));
+  return uniform(std::move(shape), -bound, bound, generator);
+}
+
+TensorPtr kaiming_normal(std::vector<int> shape, float a, Generator &generator) {
+  const auto std = static_cast<float>(std::sqrt(1.0 / kaiming_fan("kaiming_normal", shape, a)));
+  return normal(std::move(shape), 0.0f, std, generator);
+}
+
+TensorPtr xavier_uniform(std::vector<int> shape, float gain, Generator &generator) {
+  const auto bound = static_cast<float>(gain * std::sqrt(3.0 / xavier_fan("xavier_uniform", shape)));
+  return uniform(std::move(shape), -bound, bound, generator);
+}
+
+TensorPtr xavier_normal(std::vector<int> shape, float gain, Generator &generator) {
+  const auto std = static_cast<float>(gain * std::sqrt(1.0 / xavier_fan("xavier_normal", shape)));
+  return normal(std::move(shape), 0.0f, std, generator);
+}
+
+std::int64_t parameter_count(const std::vector<TensorPtr> &parameters) {
+  std::unordered_set<const Tensor *> seen;
+  std::int64_t count = 0;
+  for (const auto &parameter : parameters) {
+    if (!parameter)
+      throw std::invalid_argument("parameter_count: parameter is null");
+    if (seen.insert(parameter.get()).second)
+      count += parameter->numel;
+  }
+  return count;
+}
+
+Batches::Batches(std::vector<TensorPtr> data, std::vector<TensorPtr> batch, bool shuffle,
+                 Generator &generator)
+    : data(std::move(data)), batch(std::move(batch)), shuffle(shuffle), generator(&generator) {
+  if (this->data.empty() || this->data.size() != this->batch.size())
+    throw std::invalid_argument("Batches: needs one batch tensor per dataset, and at least one");
+  for (size_t i = 0; i < this->data.size(); i++) {
+    const auto &d = this->data[i], &b = this->batch[i];
+    if (!d || !b || d->op != Op::ARRAY || b->op != Op::ARRAY || d->shape.empty() ||
+        b->shape.empty())
+      throw std::invalid_argument("Batches: data and batch tensors must be ARRAYs of rank 1 or more");
+    if (d->shape[0] != this->data[0]->shape[0] || b->shape[0] != this->batch[0]->shape[0] ||
+        !std::equal(d->shape.begin() + 1, d->shape.end(), b->shape.begin() + 1, b->shape.end()))
+      throw std::invalid_argument("Batches: dataset " + shape_to_str(d->shape) + " and batch " +
+                                  shape_to_str(b->shape) +
+                                  " must share their trailing shape, every dataset its rows and "
+                                  "every batch its size");
+  }
+  const int rows = this->data[0]->shape[0], size = this->batch[0]->shape[0];
+  if (size <= 0 || rows < size)
+    throw std::invalid_argument("Batches: batch size " + std::to_string(size) +
+                                " must be positive and at most the " + std::to_string(rows) +
+                                " rows");
+  batches = rows / size;
+  order.resize(rows);
+  std::iota(order.begin(), order.end(), 0);
+}
+
+void Batches::next() {
+  if (position == batches)
+    position = 0;
+  if (position == 0 && shuffle) {
+    // Fisher-Yates; the modulo's bias is below rows / 2^64.
+    Draws draws(*generator);
+    for (size_t i = order.size() - 1; i > 0; i--)
+      std::swap(order[i], order[draws.next() % (i + 1)]);
+  }
+  const int size = batch[0]->shape[0];
+  for (size_t i = 0; i < data.size(); i++) {
+    const auto source = data[i]->values();
+    const auto target = batch[i]->values();
+    const size_t row = target.size() / size;
+    for (int r = 0; r < size; r++) {
+      const auto from = source.begin() + order[position * size + r] * row;
+      std::copy(from, from + row, target.begin() + r * row);
+    }
+  }
+  position++;
+}
+
+void gradcheck(const TensorPtr &loss, const std::vector<TensorPtr> &inputs,
+               const CompileOptions &options, float step, float tolerance) {
+  if (!loss || loss->numel != 1)
+    throw std::invalid_argument("gradcheck: loss must have one element");
+  for (const auto &input : inputs)
+    if (!input || input->op != Op::ARRAY)
+      throw std::invalid_argument("gradcheck: inputs must be ARRAY tensors");
+  const auto grads = gradients(loss, inputs);
+  const Kernel kernel = Kernel::compile(loss, options);
+  for (size_t p = 0; p < inputs.size(); p++) {
+    const auto analytic = Kernel::compile(grads[p], options).run();
+    for (size_t i = 0; i < analytic.size(); i++) {
+      const float keep = inputs[p]->values()[i];
+      float up, down;
+      try {
+        inputs[p]->values()[i] = keep + step;
+        up = kernel.run()[0];
+        inputs[p]->values()[i] = keep - step;
+        down = kernel.run()[0];
+      } catch (...) {
+        inputs[p]->values()[i] = keep;
+        throw;
+      }
+      inputs[p]->values()[i] = keep;
+      const float numeric = (up - down) / (2 * step);
+      if (!(std::fabs(numeric - analytic[i]) <= tolerance * std::max(1.0f, std::fabs(numeric))))
+        throw std::runtime_error("gradcheck: input " + std::to_string(p) + " element " +
+                                 std::to_string(i) + ": analytic " +
+                                 std::to_string(analytic[i]) + ", numeric " +
+                                 std::to_string(numeric));
+    }
+  }
 }
 
 TensorPtr log_softmax(const TensorPtr &x, int axis) {
@@ -233,7 +391,7 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
     const float next = values[0] + 1.0f;
     values[0] = next < 0x1p24f ? next : 0.0f;
   };
-  const auto stream = static_cast<std::uint32_t>(generator()() >> 32);
+  const auto stream = static_cast<std::uint32_t>(Draws(default_generator()).next() >> 32);
   const auto dropped = less(stateless_uniform(seed, x->shape, stream), tensor(p));
   return x * where(dropped, tensor(0.0f), tensor(scale));
 }

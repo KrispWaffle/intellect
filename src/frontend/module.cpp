@@ -246,11 +246,6 @@ TensorPtr attention_weights(const TensorPtr &scores) {
   return e / (sum(e, {-1}, true) + all_masked);
 }
 
-// torch.nn.init.xavier_uniform_'s bound for gain 1.
-float xavier_bound(int fan_in, int fan_out) {
-  return static_cast<float>(std::sqrt(6.0 / (fan_in + fan_out)));
-}
-
 // Built from index vectors so the kernel computes it, and no [L, S] tensor is
 // uploaded. Key j is masked from query i where i < j.
 TensorPtr causal_mask(int queries, int keys) {
@@ -262,8 +257,7 @@ TensorPtr causal_mask(int queries, int keys) {
 MultiheadAttention::MultiheadAttention(int embed_dim, int num_heads, float dropout, bool bias, bool batch_first)
     : embed_dim(checked_embed_dim(embed_dim, num_heads, dropout)), num_heads(num_heads), dropout(dropout),
       batch_first(batch_first),
-      in_proj_weight(uniform({3 * embed_dim, embed_dim}, -xavier_bound(embed_dim, 3 * embed_dim),
-                             xavier_bound(embed_dim, 3 * embed_dim))),
+      in_proj_weight(xavier_uniform({3 * embed_dim, embed_dim})),
       in_proj_bias(bias ? zeros({3 * embed_dim}) : nullptr),
       out_proj(std::make_shared<Linear>(embed_dim, embed_dim, bias)) {
   register_parameter("in_proj_weight", in_proj_weight);
