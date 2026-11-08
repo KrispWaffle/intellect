@@ -1,7 +1,7 @@
 // Runs a kernel that intellect's export_webgpu() wrote, in a browser with
-// WebGPU. <name>.json lists the kernel's buffers, stages and named inputs,
-// <name>.wgsl holds one entry point per stage, and <name>.safetensors holds
-// the other inputs' values, float16 where that kept them exact enough.
+// WebGPU. <name>.json lists the kernel's buffers, its stages with each stage's
+// WGSL module, and its named inputs; <name>.safetensors holds the other
+// inputs' values, float16 where that kept them exact enough.
 //
 //   import { loadKernel } from './intellect-webgpu.js';
 //   const kernel = await loadKernel('gpt2');
@@ -81,12 +81,11 @@ function readSafetensors(bytes) {
   return tensors;
 }
 
-// Loads <name>.json, <name>.wgsl and <name>.safetensors relative to the page
+// Loads <name>.json and <name>.safetensors relative to the page
 // (or to options.base) and prepares every pipeline and buffer.
 export async function loadKernel(name, { device, base = location.href, onProgress } = {}) {
   const url = (suffix) => new URL(name + suffix, base).href;
   const meta = await (await fetchChecked(url('.json'))).json();
-  const code = await (await fetchChecked(url('.wgsl'))).text();
   device ??= await requestDevice([meta]);
   const weights = readSafetensors(await download(url('.safetensors'), onProgress));
 
@@ -101,7 +100,6 @@ export async function loadKernel(name, { device, base = location.href, onProgres
     if (!values) throw new Error(`${name}.safetensors has no ${b.weight}`);
     device.queue.writeBuffer(buffers[i], 0, values());
   }
-  const module = device.createShaderModule({ code });
   const perDimension = device.limits.maxComputeWorkgroupsPerDimension;
   const stages = await Promise.all(meta.launches.map(async (launch) => {
     const layout = device.createBindGroupLayout({
@@ -112,7 +110,7 @@ export async function loadKernel(name, { device, base = location.href, onProgres
     });
     const pipeline = await device.createComputePipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      compute: { module, entryPoint: launch.entry },
+      compute: { module: device.createShaderModule({ code: launch.wgsl }), entryPoint: launch.entry },
     });
     const bindGroup = device.createBindGroup({
       layout, entries: launch.buffers.map((buffer, b) => ({ binding: b, resource: { buffer: buffers[buffer] } })),

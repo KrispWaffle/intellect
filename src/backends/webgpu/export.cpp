@@ -148,7 +148,7 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
     meta << (i ? "," : "") << "\n    {\"entry\": " << json::quote(launch.entry_name)
          << ", \"workgroups\": " << launch.grid_x << ", \"buffers\": [";
     for (size_t b = 0; b < stage.size(); ++b) meta << (b ? ", " : "") << physical[stage[b]];
-    meta << "]}";
+    meta << "],\n     \"wgsl\": " << json::quote(launch.source) << "}";
   }
   meta << "\n  ],\n  \"inputs\": {" << inputs.str() << (inputs.tellp() ? "\n  " : "") << "},\n"
        << "  \"output\": {\"buffer\": " << physical.back() << ", \"shape\": " << shape_json(bindings.back().shape)
@@ -181,7 +181,6 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
 
   fs::create_directories(dir);
   const fs::path base = dir / kernel.kernel_name;
-  write(fs::path(base).concat(".wgsl"), kernel.source);
   write(fs::path(base).concat(".json"), meta.str());
   write(fs::path(base).concat(".safetensors"), file);
   write(dir / "intellect-webgpu.js",

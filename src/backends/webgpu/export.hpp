@@ -13,8 +13,8 @@
 std::filesystem::path webgpu_export_directory();
 
 // Writes a WGSL kernel for the browser into dir, creating it if needed:
-//   <kernel_name>.wgsl         its WGSL module
-//   <kernel_name>.json         its buffers, stages, named inputs and output
+//   <kernel_name>.json         its buffers, its stages with each stage's WGSL
+//                              module, its named inputs and its output
 //   <kernel_name>.safetensors  the values of its other inputs, as float16
 //                              unless that overflows or changes an integer
 //   intellect-webgpu.js        the runtime that loads and runs them

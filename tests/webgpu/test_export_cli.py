@@ -69,7 +69,7 @@ def main():
         assert "VIZ=0" in exported.stdout, exported.stdout
         out = root / "out"
         assert {p.name for p in out.iterdir()} == {
-            "scaled.wgsl", "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())
+            "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())
         assert "<title>hello</title>" in (out / "page.html").read_text(encoding="utf-8")
         meta = json.loads((out / "scaled.json").read_text(encoding="utf-8"))
         assert list(meta["inputs"]) == ["x"] and meta["output"]["shape"] == [3], meta

@@ -135,8 +135,7 @@ into a folder:
 
 | File | Contents |
 | --- | --- |
-| `NAME.wgsl` | The WGSL module. |
-| `NAME.json` | Buffers, stages, named inputs, the output, and the limits the kernel needs. |
+| `NAME.json` | Buffers, stages with each stage's WGSL module, named inputs, the output, and the limits the kernel needs. |
 | `NAME.safetensors` | Every other input's current values. |
 | `intellect-webgpu.js` | The browser runtime that loads and runs them. |
 
@@ -159,7 +158,7 @@ folder and copies its files into `-o` only after a successful exit. A program
 that writes nothing fails. `-o DIR` is also accepted after the program's
 arguments. Exporting does not need Dawn or a GPU.
 
-In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the three
+In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the two
 files, requests a device with the adapter's largest limits, and returns an
 object whose `run({input: Float32Array})` resolves to the output:
 

@@ -82,9 +82,8 @@ int main() {
     const auto kernel = generate(out, options);
     export_webgpu(kernel, dir, {{"tokens", tokens}, {"scale", scale}});
 
-    for (const char *file : {"toy.wgsl", "toy.json", "toy.safetensors", "intellect-webgpu.js"})
+    for (const char *file : {"toy.json", "toy.safetensors", "intellect-webgpu.js"})
       check(fs::is_regular_file(dir / file), std::string("exported ") + file);
-    check(read(dir / "toy.wgsl") == kernel.source, "the WGSL is the generated module");
     check(read(dir / "intellect-webgpu.js").find("export async function loadKernel") != std::string::npos,
           "the runtime is the embedded loader");
 
@@ -95,6 +94,7 @@ int main() {
     check(launches.size() == kernel.launches.size(), "one launch per stage");
     for (size_t i = 0; i < launches.size(); ++i) {
       check(member(launches[i], "entry").text == kernel.launches[i].entry_name, "launch entry");
+      check(member(launches[i], "wgsl").text == kernel.launches[i].source, "launch carries its stage's module");
       check(static_cast<std::uint32_t>(member(launches[i], "workgroups").number) == kernel.launches[i].grid_x,
             "launch workgroups");
       const auto &bound = member(launches[i], "buffers").items;
