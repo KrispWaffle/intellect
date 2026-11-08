@@ -1,8 +1,6 @@
 #ifndef WEBGPU_DAWN_HPP
 #define WEBGPU_DAWN_HPP
 
-// The WebGPU C API, loaded from Dawn at run time. Only device.cpp and the
-// WebGPU executor include this header.
 #define WGPU_SKIP_DECLARATIONS
 #include "backends/webgpu/dawn/webgpu.h"
 #include <memory>
@@ -34,16 +32,13 @@ struct Procs {
 #undef INTELLECT_WEBGPU_FIELD
 };
 
-// The loaded procedures. Throws std::runtime_error when Dawn does not load.
 const Procs &procs();
 WGPUInstance instance();
 
 std::string text(WGPUStringView view);
 inline WGPUStringView view(const std::string &s) { return {s.data(), s.size()}; }
-// Blocks until the future's callback has run.
 void wait(WGPUFuture future);
 
-// Owns one reference to a WebGPU object.
 template <class T> class Ref {
 public:
   using Release = void (*)(T);
@@ -77,21 +72,16 @@ struct DeviceState {
   Ref<WGPUQueue> queue;
   // Dawn's C API is not documented as thread-safe; one call sequence at a time.
   std::mutex mutex;
-  std::string lost; // why the device was lost, written by Dawn's callback
+  std::string lost;
 };
 
-// The device for an adapter ordinal, created on first use with the adapter's
-// limits and kept for the life of the process. Throws std::runtime_error.
 std::shared_ptr<DeviceState> device(int ordinal);
 
 void push_scopes(DeviceState &state);
-// Pops the scopes push_scopes pushed; returns the first error, or "".
 std::string pop_scopes(DeviceState &state);
 
-// Runs body between pushed validation, out-of-memory and internal error
-// scopes and throws std::runtime_error naming `what` if any of them caught
-// an error. Call with the device's mutex held.
-template <class F> auto scoped(DeviceState &state, const std::string &what, F &&body) {
+template <class F>
+auto scoped(const std::lock_guard<std::mutex> &, DeviceState &state, const std::string &what, F &&body) {
   push_scopes(state);
   auto fail = [&](const std::string &error) {
     throw std::runtime_error("webgpu: " + what + " failed: " + error);

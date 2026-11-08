@@ -12,10 +12,11 @@ back to the CPU.
 
 ## Install Dawn
 
-intellect is built against the `webgpu.h` of Dawn release
-`v20261016.190333` (`src/backends/webgpu/dawn/webgpu.h`), and loads a
-library built from that release. Dawn's C interface changes between releases,
-so a library from another release can fail to load or misbehave.
+intellect is built against the `webgpu.h` of one Dawn release
+(`src/backends/webgpu/dawn/webgpu.h`), which `webgpu_dawn_release` names and
+`intellect doctor` prints, and loads a library built from that release. Dawn's
+C interface changes between releases, so a library from another release can
+fail to load or misbehave.
 
 On Windows, `scripts/fetch_dawn.py` downloads the release, checks its SHA-256,
 links `webgpu_dawn.dll` from its static library with Visual Studio's linker,
@@ -89,10 +90,13 @@ only and reject a WebGPU device.
 
 ### What a run does
 
-Compiling creates one compute pipeline per stage and allocates every buffer
-once. Scratch buffers whose lifetimes do not overlap share storage. The device
-requests the adapter's largest limits, because some kernels bind more than
-WebGPU's 128 MiB default: GPT-2's 154 MB token embedding table, for example.
+Compiling creates one compute pipeline per stage, each from a module that
+holds only that stage, and allocates every buffer once. Scratch buffers whose
+lifetimes do not overlap share storage: each buffer takes the smallest free
+slot that already fits it. Stable Diffusion's denoising step needs 2.4 GB of
+scratch this way, beside 3.4 GB of weights. The device requests the adapter's
+largest limits, because some kernels bind more than WebGPU's 128 MiB default:
+GPT-2's 154 MB token embedding table, for example.
 
 Each `run()` or `run_into()` uploads every input, dispatches all stages in one
 compute pass, and reads the output back. Inputs are uploaded on every run, as
@@ -104,8 +108,16 @@ on CUDA, so a program can change tensor values between runs.
 point per stage, `kernel_stage_0`, `kernel_stage_1`, and so on. Each entry
 point declares only the buffers its stage binds, in group 0 from binding 0:
 the buffers it reads, in argument order, then the one it writes.
-`GeneratedKernel::launches` gives each stage's buffers and workgroup count.
-Stages use 256 invocations per workgroup, one per output.
+`GeneratedKernel::launches` gives each stage's buffers, workgroup count, and
+`source`, a module with only that stage's entry point and the helper functions
+it calls.
+
+Most stages use 256 invocations per workgroup, one per output. With
+`ScheduleMode::Default`, a reduction of 64 or more contiguous terms instead
+gets one workgroup of 64, 128, or 256 invocations per output
+(`ScheduleKind::WgslTreeReduction`). The invocations read neighboring terms
+and add their partial results in a tree, so a sum rounds differently from the
+sequential loop. `ScheduleMode::Baseline` keeps every stage a scalar loop.
 
 ```sh
 intellect --emit wgsl emit matmul
@@ -183,8 +195,8 @@ reason, and still runs it to check that every output is written.
 
 ## Limits
 
-- Every stage is a scalar loop: one invocation per output, with reductions and
-  matmul inner loops sequential in each invocation.
+- Matmuls and the reductions that stay scalar run their inner loop
+  sequentially in each invocation.
 - A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
   buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
   bytes. Compiling checks both.

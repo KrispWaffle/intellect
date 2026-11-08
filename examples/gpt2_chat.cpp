@@ -26,8 +26,6 @@
 
 namespace
 {
-  // Samples from softmax(logits / temperature) restricted to the top_k most
-  // likely tokens; temperature 0 picks the most likely token.
   int sample(const std::vector<float> &logits, float temperature, int top_k, std::mt19937 &rng)
   {
     std::vector<int> order(logits.size());

@@ -1,5 +1,3 @@
-# WGSL source checks need no Dawn. The hardware test runs the numeric corpus
-# through Dawn and skips with 77 when Dawn or an adapter is missing.
 intellect_add_test_program(intellect_webgpu_source_tests NUMERIC_CASES SOURCES source_tests.cpp)
 intellect_add_test(webgpu.source TIMEOUT 120 LABELS webgpu source unit
     COMMAND intellect_webgpu_source_tests)

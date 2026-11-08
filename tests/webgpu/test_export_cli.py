@@ -64,7 +64,6 @@ def main():
         program.write_text(PROGRAM, encoding="utf-8")
         assert "not exporting" in run(program).stdout, "outside export the folder is empty"
 
-        # -o after the program's arguments; the program still gets its own.
         # A shell's VIZ=1 would make the program serve its trace and never exit.
         exported = run("export", program, "hello", "-o", "out", VIZ="1", VIZ_BROWSER="0")
         assert "VIZ=0" in exported.stdout, exported.stdout
@@ -76,7 +75,6 @@ def main():
         assert list(meta["inputs"]) == ["x"] and meta["output"]["shape"] == [3], meta
         assert not [p for p in root.iterdir() if p.name.startswith(".intellect-export-")], "staging is removed"
 
-        # Re-exporting replaces same-named files and keeps others.
         (out / "notes.txt").write_text("mine", encoding="utf-8")
         run("export", "--output", "out", program, "again")
         assert "<title>again</title>" in (out / "page.html").read_text(encoding="utf-8")

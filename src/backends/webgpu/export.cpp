@@ -23,7 +23,6 @@ namespace {
   throw std::invalid_argument("export_webgpu: " + message);
 }
 
-// Round to nearest even, with overflow to infinity and float16 subnormals.
 std::uint16_t to_half(float value) {
   const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
   const std::uint16_t sign = static_cast<std::uint16_t>((bits >> 16) & 0x8000u);
@@ -44,8 +43,6 @@ float from_half(std::uint16_t half) {
   return sign * std::ldexp(static_cast<float>(fraction + 1024), exponent - 25);
 }
 
-// Float16 loses precision but must not overflow finite values or change
-// integers, such as positions or ids, that the kernel may index with.
 bool fits_half(std::span<const float> values) {
   for (float v : values) {
     if (!std::isfinite(v)) continue;
@@ -101,7 +98,6 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
     names[match->argument_index] = name;
   }
 
-  // Physical buffers: one per input, one per scratch slot, then the output.
   std::vector<cuda_detail::ScratchAccess> accesses;
   for (const auto &launch : kernel.launches)
     accesses.push_back({launch.destination_buffer, launch.output_numel, launch.read_buffers});
@@ -159,13 +155,10 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
        << "},\n  \"limits\": {\"maxStorageBufferBindingSize\": " << largest << ", \"maxBufferSize\": " << largest
        << ", \"maxStorageBuffersPerShaderStage\": " << per_stage << "}\n}\n";
 
-  // Float32 tensors first, so every tensor's data stays aligned to its type.
-  std::vector<std::pair<size_t, bool>> tensors; // argument index, float16
-  for (size_t i : weights) tensors.push_back({i, fits_half(values(bindings[i]))});
-  std::stable_partition(tensors.begin(), tensors.end(), [](const auto &t) { return !t.second; });
   std::string header = "{", data;
-  for (const auto &[i, half] : tensors) {
+  for (size_t i : weights) {
     const auto v = values(bindings[i]);
+    const bool half = fits_half(v);
     const size_t begin = data.size();
     if (half)
       for (float x : v) {

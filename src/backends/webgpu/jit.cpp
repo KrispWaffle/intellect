@@ -49,12 +49,9 @@ struct Stage {
 struct WebGpuKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<DeviceState> state;
-  // One buffer per input and per scratch slot, then the output; readback is
-  // the mappable copy of the output.
   std::vector<Ref<WGPUBuffer>> owned;
-  std::vector<WGPUBuffer> binding_buffers; // per binding, borrowed from owned
+  std::vector<WGPUBuffer> binding_buffers;
   Ref<WGPUBuffer> readback;
-  Ref<WGPUShaderModule> module;
   std::vector<Stage> stages;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
@@ -95,7 +92,6 @@ struct WebGpuKernel::Impl {
         binding_buffers[b.argument_index] = slots[*slot];
         continue;
       }
-      // Inputs, the output, and empty scratch, which stages may still bind.
       const WGPUBufferUsage usage = b.role == BufferRole::Input  ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst
                                     : b.role == BufferRole::Output ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc
                                                                    : WGPUBufferUsage_Storage;
@@ -108,12 +104,6 @@ struct WebGpuKernel::Impl {
   void build_pipelines() {
     const Procs &p = procs();
     const WGPUDevice device = state->device.get();
-    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = view(kernel.source);
-    WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_descriptor.nextInChain = &wgsl.chain;
-    module = Ref<WGPUShaderModule>(p.DeviceCreateShaderModule(device, &module_descriptor),
-                                   p.ShaderModuleRelease);
     const std::uint32_t max_x = state->limits.maxComputeWorkgroupsPerDimension;
     for (const auto &launch : kernel.launches) {
       Stage stage;
@@ -145,6 +135,12 @@ struct WebGpuKernel::Impl {
         pipeline_layout_descriptor.bindGroupLayouts = layouts;
         Ref<WGPUPipelineLayout> pipeline_layout(
             p.DeviceCreatePipelineLayout(device, &pipeline_layout_descriptor), p.PipelineLayoutRelease);
+        WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+        wgsl.code = view(launch.source);
+        WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        module_descriptor.nextInChain = &wgsl.chain;
+        Ref<WGPUShaderModule> module(p.DeviceCreateShaderModule(device, &module_descriptor),
+                                     p.ShaderModuleRelease);
         WGPUComputePipelineDescriptor pipeline_descriptor = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         pipeline_descriptor.layout = pipeline_layout.get();
         pipeline_descriptor.compute.module = module.get();
@@ -207,7 +203,7 @@ WebGpuKernel WebGpuKernel::compile(GeneratedKernel kernel, const WebGpuOptions &
   impl->check_limits();
   {
     std::lock_guard lock(impl->state->mutex);
-    scoped(*impl->state, "compiling " + impl->kernel.kernel_name, [&] {
+    scoped(lock, *impl->state, "compiling " + impl->kernel.kernel_name, [&] {
       impl->allocate();
       impl->build_pipelines();
     });
@@ -255,7 +251,7 @@ void WebGpuKernel::run_into(std::span<float> output) const {
   const Procs &p = procs();
   DeviceState &state = *k.state;
   std::lock_guard lock(state.mutex);
-  scoped(state, "running " + k.kernel.kernel_name, [&] {
+  scoped(lock, state, "running " + k.kernel.kernel_name, [&] {
     for (const auto &b : bindings)
       if (b.role == BufferRole::Input && b.numel)
         p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[b.argument_index], 0,

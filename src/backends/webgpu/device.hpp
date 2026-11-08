@@ -15,13 +15,13 @@ inline constexpr const char *webgpu_dawn_release = "v20261016.190333";
 struct WebGpuLibrary {
   bool loaded = false;
   std::string path;  // the loaded file, or what was searched for
-  std::string error; // why it did not load
+  std::string error;
 };
 // Loads Dawn on first use. Never throws.
 WebGpuLibrary webgpu_library();
 
 struct WebGpuAdapter {
-  std::string name;    // "NVIDIA GeForce RTX 5070"
+  std::string name;
   std::string vendor;
   std::string backend; // "D3D12", "Vulkan" or "Metal"
   std::string type;    // "discrete GPU", "integrated GPU", "CPU" or "unknown"

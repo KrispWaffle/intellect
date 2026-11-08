@@ -99,9 +99,19 @@ ScratchAllocationPlan plan_scratch(std::span<const BufferBinding> bindings,
   } else {
     std::vector<size_t> last_reads;
     for (const auto &life : lifetimes(bindings, *accesses)) {
-      size_t slot = 0;
-      while (slot < last_reads.size() && !(last_reads[slot] < life.producer))
-        ++slot;
+      // Best fit: the smallest free slot that already holds the buffer, else
+      // the largest free slot, which grows least. First fit grew every early
+      // slot to the largest buffer it ever held.
+      size_t slot = last_reads.size();
+      for (size_t s = 0; s < last_reads.size(); ++s) {
+        if (!(last_reads[s] < life.producer)) continue;
+        const bool fits = plan.slot_bytes[s] >= life.byte_size;
+        if (slot == last_reads.size()) { slot = s; continue; }
+        const bool best_fits = plan.slot_bytes[slot] >= life.byte_size;
+        if (fits ? !best_fits || plan.slot_bytes[s] < plan.slot_bytes[slot]
+                 : !best_fits && plan.slot_bytes[s] > plan.slot_bytes[slot])
+          slot = s;
+      }
       if (slot == last_reads.size()) {
         last_reads.push_back(life.last_read);
         plan.slot_bytes.push_back(life.byte_size);

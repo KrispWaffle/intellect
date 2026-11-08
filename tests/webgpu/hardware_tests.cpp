@@ -13,8 +13,7 @@
 
 // WGSL does not promise correctly rounded arithmetic: division may be off by
 // 2.5 ulp and exp, log, sin and the other builtins by more, so results are
-// compared with a tolerance instead of bit for bit. Infinities must keep
-// their sign and NaN must stay NaN.
+// compared with a tolerance instead of bit for bit.
 static std::string mismatch(const std::vector<float> &got, const std::vector<float> &want,
                             float relative) {
   if (got.size() != want.size())
@@ -32,9 +31,6 @@ static std::string mismatch(const std::vector<float> &got, const std::vector<flo
   return {};
 }
 
-// Cases whose WebGPU results differ from the host reference for a documented
-// reason (docs/webgpu.md#numerical-behavior). They still run, but their
-// values are not compared.
 static const std::map<std::string, std::string> documented_differences{
     {"log_specials", "subnormal inputs flush to zero"},
     {"abs_grad", "subnormal inputs flush to zero"},
@@ -108,8 +104,6 @@ static void computed_constants() {
   }
 }
 
-// The documented trig range: within 4 ulp of the double-precision result for
-// |x| <= 1e5, signed zero kept, and bounded beyond it.
 static void trig_range() {
   std::vector<float> x;
   for (int i = -200000; i <= 200000; ++i) x.push_back(static_cast<float>(i) * 0.5f);
@@ -138,6 +132,66 @@ static void trig_range() {
   }
 }
 
+// Workgroup tree reductions: rows not a multiple of the workgroup, NaN and
+// -inf in min/max, fused prologues and epilogues, and several axes. Sums
+// reassociate, so they must land within float32 rounding of the exact sum.
+static void tree_reductions() {
+  HostRandom rng(7);
+  using K = ReduceKind;
+  struct Case {
+    const char *name;
+    std::vector<int> shape;
+    K kind;
+    std::vector<int> axes;
+  };
+  const Case cases[] = {
+      {"row sum", {7, 1000}, K::Sum, {1}},       {"row mean", {3, 4097}, K::Mean, {1}},
+      {"row max", {5, 777}, K::Max, {1}},        {"row min", {5, 777}, K::Min, {1}},
+      {"two-axis sum", {4, 33, 65}, K::Sum, {1, 2}}, {"full sum", {100000}, K::Sum, {0}},
+  };
+  for (const auto &c : cases) {
+    auto host = host_random(rng, c.shape);
+    if (c.kind == K::Max || c.kind == K::Min) {
+      host.values[3] = std::numeric_limits<float>::quiet_NaN();     // row 0 is NaN
+      host.values[777 + 5] = -std::numeric_limits<float>::infinity();
+    }
+    auto x = std::make_shared<Tensor>(host.shape, host.values);
+    for (int variant = 0; variant < 2; ++variant) {
+      // Variant 1 fuses a prologue and an epilogue: sqrt(|reduce(x * x)| + 1).
+      auto input = variant ? x * x : x;
+      auto out = reduce(input, c.kind, c.axes);
+      if (variant) out = sqrt(abs(out) + tensor(1.0f));
+      CompileOptions options{Device::webgpu()};
+      options.graph = GraphCompileOptions{};
+      options.graph->schedule = ScheduleMode::Default;
+      auto kernel = Kernel::compile(out, options);
+      const std::string name = std::string(c.name) + (variant ? " with prologue and epilogue" : "");
+      check(kernel.generated().launches.at(0).schedule.kind == ScheduleKind::WgslTreeReduction,
+            name + " uses a tree");
+      auto squared = host;
+      if (variant) for (float &v : squared.values) v = v * v;
+      auto want = host_reduce(squared, c.kind, c.axes, false);
+      const auto got = run_poisoned(kernel, name);
+      // The magnitude bound for a reassociated sum: n ulp of the sum of |terms|.
+      auto magnitude = squared;
+      for (float &v : magnitude.values) v = std::fabs(v);
+      const auto bound = host_reduce(magnitude, K::Sum, c.axes, false);
+      const double terms = double(host.values.size()) / want.values.size();
+      for (size_t i = 0; i < got.size(); ++i) {
+        double w = want.values[i];
+        if (variant) w = std::sqrt(std::fabs(w) + 1.0);
+        const std::string at = name + " output " + std::to_string(i) + ": " + std::to_string(got[i]) +
+                               " vs " + std::to_string(w);
+        if (std::isnan(w)) check(std::isnan(got[i]), at);
+        else if (std::isinf(w)) check(got[i] == static_cast<float>(w), at);
+        else if (c.kind == K::Max || c.kind == K::Min)
+          check(variant ? std::fabs(got[i] - w) <= 4e-7 * std::fabs(w) : got[i] == static_cast<float>(w), at);
+        else check(std::fabs(got[i] - w) <= 1e-6 * terms * bound.values[i] + 1e-6, at);
+      }
+    }
+  }
+}
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const bool report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
@@ -150,6 +204,7 @@ int main(int argc, char **argv) {
     numeric_corpus(report);
     computed_constants();
     trig_range();
+    tree_reductions();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

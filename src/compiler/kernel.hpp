@@ -42,6 +42,10 @@ struct KernelLaunch {
   std::vector<int> lhs_shape;
   std::vector<int> rhs_shape;
   std::uint32_t shared_bytes = 0;
+  // WGSL: a module with only this stage's entry point and the helpers it
+  // calls. Compiling a pipeline from the whole kernel's module processes
+  // every stage again, which made pipeline creation quadratic.
+  std::string source;
 };
 
 // Name of stage k of a kernel: its C range function or CUDA entry, or the

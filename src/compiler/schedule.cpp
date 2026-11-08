@@ -492,6 +492,29 @@ bool contiguous_reduction(const IOp &reduce) {
   return true;
 }
 
+// One invocation per output reads a contiguous row with a stride between
+// neighbors, which defeats coalescing; a workgroup per output reads the row's
+// terms side by side. Strided reductions keep scalar loops, whose neighboring
+// outputs already read neighboring addresses.
+StageSchedule select_wgsl_reduction(const StagePlan &stage, std::string &reason) {
+  const auto &reduce = *stage.compute;
+  const std::uint64_t count = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
+  if (!checked_numel(stage.value->shape) || count < 64) {
+    reason = "reduction below WGSL tree threshold";
+    return {};
+  }
+  if (!contiguous_reduction(reduce)) {
+    reason = "strided reduction keeps coalesced scalar loads";
+    return {};
+  }
+  // At least 16 terms per invocation.
+  int threads = 64;
+  while (threads < 256 && std::uint64_t(threads) * 32 <= count)
+    threads *= 2;
+  reason = "WGSL workgroup tree reduction";
+  return {ScheduleKind::WgslTreeReduction, 0, 0, 0, 1, threads, 0};
+}
+
 StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
                                 std::string &reason) {
   const auto &reduce = *stage.compute;
@@ -733,12 +756,14 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
   }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
     return select_reduction(stage, mode, reason);
+  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::WGSL)
+    return select_wgsl_reduction(stage, reason);
   if (stage.compute && has_axis(stage.compute->op)) {
     reason = "scalar gather or scatter stage";
     return {};
   }
   if (backend == genType::WGSL) {
-    reason = "WGSL renders scalar stages";
+    reason = "WGSL renders other stages as scalar loops";
     return {};
   }
   if (!stage.compute || stage.compute->op != Op::MATMUL) {
@@ -835,6 +860,18 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
 }
 
 void validate_schedule(const StagePlan &stage, genType backend) {
+  if (stage.schedule.kind == ScheduleKind::WgslTreeReduction) {
+    const auto &s = stage.schedule;
+    if (backend != genType::WGSL)
+      throw std::invalid_argument("WGSL tree reduction needs the WGSL backend");
+    if (s.reduction_chunk < 64 || s.reduction_chunk > 256 || (s.reduction_chunk & (s.reduction_chunk - 1)) ||
+        s.output_block != 1 || s.reduction_blocks)
+      throw std::invalid_argument("unsupported WGSL tree reduction workgroup");
+    validate_blocked(stage, "WGSL tree reduction", true);
+    if (stage.compute->op != Op::REDUCE)
+      throw std::invalid_argument("WGSL tree reduction schedule needs a reduction stage");
+    return;
+  }
   const auto &s = stage.schedule;
   if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
     throw std::invalid_argument("only CUDA tree reductions split across blocks");
@@ -1373,6 +1410,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
           stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
+          stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
         throw std::invalid_argument("reduction prologue needs a scalar, staged or CUDA tree schedule");
     }
@@ -1404,6 +1442,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_row";
   case ScheduleKind::CudaTreeRow:
     return "cuda_tree_row";
+  case ScheduleKind::WgslTreeReduction:
+    return "wgsl_tree_reduction";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

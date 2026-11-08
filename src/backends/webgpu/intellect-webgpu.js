@@ -34,7 +34,6 @@ async function fetchChecked(url) {
   return response;
 }
 
-// The whole response body, reporting (received, total) bytes as it arrives.
 async function download(url, onProgress) {
   const response = await fetchChecked(url);
   const total = Number(response.headers.get('Content-Length')) || 0;
@@ -66,7 +65,6 @@ function widenHalf(halves) {
   return out;
 }
 
-// Tensor name -> Float32Array view of a safetensors file.
 function readSafetensors(bytes) {
   const length = Number(new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true));
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));

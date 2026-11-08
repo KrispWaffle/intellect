@@ -1,17 +1,11 @@
-// GPT-2's byte-level BPE, ported from examples/gpt2.hpp so the page splits
-// text exactly as the C++ example does: it works on UTF-8 bytes and counts
-// every non-ASCII byte as a letter.
-
 const CONTRACTIONS = ["'s", "'t", "'re", "'ve", "'m", "'ll", "'d"].map((c) => new TextEncoder().encode(c));
 const isSpace = (c) => c === 32 || (c >= 9 && c <= 13);
 const isDigit = (c) => c >= 48 && c <= 57;
-const isLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 0x80;
-const isOther = (c) => !isSpace(c) && !isLetter(c) && !isDigit(c);
+const isLetterOrNonAscii = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 0x80;
+const isOther = (c) => !isSpace(c) && !isLetterOrNonAscii(c) && !isDigit(c);
 
 export class Tokenizer {
   constructor(vocab, merges) {
-    // Each byte maps to one printable character: printable Latin-1 bytes to
-    // themselves, the rest to 256, 257, ... in byte order.
     this.byteSymbol = [];
     this.symbolByte = new Map();
     for (let b = 0, next = 256; b < 256; b++) {
@@ -44,7 +38,7 @@ export class Tokenizer {
       if (!end) {
         const j = i + (s[i] === 32 && i + 1 < s.length ? 1 : 0);
         const c = s[j];
-        if (isLetter(c)) end = run(j, isLetter);
+        if (isLetterOrNonAscii(c)) end = run(j, isLetterOrNonAscii);
         else if (isDigit(c)) end = run(j, isDigit);
         else if (!isSpace(c)) end = run(j, isOther);
         else {
@@ -71,7 +65,6 @@ export class Tokenizer {
         if (r !== undefined && r < best) { best = r; at = i; }
       }
       if (best === Infinity) break;
-      // Merge every occurrence of the best pair, left to right.
       const [first, second] = [parts[at], parts[at + 1]];
       const merged = [];
       for (let i = 0; i < parts.length; i++) {

@@ -52,8 +52,6 @@ intellect_add_test(execution.list_files TIMEOUT 120 LABELS execution cli
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_files.py"
         --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
         --scratch "${list_work}/files")
-# Discovery and native probes run everywhere with the GPU and Dawn hidden, so
-# they need no GPU lock; execution.list_devices.cuda probes real devices.
 intellect_add_test(execution.list_devices TIMEOUT 180 LABELS execution cli jit
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_list_devices.py"
         --cli "$<TARGET_FILE:intellect>" --scratch "${list_work}/devices"

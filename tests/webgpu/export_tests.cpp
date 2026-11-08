@@ -72,14 +72,12 @@ int main() {
   try {
     const fs::path dir = fs::temp_directory_path() / ("intellect-export-test-" + std::to_string(std::rand()));
     const float inf = std::numeric_limits<float>::infinity();
-    // Weights that float16 holds exactly or rounds, one with an integer it
-    // cannot hold and one that overflows it, plus two runtime inputs.
     auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
-    auto ids = tensor({2}, {4097.0f, 1.0f});
-    auto big = tensor({2}, {1e5f, -1.0f});
+    auto unrepresentable_integer = tensor({2}, {4097.0f, 1.0f});
+    auto float16_overflow = tensor({2}, {1e5f, -1.0f});
     auto tokens = tensor({8}, {0, 1, 2, 3, 4, 5, 6, 7});
     auto scale = tensor({1}, {2.0f});
-    auto out = (weights + tokens) * scale + sum(ids) + sum(big);
+    auto out = (weights + tokens) * scale + sum(unrepresentable_integer) + sum(float16_overflow);
     GenerateOptions options{genType::WGSL, "toy"};
     const auto kernel = generate(out, options);
     export_webgpu(kernel, dir, {{"tokens", tokens}, {"scale", scale}});

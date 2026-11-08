@@ -946,7 +946,6 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   if (fs::exists(destination) && !fs::is_directory(destination))
     throw UsageError("--output " + output.string() + " is not a directory");
   fs::create_directories(destination.parent_path());
-  // A failed or empty export leaves the destination as it was.
   ScratchDirectory staging(destination.parent_path(), ".intellect-export-");
   env["INTELLECT_EXPORT_DIR"] = staging.path.string();
   // An inherited VIZ=1 would make the program serve its trace at exit and

@@ -26,8 +26,6 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Keep in sync with webgpu_dawn_release in src/backends/webgpu/device.hpp and
-# the vendored src/backends/webgpu/dawn/webgpu.h.
 RELEASE = "v20261016.190333"
 COMMIT = "67d4d6e64b0755d638f76549794692badfdbc8ab"
 ARCHIVE = f"Dawn-{COMMIT}-windows-latest-Release.tar.gz"
@@ -98,7 +96,6 @@ def vcvars():
 
 
 def shader_compiler():
-    """dxcompiler.dll and dxil.dll from the newest Windows SDK."""
     kits = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Windows Kits", "10", "bin")
     for version in sorted((p for p in kits.glob("10.*") if p.is_dir()), reverse=True):
         x64 = version / "x64"
@@ -107,11 +104,21 @@ def shader_compiler():
     sys.exit("fetch_dawn: no Windows SDK with dxcompiler.dll and dxil.dll was found")
 
 
+def check_release():
+    """RELEASE must be the release intellect's vendored webgpu.h came from."""
+    header = (ROOT / "src" / "backends" / "webgpu" / "device.hpp").read_text(encoding="utf-8")
+    pinned = re.search(r'webgpu_dawn_release = "([^"]+)"', header)
+    if not pinned or pinned.group(1) != RELEASE:
+        sys.exit(f"fetch_dawn: device.hpp pins Dawn {pinned and pinned.group(1)} but this script fetches "
+                 f"{RELEASE}; update RELEASE, COMMIT and SHA256 together")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--output", type=Path, default=ROOT / "build" / "dawn",
                         help="directory for webgpu_dawn.dll (default: build/dawn)")
     args = parser.parse_args()
+    check_release()
     if sys.platform != "win32":
         sys.exit(__doc__.split("\n\n")[2])
     output = args.output.resolve()

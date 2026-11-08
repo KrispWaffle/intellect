@@ -26,9 +26,11 @@ struct BufferDescriptor {
 enum class ScheduleMode { Baseline, Default, Fast };
 // CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
 // on one thread in index order; CudaTreeRow sums across the block, as
-// CudaTreeReduction does.
+// CudaTreeReduction does. WgslTreeReduction gives each output one workgroup
+// of reduction_chunk invocations that stride its terms and combine them in a
+// tree, reassociating sums.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
-                          CudaTreeReduction, CudaRow, CudaTreeRow };
+                          CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction };
 
 inline bool is_row_kind(ScheduleKind kind) {
   return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;
