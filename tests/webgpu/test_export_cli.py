@@ -10,6 +10,7 @@ import tempfile
 
 PROGRAM = r"""
 #include "intellect.hpp"
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -22,6 +23,7 @@ int main(int argc, char **argv) {
     std::cout << "not exporting\n";
     return 0;
   }
+  std::cout << "VIZ=" << std::getenv("VIZ") << "\n";
   if (argc > 1 && std::strcmp(argv[1], "--skip") == 0) return 0;
   export_webgpu(generate(x * w, {genType::WGSL, "scaled"}), out, {{"x", x}});
   std::ofstream(out / "page.html") << "<!doctype html><title>" << (argc > 1 ? argv[1] : "") << "</title>\n";
@@ -51,9 +53,9 @@ def main():
                            if key.upper() not in ("INCLUDE", "LIB", "LIBPATH")
                            and not key.upper().startswith("VSCMD_")}
 
-        def run(*tail, code=0):
+        def run(*tail, code=0, **env):
             result = subprocess.run([args.cli, "--config", str(args.config), "--cache-dir", str(root / "cache"),
-                                     *map(str, tail)], cwd=root, env=environment,
+                                     *map(str, tail)], cwd=root, env=dict(environment, **env),
                                     capture_output=True, text=True, timeout=600)
             assert result.returncode == code, (tail, result.returncode, result.stdout, result.stderr)
             return result
@@ -63,7 +65,9 @@ def main():
         assert "not exporting" in run(program).stdout, "outside export the folder is empty"
 
         # -o after the program's arguments; the program still gets its own.
-        run("export", program, "hello", "-o", "out")
+        # A shell's VIZ=1 would make the program serve its trace and never exit.
+        exported = run("export", program, "hello", "-o", "out", VIZ="1", VIZ_BROWSER="0")
+        assert "VIZ=0" in exported.stdout, exported.stdout
         out = root / "out"
         assert {p.name for p in out.iterdir()} == {
             "scaled.wgsl", "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())

@@ -949,6 +949,9 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   // A failed or empty export leaves the destination as it was.
   ScratchDirectory staging(destination.parent_path(), ".intellect-export-");
   env["INTELLECT_EXPORT_DIR"] = staging.path.string();
+  // An inherited VIZ=1 would make the program serve its trace at exit and
+  // never return.
+  env["VIZ"] = "0";
   std::vector<std::string> args{built.executable.string()};
   args.insert(args.end(), tail.begin(), tail.end());
   const auto status = cli_process::run(args, cli_process::Output::Inherit, &env).status;
