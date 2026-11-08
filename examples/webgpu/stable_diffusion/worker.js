@@ -70,14 +70,13 @@ async function generate({ prompt, steps, seed, guidance }) {
   context.set(conditioned, empty.length);
 
   // Scaled-linear betas from 0.00085 to 0.012 over 1000 steps, sampled at
-  // 1, 1 + 1000 / steps, ... as stable_diffusion.cpp does.
+  // steps timesteps 1, 1 + 1000 / steps, ... as stable_diffusion.cpp does.
   const cumulative = [];
   for (let i = 0, product = 1; i < 1000; i++) {
     const beta = (Math.sqrt(0.00085) + (Math.sqrt(0.012) - Math.sqrt(0.00085)) * i / 999) ** 2;
     cumulative.push(product *= 1 - beta);
   }
-  const timesteps = [];
-  for (let t = 1; t < 1000; t += Math.floor(1000 / steps)) timesteps.push(t);
+  const timesteps = Array.from({ length: steps }, (_, i) => 1 + i * Math.floor(1000 / steps));
 
   let latent = noise(seed, 4 * 64 * 64);
   for (let i = timesteps.length - 1; i >= 0; i--) {

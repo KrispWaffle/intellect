@@ -582,7 +582,7 @@ int main(int argc, char **argv)
         fs::copy_file(dir / "tokenizer" / file, out / file, fs::copy_options::overwrite_existing);
       return 0;
     }
-    if (dir.empty() || prompt.empty() || steps < 1 || steps > 1000)
+    if (dir.empty() || prompt.empty() || steps < 1 || steps > 999)
       throw std::runtime_error(usage);
 
     auto compile = [&](const T &expression, const char *name) {
@@ -637,7 +637,7 @@ int main(int argc, char **argv)
       auto step = compile(graph, "diffusor");
 
       // Scaled-linear betas from 0.00085 to 0.012 over 1000 steps, sampled at
-      // 1, 1 + 1000 / steps, ... as tinygrad's example does.
+      // steps timesteps 1, 1 + 1000 / steps, ..., the last at most 999.
       std::vector<double> cumulative(1000);
       double product = 1;
       for (int i = 0; i < 1000; ++i)
@@ -646,8 +646,8 @@ int main(int argc, char **argv)
         cumulative[i] = product *= 1 - beta;
       }
       std::vector<int> timesteps;
-      for (int t = 1; t < 1000; t += 1000 / steps)
-        timesteps.push_back(t);
+      for (int i = 0; i < steps; ++i)
+        timesteps.push_back(1 + i * (1000 / steps));
       for (int i = int(timesteps.size()) - 1; i >= 0; --i)
       {
         const auto start = std::chrono::steady_clock::now();
