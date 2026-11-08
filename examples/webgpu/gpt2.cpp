@@ -97,7 +97,6 @@ int main(int argc, char **argv)
       throw std::runtime_error("vocab.json and model.safetensors disagree on the vocabulary size");
 
     CompileOptions options{device};
-    // Default matches Baseline bit for bit and adds tiled matmuls and row groups.
     options.graph = GraphCompileOptions{};
     options.graph->schedule = ScheduleMode::Default;
     const char *target = device.kind() == Device::Kind::CUDA     ? "CUDA"
@@ -135,7 +134,6 @@ int main(int argc, char **argv)
         std::string name = printable(tokenizer.decode(id));
         char percent[16];
         std::snprintf(percent, sizeof percent, "%7.3f%%", 100.0 * p[id]);
-        // Bars are relative to the most likely token.
         std::cout << "  " << percent << "  " << name << std::string(std::max(1, 16 - int(name.size())), ' ')
                   << std::string(size_t(std::lround(30 * p[id] / p[order[0]])), '#') << '\n';
       }
@@ -146,8 +144,6 @@ int main(int argc, char **argv)
       show(prompt);
     else
     {
-      // An empty line quits, so the program exits normally and VIZ=1 or
-      // `intellect --viz` can show the trace; Ctrl+C would kill it first.
       std::cout << "Type a prompt and press Enter; an empty line quits.\n> " << std::flush;
       for (std::string line; std::getline(std::cin, line); std::cout << "> " << std::flush)
       {

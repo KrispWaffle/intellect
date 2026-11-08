@@ -1,6 +1,12 @@
 find_package(Threads REQUIRED)
-foreach(example simple basic basic_jit backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench cuda_matmul_bench schedule transformer gpt2 gpt2_chat)
+foreach(example simple basic basic_jit backends ir emit_program emit_matmul jit matmul_bench cuda cuda_bench cuda_matmul_bench schedule transformer)
     add_executable(example_${example} ${example}.cpp)
+    target_link_libraries(example_${example} PRIVATE intellect::intellect)
+    set_target_properties(example_${example} PROPERTIES
+        OUTPUT_NAME ${example} CXX_EXTENSIONS OFF)
+endforeach()
+foreach(example gpt2 gpt2_chat stable_diffusion)
+    add_executable(example_${example} webgpu/${example}.cpp)
     target_link_libraries(example_${example} PRIVATE intellect::intellect)
     set_target_properties(example_${example} PROPERTIES
         OUTPUT_NAME ${example} CXX_EXTENSIONS OFF)

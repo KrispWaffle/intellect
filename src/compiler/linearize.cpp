@@ -967,7 +967,10 @@ void Linearizer::lower(const KernelPlan &plan,
                                    stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
                                    is_row_kind(stage.schedule.kind);
                           });
-  validate_plan(plan, cuda ? genType::CUDA : genType::C);
+  bool wgsl = std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
+    return stage.schedule.kind == ScheduleKind::WgslTreeReduction;
+  });
+  validate_plan(plan, wgsl ? genType::WGSL : cuda ? genType::CUDA : genType::C);
   lowered_plan = {};
   lowered_iops.clear();
   lowered_sources.clear();

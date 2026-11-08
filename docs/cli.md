@@ -418,7 +418,7 @@ setting, the CLI reports the limit instead of a missing file.
 ## Export for the browser
 
 ```sh
-intellect export examples/gpt2_chat.cpp path/to/gpt2 -o gpt2-chat
+intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/out/gpt2-chat
 ```
 
 `export` runs a program with `main()` in a fresh folder that the program reads

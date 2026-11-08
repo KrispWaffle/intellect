@@ -53,7 +53,6 @@ static std::string device_name(Device device) {
   return "unknown device";
 }
 
-// The only backend a GPU device runs; the CPU also runs LLVM and assembly.
 Backend default_backend(Device device) {
   switch (device.kind()) {
   case Device::Kind::CUDA:

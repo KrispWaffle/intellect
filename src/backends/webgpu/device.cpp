@@ -50,8 +50,6 @@ std::string narrow(const std::wstring &wide) {
 }
 #endif
 
-// The library stays loaded for the life of the process: kernels and devices
-// may still be released during static destruction.
 Loaded load() {
   Loaded loaded;
   WebGpuLibrary &library = loaded.library;
@@ -59,9 +57,7 @@ Loaded load() {
   const std::string request = configured && *configured ? configured : library_name;
   library.path = request;
 #ifdef _WIN32
-  // A full path also lets the loader find Dawn's DXC DLLs beside it.
-  HMODULE handle = LoadLibraryExW(widen(request).c_str(), nullptr,
-                                  configured && *configured ? LOAD_WITH_ALTERED_SEARCH_PATH : 0);
+  HMODULE handle = LoadLibraryExW(widen(request).c_str(), nullptr, 0);
   if (!handle) {
     library.error = "cannot load " + request + " (Windows error " +
                     std::to_string(GetLastError()) + ")";
@@ -184,8 +180,6 @@ Adapter request_adapter(WGPUPowerPreference preference) {
   return adapter;
 }
 
-// Ordinal 0 is the high-performance adapter; 1 is the low-power one when it
-// is a different device.
 std::vector<Adapter> request_adapters() {
   std::vector<Adapter> adapters;
   for (auto preference : {WGPUPowerPreference_HighPerformance, WGPUPowerPreference_LowPower}) {
@@ -257,7 +251,6 @@ std::string pop_scopes(DeviceState &state) {
 
 std::shared_ptr<DeviceState> device(int ordinal) {
   static std::mutex mutex;
-  // Never destroyed: kernels in static storage may outlive a static map.
   static auto *devices = new std::map<int, std::shared_ptr<DeviceState>>;
   std::lock_guard lock(mutex);
   if (auto it = devices->find(ordinal); it != devices->end()) return it->second;
@@ -270,8 +263,8 @@ std::shared_ptr<DeviceState> device(int ordinal) {
   auto state = std::make_shared<DeviceState>();
   state->ordinal = ordinal;
   state->name = adapter.info.name;
-  // Ask for everything the adapter offers: GPT-2's embedding table and Stable
-  // Diffusion's attention need bindings above the 128 MiB default.
+  // Without requiredLimits a device gets WebGPU's default limits, such as
+  // 128 MiB per storage binding.
   p.AdapterGetLimits(adapter.handle.get(), &state->limits);
   state->limits.nextInChain = nullptr;
   WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;

@@ -13,8 +13,7 @@
 
 // WGSL does not promise correctly rounded arithmetic: division may be off by
 // 2.5 ulp and exp, log, sin and the other builtins by more, so results are
-// compared with a tolerance instead of bit for bit. Infinities must keep
-// their sign and NaN must stay NaN.
+// compared with a tolerance instead of bit for bit.
 static std::string mismatch(const std::vector<float> &got, const std::vector<float> &want,
                             float relative) {
   if (got.size() != want.size())
@@ -33,22 +32,58 @@ static std::string mismatch(const std::vector<float> &got, const std::vector<flo
 }
 
 // Cases whose WebGPU results differ from the host reference for a documented
-// reason (docs/webgpu.md#numerical-behavior). They still run, but their
-// values are not compared.
-static const std::map<std::string, std::string> documented_differences{
-    {"log_specials", "subnormal inputs flush to zero"},
-    {"abs_grad", "subnormal inputs flush to zero"},
-    {"clamp_grad_zero_bound", "subnormal inputs flush to zero"},
-    {"leaky_relu_grad", "subnormal inputs flush to zero"},
-    {"leaky_relu_zero_slope_grad", "subnormal inputs flush to zero"},
-    {"tanh_relative_error_near_zero", "subnormal inputs flush to zero"},
-    {"sin_relative_error_near_zero", "subnormal inputs flush to zero"},
-    {"sin_specials", "sin and cos arguments beyond 1e5"},
-    {"cos_specials", "sin and cos arguments beyond 1e5"},
-    {"sin_grad", "sin and cos arguments beyond 1e5"},
-    {"cos_grad", "sin and cos arguments beyond 1e5"},
-    {"composed_batched_attention_like", "fused multiply-adds change a division by a cancelling sum"},
+// reason (docs/webgpu.md#numerical-behavior), each compared under that
+// reason's condition instead.
+enum class Difference {
+  FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
+  TrigRange,       // every output except those of first inputs beyond 1e5
+  Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
+  AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN
 };
+static const std::map<std::string, Difference> documented_differences{
+    {"log_specials", Difference::FlushSubnormals},
+    {"abs_grad", Difference::FlushSubnormals},
+    {"clamp_grad_zero_bound", Difference::FlushSubnormals},
+    {"leaky_relu_grad", Difference::FlushSubnormals},
+    {"leaky_relu_zero_slope_grad", Difference::FlushSubnormals},
+    {"tanh_relative_error_near_zero", Difference::FlushSubnormals},
+    {"sin_relative_error_near_zero", Difference::FlushSubnormals},
+    {"sin_specials", Difference::TrigRange},
+    {"cos_specials", Difference::TrigRange},
+    {"sin_grad", Difference::TrigRange},
+    {"cos_grad", Difference::TrigRange},
+    {"composed_batched_attention_like", Difference::Cancelling},
+    {"conv2d_groups", Difference::Cancelling},
+    {"conv2d_matmul_groups", Difference::Cancelling},
+    {"softmax_single", Difference::AssumesFinite},
+};
+
+static std::string documented_mismatch(const NumericCase &c, Difference difference,
+                                       const std::vector<float> &got) {
+  const float tolerance = c.calls_math_library ? 1e-4f : 1e-5f;
+  if (difference == Difference::Cancelling) return mismatch(got, c.ref(c.inputs).values, 1e-3f);
+  if (difference == Difference::FlushSubnormals) {
+    auto flushed = c.inputs;
+    for (auto &h : flushed)
+      for (float &v : h.values)
+        if (std::fpclassify(v) == FP_SUBNORMAL) v = std::copysign(0.0f, v);
+    return mismatch(got, c.ref(flushed).values, tolerance);
+  }
+  auto want = c.ref(c.inputs).values;
+  if (difference == Difference::AssumesFinite) {
+    if (want.size() != got.size()) return "output size differs from the reference";
+    auto kept = got;
+    for (size_t i = 0; i < want.size(); ++i)
+      if (!std::isfinite(want[i])) kept[i] = want[i] = 0;
+    return mismatch(kept, want, tolerance);
+  }
+  const auto &angles = c.inputs.at(0).values;
+  if (angles.size() != got.size()) return "trig case output is not elementwise in its first input";
+  auto kept = got;
+  for (size_t i = 0; i < angles.size(); ++i)
+    if (std::isfinite(angles[i]) && std::fabs(angles[i]) > 1e5f) kept[i] = want[i] = 0;
+  return mismatch(kept, want, tolerance);
+}
 
 static void numeric_corpus(bool report_only) {
   size_t failures = 0, runs = 0, documented = 0;
@@ -67,10 +102,12 @@ static void numeric_corpus(bool report_only) {
       try {
         auto kernel = Kernel::compile(c.build(inputs), options);
         const auto got = run_poisoned(kernel, name);
-        if (difference == documented_differences.end())
+        if (difference == documented_differences.end()) {
           error = mismatch(got, expected, c.calls_math_library ? 1e-4f : 1e-5f);
-        else
+        } else {
+          error = documented_mismatch(c, difference->second, got);
           ++documented;
+        }
       } catch (const std::exception &e) {
         error = std::string("threw: ") + e.what();
       }
@@ -108,8 +145,6 @@ static void computed_constants() {
   }
 }
 
-// The documented trig range: within 4 ulp of the double-precision result for
-// |x| <= 1e5, signed zero kept, and bounded beyond it.
 static void trig_range() {
   std::vector<float> x;
   for (int i = -200000; i <= 200000; ++i) x.push_back(static_cast<float>(i) * 0.5f);
@@ -138,6 +173,104 @@ static void trig_range() {
   }
 }
 
+// Workgroup tree reductions: rows not a multiple of the workgroup, NaN and
+// -inf in min/max, fused prologues and epilogues, and several axes. Sums
+// reassociate, so they must land within float32 rounding of the exact sum.
+static void tree_reductions() {
+  HostRandom rng(7);
+  using K = ReduceKind;
+  struct Case {
+    const char *name;
+    std::vector<int> shape;
+    K kind;
+    std::vector<int> axes;
+  };
+  const Case cases[] = {
+      {"row sum", {7, 1000}, K::Sum, {1}},       {"row mean", {3, 4097}, K::Mean, {1}},
+      {"row max", {5, 777}, K::Max, {1}},        {"row min", {5, 777}, K::Min, {1}},
+      {"two-axis sum", {4, 33, 65}, K::Sum, {1, 2}}, {"full sum", {100000}, K::Sum, {0}},
+  };
+  for (const auto &c : cases) {
+    auto host = host_random(rng, c.shape);
+    if (c.kind == K::Max || c.kind == K::Min) {
+      host.values[3] = std::numeric_limits<float>::quiet_NaN();     // row 0 is NaN
+      host.values[777 + 5] = -std::numeric_limits<float>::infinity();
+    }
+    auto x = std::make_shared<Tensor>(host.shape, host.values);
+    for (int variant = 0; variant < 2; ++variant) {
+      // Variant 1 fuses a prologue and an epilogue: sqrt(|reduce(x * x)| + 1).
+      auto input = variant ? x * x : x;
+      auto out = reduce(input, c.kind, c.axes);
+      if (variant) out = sqrt(abs(out) + tensor(1.0f));
+      CompileOptions options{Device::webgpu()};
+      options.graph = GraphCompileOptions{};
+      options.graph->schedule = ScheduleMode::Default;
+      auto kernel = Kernel::compile(out, options);
+      const std::string name = std::string(c.name) + (variant ? " with prologue and epilogue" : "");
+      check(kernel.generated().launches.at(0).schedule.kind == ScheduleKind::WgslTreeReduction,
+            name + " uses a tree");
+      auto squared = host;
+      if (variant) for (float &v : squared.values) v = v * v;
+      auto want = host_reduce(squared, c.kind, c.axes, false);
+      const auto got = run_poisoned(kernel, name);
+      // The magnitude bound for a reassociated sum: n ulp of the sum of |terms|.
+      auto magnitude = squared;
+      for (float &v : magnitude.values) v = std::fabs(v);
+      const auto bound = host_reduce(magnitude, K::Sum, c.axes, false);
+      const double terms = double(host.values.size()) / want.values.size();
+      for (size_t i = 0; i < got.size(); ++i) {
+        double w = want.values[i];
+        if (variant) w = std::sqrt(std::fabs(w) + 1.0);
+        const std::string at = name + " output " + std::to_string(i) + ": " + std::to_string(got[i]) +
+                               " vs " + std::to_string(w);
+        if (std::isnan(w)) check(std::isnan(got[i]), at);
+        else if (std::isinf(w)) check(got[i] == static_cast<float>(w), at);
+        else if (c.kind == K::Max || c.kind == K::Min)
+          check(variant ? std::fabs(got[i] - w) <= 4e-7 * std::fabs(w) : got[i] == static_cast<float>(w), at);
+        else check(std::fabs(got[i] - w) <= 1e-6 * terms * bound.values[i] + 1e-6, at);
+      }
+    }
+  }
+}
+
+// A run uploads an input only when it may have changed, so every way to
+// change one must reach the next run.
+static void input_updates() {
+  auto x = tensor({3}, {1, 2, 3});
+  auto w = tensor({3}, {10, 20, 30});
+  auto kernel = Kernel::compile(x * w, Device::webgpu());
+  auto expect = [&](std::vector<float> want, const std::string &what) {
+    check(run_poisoned(kernel, what) == want, what);
+  };
+  expect({10, 40, 90}, "first run");
+  expect({10, 40, 90}, "unchanged inputs");
+  x->values()[0] = 5;
+  expect({50, 40, 90}, "a write through values()");
+  size_t xi = 0;
+  for (const auto &b : kernel.generated().bindings)
+    if (b.input == x) xi = b.argument_index;
+  auto other = tensor({3}, {-1, -1, -1});
+  kernel.bind_input(xi, other);
+  expect({-10, -20, -30}, "a rebound tensor");
+  other->values()[2] = 2;
+  expect({-10, -20, 60}, "a write to the rebound tensor");
+  // An optimizer updates parameters in place without values().
+  auto p = tensor({3}, {1, 2, 3});
+  auto doubled = Kernel::compile(p * tensor(2.0f), Device::webgpu());
+  check(run_poisoned(doubled, "parameter before a step") == std::vector<float>{2, 4, 6}, "parameter before a step");
+  nn::SGD sgd({p}, 0.25f);
+  auto step = sgd.compile(sum(p * p));
+  step(); // p -= 0.25 * 2p
+  check(run_poisoned(doubled, "parameter after a step") == std::vector<float>{1, 2, 3}, "parameter after a step");
+  std::vector<float> span{1, 1, 1};
+  kernel.bind_input(xi, std::span<const float>(span));
+  expect({10, 20, 30}, "a borrowed span");
+  span[1] = 3;
+  expect({10, 60, 30}, "a borrowed span changed without values()");
+  kernel.reset_inputs();
+  expect({50, 40, 90}, "the retained input after reset");
+}
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const bool report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
@@ -150,6 +283,8 @@ int main(int argc, char **argv) {
     numeric_corpus(report);
     computed_constants();
     trig_range();
+    tree_reductions();
+    input_updates();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

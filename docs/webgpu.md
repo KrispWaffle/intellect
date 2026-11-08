@@ -12,30 +12,34 @@ back to the CPU.
 
 ## Install Dawn
 
-intellect is built against the `webgpu.h` of Dawn release
-`v20261016.190333` (`src/backends/webgpu/dawn/webgpu.h`), and loads a
-library built from that release. Dawn's C interface changes between releases,
-so a library from another release can fail to load or misbehave.
+intellect is built against the `webgpu.h` of one Dawn release
+(`src/backends/webgpu/dawn/webgpu.h`), which `webgpu_dawn_release` names and
+`intellect doctor` prints, and loads a library built from that release. Dawn's
+C interface changes between releases, so a library from another release can
+fail to load or misbehave.
 
-On Windows, `scripts/fetch_dawn.py` downloads the release, checks its SHA-256,
-links `webgpu_dawn.dll` from its static library with Visual Studio's linker,
-and copies the DirectX shader compiler (`dxcompiler.dll`, `dxil.dll`) from the
-newest Windows SDK beside it:
+`scripts/fetch_dawn.py` downloads that library, prebuilt from the release by
+[dawn-prebuilt](https://github.com/KrispWaffle/dawn-prebuilt), and checks its
+SHA-256:
 
 ```sh
 python scripts/fetch_dawn.py --output build/dawn
 ```
 
-It needs Visual Studio 2022 with the C++ x64 tools and a Windows 10 or 11 SDK.
-Then point intellect at the library:
+| Platform | Library | Backend | Needs |
+| --- | --- | --- | --- |
+| Linux x64 | `libwebgpu_dawn.so` | Vulkan | glibc 2.38+ (Ubuntu 24.04 or newer), a Vulkan driver |
+| macOS on Apple silicon | `libwebgpu_dawn.dylib` | Metal | macOS 13+ |
+| Windows x64 | `webgpu_dawn.dll`, `dxcompiler.dll` | D3D12 | Windows 10+, the Visual C++ runtime |
+
+Then point intellect at the library the script prints, for example:
 
 ```sh
-set INTELLECT_DAWN=C:\path\to\build\dawn\webgpu_dawn.dll
+export INTELLECT_DAWN=$PWD/build/dawn/libwebgpu_dawn.so
 ```
 
-On Linux and macOS, build Dawn from source at the same commit with
-`-DDAWN_BUILD_MONOLITHIC_LIBRARY=SHARED` and set `INTELLECT_DAWN` to
-`libwebgpu_dawn.so` or `libwebgpu_dawn.dylib`.
+On other platforms, build Dawn from source at the same release with
+`-DDAWN_BUILD_MONOLITHIC_LIBRARY=SHARED` and point `INTELLECT_DAWN` at it.
 
 intellect looks for Dawn in this order:
 
@@ -89,14 +93,23 @@ only and reject a WebGPU device.
 
 ### What a run does
 
-Compiling creates one compute pipeline per stage and allocates every buffer
-once. Scratch buffers whose lifetimes do not overlap share storage. The device
-requests the adapter's largest limits, because some kernels bind more than
-WebGPU's 128 MiB default: GPT-2's 154 MB token embedding table, for example.
+Compiling creates one compute pipeline per stage, each from a module that
+holds only that stage, and allocates every buffer once. Scratch buffers whose
+lifetimes do not overlap share storage: each buffer takes the smallest free
+slot that already fits it. Stable Diffusion's denoising step needs 2.4 GB of
+scratch this way, beside 3.4 GB of weights. The device requests the adapter's
+largest limits, because some kernels bind more than WebGPU's 128 MiB default:
+GPT-2's 154 MB token embedding table, for example.
 
-Each `run()` or `run_into()` uploads every input, dispatches all stages in one
-compute pass, and reads the output back. Inputs are uploaded on every run, as
-on CUDA, so a program can change tensor values between runs.
+Each `run()` or `run_into()` uploads the inputs that may have changed,
+dispatches all stages in one compute pass, and reads the output back. An input
+counts as changed when its tensor's `values()` was called since the last run
+(an optimizer's in-place update counts too), when `bind_input()` or
+`reset_inputs()` changed what it reads, or always when it is a borrowed
+span. Writing through a tensor's raw `data` pointer, or through a span that
+an earlier `values()` call returned, is not seen: call `values()` again before
+writing a run's new values. Skipping unchanged weights matters: GPT-2's
+500 MB of weights took about 130 ms to upload on every token.
 
 ## Generate WGSL
 
@@ -104,8 +117,16 @@ on CUDA, so a program can change tensor values between runs.
 point per stage, `kernel_stage_0`, `kernel_stage_1`, and so on. Each entry
 point declares only the buffers its stage binds, in group 0 from binding 0:
 the buffers it reads, in argument order, then the one it writes.
-`GeneratedKernel::launches` gives each stage's buffers and workgroup count.
-Stages use 256 invocations per workgroup, one per output.
+`GeneratedKernel::launches` gives each stage's buffers, workgroup count, and
+`source`, a module with only that stage's entry point and the helper functions
+it calls.
+
+Most stages use 256 invocations per workgroup, one per output. With
+`ScheduleMode::Default`, a reduction of 64 or more contiguous terms instead
+gets one workgroup of 64, 128, or 256 invocations per output
+(`ScheduleKind::WgslTreeReduction`). The invocations read neighboring terms
+and add their partial results in a tree, so a sum rounds differently from the
+sequential loop. `ScheduleMode::Baseline` keeps every stage a scalar loop.
 
 ```sh
 intellect --emit wgsl emit matmul
@@ -119,8 +140,7 @@ into a folder:
 
 | File | Contents |
 | --- | --- |
-| `NAME.wgsl` | The WGSL module. |
-| `NAME.json` | Buffers, stages, named inputs, the output, and the limits the kernel needs. |
+| `NAME.json` | Buffers, stages with each stage's WGSL module, named inputs, the output, and the limits the kernel needs. |
 | `NAME.safetensors` | Every other input's current values. |
 | `intellect-webgpu.js` | The browser runtime that loads and runs them. |
 
@@ -132,8 +152,8 @@ runtime widens float16 back to float32 when it loads.
 `intellect export` runs a program with an export folder:
 
 ```sh
-intellect export examples/gpt2_chat.cpp path/to/gpt2 -o gpt2-chat
-python -m http.server --directory gpt2-chat
+intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/out/gpt2-chat
+python -m http.server --directory examples/webgpu/out/gpt2-chat
 ```
 
 The program reads the folder with `webgpu_export_directory()`, which is empty
@@ -143,7 +163,7 @@ folder and copies its files into `-o` only after a successful exit. A program
 that writes nothing fails. `-o DIR` is also accepted after the program's
 arguments. Exporting does not need Dawn or a GPU.
 
-In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the three
+In a page, `loadKernel(name)` from `intellect-webgpu.js` fetches the two
 files, requests a device with the adapter's largest limits, and returns an
 object whose `run({input: Float32Array})` resolves to the output:
 
@@ -153,16 +173,66 @@ const gpt2 = await loadKernel('gpt2');
 const logits = await gpt2.run({ tokens, last });
 ```
 
-[gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/gpt2_chat)
+It fetches with `cache: 'no-cache'`, so the browser asks the server whether a
+cached file is current; `python -m http.server` answers an unchanged file with
+304. Load a page's other files with the module's `fetchFile(url)` for the same
+reason. Pages served one after another from one address share file names such
+as `vocab.json`, and a plain `fetch` can reuse another page's cached copy
+without asking.
+
+[gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/gpt2_chat)
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
 the model, and sampling, and the page streams each token as it arrives.
+
+## Stable Diffusion
+
+[stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/stable_diffusion.cpp)
+generates a 512x512 image with Stable Diffusion 1.5 from the diffusers
+files of
+[stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
+(`text_encoder/`, `unet/`, `vae/`, and `tokenizer/`; the fp16 files load too):
+
+```sh
+intellect examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png
+```
+
+It compiles three fixed-shape kernels and drives the loop from the host: CLIP's
+text encoder (77 token ids to `[1, 77, 768]`), one DDIM step (the UNet at
+batch 2 with and without the prompt, classifier-free guidance, and the update
+to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
+`[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
+GEGLU, nearest 2x upsampling, and attention are composed from intellect's
+operations in the example. Everything runs in float32.
+
+On an RTX 5070 with D3D12, compiling the three kernels takes about 21 s, each
+of the 20 default steps about 1.3 s, and decoding about 6 s.
+
+To run it in a browser instead, export it and serve the folder:
+
+```sh
+intellect export examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 -o examples/webgpu/out/sd-web
+python -m http.server --directory examples/webgpu/out/sd-web
+```
+
+The page in
+[stable_diffusion/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/stable_diffusion)
+takes a prompt, step count, guidance scale, and seed, and draws the image on a
+canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
+the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
+share one GPU device and one pool of scratch memory (`createScratch()`), so
+the page needs about 6.9 GB of GPU memory. With less free, it reports the
+error instead of drawing. Its noise generator differs from the C++ example's, so
+one seed gives different images in the two. In headless Chrome on the same GPU
+the page loads in about 17 s from a local server and generates a 20-step image
+in about 33 s.
 
 ## Numerical behavior
 
 WGSL does not promise IEEE-correct rounding, so WebGPU results are compared
 with host references within a tolerance rather than bit for bit. The WebGPU
 tests run the shared numeric corpus with relative tolerance `1e-5`, or `1e-4`
-for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12:
+for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12 and
+an RTX 3060 Ti with Vulkan:
 
 - Subnormal inputs flush to zero. `log` of the smallest negative subnormal is
   `-inf` instead of NaN, and gradients that branch on a subnormal's sign
@@ -173,18 +243,20 @@ for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12:
 - WGSL has no `erf`; intellect evaluates a polynomial within one float32 ulp.
 - `pow` follows C's `powf` for negative bases, signed zeros, and the bases
   and exponents C fixes at 1, which WGSL's `pow` leaves undefined.
-- The shader compiler may fuse a multiply and an add into one rounding. A
-  result that divides by a sum that cancels can then differ by more than the
-  tolerance.
-- Infinities keep their sign and NaN stays NaN.
+- The shader compiler may fuse a multiply and an add into one rounding. A sum
+  of large products that cancels, or a result that divides by one, can then
+  differ by more than the tolerance.
+- WGSL lets an implementation assume no infinity or NaN occurs. On D3D12
+  infinities keep their sign and NaN stays NaN. On Vulkan the compiler folds
+  `x - x` to 0, so softmax over a single `inf` or NaN gives 1 instead of NaN.
 
 `tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
 reason, and still runs it to check that every output is written.
 
 ## Limits
 
-- Every stage is a scalar loop: one invocation per output, with reductions and
-  matmul inner loops sequential in each invocation.
+- Matmuls and the reductions that stay scalar run their inner loop
+  sequentially in each invocation.
 - A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
   buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
   bytes. Compiling checks both.

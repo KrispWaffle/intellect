@@ -84,7 +84,6 @@ add_custom_command(OUTPUT "${viz_viewer_header}"
     DEPENDS src/viz/viewer.html cmake/EmbedFile.cmake
     COMMENT "Embedding the viz viewer"
     VERBATIM)
-# WebGPU exports write this runtime beside the kernels they export.
 set(webgpu_runtime_header "${CMAKE_CURRENT_BINARY_DIR}/generated/webgpu_runtime_js.hpp")
 add_custom_command(OUTPUT "${webgpu_runtime_header}"
     COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/backends/webgpu/intellect-webgpu.js"

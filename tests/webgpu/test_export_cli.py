@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -64,19 +65,27 @@ def main():
         program.write_text(PROGRAM, encoding="utf-8")
         assert "not exporting" in run(program).stdout, "outside export the folder is empty"
 
-        # -o after the program's arguments; the program still gets its own.
         # A shell's VIZ=1 would make the program serve its trace and never exit.
         exported = run("export", program, "hello", "-o", "out", VIZ="1", VIZ_BROWSER="0")
         assert "VIZ=0" in exported.stdout, exported.stdout
         out = root / "out"
         assert {p.name for p in out.iterdir()} == {
-            "scaled.wgsl", "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())
+            "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())
         assert "<title>hello</title>" in (out / "page.html").read_text(encoding="utf-8")
+        # Pages served from one origin share file names such as vocab.json, so
+        # every fetch must revalidate: the runtime's one fetch says so, and the
+        # example pages fetch only through it.
+        runtime = (out / "intellect-webgpu.js").read_text(encoding="utf-8")
+        assert re.findall(r"\bfetch\([^)]*\)", runtime) == ["fetch(url, { cache: 'no-cache' })"], runtime
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        # Skips exported copies of the runtime, which the check above covers.
+        raw = [str(p) for p in examples.rglob("*.js") if p.name != "intellect-webgpu.js"
+               and re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
+        assert not raw, f"fetch through fetchFile instead: {raw}"
         meta = json.loads((out / "scaled.json").read_text(encoding="utf-8"))
         assert list(meta["inputs"]) == ["x"] and meta["output"]["shape"] == [3], meta
         assert not [p for p in root.iterdir() if p.name.startswith(".intellect-export-")], "staging is removed"
 
-        # Re-exporting replaces same-named files and keeps others.
         (out / "notes.txt").write_text("mine", encoding="utf-8")
         run("export", "--output", "out", program, "again")
         assert "<title>again</title>" in (out / "page.html").read_text(encoding="utf-8")

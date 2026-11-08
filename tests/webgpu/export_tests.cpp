@@ -72,21 +72,18 @@ int main() {
   try {
     const fs::path dir = fs::temp_directory_path() / ("intellect-export-test-" + std::to_string(std::rand()));
     const float inf = std::numeric_limits<float>::infinity();
-    // Weights that float16 holds exactly or rounds, one with an integer it
-    // cannot hold and one that overflows it, plus two runtime inputs.
     auto weights = tensor({8}, {0.5f, -2.0f, 65504.0f, 1.0f + 0x1p-11f, 1.0f + 3 * 0x1p-11f, 0x1p-24f, -inf, 3.0f});
-    auto ids = tensor({2}, {4097.0f, 1.0f});
-    auto big = tensor({2}, {1e5f, -1.0f});
+    auto unrepresentable_integer = tensor({2}, {4097.0f, 1.0f});
+    auto float16_overflow = tensor({2}, {1e5f, -1.0f});
     auto tokens = tensor({8}, {0, 1, 2, 3, 4, 5, 6, 7});
     auto scale = tensor({1}, {2.0f});
-    auto out = (weights + tokens) * scale + sum(ids) + sum(big);
+    auto out = (weights + tokens) * scale + sum(unrepresentable_integer) + sum(float16_overflow);
     GenerateOptions options{genType::WGSL, "toy"};
     const auto kernel = generate(out, options);
     export_webgpu(kernel, dir, {{"tokens", tokens}, {"scale", scale}});
 
-    for (const char *file : {"toy.wgsl", "toy.json", "toy.safetensors", "intellect-webgpu.js"})
+    for (const char *file : {"toy.json", "toy.safetensors", "intellect-webgpu.js"})
       check(fs::is_regular_file(dir / file), std::string("exported ") + file);
-    check(read(dir / "toy.wgsl") == kernel.source, "the WGSL is the generated module");
     check(read(dir / "intellect-webgpu.js").find("export async function loadKernel") != std::string::npos,
           "the runtime is the embedded loader");
 
@@ -97,6 +94,7 @@ int main() {
     check(launches.size() == kernel.launches.size(), "one launch per stage");
     for (size_t i = 0; i < launches.size(); ++i) {
       check(member(launches[i], "entry").text == kernel.launches[i].entry_name, "launch entry");
+      check(member(launches[i], "wgsl").text == kernel.launches[i].source, "launch carries its stage's module");
       check(static_cast<std::uint32_t>(member(launches[i], "workgroups").number) == kernel.launches[i].grid_x,
             "launch workgroups");
       const auto &bound = member(launches[i], "buffers").items;

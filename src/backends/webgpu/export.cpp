@@ -23,7 +23,6 @@ namespace {
   throw std::invalid_argument("export_webgpu: " + message);
 }
 
-// Round to nearest even, with overflow to infinity and float16 subnormals.
 std::uint16_t to_half(float value) {
   const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
   const std::uint16_t sign = static_cast<std::uint16_t>((bits >> 16) & 0x8000u);
@@ -44,8 +43,6 @@ float from_half(std::uint16_t half) {
   return sign * std::ldexp(static_cast<float>(fraction + 1024), exponent - 25);
 }
 
-// Float16 loses precision but must not overflow finite values or change
-// integers, such as positions or ids, that the kernel may index with.
 bool fits_half(std::span<const float> values) {
   for (float v : values) {
     if (!std::isfinite(v)) continue;
@@ -101,7 +98,6 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
     names[match->argument_index] = name;
   }
 
-  // Physical buffers: one per input, one per scratch slot, then the output.
   std::vector<cuda_detail::ScratchAccess> accesses;
   for (const auto &launch : kernel.launches)
     accesses.push_back({launch.destination_buffer, launch.output_numel, launch.read_buffers});
@@ -152,45 +148,50 @@ void export_webgpu(const GeneratedKernel &kernel, const fs::path &dir,
     meta << (i ? "," : "") << "\n    {\"entry\": " << json::quote(launch.entry_name)
          << ", \"workgroups\": " << launch.grid_x << ", \"buffers\": [";
     for (size_t b = 0; b < stage.size(); ++b) meta << (b ? ", " : "") << physical[stage[b]];
-    meta << "]}";
+    meta << "],\n     \"wgsl\": " << json::quote(launch.source) << "}";
   }
   meta << "\n  ],\n  \"inputs\": {" << inputs.str() << (inputs.tellp() ? "\n  " : "") << "},\n"
        << "  \"output\": {\"buffer\": " << physical.back() << ", \"shape\": " << shape_json(bindings.back().shape)
        << "},\n  \"limits\": {\"maxStorageBufferBindingSize\": " << largest << ", \"maxBufferSize\": " << largest
        << ", \"maxStorageBuffersPerShaderStage\": " << per_stage << "}\n}\n";
 
-  // Float32 tensors first, so every tensor's data stays aligned to its type.
-  std::vector<std::pair<size_t, bool>> tensors; // argument index, float16
-  for (size_t i : weights) tensors.push_back({i, fits_half(values(bindings[i]))});
-  std::stable_partition(tensors.begin(), tensors.end(), [](const auto &t) { return !t.second; });
-  std::string header = "{", data;
-  for (const auto &[i, half] : tensors) {
-    const auto v = values(bindings[i]);
-    const size_t begin = data.size();
-    if (half)
-      for (float x : v) {
-        const std::uint16_t h = to_half(x);
-        data.append(reinterpret_cast<const char *>(&h), 2);
-      }
-    else
-      data.append(reinterpret_cast<const char *>(v.data()), v.size_bytes());
+  // Weights stream into the file: Stable Diffusion's UNet is 1.7 GB even as float16.
+  std::vector<bool> half(bindings.size());
+  std::string header = "{";
+  size_t offset = 0;
+  for (size_t i : weights) {
+    half[i] = fits_half(values(bindings[i]));
+    const size_t bytes = bindings[i].numel * (half[i] ? 2 : 4);
     header += (header.size() > 1 ? "," : "") + json::quote("input_" + std::to_string(i)) + ":{\"dtype\":\"" +
-              (half ? "F16" : "F32") + "\",\"shape\":" + shape_json(bindings[i].shape) +
-              ",\"data_offsets\":[" + std::to_string(begin) + "," + std::to_string(data.size()) + "]}";
+              (half[i] ? "F16" : "F32") + "\",\"shape\":" + shape_json(bindings[i].shape) +
+              ",\"data_offsets\":[" + std::to_string(offset) + "," + std::to_string(offset + bytes) + "]}";
+    offset += bytes;
   }
   header += "}";
   header.append((8 - header.size() % 8) % 8, ' ');
-  std::string file(8, '\0');
-  const std::uint64_t length = header.size();
-  for (int byte = 0; byte < 8; ++byte) file[byte] = static_cast<char>((length >> (8 * byte)) & 0xff);
-  file += header;
-  file += data;
 
   fs::create_directories(dir);
   const fs::path base = dir / kernel.kernel_name;
-  write(fs::path(base).concat(".wgsl"), kernel.source);
   write(fs::path(base).concat(".json"), meta.str());
-  write(fs::path(base).concat(".safetensors"), file);
+  const fs::path tensors_path = fs::path(base).concat(".safetensors");
+  std::ofstream tensors(tensors_path, std::ios::binary | std::ios::trunc);
+  char length[8];
+  for (int byte = 0; byte < 8; ++byte) length[byte] = static_cast<char>((header.size() >> (8 * byte)) & 0xff);
+  tensors.write(length, 8);
+  tensors.write(header.data(), static_cast<std::streamsize>(header.size()));
+  std::vector<std::uint16_t> halves;
+  for (size_t i : weights) {
+    const auto v = values(bindings[i]);
+    if (!half[i]) {
+      tensors.write(reinterpret_cast<const char *>(v.data()), static_cast<std::streamsize>(v.size_bytes()));
+      continue;
+    }
+    halves.resize(v.size());
+    std::transform(v.begin(), v.end(), halves.begin(), to_half);
+    tensors.write(reinterpret_cast<const char *>(halves.data()), static_cast<std::streamsize>(halves.size() * 2));
+  }
+  tensors.close();
+  if (!tensors) throw std::runtime_error("export_webgpu: cannot write " + tensors_path.string());
   write(dir / "intellect-webgpu.js",
         std::string_view(reinterpret_cast<const char *>(intellect_webgpu_js), sizeof intellect_webgpu_js));
 }

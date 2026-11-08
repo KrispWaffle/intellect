@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stable Diffusion</title>
+<style>
+  :root {
+    --bg: #f6f6f3; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc; --accent: #1d4ed8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --text: #ecece8; --muted: #9a9a93; --line: #33332f; --accent: #6d97ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 0 16px 32px; }
+  header { padding: 20px 0 12px; border-bottom: 1px solid var(--line); display: flex;
+           align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; flex: 1; min-width: 200px; }
+  .bar { height: 3px; background: var(--line); width: 100%; margin-top: 8px; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  form { display: flex; flex-direction: column; gap: 10px; padding: 16px 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  textarea { width: 100%; resize: vertical; font: inherit; color: var(--text); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-height: 64px; }
+  label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  input[type=number] { width: 84px; font: inherit; color: var(--text); background: var(--panel);
+                       border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+  button, a.button { font: inherit; border: 1px solid var(--accent); background: var(--accent); color: #fff;
+                     border-radius: 8px; padding: 6px 16px; cursor: pointer; text-decoration: none; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .spacer { flex: 1; }
+  figure { margin: 0; }
+  canvas { width: 100%; max-width: 512px; aspect-ratio: 1; display: block; border-radius: 12px;
+           background: var(--panel); border: 1px solid var(--line); }
+  figcaption { color: var(--muted); font-size: 13px; margin-top: 8px; min-height: 20px; }
+  a.button[hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Stable Diffusion</h1>
+    <span id="status">Starting...</span>
+    <div class="bar" id="download"><div></div></div>
+  </header>
+  <form id="form">
+    <textarea id="prompt" placeholder="Describe an image" disabled>a horse in space</textarea>
+    <div class="row">
+      <label>Steps <input id="steps" type="number" min="1" max="100" value="20"></label>
+      <label>Guidance <input id="guidance" type="number" min="1" max="20" step="0.5" value="7.5"></label>
+      <label>Seed <input id="seed" type="number" min="0" value="0"></label>
+      <span class="spacer"></span>
+      <button id="generate" type="submit" disabled>Generate</button>
+    </div>
+  </form>
+  <figure>
+    <canvas id="canvas" width="512" height="512"></canvas>
+    <div class="bar" id="steps-bar"><div></div></div>
+    <figcaption id="caption">Stable Diffusion 1.5 runs on your GPU through WebGPU. The first visit
+      downloads about 2 GB of weights.</figcaption>
+  </figure>
+  <p><a class="button" id="save" download="image.png" hidden>Download PNG</a></p>
+</main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const worker = new Worker('worker.js', { type: 'module' });
+  const fill = (bar, fraction) => { bar.firstElementChild.style.width = `${(fraction * 100).toFixed(1)}%`; };
+  let busy = true, ready = '';
+  const setBusy = (value) => {
+    busy = value;
+    $('prompt').disabled = $('generate').disabled = value;
+  };
+
+  worker.onmessage = ({ data }) => {
+    if (data.status) $('status').textContent = data.status;
+    if (data.progress !== undefined) fill($('download'), data.progress);
+    if (data.ready) {
+      $('download').hidden = true;
+      ready = `Ready on ${data.ready}`;
+      $('status').textContent = ready;
+      setBusy(false);
+    }
+    if (data.step) {
+      const { done, total, seconds } = data.step;
+      fill($('steps-bar'), done / total);
+      $('caption').textContent = `Step ${done} of ${total} (${seconds.toFixed(2)} s)`;
+    }
+    if (data.image) {
+      $('canvas').getContext('2d').putImageData(new ImageData(data.image, 512, 512), 0, 0);
+      $('caption').textContent = `"${$('prompt').value.trim()}" in ${data.seconds.toFixed(1)} s`;
+      $('status').textContent = ready;
+      $('save').href = $('canvas').toDataURL('image/png');
+      $('save').hidden = false;
+      setBusy(false);
+    }
+    if (data.error) {
+      $('status').textContent = `Error: ${data.error}`;
+      setBusy(false);
+    }
+  };
+
+  $('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const prompt = $('prompt').value.trim();
+    if (!prompt || busy) return;
+    setBusy(true);
+    fill($('steps-bar'), 0);
+    $('caption').textContent = 'Encoding the prompt...';
+    $('status').textContent = 'Generating...';
+    worker.postMessage({
+      prompt,
+      steps: Math.max(1, Math.min(100, Number($('steps').value) || 20)),
+      guidance: Number($('guidance').value) || 7.5,
+      seed: Number($('seed').value) || 0,
+    });
+  });
+  $('prompt').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      $('form').requestSubmit();
+    }
+  });
+</script>
+</body>
+</html>

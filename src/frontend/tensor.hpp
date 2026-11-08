@@ -168,8 +168,12 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // axis; both are nonnegative and a padded axis holds at most 2^24 elements.
   std::shared_ptr<Tensor> pad(const std::vector<std::pair<int, int>> &widths,
                               float value = 0.0f);
-  // ARRAY storage, read by kernels on every run.
+  // ARRAY storage, read by kernels on every run. Each call increments
+  // version, as does every other way intellect hands out writable storage
+  // (an optimizer's in-place update), so an executor that keeps inputs on a
+  // device re-uploads one only after it may have changed.
   std::span<float> values();
+  mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
   // ARRAY storage is a raw owning pointer, so copies would double-free it.

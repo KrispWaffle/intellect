@@ -13,11 +13,8 @@ static size_t count(const std::string &text, const std::string &needle) {
   return n;
 }
 
-// Each entry point declares exactly the buffers its launch binds, numbered
-// from 0, with only the last writable.
 static void check_bindings(const GeneratedKernel &g, const std::string &name) {
   check(g.backend == genType::WGSL, name + " backend");
-  // Empty stages have no launch.
   check(g.launches.size() <= g.plan.stages.size(), name + " at most one launch per stage");
   for (size_t k = 0; k < g.launches.size(); ++k) {
     const auto &launch = g.launches[k];
@@ -27,7 +24,7 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
     check(count(g.source, "fn " + launch.entry_name + "(") == 1, stage + " defines its entry once");
     const auto bindings = wgsl_stage_bindings(launch);
     const std::string prefix = "> s" + std::to_string(k) + "_";
-    check(count(g.source, prefix) == bindings.size(), stage + " declares each binding");
+    check(count(launch.source, "var<storage, ") == bindings.size(), stage + " declares each binding");
     for (size_t b = 0; b < bindings.size(); ++b) {
       const bool written = b + 1 == bindings.size();
       std::ostringstream declaration;
@@ -35,9 +32,19 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
                   << prefix;
       check(g.source.find(declaration.str()) != std::string::npos, stage + " binding " + std::to_string(b));
     }
-    check(launch.block_x == wgsl_workgroup_size, stage + " workgroup size");
-    check(launch.grid_x == (launch.output_numel + wgsl_workgroup_size - 1) / wgsl_workgroup_size,
-          stage + " one invocation per output");
+    if (launch.schedule.kind == ScheduleKind::WgslTreeReduction) {
+      check(launch.block_x == static_cast<std::uint32_t>(launch.schedule.reduction_chunk),
+            stage + " tree workgroup size");
+      check(launch.grid_x == launch.output_numel, stage + " one workgroup per output");
+      check(launch.source.find("workgroupBarrier();") != std::string::npos, stage + " combines in a tree");
+    } else {
+      check(launch.block_x == wgsl_workgroup_size, stage + " workgroup size");
+      check(launch.grid_x == (launch.output_numel + wgsl_workgroup_size - 1) / wgsl_workgroup_size,
+            stage + " one invocation per output");
+    }
+    check(launch.source.find("fn " + launch.entry_name + "(") != std::string::npos &&
+              launch.source.find("fn " + g.kernel_name + "_stage_" + std::to_string(k + 1) + "(") == std::string::npos,
+          stage + " has its own module");
   }
 }
 
@@ -52,6 +59,26 @@ static void numeric_corpus() {
       check_bindings(generate(c.build(inputs), options), c.name);
     }
   }
+}
+
+// Default gives long contiguous reductions a workgroup each; short or strided
+// ones keep scalar loops, and Baseline keeps every stage scalar.
+static void tree_schedules() {
+  auto kind = [](const TensorPtr &out, ScheduleMode mode) {
+    GenerateOptions options{genType::WGSL};
+    options.schedule = mode;
+    const auto g = generate(out, options);
+    check_bindings(g, "tree schedule");
+    return g.launches.at(0).schedule;
+  };
+  auto rows = zeros({4, 2048});
+  const auto tree = kind(sum(rows, {1}), ScheduleMode::Default);
+  check(tree.kind == ScheduleKind::WgslTreeReduction && tree.reduction_chunk == 128,
+        "2048-term rows sum in a 128-invocation tree");
+  check(kind(sum(rows, {1}), ScheduleMode::Baseline).kind == ScheduleKind::Scalar, "Baseline stays scalar");
+  check(kind(sum(zeros({4, 63}), {1}), ScheduleMode::Default).kind == ScheduleKind::Scalar, "short rows stay scalar");
+  check(kind(sum(rows, {0}), ScheduleMode::Default).kind == ScheduleKind::Scalar, "strided sums stay scalar");
+  check(kind(max(zeros({2, 100000}), {1}), ScheduleMode::Default).reduction_chunk == 256, "very long rows use 256");
 }
 
 static void constants() {
@@ -69,7 +96,7 @@ static void constants() {
 static void helpers() {
   auto x = tensor({4}, {-2, -0.5f, 0.5f, 2});
   auto g = generate(erf(x) + sin(x) + cos(x) + tanh(x) + pow(x, tensor(3.0f)), {genType::WGSL});
-  for (const char *helper : {"fn erf_f32(", "fn trig_f32(", "fn tanh_f32(", "fn pow_f32(",
+  for (const char *helper : {"fn erf_f32(", "fn trig_f32(", "fn pow_f32(",
                              "fn f32_bits("})
     check(g.source.find(helper) != std::string::npos, std::string("defines ") + helper);
   auto plain = generate(x * tensor(2.0f), {genType::WGSL});
@@ -86,6 +113,7 @@ static void devices() {
 int main() {
   try {
     numeric_corpus();
+    tree_schedules();
     constants();
     helpers();
     devices();

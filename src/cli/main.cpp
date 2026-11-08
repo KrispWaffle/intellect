@@ -53,7 +53,7 @@ Examples:
   intellect profile program.cpp --viz
   intellect doctor
   intellect list devices
-  intellect export examples/gpt2_chat.cpp MODEL_DIR -o gpt2-chat
+  intellect export examples/webgpu/gpt2_chat.cpp MODEL_DIR -o gpt2-chat
   intellect list trace capture.html
   intellect cache clean
 

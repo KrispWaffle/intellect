@@ -49,16 +49,29 @@ struct Stage {
 struct WebGpuKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<DeviceState> state;
-  // One buffer per input and per scratch slot, then the output; readback is
-  // the mappable copy of the output.
   std::vector<Ref<WGPUBuffer>> owned;
-  std::vector<WGPUBuffer> binding_buffers; // per binding, borrowed from owned
+  std::vector<WGPUBuffer> binding_buffers;
   Ref<WGPUBuffer> readback;
-  Ref<WGPUShaderModule> module;
   std::vector<Stage> stages;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   mutable source_capture::Token capture;
+  // What each input buffer last received: its tensor and that tensor's
+  // version. Borrowed spans have no version, so they upload on every run.
+  struct Upload {
+    const Tensor *tensor = nullptr;
+    const float *data = nullptr;
+    std::uint64_t version = 0;
+  };
+  mutable std::vector<Upload> uploads;
+
+  // The input's tensor when it is a tensor, else null.
+  const Tensor *input_tensor(size_t i) const {
+    const auto &r = replacements[i];
+    if (!r) return kernel.bindings[i].input.get();
+    if (auto *t = std::get_if<std::shared_ptr<const Tensor>>(&*r)) return t->get();
+    return nullptr;
+  }
 
   const float *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
@@ -95,7 +108,6 @@ struct WebGpuKernel::Impl {
         binding_buffers[b.argument_index] = slots[*slot];
         continue;
       }
-      // Inputs, the output, and empty scratch, which stages may still bind.
       const WGPUBufferUsage usage = b.role == BufferRole::Input  ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst
                                     : b.role == BufferRole::Output ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc
                                                                    : WGPUBufferUsage_Storage;
@@ -108,12 +120,6 @@ struct WebGpuKernel::Impl {
   void build_pipelines() {
     const Procs &p = procs();
     const WGPUDevice device = state->device.get();
-    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-    wgsl.code = view(kernel.source);
-    WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-    module_descriptor.nextInChain = &wgsl.chain;
-    module = Ref<WGPUShaderModule>(p.DeviceCreateShaderModule(device, &module_descriptor),
-                                   p.ShaderModuleRelease);
     const std::uint32_t max_x = state->limits.maxComputeWorkgroupsPerDimension;
     for (const auto &launch : kernel.launches) {
       Stage stage;
@@ -145,6 +151,12 @@ struct WebGpuKernel::Impl {
         pipeline_layout_descriptor.bindGroupLayouts = layouts;
         Ref<WGPUPipelineLayout> pipeline_layout(
             p.DeviceCreatePipelineLayout(device, &pipeline_layout_descriptor), p.PipelineLayoutRelease);
+        WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+        wgsl.code = view(launch.source);
+        WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        module_descriptor.nextInChain = &wgsl.chain;
+        Ref<WGPUShaderModule> module(p.DeviceCreateShaderModule(device, &module_descriptor),
+                                     p.ShaderModuleRelease);
         WGPUComputePipelineDescriptor pipeline_descriptor = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         pipeline_descriptor.layout = pipeline_layout.get();
         pipeline_descriptor.compute.module = module.get();
@@ -204,10 +216,11 @@ WebGpuKernel WebGpuKernel::compile(GeneratedKernel kernel, const WebGpuOptions &
   impl->state = device(options.device);
   impl->kernel = std::move(kernel);
   impl->replacements.resize(impl->kernel.bindings.size());
+  impl->uploads.resize(impl->kernel.bindings.size());
   impl->check_limits();
   {
     std::lock_guard lock(impl->state->mutex);
-    scoped(*impl->state, "compiling " + impl->kernel.kernel_name, [&] {
+    scoped(lock, *impl->state, "compiling " + impl->kernel.kernel_name, [&] {
       impl->allocate();
       impl->build_pipelines();
     });
@@ -224,16 +237,19 @@ void WebGpuKernel::bind_input(size_t argument_index, std::span<const float> valu
     reject("replacement for input " + std::to_string(argument_index) + " has " +
            std::to_string(values.size()) + " elements, expected " + std::to_string(b.numel));
   impl->replacements[argument_index] = values;
+  impl->uploads[argument_index] = {};
 }
 
 void WebGpuKernel::bind_input(size_t argument_index, std::shared_ptr<const Tensor> input) {
   storage(input_binding(checked().kernel, argument_index), input);
   impl->replacements[argument_index] = std::move(input);
+  impl->uploads[argument_index] = {};
 }
 
 void WebGpuKernel::reset_inputs() {
   checked();
   for (auto &r : impl->replacements) r.reset();
+  for (auto &u : impl->uploads) u = {};
 }
 
 void WebGpuKernel::run_into(std::span<float> output) const {
@@ -255,11 +271,17 @@ void WebGpuKernel::run_into(std::span<float> output) const {
   const Procs &p = procs();
   DeviceState &state = *k.state;
   std::lock_guard lock(state.mutex);
-  scoped(state, "running " + k.kernel.kernel_name, [&] {
-    for (const auto &b : bindings)
-      if (b.role == BufferRole::Input && b.numel)
-        p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[b.argument_index], 0,
-                           k.input_data(b.argument_index), b.byte_size);
+  scoped(lock, state, "running " + k.kernel.kernel_name, [&] {
+    for (const auto &b : bindings) {
+      if (b.role != BufferRole::Input || !b.numel) continue;
+      const size_t i = b.argument_index;
+      const Tensor *tensor = k.input_tensor(i);
+      const float *data = k.input_data(i);
+      const auto &last = k.uploads[i];
+      if (tensor && last.tensor == tensor && last.data == data && last.version == tensor->version) continue;
+      p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, data, b.byte_size);
+      k.uploads[i] = {tensor, data, tensor ? tensor->version : 0};
+    }
     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
                                     p.CommandEncoderRelease);
     {

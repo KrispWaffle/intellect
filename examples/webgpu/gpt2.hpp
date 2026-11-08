@@ -1,10 +1,3 @@
-// GPT-2's byte-level BPE tokenizer and forward pass, shared by gpt2.cpp and
-// gpt2_chat.cpp. MODEL_DIR holds model.safetensors, vocab.json and merges.txt
-// from https://huggingface.co/openai-community/gpt2.
-//
-// The pre-tokenizer classifies ASCII exactly but counts every non-ASCII
-// character as a letter, so text outside ASCII can split differently from
-// GPT-2's own tokenizer.
 #ifndef INTELLECT_EXAMPLES_GPT2_HPP
 #define INTELLECT_EXAMPLES_GPT2_HPP
 #include "intellect.hpp"
@@ -56,8 +49,6 @@ namespace gpt2
   public:
     explicit Tokenizer(const std::filesystem::path &dir)
     {
-      // Each byte maps to one printable character: printable Latin-1 bytes to
-      // themselves, the rest to 256, 257, ... in byte order.
       int next = 256;
       for (int b = 0; b < 256; ++b)
       {
@@ -114,7 +105,6 @@ namespace gpt2
 
     int vocab_size() const { return int(decoder.size()); }
 
-    // The id of a vocabulary entry, such as "<|endoftext|>".
     int id(const std::string &symbol) const { return encoder.at(symbol); }
 
   private:
@@ -126,7 +116,7 @@ namespace gpt2
 
     static bool space(unsigned char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
     static bool digit(unsigned char c) { return c >= '0' && c <= '9'; }
-    static bool letter(unsigned char c) { return std::isalpha(c) || c >= 0x80; }
+    static bool letter_or_non_ascii(unsigned char c) { return std::isalpha(c) || c >= 0x80; }
 
     // GPT-2's split pattern, matched by hand:
     // 's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+
@@ -153,12 +143,12 @@ namespace gpt2
         {
           size_t j = i + (s[i] == ' ' && i + 1 < s.size() ? 1 : 0);
           unsigned char c = s[j];
-          if (letter(c))
-            end = run(j, letter);
+          if (letter_or_non_ascii(c))
+            end = run(j, letter_or_non_ascii);
           else if (digit(c))
             end = run(j, digit);
           else if (!space(c))
-            end = run(j, [](unsigned char x) { return !space(x) && !letter(x) && !digit(x); });
+            end = run(j, [](unsigned char x) { return !space(x) && !letter_or_non_ascii(x) && !digit(x); });
           else
           {
             // Whitespace: leave the last character of a run for the next word.
@@ -189,7 +179,6 @@ namespace gpt2
             best = r->second, at = i;
         if (best == INT_MAX)
           break;
-        // Merge every occurrence of the best pair, left to right.
         std::string first = parts[at], second = parts[at + 1];
         std::vector<std::string> merged;
         for (size_t i = 0; i < parts.size(); ++i)
@@ -214,8 +203,6 @@ namespace gpt2
     return it->second;
   }
 
-  // Columns [begin, begin + width) of a row-major [rows, cols] tensor, or of a
-  // [cols] bias when rows is 1.
   inline T columns(const T &t, int rows, int begin, int width)
   {
     int cols = t->shape.back();
@@ -226,8 +213,6 @@ namespace gpt2
     return rows == 1 ? tensor({width}, out) : tensor({rows, width}, out);
   }
 
-  // GPT-2's forward pass over `tokens` [context], returning the next-token
-  // logits [1, vocab] after position `last` [1].
   inline T logits(const nn::StateDict &w, const T &tokens, const T &last, int context)
   {
     auto wte = weight(w, "wte.weight");
@@ -254,7 +239,6 @@ namespace gpt2
       const std::string p = "h." + std::to_string(layer) + ".";
       auto a = norm(h, p + "ln_1");
       auto qkv_w = weight(w, p + "attn.c_attn.weight"), qkv_b = weight(w, p + "attn.c_attn.bias");
-      // [context, width] -> [heads, context, head_dim]
       auto project = [&](int i)
       {
         auto x = linear(a, columns(qkv_w, width, i * width, width), columns(qkv_b, 1, i * width, width));
@@ -268,8 +252,7 @@ namespace gpt2
                                     weight(w, p + "mlp.c_fc.bias")));
       h = h + linear(m, weight(w, p + "mlp.c_proj.weight"), weight(w, p + "mlp.c_proj.bias"));
     }
-    // Only the last prompt position predicts the next token; the output
-    // projection is tied to the token embedding.
+    // GPT-2 ties the output projection to the token embedding.
     auto final = gather(norm(h, "ln_f"), last);
     return matmul(final, wte->transpose());
   }

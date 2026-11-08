@@ -1,15 +1,10 @@
-// Runs GPT-2 off the page's thread: loads the exported kernel and tokenizer,
-// then answers each message with a reply sampled one token at a time, as
-// gpt2_chat.cpp does. Messages in: {message} or {reset}. Messages out:
-// {status}, {progress}, {ready}, {token}, {done}, {error}.
-import { loadKernel } from './intellect-webgpu.js';
+import { fetchFile, loadKernel } from './intellect-webgpu.js';
 import { Tokenizer } from './tokenizer.js';
 
 const temperature = 0.8, topK = 40, maxTokens = 64;
 let kernel, tokenizer, context, endOfText;
 let transcript = [];
 
-// Samples from softmax(logits / temperature) over the topK most likely tokens.
 function sample(logits) {
   const top = [];
   for (let i = 0; i < logits.length; i++) {
@@ -27,7 +22,7 @@ function sample(logits) {
 async function load() {
   postMessage({ status: 'Loading the tokenizer...' });
   const [vocab, merges] = await Promise.all([
-    fetch('vocab.json').then((r) => r.json()), fetch('merges.txt').then((r) => r.text())]);
+    fetchFile('vocab.json').then((r) => r.json()), fetchFile('merges.txt').then((r) => r.text())]);
   tokenizer = new Tokenizer(vocab, merges);
   endOfText = tokenizer.id('<|endoftext|>');
   postMessage({ status: 'Downloading GPT-2...' });

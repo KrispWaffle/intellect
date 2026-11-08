@@ -946,7 +946,6 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
   if (fs::exists(destination) && !fs::is_directory(destination))
     throw UsageError("--output " + output.string() + " is not a directory");
   fs::create_directories(destination.parent_path());
-  // A failed or empty export leaves the destination as it was.
   ScratchDirectory staging(destination.parent_path(), ".intellect-export-");
   env["INTELLECT_EXPORT_DIR"] = staging.path.string();
   // An inherited VIZ=1 would make the program serve its trace at exit and
@@ -966,7 +965,12 @@ int export_program(const Settings &settings, const fs::path &file, const fs::pat
     if (entry.is_directory()) {
       fs::create_directories(target);
     } else {
-      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing);
+      std::error_code copy_error;
+      fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copy_error);
+      if (copy_error)
+        throw std::runtime_error("cannot replace " + target.string() + ": " + copy_error.message() +
+                                 "; close programs that have it open, such as a web server serving " +
+                                 destination.string() + ", and export again");
       ++files;
     }
   }

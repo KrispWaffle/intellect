@@ -11,10 +11,9 @@
 namespace {
 
 // Helper functions a stage may call. WGSL bounds the error of sin and cos only
-// absolutely and on [-pi, pi], has no erf, leaves pow undefined for negative
-// bases, and some backends overflow tanh's exponentials, so these replace or
-// wrap the builtins.
-enum Helper { Bits, IsNan, Erf, Pow, Trig, Tanh, HelperCount };
+// absolutely and on [-pi, pi], has no erf, and leaves pow undefined for
+// negative bases, so these replace the builtins.
+enum Helper { Bits, IsNan, Erf, Pow, Trig, HelperCount };
 
 constexpr const char *helper_source[HelperCount] = {
     // A bit pattern as a runtime value: a constant expression may not be an
@@ -74,8 +73,6 @@ constexpr const char *helper_source[HelperCount] = {
     "  let v = select(s, c, (quadrant & 1) == 1);\n"
     "  return select(v, -v, quadrant >= 2);\n"
     "}\n",
-    // tanh rounds to +-1 in float32 well before |x| = 10.
-    "fn tanh_f32(x: f32) -> f32 { return select(tanh(x), sign(x), abs(x) > 10.0); }\n",
 };
 
 std::string hex(uint32_t bits) {
@@ -91,6 +88,8 @@ public:
       : lin(lin), info(info), spec(spec), launch(launch), index(index), out(out), used(used) {}
 
   void render() {
+    if (launch.schedule.kind == ScheduleKind::WgslTreeReduction)
+      find_reduction();
     const auto bindings = wgsl_stage_bindings(launch);
     for (size_t b = 0; b < bindings.size(); b++) {
       const size_t global = bindings[b];
@@ -100,11 +99,19 @@ public:
           << (written ? "read_write" : "read") << "> " << name << ": array<f32>;\n";
       globals[global] = name;
     }
+    if (tree_loop)
+      out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
         << "fn " << launch.entry_name
         << "(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,\n"
         << "    @builtin(local_invocation_index) lid: u32) {\n";
-    emit("let tid = (wid.y * nwg.x + wid.x) * ", launch.block_x, "u + lid;");
+    if (tree_loop) {
+      // One workgroup per output; the bound is uniform, so returning keeps
+      // the barriers below in uniform control flow.
+      emit("let tid = wid.y * nwg.x + wid.x;");
+    } else {
+      emit("let tid = (wid.y * nwg.x + wid.x) * ", launch.block_x, "u + lid;");
+    }
     emit("if (tid >= ", spec.output_numel, "u) { return; }");
     for (const auto &u : lin.iops)
       if (u->op == Op::DEFINE_GLOBAL) {
@@ -130,6 +137,51 @@ private:
   std::ostringstream &out;
   bool (&used)[HelperCount];
   std::unordered_map<size_t, std::string> globals;
+  // A tree reduction's loop, its accumulator, and the operation folding a term in.
+  IOpPtr tree_loop, tree_acc;
+  Op tree_op = Op::ADD;
+
+  std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
+
+  void find_reduction() {
+    for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
+      const auto &u = lin.iops[pos];
+      if (u->op == Op::LOOP && u != spec.loops.front()) {
+        if (tree_loop) throw std::invalid_argument("WGSL: a tree reduction needs one inner loop");
+        tree_loop = u;
+      } else if (u->op == Op::DEFINE_ACC) {
+        if (tree_acc) throw std::invalid_argument("WGSL: a tree reduction needs one accumulator");
+        tree_acc = u;
+      } else if (u->op == Op::WRITE_ACC) {
+        const auto &update = u->src[1];
+        if ((update->op != Op::ADD && update->op != Op::MINIMUM && update->op != Op::MAXIMUM) ||
+            update->src[0]->op != Op::READ_ACC || update->src[0]->src[0] != u->src[0])
+          throw std::invalid_argument("WGSL: a tree reduction needs a sum, min or max accumulator");
+        tree_op = update->op;
+      }
+    }
+    if (!tree_loop || !tree_acc)
+      throw std::invalid_argument("WGSL: a tree reduction needs a loop and an accumulator");
+  }
+
+  // Each invocation stored its partial; halve the live partials until slot 0
+  // holds the whole reduction, which every invocation then reads.
+  void tree_combine(const std::string &acc) {
+    const std::string slot = partial() + "[lid]", other = partial() + "[lid + offset]";
+    emit(slot, " = ", acc, ";");
+    emit("workgroupBarrier();");
+    emit("for (var offset = ", launch.block_x / 2, "u; offset > 0u; offset >>= 1u) {");
+    emit("  if (lid < offset) {");
+    if (tree_op == Op::ADD)
+      emit("    ", slot, " = ", slot, " + ", other, ";");
+    else
+      emit("    ", slot, " = select(", other, ", ", slot, ", ", slot, tree_op == Op::MINIMUM ? " < " : " > ",
+           other, " || ", helper(IsNan, slot), ");");
+    emit("  }");
+    emit("  workgroupBarrier();");
+    emit("}");
+    emit(acc, " = ", partial(), "[0];");
+  }
   std::unordered_map<int, std::string> val_map;
   size_t indent = 1;
 
@@ -150,7 +202,7 @@ private:
   std::string helper(Helper h, const std::string &args) {
     used[h] = true;
     static constexpr const char *names[HelperCount] = {"f32_bits", "is_nan", "erf_f32", "pow_f32",
-                                                       "trig_f32", "tanh_f32"};
+                                                       "trig_f32"};
     if (h == Pow) used[Bits] = used[IsNan] = true;
     return std::string(names[h]) + "(" + args + ")";
   }
@@ -169,8 +221,6 @@ private:
                                               : int_literal(std::get<int>(u->arg));
   }
 
-  // MINIMUM/MAXIMUM keep a when it is better or NaN and otherwise take b, as
-  // the C and CUDA renderers do.
   std::string elementwise(const IOp &node, const std::vector<std::string> &a) {
     switch (node.op) {
     case Op::ADD:
@@ -200,7 +250,7 @@ private:
     case Op::ABS:
       return "abs(" + a[0] + ")";
     case Op::TANH:
-      return helper(Tanh, a[0]);
+      return "tanh(" + a[0] + ")";
     case Op::ERF:
       return helper(Erf, a[0]);
     case Op::POW:
@@ -231,7 +281,6 @@ private:
     mix(h);
     emit(h, " ^= ", key, ";");
     mix(h);
-    // (h >> 8) * 2^-24 is exact.
     emit("let ", name, " = f32(", h, " >> 8u) * ", float_literal(0x1p-24f), ";");
   }
 
@@ -247,6 +296,10 @@ private:
       val_map[u->id] = i;
       if (u == spec.loops.front()) {
         emit("let ", i, " = i32(tid);");
+      } else if (u == tree_loop) {
+        emit("for (var ", i, ": i32 = ", int_literal(std::get<int>(u->arg)), " + i32(lid); ", i, " < ",
+             val(u->src[0]), "; ", i, " += ", launch.block_x, ") {");
+        indent++;
       } else {
         emit("for (var ", i, ": i32 = ", int_literal(std::get<int>(u->arg)), "; ", i, " < ",
              val(u->src[0]), "; ", i, "++) {");
@@ -259,6 +312,8 @@ private:
         indent--;
         emit("}");
       }
+      if (tree_loop && u->src[0] == tree_loop)
+        tree_combine(val(tree_acc));
       break;
     case Op::IADD:
     case Op::IMUL:
@@ -288,7 +343,8 @@ private:
       val_map[u->id] = name;
       break;
     case Op::STORE:
-      emit(val(u->src[0]), "[", val(u->src[1]), "] = ", val(u->src[2]), ";");
+      emit(tree_loop ? "if (lid == 0u) { " : "", val(u->src[0]), "[", val(u->src[1]), "] = ", val(u->src[2]),
+           tree_loop ? "; }" : ";");
       break;
     case Op::DEFINE_ACC:
       emit("var ", name, ": f32 = ", val(u->src[0]), ";");
@@ -355,30 +411,39 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   const auto info = validate_stages(lin, kernel_name);
   const auto stages = lowered_stages(plan, lin);
   WgslCode code;
-  std::ostringstream body;
+  std::string body;
   bool used[HelperCount] = {};
+  auto prelude = [](const bool (&helpers)[HelperCount]) {
+    std::string text;
+    for (int h = 0; h < HelperCount; h++)
+      if (helpers[h])
+        text += helper_source[h];
+    return text + (text.empty() ? "" : "\n");
+  };
   for (size_t k = 0; k < stages.size(); k++) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
-    if (stage.schedule.kind != ScheduleKind::Scalar)
+    const bool tree = stage.schedule.kind == ScheduleKind::WgslTreeReduction;
+    if (!tree && stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
-    const uint64_t groups = (static_cast<uint64_t>(spec.output_numel) + wgsl_workgroup_size - 1) /
-                            wgsl_workgroup_size;
+    const std::uint32_t size = tree ? static_cast<std::uint32_t>(stage.schedule.reduction_chunk)
+                                    : wgsl_workgroup_size;
+    const uint64_t groups = tree ? spec.output_numel : (static_cast<uint64_t>(spec.output_numel) + size - 1) / size;
     if (groups > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("WGSL stage workgroup count exceeds uint32 range");
-    KernelLaunch launch{stage_name(kernel_name, k), static_cast<uint32_t>(groups),
-                        wgsl_workgroup_size, spec.output_numel, stage.destination_buffer,
-                        stage.read_buffers};
+    KernelLaunch launch{stage_name(kernel_name, k), static_cast<uint32_t>(groups), size,
+                        spec.output_numel, stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
-    body << (k ? "\n" : "");
-    Stage(lin, info, spec, launch, k, body, used).render();
+    std::ostringstream text;
+    bool stage_used[HelperCount] = {};
+    Stage(lin, info, spec, launch, k, text, stage_used).render();
+    for (int h = 0; h < HelperCount; h++)
+      used[h] = used[h] || stage_used[h];
+    body += (k ? "\n" : "") + text.str();
+    launch.source = prelude(stage_used) + text.str();
     code.launches.push_back(std::move(launch));
   }
-  std::string prelude;
-  for (int h = 0; h < HelperCount; h++)
-    if (used[h])
-      prelude += helper_source[h];
-  code.source = prelude + (prelude.empty() ? "" : "\n") + body.str();
+  code.source = prelude(used) + body;
   return code;
 }
