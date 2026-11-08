@@ -75,13 +75,17 @@ std::string CodegenC::generate(const Linearizer &lin,
 static double output_work(const Linearizer &lin, const StageDescriptor &stage) {
   double work = 0;
   std::vector<double> trips{1};
+  auto nested = [&](const IOp &loop) {
+    return std::any_of(stage.loops.begin(), stage.loops.end(),
+                       [&](const IOpPtr &l) { return l.get() == &loop; });
+  };
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const IOp &u = *lin.iops[pos];
-    if (u.op == Op::LOOP && pos != stage.instruction_begin)
+    if (u.op == Op::LOOP && !nested(u))
       trips.push_back(trips.back() *
                       std::max(0, std::get<int>(u.src[0]->arg) - std::get<int>(u.arg)));
     work += trips.back();
-    if (u.op == Op::ENDLOOP && pos + 1 != stage.instruction_end)
+    if (u.op == Op::ENDLOOP && !nested(*u.src[0]))
       trips.pop_back();
   }
   return work;
@@ -91,7 +95,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::C);
   Linearizer lin;
-  lin.linearize(plan);
+  lin.linearize(plan, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
   CCode code{codegen.render(lin, info, kernel_name, lowered_stages(plan, lin)), {}};
@@ -187,13 +191,51 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
     // The scalar lowering of the same stage finishes the tail.
     start = "full";
   }
-  const IOp &outer = *spec.outer_loop;
-  const std::string index = "i" + std::to_string(outer.id);
-  val_map[outer.id] = index;
-  emit("for (int " + index + " = " + start + "; " + index + " < end; " + index + "++) {");
-  indent_level++;
-  for (size_t pos = spec.instruction_begin + 1; pos < spec.instruction_end; pos++)
-    emit_op(info, *lin.iops[pos]);
+  if (spec.loops.size() > 1)
+    emit("if (begin >= end) return;");
+  // Each nest loop runs the blocks of its parent's block that meet
+  // [start, end); start<id> is the flat index where its current block begins.
+  int block = static_cast<int>(spec.output_numel);
+  std::string parent;
+  for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
+    const IOp &u = *lin.iops[pos];
+    auto k = std::find_if(spec.loops.begin(), spec.loops.end(),
+                          [&](const IOpPtr &l) { return l.get() == &u; });
+    if (k == spec.loops.end()) {
+      emit_op(info, u);
+      continue;
+    }
+    const std::string id = std::to_string(u.id), index = "i" + id;
+    val_map[u.id] = index;
+    if (spec.loops.size() == 1) {
+      emit("for (int " + index + " = " + start + "; " + index + " < end; " + index + "++) {");
+      indent_level++;
+      continue;
+    }
+    const int bound = std::get<int>(u.src[0]->arg), stride = block / bound;
+    const std::string t = int_literal(stride);
+    if (parent.empty()) {
+      emit("for (int " + index + " = " + start + " / " + t + "; " + index + " <= (end - 1) / " +
+           t + "; " + index + "++) {");
+    } else {
+      const std::string skipped = start + " - " + parent;
+      emit("int lo" + id + " = " + start + " > " + parent + " ? " +
+           (stride == 1 ? skipped : "(" + skipped + ") / " + t) + " : 0;");
+      emit("int hi" + id + " = end - " + parent + " < " + int_literal(block) + " ? " +
+           (stride == 1 ? "end - " + parent
+                        : "(end - " + parent + " - 1) / " + t + " + 1") +
+           " : " + int_literal(bound) + ";");
+      emit("for (int " + index + " = lo" + id + "; " + index + " < hi" + id + "; " + index +
+           "++) {");
+    }
+    indent_level++;
+    if (k + 1 != spec.loops.end()) {
+      const std::string offset = index + " * " + t;
+      emit("int start" + id + " = " + (parent.empty() ? offset : parent + " + " + offset) + ";");
+      parent = "start" + id;
+    }
+    block = stride;
+  }
   indent_level = 0;
   emit("}");
 }

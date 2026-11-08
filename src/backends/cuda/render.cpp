@@ -205,7 +205,7 @@ ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage
   ReductionLoop r;
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
-    if (u->op == Op::LOOP && u != stage.outer_loop) {
+    if (u->op == Op::LOOP && u != stage.loops.front()) {
       if (r.loop)
         throw std::invalid_argument("CUDA: a tree or staged reduction needs one inner loop");
       r.loop = u;
@@ -380,7 +380,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::LOOP: {
       std::string index = "i" + id;
       val_map[u->id] = index;
-      if (u == stage.outer_loop) {
+      if (u == stage.loops.front()) {
         emit("int ", index, " = (int)tid;");
       } else if (staged && u == r.loop) {
         staged_open(*chunks, index, emit, indent_level);
@@ -950,6 +950,10 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
 std::string CodegenCUDA::generate(const Linearizer &lin,
                                   const std::string &kernel_name) {
   auto info = validate_stages(lin, kernel_name);
+  for (const auto &stage : lin.stage_specs)
+    if (stage.loops.size() != 1)
+      throw std::invalid_argument("CUDA: each thread runs one element of a flat stage "
+                                  "LOOP; linearize without loop nests");
   reset();
   CudaText text(std::numeric_limits<size_t>::max());
   for (size_t i = 0; i < lin.stage_specs.size(); i++)

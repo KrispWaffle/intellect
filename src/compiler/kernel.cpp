@@ -100,7 +100,7 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
     break;
   case genType::ASM: {
     Linearizer lin;
-    lin.linearize(plan);
+    lin.linearize(plan, true);
     CodegenX86 codegen(options.x86_abi);
     kernel.source = codegen.generate(lin, options.kernel_name);
     break;

@@ -67,7 +67,7 @@ std::string generate_llvm(const KernelPlan &plan, const std::string &kernel_name
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::LLVM);
   Linearizer lin;
-  lin.linearize(plan);
+  lin.linearize(plan, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenLLVM codegen;
   return codegen.render(lin, info, kernel_name, lowered_stages(plan, lin));
@@ -359,7 +359,7 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   const int start = seeded ? 1 : 0;
   const bool recurrence = start < layout.extent;
   // Names derive from the stage's unique outer LOOP id.
-  const std::string tag = "o" + std::to_string(spec.outer_loop->id);
+  const std::string tag = "o" + std::to_string(spec.loops.front()->id);
   const std::string p = "%" + tag + ".";
   auto buffer = [&](const IOpPtr &node) {
     for (size_t i = 0; i < lin.buffer_specs.size(); i++)
