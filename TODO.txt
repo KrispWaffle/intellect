@@ -40,7 +40,7 @@
         - Contract change: docs say no mode enables FMA or fast math (api.md, cuda.md, performance.md, resident-training.md); update docs and AGENTS.md together
         - Testing: FMA gives different (usually more accurate) bits, so relaxed paths need FMA-matched host references or tolerances
         - Measure the matmul-heavy gain (1024^3, transformer) before deciding; overhead-bound small workloads will not show it
-    - Matmul register blocking (several outputs per thread); the 16x16 tile reaches ~1.15 TFLOPS at N=512, ~7% of 3060 Ti peak
+    - [x] Matmul register blocking (several outputs per thread); done as item 20 (PR #86)
     - Replace division by constants with multiplication where exact (e.g. powers of two in mean)
 10. [x] Make kernel_analysis results trustworthy (implemented, tested and merged; PR #12: https://github.com/KrispWaffle/intellect/pull/12)
     - N=32 is launch-bound (~5 us/launch); identical Baseline/Default source differs by up to 45% in timing, so differences are noise
@@ -101,8 +101,8 @@
     - CPU 1024^3 is 145x slower than PyTorch (PR #20) vs 6.1x on CUDA
     - Opt-in is deliberate (performance.md:9, :855-857); fused matmul+bias stages can't be blocked
     - Sub-question: can the C path drop volatile given -ffp-contract=off (jit.cpp:813/903)?
-20. CUDA per-thread register tiles for matmul
-    - Bit-exact; render.cpp:363-401; baseline 1289 GFLOP/s at 1024^3 on the 3060 Ti
+20. [x] CUDA per-thread register tiles for matmul (implemented, tested and reviewed; PR #86: https://github.com/KrispWaffle/intellect/pull/86)
+    - Bit-exact 64x64 tile with 4x4 outputs per thread, picked from 32 output tiles; RTX 5070 1024^3 0.81 -> 0.29 ms, 2048^3 6.38 -> 2.02 ms
 21. Matmul epilogues beyond bias, e.g. relu(matmul+bias) (schedule.cpp:229/255)
     - Attention's /sqrt(d) + mask after QK^T would also fuse; it costs 0.0046 of ~0.26 ms GPU time at N=512 (RTX 5070), so relu(matmul+bias) in training is the likelier payoff (a guess)
 22. Unified intellect CLI and task runner (in order)
