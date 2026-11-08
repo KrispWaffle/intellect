@@ -41,16 +41,22 @@ def main():
         if args.cuda and not found:
             print(f"no CUDA device: {cuda[0]['details']}", file=sys.stderr)
             sys.exit(1 if args.require else 77)
+        webgpu = [row for row in devices if row["backend"] == "wgsl"]
+        assert webgpu, "a missing Dawn or adapter must be reported explicitly"
+        adapters = [row for row in webgpu if row["status"] == "adapter found"]
         # Probing a device needs the GPU lock, which only the --cuda test holds.
         assert args.cuda or not found, "hide the GPU (CUDA_VISIBLE_DEVICES=-1) or pass --cuda"
+        assert args.cuda or not adapters, "hide Dawn (INTELLECT_DAWN=missing) or pass --cuda"
         for row in devices:
-            assert row["status"] in {"compiler found", "device found", "unavailable"}
+            assert row["status"] in {"compiler found", "device found", "adapter found", "unavailable"}
             assert row["details"]
             if row["status"] != "unavailable":
                 assert "execution not probed" in row["details"]
             if row["status"] == "device found":
                 assert re.fullmatch(r"cuda:\d+", row["device"])
                 assert row["name"] and int(row["memory_bytes"]) > 0
+            if row["status"] == "adapter found":
+                assert re.fullmatch(r"webgpu:\d+", row["device"]) and row["name"]
         assert "Execution devices" in run("devices", "table")
         assert run("devices", "auto") == run("devices", "csv")
         assert not list(Path(directory).iterdir()), "listing must not create traces or artifacts"

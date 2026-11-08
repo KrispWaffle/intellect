@@ -41,7 +41,8 @@ public:
   void linearize(IOpPtr root);
   // With loop_nests, a CPU scalar stage whose index math divides its flat
   // output index runs one LOOP per stride it divides by instead, so those
-  // indices become sums of loop indices. CUDA maps the flat LOOP to threads.
+  // indices become sums of loop indices. CUDA and WGSL map the flat LOOP to
+  // threads.
   void linearize(const KernelPlan &plan, bool loop_nests = false);
 
   std::string pretty_print() const;

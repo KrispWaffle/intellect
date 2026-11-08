@@ -168,8 +168,9 @@ struct NativeProgram {
 
 GenerateOptions generate_options(const CompileOptions &options) {
   const Device device = options.device.value_or(Device::cpu());
-  const Backend backend = options.backend.value_or(
-      device.kind() == Device::Kind::CPU ? Backend::C : Backend::CUDA);
+  if (device.kind() == Device::Kind::WebGPU)
+    reject("shared programs support CPU/C and CUDA only; WebGPU runs Kernel");
+  const Backend backend = options.backend.value_or(default_backend(device));
   if ((device.kind() == Device::Kind::CPU && backend != Backend::C) ||
       (device.kind() == Device::Kind::CUDA && backend != Backend::CUDA))
     reject("shared programs support CPU/C and CUDA only");

@@ -67,7 +67,7 @@ static const char *usage =
     "  --compiler FILE  GCC-compatible driver for native --run\n"
     "  --work-root DIR  JIT artifact parent directory for native --run\n"
     "  --device INDEX   CUDA device for --emit cuda --run (default: 0)\n"
-    "  --emit KIND      c (default), llvm, asm or cuda\n"
+    "  --emit KIND      c (default), llvm, asm, cuda or wgsl\n"
     "  --name SYMBOL    kernel function name (default: kernel)\n"
     "  --output FILE    write the source to FILE instead of stdout\n"
     "  --no-opt         skip graph optimization\n"
@@ -259,11 +259,14 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
     options.backend = genType::ASM;
   else if (emit == "cuda")
     options.backend = genType::CUDA;
+  else if (emit == "wgsl")
+    options.backend = genType::WGSL;
   else
     return usage_error("unknown --emit kind '" + emit +
-                       "' (expected c, llvm, asm or cuda)");
+                       "' (expected c, llvm, asm, cuda or wgsl)");
 
-  if (options.backend == genType::CUDA && (has_compiler || has_work_root))
+  if ((options.backend == genType::CUDA || options.backend == genType::WGSL) &&
+      (has_compiler || has_work_root))
     return usage_error("--compiler and --work-root apply only to native execution");
   if (has_device) {
     if (!run || options.backend != genType::CUDA)
@@ -310,8 +313,9 @@ int intellect_kernel_command(int argc, char **argv, TensorPtr user_kernel) {
 
   if (run) {
     try {
-      execution_options.device = options.backend == genType::CUDA
-          ? Device::cuda(device_ordinal) : Device::cpu();
+      execution_options.device = options.backend == genType::CUDA   ? Device::cuda(device_ordinal)
+                                 : options.backend == genType::WGSL ? Device::webgpu()
+                                                                    : Device::cpu();
       auto executable = Kernel::compile(std::move(kernel), execution_options);
       if (profile) {
         std::vector<float> output(executable.generated().bindings.back().numel);

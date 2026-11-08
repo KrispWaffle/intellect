@@ -91,6 +91,8 @@ static std::string backend_name(genType backend) {
     return "asm";
   case genType::CUDA:
     return "cuda";
+  case genType::WGSL:
+    return "wgsl";
   }
   return "?";
 }

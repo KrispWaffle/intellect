@@ -165,6 +165,8 @@ std::string backend_text(genType backend) {
     return "ASM";
   case genType::CUDA:
     return "CUDA";
+  case genType::WGSL:
+    return "WGSL";
   }
   return "unknown";
 }

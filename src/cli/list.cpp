@@ -1,6 +1,7 @@
 #include "cli/list.hpp"
 #include "support/json.hpp"
 #include "cli/report.hpp"
+#include "runtime/execution.hpp"
 #include "runtime/jit_internal.hpp"
 #include <algorithm>
 #include <array>
@@ -30,6 +31,10 @@ void probe_device(Row &row, genType backend, [[maybe_unused]] int ordinal = 0) {
     const auto expression = tensor({3}, {1.f, 2.f, 3.f}) * tensor(2.f) + tensor(1.f);
     std::array<float, 3> output;
     output.fill(std::numeric_limits<float>::quiet_NaN());
+    if (backend == genType::WGSL) {
+      auto kernel = Kernel::compile(expression, Device::webgpu(ordinal));
+      kernel.run_into(output);
+    } else
 #if INTELLECT_ENABLE_CUDA
     if (backend == genType::CUDA) {
       CudaJitOptions options;
@@ -109,6 +114,27 @@ std::vector<Row> devices(bool probe) {
 #else
   rows.push_back({"cuda", "cuda", "", "", "unavailable", "CUDA runtime disabled in this build; CUDA source generation is available"});
 #endif
+  const auto dawn = webgpu_library();
+  if (!dawn.loaded) {
+    rows.push_back({"webgpu", "wgsl", "", "", "unavailable",
+                    "Dawn not found: " + dawn.error + "; WGSL source generation is available"});
+    return rows;
+  }
+  try {
+    const auto adapters = webgpu_adapters();
+    if (adapters.empty())
+      rows.push_back({"webgpu", "wgsl", "", "", "unavailable", "Dawn " + dawn.path + " found no adapter"});
+    for (size_t index = 0; index < adapters.size(); ++index) {
+      const auto &a = adapters[index];
+      rows.push_back({"webgpu:" + std::to_string(index), "wgsl", a.name, "", "adapter found",
+                      a.backend + " " + a.type + "; largest binding " +
+                      std::to_string(a.max_storage_buffer_binding_size) + " bytes; Dawn " + dawn.path +
+                      (probe ? "" : "; execution not probed")});
+      if (probe) probe_device(rows.back(), genType::WGSL, static_cast<int>(index));
+    }
+  } catch (const std::runtime_error &error) {
+    rows.push_back({"webgpu", "wgsl", "", "", "unavailable", error.what()});
+  }
   return rows;
 }
 

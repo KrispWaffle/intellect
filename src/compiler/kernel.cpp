@@ -3,6 +3,7 @@
 #include "compiler/linearize.hpp"
 #include "render/cstyle.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/webgpu/render.hpp"
 #include "render/llvm.hpp"
 #include "viz/trace.hpp"
 #include <stdexcept>
@@ -28,7 +29,8 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
   // Same rule the renderers enforce; checked first so bad names fail fast.
   validate_kernel_name(options.kernel_name);
   if (options.backend != genType::C && options.backend != genType::LLVM &&
-      options.backend != genType::ASM && options.backend != genType::CUDA)
+      options.backend != genType::ASM && options.backend != genType::CUDA &&
+      options.backend != genType::WGSL)
     throw std::invalid_argument(
         "unsupported backend genType(" +
         std::to_string(static_cast<int>(options.backend)) + ")");
@@ -85,6 +87,12 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
   switch (options.backend) {
   case genType::CUDA: {
     auto code = generate_cuda(plan, options.kernel_name);
+    kernel.source = std::move(code.source);
+    kernel.launches = std::move(code.launches);
+    break;
+  }
+  case genType::WGSL: {
+    auto code = generate_wgsl(plan, options.kernel_name);
     kernel.source = std::move(code.source);
     kernel.launches = std::move(code.launches);
     break;

@@ -82,7 +82,7 @@ struct GeneratedKernel {
   genType backend;
   X86ABI x86_abi;
   std::vector<BufferBinding> bindings;
-  std::vector<KernelLaunch> launches; // CUDA only
+  std::vector<KernelLaunch> launches; // CUDA and WGSL
   std::vector<CpuStage> cpu_stages;   // C only
   KernelPlan plan;
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced

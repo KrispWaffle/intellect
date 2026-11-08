@@ -3,6 +3,7 @@
 #include "runtime/jit_internal.hpp"
 #include "cli/source_capture.hpp"
 #include "cli/source_runner.hpp"
+#include "backends/webgpu/device.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -79,7 +80,7 @@ Options:
   --cache-dir DIR  cache directory to clean
 )";
 
-constexpr const char *graph_options = R"(  --emit KIND      c (default), llvm, asm, cuda
+constexpr const char *graph_options = R"(  --emit KIND      c (default), llvm, asm, cuda, wgsl
   --name SYMBOL    generated function name
   --abi ABI        native, sysv, windows (assembly only)
   --no-opt         disable graph optimization
@@ -99,7 +100,7 @@ These commands do not compile or execute user programs.
 
 Subjects:
   cache             cached programs, build configuration, validity, and bytes
-  devices           CPU backends and CUDA devices available to this build
+  devices           CPU backends, CUDA devices, and WebGPU adapters
   trace FILE        kernels and schedules in a saved .json or viewer .html
 
 Options (before or after the subject):
@@ -124,7 +125,7 @@ Examples:
   if (command == "doctor") {
     std::cout << R"(Usage: intellect doctor [options]
 
-Check the recorded toolchain, native JIT compiler, CUDA, and source cache.
+Check the recorded toolchain, native JIT compiler, CUDA, WebGPU, and source cache.
 This command does not compile a program or create cache entries.
 
 Options:
@@ -273,6 +274,22 @@ int run_doctor(const source_runner::Settings &settings) {
               << (cuda.available ? "available" : cuda.reason) << '\n';
   } catch (const std::exception &error) {
     std::cout << "CUDA (this executable, optional): " << error.what() << '\n';
+  }
+  const auto dawn = webgpu_library();
+  std::cout << "WebGPU (Dawn " << webgpu_dawn_release << ", optional): ";
+  if (!dawn.loaded) {
+    std::cout << dawn.error << '\n';
+  } else {
+    std::cout << "found at " << dawn.path;
+    try {
+      const auto adapters = webgpu_adapters();
+      for (size_t i = 0; i < adapters.size(); ++i)
+        std::cout << (i ? ", " : "; adapters: ") << "webgpu:" << i << ' ' << adapters[i].name;
+      if (adapters.empty()) std::cout << "; no adapters";
+    } catch (const std::exception &error) {
+      std::cout << "; " << error.what();
+    }
+    std::cout << '\n';
   }
   std::cout.flush();
   const auto status = source_runner::doctor(settings);

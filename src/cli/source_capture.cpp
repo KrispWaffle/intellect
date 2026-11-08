@@ -60,7 +60,7 @@ Session &session() {
 
 const char *backend_name(genType backend) {
   return backend == genType::C ? "c" : backend == genType::LLVM ? "llvm" :
-      backend == genType::ASM ? "asm" : "cuda";
+      backend == genType::ASM ? "asm" : backend == genType::CUDA ? "cuda" : "wgsl";
 }
 
 void fail(const std::string &message) {
