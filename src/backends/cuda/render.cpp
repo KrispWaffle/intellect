@@ -570,7 +570,12 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   const auto &as = compute->src[0]->shape, &bs = compute->src[1]->shape;
   const auto &shape = stage.value->shape;
   uint64_t m = as[as.size() - 2], k = as.back(), n = bs.back();
-  uint64_t rows = (m + 15) / 16, cols = (n + 15) / 16;
+  // A block of 16x16 threads covers a t x t output tile. Each thread keeps
+  // r x r outputs in registers, at rows ty + 16i and columns tx + 16j, so one
+  // shared-memory read of A or B feeds r products. Every output still adds its
+  // products in ascending K, as the scalar schedule does.
+  const uint64_t t = stage.schedule.tile_m, r = t / 16;
+  uint64_t rows = (m + t - 1) / t, cols = (n + t - 1) / t;
   auto name = [&](size_t index) { return param_name(info, index); };
   const auto lhs = matmul_operand(plan.buffer_specs, compute->src[0]);
   const auto rhs = matmul_operand(plan.buffer_specs, compute->src[1]);
@@ -586,54 +591,85 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
   // Neighboring threads (tx) must read neighboring addresses. A transposed
   // operand, unit stride across the other axis, loads with tx and ty swapped
   // and stores transposed into the tile; the multiply order is unchanged.
-  // Its tile keeps element (i, j) at i * 16 + (j ^ i): a plain transposed
-  // store puts 8 threads on each shared-memory bank, which cost more than the
-  // copy it replaced at attention N=512.
+  // Its tile keeps element (i, j) at i * w + (j ^ (i % 16)) for a row width w:
+  // a plain transposed store puts 8 threads on each shared-memory bank, which
+  // cost more than the copy it replaced at attention N=512. The XOR changes
+  // only the low four bits, so each element stays in its 16-wide chunk.
   const bool a_swap = a_k != 1 && a_row == 1, b_swap = b_col != 1 && b_k == 1;
   const std::string a_k_lane = a_swap ? "ty" : "tx", b_k_lane = b_swap ? "tx" : "ty";
-  const std::string a_row_index = a_swap ? "row - ty + tx" : "row";
-  const std::string b_col_index = b_swap ? "col - tx + ty" : "col";
-  const std::string a_store = a_swap ? "tx * 16 + (ty ^ tx)" : "ty * 16 + tx";
-  const std::string b_store = b_swap ? "tx * 16 + (ty ^ tx)" : "ty * 16 + tx";
-  const std::string a_read = a_swap ? "a_tile[ty * 16 + (p ^ ty)]" : "a_tile[ty * 16 + p]";
-  const std::string b_read = b_swap ? "b_tile[p * 16 + (tx ^ p)]" : "b_tile[p * 16 + tx]";
+  const std::string a_row_lane = a_swap ? "tx" : "ty", b_col_lane = b_swap ? "ty" : "tx";
+  const std::string a_store = a_swap ? "(16 * i + tx) * 16 + (ty ^ tx)" : "(16 * i + ty) * 16 + tx";
+  const std::string b_store = b_swap ? "tx * " + std::to_string(t) + " + 16 * i + (ty ^ tx)"
+                                     : "ty * " + std::to_string(t) + " + 16 * i + tx";
+  const std::string a_read = a_swap ? "a_tile[(16 * i + ty) * 16 + (p ^ ty)]"
+                                    : "a_tile[(16 * i + ty) * 16 + p]";
+  const std::string b_read = b_swap ? "b_tile[p * " + std::to_string(t) + " + 16 * i + (tx ^ p)]"
+                                    : "b_tile[p * " + std::to_string(t) + " + 16 * i + tx]";
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
   out << ") {\n"
       << "  extern __shared__ float tile[];\n"
-      << "  float *a_tile = tile, *b_tile = tile + 256;\n"
+      << "  float *a_tile = tile, *b_tile = tile + " << t * 16 << ";\n"
       << "  const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;\n"
       << "  const unsigned long long block = (unsigned long long)blockIdx.x;\n"
       << "  const unsigned long long batch = block / " << rows * cols << "ull;\n"
-      << "  const unsigned long long row = (block / " << cols << "ull % " << rows
-      << "ull) * 16ull + ty;\n"
-      << "  const unsigned long long col = (block % " << cols << "ull) * 16ull + tx;\n"
+      << "  const unsigned long long row0 = (block / " << cols << "ull % " << rows
+      << "ull) * " << t << "ull;\n"
+      << "  const unsigned long long col0 = (block % " << cols << "ull) * " << t << "ull;\n"
       << "  const unsigned long long a_base = ";
   batch_base(as, lhs.strides, shape, out);
   out << ";\n  const unsigned long long b_base = ";
   batch_base(bs, rhs.strides, shape, out);
   out << ";\n"
-      << "  float acc = __uint_as_float(0u);\n"
+      << "  float acc[" << r << "][" << r << "];\n"
+      << "#pragma unroll\n"
+      << "  for (int i = 0; i < " << r << "; i++)\n"
+      << "#pragma unroll\n"
+      << "    for (int j = 0; j < " << r << "; j++)\n"
+      << "      acc[i][j] = __uint_as_float(0u);\n"
       << "  for (unsigned long long base = 0; base < " << k << "ull; base += 16ull) {\n"
-      << "    a_tile[" << a_store << "] = (" << a_row_index << " < " << m
-      << "ull && base + " << a_k_lane << " < " << k << "ull) ? " << name(launch.lhs_buffer)
-      << "[a_base + " << scaled(a_row_index, a_row) << " + " << scaled("base + " + a_k_lane, a_k)
+      << "#pragma unroll\n"
+      << "    for (int i = 0; i < " << r << "; i++) {\n"
+      << "      const unsigned long long row = row0 + 16 * i + " << a_row_lane << ";\n"
+      << "      a_tile[" << a_store << "] = (row < " << m << "ull && base + " << a_k_lane
+      << " < " << k << "ull) ? " << name(launch.lhs_buffer) << "[a_base + "
+      << scaled("row", a_row) << " + " << scaled("base + " + a_k_lane, a_k)
       << "] : __uint_as_float(0u);\n"
-      << "    b_tile[" << b_store << "] = (" << b_col_index << " < " << n
-      << "ull && base + " << b_k_lane << " < " << k << "ull) ? " << name(launch.rhs_buffer)
-      << "[b_base + " << scaled("base + " + b_k_lane, b_k) << " + " << scaled(b_col_index, b_col)
+      << "      const unsigned long long col = col0 + 16 * i + " << b_col_lane << ";\n"
+      << "      b_tile[" << b_store << "] = (col < " << n << "ull && base + " << b_k_lane
+      << " < " << k << "ull) ? " << name(launch.rhs_buffer) << "[b_base + "
+      << scaled("base + " + b_k_lane, b_k) << " + " << scaled("col", b_col)
       << "] : __uint_as_float(0u);\n"
-      << "    __syncthreads();\n"
-      << "    const int valid = (" << k << "ull - base < 16ull) ? (int)(" << k
-      << "ull - base) : 16;\n"
-      << "    if (row < " << m << "ull && col < " << n << "ull) {\n"
-      << "      for (int p = 0; p < valid; p++)\n"
-      << "        acc = __fadd_rn(acc, __fmul_rn(" << a_read << ", " << b_read << "));\n"
+      << "    }\n"
+      << "    __syncthreads();\n";
+  // Products past K would add +0.0 and turn a -0.0 sum positive.
+  if (k % 16)
+    out << "    const int valid = (" << k << "ull - base < 16ull) ? (int)(" << k
+        << "ull - base) : 16;\n";
+  else
+    out << "    const int valid = 16;\n";
+  out << "    for (int p = 0; p < valid; p++) {\n"
+      << "      float a[" << r << "], b[" << r << "];\n"
+      << "#pragma unroll\n"
+      << "      for (int i = 0; i < " << r << "; i++) {\n"
+      << "        a[i] = " << a_read << ";\n"
+      << "        b[i] = " << b_read << ";\n"
+      << "      }\n"
+      << "#pragma unroll\n"
+      << "      for (int i = 0; i < " << r << "; i++)\n"
+      << "#pragma unroll\n"
+      << "        for (int j = 0; j < " << r << "; j++)\n"
+      << "          acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));\n"
       << "    }\n"
       << "    __syncthreads();\n"
       << "  }\n"
-      << "  if (row < " << m << "ull && col < " << n << "ull) {\n"
-      << "    const unsigned long long index = (batch * " << m << "ull + row) * "
+      << "#pragma unroll\n"
+      << "  for (int i = 0; i < " << r << "; i++)\n"
+      << "#pragma unroll\n"
+      << "    for (int j = 0; j < " << r << "; j++) {\n"
+      << "      const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;\n"
+      << "      if (row >= " << m << "ull || col >= " << n << "ull) continue;\n"
+      << "      const unsigned long long index = (batch * " << m << "ull + row) * "
       << n << "ull + col;\n";
   if (stage.value != compute) {
     bool left = stage.value->src[0] != compute;
@@ -647,13 +683,13 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
         out << "]";
       }
     };
-    out << "    acc = __fadd_rn(";
-    if (left) bias_value(); else out << "acc";
+    out << "      acc[i][j] = __fadd_rn(";
+    if (left) bias_value(); else out << "acc[i][j]";
     out << ", ";
-    if (left) out << "acc"; else bias_value();
+    if (left) out << "acc[i][j]"; else bias_value();
     out << ");\n";
   }
-  out << "    " << name(stage.destination_buffer) << "[index] = acc;\n  }\n}\n";
+  out << "      " << name(stage.destination_buffer) << "[index] = acc[i][j];\n    }\n}\n";
 }
 
 // Loads a 32x32 tile of 32 outputs x 32 consecutive terms; each owner keeps
@@ -997,19 +1033,18 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       if (a.size() < 2 || b.size() < 2)
         throw std::invalid_argument("CUDA: tiled matmul requires rank >= 2");
       uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
-      if (!m || !n || !k ||
-          stage.schedule.tile_m != 16 || stage.schedule.tile_n != 16 ||
-          stage.schedule.tile_k != 16)
+      const uint64_t t = static_cast<uint64_t>(cuda_matmul_tile(stage.schedule));
+      if (!m || !n || !k || !t)
         throw std::invalid_argument("CUDA: unsupported tiled matmul shape or tile");
       uint64_t batches = static_cast<uint64_t>(count) / m / n;
-      grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
+      grid = batches * ((m + t - 1) / t) * ((n + t - 1) / t);
       launch.lhs_buffer =
           buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[0]).source);
       launch.rhs_buffer =
           buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[1]).source);
       launch.lhs_shape = stage.compute->src[0]->shape;
       launch.rhs_shape = stage.compute->src[1]->shape;
-      launch.shared_bytes = 2048;
+      launch.shared_bytes = static_cast<uint32_t>(t * 16 * 2 * sizeof(float));
     } else if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;
       const bool tile = layout && layout->kernel == CudaReductionKernel::Tile;

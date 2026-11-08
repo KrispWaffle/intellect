@@ -46,6 +46,14 @@ struct StageSchedule {
   int reduction_blocks = 0; // CudaTreeReduction only
 };
 
+// The edge of a CudaMatmul output tile: 16, or 64 with each thread keeping
+// 4x4 outputs in registers. Both step K by 16. 0 marks an unsupported tile.
+inline int cuda_matmul_tile(const StageSchedule &s) {
+  const bool legal = s.kind == ScheduleKind::CudaMatmul && s.tile_m == s.tile_n &&
+                     (s.tile_m == 16 || s.tile_m == 64) && s.tile_k == 16;
+  return legal ? s.tile_m : 0;
+}
+
 // The tile kernel loads a 32x32 operand tile itself, so it takes only unfused
 // stages over contiguous suffix axes. Scalar and Staged render the linearized
 // stage, epilogues and any axis layout included.

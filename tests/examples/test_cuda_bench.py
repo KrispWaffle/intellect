@@ -142,7 +142,9 @@ def validate_plan(plan, policy, version=2):
         known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction', 'cuda_row') \
             if version >= 3 else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
-        assert stage['tile'] == ([16, 16, 16] if tiled else [0, 0, 0]), 'tile does not match schedule'
+        # Default picks the 64x64 register tile for large outputs; tile16 forces 16x16.
+        tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [64, 64, 16]]
+        assert (stage['tile'] in tiles) if tiled else stage['tile'] == [0, 0, 0], 'tile does not match schedule'
         if version >= 3:
             assert all(type(stage.get(k)) is int for k in ('output_block', 'reduction_chunk')) and \
                 type(stage.get('reduction_blocks', 0)) is int, \

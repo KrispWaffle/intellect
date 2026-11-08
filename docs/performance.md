@@ -1,7 +1,7 @@
 # Performance schedules and benchmarks
 
-This guide covers stage plans, matmul bias and reduction fusion, strict 16x16x16
-CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
+This guide covers stage plans, matmul bias and reduction fusion, strict
+16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
 reductions. Everything except tree sum/mean keeps the strict float32
@@ -19,8 +19,8 @@ schedule policy. Host CUDA calls still upload current inputs and download their
 output on every run. The explicit synchronous resident API does not change that
 host behavior.
 
-FMA, Tensor Cores and matmul tile sizes other than 16x16x16 are outside this
-work. Reassociated reductions exist only as tree sum/mean stages and the sums
+FMA, Tensor Cores and matmul tile sizes other than 16x16x16 and 64x64x16 are
+outside this work. Reassociated reductions exist only as tree sum/mean stages and the sums
 of `Fast` row groups.
 
 ## Graph optimization versus schedules
@@ -115,7 +115,7 @@ Baseline:
 stage 0 -> buffer 3 MATMUL %6 [1024,1024] schedule=scalar reads=[0,1] baseline scalar schedule
 stage 1 -> buffer 4 ADD %7 [1024,1024] schedule=scalar reads=[2,3] baseline scalar schedule
 Default:
-stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=16x16x16 compute=%6 reads=[0,1,2] strict 16x16x16 matmul; fused matmul bias
+stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=64x64x16 compute=%6 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul bias
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
@@ -135,7 +135,9 @@ why a stage is scalar:
 | `batched matmul awaits measured tile crossover` | rank > 2 operands |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
+| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
+| `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
@@ -148,9 +150,9 @@ suffix marks a fused stage.
 
 Empty stages stay in the plan but emit no code or launch. CUDA launches match
 the nonempty stages one to one, in order. Scalar launches have zero tile
-fields, `lhs_buffer`, `rhs_buffer` and `shared_bytes`. Tiled launches use a
-logical 16x16 tile with a physical block of `(256,1,1)` threads,
-`shared_bytes = 2048` and a grid of `batches * ceil(M/16) * ceil(N/16)` blocks,
+fields, `lhs_buffer`, `rhs_buffer` and `shared_bytes`. Tiled launches cover a
+T x T output tile, T = 16 or 64, with a physical block of `(256,1,1)` threads,
+`shared_bytes = 128 * T` and a grid of `batches * ceil(M/T) * ceil(N/T)` blocks,
 and name their operand buffers.
 
 ## Direct bias fusion
@@ -370,6 +372,26 @@ outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
 transpose that is copied anyway, such as one with two consumers, leaves its
 matmul under the size threshold.
 
+A tiled matmul uses the 64x64x16 register tile when its output covers at least
+32 tiles of 64x64 (`cuda_register_tile_min_blocks`), and the 16x16x16 tile
+otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
+registers, so one shared-memory read feeds four products. On an RTX 5070
+(48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
+
+| Shape (M x K x N) | 64x64 tiles | 16x16 tile | 64x64 tile | Speedup |
+|---|---:|---:|---:|---:|
+| 127x129x65 | 6 | 0.0071 ms | 0.0086 ms | 0.82x |
+| 256x256x256 | 16 | 0.0188 ms | 0.0211 ms | 0.89x |
+| 384x768x256 | 24 | 0.0632 ms | 0.0508 ms | 1.24x |
+| 256x512x256 | 32 | 0.0295 ms | 0.0211 ms | 1.40x |
+| 448x448x448 | 49 | 0.0740 ms | 0.0468 ms | 1.58x |
+| 512x512x512 | 64 | 0.1078 ms | 0.0531 ms | 2.03x |
+| 1024x1024x1024 | 256 | 0.8044 ms | 0.2856 ms | 2.82x |
+| 2048x2048x2048 | 1024 | 6.3842 ms | 2.0260 ms | 3.15x |
+
+Fewer blocks than SMs leave the GPU partly idle, which the larger tile cannot
+repay. Batched matmuls keep their scalar `Default` schedule.
+
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
 below the threshold. Edit the plan, then regenerate the source and launches
@@ -392,13 +414,13 @@ auto kernel = CudaJitKernel::compile(std::move(k));
 
 Never compute launches yourself. `generate_cuda` validates the plan and throws
 for illegal tiles: rank-1 operands, K = 0, empty outputs and any tile other
-than 16x16x16. `CudaJitKernel::compile` checks that plan, launches and
+than 16x16x16 and 64x64x16. `CudaJitKernel::compile` checks that plan, launches and
 bindings agree and that the shared memory fits the device. The edited
 `reason` is not updated for you; the benchmark rewrites it when it forces a
 tile.
 
-Each thread accumulates one output from +0 in ascending K with separate
-`__fmul_rn` and `__fadd_rn`. Zero-padded tile elements are loaded but never
+Each thread accumulates its outputs, one in the 16x16 tile and 16 in the
+64x64 tile, from +0 in ascending K with separate `__fmul_rn` and `__fadd_rn`. Zero-padded tile elements are loaded but never
 added. The arithmetic order is the scalar schedule's, so results match it
 bit for bit. The CUDA hardware tests compare forced-tile and fused plans
 bitwise against the same host references as the scalar schedule.
@@ -843,7 +865,9 @@ and the conservative `Default` automatic threshold are unchanged. Tuning does
 not rerun graph optimization, change fusion or partition stages. Fixed reduction
 schedules remain exactly as requested.
 
-The two candidates set every eligible matmul stage to scalar or strict tile16.
+The two candidates set every eligible matmul stage to scalar or a strict tile.
+The tiled candidate keeps a 64x64 register tile where the requested plan has
+one, and uses tile16 for every other eligible stage.
 Eligibility follows explicit tile legality, not the automatic crossover threshold.
 It includes small, batched and broadcast rank-at-least-two matmuls with positive
 K and nonempty output. Vector, zero-K and empty matmuls remain as requested.
