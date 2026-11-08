@@ -71,10 +71,10 @@
     - Activations: GELU, SiLU, tanh, sigmoid, leaky ReLU
     - Save/load parameters and optimizer state (state_dict equivalent)
     - Train/eval mode once dropout exists
-14. Expand losses
-    - MSE, L1/Huber, BCE-with-logits, cross-entropy on probabilities with label smoothing, NLL
-    - Reduction mode (mean/sum/none) and ignore_index
-    - sparse_categorical_crossentropy: labels outside [0, C) silently contribute 0 instead of erroring (gather was rejected in 8; a per-row match count could make them NaN)
+14. [x] Expand losses (board #12)
+    - [x] mse_loss, l1_loss, huber_loss, binary_cross_entropy_with_logits, cross_entropy on probabilities with label smoothing, nll_loss; checked against PyTorch in nn.pytorch
+    - [x] nn::Reduction (Mean/Sum/None) on every loss; ignore_index on nll_loss and sparse_categorical_crossentropy (default none, not PyTorch's -100)
+    - [x] A label that is not an integer in [0, C) makes its row NaN. A gather of a zero table checks each label: CUDA Default loss N=512 26.6 -> 29.0 us and one more launch; a per-row match count cost 31.7 us (RTX 3060 Ti)
 15. Expand optimizers
     - Learning rate is baked in as a constant (tensor(lr)), so changing it recompiles; make it a runtime input like Adam's corrections
     - LR schedulers: warmup, cosine, step

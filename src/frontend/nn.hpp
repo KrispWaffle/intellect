@@ -95,9 +95,36 @@ TensorPtr max_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 
 TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size);
 TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 padding = 0,
                      bool ceil_mode = false, bool count_include_pad = true);
-// labels [N] hold class indices as floats.
-TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
-                                          const TensorPtr &labels);
+// How a loss combines its per-element (or per-row) values, as PyTorch's
+// reduction="mean", "sum" and "none".
+enum class Reduction { Mean, Sum, None };
+// torch.nn.functional's losses. mse_loss, l1_loss, huber_loss and
+// binary_cross_entropy_with_logits take an input and a target of the same
+// shape; None returns that shape. huber_loss's delta must be positive.
+TensorPtr mse_loss(const TensorPtr &input, const TensorPtr &target,
+                   Reduction reduction = Reduction::Mean);
+TensorPtr l1_loss(const TensorPtr &input, const TensorPtr &target,
+                  Reduction reduction = Reduction::Mean);
+TensorPtr huber_loss(const TensorPtr &input, const TensorPtr &target,
+                     Reduction reduction = Reduction::Mean, float delta = 1.0f);
+TensorPtr binary_cross_entropy_with_logits(const TensorPtr &logits, const TensorPtr &target,
+                                           Reduction reduction = Reduction::Mean);
+// The class losses take N > 0 rows; None returns one value per row [N].
+// cross_entropy takes target probabilities [N, C], smoothed toward 1 / C by
+// label_smoothing in [0, 1].
+TensorPtr cross_entropy(const TensorPtr &logits, const TensorPtr &probabilities,
+                        Reduction reduction = Reduction::Mean, float label_smoothing = 0.0f);
+// labels [N] hold class indices as floats. A label that is not an integer in
+// [0, C) gives NaN, unless it equals ignore_index: such rows give 0, and Mean
+// divides by the rows that are not ignored.
+TensorPtr nll_loss(const TensorPtr &log_probs, const TensorPtr &labels,
+                   Reduction reduction = Reduction::Mean,
+                   std::optional<int> ignore_index = std::nullopt);
+// nll_loss(log_softmax(logits, 1), labels, ...), as torch.nn.functional.cross_entropy
+// with class indices.
+TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits, const TensorPtr &labels,
+                                          Reduction reduction = Reduction::Mean,
+                                          std::optional<int> ignore_index = std::nullopt);
 
 // Closed forms of PyTorch's LinearLR, CosineAnnealingLR and StepLR. `step`
 // counts the updates already taken, like a scheduler's last_epoch; assign the
