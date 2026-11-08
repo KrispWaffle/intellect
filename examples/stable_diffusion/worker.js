@@ -3,7 +3,7 @@
 // prompt, the diffusor takes DDIM steps from seeded noise, and the decoder
 // turns the latent into pixels. Messages in: {prompt, steps, seed, guidance}.
 // Messages out: {status}, {progress}, {ready}, {step}, {image}, {error}.
-import { createScratch, loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
+import { createScratch, fetchFile, loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
 import { ClipTokenizer } from './clip_tokenizer.js';
 
 const names = ['text_model', 'diffusor', 'decoder'];
@@ -12,7 +12,7 @@ let tokenizer, kernels;
 async function load() {
   postMessage({ status: 'Loading the tokenizer...' });
   const [vocab, merges] = await Promise.all([
-    fetch('vocab.json').then((r) => r.json()), fetch('merges.txt').then((r) => r.text())]);
+    fetchFile('vocab.json').then((r) => r.json()), fetchFile('merges.txt').then((r) => r.text())]);
   tokenizer = new ClipTokenizer(vocab, merges);
   const base = new URL('./', self.location.href);
   const metas = await Promise.all(names.map((name) => loadMeta(name, base)));
@@ -52,10 +52,19 @@ function noise(seed, count) {
   return out;
 }
 
+// Stops at the first non-finite result, naming the stage that produced it.
+function finite(values, where) {
+  const bad = values.findIndex((v) => !Number.isFinite(v));
+  if (bad >= 0)
+    throw new Error(`The GPU returned ${values[bad]} at element ${bad} of ${where}. ` +
+                    'Try a new incognito window; if it persists, report this message.');
+  return values;
+}
+
 async function generate({ prompt, steps, seed, guidance }) {
   const start = performance.now();
-  const empty = await kernels.text_model.run({ ids: tokenizer.encode('') });
-  const conditioned = await kernels.text_model.run({ ids: tokenizer.encode(prompt) });
+  const empty = finite(await kernels.text_model.run({ ids: tokenizer.encode('') }), 'the empty prompt\'s embedding');
+  const conditioned = finite(await kernels.text_model.run({ ids: tokenizer.encode(prompt) }), 'the prompt\'s embedding');
   const context = new Float32Array(empty.length * 2);
   context.set(empty);
   context.set(conditioned, empty.length);
@@ -78,13 +87,13 @@ async function generate({ prompt, steps, seed, guidance }) {
       alpha: new Float32Array([cumulative[timesteps[i]]]),
       alpha_prev: new Float32Array([i ? cumulative[timesteps[i - 1]] : 1]),
     });
+    finite(latent, `the latent after step ${timesteps.length - i}`);
     postMessage({ step: { done: timesteps.length - i, total: timesteps.length,
                           seconds: (performance.now() - stepStart) / 1000 } });
   }
   postMessage({ status: 'Decoding...' });
   const planes = await kernels.decoder.run({ latent });
-  if (!planes.every(Number.isFinite) || !latent.every(Number.isFinite))
-    throw new Error('The GPU returned NaN; it may be short of memory. Close other GPU-heavy tabs and apps, then reload.');
+  finite(planes, 'the decoded image');
   const pixels = new Uint8ClampedArray(512 * 512 * 4);
   for (let p = 0; p < 512 * 512; p++) {
     for (let c = 0; c < 3; c++) pixels[p * 4 + c] = Math.round(255 * planes[c * 512 * 512 + p]);

@@ -1,4 +1,4 @@
-import { loadKernel } from './intellect-webgpu.js';
+import { fetchFile, loadKernel } from './intellect-webgpu.js';
 import { Tokenizer } from './tokenizer.js';
 
 const temperature = 0.8, topK = 40, maxTokens = 64;
@@ -22,7 +22,7 @@ function sample(logits) {
 async function load() {
   postMessage({ status: 'Loading the tokenizer...' });
   const [vocab, merges] = await Promise.all([
-    fetch('vocab.json').then((r) => r.json()), fetch('merges.txt').then((r) => r.text())]);
+    fetchFile('vocab.json').then((r) => r.json()), fetchFile('merges.txt').then((r) => r.text())]);
   tokenizer = new Tokenizer(vocab, merges);
   endOfText = tokenizer.id('<|endoftext|>');
   postMessage({ status: 'Downloading GPT-2...' });

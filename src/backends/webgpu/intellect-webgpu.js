@@ -28,14 +28,19 @@ export async function requestDevice(metas = []) {
   return adapter.requestDevice({ requiredLimits });
 }
 
-async function fetchChecked(url) {
-  const response = await fetch(url);
+// Fetches a page's file, asking the server whether its cached copy is
+// current. A plain fetch may reuse a cached file without asking, and pages
+// served one after another from one origin (python -m http.server sends no
+// Cache-Control) share names such as vocab.json, so a page could get another
+// page's file.
+export async function fetchFile(url) {
+  const response = await fetch(url, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`Cannot load ${url}: HTTP ${response.status}`);
   return response;
 }
 
 async function download(url, onProgress) {
-  const response = await fetchChecked(url);
+  const response = await fetchFile(url);
   const total = Number(response.headers.get('Content-Length')) || 0;
   if (!response.body || !total) return new Uint8Array(await response.arrayBuffer());
   const bytes = new Uint8Array(total);
@@ -88,7 +93,7 @@ function readSafetensors(bytes) {
 // <name>.json, the kernel's metadata, for requestDevice() before loading
 // several kernels on one device.
 export async function loadMeta(name, base = location.href) {
-  return (await fetchChecked(new URL(name + '.json', base).href)).json();
+  return (await fetchFile(new URL(name + '.json', base).href)).json();
 }
 
 // Scratch storage that several kernels on one device can share: each kernel

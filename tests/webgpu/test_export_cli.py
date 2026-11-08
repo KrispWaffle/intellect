@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -71,6 +72,14 @@ def main():
         assert {p.name for p in out.iterdir()} == {
             "scaled.json", "scaled.safetensors", "intellect-webgpu.js", "page.html"}, list(out.iterdir())
         assert "<title>hello</title>" in (out / "page.html").read_text(encoding="utf-8")
+        # Pages served from one origin share file names such as vocab.json, so
+        # every fetch must revalidate: the runtime's one fetch says so, and the
+        # example pages fetch only through it.
+        runtime = (out / "intellect-webgpu.js").read_text(encoding="utf-8")
+        assert re.findall(r"\bfetch\([^)]*\)", runtime) == ["fetch(url, { cache: 'no-cache' })"], runtime
+        examples = Path(__file__).resolve().parents[2] / "examples"
+        raw = [str(p) for p in examples.rglob("*.js") if re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
+        assert not raw, f"fetch through fetchFile instead: {raw}"
         meta = json.loads((out / "scaled.json").read_text(encoding="utf-8"))
         assert list(meta["inputs"]) == ["x"] and meta["output"]["shape"] == [3], meta
         assert not [p for p in root.iterdir() if p.name.startswith(".intellect-export-")], "staging is removed"
