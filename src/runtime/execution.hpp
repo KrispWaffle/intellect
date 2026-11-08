@@ -3,20 +3,27 @@
 
 #include "runtime/jit.hpp"
 #include "backends/cuda/jit.hpp"
+#include "backends/webgpu/jit.hpp"
 #include <cstddef>
 #include <memory>
 #include <optional>
 #include <source_location>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class Device {
 public:
-  enum class Kind { CPU, CUDA };
+  enum class Kind { CPU, CUDA, WebGPU };
 
   static constexpr Device cpu() noexcept { return Device(Kind::CPU, 0); }
   static Device cuda(int ordinal = 0);
+  // Ordinal 0 is the high-performance adapter; see webgpu_adapters().
+  static Device webgpu(int ordinal = 0);
+  // "cpu", "cuda", "cuda:N", "webgpu" or "webgpu:N". Throws
+  // std::invalid_argument for anything else.
+  static Device parse(std::string_view text);
 
   constexpr Kind kind() const noexcept { return kind_; }
   constexpr int ordinal() const noexcept { return ordinal_; }
@@ -28,6 +35,15 @@ private:
   Kind kind_;
   int ordinal_;
 };
+
+// The device an expression compiles for when CompileOptions::device is unset:
+// the one INTELLECT_DEVICE names, in Device::parse's spelling, or the CPU.
+// `intellect run --device` sets INTELLECT_DEVICE for the program it runs.
+// Throws std::invalid_argument when INTELLECT_DEVICE is malformed.
+Device default_device();
+// The backend a device runs when CompileOptions::backend is unset: C on the
+// CPU, CUDA on CUDA and WGSL on WebGPU.
+Backend default_backend(Device device);
 
 // Graph-to-source controls only. Device/backend are selected by CompileOptions.
 struct GraphCompileOptions {
@@ -48,7 +64,8 @@ struct CudaExecutionOptions {
 };
 
 struct CompileOptions {
-  // Unset: CPU for expressions; infer the device kind from GeneratedKernel.
+  // Unset: default_device() for expressions; for a GeneratedKernel, ordinal
+  // 0 of the device its backend runs on.
   std::optional<Device> device;
   std::optional<Backend> backend;
   // Unset uses graph defaults. Any supplied graph options require an expression.
@@ -87,6 +104,8 @@ public:
 
   // Throws for CPU kernels. The executor cannot be replaced through this view.
   const CudaJitKernel &cuda() const;
+  // Throws unless the kernel runs on WebGPU.
+  const WebGpuKernel &webgpu() const;
 
 private:
   struct Impl;

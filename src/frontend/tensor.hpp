@@ -79,7 +79,8 @@ enum class genType{
   LLVM,
   C,
   ASM,
-  CUDA
+  CUDA,
+  WGSL
 };
 using Backend = genType;
 

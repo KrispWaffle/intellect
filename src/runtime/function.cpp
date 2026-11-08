@@ -126,7 +126,7 @@ struct CompiledFunction::Impl {
     Kernels plan;
     TensorList materialized(outputs.size());
     const bool reuse = options.reuse_outputs &&
-        options.compile.device.value_or(Device::cpu()) == Device::cpu() &&
+        options.compile.device.value_or(default_device()) == Device::cpu() &&
         options.compile.backend.value_or(Backend::C) == Backend::C;
     for (size_t i = 0; i < outputs.size(); i++) {
       viz::Scope output("output " + std::to_string(i));
@@ -322,7 +322,9 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
   if (!options.max_specializations)
     reject("max_specializations must be nonzero");
   // Reject options the shared program cannot honor here, not at the first call.
-  if (options.compile.device && options.compile.device->kind() == Device::Kind::CUDA) {
+  if (!options.compile.device)
+    options.compile.device = default_device();
+  if (options.compile.device->kind() == Device::Kind::CUDA) {
     try {
       impl->program = program_detail::generate_options(options.compile);
     } catch (const std::invalid_argument &e) {

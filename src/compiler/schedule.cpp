@@ -84,7 +84,7 @@ struct GraphInfo {
 
 void check_backend(genType backend) {
   if (backend != genType::C && backend != genType::LLVM &&
-      backend != genType::ASM && backend != genType::CUDA)
+      backend != genType::ASM && backend != genType::CUDA && backend != genType::WGSL)
     throw std::invalid_argument("plan has an unsupported backend");
 }
 
@@ -735,6 +735,10 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     return select_reduction(stage, mode, reason);
   if (stage.compute && has_axis(stage.compute->op)) {
     reason = "scalar gather or scatter stage";
+    return {};
+  }
+  if (backend == genType::WGSL) {
+    reason = "WGSL renders scalar stages";
     return {};
   }
   if (!stage.compute || stage.compute->op != Op::MATMUL) {

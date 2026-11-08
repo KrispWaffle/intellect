@@ -35,16 +35,16 @@ find_program(INTELLECT_TEST_NODE NAMES node nodejs
 
 # Every test carries one suite label naming the area that owns it, plus any
 # number of the other labels. intellect_add_test() rejects unlisted labels.
-set(INTELLECT_TEST_SUITES codegen jit nn viz schedule execution cuda tools examples)
+set(INTELLECT_TEST_SUITES codegen jit nn viz schedule execution cuda webgpu tools examples)
 set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     unit        # in-process checks and the fixture setups that generate artifacts
     deep        # one deep-graph case per process
     fuzz        # bounded, seeded graph generation and numerical comparisons
     backend c asm asm-windows asm-sysv llvm   # generated code compiled and run natively
     cli         # the intellect executable
-    source      # CUDA source and metadata checks that need no CUDA toolkit
+    source      # CUDA and WGSL source and metadata checks that need no toolkit or Dawn
     compile     # NVRTC compilation without a GPU
-    hardware    # needs a CUDA device; added by GPU
+    hardware    # needs a CUDA device or WebGPU adapter; added by GPU
     residency tuning)
 
 # Arguments shared by several areas.
@@ -103,6 +103,7 @@ add_subdirectory(viz)
 add_subdirectory(schedule)
 add_subdirectory(execution)
 add_subdirectory(cuda)
+add_subdirectory(webgpu)
 add_subdirectory(tools)
 if(INTELLECT_BUILD_EXAMPLES)
     add_subdirectory(examples)

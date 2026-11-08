@@ -47,7 +47,7 @@ struct ResidentTrainStep::Impl {
   Impl(detail::TrainingRecipe prepared, const CompileOptions &options,
        const GenerateOptions &generate)
       : recipe(std::move(prepared)), lease(recipe.state),
-        selected_device(options.device.value_or(Device::cpu())) {
+        selected_device(options.device.value_or(default_device())) {
     auto plan = program_detail::plan_program(detail::program_roots(recipe), generate);
     std::unordered_map<const Tensor *, ValueId> input_ids;
     for (ValueId id = 0; id < plan.values.size(); ++id)

@@ -1,7 +1,9 @@
 #include "runtime/execution.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/trace.hpp"
+#include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -19,6 +21,7 @@ static bool known_backend(Backend backend) {
   case Backend::C:
   case Backend::ASM:
   case Backend::CUDA:
+  case Backend::WGSL:
     return true;
   }
   return false;
@@ -34,14 +37,35 @@ static std::string backend_name(Backend backend) {
     return "ASM";
   case Backend::CUDA:
     return "CUDA";
+  case Backend::WGSL:
+    return "WGSL";
   }
   return "unknown backend " + std::to_string(static_cast<int>(backend));
 }
 
 static std::string device_name(Device device) {
-  if (device.kind() == Device::Kind::CPU)
+  switch (device.kind()) {
+  case Device::Kind::CPU:
     return "CPU";
-  return "CUDA device " + std::to_string(device.ordinal());
+  case Device::Kind::CUDA:
+    return "CUDA device " + std::to_string(device.ordinal());
+  case Device::Kind::WebGPU:
+    return "WebGPU adapter " + std::to_string(device.ordinal());
+  }
+  return "unknown device";
+}
+
+// The only backend a GPU device runs; the CPU also runs LLVM and assembly.
+Backend default_backend(Device device) {
+  switch (device.kind()) {
+  case Device::Kind::CUDA:
+    return Backend::CUDA;
+  case Device::Kind::WebGPU:
+    return Backend::WGSL;
+  case Device::Kind::CPU:
+    break;
+  }
+  return Backend::C;
 }
 
 static void check_known(Backend backend, const char *what) {
@@ -50,8 +74,8 @@ static void check_known(Backend backend, const char *what) {
 }
 
 static void check_pair(Device device, Backend backend) {
-  bool cuda = device.kind() == Device::Kind::CUDA;
-  if (cuda != (backend == Backend::CUDA))
+  const bool cpu_backend = backend == Backend::C || backend == Backend::LLVM || backend == Backend::ASM;
+  if (device.kind() == Device::Kind::CPU ? !cpu_backend : backend != default_backend(device))
     reject("backend " + backend_name(backend) + " cannot run on " +
            device_name(device));
 }
@@ -59,7 +83,7 @@ static void check_pair(Device device, Backend backend) {
 // Settings for the executor that was not selected must keep their defaults,
 // so a request for CUDA reuse or a native compiler is never silently dropped.
 static void check_options(Device device, const CompileOptions &options) {
-  if (device.kind() == Device::Kind::CPU) {
+  if (device.kind() != Device::Kind::CUDA) {
     const CudaExecutionOptions defaults;
     const CudaExecutionOptions &cuda = options.cuda;
     if (cuda.context)
@@ -76,8 +100,9 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.graphs requires a CUDA device");
     if (cuda.stage_timing != defaults.stage_timing)
       reject("options.cuda.stage_timing requires a CUDA device");
-    return;
   }
+  if (device.kind() == Device::Kind::CPU)
+    return;
   const JitOptions defaults;
   const JitOptions &native = options.native;
   if (native.compiler != defaults.compiler)
@@ -104,9 +129,49 @@ Device Device::cuda(int ordinal) {
   return Device(Kind::CUDA, ordinal);
 }
 
+Device Device::webgpu(int ordinal) {
+  if (ordinal < 0)
+    reject("WebGPU adapter ordinal must be nonnegative, got " +
+           std::to_string(ordinal));
+  return Device(Kind::WebGPU, ordinal);
+}
+
+Device Device::parse(std::string_view text) {
+  auto with_ordinal = [&](std::string_view kind, Device (*make)(int)) -> std::optional<Device> {
+    if (text == kind)
+      return make(0);
+    if (!text.starts_with(kind) || text.size() <= kind.size() + 1 || text[kind.size()] != ':')
+      return std::nullopt;
+    const std::string_view digits = text.substr(kind.size() + 1);
+    int ordinal = 0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), ordinal);
+    if (error != std::errc{} || end != digits.data() + digits.size() || ordinal < 0)
+      return std::nullopt;
+    return make(ordinal);
+  };
+  if (text == "cpu")
+    return Device::cpu();
+  if (auto device = with_ordinal("cuda", &Device::cuda))
+    return *device;
+  if (auto device = with_ordinal("webgpu", &Device::webgpu))
+    return *device;
+  reject("device must be cpu, cuda, cuda:N, webgpu or webgpu:N, not '" + std::string(text) + "'");
+}
+
+Device default_device() {
+  const char *text = std::getenv("INTELLECT_DEVICE");
+  if (!text || !*text)
+    return Device::cpu();
+  try {
+    return Device::parse(text);
+  } catch (const std::invalid_argument &error) {
+    reject(std::string("INTELLECT_DEVICE: ") + error.what());
+  }
+}
+
 struct Kernel::Impl {
   Device device;
-  std::variant<JitKernel, CudaJitKernel> executor;
+  std::variant<JitKernel, CudaJitKernel, WebGpuKernel> executor;
   std::uint64_t viz_id = 0;
   std::string lane; // profiler timeline row
 
@@ -121,6 +186,9 @@ struct Kernel::Impl {
     if (device.kind() == Device::Kind::CPU) {
       impl = std::make_unique<Impl>(
           device, JitKernel::compile(std::move(kernel), options.native));
+    } else if (device.kind() == Device::Kind::WebGPU) {
+      impl = std::make_unique<Impl>(
+          device, WebGpuKernel::compile(std::move(kernel), WebGpuOptions{device.ordinal()}));
     } else {
       CudaJitOptions cuda;
       cuda.device = device.ordinal();
@@ -188,9 +256,8 @@ const Kernel::Impl &Kernel::checked() const {
 Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
                        const CompileOptions &options, std::source_location where) {
   source_capture::Site site(where);
-  Device device = options.device.value_or(Device::cpu());
-  Backend backend = options.backend.value_or(
-      device.kind() == Device::Kind::CPU ? Backend::C : Backend::CUDA);
+  Device device = options.device.value_or(default_device());
+  Backend backend = options.backend.value_or(default_backend(device));
   check_known(backend, "options.backend");
   check_pair(device, backend);
   check_options(device, options);
@@ -220,7 +287,9 @@ Kernel Kernel::compile(GeneratedKernel kernel, const CompileOptions &options,
   }
   // Metadata dispatch only: no hardware is consulted.
   Device device = options.device.value_or(
-      kernel.backend == Backend::CUDA ? Device::cuda(0) : Device::cpu());
+      kernel.backend == Backend::CUDA   ? Device::cuda(0)
+      : kernel.backend == Backend::WGSL ? Device::webgpu(0)
+                                        : Device::cpu());
   check_pair(device, kernel.backend);
   if (options.graph)
     reject("options.graph applies only when compiling an expression");
@@ -274,7 +343,15 @@ std::vector<float> Kernel::run() const {
 const CudaJitKernel &Kernel::cuda() const {
   const auto *executor = std::get_if<CudaJitKernel>(&checked().executor);
   if (!executor)
-    throw std::logic_error("execution: cuda() requires a CUDA kernel, this "
-                           "one runs on the CPU");
+    throw std::logic_error("execution: cuda() requires a CUDA kernel, this one runs on " +
+                           device_name(checked().device));
+  return *executor;
+}
+
+const WebGpuKernel &Kernel::webgpu() const {
+  const auto *executor = std::get_if<WebGpuKernel>(&checked().executor);
+  if (!executor)
+    throw std::logic_error("execution: webgpu() requires a WebGPU kernel, this one runs on " +
+                           device_name(checked().device));
   return *executor;
 }
