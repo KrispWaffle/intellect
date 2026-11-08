@@ -326,7 +326,7 @@ operand again from the stage's inputs rather than keeping it in shared memory.
 | norm | 5 | 1 | 1 |
 | attention | 8 | 3 | 3 |
 | attention_exp_log_softmax | 9 | 3 | 3 |
-| loss | 8 | 2 | 2 |
+| loss | 10 | 3 | 3 |
 
 The cross-entropy loss sums each row's selected log-probability first, so its
 row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
@@ -342,6 +342,18 @@ samples, device-resident GPU medians in ms:
 |---|---:|---:|---:|
 | one sum over N x C terms | 2.024 | 1.903 | 0.017 |
 | row sums, then N terms | 0.266 | 0.028 | 0.020 |
+
+Each row also adds a check that is +0, or NaN when its label names no class.
+A gather of a zero table computes it in one more launch. A per-row count of
+matching classes took no launch but a second pass over the N x C terms in the
+row group, and cost more. Same setup, three alternating runs against the loss
+without a check:
+
+| Loss, N=512 | Baseline | Default | Fast |
+|---|---:|---:|---:|
+| no label check | 0.266 | 0.0266 | 0.0197 |
+| gather label check | 0.269 | 0.0290 | 0.0224 |
+| per-row match count (two runs) | 0.355 | 0.0317 | 0.0234 |
 
 Fast is 0.003 ms slower because its row stage now evaluates three reductions
 per row instead of two.
