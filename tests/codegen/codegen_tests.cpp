@@ -577,6 +577,17 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     b << "    record(\"" << name << "[ranges]\", " << verify_call << " + same_output(\"" << name
       << "[ranges]\", storage, sizes, " << nargs << ", full));\n";
     g.records++;
+    // Ranges of 7 start and end inside the blocks of every loop of a nest.
+    b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
+    for (size_t j = 0; j < outputs.size(); j++) {
+      b << "    for (int at = 0; at < " << outputs[j] << "; at += 7)\n      "
+        << stage_name(name, j) << "(";
+      for (size_t i = 0; i < nargs; i++) b << "args[" << i << "], ";
+      b << "at, at + 7 < " << outputs[j] << " ? at + 7 : " << outputs[j] << ");\n";
+    }
+    b << "    record(\"" << name << "[chunks]\", " << verify_call << " + same_output(\"" << name
+      << "[chunks]\", storage, sizes, " << nargs << ", full));\n";
+    g.records++;
   }
   if (is_asm(g)) {
     g.harness_arities.insert(nargs);
@@ -711,13 +722,14 @@ static void test_binding_ownership() {
                           "(no hidden cache keeps it)");
 }
 
-static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true) {
+static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true,
+                                   bool loop_nests = false) {
   ComputationGraph cg;
   auto root = cg.lower(t);
   if (optimize)
     cg.optimize(root);
   Linearizer lin;
-  lin.linearize(plan_stages(root, genType::C, test_schedule));
+  lin.linearize(plan_stages(root, genType::C, test_schedule), loop_nests);
   return lin;
 }
 
@@ -1645,16 +1657,75 @@ static void test_numeric_ir() {
     auto expected = c.ref(c.inputs);
     Tensors inputs;
     for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
-    for (bool opt : {false, true}) {
-      std::string tag = "IR/" + c.name + (opt ? "/opt" : "/noopt");
-      auto out = c.build(inputs);
-      check(out->shape == expected.shape, tag + ": shape");
-      auto got = interpret(linearize_tensor(out, opt), expected.values.size());
-      for (size_t i = 0; i < got.size(); i++)
-        check(host_matches(got[i], expected.values[i], c.tolerance()),
-              tag + ": value " + std::to_string(i));
-    }
+    for (bool opt : {false, true})
+      for (bool nests : {false, true}) {
+        std::string tag = "IR/" + c.name + (opt ? "/opt" : "/noopt") + (nests ? "/nests" : "");
+        auto out = c.build(inputs);
+        check(out->shape == expected.shape, tag + ": shape");
+        auto got = interpret(linearize_tensor(out, opt, nests), expected.values.size());
+        for (size_t i = 0; i < got.size(); i++)
+          check(host_matches(got[i], expected.values[i], c.tolerance()),
+                tag + ": value " + std::to_string(i));
+      }
   }
+}
+
+// CPU stages that read through views run a loop per dimension, so their index
+// math has no division; CUDA's flat lowering keeps it. The movement_* numeric
+// cases check the values.
+static void test_loop_nests() {
+  auto x3 = zeros({3, 3, 10}), x4 = zeros({3, 2, 3, 5}), bias = zeros({10});
+  auto heads = permute(reshape(x3, {3, 3, 2, 5}), {0, 2, 1, 3});
+  struct Case {
+    std::string name;
+    TensorPtr out;
+    size_t depth;
+  };
+  const Case cases[] = {
+      {"split_heads", heads * tensor(0.5f), 4},
+      {"merge_heads", reshape(permute(x4, {0, 2, 1, 3}), {3, 3, 10}) + bias, 4},
+      {"bias", x3 + bias, 2},
+      // The permutes cancel, so even the flat lowering reads x3 at the loop index.
+      {"round_trip", reshape(permute(heads, {0, 2, 1, 3}), {3, 3, 10}) * tensor(0.5f), 1},
+  };
+  auto divisions = [](const Linearizer &lin) {
+    return std::count_if(lin.iops.begin(), lin.iops.end(), [](const IOpPtr &u) {
+      return u->op == Op::IDIV || u->op == Op::IREM;
+    });
+  };
+  for (const auto &c : cases) {
+    const std::string tag = "loop nests/" + c.name;
+    auto nested = linearize_tensor(c.out, true, true);
+    auto flat = linearize_tensor(c.out, true, false);
+    check(nested.stage_specs.size() == 1 && nested.stage_specs[0].loops.size() == c.depth,
+          tag + ": one loop per divided stride");
+    check(divisions(nested) == 0, tag + ": nested index math divides");
+    check((divisions(flat) == 0) == (c.depth == 1), tag + ": flat index math divides");
+    auto llvm = generate(c.out, options_for(genType::LLVM, "nests"));
+    check(!contains(llvm.source, "udiv") && !contains(llvm.source, "urem"),
+          tag + ": LLVM divides an index");
+    auto x86 = generate(c.out, options_for(genType::ASM, "nests"));
+    check(!contains(x86.source, "divq"), tag + ": assembly divides an index");
+  }
+
+  // The renderers trust the nest, so the validator pins it.
+  auto lin = linearize_tensor(cases[0].out, true, true);
+  auto &loops = lin.stage_specs[0].loops;
+  auto store = find_op(lin, Op::STORE);
+  const auto position = store->src[1];
+  store->src[1] = loops.back();
+  expect_throw([&] { validate_kernel(lin, "k"); },
+               "loop nests: verifier rejects a STORE at the innermost loop index");
+  store->src[1] = position;
+  std::swap(loops[1], loops[2]);
+  expect_throw([&] { CodegenC().generate(lin, "k"); },
+               "loop nests: C rejects stage_specs naming another nest");
+  std::swap(loops[1], loops[2]);
+  loops.back()->arg = 1;
+  expect_throw([&] { validate_kernel(lin, "k"); },
+               "loop nests: verifier rejects a nest loop that starts past 0");
+  loops.back()->arg = 0;
+  CodegenC().generate(lin, "k");
 }
 
 // Fast-math flags sit between an LLVM float opcode and its type or comparison condition.
@@ -1687,15 +1758,15 @@ static void test_cpu_schedules() {
       for (genType backend : {genType::C, genType::LLVM}) {
         std::string tag = "blocks/" + c.name + "/" + backend_name(backend) + (opt ? "/opt" : "/noopt");
         auto k = generate(c.build(inputs), options_for(backend, "blk", opt));
-        Linearizer lin;
-        lin.linearize(k.plan);
-        auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
-                                            : CodegenLLVM().generate(lin, "blk");
         auto scalar = k;
         render_test_plan(scalar);
         check(scalar.source == k.source, tag + ": selected plan renders consistently");
         for (auto &stage : scalar.plan.stages) stage.schedule = {};
         render_test_plan(scalar);
+        Linearizer lin;
+        lin.linearize(scalar.plan, true);
+        auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
+                                            : CodegenLLVM().generate(lin, "blk");
         check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
         for (int width : {4, 8}) {
           auto forced = k;
@@ -2076,6 +2147,7 @@ int main(int argc, char **argv) {
       {"constructors", test_constructors},
       {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
+      {"loop_nests", test_loop_nests},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},

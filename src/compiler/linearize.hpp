@@ -4,6 +4,7 @@
 #include <cassert>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -12,7 +13,10 @@
 #include "compiler/schedule.hpp"
 
 struct StageDescriptor {
-  IOpPtr outer_loop;
+  // The stage's LOOP nest over its output, outermost first. The STORE sits in
+  // the innermost and writes the row-major position in the nest. Only CPU
+  // scalar stages have more than one.
+  std::vector<IOpPtr> loops;
   size_t destination_buffer;
   size_t output_numel;
   size_t instruction_begin;
@@ -35,13 +39,27 @@ public:
   // scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
-  void linearize(const KernelPlan &plan);
+  // With loop_nests, a CPU scalar stage whose index math divides its flat
+  // output index runs one LOOP per stride it divides by instead, so those
+  // indices become sums of loop indices. CUDA maps the flat LOOP to threads.
+  void linearize(const KernelPlan &plan, bool loop_nests = false);
 
   std::string pretty_print() const;
 
 private:
   friend std::vector<const StagePlan *> lowered_stages(const KernelPlan &,
                                                        const Linearizer &);
+  // (F / stride) % extent, where F is the stage's flat output index.
+  struct Piece {
+    int stride, extent;
+  };
+  // An index value. When affine, it is the Horner combination of pieces,
+  // outermost first, and value caches its lowering; otherwise value is it.
+  struct Index {
+    bool affine = false;
+    std::vector<Piece> pieces;
+    IOpPtr value;
+  };
   KernelPlan lowered_plan;
   std::vector<IOpPtr> lowered_iops;
   std::vector<std::tuple<IOpPtr, int, std::string>> lowered_sources;
@@ -52,10 +70,17 @@ private:
   std::unordered_map<IOp *, IOpPtr> expr_cache;
   // A CUDA row stage's reductions, computed once at the top of each element.
   std::unordered_map<const IOp *, IOpPtr> row_reductions;
-  std::map<std::vector<int>, IOpPtr> index_cache; // source shape → flat index
-  std::vector<IOpPtr> coords;                     // destination coordinates
+  std::map<std::vector<int>, Index> index_cache; // source shape → flat index
+  std::vector<std::optional<Index>> coords;      // destination coordinates
   std::vector<int> dest_shape;
-  IOpPtr loop_var;
+  Index flat; // the flat index into dest_shape
+  // The stage's loop nest: loop k runs over strides [cuts[k], cuts[k + 1])
+  // of F, innermost first.
+  std::vector<int> cuts;
+  std::vector<IOpPtr> nest;
+  // Probe pass: the strides each stage's pieces divide F by, by plan stage.
+  bool probing = false;
+  std::vector<std::vector<int>> stage_strides;
   // CONST INT values visible in each open lexical scope, outermost first.
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;
   std::vector<std::map<std::tuple<Op, int, int>, IOpPtr>> index_scopes;
@@ -64,13 +89,14 @@ private:
   // step indexes another shape. Outermost first.
   struct IndexContext {
     std::vector<int> shape;
-    IOpPtr index;
-    std::vector<IOpPtr> coords;
-    std::map<std::vector<int>, IOpPtr> indices;
+    Index index;
+    std::vector<std::optional<Index>> coords;
+    std::map<std::vector<int>, Index> indices;
     std::unordered_map<IOp *, IOpPtr> exprs;
   };
   std::vector<IndexContext> outer_contexts;
 
+  void lower(const KernelPlan &plan, const std::vector<std::vector<int>> *nest_cuts);
   IOpPtr emit(Op op, Dtype dt, std::variant<float, std::string, int> arg = 0);
   IOpPtr emit_expr(IOpPtr node);
   IOpPtr emit_expr_at(const IOpPtr &node, const IOpPtr &index);
@@ -83,20 +109,28 @@ private:
   IOpPtr scale(IOpPtr value, int factor);
   IOpPtr open_loop(int start, int end);
   void close_loop(const IOpPtr &loop);
+  static std::vector<Piece> normalize(const std::vector<Piece> &pieces);
+  static std::optional<std::vector<Piece>> split(std::vector<Piece> pieces,
+                                                 const std::vector<int> &shape, size_t dim);
+  IOpPtr lower_piece(Piece piece);
+  IOpPtr value(Index &index);
+  Index compose(std::vector<Index> coordinates, const std::vector<int> &shape);
+  Index &coordinate_index(size_t dim);
   IOpPtr coordinate(size_t dim);
-  IOpPtr broadcast_index(const std::vector<int> &shape);
+  Index &broadcast_index(const std::vector<int> &shape);
+  IOpPtr index_of(const std::vector<int> &shape);
   IOpPtr read(const IOpPtr &node, const IOpPtr &index);
   IOpPtr define_acc(IOpPtr initial);
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
-  void emit_stage(const StagePlan &stage, const IOpPtr &global);
+  void emit_stage(const StagePlan &stage, const IOpPtr &global, std::vector<int> stage_cuts);
   IOpPtr emit_reduce(const IOpPtr &node);
   IOpPtr emit_matmul(const IOpPtr &node);
   IOpPtr emit_gather(const IOpPtr &node);
   IOpPtr emit_scatter(const IOpPtr &node);
   bool stored(const IOpPtr &node) const;
   void swap_context(IndexContext &context) noexcept;
-  void enter(std::vector<int> shape, IOpPtr index);
+  void enter(std::vector<int> shape, Index index);
   void leave();
   IOpPtr remap_source(IOpPtr node);
   std::pair<IOpPtr, IOpPtr> pad_source(const IOp &node);

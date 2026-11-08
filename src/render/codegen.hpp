@@ -13,10 +13,11 @@
 // What validate_kernel learned about an accepted program.
 //
 // Accepted programs start with DEFINE_GLOBALs (inputs, then scratch, then the
-// output last) followed by stages. A stage is one top-level LOOP over
-// [0, numel) of its destination whose body may hold nested LOOPs and
-// accumulators, and exactly one STORE indexed by the stage LOOP itself. A
-// scratch buffer is read only by stages after the one that writes it. With
+// output last) followed by stages. A stage is a nest of LOOPs from 0, one
+// top-level, whose bounds multiply to numel of its destination. Its innermost
+// body may hold further LOOPs and accumulators, and exactly one STORE at the
+// row-major position in the nest, which is the nest's only LOOP when it has
+// one. A scratch buffer is read only by stages after the one that writes it. With
 // Linearizer::buffer_specs empty (legacy IR) the program must be a single
 // elementwise loop whose accesses all use the loop index; every buffer is then
 // assumed to hold the loop bound.

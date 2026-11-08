@@ -114,6 +114,23 @@ static void expect_float(const IOp &u, const IOp &s) {
     fail(where(u) + " operand must be a float value, got " + where(s));
 }
 
+// Whether index is the row-major position in loops, outermost first:
+// ((loops[0] * bound1 + loops[1]) * bound2 + ...).
+static bool row_major(const IOp &index, const std::vector<const IOp *> &loops) {
+  const IOp *x = &index;
+  for (size_t k = loops.size(); k-- > 1;) {
+    if (x->op != Op::IADD || x->src.size() != 2 || x->src[1].get() != loops[k])
+      return false;
+    const IOp &product = *x->src[0];
+    if (product.op != Op::IMUL || product.src.size() != 2 ||
+        product.src[1]->op != Op::CONST || product.src[1]->dtype != Dtype::INT ||
+        std::get<int>(product.src[1]->arg) != std::get<int>(loops[k]->src[0]->arg))
+      return false;
+    x = product.src[0].get();
+  }
+  return !loops.empty() && x == loops[0];
+}
+
 namespace {
 // Every value an INT op can take while its loops run; lo > hi means the code
 // is unreachable (inside a zero-trip loop).
@@ -360,20 +377,26 @@ void Verifier::check_access(const IOp &u) {
       fail(where(u) + " must write a scratch or output buffer, not " +
            describe(b));
     expect_float(u, *u.src[2]);
-    if (loops.size() != 1 || &index != loops[0])
-      fail(where(u) + " must sit directly in its stage LOOP and use that "
-           "LOOP as its index");
+    if (!row_major(index, loops))
+      fail(where(u) + " must index the row-major position in its enclosing "
+           "LOOPs, the stage's loop nest");
     if (++stage_stores > 1)
       fail(where(*loops[0]) + " stage has more than one STORE");
     if (written[b])
       fail(where(u) + " writes " + describe(b) +
            ", which an earlier stage already wrote");
-    int start = std::get<int>(index.arg);
-    int end = std::get<int>(index.src[0]->arg);
-    if (start != 0 || static_cast<size_t>(end) != info.capacity[b])
-      fail(where(u) + " stage covers [" + std::to_string(start) + ", " +
-           std::to_string(end) + ") but " + describe(b) + " holds " +
-           std::to_string(info.capacity[b]) + " elements");
+    long long count = 1;
+    for (const IOp *loop : loops) {
+      if (std::get<int>(loop->arg) != 0)
+        fail(where(*loop) + " starts at " + std::to_string(std::get<int>(loop->arg)) +
+             " but a stage's loop nest starts at 0");
+      count *= std::get<int>(loop->src[0]->arg);
+      if (count > INT_MAX)
+        break;
+    }
+    if (static_cast<unsigned long long>(count) != info.capacity[b])
+      fail(where(u) + " stage covers " + std::to_string(count) + " elements but " +
+           describe(b) + " holds " + std::to_string(info.capacity[b]) + " elements");
     written[b] = true;
     stage_dest = b;
   }
@@ -570,11 +593,17 @@ KernelInfo validate_stages(const Linearizer &lin,
   for (size_t k = 0; k < intervals.size(); k++) {
     const auto &stage = lin.stage_specs[k];
     auto [first, end] = intervals[k];
-    const auto &outer = lin.iops[first];
     if (stage.instruction_begin != first || stage.instruction_end != end ||
-        stage.outer_loop != outer)
+        stage.loops.empty() || stage.loops[0] != lin.iops[first])
       fail("stage_specs has incorrect LOOP boundaries or identity");
-    size_t count = static_cast<size_t>(std::get<int>(outer->src[0]->arg));
+    size_t count = 1;
+    std::vector<const IOp *> nest;
+    for (const auto &loop : stage.loops) {
+      if (!loop || loop->op != Op::LOOP || !positions.count(loop.get()))
+        fail("stage_specs loops are not LOOPs of the kernel");
+      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+      nest.push_back(loop.get());
+    }
     if (count == 0 || stage.output_numel != count)
       fail("stage_specs has incorrect or empty output count");
     std::unordered_set<const IOp *> seen;
@@ -595,8 +624,11 @@ KernelInfo validate_stages(const Linearizer &lin,
       }
       if (u->op == Op::LOAD)
         reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
-      if (u->op == Op::STORE)
+      if (u->op == Op::STORE) {
         destination = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+        if (!row_major(*u->src[1], nest))
+          fail("stage_specs loops are not the nest the STORE indexes");
+      }
     }
     std::sort(dependencies.begin(), dependencies.end(),
               [&](const IOpPtr &a, const IOpPtr &b) {

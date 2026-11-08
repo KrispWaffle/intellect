@@ -411,7 +411,7 @@ int main() {
       rejects([&]{ validate_stages(bad,"test"); },"forward scratch producer"); }
     { auto bad=stages(); bad.stage_specs.back().external_dependencies.push_back(bad.iops.front());
       rejects([&]{ validate_stages(bad,"test"); },"extra dependency"); }
-    { auto bad=stages(); bad.stage_specs[0].outer_loop=std::make_shared<IOp>(*bad.stage_specs[0].outer_loop);
+    { auto bad=stages(); bad.stage_specs[0].loops[0]=std::make_shared<IOp>(*bad.stage_specs[0].loops[0]);
       rejects([&]{ validate_stages(bad,"test"); },"forged loop identity"); }
     CodegenCUDA emitter;
     auto first=emitter.generate(lin,"first");
@@ -427,7 +427,7 @@ int main() {
     huge.buffer_specs.back().shape={INT_MAX};
     auto &huge_stage=huge.stage_specs[0];
     huge_stage.output_numel=INT_MAX;
-    huge_stage.outer_loop->src[0]->arg=INT_MAX;
+    huge_stage.loops[0]->src[0]->arg=INT_MAX;
     validate_stages(huge,"huge");
     check(huge.stage_specs[0].output_numel==static_cast<size_t>(INT_MAX),"INT_MAX stage count");
     auto source=emitter.generate(huge,"huge");

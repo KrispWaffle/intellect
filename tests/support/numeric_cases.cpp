@@ -790,6 +790,40 @@ static void movement_cases(std::vector<NumericCase> &cases) {
   add("empty_reshape", {r({0, 3})},
       [](const Tensors &t) { return reshape(t[0] * t[0], {3, 0}); },
       [=](const Hosts &h) { return reshaped(host_binary('*', h[0], h[0]), {3, 0}); });
+  // Views that CPU stages index with a loop per dimension, in odd extents so
+  // ranges split blocks at every level.
+  add("split_heads", {r({3, 3, 10})},
+      [](const Tensors &t) {
+        return permute(reshape(t[0], {3, 3, 2, 5}), {0, 2, 1, 3}) * tensor(0.5f);
+      },
+      [=](const Hosts &h) {
+        return host_binary('*', host_permute(reshaped(h[0], {3, 3, 2, 5}), {0, 2, 1, 3}),
+                           host_scalar(0.5f));
+      });
+  add("merge_heads_bias", {r({3, 2, 3, 5}), r({10})},
+      [](const Tensors &t) { return reshape(permute(t[0], {0, 2, 1, 3}), {3, 3, 10}) + t[1]; },
+      [=](const Hosts &h) {
+        return host_binary('+', reshaped(host_permute(h[0], {0, 2, 1, 3}), {3, 3, 10}), h[1]);
+      });
+  add("round_trip", {r({3, 3, 10})},
+      [](const Tensors &t) {
+        auto heads = permute(reshape(t[0], {3, 3, 2, 5}), {0, 2, 1, 3});
+        return reshape(permute(heads, {0, 2, 1, 3}), {3, 3, 10}) * t[0];
+      },
+      [](const Hosts &h) { return host_binary('*', h[0], h[0]); });
+  // The inner transpose's 6 does not divide the reshape's 4.
+  add("regrouped_transpose", {r({6, 4})},
+      [](const Tensors &t) { return transpose(reshape(transpose(t[0]), {6, 4})) + tensor(1.0f); },
+      [=](const Hosts &h) {
+        return host_binary('+', host_permute(reshaped(host_permute(h[0], {1, 0}), {6, 4}), {1, 0}),
+                           host_scalar(1.0f));
+      });
+  add("slice_of_transpose", {r({5, 6})},
+      [](const Tensors &t) { return slice(transpose(t[0]), 1, 1, 5) * tensor(2.0f); },
+      [](const Hosts &h) {
+        return host_binary('*', host_slice(host_permute(h[0], {1, 0}), 1, 1, 5, 1),
+                           host_scalar(2.0f));
+      });
 }
 
 // Deterministic random graphs over small shapes, checked against the host

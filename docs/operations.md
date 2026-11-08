@@ -406,7 +406,8 @@ A movement that would change nothing returns its operand, and so do a `slice`
 or `pad` that covers it and a `concat` or `split` of one part. Movements copy
 nothing in every schedule mode: fused loops read the operand at the broadcast
 index for `expand`, the same flat index for `reshape`, and the permuted index
-for `permute`. An operand that is an expression is evaluated at that index. A
+for `permute`. An operand that is an expression is evaluated at that index.
+On the CPU, those indices are sums of [loop indices](performance.md#cpu-loop-nests). A
 value below a fused `reshape` or `permute` that also has another consumer is
 stored once, so no value is evaluated once per path. A fused `slice` reads its
 operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,

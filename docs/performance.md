@@ -512,6 +512,26 @@ execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
 
+## CPU loop nests
+
+A stage loops over its flat output index, and reading through a `permute`, a
+`reshape` that splits an axis, or a broadcast needs coordinates, each a
+division and remainder of that index. On the CPU (C, LLVM and assembly), a
+scalar stage runs one loop for each stride its indices would divide the flat
+index by, so every such coordinate is a loop index and every read a sum of
+loop indices. Axes the stage only reads together stay one loop: a contiguous
+elementwise stage keeps one, a `[B,S,N]` stage reading an `[N]` bias runs
+`[B*S][N]`, and splitting heads, `[B,S,H*D]` to `[B,H,S,D]`, runs one loop
+per axis. A `permute` undone by a later one cancels, so the round trip reads
+the flat index. Where a `reshape` cuts a coordinate at a size that does not
+divide it, as reshaping a `[4,6]` transpose to `[6,4]` cuts the 6 at 4, that
+coordinate still divides. CPU output blocks keep a flat loop, and CUDA maps the
+flat loop to threads.
+
+The stage's C function still runs any `[begin, end)` of its outputs: each loop
+runs only the blocks of its parent's block that meet the range. Index math is
+integer only, so results keep their bits.
+
 ## CPU threads
 
 A C kernel runs its stages in order, and a stage with enough work splits its
