@@ -276,9 +276,8 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     for (int j = 0; j < width; j++) {
       std::string l = std::to_string(j), s = "s" + l, v = "v" + l;
       if (matmul) {
-        emit("volatile float " + v + "_r = " + lhs + "[a" + l + " + " + a_step + "] * " +
-             rhs + "[b" + l + " + " + step + "];");
-        emit("float " + v + " = " + v + "_r;");
+        emit("float " + v + " = " + lhs + "[a" + l + " + " + a_step + "] * " + rhs + "[b" + l +
+             " + " + step + "];");
       } else {
         emit("float " + v + " = " + lhs + "[a" + l + " + " + step + "];");
       }
@@ -459,15 +458,7 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
                       : u.op == Op::MUL ? " * "
                                         : " / ";
     std::string name = alloc_tmp();
-    std::string expr = val(u.src[0]) + sym + val(u.src[1]);
-    // Volatile forces float32 rounding even if a later accumulator update
-    // lets the compiler see through several IR snapshots and contract FMA.
-    if (u.op == Op::MUL) {
-      emit("volatile float " + name + "_r = " + expr + ";");
-      emit("float " + name + " = " + name + "_r;");
-    } else {
-      emit("float " + name + " = " + expr + ";");
-    }
+    emit("float " + name + " = " + val(u.src[0]) + sym + val(u.src[1]) + ";");
     val_map[u.id] = name;
     break;
   }

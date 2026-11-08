@@ -478,8 +478,10 @@ IR are rejected.
 
 Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
-do not enforce stricter floating-point settings. The optimizer folds
-constants on the host and rewrites `x*1`, `x/1`, `x+(-0)`, `x-(+0)` and
+do not enforce stricter floating-point settings. The JIT compiles them with
+`-fno-fast-math -ffp-contract=off`. Compile `intellect emit` C the same way to
+get the same bits, because GCC contracts multiply-adds into FMA by default.
+The optimizer folds constants on the host and rewrites `x*1`, `x/1`, `x+(-0)`, `x-(+0)` and
 `2*x -> x+x`.
 
 Generated constants preserve the bits of `-0.0f`, subnormals, infinities, and NaN.

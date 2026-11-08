@@ -1720,11 +1720,6 @@ static void test_cpu_schedules() {
             check(!contains(src, word), wtag + ": source contains '" + word + "'");
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
-          bool matmul = false;
-          for (const auto &stage : forced.plan.stages)
-            matmul |= stage.schedule.kind == ScheduleKind::CpuOutputBlock && stage.compute->op == Op::MATMUL;
-          if (backend == genType::C && matmul)
-            check(contains(forced.source, "volatile"), wtag + ": C products stay rounded");
           Linearizer semantic;
           semantic.linearize(forced.plan);
           auto got = interpret(semantic, expected.values.size());
