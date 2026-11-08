@@ -686,9 +686,6 @@ static bool same_shape(const IOpPtr &n, const IOpPtr &x) {
   return n->shape == x->shape;
 }
 
-// Every rule below is exact under IEEE-754 binary32 (round to nearest), for
-// NaN, infinities and signed zero. x*0, x-x and x+(+0) are not, so they are
-// deliberately absent.
 OptimizationRule const_fold = {
     "const_fold",
     [](IOpPtr n) {

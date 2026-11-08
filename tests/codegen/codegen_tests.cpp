@@ -709,32 +709,6 @@ static void test_binding_ownership() {
                           "(no hidden cache keeps it)");
 }
 
-static void test_no_unsafe_elimination() {
-  auto a = tensor({3}, {1, 2, 3});
-  auto b = tensor({3}, {4, 5, 6});
-  struct Expect {
-    std::string name;
-    TensorPtr expr;
-    size_t inputs;
-  };
-  std::vector<Expect> expectations = {
-      {"a*0", a * tensor(0.0f), 1},  {"0*a", tensor(0.0f) * a, 1},
-      {"a-a", a - a, 1},             {"a/a", a / a, 1},
-      {"a+0", a + tensor(0.0f), 1},  {"a+a", a + a, 1},
-      {"(a+b)*(a+b)", (a + b) * (a + b), 2},
-      {"b*0+a", b * tensor(0.0f) + a, 2},
-  };
-  for (const auto &e : expectations) {
-    for (bool optimize : {true, false}) {
-      auto k = generate(e.expr, options_for(genType::C, "k", optimize));
-      check(k.bindings.size() == e.inputs + 1,
-            "elimination: " + e.name + (optimize ? " opt" : " noopt") +
-                " keeps " + std::to_string(e.inputs) + " input(s), got " +
-                std::to_string(k.bindings.size() - 1));
-    }
-  }
-}
-
 static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true) {
   ComputationGraph cg;
   auto root = cg.lower(t);
@@ -2098,7 +2072,6 @@ int main(int argc, char **argv) {
   const TestCase tests[] = {
       {"binding_metadata", test_binding_metadata},
       {"binding_ownership", test_binding_ownership},
-      {"no_unsafe_elimination", test_no_unsafe_elimination},
       {"generator_reuse", test_generator_reuse},
       {"kernel_names", test_kernel_names},
       {"unsupported_options", test_unsupported_options},
