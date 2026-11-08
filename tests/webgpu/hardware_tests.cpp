@@ -38,6 +38,7 @@ enum class Difference {
   FlushSubnormals, // the reference of the inputs with subnormals flushed to zero
   TrigRange,       // every output except those of first inputs beyond 1e5
   Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
+  AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN
 };
 static const std::map<std::string, Difference> documented_differences{
     {"log_specials", Difference::FlushSubnormals},
@@ -52,6 +53,9 @@ static const std::map<std::string, Difference> documented_differences{
     {"sin_grad", Difference::TrigRange},
     {"cos_grad", Difference::TrigRange},
     {"composed_batched_attention_like", Difference::Cancelling},
+    {"conv2d_groups", Difference::Cancelling},
+    {"conv2d_matmul_groups", Difference::Cancelling},
+    {"softmax_single", Difference::AssumesFinite},
 };
 
 static std::string documented_mismatch(const NumericCase &c, Difference difference,
@@ -65,8 +69,15 @@ static std::string documented_mismatch(const NumericCase &c, Difference differen
         if (std::fpclassify(v) == FP_SUBNORMAL) v = std::copysign(0.0f, v);
     return mismatch(got, c.ref(flushed).values, tolerance);
   }
-  const auto &angles = c.inputs.at(0).values;
   auto want = c.ref(c.inputs).values;
+  if (difference == Difference::AssumesFinite) {
+    if (want.size() != got.size()) return "output size differs from the reference";
+    auto kept = got;
+    for (size_t i = 0; i < want.size(); ++i)
+      if (!std::isfinite(want[i])) kept[i] = want[i] = 0;
+    return mismatch(kept, want, tolerance);
+  }
+  const auto &angles = c.inputs.at(0).values;
   if (angles.size() != got.size()) return "trig case output is not elementwise in its first input";
   auto kept = got;
   for (size_t i = 0; i < angles.size(); ++i)

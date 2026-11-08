@@ -231,7 +231,8 @@ in about 33 s.
 WGSL does not promise IEEE-correct rounding, so WebGPU results are compared
 with host references within a tolerance rather than bit for bit. The WebGPU
 tests run the shared numeric corpus with relative tolerance `1e-5`, or `1e-4`
-for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12:
+for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12 and
+an RTX 3060 Ti with Vulkan:
 
 - Subnormal inputs flush to zero. `log` of the smallest negative subnormal is
   `-inf` instead of NaN, and gradients that branch on a subnormal's sign
@@ -242,10 +243,12 @@ for math functions, plus an absolute `1e-6`. On an RTX 5070 with D3D12:
 - WGSL has no `erf`; intellect evaluates a polynomial within one float32 ulp.
 - `pow` follows C's `powf` for negative bases, signed zeros, and the bases
   and exponents C fixes at 1, which WGSL's `pow` leaves undefined.
-- The shader compiler may fuse a multiply and an add into one rounding. A
-  result that divides by a sum that cancels can then differ by more than the
-  tolerance.
-- Infinities keep their sign and NaN stays NaN.
+- The shader compiler may fuse a multiply and an add into one rounding. A sum
+  of large products that cancels, or a result that divides by one, can then
+  differ by more than the tolerance.
+- WGSL lets an implementation assume no infinity or NaN occurs. On D3D12
+  infinities keep their sign and NaN stays NaN. On Vulkan the compiler folds
+  `x - x` to 0, so softmax over a single `inf` or NaN gives 1 instead of NaN.
 
 `tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
 reason, and still runs it to check that every output is written.
