@@ -9,7 +9,9 @@
 #include <limits>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -274,8 +276,25 @@ void source_only() {
   check(!cuda.launches.empty(), "cuda launches");
 }
 
+// Copies would share ARRAY storage and free it twice.
+static_assert(!std::is_copy_constructible_v<Tensor> && !std::is_copy_assignable_v<Tensor>);
+
 void errors() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  try {
+    tensor({3}, {1, 2});
+    check(false, "tensor with too few values did not throw");
+  } catch (const std::invalid_argument &) {
+  } catch (const std::exception &) {
+    check(false, "tensor with too few values threw something other than invalid_argument");
+  }
+  const TensorPtr null;
+  expect_throw([&] { null + a; }, "null + tensor");
+  expect_throw([&] { null - a; }, "null - tensor");
+  expect_throw([&] { null * a; }, "null * tensor");
+  expect_throw([&] { null / a; }, "null / tensor");
+  expect_throw([&] { -null; }, "-null");
+  expect_throw([&] { matmul(null, a); }, "matmul of a null lhs");
   expect_throw([&] { reshape(a, {4, 2}); }, "reshape to another size");
   expect_throw([&] { reshape(a, {-1, -1}); }, "reshape with two -1");
   expect_throw([&] { permute(a, {0, 0}); }, "permute repeating an axis");

@@ -151,13 +151,10 @@ struct CompiledFunction::Impl {
           if (!materialized[j])
             materialized[j] = zeros(outputs[j]->shape);
           // Clone only the reduction root; caller-owned graphs stay untouched.
-          auto reduction = tensor(0.0f);
-          reduction->op = expression->op;
-          reduction->shape = expression->shape;
-          reduction->strides = expression->strides;
-          reduction->numel = expression->numel;
+          auto reduction = std::make_shared<Tensor>(
+              expression->op, expression->shape,
+              std::vector<std::shared_ptr<Tensor>>{materialized[j]});
           reduction->reduction = expression->reduction;
-          reduction->src = {materialized[j]};
           expression = std::move(reduction);
           break;
         }

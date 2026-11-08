@@ -1,24 +1,14 @@
 #ifndef Tensor_HPP
 #define Tensor_HPP
 
-#include <chrono>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 #include <functional>
-#include <future>
-#include <iostream>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <thread>
 #include <variant>
 #include <vector>
-
-class ComputationGraph;
-struct IOp;
-typedef std::shared_ptr<IOp> IOpPtr;
 
 enum class Op {
   ADD,
@@ -34,7 +24,6 @@ enum class Op {
   LOOP,
   ENDLOOP,
   DEFINE_ACC,
-  // Appended so existing enumerator values stay stable.
   REDUCE,
   MATMUL,
   IADD,
@@ -93,9 +82,6 @@ enum class genType{
   CUDA
 };
 using Backend = genType;
-struct Tensor;
-
-extern int ids;
 
 struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> shape;
@@ -121,8 +107,14 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // call runs, so a random input such as dropout's seed changes for every
   // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
+  // An ARRAY holding a copy of data_, which must have checked_numel(shape_)
+  // values.
   Tensor(std::vector<int> shape_, std::vector<float> data_);
+  // A CONST scalar.
   Tensor(float data_);
+  // An op node over src with no storage; the caller sets any op metadata.
+  Tensor(Op op_, std::vector<int> shape_,
+         std::vector<std::shared_ptr<Tensor>> src_ = {});
 
   std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor> &other);
   std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor> &other);
@@ -177,12 +169,11 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
                               float value = 0.0f);
   // ARRAY storage, read by kernels on every run.
   std::span<float> values();
-  // Unsupported: generated kernels write only the caller-supplied output.
-  std::shared_ptr<Tensor> store(const std::shared_ptr<Tensor> &other);
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
-  void print_data();
+  // ARRAY storage is a raw owning pointer, so copies would double-free it.
   Tensor(const Tensor &other) = delete;
+  Tensor &operator=(const Tensor &other) = delete;
 
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
@@ -198,12 +189,6 @@ std::vector<int> contiguous_strides(const std::vector<int> &shape);
 // result exceeds checked_numel's limit.
 std::vector<int> broadcast_shape(const std::vector<int> &lhs,
                                  const std::vector<int> &rhs);
-// Compatibility wrapper for broadcast_shape; the constness flags are ignored
-// now that ARRAY operands broadcast too.
-std::vector<int> elementwise_shape(const std::vector<int> &lhs,
-                                   bool lhs_constant,
-                                   const std::vector<int> &rhs,
-                                   bool rhs_constant);
 // nullopt means every axis. Negative axes count from the end; out-of-range or
 // duplicate axes throw. Returns the axes sorted ascending.
 std::vector<int> normalize_axes(const std::vector<int> &shape,
@@ -239,8 +224,6 @@ void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
 void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
                const std::vector<int> &shape);
 
-std::shared_ptr<Tensor> tensor(std::vector<int> shape,
-                               std::initializer_list<float> values);
 std::shared_ptr<Tensor> tensor(float value);
 std::shared_ptr<Tensor> tensor(std::vector<int> shape, std::vector<float> values);
 std::shared_ptr<Tensor> zeros(std::vector<int> shape);

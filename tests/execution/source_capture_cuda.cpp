@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <limits>
 #include <stdexcept>

@@ -22,12 +22,7 @@ bool leaf(const IOp &node) {
 // Only program executors may use these leaves: their bindings are redirected
 // to produced ValueIds rather than read through Tensor::data.
 IOpPtr materialization(const std::vector<int> &shape) {
-  auto placeholder = std::make_shared<Tensor>(0.0f);
-  placeholder->op = Op::ARRAY;
-  placeholder->shape = shape;
-  placeholder->numel = checked_numel(shape);
-  placeholder->strides = contiguous_strides(shape);
-  placeholder->data = static_cast<float *>(nullptr);
+  auto placeholder = std::make_shared<Tensor>(Op::ARRAY, shape);
   auto array = std::make_shared<IOp>();
   array->op = Op::ARRAY;
   array->dtype = Dtype::FLOAT;

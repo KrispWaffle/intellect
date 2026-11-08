@@ -5,12 +5,13 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <numeric>
 #include <sstream>
-int ids = 0;
+static int ids = 0;
 
 int checked_numel(const std::vector<int> &shape) {
   // Bounding the product of max(dim, 1) keeps every stride in range too,
@@ -58,11 +59,6 @@ std::vector<int> broadcast_shape(const std::vector<int> &lhs,
   }
   checked_numel(out);
   return out;
-}
-
-std::vector<int> elementwise_shape(const std::vector<int> &lhs, bool,
-                                   const std::vector<int> &rhs, bool) {
-  return broadcast_shape(lhs, rhs);
 }
 
 std::vector<int> normalize_axes(const std::vector<int> &shape,
@@ -298,39 +294,27 @@ std::shared_ptr<Tensor> eye(int n, int m) {
     values[static_cast<size_t>(i) * m + i] = 1.0f;
   return tensor({n, m}, std::move(values));
 }
-std::shared_ptr<Tensor> tensor(std::vector<int> shape,
-                               std::initializer_list<float> values) {
-  return std::make_shared<Tensor>(shape, std::vector<float>(values));
-}
 
-Tensor::Tensor(float data_) : src({}), op(Op::CONST), numel(1) {
-  data = data_;
-  id = ids++;
-}
+Tensor::Tensor(float data_) : data(data_), id(ids++), op(Op::CONST) {}
+
+Tensor::Tensor(Op op_, std::vector<int> shape_,
+               std::vector<std::shared_ptr<Tensor>> src_)
+    : shape(std::move(shape_)), strides(contiguous_strides(shape)), id(ids++),
+      src(std::move(src_)), op(op_), numel(checked_numel(shape)) {}
 
 Tensor::Tensor(std::vector<int> shape_, std::vector<float> data_)
-    : shape(std::move(shape_)), op(Op::ARRAY) {
-  numel = checked_numel(shape);
-  strides = contiguous_strides(shape);
-  if (data_.size() != static_cast<size_t>(numel)) {
-
-    throw std::runtime_error("Tensor data size does not match shape");
-  }
-
+    : Tensor(Op::ARRAY, std::move(shape_)) {
+  if (data_.size() != static_cast<size_t>(numel))
+    throw std::invalid_argument("tensor of shape " + shape_to_str(shape) +
+                                " needs " + std::to_string(numel) +
+                                " values, got " + std::to_string(data_.size()));
   data = new float[numel];
   std::copy(data_.begin(), data_.end(), std::get<float *>(data));
-  id = ids++;
 }
 static std::shared_ptr<Tensor>
 make_node(Op opcode, std::vector<std::shared_ptr<Tensor>> src,
           std::vector<int> shape) {
-  auto res = std::make_shared<Tensor>(0.0f);
-  res->numel = checked_numel(shape);
-  res->strides = contiguous_strides(shape);
-  res->shape = std::move(shape);
-  res->op = opcode;
-  res->src = std::move(src);
-  return res;
+  return std::make_shared<Tensor>(opcode, std::move(shape), std::move(src));
 }
 
 static std::shared_ptr<Tensor> make_unary_op(Op opcode,
@@ -341,8 +325,9 @@ static std::shared_ptr<Tensor> make_unary_op(Op opcode,
   return make_node(opcode, {std::move(operand)}, std::move(shape));
 }
 
-std::shared_ptr<Tensor> make_binary_op(Op opcode, std::shared_ptr<Tensor> lhs,
-                                       std::shared_ptr<Tensor> rhs) {
+static std::shared_ptr<Tensor> make_binary_op(Op opcode,
+                                              std::shared_ptr<Tensor> lhs,
+                                              std::shared_ptr<Tensor> rhs) {
   if (!lhs || !rhs)
     throw std::invalid_argument(op_to_str(opcode) + " operand is null");
   std::vector<int> out_shape = opcode == Op::MATMUL
@@ -579,16 +564,12 @@ std::shared_ptr<Tensor> Tensor::pad(const std::vector<std::pair<int, int>> &widt
 }
 
 std::span<float> Tensor::values() {
-  if (op != Op::ARRAY || !std::holds_alternative<float *>(data) ||
-      !std::get<float *>(data))
+  if (op != Op::ARRAY)
     throw std::logic_error("values() needs an ARRAY Tensor, not " +
                            op_to_str(op));
+  if (!std::holds_alternative<float *>(data) || !std::get<float *>(data))
+    throw std::logic_error("values() of an ARRAY placeholder without storage");
   return {std::get<float *>(data), static_cast<size_t>(numel)};
-}
-
-std::shared_ptr<Tensor> Tensor::store(const std::shared_ptr<Tensor> &) {
-  throw std::logic_error("Tensor::store is not supported: generate() writes "
-                         "the result to the caller-supplied output buffer");
 }
 
 void Tensor::render(genType type) {
@@ -597,14 +578,6 @@ void Tensor::render(genType type) {
   const char *noopt = std::getenv("NOOPT");
   options.optimize = !(noopt && std::strcmp(noopt, "TRUE") == 0);
   std::cout << generate(shared_from_this(), options).source;
-}
-
-void Tensor::print_data() {
-  if (std::holds_alternative<float *>(data)) {
-    for (int i = 0; i < numel; i++) {
-      std::cout << std::get<float *>(data)[i] << "\n";
-    }
-  }
 }
 
 Tensor::~Tensor() {
@@ -620,38 +593,33 @@ Tensor::~Tensor() {
       t->src.clear();
     }
   }
-  if (std::holds_alternative<float *>(data)) {
-    if (std::get<float *>(data) != nullptr) {
-      delete[] std::get<float *>(data);
-    }
-  }
+  if (auto *values = std::get_if<float *>(&data))
+    delete[] *values;
 }
 
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b) {
-  return a->add(b);
+  return make_binary_op(Op::ADD, a, b);
 }
 
 std::shared_ptr<Tensor> operator*(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b) {
-  return a->mul(b);
+  return make_binary_op(Op::MUL, a, b);
 }
 
 std::shared_ptr<Tensor> operator-(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b) {
-  return a->sub(b);
+  return make_binary_op(Op::SUB, a, b);
 }
 
 std::shared_ptr<Tensor> operator/(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b) {
-  return a->div(b);
+  return make_binary_op(Op::DIV, a, b);
 }
 
 std::shared_ptr<Tensor> matmul(const std::shared_ptr<Tensor> &a,
                                const std::shared_ptr<Tensor> &b) {
-  if (!a)
-    throw std::invalid_argument("MATMUL operand is null");
-  return a->matmul(b);
+  return make_binary_op(Op::MATMUL, a, b);
 }
 
 std::shared_ptr<Tensor> reduce(const std::shared_ptr<Tensor> &a,
