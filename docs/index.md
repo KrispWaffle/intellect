@@ -57,5 +57,5 @@ supported. CPU execution, the C backend, and `ScheduleMode::Baseline` are the
 defaults. CUDA execution is explicit and needs an enabled runtime; CUDA source
 generation works without a toolkit or GPU.
 
-Read [operations and numerical behavior](operations.md) for rounding, NaN,
-signed-zero, and empty-tensor rules before changing compiler behavior.
+Read [operations and numerical behavior](operations.md) for how operations
+round and handle NaN, signed zero, and empty tensors.

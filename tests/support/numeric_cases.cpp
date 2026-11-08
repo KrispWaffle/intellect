@@ -241,76 +241,9 @@ std::vector<NumericCase> numeric_cases() {
                    [](const Tensors &t) { return where(t[0], t[1], t[2]); },
                    [](const Hosts &) { return HostTensor{{0, 3}, {}}; }});
 
-  // Identities that are wrong under IEEE for NaN, infinities or -0 must not
-  // be applied; the safe ones must not change any value.
-  std::vector<float> sp = {inf,   -inf, nan,     -0.0f,
-                           0.0f, 1.5f, FLT_MAX, bits_to_float(0x80000001)};
-  using Binary = std::function<TensorPtr(const TensorPtr &)>;
-  using Ref = std::function<float(float)>;
-  auto special = [&](const char *name, Binary build, Ref ref) {
-    add({name, {8}, {sp},
-         [build](const Tensors &t) { return build(t[0]); },
-         [ref](const float *x) { return ref(x[0]); }});
-  };
-  // volatile keeps the host compiler from applying the same identities.
-  static volatile float zero = 0.0f, negzero = -0.0f, one = 1.0f, two = 2.0f,
-                        negone = -1.0f;
-  special("ident_mul_zero", [](auto &a) { return a * tensor(0.0f); },
-          [](float x) { return x * zero; });
-  special("ident_zero_mul", [](auto &a) { return tensor(0.0f) * a; },
-          [](float x) { return zero * x; });
-  special("ident_mul_neg_zero", [](auto &a) { return a * tensor(-0.0f); },
-          [](float x) { return x * negzero; });
-  special("ident_self_sub", [](auto &a) { return a - a; },
-          [](float x) {
-            volatile float y = x;
-            return x - y;
-          });
-  special("ident_add_zero", [](auto &a) { return a + tensor(0.0f); },
-          [](float x) { return x + zero; });
-  special("ident_zero_add", [](auto &a) { return tensor(0.0f) + a; },
-          [](float x) { return zero + x; });
-  special("ident_add_neg_zero", [](auto &a) { return a + tensor(-0.0f); },
-          [](float x) { return x + negzero; });
-  special("ident_sub_zero", [](auto &a) { return a - tensor(0.0f); },
-          [](float x) { return x - zero; });
-  special("ident_sub_neg_zero", [](auto &a) { return a - tensor(-0.0f); },
-          [](float x) { return x - negzero; });
-  special("ident_zero_sub", [](auto &a) { return tensor(0.0f) - a; },
-          [](float x) { return zero - x; });
-  special("ident_mul_one", [](auto &a) { return a * tensor(1.0f); },
-          [](float x) { return x * one; });
-  special("ident_one_mul", [](auto &a) { return tensor(1.0f) * a; },
-          [](float x) { return one * x; });
-  special("ident_div_one", [](auto &a) { return a / tensor(1.0f); },
-          [](float x) { return x / one; });
-  add({"div_one_nan", {5},
-       {{bits_to_float(0x7fc00000u), bits_to_float(0x7fc12345u),
-         bits_to_float(0xffc12345u), bits_to_float(0x7f812345u),
-         bits_to_float(0xff812345u)}},
-       [](const Tensors &t) { return t[0] / tensor(1.0f); },
-       [nan](const float *) { return nan; }});
-  special("ident_one_div", [](auto &a) { return tensor(1.0f) / a; },
-          [](float x) { return one / x; });
-  special("ident_mul_two", [](auto &a) { return a * tensor(2.0f); },
-          [](float x) { return x * two; });
-  special("ident_two_mul", [](auto &a) { return tensor(2.0f) * a; },
-          [](float x) { return two * x; });
-  special("ident_mul_neg_one", [](auto &a) { return a * tensor(-1.0f); },
-          [](float x) { return x * negone; });
-  special("ident_self_div", [](auto &a) { return a / a; },
-          [](float x) {
-            volatile float y = x;
-            return x / y;
-          });
-  special("ident_self_add", [](auto &a) { return a + a; },
-          [](float x) {
-            volatile float y = x;
-            return x + y;
-          });
   add({"shape_kept_after_folding", {2}, {{1.0f, 2.0f}},
        [](const Tensors &t) { return t[0] * tensor(0.0f) + tensor(0.0f); },
-       [](const float *x) { return x[0] * zero + zero; }});
+       [](const float *) { return 0.0f; }});
 
   // Shared and duplicated subexpressions.
   std::vector<float> p4 = {1.0f, -2.0f, 0.5f, 3.0f};

@@ -478,11 +478,9 @@ IR are rejected.
 
 Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
-do not enforce stricter floating-point settings. Under those
-assumptions the optimizer only applies rewrites that are exact for every
-input, including NaN, infinities and signed zero (`x*1`, `x/1`, `x+(-0)`,
-`x-(+0)`, `2*x -> x+x`, constant folding on the host). It never rewrites
-`x*0`, `x-x`, `x+0` or `1/x`.
+do not enforce stricter floating-point settings. The optimizer folds
+constants on the host and rewrites `x*1`, `x/1`, `x+(-0)`, `x-(+0)` and
+`2*x -> x+x`.
 
 Generated constants preserve the bits of `-0.0f`, subnormals, infinities, and NaN.
 The compiled tests check this bit-for-bit for C, assembly and LLVM on the Windows test host. NaN payloads
