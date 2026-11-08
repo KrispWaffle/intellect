@@ -89,6 +89,8 @@ set(INTELLECT_CUDA_ENABLED "${INTELLECT_ENABLE_CUDA}" CACHE INTERNAL "Resolved C
 function(intellect_configure_cuda_target target)
     if(INTELLECT_ENABLE_CUDA AND WIN32)
         get_target_property(directory ${target} BINARY_DIR)
+        # Relative, so the name and MSBuild's paths derived from it stay short.
+        file(RELATIVE_PATH directory "${PROJECT_BINARY_DIR}" "${directory}")
         string(MAKE_C_IDENTIFIER "intellect_cuda_dlls_${directory}" copy)
         if(NOT TARGET ${copy})
             add_custom_target(${copy}
