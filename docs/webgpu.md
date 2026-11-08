@@ -148,8 +148,8 @@ runtime widens float16 back to float32 when it loads.
 `intellect export` runs a program with an export folder:
 
 ```sh
-intellect export examples/gpt2_chat.cpp path/to/gpt2 -o gpt2-chat
-python -m http.server --directory gpt2-chat
+intellect export examples/webgpu/gpt2_chat.cpp path/to/gpt2 -o examples/webgpu/out/gpt2-chat
+python -m http.server --directory examples/webgpu/out/gpt2-chat
 ```
 
 The program reads the folder with `webgpu_export_directory()`, which is empty
@@ -176,20 +176,20 @@ reason. Pages served one after another from one address share file names such
 as `vocab.json`, and a plain `fetch` can reuse another page's cached copy
 without asking.
 
-[gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/gpt2_chat)
+[gpt2_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/gpt2_chat)
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
 the model, and sampling, and the page streams each token as it arrives.
 
 ## Stable Diffusion
 
-[stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/stable_diffusion.cpp)
+[stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/stable_diffusion.cpp)
 generates a 512x512 image with Stable Diffusion 1.5 from the diffusers
 files of
 [stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
 (`text_encoder/`, `unet/`, `vae/`, and `tokenizer/`; the fp16 files load too):
 
 ```sh
-intellect examples/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png
+intellect examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png
 ```
 
 It compiles three fixed-shape kernels and drives the loop from the host: CLIP's
@@ -206,12 +206,12 @@ of the 20 default steps about 1.3 s, and decoding about 6 s.
 To run it in a browser instead, export it and serve the folder:
 
 ```sh
-intellect export examples/stable_diffusion.cpp path/to/sd-v1-5 -o sd-web
-python -m http.server --directory sd-web
+intellect export examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 -o examples/webgpu/out/sd-web
+python -m http.server --directory examples/webgpu/out/sd-web
 ```
 
 The page in
-[stable_diffusion/](https://github.com/KrispWaffle/intellect/tree/main/examples/stable_diffusion)
+[stable_diffusion/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/stable_diffusion)
 takes a prompt, step count, guidance scale, and seed, and draws the image on a
 canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
 the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights

@@ -15,9 +15,10 @@
 // device flag it uses WebGPU when Dawn loads, else CUDA when available, else
 // the CPU. MODEL_DIR is as for gpt2.cpp.
 //
-// `intellect export examples/gpt2_chat.cpp MODEL_DIR -o gpt2-chat` writes the
-// same forward pass for the browser instead, with the chat page in
-// examples/gpt2_chat/; serve the folder (python -m http.server) and open it.
+// `intellect export examples/webgpu/gpt2_chat.cpp MODEL_DIR -o examples/webgpu/out/gpt2-chat`
+// writes the same forward pass for the browser instead, with the chat page in
+// examples/webgpu/gpt2_chat/; serve the folder (python -m http.server) and
+// open it.
 #include "gpt2.hpp"
 #include <chrono>
 #include <cstdio>

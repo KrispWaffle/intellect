@@ -20,10 +20,10 @@
 // Without a device flag it uses WebGPU when Dawn loads, else CUDA when
 // available, else the CPU.
 //
-// `intellect export examples/stable_diffusion.cpp MODEL_DIR -o sd-web` writes
-// the three kernels for the browser instead, with the page in
-// examples/stable_diffusion/; serve the folder (python -m http.server) and
-// open it to type a prompt and watch the image render.
+// `intellect export examples/webgpu/stable_diffusion.cpp MODEL_DIR -o examples/webgpu/out/sd-web`
+// writes the three kernels for the browser instead, with the page in
+// examples/webgpu/stable_diffusion/; serve the folder (python -m http.server)
+// and open it to type a prompt and watch the image render.
 #include "intellect.hpp"
 #include "support/json.hpp"
 #include <algorithm>

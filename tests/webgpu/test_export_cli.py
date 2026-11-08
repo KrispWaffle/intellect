@@ -78,7 +78,9 @@ def main():
         runtime = (out / "intellect-webgpu.js").read_text(encoding="utf-8")
         assert re.findall(r"\bfetch\([^)]*\)", runtime) == ["fetch(url, { cache: 'no-cache' })"], runtime
         examples = Path(__file__).resolve().parents[2] / "examples"
-        raw = [str(p) for p in examples.rglob("*.js") if re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
+        # Skips exported copies of the runtime, which the check above covers.
+        raw = [str(p) for p in examples.rglob("*.js") if p.name != "intellect-webgpu.js"
+               and re.search(r"\bfetch\(", p.read_text(encoding="utf-8"))]
         assert not raw, f"fetch through fetchFile instead: {raw}"
         meta = json.loads((out / "scaled.json").read_text(encoding="utf-8"))
         assert list(meta["inputs"]) == ["x"] and meta["output"]["shape"] == [3], meta

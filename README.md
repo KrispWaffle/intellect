@@ -383,20 +383,20 @@ the CPU otherwise, so they need no edits for your machine.
   `nn::MultiheadAttention` and `nn::Linear`, on built-in text and generate from
   it. Pass `--cpu` or `--cuda` to choose the device, or `--help` for model
   options.
-- [gpt2.cpp](examples/gpt2.cpp): load pretrained GPT-2 from
+- [gpt2.cpp](examples/webgpu/gpt2.cpp): load pretrained GPT-2 from
   `model.safetensors`, `vocab.json` and `merges.txt` (download them from
   [openai-community/gpt2](https://huggingface.co/openai-community/gpt2)) and
   show the most likely next tokens for each prompt, for example
-  `intellect examples/gpt2.cpp path/to/gpt2 --webgpu "The capital of France is"`.
+  `intellect examples/webgpu/gpt2.cpp path/to/gpt2 --webgpu "The capital of France is"`.
   Pass `--cpu`, `--cuda` or `--webgpu` to choose the device. Without a prompt
   it reads one per line from stdin until an empty line.
-- [gpt2_chat.cpp](examples/gpt2_chat.cpp): chat with the same model in the
+- [gpt2_chat.cpp](examples/webgpu/gpt2_chat.cpp): chat with the same model in the
   terminal. Each reply is sampled and streamed one token at a time; GPT-2 is a
   completion model, so it is autocomplete dressed as a chat. It uses WebGPU
   when Dawn loads (see [WebGPU](docs/webgpu.md)), otherwise CUDA or the CPU.
-- [stable_diffusion.cpp](examples/stable_diffusion.cpp): generate a 512x512
+- [stable_diffusion.cpp](examples/webgpu/stable_diffusion.cpp): generate a 512x512
   image with Stable Diffusion 1.5,
-  `intellect examples/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png`.
+  `intellect examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png`.
   Three compiled kernels (text encoder, one denoising step, VAE decoder) run
   in float32. `intellect export` writes the same kernels with a page where you
   type a prompt in the browser; see [Stable Diffusion](docs/webgpu.md#stable-diffusion).
