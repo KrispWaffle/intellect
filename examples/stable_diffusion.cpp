@@ -19,6 +19,11 @@
 //               which the host writes as a PNG.
 // Without a device flag it uses WebGPU when Dawn loads, else CUDA when
 // available, else the CPU.
+//
+// `intellect export examples/stable_diffusion.cpp MODEL_DIR -o sd-web` writes
+// the three kernels for the browser instead, with the page in
+// examples/stable_diffusion/; serve the folder (python -m http.server) and
+// open it to type a prompt and watch the image render.
 #include "intellect.hpp"
 #include "support/json.hpp"
 #include <algorithm>
@@ -540,6 +545,42 @@ int main(int argc, char **argv)
         dir = arg;
       else
         prompt += (prompt.empty() ? "" : " ") + arg;
+    }
+    if (const auto out = webgpu_export_directory(); !out.empty())
+    {
+      if (dir.empty())
+        throw std::runtime_error(usage);
+      using Inputs = std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>>;
+      auto save = [&](const T &expression, const char *name, const Inputs &inputs) {
+        GenerateOptions options{genType::WGSL, name};
+        options.schedule = ScheduleMode::Default;
+        export_webgpu(generate(expression, options), out, inputs);
+        std::printf("exported %s\n", name);
+      };
+      // One model at a time, so only one set of float32 weights is in memory.
+      {
+        Weights w(weights_file(dir / "text_encoder", "model"));
+        auto ids = zeros({ClipTokenizer::length});
+        save(text_model(w, ids), "text_model", {{"ids", ids}});
+      }
+      auto latent = zeros({1, 4, 64, 64});
+      {
+        Weights w(weights_file(dir / "unet", "diffusion_pytorch_model"));
+        auto t = zeros({1}), alpha = zeros({1}), alpha_prev = zeros({1}), guidance = zeros({1});
+        auto context = zeros({2, 77, 768});
+        save(diffusor(w, latent, t, context, alpha, alpha_prev, guidance), "diffusor",
+             {{"latent", latent}, {"t", t}, {"context", context}, {"alpha", alpha},
+              {"alpha_prev", alpha_prev}, {"guidance", guidance}});
+      }
+      {
+        Weights w(weights_file(dir / "vae", "diffusion_pytorch_model"));
+        save(decoder(w, latent), "decoder", {{"latent", latent}});
+      }
+      for (const auto &page : fs::directory_iterator(fs::path(__FILE__).parent_path() / "stable_diffusion"))
+        fs::copy_file(page.path(), out / page.path().filename(), fs::copy_options::overwrite_existing);
+      for (const char *file : {"vocab.json", "merges.txt"})
+        fs::copy_file(dir / "tokenizer" / file, out / file, fs::copy_options::overwrite_existing);
+      return 0;
     }
     if (dir.empty() || prompt.empty() || steps < 1 || steps > 1000)
       throw std::runtime_error(usage);

@@ -73,19 +73,30 @@ function readSafetensors(bytes) {
   for (const [name, info] of Object.entries(header)) {
     if (name === '__metadata__') continue;
     const [begin, end] = info.data_offsets;
-    const raw = bytes.slice(data + begin, data + end).buffer;
-    if (info.dtype === 'F16') tensors.set(name, () => widenHalf(new Uint16Array(raw)));
-    else if (info.dtype === 'F32') tensors.set(name, () => new Float32Array(raw));
+    const at = bytes.byteOffset + data + begin;
+    // A view when aligned, so a 1.7 GB file is not held twice.
+    const view = (Type) => at % Type.BYTES_PER_ELEMENT === 0
+      ? new Type(bytes.buffer, at, (end - begin) / Type.BYTES_PER_ELEMENT)
+      : new Type(bytes.slice(data + begin, data + end).buffer);
+    if (info.dtype === 'F16') tensors.set(name, () => widenHalf(view(Uint16Array)));
+    else if (info.dtype === 'F32') tensors.set(name, () => view(Float32Array));
     else throw new Error(`Unsupported safetensors dtype ${info.dtype} for ${name}`);
   }
   return tensors;
 }
 
-// Loads <name>.json and <name>.safetensors relative to the page
-// (or to options.base) and prepares every pipeline and buffer.
-export async function loadKernel(name, { device, base = location.href, onProgress } = {}) {
+// <name>.json, the kernel's metadata, for requestDevice() before loading
+// several kernels on one device.
+export async function loadMeta(name, base = location.href) {
+  return (await fetchChecked(new URL(name + '.json', base).href)).json();
+}
+
+// Loads <name>.json (unless options.meta has it) and <name>.safetensors
+// relative to the page (or to options.base) and prepares every pipeline and
+// buffer.
+export async function loadKernel(name, { device, meta, base = location.href, onProgress } = {}) {
   const url = (suffix) => new URL(name + suffix, base).href;
-  const meta = await (await fetchChecked(url('.json'))).json();
+  meta ??= await loadMeta(name, base);
   device ??= await requestDevice([meta]);
   const weights = readSafetensors(await download(url('.safetensors'), onProgress));
 

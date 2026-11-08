@@ -196,6 +196,23 @@ operations in the example. Everything runs in float32.
 On an RTX 5070 with D3D12, compiling the three kernels takes about 21 s, each
 of the 20 default steps about 1.3 s, and decoding about 6 s.
 
+To run it in a browser instead, export it and serve the folder:
+
+```sh
+intellect export examples/stable_diffusion.cpp path/to/sd-v1-5 -o sd-web
+python -m http.server --directory sd-web
+```
+
+The page in
+[stable_diffusion/](https://github.com/KrispWaffle/intellect/tree/main/examples/stable_diffusion)
+takes a prompt, step count, guidance scale, and seed, and draws the image on a
+canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
+the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
+share one GPU device. Its noise generator differs from the C++ example's, so
+one seed gives different images in the two. In headless Chrome on the same GPU
+the page loads in about 17 s from a local server and generates a 20-step image
+in about 33 s.
+
 ## Numerical behavior
 
 WGSL does not promise IEEE-correct rounding, so WebGPU results are compared

@@ -398,7 +398,8 @@ the CPU otherwise, so they need no edits for your machine.
   image with Stable Diffusion 1.5,
   `intellect examples/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png`.
   Three compiled kernels (text encoder, one denoising step, VAE decoder) run
-  in float32; see [Stable Diffusion](docs/webgpu.md#stable-diffusion).
+  in float32. `intellect export` writes the same kernels with a page where you
+  type a prompt in the browser; see [Stable Diffusion](docs/webgpu.md#stable-diffusion).
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the
