@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPT-2 Chat</title>
+<style>
+  :root {
+    --bg: #f6f6f3; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e3e2dc;
+    --user: #1d4ed8; --user-text: #ffffff; --accent: #1d4ed8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1f1f1d; --text: #ecece8; --muted: #9a9a93; --line: #33332f;
+            --user: #3b6ef0; --user-text: #ffffff; --accent: #6d97ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column;
+         padding: 0 16px; }
+  header { padding: 20px 0 12px; border-bottom: 1px solid var(--line); display: flex;
+           align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; flex: 1; min-width: 200px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  #progress { height: 3px; background: var(--line); margin-top: 8px; width: 100%; }
+  #progress div { height: 100%; width: 0; background: var(--accent); transition: width 0.2s; }
+  #messages { flex: 1; padding: 16px 0; display: flex; flex-direction: column; gap: 10px; }
+  .message { max-width: 85%; padding: 8px 12px; border-radius: 14px; white-space: pre-wrap;
+             overflow-wrap: anywhere; }
+  .user { align-self: flex-end; background: var(--user); color: var(--user-text); }
+  .model { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .meta { align-self: flex-start; color: var(--muted); font-size: 12px; margin-top: -6px; }
+  .hint { color: var(--muted); font-size: 13px; text-align: center; margin: auto 0; }
+  form { display: flex; gap: 8px; padding: 12px 0 20px; position: sticky; bottom: 0; background: var(--bg); }
+  textarea { flex: 1; resize: none; font: inherit; color: var(--text); background: var(--panel);
+             border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; min-height: 42px; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  #send { background: var(--accent); border-color: var(--accent); color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>GPT-2 Chat</h1>
+    <span id="status">Starting...</span>
+    <button id="reset" type="button" disabled>New chat</button>
+    <div id="progress"><div></div></div>
+  </header>
+  <section id="messages" aria-live="polite">
+    <p class="hint">GPT-2 small runs on your GPU through WebGPU. It is a completion model, so it
+      continues the conversation rather than following instructions.</p>
+  </section>
+  <form id="composer">
+    <textarea id="input" rows="1" placeholder="Type a message" disabled></textarea>
+    <button id="send" type="submit" disabled>Send</button>
+  </form>
+</main>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const messages = $('messages'), input = $('input'), send = $('send'), reset = $('reset');
+  const worker = new Worker('worker.js', { type: 'module' });
+  let current = null;
+
+  function bubble(kind, text) {
+    messages.querySelector('.hint')?.remove();
+    const element = document.createElement('div');
+    element.className = kind;
+    element.textContent = text;
+    messages.append(element);
+    element.scrollIntoView({ block: 'end' });
+    return element;
+  }
+  function setBusy(busy) {
+    input.disabled = send.disabled = reset.disabled = busy;
+    if (!busy) input.focus();
+  }
+
+  worker.onmessage = ({ data }) => {
+    if (data.status) $('status').textContent = data.status;
+    if (data.progress !== undefined) {
+      $('progress').firstElementChild.style.width = `${(data.progress * 100).toFixed(1)}%`;
+      $('status').textContent = `Downloading GPT-2... ${(data.progress * 100).toFixed(0)}%`;
+    }
+    if (data.ready) {
+      $('progress').hidden = true;
+      $('status').textContent = `Ready on ${data.ready}`;
+      setBusy(false);
+    }
+    if (data.token) {
+      current.textContent += data.token;
+      current.scrollIntoView({ block: 'end' });
+    }
+    if (data.done) {
+      const { tokens, seconds } = data.done;
+      if (!current.textContent.trim()) current.textContent = '...';
+      bubble('message meta', `${tokens} tokens, ${(tokens / seconds).toFixed(1)} tokens/s`);
+      current = null;
+      setBusy(false);
+    }
+    if (data.error) {
+      $('status').textContent = `Error: ${data.error}`;
+      if (current) current = null;
+      setBusy(false);
+    }
+  };
+
+  $('composer').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text || current) return;
+    input.value = '';
+    bubble('message user', text);
+    current = bubble('message model', '');
+    setBusy(true);
+    worker.postMessage({ message: text });
+  });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      $('composer').requestSubmit();
+    }
+  });
+  reset.addEventListener('click', () => {
+    worker.postMessage({ reset: true });
+    messages.replaceChildren();
+    input.focus();
+  });
+</script>
+</body>
+</html>

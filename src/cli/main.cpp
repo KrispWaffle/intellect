@@ -37,6 +37,7 @@ Commands:
   bench TARGET     time kernel calls
   inspect TARGET   list kernel IDs, backends, and argument shapes
   profile TARGET   summarize actual execution without repeating calls
+  export FILE      write a program's WebGPU kernels and page for the browser
   doctor           check the local compiler, runtime, and source runner
   list SUBJECT     discover cache entries, devices, or saved traces
   cache clean      delete every cached program
@@ -52,6 +53,7 @@ Examples:
   intellect profile program.cpp --viz
   intellect doctor
   intellect list devices
+  intellect export examples/gpt2_chat.cpp MODEL_DIR -o gpt2-chat
   intellect list trace capture.html
   intellect cache clean
 
@@ -132,6 +134,19 @@ Options:
   --config FILE    build-generated intellect.toml
   --cache-dir DIR  report this cache location
 )";
+    return;
+  }
+  if (command == "export") {
+    std::cout << R"(Usage: intellect export [options] <file.cpp> [program arguments...] -o DIR
+
+Run a program with main() so it can write its WebGPU kernels for a browser.
+The program sees the folder through webgpu_export_directory() and writes it
+with export_webgpu(), plus any page files it copies there. A program that
+writes nothing fails. Existing files in DIR with the same names are replaced.
+
+Options:
+  -o, --output DIR  folder to write (also accepted after the program arguments)
+)" << source_options;
     return;
   }
   if (command == "run") {
@@ -401,6 +416,7 @@ int main(int argc, char **argv) try {
       print_help(command);
       return 0;
     }
+    if (arg == "-o") arg = "--output";
     if (arg == "--config" || arg == "--cache-dir") {
       if (++i == argc) return usage_error(arg + " needs a value");
       runner_args.insert(runner_args.end(), {arg, argv[i]});
@@ -433,7 +449,8 @@ int main(int argc, char **argv) try {
       }
     } else if (command.empty() &&
                (arg == "run" || arg == "emit" || arg == "bench" || arg == "list" ||
-                arg == "inspect" || arg == "profile" || arg == "doctor" || arg == "cache")) {
+                arg == "inspect" || arg == "profile" || arg == "doctor" || arg == "cache" ||
+                arg == "export")) {
       command = arg;
     } else {
       target = std::move(arg);
@@ -445,6 +462,11 @@ int main(int argc, char **argv) try {
     std::string_view arg = argv[i];
     if (arg == "--") literal_arguments = true;
     if (!literal_arguments) {
+      if (command == "export" && (arg == "-o" || arg == "--output")) {
+        if (++i == argc) return usage_error("--output needs a value");
+        kernel_args.insert(kernel_args.end(), {"--output", argv[i]});
+        continue;
+      }
       if (take_viz(arg)) continue;
       if (arg.starts_with("--viz=") || arg.starts_with("--no-viz="))
         return usage_error("--viz and --no-viz take no value");
@@ -463,6 +485,20 @@ int main(int argc, char **argv) try {
     kernel_args.insert(kernel_args.end(), runner_args.begin(), runner_args.end());
     kernel_args.insert(kernel_args.end(), tail.begin(), tail.end());
     return cache_command(target, kernel_args);
+  }
+  if (command == "export") {
+    if (viz) return usage_error("export does not accept --viz or --no-viz");
+    const auto ext = fs::path(target).extension().string();
+    if (target.empty() || (ext != ".cpp" && ext != ".cc" && ext != ".cxx"))
+      return usage_error("export needs a C++ file with main()");
+    fs::path output;
+    for (size_t n = 0; n < kernel_args.size(); ++n) {
+      if (kernel_args[n] != "--output" || n + 1 == kernel_args.size())
+        return usage_error("export accepts only --output, --config, --cache-dir and --verbose");
+      output = kernel_args[++n];
+    }
+    if (output.empty()) return usage_error("export needs --output DIR (or -o DIR)");
+    return source_runner::export_program(settings, target, output, tail);
   }
   if (command == "doctor") {
     if (!target.empty() || !kernel_args.empty() || viz || !tail.empty() || verbose_option)

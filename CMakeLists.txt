@@ -65,6 +65,7 @@ add_library(intellect_core STATIC
     src/backends/cuda/program.cpp
     src/backends/cuda/render.cpp
     src/backends/webgpu/device.cpp
+    src/backends/webgpu/export.cpp
     src/backends/webgpu/jit.cpp
     src/backends/webgpu/render.cpp
     src/viz/viz.cpp
@@ -83,7 +84,16 @@ add_custom_command(OUTPUT "${viz_viewer_header}"
     DEPENDS src/viz/viewer.html cmake/EmbedFile.cmake
     COMMENT "Embedding the viz viewer"
     VERBATIM)
-target_sources(intellect_core PRIVATE "${viz_viewer_header}")
+# WebGPU exports write this runtime beside the kernels they export.
+set(webgpu_runtime_header "${CMAKE_CURRENT_BINARY_DIR}/generated/webgpu_runtime_js.hpp")
+add_custom_command(OUTPUT "${webgpu_runtime_header}"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/backends/webgpu/intellect-webgpu.js"
+        "-DOUTPUT=${webgpu_runtime_header}" -DNAME=intellect_webgpu_js
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFile.cmake"
+    DEPENDS src/backends/webgpu/intellect-webgpu.js cmake/EmbedFile.cmake
+    COMMENT "Embedding the WebGPU browser runtime"
+    VERBATIM)
+target_sources(intellect_core PRIVATE "${viz_viewer_header}" "${webgpu_runtime_header}")
 target_include_directories(intellect_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32)
     target_link_libraries(intellect_core PUBLIC ws2_32) # the viewer's local server

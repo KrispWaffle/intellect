@@ -68,7 +68,7 @@ intellect list trace capture.json --format csv
 | Subject | Information |
 | --- | --- |
 | `cache` | Artifact directory, source, compiler, manifest, compiler flags, recorded-input validity, and disk usage in bytes. |
-| `devices` | CPU backends and compiler discovery; CUDA device indices, names, total memory in bytes, and driver/NVRTC information when this build supports CUDA. |
+| `devices` | CPU backends and compiler discovery; CUDA device indices, names, total memory in bytes, and driver/NVRTC information when this build supports CUDA; WebGPU adapters as `webgpu:N`, with their backend and largest binding, or why Dawn did not load. |
 | `trace FILE` | Recorded graph IDs, compiled kernel IDs, names, backends, output shapes, source locations, schedule modes, and stage schedules. |
 
 Options may precede or follow the subject. `--format auto|table|csv` works for
@@ -94,7 +94,7 @@ Device discovery checks prerequisites without compiling a probe. The labels
 diagnostics.
 
 Add `--probe` or `--p` to compile and run `x * 2 + 1` on a three-element input
-with each discovered CPU backend and CUDA device, then check the output.
+with each discovered CPU backend, CUDA device, and WebGPU adapter, then check the output.
 Rows show `probe passed`, `probe failed`, or `unavailable`. The command exits
 with status 1 if any attempted probe fails or none passes, and 0 otherwise.
 An unavailable optional backend alone does not fail the command. Both flags work
@@ -391,8 +391,8 @@ intellect doctor
 intellect doctor --config build/debug/Debug/intellect.toml --cache-dir build/program-cache
 ```
 
-`doctor` reports the executable's native JIT compiler selection and CUDA runtime
-availability, then checks the selected manifest's source compiler identity,
+`doctor` reports the executable's native JIT compiler selection, CUDA runtime
+availability, and the Dawn library and adapters it found for WebGPU, then checks the selected manifest's source compiler identity,
 recorded MSVC setup script, libraries, and include directories. It prints the
 manifest and resolved cache paths. Missing optional CUDA or LLVM support does not
 fail a working native C setup. Missing required tools or build files return exit
@@ -414,6 +414,21 @@ a program reads them through its own code page unless it uses the wide
 command line. Paths longer than 260 characters need Windows' long-path setting
 (`LongPathsEnabled`); MSVC cannot open them without it either. Without the
 setting, the CLI reports the limit instead of a missing file.
+
+## Export for the browser
+
+```sh
+intellect export examples/gpt2_chat.cpp path/to/gpt2 -o gpt2-chat
+```
+
+`export` runs a program with `main()` in a fresh folder that the program reads
+with `webgpu_export_directory()` and fills with `export_webgpu()` and any page
+files it copies. After a successful exit the CLI copies the folder's files into
+`-o DIR`, replacing files with the same names. A program that writes nothing,
+or exits with an error, leaves `DIR` unchanged and fails. `-o` and `--output`
+work before the target or after the program's arguments; put `--` before
+arguments the program should receive literally. See
+[exporting for the browser](webgpu.md#export-for-the-browser).
 
 ## Legacy kernel commands
 
@@ -471,7 +486,7 @@ clang tools/neuron_driver.c build/neuron.ll -o build/neuron
 | Option | Effect |
 | --- | --- |
 | `--example NAME` | Select `neuron`, `mul-add`, `matmul`, `reduction`, or `broadcast`. The default is `neuron`. |
-| `--emit KIND` | Generate `c`, `llvm`, `asm`, or `cuda`. The default is `c`. |
+| `--emit KIND` | Generate `c`, `llvm`, `asm`, `cuda`, or `wgsl`. The default is `c`. With `--run`, `wgsl` runs on WebGPU adapter 0. |
 | `--name SYMBOL` | Set the kernel function name. The default is `kernel`. |
 | `--output FILE` | Write source to a file instead of stdout. Cannot be combined with `--run`. |
 | `--bindings` | List the kernel arguments on stderr. |
