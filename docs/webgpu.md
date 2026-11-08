@@ -169,6 +169,29 @@ const logits = await gpt2.run({ tokens, last });
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
 the model, and sampling, and the page streams each token as it arrives.
 
+## Stable Diffusion
+
+[stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/stable_diffusion.cpp)
+generates a 512x512 image with Stable Diffusion 1.4 or 1.5 from the diffusers
+files of
+[stable-diffusion-v1-5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5)
+(`text_encoder/`, `unet/`, `vae/`, and `tokenizer/`; the fp16 files load too):
+
+```sh
+intellect examples/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png
+```
+
+It compiles three fixed-shape kernels and drives the loop from the host: CLIP's
+text encoder (77 token ids to `[1, 77, 768]`), one DDIM step (the UNet at
+batch 2 with and without the prompt, classifier-free guidance, and the update
+to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
+`[3, 512, 512]`), whose output the host writes as a PNG. GroupNorm, SiLU,
+GEGLU, nearest 2x upsampling, and attention are composed from intellect's
+operations in the example. Everything runs in float32.
+
+On an RTX 5070 with D3D12, compiling the three kernels takes about 20 s, each
+of the 20 default steps about 1.9 s, and decoding about 6 s.
+
 ## Numerical behavior
 
 WGSL does not promise IEEE-correct rounding, so WebGPU results are compared

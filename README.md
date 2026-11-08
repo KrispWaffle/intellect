@@ -394,6 +394,11 @@ the CPU otherwise, so they need no edits for your machine.
   terminal. Each reply is sampled and streamed one token at a time; GPT-2 is a
   completion model, so it is autocomplete dressed as a chat. It uses WebGPU
   when Dawn loads (see [WebGPU](docs/webgpu.md)), otherwise CUDA or the CPU.
+- [stable_diffusion.cpp](examples/stable_diffusion.cpp): generate a 512x512
+  image with Stable Diffusion 1.5,
+  `intellect examples/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png`.
+  Three compiled kernels (text encoder, one denoising step, VAE decoder) run
+  in float32; see [Stable Diffusion](docs/webgpu.md#stable-diffusion).
 - [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
 - [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
   both on CUDA, verify results, and compare average times. See the
