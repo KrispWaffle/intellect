@@ -91,10 +91,37 @@ export async function loadMeta(name, base = location.href) {
   return (await fetchChecked(new URL(name + '.json', base).href)).json();
 }
 
+// Scratch storage that several kernels on one device can share: each kernel
+// packs its scratch buffers into the same few large buffers at aligned
+// offsets, so the pool holds the largest kernel's scratch instead of the sum.
+// Kernels that share it must not run at the same time; a page that awaits
+// each run() before the next is fine. Pass the result as loadKernel's
+// scratch option.
+export function createScratch(device, metas) {
+  const capacity = Math.min(device.limits.maxBufferSize, 2 ** 31);
+  const align = device.limits.minStorageBufferOffsetAlignment;
+  const sizes = [], layouts = new Map();
+  for (const meta of metas) {
+    const used = [], layout = new Map();
+    const scratch = meta.buffers.map((b, i) => [b.bytes, i]).filter(([, i]) => meta.buffers[i].role === 'scratch');
+    for (const [bytes, i] of scratch.sort(([a], [b]) => b - a)) {
+      let bin = used.findIndex((u) => Math.ceil(u / align) * align + bytes <= capacity);
+      if (bin < 0) bin = used.push(0) - 1;
+      const offset = Math.ceil(used[bin] / align) * align;
+      used[bin] = offset + bytes;
+      layout.set(i, { bin, offset, size: bytes });
+    }
+    used.forEach((u, bin) => { sizes[bin] = Math.max(sizes[bin] ?? 0, u); });
+    layouts.set(meta.kernel, layout);
+  }
+  const bins = sizes.map((size) => device.createBuffer({ size, usage: GPUBufferUsage.STORAGE }));
+  return { bins, layouts };
+}
+
 // Loads <name>.json (unless options.meta has it) and <name>.safetensors
 // relative to the page (or to options.base) and prepares every pipeline and
 // buffer.
-export async function loadKernel(name, { device, meta, base = location.href, onProgress } = {}) {
+export async function loadKernel(name, { device, meta, scratch, base = location.href, onProgress } = {}) {
   const url = (suffix) => new URL(name + suffix, base).href;
   meta ??= await loadMeta(name, base);
   device ??= await requestDevice([meta]);
@@ -104,7 +131,14 @@ export async function loadKernel(name, { device, meta, base = location.href, onP
   device.pushErrorScope('out-of-memory');
   const usage = { input: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, scratch: GPUBufferUsage.STORAGE,
                   output: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC };
-  const buffers = meta.buffers.map((b) => device.createBuffer({ size: b.bytes, usage: usage[b.role] }));
+  const shared = scratch?.layouts.get(meta.kernel);
+  // A binding is a whole buffer, or a range of a shared scratch buffer.
+  const bindings = meta.buffers.map((b, i) => {
+    const slot = shared?.get(i);
+    return slot ? { buffer: scratch.bins[slot.bin], offset: slot.offset, size: slot.size }
+                : { buffer: device.createBuffer({ size: b.bytes, usage: usage[b.role] }) };
+  });
+  const buffers = bindings.map((b) => b.buffer);
   for (const [i, b] of meta.buffers.entries()) {
     if (!b.weight) continue;
     const values = weights.get(b.weight);
@@ -113,18 +147,26 @@ export async function loadKernel(name, { device, meta, base = location.href, onP
   }
   const perDimension = device.limits.maxComputeWorkgroupsPerDimension;
   const stages = await Promise.all(meta.launches.map(async (launch) => {
+    // A dispatch may not read and write one buffer, even different ranges of
+    // it, but it may write it twice: ranges of a shared scratch buffer bind
+    // as read-write, and their shader declarations say so.
+    const writable = launch.buffers.map((buffer, b) => b + 1 === launch.buffers.length || 'offset' in bindings[buffer]);
+    let code = launch.wgsl;
+    writable.forEach((w, b) => {
+      if (w) code = code.replace(`@binding(${b}) var<storage, read>`, `@binding(${b}) var<storage, read_write>`);
+    });
     const layout = device.createBindGroupLayout({
       entries: launch.buffers.map((_, b) => ({
         binding: b, visibility: GPUShaderStage.COMPUTE,
-        buffer: { type: b + 1 === launch.buffers.length ? 'storage' : 'read-only-storage' },
+        buffer: { type: writable[b] ? 'storage' : 'read-only-storage' },
       })),
     });
     const pipeline = await device.createComputePipelineAsync({
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      compute: { module: device.createShaderModule({ code: launch.wgsl }), entryPoint: launch.entry },
+      compute: { module: device.createShaderModule({ code }), entryPoint: launch.entry },
     });
     const bindGroup = device.createBindGroup({
-      layout, entries: launch.buffers.map((buffer, b) => ({ binding: b, resource: { buffer: buffers[buffer] } })),
+      layout, entries: launch.buffers.map((buffer, b) => ({ binding: b, resource: bindings[buffer] })),
     });
     const x = Math.min(launch.workgroups, perDimension);
     return { pipeline, bindGroup, x, y: Math.ceil(launch.workgroups / x) };
@@ -144,6 +186,11 @@ export async function loadKernel(name, { device, meta, base = location.href, onP
     output,
     // values: input name -> Float32Array of that input's element count.
     async run(values) {
+      // A GPU short of memory can fail mid-run; report it instead of
+      // returning whatever the output buffer held.
+      device.pushErrorScope('validation');
+      device.pushErrorScope('out-of-memory');
+      device.pushErrorScope('internal');
       for (const [input, array] of Object.entries(values)) {
         const spec = meta.inputs[input];
         if (!spec) throw new Error(`${name} has no input named ${input}`);
@@ -159,6 +206,9 @@ export async function loadKernel(name, { device, meta, base = location.href, onP
       pass.end();
       encoder.copyBufferToBuffer(buffers[output.buffer], 0, readback, 0, readback.size);
       device.queue.submit([encoder.finish()]);
+      const errors = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+      const error = errors.find(Boolean);
+      if (error) throw new Error(`Running ${name} failed: ${error.message}`);
       await readback.mapAsync(GPUMapMode.READ);
       const result = new Float32Array(readback.getMappedRange(0, count * 4).slice(0));
       readback.unmap();

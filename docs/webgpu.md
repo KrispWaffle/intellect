@@ -208,7 +208,9 @@ The page in
 takes a prompt, step count, guidance scale, and seed, and draws the image on a
 canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
 the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
-share one GPU device. Its noise generator differs from the C++ example's, so
+share one GPU device and one pool of scratch memory (`createScratch()`), so
+the page needs about 6.9 GB of GPU memory. With less free, it reports the
+error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chrome on the same GPU
 the page loads in about 17 s from a local server and generates a 20-step image
 in about 33 s.

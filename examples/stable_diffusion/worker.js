@@ -3,7 +3,7 @@
 // prompt, the diffusor takes DDIM steps from seeded noise, and the decoder
 // turns the latent into pixels. Messages in: {prompt, steps, seed, guidance}.
 // Messages out: {status}, {progress}, {ready}, {step}, {image}, {error}.
-import { loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
+import { createScratch, loadKernel, loadMeta, requestDevice } from './intellect-webgpu.js';
 import { ClipTokenizer } from './clip_tokenizer.js';
 
 const names = ['text_model', 'diffusor', 'decoder'];
@@ -17,11 +17,15 @@ async function load() {
   const base = new URL('./', self.location.href);
   const metas = await Promise.all(names.map((name) => loadMeta(name, base)));
   const device = await requestDevice(metas);
+  device.lost.then((info) => postMessage({ error: `The GPU device was lost: ${info.message || info.reason}` }));
+  // The kernels run one after another, so they share scratch buffers: about
+  // 2.6 GB instead of 5 GB of GPU memory.
+  const scratch = createScratch(device, metas);
   kernels = {};
   for (const [i, name] of names.entries()) {
     postMessage({ status: `Downloading ${name} (${i + 1} of ${names.length})...` });
     kernels[name] = await loadKernel(name, {
-      device, meta: metas[i], base,
+      device, meta: metas[i], scratch, base,
       onProgress: (received, total) => postMessage({ progress: (i + received / total) / names.length }),
     });
   }
@@ -79,6 +83,8 @@ async function generate({ prompt, steps, seed, guidance }) {
   }
   postMessage({ status: 'Decoding...' });
   const planes = await kernels.decoder.run({ latent });
+  if (!planes.every(Number.isFinite) || !latent.every(Number.isFinite))
+    throw new Error('The GPU returned NaN; it may be short of memory. Close other GPU-heavy tabs and apps, then reload.');
   const pixels = new Uint8ClampedArray(512 * 512 * 4);
   for (let p = 0; p < 512 * 512; p++) {
     for (let c = 0; c < 3; c++) pixels[p * 4 + c] = Math.round(255 * planes[c * 512 * 512 + p]);
