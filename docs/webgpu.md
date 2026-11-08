@@ -18,25 +18,28 @@ intellect is built against the `webgpu.h` of one Dawn release
 C interface changes between releases, so a library from another release can
 fail to load or misbehave.
 
-On Windows, `scripts/fetch_dawn.py` downloads the release, checks its SHA-256,
-links `webgpu_dawn.dll` from its static library with Visual Studio's linker,
-and copies the DirectX shader compiler (`dxcompiler.dll`, `dxil.dll`) from the
-newest Windows SDK beside it:
+`scripts/fetch_dawn.py` downloads that library, prebuilt from the release by
+[dawn-prebuilt](https://github.com/KrispWaffle/dawn-prebuilt), and checks its
+SHA-256:
 
 ```sh
 python scripts/fetch_dawn.py --output build/dawn
 ```
 
-It needs Visual Studio 2022 with the C++ x64 tools and a Windows 10 or 11 SDK.
-Then point intellect at the library:
+| Platform | Library | Backend | Needs |
+| --- | --- | --- | --- |
+| Linux x64 | `libwebgpu_dawn.so` | Vulkan | glibc 2.38+ (Ubuntu 24.04 or newer), a Vulkan driver |
+| macOS on Apple silicon | `libwebgpu_dawn.dylib` | Metal | macOS 13+ |
+| Windows x64 | `webgpu_dawn.dll`, `dxcompiler.dll` | D3D12 | Windows 10+, the Visual C++ runtime |
+
+Then point intellect at the library the script prints, for example:
 
 ```sh
-set INTELLECT_DAWN=C:\path\to\build\dawn\webgpu_dawn.dll
+export INTELLECT_DAWN=$PWD/build/dawn/libwebgpu_dawn.so
 ```
 
-On Linux and macOS, build Dawn from source at the same commit with
-`-DDAWN_BUILD_MONOLITHIC_LIBRARY=SHARED` and set `INTELLECT_DAWN` to
-`libwebgpu_dawn.so` or `libwebgpu_dawn.dylib`.
+On other platforms, build Dawn from source at the same release with
+`-DDAWN_BUILD_MONOLITHIC_LIBRARY=SHARED` and point `INTELLECT_DAWN` at it.
 
 intellect looks for Dawn in this order:
 

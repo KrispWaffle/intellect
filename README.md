@@ -460,9 +460,9 @@ tile16 schedules for eligible matmul stages.
 ## Optional WebGPU execution
 
 WGSL source generation works in every build. To run WGSL, install Dawn with
-`python scripts/fetch_dawn.py` (Windows) and set `INTELLECT_DAWN` to the
-`webgpu_dawn.dll` it prints; then `Device::webgpu()` runs a `Kernel` on the
-GPU, with no CUDA toolkit or CPU fallback. `export_webgpu()` and
+`python scripts/fetch_dawn.py` (Linux x64, macOS on Apple silicon or Windows
+x64) and set `INTELLECT_DAWN` to the library it prints; then `Device::webgpu()`
+runs a `Kernel` on the GPU, with no CUDA toolkit or CPU fallback. `export_webgpu()` and
 `intellect export` write a kernel, its weights and a JavaScript runtime that
 run in a browser with WebGPU. See the [WebGPU guide](docs/webgpu.md).
 
