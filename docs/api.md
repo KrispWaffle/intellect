@@ -51,7 +51,8 @@ Constructing a `Device` does not probe hardware or find a compiler.
 | Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
 | Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
 
-`Backend` aliases the existing `genType`; it does not describe a device.
+`Backend` names a source generator, not a device. `genType` is its former
+name and remains an alias, so `genType::C` and `Backend::C` are the same value.
 Setting `backend = Backend::CUDA` alone does not select CUDA for an expression.
 Invalid device/backend pairs fail; no automatic GPU selection or silent fallback
 occurs when a compiler or runtime is missing. CUDA execution requires an enabled
