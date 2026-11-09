@@ -2,6 +2,7 @@
 #include "compiler/graph.hpp"
 #include "compiler/kernel.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -11,7 +12,8 @@
 #include <limits>
 #include <numeric>
 #include <sstream>
-static int ids = 0;
+// Atomic so threads may build tensors, as with one nn::Generator each.
+static std::atomic<int> ids = 0;
 
 int checked_numel(const std::vector<int> &shape) {
   // Bounding the product of max(dim, 1) keeps every stride in range too,

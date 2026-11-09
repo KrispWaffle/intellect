@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <random>
 #include <source_location>
 #include <span>
 #include <string>
@@ -16,14 +18,82 @@
 namespace nn {
 using TensorPtr = std::shared_ptr<Tensor>;
 
+namespace detail {
+class Draws;
+}
+
+// A seeded mt19937_64 stream. Each call that draws from a generator holds its
+// lock for all of its draws, so threads may share one; give each thread its
+// own generator when the order of their draws must repeat.
+class Generator {
+public:
+  explicit Generator(std::uint64_t seed = 0) : engine(seed) {}
+  Generator(const Generator &) = delete;
+  Generator &operator=(const Generator &) = delete;
+  void manual_seed(std::uint64_t seed);
+
+private:
+  friend class detail::Draws;
+  std::mutex mutex;
+  std::mt19937_64 engine;
+};
+
+// The generator every random function uses unless it is given another one.
+Generator &default_generator();
+// default_generator().manual_seed(seed).
 void manual_seed(std::uint64_t seed);
-TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f);
-TensorPtr rand(std::vector<int> shape);
+TensorPtr uniform(std::vector<int> shape, float low = 0.0f, float high = 1.0f,
+                  Generator &generator = default_generator());
+TensorPtr rand(std::vector<int> shape, Generator &generator = default_generator());
 // Box-Muller in double from uniform's generator. std must be nonnegative.
-TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f);
-TensorPtr randn(std::vector<int> shape);
-// fan_in is the product of every dimension but the last, as for x @ W.
-TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f);
+TensorPtr normal(std::vector<int> shape, float mean = 0.0f, float std = 1.0f,
+                 Generator &generator = default_generator());
+TensorPtr randn(std::vector<int> shape, Generator &generator = default_generator());
+// torch.nn.init's initializers. A rank-2 shape is [in, out], as W in x @ W.
+// A higher rank is a convolution weight [out, in / groups, kernel...], whose
+// fans are those channels times the kernel's element count. Other ranks throw.
+// kaiming_* take a leaky_relu negative slope a and need fan_in > 0.
+TensorPtr kaiming_uniform(std::vector<int> shape, float a = 0.01f,
+                          Generator &generator = default_generator());
+TensorPtr kaiming_normal(std::vector<int> shape, float a = 0.01f,
+                         Generator &generator = default_generator());
+TensorPtr xavier_uniform(std::vector<int> shape, float gain = 1.0f,
+                         Generator &generator = default_generator());
+TensorPtr xavier_normal(std::vector<int> shape, float gain = 1.0f,
+                        Generator &generator = default_generator());
+
+// The element count of the distinct tensors in parameters.
+std::int64_t parameter_count(const std::vector<TensorPtr> &parameters);
+
+// Copies rows of whole datasets into fixed-shape batch inputs, as a DataLoader
+// with drop_last. data[i] holds one example per row of its first axis, and
+// batch[i] is an ARRAY [B, ...] with the same trailing shape. An epoch is
+// size() batches, visiting rows in a new order drawn from generator when
+// shuffle is true and in row order otherwise. generator must outlive this.
+class Batches {
+public:
+  Batches(std::vector<TensorPtr> data, std::vector<TensorPtr> batch, bool shuffle = true,
+          Generator &generator = default_generator());
+  // Fills batch with the next B rows, starting a new epoch after size() calls.
+  void next();
+  int size() const { return batches; }
+
+private:
+  std::vector<TensorPtr> data, batch;
+  bool shuffle;
+  Generator *generator;
+  std::vector<int> order;
+  int batches, position = 0;
+};
+
+// Checks gradients(loss, inputs) against central differences (f(x + step) -
+// f(x - step)) / (2 step) of the one-element loss, element by element, and
+// throws std::runtime_error naming the first element where they differ by more
+// than tolerance * max(1, |numeric|). inputs are ARRAY tensors; their values
+// are restored afterwards.
+void gradcheck(const TensorPtr &loss, const std::vector<TensorPtr> &inputs,
+               const CompileOptions &options = {}, float step = 1e-2f,
+               float tolerance = 2e-2f);
 
 // Shift by the detached max along axis, so large inputs cannot overflow exp. As
 // in PyTorch, a row whose max is infinite or NaN gives NaN, and an empty axis

@@ -164,21 +164,10 @@ struct DetachTests {
 
   static void gradcheck(const TensorPtr &input, const TensorPtr &loss,
                         const CompileOptions &options, const std::string &what) {
-    auto analytic = run(gradients(loss, {input})[0], options);
-    auto kernel = Kernel::compile(loss, options);
-    auto values = input->values();
-    for (size_t i = 0; i < values.size(); ++i) {
-      const float keep = values[i], h = 1e-2f;
-      values[i] = keep + h;
-      const float up = kernel.run()[0];
-      values[i] = keep - h;
-      const float down = kernel.run()[0];
-      values[i] = keep;
-      const float numeric = (up - down) / (2 * h);
-      // Same step size and tolerance as nn_tests.cpp, including tied maxima.
-      check(std::fabs(numeric - analytic[i]) <= 2e-2f * std::max(1.0f, std::fabs(numeric)),
-            what + " gradient " + std::to_string(i) + ": analytic " +
-                std::to_string(analytic[i]) + ", numeric " + std::to_string(numeric));
+    try {
+      nn::gradcheck(loss, {input}, options);
+    } catch (const std::exception &e) {
+      check(false, what + " gradient: " + e.what());
     }
   }
 

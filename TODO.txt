@@ -80,12 +80,12 @@
     - LR schedulers: warmup, cosine, step
     - SGD momentum/Nesterov/weight decay, AdamW, RMSprop
     - Global-norm gradient clipping, gradient accumulation, per-parameter-group learning rates
-16. Initialization, data and utilities
-    - randn, Xavier/Glorot uniform/normal, Kaiming normal
-    - kaiming_uniform's fan_in (all dims but the last) only fits [in, out] weights; handle conv layouts
-    - Independent RNG generators instead of one global, not thread-safe engine
-    - Batch iterator with shuffling (mnist and transformer each hand-roll fill)
-    - Public gradcheck (currently test-only) and a parameter count helper
+16. [x] Initialization, data and utilities (board #14)
+    - [x] randn (already shipped), xavier_uniform/xavier_normal, kaiming_normal
+    - [x] Rank-2 shapes stay [in, out]; rank 3+ is a conv weight [out, in / groups, kernel...] with PyTorch's fans. MultiheadAttention's in_proj_weight now uses xavier_uniform with the same draws
+    - [x] nn::Generator: seeded mt19937_64 streams; every random function takes one, default_generator() is what manual_seed reseeds, and each call locks its generator once
+    - [x] nn::Batches copies dataset rows into fixed batch inputs, shuffling each epoch (drop_last); mnist and transformer use it
+    - [x] nn::gradcheck (the test helpers now call it) and nn::parameter_count
 17. Add CUDA emulation tests for CPU-only CI
     - Pipeline: generated CUDA -> NVRTC compilation -> PTX -> CPU emulator -> compare results with our reference implementation
     - Cover small elementwise kernels, reductions, matrix multiplication, indexing, and supported shared-memory/barrier behavior

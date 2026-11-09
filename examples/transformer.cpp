@@ -216,19 +216,24 @@ int main(int argc, char **argv)
     std::sort(vocabulary.begin(), vocabulary.end());
     vocabulary.erase(std::unique(vocabulary.begin(), vocabulary.end()), vocabulary.end());
     int vocab = static_cast<int>(vocabulary.size());
-    auto x = zeros({context});
-    auto y = zeros({context});
-    auto fill = [&](int start)
-    {
+    // Window i holds the context characters from corpus[i], wrapping at the
+    // end, and the character after each as its target.
+    const int windows = int(corpus.size());
+    std::vector<float> inputs, targets;
+    for (int start = 0; start < windows; ++start)
       for (int t = 0; t < context; ++t)
       {
-        x->values()[t] = float(vocabulary.find(corpus[(start + t) % corpus.size()]));
-        y->values()[t] = float(vocabulary.find(corpus[(start + t + 1) % corpus.size()]));
+        inputs.push_back(float(vocabulary.find(corpus[(start + t) % windows])));
+        targets.push_back(float(vocabulary.find(corpus[(start + t + 1) % windows])));
       }
-    };
+    auto x = zeros({1, context});
+    auto y = zeros({1, context});
+    // Unshuffled, so every run of `windows` next() calls visits each window once.
+    nn::Batches text({tensor({windows, context}, inputs), tensor({windows, context}, targets)},
+                     {x, y}, false);
     Transformer model(vocab, config);
-    auto logits = model.forward(x);
-    auto loss = nn::sparse_categorical_crossentropy(logits, y);
+    auto logits = model.forward(reshape(x, {context}));
+    auto loss = nn::sparse_categorical_crossentropy(logits, reshape(y, {context}));
     CompileOptions options{cuda ? Device::cuda(0) : Device::cpu()};
     // Share one context across loss, gradients, updates, and inference.
     if (cuda)
@@ -236,11 +241,11 @@ int main(int argc, char **argv)
     std::cout << "Transformer: " << (cuda ? "CUDA" : "CPU") << ", context " << context
               << ", width " << config.width << ", " << config.heads << " heads, "
               << config.layers << " layers, vocabulary " << vocab << ", "
-              << model.parameters().size() << " parameter tensors\nCompiling kernels..." << std::endl;
+              << nn::parameter_count(model.parameters()) << " parameters\nCompiling kernels..." << std::endl;
     auto predict = Kernel::compile(logits, options);
     auto measure = Kernel::compile(loss, options);
     // Changing the last token must not affect any earlier position.
-    fill(0);
+    text.next();
     if (inspect) {
       std::cout << "Inspecting forward prediction and loss only; optimizer/gradient kernels are excluded.\n";
       inspect_kernel("prediction", predict, source);
@@ -260,19 +265,19 @@ int main(int argc, char **argv)
     auto average_loss = [&]()
     {
       float total = 0;
-      for (int start = 0; start < int(corpus.size()); ++start)
+      for (int i = 0; i < windows; ++i)
       {
-        fill(start);
+        text.next();
         total += measure.run().at(0);
       }
-      return total / corpus.size();
+      return total / windows;
     };
     float initial = average_loss();
     nn::Adam optimizer(model.parameters(), lr);
     auto train = optimizer.compile(loss, options);
     for (int i = 0; i < steps; ++i)
     {
-      fill(i % int(corpus.size()));
+      text.next();
       float value = train();
       if (!std::isfinite(value))
         throw std::runtime_error("non-finite training loss");
