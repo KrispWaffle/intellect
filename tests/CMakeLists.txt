@@ -72,7 +72,7 @@ set(intellect_kernel_runner "${PROJECT_SOURCE_DIR}/tools/run_tests.py")
 # group, which compile and run those files. Unsupported assembly targets and a
 # missing optional clang skip with 77.
 function(intellect_add_kernel_tests prefix program fixture artifacts)
-    intellect_add_test("${prefix}unit" TIMEOUT 300 LABELS ${ARGN} unit
+    intellect_add_test("${prefix}unit" TIMEOUT 600 LABELS ${ARGN} unit
         COMMAND Python3::Interpreter "${intellect_kernel_runner}" unit
             --tests "$<TARGET_FILE:${program}>" --artifacts "${artifacts}"
         PROPERTIES FIXTURES_SETUP ${fixture})

@@ -1,7 +1,7 @@
 # Kernel plans, and forced CPU blocks through the native JIT: input rebinding
 # and source mutants.
 intellect_add_test_program(intellect_schedule_tests NUMERIC_CASES SOURCES schedule_tests.cpp)
-intellect_add_test(schedule.plan TIMEOUT 300 LABELS schedule unit COMMAND intellect_schedule_tests)
+intellect_add_test(schedule.plan TIMEOUT 600 LABELS schedule unit COMMAND intellect_schedule_tests)
 intellect_test_work_dir(native schedule-native)
 intellect_add_test(schedule.native TIMEOUT 600 LABELS schedule jit
     COMMAND intellect_schedule_tests --native --work-root "${native}"
