@@ -46,8 +46,8 @@ modes are:
   eligible 2D matmul output blocks take priority over bias fusion, leaving the
   add separate. On CUDA, it runs [row groups](#cuda-row-groups) such as layer
   normalization and softmax in one launch each, selects the strict tile for large
-  ordinary 2D matmuls and for those of at least 32 output rows and columns that
-  read a transposed operand, and exact
+  ordinary 2D and batched matmuls and for 2D matmuls of at least 32 output rows
+  and columns that read a transposed operand, and exact
   tree reductions for min/max. A nonempty strict sum or mean with one output,
   such as a loss, uses one 256-thread block whose other threads stage the terms
   in shared memory while thread 0 adds them in order. Those with few outputs use
@@ -137,10 +137,10 @@ why a stage is scalar:
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
-| `batched matmul awaits measured tile crossover` | rank > 2 operands |
+| `batched matmul below measured tile threshold` | rank > 2 operands, too small or with fewer than 16 output rows or columns |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
 | `strict 16x16x16 matmul` | tiled automatically |
-| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs |
+| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
@@ -377,10 +377,17 @@ reduction inside a stage without a row schedule.
 
 ## Strict tiled matmul
 
-`Default` tiles a CUDA matmul stage automatically only when both operands are
-ordinary 2D matrices and either M >= 16, N >= 16, K >= 128 and M*N*K >= 2^27,
-or M >= 32, N >= 32 and the matmul can read a transposed operand in place.
-Batched, broadcast and other smaller matmuls stay scalar with a reason. Only
+`Default` tiles a CUDA matmul stage automatically in three cases:
+
+- Both operands are ordinary 2D matrices, M >= 16, N >= 16, K >= 128 and
+  M*N*K >= 2^27.
+- Both operands are 2D, M >= 32, N >= 32, and the matmul can read a transposed
+  operand in place.
+- Either operand has rank > 2, M >= 16, N >= 16, and batches*M*N*K >= 2^24,
+  where batches is the number of M x N matrices in the broadcast output. See
+  [batched matmuls](#batched-matmuls).
+
+Other matmuls stay scalar with a reason. Only
 the tile reads a transposed operand in place, such as `k` in
 `matmul(q, transpose(k))`; scalar matmuls and CPU output blocks copy it first
 ([shape operations](operations.md#shape-operations)). Taking the tile below
@@ -390,11 +397,13 @@ on an RTX 5070, where the tile ran no slower than the copy and a scalar
 `QK^T`; the named constant `cuda_transposed_tile_min_extent` keeps smaller
 outputs, which are unmeasured, on the copy. K beyond N is also unmeasured. A
 transpose that is copied anyway, such as one with two consumers, leaves its
-matmul under the size threshold.
+matmul under the size threshold. A batched matmul, such as attention's
+per-head `QK^T`, reads a transposed or permuted view in place only above its
+size threshold.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least
-32 tiles of 64x64 (`cuda_register_tile_min_blocks`), and the 16x16x16 tile
-otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
+32 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
+and the 16x16x16 tile otherwise. Each of the 64x64 tile's 256 threads keeps a 4x4 block of outputs in
 registers, so one shared-memory read feeds four products. On an RTX 5070
 (48 SMs, NVRTC 13.3) it measured, against the 16x16 tile in GPU-event medians:
 
@@ -410,7 +419,7 @@ registers, so one shared-memory read feeds four products. On an RTX 5070
 | 2048x2048x2048 | 1024 | 6.3842 ms | 2.0260 ms | 3.15x |
 
 Fewer blocks than SMs leave the GPU partly idle, which the larger tile cannot
-repay. Batched matmuls keep their scalar `Default` schedule.
+repay.
 
 You can request the tile explicitly on any matmul stage with rank >= 2
 operands, K > 0 and a nonempty output, including batched and broadcast inputs
@@ -444,6 +453,49 @@ Each thread accumulates its outputs, one in the 16x16 tile and 16 in the
 added. The arithmetic order is the scalar schedule's, so results match it
 bit for bit. The CUDA hardware tests compare forced-tile and fused plans
 bitwise against the same host references as the scalar schedule.
+
+### Batched matmuls
+
+A batched matmul, such as the `[heads, T, d]` products in
+`nn::MultiheadAttention`, tiles from batches*M*N*K >= 2^24
+(`cuda_batched_tile_min_products`) with at least 16 output rows and columns.
+There is no minimum K: attention's `QK^T` has K equal to the head width. The
+64x64 tile's block count includes the batches, so 2x64x784x256, with 8 blocks,
+takes the 16x16 tile. A sweep of 283 batched shapes on an RTX 5070, run twice,
+set the rule. Each sample alternates two input sets and compares every tiled
+output bit for bit with the scalar result for its set. The shapes below are
+batches x M x K x N, with GPU-event times in ms, the mean of the two runs'
+medians. The sweep program, its data and `analyze.py`, which counts for a
+candidate rule the tiled shapes slower than scalar in any run and in every run,
+are in
+[benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-batched-tiles).
+
+| Shape | Products / 2^24 | Default | Scalar | 16x16 tile | 64x64 tile |
+|---|---:|---|---:|---:|---:|
+| 12x512x64x512 (`QK^T`) | 12 | 64x64 tile | 0.2239 | 0.1748 | 0.0555 |
+| 12x512x512x64 (PV) | 12 | 64x64 tile | 0.2172 | 0.1667 | 0.0561 |
+| 2x64x784x256 | 1.53 | 16x16 tile | 0.0381 | 0.0307 | 0.0583 |
+| 8x127x127x127 | 0.98 | scalar | 0.0223 | 0.0186 | 0.0129 |
+| 16x64x128x64 | 0.5 | scalar | 0.0138 | 0.0132 | 0.0125 |
+| 4x127x129x65 | 0.25 | scalar | 0.0165 | 0.0131 | 0.0146 |
+| 8x1x512x512 | 0.125 | scalar | 0.0138 | 0.0359 | 0.0409 |
+
+From 2^24 up, every shape the rule tiles ran at least 5% faster than scalar
+in both runs, except 12x128x128x128 in the second run, where scalar and both
+tiles all ran 2.5-7x slower than in the first, a sign of other work on the
+GPU. Attention shapes from T = 512 gained 1.7-5x. Below 2^24, a tile could win
+in one run and lose in the next: 4x64x64x64 on the 16x16 tile ran at 0.73x
+scalar's speed in one run and 1.25x in the other. The threshold is conservative:
+8x127x127x127, just under it, gains 1.7x on the 64x64 tile.
+Outputs of one row ran about 3x slower on either tile, hence the 16-row and
+16-column floor.
+
+In `kernel_analysis --cuda --case attention --size 1024 --heads 16`, Default's
+GPU time fell from 2.69 ms to 0.93 ms, medians of five runs per build
+alternated with the build before this threshold. `QK^T` went from 1.04 ms to
+0.28 ms and PV from 1.20 ms to 0.30 ms, and the three copies of the head views
+were no longer launched. The unchanged softmax row group took 0.33 ms in both
+builds and is now the slowest stage.
 
 ## CPU matmul selection
 
@@ -1187,8 +1239,8 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
   broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
   long rows, many outputs, prefix/middle layouts, min, mean and max. Matmul
   references keep the host reference's order and rounding. Explicit tile16
-  still supports batched and broadcast matmul even though `Default` leaves
-  those matmuls scalar.
+  also supports the batched and broadcast matmuls below the
+  [batched threshold](#batched-matmuls), which `Default` leaves scalar.
 - The defaults are 3 warmups and 15 samples per case, mode and schedule.
   `--suite smoke` runs the first 8 workloads and `--case NAME` selects one.
 - Each schedule compiles and takes one checked first call. Warmups and samples
@@ -1622,7 +1674,9 @@ Other observations:
 - Forced tile16 helps the 256-sized square, batched and broadcast cases in GPU
   events, slows irregular shapes such as 127x129x65 and 63x127x95, and has no
   measurable effect on tiny shapes. This supports keeping the conservative
-  automatic threshold and leaving batched tiles explicit.
+  automatic threshold and leaving batched tiles explicit. This note predates
+  the [batched threshold](#batched-matmuls), above which `Default` now tiles
+  batched matmuls.
 
 Read the numbers with these limits:
 

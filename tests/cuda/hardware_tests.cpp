@@ -1035,6 +1035,48 @@ static void automatic_view_tiles(bool reuse) {
       equal_bits(kernel.run(), expected, tag);
     }
 }
+// Default tiles batched matmuls from 2^24 products, unforced. Attention's QK^T
+// and PV read their head views in place; T = 260 leaves partial tiles. QK^T
+// takes the 64x64 tile, while PV and a broadcast batch have under 32 of its
+// blocks and take the 16x16 tile.
+static void automatic_batched_tiles(bool reuse) {
+  HostRandom rng(37);
+  const int t = 260, h = 4, d = 64;
+  const auto xq = host_random(rng, {t, h * d}), xk = host_random(rng, {t, h * d}),
+             xv = host_random(rng, {t, h * d}), probs = host_random(rng, {h, t, t}),
+             left = host_random(rng, {2, 1, 128, 256}), right = host_random(rng, {3, 256, 128});
+  auto host_heads = [&](const HostTensor &x) { return host_permute({{t, h, d}, x.values}, {1, 0, 2}); };
+  auto input = [](const HostTensor &x) { return std::make_shared<Tensor>(x.shape, x.values); };
+  auto heads = [&](const HostTensor &x) { return permute(reshape(input(x), {t, h, d}), {1, 0, 2}); };
+  struct Case { std::string name; std::shared_ptr<Tensor> root; HostTensor expected; int tile; };
+  const Case cases[] = {
+      {"QK^T", matmul(heads(xq), transpose(heads(xk))),
+       host_matmul(host_heads(xq), host_permute(host_heads(xk), {0, 2, 1})), 64},
+      {"PV", matmul(input(probs), heads(xv)), host_matmul(probs, host_heads(xv)), 16},
+      {"broadcast", matmul(input(left), input(right)), host_matmul(left, right), 16}};
+  for (const auto &c : cases) {
+    const std::string tag = "automatic batched tile " + c.name;
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto g = generate(c.root, go);
+    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
+          g.launches[0].schedule.tile_m == c.tile, tag + " selects its tile without a copy");
+    auto context = CudaContext::create();
+    CudaJitOptions options; options.context = context; options.reuse_device_buffers = reuse;
+    auto kernel = CudaJitKernel::compile(g, options);
+    std::vector<CudaDeviceBuffer> buffers;
+    std::vector<CudaDeviceInput> args;
+    buffers.reserve(g.bindings.size());
+    for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
+      buffers.push_back(context.allocate(b.shape));
+      buffers.back().upload(std::span<const float>(std::get<float *>(b.input->data), b.numel));
+      args.push_back({b.argument_index, &buffers.back()});
+    }
+    auto out = context.allocate(g.bindings.back().shape);
+    equal_bits(poisoned(g.bindings.back().numel, tag, [&](std::span<float> host) {
+      out.upload(host); kernel.run_device(args, out); out.download(host);
+    }), c.expected.values, tag);
+  }
+}
 // Below the size threshold, Default and Fast still tile a matmul of at least
 // 32x32 outputs to read a transposed operand in place. The tile adds in Baseline's order, so the bits
 // match, across partial 16x16 tiles and through NaN, infinities and -0.0.
@@ -1213,6 +1255,7 @@ int main(int argc,char **argv) {
       automatic_tile(reuse);
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
+      automatic_batched_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
         for (bool optimize : {false, true}) for (const auto &c : schedules)
