@@ -730,19 +730,32 @@ with it here.
 
 ## CPU loop nests
 
-A stage loops over its flat output index, and reading through a `permute`, a
-`reshape` that splits an axis, or a broadcast needs coordinates, each a
-division and remainder of that index. On the CPU (C, LLVM and assembly), a
-scalar stage runs one loop for each stride its indices would divide the flat
-index by, so every such coordinate is a loop index and every read a sum of
-loop indices. Axes the stage only reads together stay one loop: a contiguous
-elementwise stage keeps one, a `[B,S,N]` stage reading an `[N]` bias runs
-`[B*S][N]`, and splitting heads, `[B,S,H*D]` to `[B,H,S,D]`, runs one loop
-per axis. A `permute` undone by a later one cancels, so the round trip reads
-the flat index. Where a `reshape` cuts a coordinate at a size that does not
-divide it, as reshaping a `[4,6]` transpose to `[6,4]` cuts the 6 at 4, that
-coordinate still divides. CPU output blocks keep a flat loop, and CUDA maps the
-flat loop to threads.
+A stage loops over its flat output index, and a reduction loops over its step.
+Reading through a `permute`, `reshape`, `slice`, `pad` or broadcast needs
+coordinates, each a division and remainder of those indices. A division folds
+where ranges allow: the parts of an index that are multiples of the divisor
+make the quotient, and when the rest stays below the divisor, it is the
+remainder, with no division at run time. A window built from `reshape`,
+`expand` and `slice`, as in tinygrad's `_pool`, reads element
+`kw * (W + 1) + ow` of `k + 1` copies of a padded row `W` long. Its column is
+`kw + ow`, because `kw + ow < W`.
+
+On the CPU (C, LLVM and assembly), a scalar stage runs one loop for each
+stride its index math still divides the flat index or a sum's step by, so
+every such coordinate is a loop index and every read a sum of loop indices.
+Axes the stage only reads together stay one loop: a contiguous elementwise
+stage keeps one, a `[B,S,N]` stage reading an `[N]` bias runs `[B*S][N]`, and
+splitting heads, `[B,S,H*D]` to `[B,H,S,D]`, runs one loop per axis. A
+`permute` undone by a later one cancels, so the round trip reads the flat
+index. A convolution that sums such a window in place runs a loop for each
+output coordinate and one each for the channel, kernel row and kernel column.
+Where a `reshape` cuts a coordinate at a size that does not divide it, as
+reshaping a `[4,6]` transpose to `[6,4]` cuts the 6 at 4, that coordinate
+still divides.
+A min or max starts from its first element and runs its other steps as one
+loop from 1, so any coordinate of its step still divides. CPU output blocks
+keep a flat loop. CUDA and WebGPU map the flat loop to threads and run each
+reduction's step as one loop, so coordinates of the step still divide there.
 
 The stage's C function still runs any `[begin, end)` of its outputs: each loop
 runs only the blocks of its parent's block that meet the range. Index math is
