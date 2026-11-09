@@ -178,6 +178,27 @@ void failure_recovery() {
   check(empty.empty(), "empty forest is a no-op");
 }
 
+void rule_returns_its_argument() {
+  auto x = tensor({2}, {1.0f, 2.0f});
+  size_t calls = 0;
+  auto counted = [&](IOpPtr n) {
+    if (++calls > 100)
+      throw std::logic_error("rules ran again on a node they did not change");
+    return n;
+  };
+  std::vector<OptimizationRule> rules{
+      {"none", [](const IOpPtr &) { return IOpPtr{}; }},
+      {"same", [&](const IOpPtr &n) { return counted(n); }},
+      {"equal", [&](const IOpPtr &n) { return counted(std::make_shared<IOp>(*n)); }}};
+  size_t rewrites = 0;
+  auto root = apply_optimizations(lower(x * tensor(3.0f)), rules,
+                                  [&](const RewriteEvent &) { ++rewrites; });
+  check(rewrites == 0, "returning the argument or an equal node is no rewrite");
+  check(root->op == Op::MUL && root->src[0]->tensor == x && bits(root->src[1]) ==
+            std::bit_cast<uint32_t>(3.0f),
+        "a rule that changes nothing leaves the graph as it was");
+}
+
 void deep_forest() {
   constexpr int depth = 20000;
   auto leaf = lower(tensor(std::vector<int>{}, std::vector<float>{1.0f}));
@@ -217,6 +238,7 @@ int main() {
     arithmetic_order();
     observer_order();
     failure_recovery();
+    rule_returns_its_argument();
     deep_forest();
     std::cout << "Program forest: " << checks << " checks passed\n";
     return 0;
