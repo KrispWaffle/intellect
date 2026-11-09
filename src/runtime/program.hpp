@@ -54,6 +54,11 @@ public:
   // value and stay unchanged until run returns; inputs cannot be downloaded.
   // Owned inputs: upload_inputs(inputs) with a forced copy, then run().
   void run(std::span<const ProgramUpload> inputs);
+  // Borrowed inputs only: run(inputs), but each listed result is written
+  // straight into its span instead of executor storage, so it cannot be
+  // downloaded afterwards. Results must be distinct produced values, and no
+  // span may overlap an input or another span.
+  void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results);
   // Publishes the fixed state swaps once, only after a successful run. No-op
   // before a run or after an upload. Readback does not invalidate readiness.
   void commit() noexcept;

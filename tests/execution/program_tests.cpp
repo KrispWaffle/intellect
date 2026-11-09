@@ -197,6 +197,49 @@ void borrowed_inputs() {
   first[0] = 100;
   same(read(owned, owned_result), {-5, 24}, "owned inputs are copied before the run");
   same(read(owned, owned_inputs[0].value), {-1, 4}, "an owned input download");
+  const std::array<ProgramDownload, 1> owned_results{{{owned_result, product}}};
+  rejects<std::invalid_argument>([&] { owned.run(owned_inputs, owned_results); },
+                                 "owned inputs write no caller results");
+}
+// A run with results writes them straight into the caller's spans. A later
+// stage reads a result from there, and executor storage holds none of them.
+void borrowed_results() {
+  auto p = tensor({2}, {1, 2}), q = tensor({2}, {10, 20});
+  auto y = p * q;
+  auto plan = plan_program({y, sum(y)}, generate_options(options));
+  const auto p_id = input_id(plan, p), q_id = input_id(plan, q);
+  const auto results = plan.results;
+  check(plan.stages.size() == 2, "the sum reads the materialized product");
+  ProgramExecutor program(std::move(plan), options, {}, InputStorage::Borrowed);
+  std::vector<float> first{3, 4}, second{5, 6};
+  const std::array<ProgramUpload, 2> inputs{{{p_id, first}, {q_id, second}}};
+  const float poison = std::bit_cast<float>(0x7fc0deadu);
+  std::vector<float> product(2, poison), total(1, poison);
+  const std::array<ProgramDownload, 2> spans{{{results[0], product}, {results[1], total}}};
+  program.run(inputs, spans);
+  same(product, {15, 24}, "a result is written to its span");
+  same(total, {39}, "a later stage reads a result from its span");
+  rejects_exactly<std::logic_error>([&] { read(program, results[0]); },
+                                    "a written result cannot be downloaded", "program:");
+
+  std::vector<float> extra(2, poison), wrong(3, poison);
+  const std::array<ProgramDownload, 1> input_result{{{p_id, extra}}};
+  rejects<std::invalid_argument>([&] { program.run(inputs, input_result); }, "an input result");
+  const std::array<ProgramDownload, 1> sized{{{results[0], wrong}}};
+  rejects<std::invalid_argument>([&] { program.run(inputs, sized); }, "a result of the wrong size");
+  const std::array<ProgramDownload, 2> duplicate{{{results[0], product}, {results[0], extra}}};
+  product.assign(2, poison);
+  rejects<std::invalid_argument>([&] { program.run(inputs, duplicate); }, "a duplicate result");
+  same(product, {poison, poison}, "a rejected run writes no result");
+  same(extra, {poison, poison}, "a rejected run writes no later result");
+
+  // Neither the rejected run nor the last good one leaves a span bound.
+  first[0] = -1;
+  program.run(inputs);
+  same(product, {poison, poison}, "a run without results leaves earlier spans alone");
+  same(total, {39}, "a run without results leaves the earlier total alone");
+  same(read(program, results[0]), {-5, 24}, "a run without results keeps them in storage");
+  same(read(program, results[1]), {19}, "and reads them from storage");
 }
 void combined_module() {
   auto x = tensor({2}, {2, 3});
@@ -365,7 +408,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); combined_module();
     parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
