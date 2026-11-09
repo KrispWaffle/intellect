@@ -343,6 +343,9 @@ samples, device-resident GPU medians in ms:
 | one sum over N x C terms | 2.024 | 1.903 | 0.017 |
 | row sums, then N terms | 0.266 | 0.028 | 0.020 |
 
+Fast is 0.003 ms slower because its row stage now evaluates three reductions
+per row instead of two.
+
 Each row also adds a check that is +0, or NaN when its label names no class.
 A gather of a zero table computes it in one more launch. A per-row count of
 matching classes took no launch but a second pass over the N x C terms in the
@@ -354,9 +357,6 @@ without a check:
 | no label check | 0.266 | 0.0266 | 0.0197 |
 | gather label check | 0.269 | 0.0290 | 0.0224 |
 | per-row match count (two runs) | 0.355 | 0.0317 | 0.0234 |
-
-Fast is 0.003 ms slower because its row stage now evaluates three reductions
-per row instead of two.
 
 An explicit plan may give a legal row group either row kind and set its
 `reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty
