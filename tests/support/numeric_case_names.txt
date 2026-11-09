@@ -209,7 +209,6 @@ matmul_long_k
 matmul_m0
 matmul_mat_mat
 matmul_mat_vec
-matmul_member
 matmul_n0
 matmul_no_fma
 matmul_one_by_one
@@ -365,7 +364,7 @@ reduce_min_rank0_keepdims
 reduce_min_signed_zero_columns
 reduce_min_specials
 reduce_sugar_free
-reduce_sugar_member
+reduce_sugar_keepdims
 reduce_sum_all
 reduce_sum_all_keepdims
 reduce_sum_empty_axes_identity

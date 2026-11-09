@@ -242,11 +242,11 @@ namespace gpt2
       auto project = [&](int i)
       {
         auto x = linear(a, columns(qkv_w, width, i * width, width), columns(qkv_b, 1, i * width, width));
-        return x->reshape({context, heads, head_dim})->permute({1, 0, 2});
+        return permute(reshape(x, {context, heads, head_dim}), {1, 0, 2});
       };
       auto q = project(0), k = project(1), v = project(2);
-      auto attention = nn::softmax(matmul(q, k->transpose()) / scale + causal);
-      auto o = matmul(attention, v)->permute({1, 0, 2})->reshape({context, width});
+      auto attention = nn::softmax(matmul(q, transpose(k)) / scale + causal);
+      auto o = reshape(permute(matmul(attention, v), {1, 0, 2}), {context, width});
       h = h + linear(o, weight(w, p + "attn.c_proj.weight"), weight(w, p + "attn.c_proj.bias"));
       auto m = nn::gelu_tanh(linear(norm(h, p + "ln_2"), weight(w, p + "mlp.c_fc.weight"),
                                     weight(w, p + "mlp.c_fc.bias")));
@@ -254,7 +254,7 @@ namespace gpt2
     }
     // GPT-2 ties the output projection to the token embedding.
     auto final = gather(norm(h, "ln_f"), last);
-    return matmul(final, wte->transpose());
+    return matmul(final, transpose(wte));
   }
 } // namespace gpt2
 

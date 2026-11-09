@@ -117,57 +117,6 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   Tensor(Op op_, std::vector<int> shape_,
          std::vector<std::shared_ptr<Tensor>> src_ = {});
 
-  std::shared_ptr<Tensor> add(const std::shared_ptr<Tensor> &other);
-  std::shared_ptr<Tensor> mul(const std::shared_ptr<Tensor> &other);
-  std::shared_ptr<Tensor> div(const std::shared_ptr<Tensor> &other);
-  std::shared_ptr<Tensor> sub(const std::shared_ptr<Tensor> &other);
-  std::shared_ptr<Tensor> matmul(const std::shared_ptr<Tensor> &other);
-  // Omitted axes reduce every axis; an explicit empty list is the identity.
-  std::shared_ptr<Tensor>
-  reduce(ReduceKind kind,
-         std::optional<std::vector<int>> axes = std::nullopt,
-         bool keepdims = false);
-  // (min)/(max) are parenthesized so a windows.h min/max macro cannot expand.
-  std::shared_ptr<Tensor> sum();
-  std::shared_ptr<Tensor> sum(const std::vector<int> &axes,
-                              bool keepdims = false);
-  std::shared_ptr<Tensor> mean();
-  std::shared_ptr<Tensor> mean(const std::vector<int> &axes,
-                               bool keepdims = false);
-  std::shared_ptr<Tensor>(min)();
-  std::shared_ptr<Tensor>(min)(const std::vector<int> &axes,
-                               bool keepdims = false);
-  std::shared_ptr<Tensor>(max)();
-  std::shared_ptr<Tensor>(max)(const std::vector<int> &axes,
-                               bool keepdims = false);
-  std::shared_ptr<Tensor> exp();
-  std::shared_ptr<Tensor> log();
-  std::shared_ptr<Tensor> sqrt();
-  std::shared_ptr<Tensor> abs();
-  std::shared_ptr<Tensor> tanh();
-  std::shared_ptr<Tensor> erf();
-  std::shared_ptr<Tensor> sin();
-  std::shared_ptr<Tensor> cos();
-  // Forward identity; gradients do not propagate to this operand.
-  std::shared_ptr<Tensor> detach();
-  // maximum(x, 0)
-  std::shared_ptr<Tensor> relu();
-  // minimum(maximum(x, lo), hi)
-  std::shared_ptr<Tensor> clamp(float lo, float hi);
-  // One dimension may be -1.
-  std::shared_ptr<Tensor> reshape(std::vector<int> new_shape);
-  // Like torch.flatten.
-  std::shared_ptr<Tensor> flatten(int start_dim = 0);
-  std::shared_ptr<Tensor> permute(std::vector<int> order);
-  std::shared_ptr<Tensor> transpose(int axis0 = -2, int axis1 = -1);
-  std::shared_ptr<Tensor> expand(std::vector<int> new_shape);
-  // a[start:stop:step] on axis, as in PyTorch: a negative start or stop counts
-  // from the end, both clamp to [0, n], and step must be positive.
-  std::shared_ptr<Tensor> slice(int axis, int start, int stop, int step = 1);
-  // widths[d] = {before, after} copies of value around axis d, one pair per
-  // axis; both are nonnegative and a padded axis holds at most 2^24 elements.
-  std::shared_ptr<Tensor> pad(const std::vector<std::pair<int, int>> &widths,
-                              float value = 0.0f);
   // ARRAY storage, read by kernels on every run. Each call increments
   // version, as does every other way intellect hands out writable storage
   // (an optimizer's in-place update), so an executor that keeps inputs on a
@@ -253,6 +202,7 @@ std::shared_ptr<Tensor> operator/(const std::shared_ptr<Tensor> &a,
                                   const std::shared_ptr<Tensor> &b);
 std::shared_ptr<Tensor> matmul(const std::shared_ptr<Tensor> &a,
                                const std::shared_ptr<Tensor> &b);
+// Omitted axes reduce every axis; an explicit empty list is the identity.
 std::shared_ptr<Tensor>
 reduce(const std::shared_ptr<Tensor> &a, ReduceKind kind,
        std::optional<std::vector<int>> axes = std::nullopt,
@@ -265,6 +215,7 @@ std::shared_ptr<Tensor> mean(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor> mean(const std::shared_ptr<Tensor> &a,
                              const std::vector<int> &axes,
                              bool keepdims = false);
+// (min)/(max) are parenthesized so a windows.h min/max macro cannot expand.
 std::shared_ptr<Tensor>(min)(const std::shared_ptr<Tensor> &a);
 std::shared_ptr<Tensor>(min)(const std::shared_ptr<Tensor> &a,
                              const std::vector<int> &axes,
@@ -346,8 +297,10 @@ std::shared_ptr<Tensor> relu(const std::shared_ptr<Tensor> &a);
 // A tie returns the bound and NaN propagates, so clamp(x, 0, inf) is relu(x).
 // The gradient is 1 strictly inside (lo, hi) and 0 at a bound, as in PyTorch.
 std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float hi);
+// One dimension may be -1.
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> shape);
+// Like torch.flatten.
 std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,
                                 int start_dim = 0);
 std::shared_ptr<Tensor> permute(const std::shared_ptr<Tensor> &a,
@@ -356,8 +309,12 @@ std::shared_ptr<Tensor> transpose(const std::shared_ptr<Tensor> &a,
                                   int axis0 = -2, int axis1 = -1);
 std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
                                std::vector<int> shape);
+// a[start:stop:step] on axis, as in PyTorch: a negative start or stop counts
+// from the end, both clamp to [0, n], and step must be positive.
 std::shared_ptr<Tensor> slice(const std::shared_ptr<Tensor> &a, int axis,
                               int start, int stop, int step = 1);
+// widths[d] = {before, after} copies of value around axis d, one pair per
+// axis; both are nonnegative and a padded axis holds at most 2^24 elements.
 std::shared_ptr<Tensor> pad(const std::shared_ptr<Tensor> &a,
                             const std::vector<std::pair<int, int>> &widths,
                             float value = 0.0f);
