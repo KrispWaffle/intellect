@@ -847,14 +847,58 @@ static void write_file(const fs::path &file, const std::string &text) {
     fail("cannot write '" + file.string() + "'");
 }
 
-static const char *module_extension() {
+static fs::path module_file(const fs::path &dir) {
 #if defined(_WIN32)
-  return ".dll";
+  return dir / "module.dll";
 #elif defined(__APPLE__)
-  return ".dylib";
+  return dir / "module.dylib";
 #else
-  return ".so";
+  return dir / "module.so";
 #endif
+}
+
+struct SourceFile {
+  std::string name; // in the work directory
+  std::string text;
+};
+using ModuleSources = std::vector<SourceFile>;
+
+static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {
+  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
+#ifndef _WIN32
+  args.emplace_back("-fPIC");
+  for (const auto &[name, text] : sources)
+    if (fs::path(name).extension() == ".s") {
+      args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
+      break;
+    }
+#endif
+  args.emplace_back("-shared");
+  for (const auto &[name, text] : sources)
+    args.push_back(dir / name);
+  args.insert(args.end(), {"-o", module_file(dir)});
+#ifndef _WIN32
+  args.emplace_back("-lm");
+#endif
+  return args;
+}
+
+static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
+                             const fs::path &dir, const JitOptions &options,
+                             const std::string &what) {
+  for (const auto &[name, text] : sources)
+    write_file(dir / name, text);
+  const auto module = module_file(dir);
+  const auto log = dir / "compiler.log";
+  const auto result =
+      run_process(compiler, compiler_args(sources, dir), dir, log, options.compile_timeout);
+  if (!result.success || !fs::is_regular_file(module)) {
+    const auto diagnostics = read_log(log);
+    fail("compiling " + what + " with '" + compiler.string() + "' " +
+         (result.success ? "produced no module" : result.status) +
+         (diagnostics.empty() ? "" : ":\n" + diagnostics));
+  }
+  return module;
 }
 
 struct jit_detail::ProgramModule::Impl {
@@ -885,16 +929,11 @@ jit_detail::ProgramModule::ProgramModule(
                                        : fs::absolute(options.work_root);
   root.make_preferred();
   impl->dir.create(root, options.keep_artifacts);
-  const auto &dir = impl->dir.path;
-  const auto source = dir / "program.c";
-  const auto module = dir / (std::string("module") + module_extension());
-  const auto log = dir / "compiler.log";
   std::string combined;
   std::vector<std::vector<std::string>> entries;
-  const auto prefix = "intellect_program_" + random_hex() + "_";
   for (size_t k = 0; k < kernels.size(); k++) {
     const auto &kernel = *kernels[k];
-    const auto base = prefix + std::to_string(k);
+    const auto base = "intellect_program_" + std::to_string(k);
     // Rename every symbol the source defines, so each program stage's entries
     // bind its own code even when generated names repeat. Missing or
     // mismatched definitions must not bind another stage's code.
@@ -913,23 +952,8 @@ jit_detail::ProgramModule::ProgramModule(
       combined += "#undef " + from + "\n";
     combined += "\n";
   }
-  write_file(source, combined);
-  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
-#ifndef _WIN32
-  args.emplace_back("-fPIC");
-#endif
-  args.insert(args.end(), {"-shared", source, "-o", module});
-#ifndef _WIN32
-  args.emplace_back("-lm");
-#endif
-  const auto result = run_process(compiler, args, dir, log, options.compile_timeout);
-  if (!result.success || !fs::is_regular_file(module)) {
-    const auto diagnostics = read_log(log);
-    fail("compiling the C program with '" + compiler.string() + "' " +
-         (result.success ? "produced no module" : result.status) +
-         (diagnostics.empty() ? "" : ":\n" + diagnostics));
-  }
-  impl->module.load(module);
+  impl->module.load(build_module(compiler, {{"program.c", combined}}, impl->dir.path, options,
+                                 "the C program"));
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
@@ -1004,44 +1028,20 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
 
   auto impl = std::make_unique<Impl>();
   impl->dir.create(root, options.keep_artifacts);
-  const fs::path &dir = impl->dir.path;
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
-  const auto prefix = "intellect_jit_entry_" + random_hex() + "_";
   std::vector<std::string> entries;
   for (size_t s = 0; s < calls.size(); s++)
-    entries.push_back(unique_symbol(prefix + std::to_string(s), symbols));
+    entries.push_back(unique_symbol("intellect_jit_entry_" + std::to_string(s), symbols));
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
-  fs::path source = dir / (std::string("kernel") + extension);
-  fs::path wrapper = dir / "entry.c";
-  fs::path module = dir / (std::string("module") + module_extension());
-  fs::path log = dir / "compiler.log";
-  write_file(source, kernel.source);
-  write_file(wrapper, entry_source(kernel, calls, entries));
-
-  std::vector<fs::path> args = {"-std=c11", "-O2", "-fno-fast-math",
-                                "-ffp-contract=off"};
-#ifndef _WIN32
-  args.emplace_back("-fPIC");
-  if (kernel.backend == genType::ASM)
-    args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
-#endif
-  args.insert(args.end(), {"-shared", source, wrapper, "-o", module});
-#ifndef _WIN32
-  args.emplace_back("-lm"); // EXP, LOG and SQRT call libm
-#endif
-  ProcessResult result =
-      run_process(compiler, args, dir, log, options.compile_timeout);
-  if (!result.success || !fs::is_regular_file(module)) {
-    std::string diagnostics = read_log(log);
-    fail("compiling the " + backend_name(kernel.backend) + " kernel '" +
-         kernel.kernel_name + "' with '" + compiler.string() + "' " +
-         (result.success ? "produced no module" : result.status) +
-         (diagnostics.empty() ? "" : ":\n" + diagnostics));
-  }
-  impl->module.load(module);
+  impl->module.load(build_module(
+      compiler,
+      {{std::string("kernel") + extension, kernel.source},
+       {"entry.c", entry_source(kernel, calls, entries)}},
+      impl->dir.path, options,
+      "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'"));
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].outputs, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
