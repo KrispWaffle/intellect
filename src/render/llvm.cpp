@@ -409,16 +409,28 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
   emit_label(tag + ".lanes");
   std::vector<std::string> outs, a, b, seeds;
+  // q is a multiple of width, so when width divides inner a block's lanes
+  // share lane 0's row and take consecutive columns. Stating that lets clang
+  // vectorize the lanes' loads whatever the store steps read after the loop:
+  // without it, a fused bias's per-lane index made block8 1.6x slower.
+  const bool one_row = layout.outer != 1 && layout.inner != 1 && layout.inner % width == 0;
+  std::string row0, col0;
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j);
     std::string o = j ? index(p + "t" + l, "add nuw nsw", p + "q", l) : p + "q";
     // Output o is (o / inner, o % inner) of the [outer, inner] result.
     std::string row = layout.outer == 1   ? "0"
                       : layout.inner == 1 ? o
+                      : one_row && j      ? row0
                                           : index(p + "row" + l, "udiv", o, inner);
     std::string col = layout.inner == 1   ? "0"
                       : layout.outer == 1 ? o
+                      : one_row && j      ? index(p + "col" + l, "add nuw nsw", col0, l)
                                           : index(p + "col" + l, "urem", o, inner);
+    if (!j) {
+      row0 = row;
+      col0 = col;
+    }
     outs.push_back(o);
     if (matmul) {
       a.push_back(mul(p + "a" + l, row, a_strides[0]));
