@@ -268,7 +268,8 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   Every kernel runs before any tensor is written, and `kernels()` lists them
   after the outputs.
 - On CUDA, a call downloads the new values into the host tensors, and the next
-  call uploads them again because their bytes changed.
+  call uploads them again. It does not compare them with their last upload,
+  as it does other inputs, because each call rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
 between calls instead. It needs C on the CPU or CUDA. Calls neither read nor
@@ -740,10 +741,10 @@ changed before the call does not run the hook. Failed built-in Adam updates
 leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
 `optim.compile(loss, Device::cuda(0))` trains on the GPU. Each call uploads the
+parameters and optimizer state, which the previous call rewrote, and the other
 arrays the step reads [whose bytes changed](cuda.md#unchanged-inputs) since
-their last upload, and copies back the loss and the updated values together.
-The updated values change every step, so they upload again on the next call;
-an unchanged batch or captured array does not. A failed copy leaves every
+their last upload, so an unchanged batch stays on the device. It copies back
+the loss and the updated values together. A failed copy leaves every
 parameter and state array unchanged. The CUDA program needs persistent device
 buffers and does not support tuning, so `compile` rejects `cuda.tune.enabled`
 and `cuda.reuse_device_buffers = false`.
