@@ -23,6 +23,7 @@ struct NativeProgram {
   std::vector<std::pair<ValueId, ValueId>> swaps;
   bool ready = false;
   // Borrowed inputs have no entry in values; each run(inputs) sets these.
+  // A run with results also points them at the caller's spans while it runs.
   bool borrowed;
   std::vector<float *> borrowed_data;
 
@@ -93,11 +94,11 @@ struct NativeProgram {
     std::copy(values[id].begin(), values[id].end(), data.begin());
   }
   float *storage(ValueId id) {
-    if (borrowed && plan.values[id].input)
+    if (borrowed_data[id] || (borrowed && plan.values[id].input))
       return borrowed_data[id];
     return values[id].empty() ? nullptr : values[id].data();
   }
-  void run(std::span<const ProgramUpload> inputs) {
+  void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results = {}) {
     ready = false;
     if (!borrowed)
       reject("only a program with borrowed inputs runs on caller spans");
@@ -110,7 +111,33 @@ struct NativeProgram {
       borrowed_data[input.value] = const_cast<float *>(input.data.data());
       initialized[input.value] = true;
     }
-    execute();
+    // Validate every result before binding any, so a rejected run leaves no
+    // caller span bound.
+    for (size_t i = 0; i < results.size(); ++i) {
+      const auto [id, data] = results[i];
+      if (id >= values.size() || plan.values[id].input)
+        reject("run results must be produced values");
+      if (data.size() != values[id].size() || (!data.empty() && !data.data()))
+        reject("result size differs from value shape");
+      for (size_t j = 0; j < i; ++j)
+        if (results[j].value == id) reject("run results contain a duplicate value");
+    }
+    for (const auto &[id, data] : results)
+      borrowed_data[id] = data.data();
+    try {
+      execute();
+    } catch (...) {
+      unbind(results);
+      throw;
+    }
+    unbind(results);
+  }
+  // The results went to caller spans, so executor storage holds none of them.
+  void unbind(std::span<const ProgramDownload> results) noexcept {
+    for (const auto &result : results) {
+      borrowed_data[result.value] = nullptr;
+      initialized[result.value] = false;
+    }
   }
   void run() {
     if (borrowed)
@@ -305,6 +332,14 @@ void ProgramExecutor::run(std::span<const ProgramUpload> inputs) {
   }
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   self.native->run(inputs);
+}
+void ProgramExecutor::run(std::span<const ProgramUpload> inputs,
+                          std::span<const ProgramDownload> results) {
+  auto &self = checked();
+  if (!self.native || !self.native->borrowed)
+    reject("only a program with borrowed inputs writes results to caller spans");
+  source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
+  self.native->run(inputs, results);
 }
 void ProgramExecutor::commit() noexcept {
   if (!impl) return;

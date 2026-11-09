@@ -44,9 +44,6 @@ struct Kernels {
   // Per kernel: (function input, binding argument_index) for each input
   // placeholder it reads. Other input bindings are tensors fn closed over.
   std::vector<std::vector<std::pair<size_t, size_t>>> arguments;
-  // Per kernel: (earlier output, binding argument_index). These are internal
-  // reads, distinct from caller inputs and live captured tensors.
-  std::vector<std::vector<std::pair<size_t, size_t>>> dependencies;
 };
 
 struct Program {
@@ -81,7 +78,7 @@ struct Unbind {
 struct CompiledFunction::Impl {
   Function fn;
   FunctionOptions options;
-  // Set for a CUDA device: each plan is then one Program for every output.
+  // Set for CPU/C and CUDA: each plan is then one Program for every output.
   std::optional<GenerateOptions> program;
   std::vector<Plan> plans;
   size_t traces = 0;
@@ -112,67 +109,43 @@ struct CompiledFunction::Impl {
 
   Program trace_program(const TensorList &placeholders, const TensorList &outputs) const {
     auto planned = program_detail::plan_program(outputs, *program);
+    // The CPU reads inputs in place and writes each result straight into its
+    // output, so every output needs a distinct produced value: an input, a
+    // captured tensor or a repeated result gets a copy stage.
+    const bool cpu = program->backend == genType::C;
+    if (cpu) {
+      std::vector<bool> taken(planned.values.size(), false);
+      for (auto &result : planned.results) {
+        if (planned.values[result].input || taken[result])
+          result = program_detail::append_program_copy(planned, result, *program);
+        else
+          taken[result] = true;
+      }
+    }
     std::vector<std::optional<size_t>> inputs(planned.values.size());
     for (program_detail::ValueId id = 0; id < planned.values.size(); ++id)
       for (size_t j = 0; j < placeholders.size(); j++)
         if (planned.values[id].input == placeholders[j])
           inputs[id] = j;
     const auto before = source_capture::last_id;
-    program_detail::ProgramExecutor executor(std::move(planned), options.compile);
+    program_detail::ProgramExecutor executor(
+        std::move(planned), options.compile, {},
+        cpu ? program_detail::InputStorage::Borrowed : program_detail::InputStorage::Owned);
     return {std::move(executor), std::move(inputs), before + 1, source_capture::last_id};
   }
 
   Kernels trace_kernels(const TensorList &placeholders, const TensorList &outputs) const {
     Kernels plan;
-    TensorList materialized(outputs.size());
-    const bool reuse = options.reuse_outputs &&
-        options.compile.device.value_or(Device::cpu()) == Device::cpu() &&
-        options.compile.backend.value_or(Backend::C) == Backend::C;
     for (size_t i = 0; i < outputs.size(); i++) {
       viz::Scope output("output " + std::to_string(i));
-      auto expression = outputs[i];
-      size_t producer = i;
-      // A nonempty-axis reduction already materializes its nonleaf operand
-      // before consuming it. Keep that rounding boundary and reduction order;
-      // do not introduce materialization into arbitrary elementwise consumers.
-      if (reuse && expression->op == Op::REDUCE &&
-          expression->src.size() == 1 && !expression->reduction.axes.empty()) {
-        for (size_t j = 0; j < i; ++j) {
-          if (expression->src[0] != outputs[j] ||
-              outputs[j]->op == Op::ARRAY || outputs[j]->op == Op::CONST)
-            continue;
-          const auto &bindings = plan.kernels[j].generated().bindings;
-          // Keep expressions without ARRAY inputs on the original folding path.
-          if (std::none_of(bindings.begin(), bindings.end(), [](const auto &b) {
-                return b.role == BufferRole::Input;
-              }))
-            continue;
-          producer = j;
-          if (!materialized[j])
-            materialized[j] = zeros(outputs[j]->shape);
-          // Clone only the reduction root; caller-owned graphs stay untouched.
-          auto reduction = std::make_shared<Tensor>(
-              expression->op, expression->shape,
-              std::vector<std::shared_ptr<Tensor>>{materialized[j]});
-          reduction->reduction = expression->reduction;
-          expression = std::move(reduction);
-          break;
-        }
-      }
-      Kernel kernel = Kernel::compile(expression, options.compile);
+      Kernel kernel = Kernel::compile(outputs[i], options.compile);
       std::vector<std::pair<size_t, size_t>> arguments;
-      std::vector<std::pair<size_t, size_t>> dependencies;
-      for (const auto &b : kernel.generated().bindings) {
-        if (producer < i && b.role == BufferRole::Input &&
-            b.input == materialized[producer])
-          dependencies.emplace_back(producer, b.argument_index);
+      for (const auto &b : kernel.generated().bindings)
         for (size_t j = 0; b.role == BufferRole::Input && j < placeholders.size(); j++)
           if (b.input == placeholders[j])
             arguments.emplace_back(j, b.argument_index);
-      }
       plan.kernels.push_back(std::move(kernel));
       plan.arguments.push_back(std::move(arguments));
-      plan.dependencies.push_back(std::move(dependencies));
     }
     return plan;
   }
@@ -204,19 +177,14 @@ struct CompiledFunction::Impl {
   }
 
   // Every tensor the plan reads on this call, so outputs can be checked
-  // against all kernels before any writes. Internal dependency placeholders
-  // are excluded; output/output overlap is checked separately.
+  // against all kernels before any writes. Output/output overlap is checked
+  // separately.
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
     std::vector<Storage> result;
     for (size_t k = 0; k < plan.kernels.size(); k++) {
       const auto &bindings = plan.kernels[k].generated().bindings;
       for (const auto &b : bindings) {
         if (b.role != BufferRole::Input)
-          continue;
-        const auto &dependencies = plan.dependencies[k];
-        if (std::any_of(dependencies.begin(), dependencies.end(), [&](auto d) {
-              return d.second == b.argument_index;
-            }))
           continue;
         const Tensor *t = b.input.get();
         for (auto [input, index] : plan.arguments[k])
@@ -277,12 +245,14 @@ struct CompiledFunction::Impl {
         read.push_back({u.data.data(), u.data.size_bytes()});
       unread(read, written);
       auto &executor = program->executor;
-      source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
-                                      program->last_id);
-      executor.run(uploaded);
       std::vector<program_detail::ProgramDownload> downloads;
       for (size_t i = 0; i < outputs.size(); i++)
         downloads.push_back({executor.plan().results[i], outputs[i]->values()});
+      source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
+                                      program->last_id);
+      if (this->program->backend == genType::C)
+        return executor.run(uploaded, downloads);
+      executor.run(uploaded);
       executor.download(downloads);
       return;
     }
@@ -293,8 +263,6 @@ struct CompiledFunction::Impl {
       Unbind unbind{kernel};
       for (auto [input, index] : kernels.arguments[k])
         kernel.bind_input(index, std::shared_ptr<const Tensor>(inputs[input]));
-      for (auto [output, index] : kernels.dependencies[k])
-        kernel.bind_input(index, std::shared_ptr<const Tensor>(outputs[output]));
       kernel.run_into(outputs[k]->values());
     }
   }
@@ -307,9 +275,9 @@ struct CompiledFunction::Impl {
     return nullptr;
   }
 
-  const Program *inspect_program(const std::vector<std::vector<int>> &shapes) const {
-    if (!program)
-      throw std::logic_error("function jit: only CUDA functions run as a program; use kernels()");
+  const Program *inspect_cuda(const std::vector<std::vector<int>> &shapes) const {
+    if (!program || program->backend != genType::CUDA)
+      throw std::logic_error("function jit: only CUDA functions have CUDA graphs and timings");
     const Plan *plan = find(shapes);
     return plan ? &std::get<Program>(plan->execution) : nullptr;
   }
@@ -321,8 +289,12 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     reject("the function is empty");
   if (!options.max_specializations)
     reject("max_specializations must be nonzero");
-  // Reject options the shared program cannot honor here, not at the first call.
-  if (options.compile.device && options.compile.device->kind() == Device::Kind::CUDA) {
+  // C on the CPU, and CUDA, run as one program. Reject options it cannot
+  // honor here, not at the first call.
+  const Device device = options.compile.device.value_or(Device::cpu());
+  if (device.kind() == Device::Kind::CUDA ||
+      (device.kind() == Device::Kind::CPU &&
+       options.compile.backend.value_or(default_backend(device)) == Backend::C)) {
     try {
       impl->program = program_detail::generate_options(options.compile);
     } catch (const std::invalid_argument &e) {
@@ -375,21 +347,20 @@ const std::vector<Kernel> *CompiledFunction::kernels(
     const std::vector<std::vector<int>> &input_shapes) const {
   const Impl &self = checked();
   if (self.program)
-    throw std::logic_error(
-        "function jit: CUDA functions run as one program; use cuda_graphs() or cuda_timings()");
+    throw std::logic_error("function jit: C and CUDA functions run as one program, not kernels");
   const Plan *plan = self.find(input_shapes);
   return plan ? &std::get<Kernels>(plan->execution).kernels : nullptr;
 }
 
 const CudaTimings *CompiledFunction::cuda_timings(
     const std::vector<std::vector<int>> &input_shapes) const {
-  const Program *program = checked().inspect_program(input_shapes);
+  const Program *program = checked().inspect_cuda(input_shapes);
   return program ? &program->executor.cuda_timings() : nullptr;
 }
 
 const CudaGraphInfo *CompiledFunction::cuda_graphs(
     const std::vector<std::vector<int>> &input_shapes) const {
-  const Program *program = checked().inspect_program(input_shapes);
+  const Program *program = checked().inspect_cuda(input_shapes);
   return program ? &program->executor.cuda_graphs() : nullptr;
 }
 

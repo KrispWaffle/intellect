@@ -259,8 +259,8 @@ do not apply to `profile`.
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
 stages. `program` rows time the executor, and `resident` rows include uploads,
-execution, loss readback, and state commit. `function` rows cover a CUDA `jit()`
-call: uploads, execution, and downloads. `step` rows cover an
+execution, loss readback, and state commit. `function` rows cover a C or CUDA
+`jit()` call, including CUDA uploads and downloads. `step` rows cover an
 `Optimizer::compile` step call: uploads, execution, and downloads. The last
 four use their first stage's or kernel's ID and label the range. These
 durations overlap, so do not sum different kinds. CUDA Programs report aggregate executor time;
@@ -295,8 +295,8 @@ Capture is currently limited to the main thread. Kernels a program calls from
 its own worker threads are not recorded. A main-thread call is recorded whole,
 even when its stages also run on intellect's [CPU threads](api.md#cpu-threads). `emit` includes the compiled stages of Program and resident training
 execution on CPU and CUDA. `bench` rejects those stateful paths because repeating
-them would change the program's state. CUDA `jit()` functions run as a Program,
-so `bench` rejects them too, while `profile` reports each call as a `function`
+them would change the program's state. C and CUDA `jit()` functions run as a
+Program, so `bench` rejects them too, while `profile` reports each call as a `function`
 row and its executor time as a `program` row. `Optimizer::compile` steps on
 CPU/C and CUDA also run as a Program, so `bench` rejects them, while `profile`
 reports each call as a `step` row. A CUDA `jit()` function whose

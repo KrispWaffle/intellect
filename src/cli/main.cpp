@@ -182,8 +182,8 @@ For graph-only targets (not main() programs):
 For main() programs, benchmark each compiled kernel on its first successful
 main-thread run()/run_into() call. Report each sampled kernel once. Later calls run
 once with their current inputs. The program runs normally, including side
-effects; its output goes to stderr. Stateful Program/resident steps and CUDA
-jit() functions, which run as a Program, are unsupported.
+effects; its output goes to stderr. Stateful Program/resident steps and C and
+CUDA jit() functions, which run as a Program, are unsupported.
 Program arguments go after the filename. Compilation and printing are untimed.
 
 Also supports built-in kernels and TensorPtr intellect_kernel() files.
