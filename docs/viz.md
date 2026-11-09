@@ -72,7 +72,8 @@ the LLVM or assembly backend, the step labels its kernels `loss`,
 `param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, the
 step is one program instead, and its stage runs appear inside `train step`
 without kernel names, like other program stages. On CUDA the step is also one
-program. Its stages are listed as `kernel_stage_N` kernels. The timeline shows
+program. Its stages are listed as kernels titled by what they compute, such as
+`kernel_stage_17_matmul_16x32`, with their scope below. The timeline shows
 one `compile` event for the program inside `optimizer compile` and one `run`
 event per call inside `train step`, both on `CUDA device N`, without per-stage
 runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
