@@ -47,5 +47,5 @@ intellect_add_cuda_test(cuda.residency intellect_cuda_residency_tests TIMEOUT 60
     LABELS cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
 intellect_add_test_program(intellect_cuda_tuning_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS
     SOURCES tuning_tests.cpp)
-intellect_add_cuda_test(cuda.tuning intellect_cuda_tuning_tests TIMEOUT 600 LABELS cuda tuning
+intellect_add_cuda_test(cuda.tuning intellect_cuda_tuning_tests GPU_EXCLUSIVE TIMEOUT 600 LABELS cuda tuning
     PROPERTIES FIXTURES_REQUIRED cuda_driver)

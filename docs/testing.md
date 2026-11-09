@@ -49,7 +49,7 @@ output, scalar shapes, nested profile sections, and failed-only timing fields.
 metadata recovery, and JSON/HTML trace inspection without execution.
 `execution.list_devices` checks device discovery, report formats, and optional
 compile-and-run probes with the GPU hidden (`CUDA_VISIBLE_DEVICES=-1`), so it
-runs without the GPU lock; in CUDA builds the hardware test
+requests no GPU slot; in CUDA builds the hardware test
 `execution.list_devices.cuda` repeats it with a CUDA device discovered and
 probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
@@ -83,7 +83,7 @@ describe what a test needs or does:
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA source and metadata checks that need no CUDA toolkit |
 | `compile` | NVRTC compilation without a GPU |
-| `hardware` | Needs a CUDA device and holds the `intellect_gpu` lock |
+| `hardware` | Needs a GPU and takes one or both of its two CTest slots |
 | `residency`, `tuning` | CUDA residency and tuning subsets |
 
 `-L` and `-LE` take regular expressions and can be combined:
@@ -101,8 +101,12 @@ CTest runs a fixture's setup before a selected test that needs it, even with
 before the `schedule.*` backend groups; `cuda.smoke` before the hardware tests.
 Setup regenerates kernels and drivers, so a failed setup stops the backend
 tests from running against stale files. Backend groups can run in parallel.
-Tests with the `hardware` label share a resource lock, so `--parallel` never
-runs two of them at once.
+Hardware tests share one GPU with two slots. A test registered with `GPU`
+takes one slot, so `--parallel` runs at most two hardware tests at once. A test
+registered with `GPU_EXCLUSIVE` takes both slots and has the device alone. Use
+it when a check can fail because of GPU timing, such as a tuning budget. CTest
+reads the slot count from `tests/gpu_resources.json` through the build tree, so
+a plain `ctest` honors it. `--resource-spec-file` overrides it.
 
 ### Exit codes and skips
 
@@ -173,15 +177,16 @@ regular expression (`.` matches newlines). A nonzero exit code passes through
 unchanged, so `SKIP_RETURN_CODE` still applies. `PASS_REGULAR_EXPRESSION` is a
 configuration error, because CTest then ignores the exit code and a program that
 prints its marker before failing would pass. `GPU` adds the `hardware` label and
-the GPU lock. Pass generated-file directories from `intellect_test_work_dir`,
-which appends the configuration.
+one GPU slot. `GPU_EXCLUSIVE` adds the label and both slots. Pass generated-file
+directories from `intellect_test_work_dir`, which appends the configuration.
 
-CUDA programs use `intellect_add_cuda_test(<name> <target> [COMPILE_ONLY]
-[ARGS ...] ...)` with the same options. It runs the target through
-`tools/run_cuda_test.py`, which puts the toolkit on PATH, checks the driver,
-and handles `--require`. Without `COMPILE_ONLY` the test is a GPU test that
-skips with 77. Register hardware tests inside `if(INTELLECT_ENABLE_CUDA)` and
-give them `PROPERTIES FIXTURES_REQUIRED cuda_driver`.
+CUDA programs use `intellect_add_cuda_test(<name> <target>
+[COMPILE_ONLY | GPU_EXCLUSIVE] [ARGS ...] ...)` with the same options. It runs
+the target through `tools/run_cuda_test.py`, which puts the toolkit on PATH,
+checks the driver, and handles `--require`. Without `COMPILE_ONLY` the test is
+a GPU test that skips with 77. `GPU_EXCLUSIVE` gives it the device alone.
+Register hardware tests inside `if(INTELLECT_ENABLE_CUDA)` and give them
+`PROPERTIES FIXTURES_REQUIRED cuda_driver`.
 
 A new area is a new directory with a `CMakeLists.txt`, an `add_subdirectory`
 line in `tests/CMakeLists.txt` and its name in `INTELLECT_TEST_SUITES`. A new
@@ -193,8 +198,9 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `ctest --show-only=json-v1` and fails if a test:
 
 - has no positive timeout or no suite label;
-- holds the GPU lock without the `hardware` label, or the reverse, or is a GPU
-  test that does not skip with 77;
+- requests GPU slots without the `hardware` label, or the reverse, requests
+  anything other than `gpu:1` or `gpu:2`, or is a GPU test that does not skip
+  with 77;
 - requires a fixture that no test sets up, or is a backend group without its
   generation fixture and skip code;
 - passes `--artifacts`, `--work-root`, `--scratch`, `--out`, `--work-dir` or
@@ -579,8 +585,9 @@ with an optional comparison against an earlier run. See
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are off.
-CTest's GPU resource lock serializes hardware tests, and workflow concurrency
-allows one GPU run at a time across branches. The job has a 45-minute timeout.
+CTest runs at most two hardware tests at once on the GPU's two slots, and
+workflow concurrency allows one GPU run at a time across branches. The job has
+a 45-minute timeout.
 
 The runner application must be running for GitHub to dispatch work to it. If
 the PC is asleep or the runner is stopped, the workflow stays queued. Start

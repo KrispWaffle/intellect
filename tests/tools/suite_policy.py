@@ -4,10 +4,11 @@
     python tests/tools/suite_policy.py --ctest CTEST --build-dir DIR --config CONFIG --suites a,b
 
 Reads `ctest --show-only=json-v1` and reports every test that lacks a timeout
-or suite label, uses the GPU without the hardware label (or the reverse),
-requires a fixture nobody sets up, writes generated files outside a
-per-configuration directory, shares a work directory with an unrelated test,
-or names a script that does not exist.
+or suite label, requests GPU slots without the hardware label (or the reverse),
+requests anything but one or both of the GPU's two slots, requires a fixture
+nobody sets up, writes generated files outside a per-configuration directory,
+shares a work directory with an unrelated test, or names a script that does
+not exist.
 """
 
 import argparse
@@ -17,7 +18,9 @@ import sys
 from collections import defaultdict
 from pathlib import Path, PurePath
 
-GPU_LOCK = "intellect_gpu"
+# RESOURCE_GROUPS as CTest reports "gpu:1" and "gpu:2". tests/gpu_resources.json
+# gives the GPU two slots, so a larger request never runs.
+GPU_REQUESTS = [[{"requirements": [{".type": "gpu", "slots": slots}]}] for slots in (1, 2)]
 SKIP = 77
 # Options whose value is a directory the test writes generated files into.
 WORK_OPTIONS = ("--artifacts", "--work-root", "--scratch", "--out", "--work-dir")
@@ -65,9 +68,12 @@ def check(tests, suites, config):
             problems.append(f"{name}: no positive TIMEOUT")
         if not labels & set(suites):
             problems.append(f"{name}: no suite label (one of {', '.join(suites)})")
-        gpu = GPU_LOCK in as_list(props.get("RESOURCE_LOCK"))
+        groups = as_list(props.get("RESOURCE_GROUPS"))
+        gpu = any(r.get(".type") == "gpu" for g in groups for r in g.get("requirements", []))
         if gpu != ("hardware" in labels):
-            problems.append(f"{name}: the {GPU_LOCK} lock and the hardware label must go together")
+            problems.append(f"{name}: a GPU resource request and the hardware label must go together")
+        if gpu and groups not in GPU_REQUESTS:
+            problems.append(f"{name}: RESOURCE_GROUPS {groups} is not gpu:1 or gpu:2")
         if gpu and props.get("SKIP_RETURN_CODE") != SKIP:
             problems.append(f"{name}: GPU tests must skip with {SKIP} when no device is present")
         required = as_list(props.get("FIXTURES_REQUIRED"))

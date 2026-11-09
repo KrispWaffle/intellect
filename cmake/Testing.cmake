@@ -53,15 +53,19 @@ function(intellect_add_test_program target)
 endfunction()
 
 # intellect_add_test(<name> COMMAND <command>... TIMEOUT <seconds> LABELS <labels>...
-#     [GPU] [WORKING_DIRECTORY <dir>] [EXPECT_OUTPUT <regex>] [PROPERTIES <property> <value>...])
+#     [GPU | GPU_EXCLUSIVE] [WORKING_DIRECTORY <dir>] [EXPECT_OUTPUT <regex>]
+#     [PROPERTIES <property> <value>...])
 # Every test states its timeout and labels; labels must be listed in
-# INTELLECT_TEST_LABELS and include one of INTELLECT_TEST_SUITES. GPU adds the
-# `hardware` label and the shared GPU lock. Tests run from the build directory
+# INTELLECT_TEST_LABELS and include one of INTELLECT_TEST_SUITES. GPU and
+# GPU_EXCLUSIVE add the `hardware` label. tests/gpu_resources.json gives the
+# GPU two slots. A GPU test takes one, so it may share the device with another
+# GPU test. GPU_EXCLUSIVE takes both and has the device alone; use it when a
+# check can fail because of GPU timing. Tests run from the build directory
 # unless WORKING_DIRECTORY says otherwise. EXPECT_OUTPUT passes only when the
 # command exits 0 and its output matches the Python regex; PASS_REGULAR_EXPRESSION
 # is rejected because CTest then ignores the exit code.
 function(intellect_add_test name)
-    cmake_parse_arguments(PARSE_ARGV 1 test "GPU" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
+    cmake_parse_arguments(PARSE_ARGV 1 test "GPU;GPU_EXCLUSIVE" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "COMMAND;LABELS;PROPERTIES")
     if(test_UNPARSED_ARGUMENTS OR NOT test_COMMAND)
         message(FATAL_ERROR "intellect_add_test(${name}): bad arguments "
@@ -95,9 +99,12 @@ function(intellect_add_test name)
     if(NOT test_TIMEOUT MATCHES "^[1-9][0-9]*$")
         message(FATAL_ERROR "intellect_add_test(${name}): TIMEOUT must be a positive number of seconds")
     endif()
-    if(test_GPU)
+    if(test_GPU_EXCLUSIVE)
         list(APPEND test_LABELS hardware)
-        list(APPEND test_PROPERTIES RESOURCE_LOCK intellect_gpu)
+        list(APPEND test_PROPERTIES RESOURCE_GROUPS gpu:2)
+    elseif(test_GPU)
+        list(APPEND test_LABELS hardware)
+        list(APPEND test_PROPERTIES RESOURCE_GROUPS gpu:1)
     endif()
     list(REMOVE_DUPLICATES test_LABELS)
     set(suite_found FALSE)
@@ -121,16 +128,22 @@ function(intellect_add_test name)
         TIMEOUT "${test_TIMEOUT}" LABELS "${test_LABELS}" ${test_PROPERTIES})
 endfunction()
 
-# intellect_add_cuda_test(<name> <target> [COMPILE_ONLY] [ARGS <args>...] <intellect_add_test options>)
+# intellect_add_cuda_test(<name> <target> [COMPILE_ONLY | GPU_EXCLUSIVE] [ARGS <args>...]
+#     <intellect_add_test options>)
 # Runs <target> through tools/run_cuda_test.py, which puts the toolkit's DLLs
-# on PATH and checks prerequisites first. Unless COMPILE_ONLY, the test needs a
-# GPU: it takes the GPU lock, skips with 77 when the driver is missing, and with
-# INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is passed to both).
+# on PATH and checks prerequisites first. Unless COMPILE_ONLY, the test is a GPU
+# test (GPU_EXCLUSIVE passes through): it skips with 77 when the driver is
+# missing, and with INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is
+# passed to both).
 function(intellect_add_cuda_test name target)
-    cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
+    cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY;GPU_EXCLUSIVE" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "ARGS;LABELS;PROPERTIES")
     if(cuda_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "intellect_add_cuda_test(${name}): bad arguments '${cuda_UNPARSED_ARGUMENTS}'")
+    endif()
+    if(cuda_COMPILE_ONLY AND cuda_GPU_EXCLUSIVE)
+        message(FATAL_ERROR "intellect_add_cuda_test(${name}): COMPILE_ONLY tests do not use the GPU, "
+            "so GPU_EXCLUSIVE does not apply")
     endif()
     set(expect)
     if(DEFINED cuda_EXPECT_OUTPUT)
@@ -141,6 +154,9 @@ function(intellect_add_cuda_test name target)
     set(gpu)
     if(NOT cuda_COMPILE_ONLY)
         set(gpu GPU)
+        if(cuda_GPU_EXCLUSIVE)
+            set(gpu GPU_EXCLUSIVE)
+        endif()
         list(APPEND mode --hardware)
         list(APPEND cuda_PROPERTIES SKIP_RETURN_CODE 77)
         if(INTELLECT_REQUIRE_CUDA_TESTS)

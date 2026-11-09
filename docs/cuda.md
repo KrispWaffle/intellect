@@ -541,8 +541,9 @@ build/cuda-msvc/examples/Release/cuda_tuning.exe --require
 Single-configuration builds omit `Release/`; non-Windows builds omit `.exe`. The
 only option is `--require`. It exits after four checked calls and returns 77 when
 CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
-with the same required-or-skip policy and `intellect_gpu` lock as the other CUDA
-examples. It is a diagnostic, not a benchmark or latency guarantee.
+with the same required-or-skip policy as the other CUDA examples, and with the
+GPU to itself because tuning measures kernel time. It is a diagnostic, not a
+benchmark or latency guarantee.
 
 ### Tuning guarantees
 

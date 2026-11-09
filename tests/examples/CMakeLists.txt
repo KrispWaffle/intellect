@@ -130,7 +130,7 @@ intellect_add_cuda_test(example.schedule example_schedule TIMEOUT 60 LABELS exam
     WORKING_DIRECTORY "${example_dir}" EXPECT_OUTPUT "Both schedules passed")
 intellect_add_cuda_test(example.cuda_residency_bench example_cuda_residency_bench
     ARGS --smoke --warmups 0 --samples 1 TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}")
-intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning TIMEOUT 180 LABELS examples cuda
+intellect_add_cuda_test(example.cuda_tuning example_cuda_tuning GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda
     WORKING_DIRECTORY "${example_dir}")
 if(INTELLECT_ENABLE_CUDA)
     intellect_add_cuda_test(example.execution.cuda example_execution ARGS --cuda --device 0
@@ -151,7 +151,7 @@ if(INTELLECT_ENABLE_CUDA)
     endif()
     intellect_test_work_dir(cache cuda-cache)
     intellect_test_work_dir(cuda_bench_dir examples/cuda-bench-test)
-    intellect_add_test(example.cuda_bench GPU TIMEOUT 1860 LABELS examples cuda
+    intellect_add_test(example.cuda_bench GPU_EXCLUSIVE TIMEOUT 1860 LABELS examples cuda
         WORKING_DIRECTORY "${example_dir}"
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
             --bin-dir "${INTELLECT_CUDA_RUNTIME_DIR}" --cache "${cache}" --hardware ${bench_required}

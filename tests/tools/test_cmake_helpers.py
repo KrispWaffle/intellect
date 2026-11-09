@@ -16,6 +16,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+GPU_1 = [{"requirements": [{".type": "gpu", "slots": 1}]}]
+GPU_2 = [{"requirements": [{".type": "gpu", "slots": 2}]}]
 CMAKE = CTEST = SCRATCH = None
 
 PROLOGUE = """cmake_minimum_required(VERSION 3.21)
@@ -77,17 +79,21 @@ class Helpers(unittest.TestCase):
 intellect_add_test(plain TIMEOUT 5 LABELS alpha unit COMMAND "${PY}" --flag "a b"
     PROPERTIES FIXTURES_SETUP f)
 intellect_add_test(gpu GPU TIMEOUT 7 LABELS beta WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/w" COMMAND "${PY}")
+intellect_add_test(alone GPU_EXCLUSIVE TIMEOUT 7 LABELS beta COMMAND "${PY}")
 """)
         command, props = tests["plain"]
         self.assertEqual(command[1:], ["--flag", "a b"])
         self.assertEqual((props["TIMEOUT"], props["LABELS"]), (5, ["alpha", "unit"]))
         self.assertEqual(props["FIXTURES_SETUP"], ["f"])
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve())
-        self.assertNotIn("RESOURCE_LOCK", props)
+        self.assertNotIn("RESOURCE_GROUPS", props)
         _, props = tests["gpu"]
         self.assertEqual(props["LABELS"], ["beta", "hardware"])
-        self.assertEqual(props["RESOURCE_LOCK"], ["intellect_gpu"])
+        self.assertEqual(props["RESOURCE_GROUPS"], GPU_1)
         self.assertEqual(Path(props["WORKING_DIRECTORY"]), build.resolve() / "w")
+        _, props = tests["alone"]
+        self.assertEqual(props["LABELS"], ["beta", "hardware"])
+        self.assertEqual(props["RESOURCE_GROUPS"], GPU_2)
 
     def test_expect_output_requires_exit_zero_and_a_match(self):
         self.rejected('intellect_add_test(t TIMEOUT 5 LABELS alpha COMMAND "${PY}" '
@@ -124,26 +130,36 @@ intellect_add_cuda_test(hw prog TIMEOUT 9 LABELS alpha EXPECT_OUTPUT "marker")
         self.assertEqual(command[2:4], ["marker", "--"])
         self.assertEqual(Path(command[5]).name, "run_cuda_test.py")
 
-    def test_cuda_tests_skip_lock_and_require(self):
+    def test_cuda_tests_skip_take_gpu_slots_and_require(self):
         body = """
 add_executable(prog IMPORTED)
 set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
 intellect_add_cuda_test(hw prog ARGS --flag TIMEOUT 9 LABELS alpha)
+intellect_add_cuda_test(alone prog GPU_EXCLUSIVE TIMEOUT 9 LABELS alpha)
 intellect_add_cuda_test(nvrtc prog COMPILE_ONLY ARGS --compile-only TIMEOUT 9 LABELS alpha)
 """
         tests, build = self.inventory(body)
         command, props = tests["hw"]
         self.assertEqual(props["SKIP_RETURN_CODE"], 77)
-        self.assertEqual(props["RESOURCE_LOCK"], ["intellect_gpu"])
+        self.assertEqual(props["RESOURCE_GROUPS"], GPU_1)
         self.assertIn("hardware", props["LABELS"])
         self.assertEqual(Path(command[command.index("--bin-dir") + 1]), build.resolve())
         self.assertIn("--hardware", command)
         self.assertNotIn("--require", command)
         self.assertEqual(command[command.index("--") + 2:], ["--flag"])
+        command, props = tests["alone"]
+        self.assertEqual((props["SKIP_RETURN_CODE"], props["RESOURCE_GROUPS"]), (77, GPU_2))
+        self.assertIn("hardware", props["LABELS"])
+        self.assertIn("--hardware", command)
         command, props = tests["nvrtc"]
         self.assertNotIn("SKIP_RETURN_CODE", props)
-        self.assertNotIn("RESOURCE_LOCK", props)
+        self.assertNotIn("RESOURCE_GROUPS", props)
         self.assertNotIn("--hardware", command)
+        self.rejected("""
+add_executable(prog IMPORTED)
+set_target_properties(prog PROPERTIES IMPORTED_LOCATION "${PY}")
+intellect_add_cuda_test(both prog COMPILE_ONLY GPU_EXCLUSIVE TIMEOUT 9 LABELS alpha)
+""", "COMPILE_ONLY tests do not use the GPU")
         tests, _ = self.inventory(body, "-DINTELLECT_REQUIRE_CUDA_TESTS=ON")
         command, _ = tests["hw"]
         separator = command.index("--")
