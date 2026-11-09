@@ -345,6 +345,9 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
       owner[node] = fused->second;
     else if (own)
       owner[node] = node;
+    // A matmul epilogue's endpoint, like any other node, evaluates the operands
+    // no other stage reads. Computes and reduction epilogues store them.
+    const bool stores = own && !(fusions.count(node) && fusions.at(node)->op == Op::MATMUL);
     const IOp *stage = owner.at(node);
     for (const auto &s : node->src) {
       if (is_leaf(*s))
@@ -354,7 +357,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
-      const bool separate = own && !inline_operand(*node, *s);
+      const bool separate = stores && !inline_operand(*node, *s);
       auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
       if (!fresh && (separate || entry->second != stage))
         entry->second = s.get();
