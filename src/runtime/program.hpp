@@ -72,4 +72,12 @@ private:
   const Impl &checked() const;
 };
 } // namespace program_detail
+
+class CompiledFunction;
+// For training steps built on jit(): the cached C or CUDA program for these
+// input shapes, or null.
+struct FunctionAccess {
+  static const program_detail::ProgramPlan *plan(const CompiledFunction &,
+                                                 const std::vector<std::vector<int>> &shapes);
+};
 #endif

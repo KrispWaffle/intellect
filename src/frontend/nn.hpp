@@ -2,6 +2,7 @@
 #define NN_HPP
 
 #include "runtime/execution.hpp"
+#include "runtime/function.hpp"
 #include "frontend/tensor.hpp"
 #include "frontend/state_dict.hpp"
 #include <cstdint>
@@ -282,9 +283,10 @@ TrainingRecipe prepare_recipe(Optimizer &, const TensorPtr &loss,
 // Call once a step compiled from the recipe exists. A compile that fails
 // earlier leaves accumulation_steps free to change.
 void recipe_compiled(const TrainingRecipe &) noexcept;
-// The outputs of a step compiled as one program: the loss, each gradient, then
-// each update's value, so host and resident steps run the same stages.
-std::vector<TensorPtr> program_roots(const TrainingRecipe &);
+// A step compiled as one program: jit() of the loss and each update's value,
+// written back to its target, so host and resident steps run the same stages.
+// A resident step keeps the targets in the program.
+CompiledFunction step_function(const TrainingRecipe &, const CompileOptions &, bool resident);
 // An ARRAY's storage, checked against the shape it had when the step compiled,
 // because the caller may change any Tensor between calls.
 std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);

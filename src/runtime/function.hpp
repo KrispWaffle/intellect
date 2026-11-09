@@ -20,6 +20,17 @@ struct FunctionOptions {
   // Plans kept per function, one per input-shape signature. A new signature
   // past the limit evicts the least recently called plan. Must be nonzero.
   size_t max_specializations = 16;
+  // Distinct ARRAY tensors the function updates, such as parameters and
+  // optimizer state. fn returns its outputs followed by one new value per
+  // tensor here, in this order. A call returns only the outputs, then writes
+  // every new value into its tensor once the whole call has succeeded, so a
+  // failed call changes none of them.
+  TensorList write_back;
+  // C and CUDA only. The program keeps the write_back tensors' values between
+  // calls, and calls neither read nor write their host storage:
+  // download_state() and upload_state() are the only transfers. The state
+  // lives in one plan, so every call must use the shapes of the first.
+  bool resident = false;
 
   FunctionOptions() = default;
   // Intentional implicit conversions for jit(fn, Device::cuda(0)).
@@ -43,6 +54,10 @@ struct FunctionOptions {
 // tensors in place; CUDA uploads those whose bytes changed since their last
 // upload. With LLVM, ASM and WebGPU, outputs compile separately, so a shared
 // subexpression runs once per output.
+//
+// FunctionOptions::write_back turns fn into an update, in the spirit of
+// jax.jit's donate_argnums: a training step returns {loss, new_w, ...} and
+// each call assigns new_w to w. Every new value reads the old state.
 // Do not call one CompiledFunction concurrently.
 class CompiledFunction {
 public:
@@ -60,18 +75,31 @@ public:
   TensorList operator()(const TensorList &inputs,
                         std::source_location where = std::source_location::current());
   // Writes into existing ARRAY tensors with the output shapes. Outputs must not
-  // share storage with each other or with any tensor the plan reads. After a
-  // failed call, output values are unspecified.
+  // share storage with each other, with any tensor the plan reads or with a
+  // write_back tensor. After a failed call, output values are unspecified.
   void call_into(const TensorList &inputs, const TensorList &outputs,
                  std::source_location where = std::source_location::current());
+
+  // Traces and compiles the plan for these input shapes now, if it has none,
+  // without running it. A resident function also uploads its state.
+  void compile(const std::vector<std::vector<int>> &input_shapes,
+               std::source_location where = std::source_location::current());
+  // Resident functions only; others throw std::logic_error. download_state()
+  // copies the program's write_back values to the host tensors together.
+  // upload_state() replaces them with the host tensors' current values,
+  // discarding updates not yet downloaded. Before the first call both do
+  // nothing, because the first call uploads. After a failed upload, calls and
+  // downloads throw std::logic_error until upload_state() succeeds.
+  void download_state();
+  void upload_state();
 
   size_t traces() const; // calls of fn so far
   size_t specializations() const;
   // Inspect the cached plan for these input shapes, or nullptr when they have
   // none. Inspection does not count as a call for eviction. kernels() lists an
-  // LLVM, ASM or WebGPU plan's kernels in output order and throws
-  // std::logic_error for a program (C or CUDA); the CUDA accessors throw
-  // std::logic_error for the others.
+  // LLVM, ASM or WebGPU plan's kernels in output order, then one per write_back
+  // tensor, and throws std::logic_error for a program (C or CUDA); the CUDA
+  // accessors throw std::logic_error for the others.
   const std::vector<Kernel> *
   kernels(const std::vector<std::vector<int>> &input_shapes) const;
   const CudaTimings *
@@ -81,6 +109,7 @@ public:
   void clear();
 
 private:
+  friend struct FunctionAccess;
   struct Impl;
   std::unique_ptr<Impl> impl;
   Impl &checked() const;

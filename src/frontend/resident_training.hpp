@@ -10,12 +10,14 @@ namespace nn {
 struct ResidentProgramInfo {
   size_t stages = 0;
   size_t values = 0;
+  // The loss and one new value per state tensor.
   size_t outputs = 0;
   size_t state_tensors = 0;
   size_t state_bytes = 0;
 };
 
-// An opt-in training session with owned persistent parameter/optimizer buffers.
+// A resident jit() of the step (FunctionOptions::resident) whose state is the
+// optimizer's targets, plus the optimizer metadata that must match that state.
 // Calls are not concurrent. Supports exact SGD/Adam/AdamW/RMSprop instances with C
 // or CUDA.
 // Baseline is the default schedule; Default and Fast are explicit choices.

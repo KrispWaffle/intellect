@@ -480,6 +480,242 @@ void program_failures() {
   equal_bits(values(failed_trace({x})[1]), {14}, "retraces after failure");
 }
 
+// The write_back example in docs/api.md, verbatim apart from the native
+// options: one SGD step of a linear model per call. Each call is checked
+// against the same expressions compiled alone on the weights before it.
+void documented_write_back() {
+  auto w = tensor({2, 1}, {0.5f, -1.0f});
+  auto x = tensor({4, 2}, {1, 2, 3, 4, -1, 0.5f, 2, -3});
+  auto y = tensor({4, 1}, {1, 0, -2, 0.5f});
+  auto options = cpu();
+  options.write_back = {w};
+  auto step = jit([&](const TensorList &) -> TensorList {
+    auto error = matmul(x, w) - y;
+    auto loss = mean(error * error);
+    auto grad = gradients(loss, {w}).at(0);
+    return {loss, w - tensor(0.1f) * grad};
+  }, options);
+  for (int call = 0; call < 3; ++call) {
+    auto error = matmul(x, w) - y;
+    auto loss = mean(error * error);
+    const auto expected_loss = Kernel::compile(loss, cpu().compile).run();
+    const auto expected_w =
+        Kernel::compile(w - tensor(0.1f) * gradients(loss, {w}).at(0), cpu().compile).run();
+    const auto out = step({});
+    check(out.size() == 1, "a write_back call returns only its outputs");
+    equal_bits(values(out[0]), expected_loss, "documented step loss " + std::to_string(call));
+    equal_bits(values(w), expected_w, "documented step weights " + std::to_string(call));
+  }
+  check(step.traces() == 1, "the step traced once");
+}
+
+// #51: every new value reads the old state, and the tensors change only after
+// the whole call. New w reads old m and new m reads old w, so writing either
+// during the call would change the other.
+void write_back() {
+  auto w = tensor({3}, {1, 2, 3}), m = tensor({3}, {0.5f, -1, 4});
+  auto x = tensor({3}, {2, 0.25f, -1});
+  auto options = cpu();
+  options.write_back = {w, m};
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {sum(w * m), w - m, m * tensor(0.5f) + in.at(0) * w};
+  }, options);
+  std::vector<float> hw{1, 2, 3}, hm{0.5f, -1, 4};
+  auto loss = zeros({});
+  for (int call = 0; call < 3; ++call) {
+    x->values()[0] = static_cast<float>(call);
+    float expected = 0;
+    std::vector<float> nw(3), nm(3);
+    for (size_t i = 0; i < 3; ++i) {
+      volatile float product = hw[i] * hm[i];
+      expected += product;
+      volatile float half = hm[i] * 0.5f, scaled = x->values()[i] * hw[i];
+      nm[i] = half + scaled;
+      nw[i] = hw[i] - hm[i];
+    }
+    loss->values()[0] = std::nanf("");
+    step.call_into({x}, {loss});
+    const std::string name = "write_back call " + std::to_string(call);
+    equal_bits(values(loss), {expected}, name + " loss reads the old state");
+    equal_bits(values(w), nw, name + " new w reads the old m");
+    equal_bits(values(m), nm, name + " new m reads the old w");
+    hw = nw;
+    hm = nm;
+  }
+  // A rejected call writes nothing: every tensor is checked before the first
+  // is written, so a malformed m leaves w unchanged too.
+  m->shape = {1, 3};
+  m->strides = {3, 1};
+  invalid([&] { step({x}); }, "write_back tensor changed shape");
+  m->shape = {3};
+  m->strides = {1};
+  {
+    AliasStorage alias(*m, w->values().data());
+    invalid([&] { step({x}); }, "write_back tensors overlap");
+  }
+  {
+    AliasStorage alias(*loss, m->values().data() + 2);
+    invalid([&] { step.call_into({x}, {loss}); }, "output overlaps a write_back tensor");
+  }
+  equal_bits(values(w), hw, "rejected calls keep w");
+  equal_bits(values(m), hm, "rejected calls keep m");
+  rejects_exactly<std::logic_error>([&] { step.download_state(); }, "download without residency",
+                                    "function jit:");
+  rejects_exactly<std::logic_error>([&] { step.upload_state(); }, "upload without residency",
+                                    "function jit:");
+}
+
+// A new value can be its own tensor, an output, another new value or another
+// captured tensor. Each still reads the old state.
+void write_back_values() {
+  auto a = tensor({2}, {1, 2}), b = tensor({2}, {3, 4}), c = tensor({2}, {5, 6});
+  auto unread = tensor({2}, {7, 8});
+  auto options = cpu();
+  options.write_back = {a, b, c, unread};
+  auto step = jit([&](const TensorList &) -> TensorList {
+    auto total = a + b;
+    return {total, a, total, b, total};
+  }, options);
+  auto out = step({});
+  equal_bits(values(out[0]), {4, 6}, "output");
+  equal_bits(values(a), {1, 2}, "unchanged tensor");
+  equal_bits(values(b), {4, 6}, "new value shared with an output");
+  equal_bits(values(c), {3, 4}, "new value read from another tensor's old value");
+  equal_bits(values(unread), {4, 6}, "tensor the function does not read");
+  out = step({});
+  equal_bits(values(out[0]), {5, 8}, "second output reads the new b");
+  equal_bits(values(b), {5, 8}, "second b");
+  equal_bits(values(c), {4, 6}, "second c reads the old b");
+
+  // The new values may be all the function returns.
+  auto only = cpu();
+  only.write_back = {c};
+  auto update = jit([&](const TensorList &) -> TensorList { return {c * tensor(2.0f)}; }, only);
+  check(update({}).empty(), "no outputs");
+  equal_bits(values(c), {8, 12}, "update without outputs");
+}
+
+void write_back_rejected() {
+  auto w = tensor({2}, {1, 2}), other = tensor({2}, {3, 4});
+  auto identity = [](const TensorList &in) { return in; };
+  auto options = cpu();
+  options.write_back = {nullptr};
+  invalid([&] { jit(identity, options); }, "null write_back tensor");
+  options.write_back = {w + w};
+  invalid([&] { jit(identity, options); }, "lazy write_back tensor");
+  options.write_back = {w, other, w};
+  invalid([&] { jit(identity, options); }, "repeated write_back tensor");
+  options.write_back = {w, other};
+  auto few = jit([&](const TensorList &) -> TensorList { return {w}; }, options);
+  invalid([&] { few({}); }, "fewer results than write_back tensors");
+  auto shaped = jit([&](const TensorList &) -> TensorList { return {w, sum(other)}; }, options);
+  invalid([&] { shaped({}); }, "new value of another shape");
+  auto null = jit([&](const TensorList &) -> TensorList { return {w, nullptr}; }, options);
+  invalid([&] { null({}); }, "null new value");
+  check(few.specializations() == 0 && shaped.specializations() == 0 && null.specializations() == 0,
+        "failed traces are not cached");
+  equal_bits(values(w), {1, 2}, "rejections keep w");
+  equal_bits(values(other), {3, 4}, "rejections keep other");
+  options.resident = true;
+  options.compile.backend = Backend::LLVM;
+  invalid([&] { jit(identity, options); }, "resident needs a program");
+}
+
+// A resident function keeps its write_back tensors in the program. Calls read
+// and write only that copy; download_state() and upload_state() are the only
+// transfers, so a NaN poisoned into the host copy reaches no call.
+void resident_function() {
+  auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {2, -1, 0.5f});
+  auto options = cpu();
+  options.write_back = {w};
+  options.resident = true;
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {sum(w * in.at(0)), w - in.at(0) * tensor(0.5f)};
+  }, options);
+  step.download_state();
+  step.upload_state();
+  check(step.specializations() == 0, "state transfers before the first call trace nothing");
+  std::vector<float> state{1, 2, 3};
+  auto expect_step = [&](const std::string &name) {
+    float loss = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      volatile float product = state[i] * x->values()[i];
+      loss += product;
+      volatile float half = x->values()[i] * 0.5f;
+      state[i] -= half;
+    }
+    equal_bits(values(step({x})[0]), {loss}, name);
+  };
+  expect_step("first call uploads the host state");
+  const float nan = std::nanf("");
+  std::fill(w->values().begin(), w->values().end(), nan);
+  expect_step("a call reads the program's state, not the host's");
+  equal_bits(values(w), {nan, nan, nan}, "calls do not write the host state");
+  step.download_state();
+  equal_bits(values(w), state, "download_state publishes the state");
+
+  // upload_state discards updates not yet downloaded.
+  expect_step("an update that is never downloaded");
+  w->values()[0] = 10;
+  state = values(w);
+  step.upload_state();
+  expect_step("upload_state replaces the program's state");
+  step.download_state();
+  equal_bits(values(w), state, "the uploaded state was updated");
+
+  // A rejected upload keeps the old state usable.
+  w->shape = {1, 3};
+  w->strides = {3, 1};
+  invalid([&] { step.upload_state(); }, "upload of a reshaped tensor");
+  invalid([&] { step.download_state(); }, "download into a reshaped tensor");
+  w->shape = {3};
+  w->strides = {1};
+  expect_step("a rejected upload keeps the state");
+  invalid([&] { step({tensor({2}, {1, 1})}); }, "other input shapes");
+  check(step.specializations() == 1, "a resident function keeps one plan");
+
+  // clear() discards the state; the next call uploads the host's.
+  step.download_state();
+  state = values(w);
+  expect_step("an update clear() discards");
+  step.clear();
+  state = values(w);
+  expect_step("after clear, the host state");
+  step.download_state();
+  equal_bits(values(w), state, "download after clear");
+
+  // compile() traces and uploads without running.
+  auto eager = jit([&](const TensorList &) -> TensorList { return {w * tensor(2.0f)}; }, options);
+  eager.compile({});
+  check(eager.traces() == 1 && eager.specializations() == 1, "compile traces once");
+  const auto uploaded = values(w);
+  std::fill(w->values().begin(), w->values().end(), nan);
+  check(eager({}).empty(), "a resident update without outputs");
+  eager.download_state();
+  equal_bits(values(w), {2 * uploaded[0], 2 * uploaded[1], 2 * uploaded[2]},
+             "compile uploaded the state");
+}
+
+// LLVM and assembly keep a kernel per output and per new value. Every kernel
+// runs before any tensor is written, so new values still read the old state.
+void write_back_kernels() {
+#if defined(__x86_64__) || defined(_M_X64)
+  auto w = tensor({2}, {1, 2}), m = tensor({2}, {3, -4});
+  auto options = cpu();
+  options.compile.backend = Backend::ASM;
+  options.write_back = {w, m};
+  auto step = jit([&](const TensorList &) -> TensorList {
+    return {sum(w), w - m, m + w};
+  }, options);
+  auto out = step({});
+  equal_bits(values(out[0]), {3}, "ASM output");
+  equal_bits(values(w), {-2, 6}, "ASM new w reads old m");
+  equal_bits(values(m), {4, -2}, "ASM new m reads old w");
+  const auto *plan = step.kernels({});
+  check(plan && plan->size() == 3, "a kernel per output and per new value");
+#endif
+}
+
 // One program keeps each output's float32 rounding, reduction order and the
 // native JIT's strict arithmetic: it matches every output compiled alone.
 void program_numerics() {
@@ -550,6 +786,12 @@ int main(int argc, char **argv) {
     shared_subexpression();
     per_output_kernels();
     program_failures();
+    documented_write_back();
+    write_back();
+    write_back_values();
+    write_back_rejected();
+    resident_function();
+    write_back_kernels();
     program_numerics();
     check(fs::is_empty(config.root), "kernels clean up their artifacts");
     fs::remove_all(config.root);

@@ -224,10 +224,71 @@ kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
 they throw `std::logic_error` for other functions. Inspection does not count as a
-call for eviction. `clear()` drops every plan. Do not call one
-`CompiledFunction` concurrently.
+call for eviction. `clear()` drops every plan. `f.compile(input_shapes)`
+traces and compiles the plan for those shapes without running it. Do not call
+one `CompiledFunction` concurrently.
 [examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) runs a jitted layer on
 the available device and, with `--cuda`, times graph replay.
+
+### Updating captured tensors
+
+`FunctionOptions::write_back` lists ARRAY tensors that the function updates,
+in the spirit of `jax.jit`'s `donate_argnums`. The function returns its outputs
+followed by one new value per listed tensor, in order. A call returns only the
+outputs, then writes each new value into its tensor. A training step returns
+`{loss, new_w, ...}`:
+
+```cpp
+auto w = tensor({2, 1}, {0.5f, -1.0f});
+auto x = tensor({4, 2}, {1, 2, 3, 4, -1, 0.5f, 2, -3});
+auto y = tensor({4, 1}, {1, 0, -2, 0.5f});
+FunctionOptions options = Device::cpu();
+options.write_back = {w};
+auto step = jit([&](const TensorList &) -> TensorList {
+  auto error = matmul(x, w) - y;
+  auto loss = mean(error * error);
+  auto grad = gradients(loss, {w}).at(0);
+  return {loss, w - tensor(0.1f) * grad};
+}, options);
+float loss = step({})[0]->values()[0]; // w now holds the updated weights
+```
+
+- Every new value reads the old state. A call computes all of them before it
+  writes any, so returning `{w - m, m + w}` for `{w, m}` updates both from
+  their old values.
+- A call is all or nothing for the listed tensors. It checks every tensor
+  before it runs and writes them only after the whole program has succeeded,
+  so a failed call changes none of them. CUDA downloads the outputs and the new
+  values in one batch, so a failed copy writes neither.
+- The listed tensors must be distinct, keep the shapes they had when the
+  function was traced, and not overlap one another or an output. A new value
+  may be the tensor itself, which writes nothing, an output, another tensor's
+  new value or another captured tensor.
+- With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
+  Every kernel runs before any tensor is written, and `kernels()` lists them
+  after the outputs.
+- On CUDA, a call downloads the new values into the host tensors, and the next
+  call uploads them again. It does not compare them with their last upload,
+  as it does other inputs, because each call rewrites them.
+
+Set `FunctionOptions::resident` to keep the listed tensors in the program
+between calls instead. It needs C on the CPU or CUDA. Calls neither read nor
+write the tensors' host storage, so on CUDA the state stays on the device:
+
+| Operation | Behavior |
+|---|---|
+| First call, or `compile(input_shapes)` | Traces, compiles and uploads the tensors' host values. |
+| A call | Runs on the program's copy and keeps every new value only if the whole call succeeds. |
+| `download_state()` | Copies the program's values into the host tensors, all or nothing. |
+| `upload_state()` | Replaces the program's values with the host tensors', discarding updates not yet downloaded. After a failed upload, calls and downloads throw `std::logic_error` until an upload succeeds. |
+| `clear()` or destruction | Discards updates not yet downloaded. |
+
+The state lives in one plan, so a call with input shapes other than the first
+call's throws. Before the first call, `download_state()` and `upload_state()`
+do nothing; a function without `resident` throws `std::logic_error` from both.
+`Optimizer::compile` on C and CUDA builds a function whose `write_back` tensors
+are the optimizer's targets, and a [resident training step](resident-training.md)
+is the resident version of that function plus the optimizer's step count.
 
 ## Source generation
 
@@ -655,8 +716,10 @@ of a resident session, which uploads the new values. After a call the array
 holds the values that call used. Neither a kernel from `Kernel::compile` nor
 a `jit` replay calls `resample`.
 
-On the CPU with the C backend, the default, and on CUDA, the step compiles as
-one program. The loss, the gradients and the updates share one forward pass.
+On the CPU with the C backend, the default, and on CUDA, the step is a
+[`jit()` function](#updating-captured-tensors) that returns the loss and every
+update, written back to the optimizer's targets. It compiles as one program, so
+the loss, the gradients and the updates share one forward pass.
 On the CPU, each call runs the program on the host arrays in place, without
 copying them. With the LLVM or assembly backend, the step is a set of
 single-output kernels instead: one for the loss, one per gradient, one for the
@@ -677,16 +740,19 @@ or writes before the hook and again after it, so a step rejected for an array
 changed before the call does not run the hook. Failed built-in Adam updates
 leave parameters, moments and step count unchanged.
 `CompileOptions` apply to the whole step, so
-`optim.compile(loss, Device::cuda(0))` trains on the GPU. Each call copies
-every array the step reads to the device once, and copies back the loss and
-the updated values together. A failed copy leaves every parameter and state
-array unchanged. The CUDA program needs persistent device buffers and does not
-support tuning, so `compile` rejects `cuda.tune.enabled` and
-`cuda.reuse_device_buffers = false`.
+`optim.compile(loss, Device::cuda(0))` trains on the GPU. Each call uploads the
+parameters and optimizer state, which the previous call rewrote, and the other
+arrays the step reads [whose bytes changed](cuda.md#unchanged-inputs) since
+their last upload, so an unchanged batch stays on the device. It copies back
+the loss and the updated values together. A failed copy leaves every
+parameter and state array unchanged. The CUDA program needs persistent device
+buffers and does not support tuning, so `compile` rejects `cuda.tune.enabled`
+and `cuda.reuse_device_buffers = false`.
 
 To keep state on the device, opt into
-`nn::compile_resident(optim, loss, options)`. It keeps parameters and Adam
-moments in owned buffers, so they are not copied on every call.
+`nn::compile_resident(optim, loss, options)`. It is the same function with
+[`resident`](#updating-captured-tensors) set, so parameters and Adam moments
+stay in the program and are not copied on every call.
 Call `download_state()` to export a host checkpoint and `upload_state()` to
 restart from edited host values. Destruction discards updates since the last
 checkpoint without an implicit readback. The session excludes other steps

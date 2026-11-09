@@ -261,8 +261,10 @@ CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,m
 stages. `program` rows time the executor, and `resident` rows include uploads,
 execution, loss readback, and state commit. `function` rows cover a C or CUDA
 `jit()` call, including CUDA uploads and downloads. `step` rows cover an
-`Optimizer::compile` step call: uploads, execution, and downloads. The last
-four use their first stage's or kernel's ID and label the range. These
+`Optimizer::compile` step call: uploads, execution, and downloads. C and CUDA
+steps and resident steps run a `jit()` function, so each of their calls also
+adds a `function` row. The last four use their first stage's or kernel's ID
+and label the range. These
 durations overlap, so do not sum different kinds. CUDA Programs report aggregate executor time;
 profiling does not change graph replay or enable per-stage CUDA timing.
 One `run_batched_into()` invocation counts as one host call, regardless of its

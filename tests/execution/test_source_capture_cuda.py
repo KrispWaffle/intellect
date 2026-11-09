@@ -50,7 +50,8 @@ def main():
         profiled = run("profile", resident, "cuda")
         assert "resident training ok" in profiled.stderr and "resident CUDA replays 3" in profiled.stderr, profiled.stderr
         profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
-        assert {r["kind"] for r in profile} == {"program", "resident"}, profile
+        # A resident step runs a jit() function, which runs the program.
+        assert {r["kind"] for r in profile} == {"program", "function", "resident"}, profile
         assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile), profile
         assert all(r["kernel_id"] == inventory[0]["kernel_id"] for r in profile), profile
         refused = run("bench", resident, "cuda", code=1)
@@ -60,9 +61,9 @@ def main():
         profiled = run("profile", step, "cuda")
         assert "host training ok" in profiled.stderr, profiled.stderr
         profile = {r["kind"]: r for r in csv.DictReader(io.StringIO(profiled.stdout))}
-        assert set(profile) == {"program", "step"}, profile
+        assert set(profile) == {"program", "function", "step"}, profile
         assert all(r["calls"] == "3" and r["failures"] == "0" for r in profile.values()), profile
-        assert float(profile["step"]["total_ms"]) >= float(profile["program"]["total_ms"]), profile
+        assert float(profile["step"]["total_ms"]) >= float(profile["function"]["total_ms"]) >=             float(profile["program"]["total_ms"]), profile
         refused = run("bench", step, "cuda", code=1)
         assert "does not support CUDA Program execution" in refused.stderr and not refused.stdout
 
