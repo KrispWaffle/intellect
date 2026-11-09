@@ -70,7 +70,9 @@ add_library(intellect_core STATIC
     src/backends/webgpu/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp
+    src/support/cache_directory.cpp
     src/support/json.cpp
+    src/support/sha256.cpp
 )
 add_library(intellect::intellect ALIAS intellect_core)
 target_include_directories(intellect_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -140,7 +142,7 @@ if(INTELLECT_BUILD_CLI)
     target_link_libraries(intellect_source_capture PUBLIC intellect::intellect)
     target_link_libraries(intellect_cli_kernel PUBLIC intellect_source_capture)
 
-    add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp src/cli/hash.cpp
+    add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp
         src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
     # Only the executable carries the version: a change to the libraries would

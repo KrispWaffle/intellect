@@ -1,5 +1,5 @@
-#ifndef INTELLECT_CLI_HASH_HPP
-#define INTELLECT_CLI_HASH_HPP
+#ifndef INTELLECT_SUPPORT_SHA256_HPP
+#define INTELLECT_SUPPORT_SHA256_HPP
 
 #include <array>
 #include <cstdint>
@@ -8,7 +8,7 @@
 #include <string_view>
 
 // SHA-256 for cache keys and recorded input contents.
-namespace cli_hash {
+namespace sha256 {
 class Sha256 {
 public:
   Sha256();
@@ -26,6 +26,6 @@ private:
 
 std::string text(std::string_view data);
 std::string file(const std::filesystem::path &path); // throws on read errors
-} // namespace cli_hash
+} // namespace sha256
 
 #endif
