@@ -8,9 +8,11 @@
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -20,13 +22,14 @@
 #include <type_traits>
 
 // The numerical checks share one CUDA context: a compile without one creates
-// and destroys its own, which costs several times more than NVRTC. contexts(),
-// api() and reduction_contexts() keep standalone contexts because they test them.
+// and destroys its own, which costs several times more than NVRTC.
+static std::filesystem::path nvrtc_cache;
 static CudaJitOptions shared_options(bool reuse) {
   static const CudaContext context = CudaContext::create();
   CudaJitOptions options;
   options.reuse_device_buffers = reuse;
   options.context = context;
+  options.compile_cache_directory = nvrtc_cache;
   return options;
 }
 
@@ -1214,8 +1217,14 @@ int main(int argc,char **argv) {
       if(std::string(argv[i])=="--require") required=true;
       else if(std::string(argv[i])=="--context-only") context_only=true;
       else if(std::string(argv[i])=="--schedule-only") schedule_only=true;
+      else if(std::string(argv[i])=="--nvrtc-cache" && i+1<argc)
+        nvrtc_cache=std::filesystem::path(argv[++i])/
+            ("run-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
       else throw std::runtime_error("unknown argument: "+std::string(argv[i]));
     }
+    struct Cleanup {
+      ~Cleanup() { std::error_code ignored; if(!nvrtc_cache.empty()) std::filesystem::remove_all(nvrtc_cache,ignored); }
+    } cleanup;
     auto available=CudaJitKernel::availability();
     if(!available.available) {std::cout<<available.reason<<'\n'; return required?1:77;}
     cuda_detail::test::poison_allocations(true);
