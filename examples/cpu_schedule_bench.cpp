@@ -146,8 +146,8 @@ bool selects(const KernelPlan &plan) {
   });
 }
 // Contract shapes for CpuOutputBlock: ordinary 2D matmul or unfused
-// adjacent-axis REDUCE, nonempty output and positive K or R.
-const char *block_illegal(const StagePlan &s) {
+// adjacent-axis REDUCE of a stored operand, nonempty output and positive K or R.
+const char *block_illegal(const KernelPlan &plan, const StagePlan &s) {
   const auto &m = s.compute;
   if (fused(s) && m->op == Op::REDUCE) return "fused reduction epilogue";
   if (checked_numel(m->shape) == 0) return "empty output";
@@ -160,7 +160,11 @@ const char *block_illegal(const StagePlan &s) {
   const auto &axes = m->reduction.axes;
   for (size_t i = 1; i < axes.size(); ++i)
     if (axes[i] != axes[i - 1] + 1) return "nonadjacent reduction axes";
-  return reduction_size(m->src[0]->shape, axes) == 0 ? "empty reduction" : nullptr;
+  if (reduction_size(m->src[0]->shape, axes) == 0) return "empty reduction";
+  const bool stored = m->src[0]->op == Op::CONST ||
+                      std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                                  [&](const auto &b) { return b.source == m->src[0]; });
+  return stored ? nullptr : "fused prologue";
 }
 // Forces every legal stage to an explicit output block, then renders the plan.
 // Planner or renderer rejection of a contract-legal stage is a disagreement,
@@ -170,7 +174,7 @@ size_t force_block(GeneratedKernel &g, int width) {
   size_t blocked = 0;
   for (auto &stage : g.plan.stages) {
     if (!stage.compute) continue;
-    if (const char *illegal = block_illegal(stage)) {
+    if (const char *illegal = block_illegal(g.plan, stage)) {
       stage.reason += "; " + label + " not legal: " + illegal;
       continue;
     }
@@ -444,6 +448,11 @@ void self_test(std::string_view inject) {
   auto apart = reduction("apart", rng, {5, 6, 7}, ReduceKind::Max, {0, 2});
   auto empty = reduction("empty", rng, {0, 3}, ReduceKind::Sum, {1});
   auto zero_k = matrix("zero-k", rng, {3, 0}, {0, 4});
+  NumericCase squares{"squares", {host_random(rng, {17, 33})},
+                      [](const Tensors &t) { return sum(t[0] * t[0], {1}); },
+                      [](const Hosts &h) {
+                        return host_reduce(host_binary('*', h[0], h[0]), ReduceKind::Sum, {1}, false);
+                      }};
   const auto expect = [](const NumericCase &c, genType backend, const std::string &schedule,
                          size_t blocked, const std::string &reason) {
     auto v = variant(c, backend, schedule, true, c.ref(c.inputs));
@@ -462,6 +471,7 @@ void self_test(std::string_view inject) {
   expect(apart, genType::LLVM, "block8", 0, "block8 not legal: nonadjacent reduction axes");
   expect(empty, genType::C, "block4", 0, "block4 not legal: empty output");
   expect(zero_k, genType::LLVM, "block4", 0, "block4 not legal: zero K");
+  expect(squares, genType::C, "block8", 0, "block8 not legal: fused prologue");
   Options custom;
   custom.matmul = matmul_shape("9x21x13");
   auto cases = workloads(custom);
@@ -630,8 +640,9 @@ int main(int argc, char **argv) {
                      "                          [--work-root DIR] [--output-dir NEW_DIR]\n"
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
-                     "native JitKernel. block4/block8 force every legal stage (2D matmul or adjacent-axis REDUCE,\n"
-                     "nonempty, positive K/R) to CpuOutputBlock 4/8; other stages stay scalar with a reason.\n"
+                     "native JitKernel. block4/block8 force every legal stage (2D matmul or adjacent-axis REDUCE\n"
+                     "of a stored operand, nonempty, positive K/R) to CpuOutputBlock 4/8; other stages stay\n"
+                     "scalar with a reason.\n"
                      "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
                      "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
                      "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"

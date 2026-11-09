@@ -1185,7 +1185,9 @@ static GeneratedKernel forced_native(const NumericCase &c, const Tensors &inputs
                                      int width, size_t &forced) {
   GenerateOptions options{backend};
   options.kernel_name = "native_" + c.name + "_b" + std::to_string(width);
-  auto generated = generate(c.build(inputs), options);
+  // The inventory counts blocks over stored operands, which a fused prologue is not.
+  auto generated = kernel_detail::render_plan(unfused(generate(c.build(inputs), options).plan, backend),
+                                              options);
   forced = force_test_schedule(generated, cpu_block_schedule(width));
   return generated;
 }
