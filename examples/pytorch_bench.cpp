@@ -250,7 +250,7 @@ class PytorchBenchmark {
       write(state.options.directory / (item.name + ".f32"), item.tensor->values());
     if (state.training) return;
     state.outputs.push_back({"output", "output.f32", expression->shape});
-    state.result.resize(expression->numel, std::numeric_limits<float>::quiet_NaN());
+    state.result.resize(expression->numel(), std::numeric_limits<float>::quiet_NaN());
     state.kernel.emplace(Kernel::compile(expression, options));
     if (!state.context) return;
     // Same resident execution path as kernel_analysis: upload every binding
@@ -260,8 +260,7 @@ class PytorchBenchmark {
     for (const auto &binding : generated.bindings) {
       if (binding.role != BufferRole::Input) continue;
       state.buffers.push_back(state.context->allocate(binding.shape));
-      state.buffers.back().upload(std::span<const float>(
-          std::get<float *>(binding.input->data), binding.numel));
+      state.buffers.back().upload(binding.input->values());
       state.device_inputs.push_back({binding.argument_index, &state.buffers.back()});
     }
     state.device_output = state.context->allocate(expression->shape);

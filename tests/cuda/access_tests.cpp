@@ -298,8 +298,8 @@ static void verification() {
                              scatter(table,ids,upstream), scatter_add(table,ids,upstream)}) {
     auto k = generate(lookup,{genType::CUDA});
     const auto &last = k.launches.back();
-    check(last.output_numel == static_cast<size_t>(lookup->numel) &&
-          last.grid_x == (lookup->numel + 255) / 256 && last.block_x == 256,
+    check(last.output_numel == static_cast<size_t>(lookup->numel()) &&
+          last.grid_x == (lookup->numel() + 255) / 256 && last.block_x == 256,
           "gather and scatter launch one thread per element");
     check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter source");
     for (int mutation = 0; mutation < 2; ++mutation) {
@@ -316,8 +316,8 @@ static void verification() {
                            concat({image,slice(image,0,0,2)},0)}) {
     auto k = generate(view,{genType::CUDA});
     const auto &last = k.launches.back();
-    check(last.output_numel == static_cast<size_t>(view->numel) &&
-          last.grid_x == (view->numel + 255) / 256 && last.block_x == 256,
+    check(last.output_numel == static_cast<size_t>(view->numel()) &&
+          last.grid_x == (view->numel() + 255) / 256 && last.block_x == 256,
           "slice, pad and concat launch one thread per element");
     check(prepare_cuda_access(k,true)->verified_access(), "verified slice, pad and concat source");
   }

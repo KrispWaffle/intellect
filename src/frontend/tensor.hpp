@@ -7,7 +7,6 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <variant>
 #include <vector>
 
 enum class Op {
@@ -86,13 +85,11 @@ using Backend = genType;
 
 struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> shape;
-  std::vector<int> strides;
-  std::variant<float *, float> data;
   int id;
   std::vector<std::shared_ptr<Tensor>> src;
   Op op;
-  int numel = 1;
-  float const_value = 0; // PAD only: the value outside the source
+  // CONST: its value. PAD: the value outside the source.
+  float const_value = 0;
   ReduceSpec reduction; // REDUCE only
   // PERMUTE only
   std::vector<int> permutation;
@@ -108,30 +105,43 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // call runs, so a random input such as dropout's seed changes for every
   // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
-  // An ARRAY holding a copy of data_, which must have checked_numel(shape_)
-  // values.
-  Tensor(std::vector<int> shape_, std::vector<float> data_);
+  // An ARRAY holding values, which must have checked_numel(shape_) elements.
+  Tensor(std::vector<int> shape_, std::vector<float> values);
   // A CONST scalar.
-  Tensor(float data_);
+  Tensor(float value);
   // An op node over src with no storage; the caller sets any op metadata.
   Tensor(Op op_, std::vector<int> shape_,
          std::vector<std::shared_ptr<Tensor>> src_ = {});
 
-  // ARRAY storage, read by kernels on every run. Each call increments
-  // version, as does every other way intellect hands out writable storage
-  // (an optimizer's in-place update), so an executor that keeps inputs on a
-  // device re-uploads one only after it may have changed.
+  // checked_numel(shape), so it throws only after shape is set to an invalid
+  // one.
+  int numel() const;
+  // An ARRAY holding numel() values. False for other ops and for an ARRAY
+  // placeholder, Tensor(Op::ARRAY, shape), which allocates nothing; a
+  // zero-element placeholder is an empty array.
+  bool has_storage() const;
+  // ARRAY storage, read by kernels on every run; both throw std::logic_error
+  // unless has_storage(). The writable overload increments version, as does
+  // every other way intellect hands out writable storage (an optimizer's
+  // in-place update), so an executor that keeps inputs on a device re-uploads
+  // one only after it may have changed.
   std::span<float> values();
+  std::span<const float> values() const;
   mutable std::uint64_t version = 0;
   // Prints generate()'s source; NOOPT=TRUE disables optimization only.
   void render(genType type = genType::C);
-  // ARRAY storage is a raw owning pointer, so copies would double-free it.
+  // A Tensor is a graph node: a copy would duplicate its id.
   Tensor(const Tensor &other) = delete;
   Tensor &operator=(const Tensor &other) = delete;
 
   // Releases sole-owned sources iteratively so deep chains cannot overflow
   // the stack through nested shared_ptr destructors.
   ~Tensor();
+
+private:
+  // ARRAY only. Set once by the ARRAY constructor and never resized, so its
+  // address is fixed for the Tensor's life.
+  std::vector<float> storage;
 };
 
 // Element count of a row-major shape; throws on negative dimensions or when

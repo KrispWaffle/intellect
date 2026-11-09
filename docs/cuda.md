@@ -155,9 +155,9 @@ downloads the output, and scratch stays on the device between stages.
 With `reuse_device_buffers`, a kernel keeps a host copy of the bytes each input
 last uploaded. Each run compares every input with its copy and uploads only the
 ones that differ. Bytes decide, not tensor identity or `values()` calls, so a run
-sees every change: through `values()`, the raw `data` pointer, a span kept from
-an earlier call, a borrowed span, or `bind_input`. Rebinding to other storage
-with the same bytes uploads nothing.
+sees every change: through `values()`, a span kept from an earlier call, a
+borrowed span, or `bind_input`. Rebinding to other storage with the same bytes
+uploads nothing.
 
 Comparing reads the input and its copy, so an unchanged input costs a pass over
 host memory instead of a transfer, and a changed one costs its transfer plus a

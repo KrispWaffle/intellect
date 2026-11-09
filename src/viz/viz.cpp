@@ -141,17 +141,15 @@ std::string reduce_text(const ReduceSpec &r) {
 }
 
 std::string preview(const Tensor *t) {
-  if (!t || t->op != Op::ARRAY || !std::holds_alternative<float *>(t->data))
+  if (!t || !t->has_storage())
     return "";
-  const float *values = std::get<float *>(t->data);
-  if (!values)
-    return "";
-  int shown = std::min(t->numel, 8);
+  const auto values = t->values();
+  const int shown = std::min(static_cast<int>(values.size()), 8);
   std::string out = "values [";
   for (int i = 0; i < shown; i++)
     out += (i ? ", " : "") + float_text(values[i]);
-  if (t->numel > shown)
-    out += ", ... " + std::to_string(t->numel) + " total";
+  if (values.size() > static_cast<size_t>(shown))
+    out += ", ... " + std::to_string(values.size()) + " total";
   return out + "]";
 }
 
@@ -344,8 +342,8 @@ struct KernelRecord {
     auto make = [](const Tensor *t, std::vector<int> srcs) {
       Node node;
       node.op = op_to_str(t->op);
-      if (t->op == Op::CONST && std::holds_alternative<float>(t->data))
-        node.arg = float_text(std::get<float>(t->data));
+      if (t->op == Op::CONST)
+        node.arg = float_text(t->const_value);
       else if (t->op == Op::REDUCE)
         node.arg = reduce_text(t->reduction);
       else if (t->op == Op::PERMUTE)

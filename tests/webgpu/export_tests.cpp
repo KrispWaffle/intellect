@@ -136,6 +136,10 @@ int main() {
                                    "a runtime input outside the kernel");
     rejects<std::invalid_argument>([&] { export_webgpu(kernel, dir, {{"t", tokens}, {"t", scale}}); },
                                    "a repeated runtime input name");
+    auto unbacked = kernel;
+    for (auto &b : unbacked.bindings)
+      if (b.input == weights) b.input = std::make_shared<Tensor>(Op::ARRAY, weights->shape);
+    rejects<std::invalid_argument>([&] { export_webgpu(unbacked, dir); }, "a weight without storage");
     fs::remove_all(dir);
     std::cout << "webgpu export tests passed: " << checks << " checks\n";
     return 0;

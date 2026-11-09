@@ -54,10 +54,9 @@ bool fits_half(std::span<const float> values) {
 
 std::span<const float> values(const BufferBinding &b) {
   const auto &t = b.input;
-  if (!t || !std::holds_alternative<float *>(t->data) || t->shape != b.shape ||
-      static_cast<size_t>(t->numel) != b.numel)
+  if (!t || t->shape != b.shape || !t->has_storage())
     reject("input " + std::to_string(b.argument_index) + " has no array storage of its shape");
-  return {std::get<float *>(t->data), b.numel};
+  return t->values();
 }
 
 void write(const fs::path &path, std::string_view bytes) {

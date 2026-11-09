@@ -288,62 +288,30 @@ void rejection_recovery() {
   check(optimizer.steps() == 0, "rejected batch does not advance step");
   compare(p->values(), initial, "rejected batch keeps host state");
   x->shape = {2};
-  p->numel = 1;
-  rejects([&] { resident(); }, "changed parameter count");
+  p->shape = {1};
+  rejects([&] { resident(); }, "changed parameter shape");
   rejects([&] { resident.download_state(); }, "changed readback target");
-  p->numel = 2;
-  auto original = x->data;
-  x->data = static_cast<float *>(nullptr);
-  rejects([&] { resident(); }, "null nonempty batch storage");
-  x->data = original;
-  p->strides = {2};
-  rejects([&] { resident.upload_state(); }, "noncontiguous target upload");
-  p->strides = {1};
+  rejects([&] { resident.upload_state(); }, "changed upload target");
+  p->shape = {2};
   check(same(resident(), 11.0f), "execution recovers after malformed inputs");
   check(optimizer.steps() == 1, "only recovered step commits");
   resident.download_state();
   compare(p->values(), std::vector<float>{0.99f, 1.99f}, "recovery parameters", 1e-6f);
 }
 
-void aliases_and_identity() {
+void failed_compile_releases_lease() {
   auto p = tensor({2}, {1, 2});
   auto q = tensor({2}, {3, 4});
   nn::SGD optimizer({p, q}, 0.1f);
-  const auto keep = q->data;
-  q->data = std::get<float *>(p->data);
-  try {
-    rejects([&] { nn::compile_resident(optimizer, sum(p * q), options); },
-            "overlapping assignment targets rejected");
-  } catch (...) {
-    q->data = keep;
-    throw;
-  }
-  q->data = keep;
-  // Compile failure must release the exclusive state lease.
+  q->shape = {1};
+  rejects([&] { nn::compile_resident(optimizer, sum(p * q), options); },
+          "target without storage for its shape rejected");
+  q->shape = {2};
   auto valid = nn::compile_resident(optimizer, sum(p * q), options);
   check(same(valid(), 11.0f), "compile failure releases lease");
   valid.download_state();
   compare(p->values(), std::vector<float>{0.7f, 1.6f}, "all updates read old p");
   compare(q->values(), std::vector<float>{2.9f, 3.8f}, "all updates read old q");
-
-  // Distinct input identity still means a fresh host input when its storage
-  // happens to alias a parameter. It does not silently become resident state.
-  auto ap = tensor({2}, {1, 2}), batch = tensor({2}, {0, 0});
-  nn::SGD aliased_input_optimizer({ap}, 0.1f);
-  const auto batch_storage = batch->data;
-  batch->data = std::get<float *>(ap->data);
-  try {
-    auto step = nn::compile_resident(aliased_input_optimizer, sum(ap * batch), options);
-    check(same(step(), 5.0f), "aliased input initial host snapshot");
-    check(same(step(), 4.5f), "aliased input remains host snapshot after commit");
-    step.download_state();
-    compare(ap->values(), std::vector<float>{0.8f, 1.6f},
-            "distinct alias does not become resident parameter", 1e-6f);
-  } catch (...) {
-    batch->data = batch_storage;
-    throw;
-  }
-  batch->data = batch_storage;
 }
 
 void optimized_and_empty() {
@@ -489,7 +457,7 @@ int main(int argc, char **argv) {
     checkpoints_and_lease();
     lifetime_and_moves();
     rejection_recovery();
-    aliases_and_identity();
+    failed_compile_releases_lease();
     optimized_and_empty();
     numerical();
     unsupported();

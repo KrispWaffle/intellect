@@ -24,7 +24,7 @@ ValueId input_id(const ProgramPlan &plan, const std::shared_ptr<Tensor> &input) 
 void upload_inputs(ProgramExecutor &program) {
   for (ValueId id = 0; id < program.plan().values.size(); ++id)
     if (auto input = program.plan().values[id].input)
-      program.upload(id, {std::get<float *>(input->data), static_cast<size_t>(input->numel)});
+      program.upload(id, input->values());
 }
 std::vector<float> read(const ProgramExecutor &program, ValueId id) {
   std::vector<float> result(checked_numel(program.plan().values.at(id).shape));

@@ -24,16 +24,13 @@ const BufferBinding &input_binding(const GeneratedKernel &kernel, size_t index) 
 }
 
 const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
-  if (!t || !std::holds_alternative<float *>(t->data))
+  if (!t)
     reject("input " + std::to_string(b.argument_index) + " must have array storage");
-  if (t->shape != b.shape || t->numel < 0 || static_cast<size_t>(t->numel) != b.numel ||
-      t->strides != contiguous_strides(b.shape))
-    reject("input " + std::to_string(b.argument_index) +
-           " changed its shape, numel or contiguous strides");
-  const float *data = std::get<float *>(t->data);
-  if (!data && b.numel)
+  if (t->shape != b.shape)
+    reject("input " + std::to_string(b.argument_index) + " changed its shape");
+  if (!t->has_storage())
     reject("input " + std::to_string(b.argument_index) + " has no storage");
-  return data;
+  return t->values().data();
 }
 
 // WebGPU rejects zero-sized storage bindings and needs 4-byte multiples.
@@ -60,7 +57,6 @@ struct WebGpuKernel::Impl {
   // version. Borrowed spans have no version, so they upload on every run.
   struct Upload {
     const Tensor *tensor = nullptr;
-    const float *data = nullptr;
     std::uint64_t version = 0;
   };
   mutable std::vector<Upload> uploads;
@@ -278,9 +274,9 @@ void WebGpuKernel::run_into(std::span<float> output) const {
       const Tensor *tensor = k.input_tensor(i);
       const float *data = k.input_data(i);
       const auto &last = k.uploads[i];
-      if (tensor && last.tensor == tensor && last.data == data && last.version == tensor->version) continue;
+      if (tensor && last.tensor == tensor && last.version == tensor->version) continue;
       p.QueueWriteBuffer(state.queue.get(), k.binding_buffers[i], 0, data, b.byte_size);
-      k.uploads[i] = {tensor, data, tensor ? tensor->version : 0};
+      k.uploads[i] = {tensor, tensor ? tensor->version : 0};
     }
     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
                                     p.CommandEncoderRelease);

@@ -20,19 +20,18 @@ using program_detail::no_value;
 using program_detail::ValueId;
 
 struct Storage {
-  float *data;
+  const float *data;
   size_t bytes;
 };
 
 Storage storage(const Tensor &t, const std::string &what) {
-  if (t.op != Op::ARRAY || !std::holds_alternative<float *>(t.data))
+  if (t.op != Op::ARRAY)
     reject(what + " must be an ARRAY tensor, not a lazy " + op_to_str(t.op) +
            " expression; compile it first");
-  float *data = std::get<float *>(t.data);
-  if (t.numel < 0 || t.strides != contiguous_strides(t.shape) ||
-      (!data && t.numel))
-    reject(what + " must have contiguous storage");
-  return {data, static_cast<size_t>(t.numel) * sizeof(float)};
+  if (!t.has_storage())
+    reject(what + " has no storage");
+  const auto values = t.values();
+  return {values.data(), values.size_bytes()};
 }
 
 bool overlaps(Storage a, Storage b) {
@@ -228,7 +227,7 @@ struct CompiledFunction::Impl {
       plan.kernels.push_back(std::move(kernel));
       plan.arguments.push_back(std::move(arguments));
       if (i >= count)
-        plan.next.emplace_back(static_cast<size_t>(results[i]->numel));
+        plan.next.emplace_back(static_cast<size_t>(results[i]->numel()));
     }
     return plan;
   }
@@ -297,11 +296,11 @@ struct CompiledFunction::Impl {
         continue;
       const auto input = program.inputs[id];
       const Tensor &t = input ? *inputs[*input] : *values[id].input;
-      Storage s = storage(t, "input");
       // The plan matched the inputs' shapes; a captured tensor can change.
       if (t.shape != values[id].shape)
         reject("a captured tensor has shape " + shape_to_str(t.shape) + ", expected " +
                shape_to_str(values[id].shape));
+      Storage s = storage(t, "input");
       result.push_back({id, {s.data, s.bytes / sizeof(float)}});
     }
     return result;
@@ -322,24 +321,17 @@ struct CompiledFunction::Impl {
     for (size_t j = 0; j < options.write_back.size(); ++j) {
       const Tensor &t = *options.write_back[j];
       const std::string what = "write_back tensor " + std::to_string(j);
-      Storage s = storage(t, what);
       const auto &shape = plan.write_shapes[j];
-      if (t.shape != shape ||
-          s.bytes != static_cast<size_t>(checked_numel(shape)) * sizeof(float))
+      if (t.shape != shape)
         reject(what + " has shape " + shape_to_str(t.shape) + ", expected " +
                shape_to_str(shape));
+      Storage s = storage(t, what);
       for (Storage other : result)
         if (overlaps(s, other))
           reject(what + " overlaps another write_back tensor");
       result.push_back(s);
     }
     return result;
-  }
-
-  // A validated write_back tensor's storage, marked as changed.
-  std::span<float> writable(size_t j, Storage s) const {
-    ++options.write_back[j]->version;
-    return {s.data, s.bytes / sizeof(float)};
   }
 
   void run(Plan &plan, const TensorList &inputs, const TensorList &outputs) {
@@ -372,7 +364,7 @@ struct CompiledFunction::Impl {
       const auto uploaded = uploads(*program, inputs);
       std::vector<Storage> read;
       for (const auto &u : uploaded)
-        read.push_back({const_cast<float *>(u.data.data()), u.data.size_bytes()});
+        read.push_back({u.data.data(), u.data.size_bytes()});
       unread(read, written);
       auto &executor = program->executor;
       std::vector<program_detail::ProgramDownload> downloads, writes;
@@ -381,7 +373,7 @@ struct CompiledFunction::Impl {
       if (!options.resident)
         for (size_t j = 0; j < write_back.size(); j++)
           if (program->writes[j] != no_value)
-            writes.push_back({program->writes[j], writable(j, targets[j])});
+            writes.push_back({program->writes[j], write_back[j]->values()});
       source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
                                       program->last_id);
       if (this->program->backend == genType::C && !options.resident) {
@@ -425,7 +417,7 @@ struct CompiledFunction::Impl {
     }
     for (size_t j = 0; j < write_back.size(); j++)
       std::copy(kernels.next[j].begin(), kernels.next[j].end(),
-                writable(j, targets[j]).begin());
+                write_back[j]->values().begin());
   }
 
   void upload_state(Plan &plan) {
@@ -447,7 +439,7 @@ struct CompiledFunction::Impl {
     const auto targets = this->targets(plan);
     std::vector<program_detail::ProgramDownload> downloads;
     for (size_t j = 0; j < targets.size(); ++j)
-      downloads.push_back({program.state[j], writable(j, targets[j])});
+      downloads.push_back({program.state[j], options.write_back[j]->values()});
     // All or nothing: a failed download writes no tensor.
     program.executor.download(downloads);
   }

@@ -12,6 +12,7 @@
 #include <limits>
 #include <numeric>
 #include <sstream>
+#include <utility>
 // Atomic so threads may build tensors, as with one nn::Generator each.
 static std::atomic<int> ids = 0;
 
@@ -297,21 +298,21 @@ std::shared_ptr<Tensor> eye(int n, int m) {
   return tensor({n, m}, std::move(values));
 }
 
-Tensor::Tensor(float data_) : data(data_), id(ids++), op(Op::CONST) {}
+Tensor::Tensor(float value) : id(ids++), op(Op::CONST), const_value(value) {}
 
 Tensor::Tensor(Op op_, std::vector<int> shape_,
                std::vector<std::shared_ptr<Tensor>> src_)
-    : shape(std::move(shape_)), strides(contiguous_strides(shape)), id(ids++),
-      src(std::move(src_)), op(op_), numel(checked_numel(shape)) {}
+    : shape(std::move(shape_)), id(ids++), src(std::move(src_)), op(op_) {
+  checked_numel(shape);
+}
 
-Tensor::Tensor(std::vector<int> shape_, std::vector<float> data_)
+Tensor::Tensor(std::vector<int> shape_, std::vector<float> values)
     : Tensor(Op::ARRAY, std::move(shape_)) {
-  if (data_.size() != static_cast<size_t>(numel))
+  if (values.size() != static_cast<size_t>(numel()))
     throw std::invalid_argument("tensor of shape " + shape_to_str(shape) +
-                                " needs " + std::to_string(numel) +
-                                " values, got " + std::to_string(data_.size()));
-  data = new float[numel];
-  std::copy(data_.begin(), data_.end(), std::get<float *>(data));
+                                " needs " + std::to_string(numel()) +
+                                " values, got " + std::to_string(values.size()));
+  storage = std::move(values);
 }
 static const std::shared_ptr<Tensor> &operand(const std::shared_ptr<Tensor> &a,
                                               const char *what) {
@@ -344,14 +345,25 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
   return make_node(opcode, {lhs, rhs}, std::move(out_shape));
 }
 
-std::span<float> Tensor::values() {
+int Tensor::numel() const { return checked_numel(shape); }
+
+bool Tensor::has_storage() const {
+  return op == Op::ARRAY && storage.size() == static_cast<size_t>(numel());
+}
+
+std::span<const float> Tensor::values() const {
   if (op != Op::ARRAY)
     throw std::logic_error("values() needs an ARRAY Tensor, not " +
                            op_to_str(op));
-  if (!std::holds_alternative<float *>(data) || !std::get<float *>(data))
+  if (!has_storage())
     throw std::logic_error("values() of an ARRAY placeholder without storage");
+  return storage;
+}
+
+std::span<float> Tensor::values() {
+  std::as_const(*this).values();
   ++version;
-  return {std::get<float *>(data), static_cast<size_t>(numel)};
+  return storage;
 }
 
 void Tensor::render(genType type) {
@@ -375,8 +387,6 @@ Tensor::~Tensor() {
       t->src.clear();
     }
   }
-  if (auto *values = std::get_if<float *>(&data))
-    delete[] *values;
 }
 
 std::shared_ptr<Tensor> operator+(const std::shared_ptr<Tensor> &a,
@@ -623,7 +633,7 @@ std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float 
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> new_shape) {
   const auto &shape = operand(a, "RESHAPE")->shape;
-  const int numel = a->numel;
+  const int numel = a->numel();
   int inferred = -1;
   long long known = 1;
   for (size_t i = 0; i < new_shape.size(); i++) {
