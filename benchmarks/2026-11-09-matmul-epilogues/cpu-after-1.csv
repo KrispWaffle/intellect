@@ -1,0 +1,17 @@
+device,act,m,k,n,default_plan,baseline_plan,calls,default_ms
+c,relu,9,65,17,cpu_output_block4+fused,scalar;scalar,2597,0.00291
+c,relu,32,128,64,cpu_output_block4+fused,scalar;scalar,547,0.02038
+c,relu,64,256,512,cpu_output_block8+fused,scalar;scalar,46,0.38737
+c,relu,256,256,256,cpu_output_block4+fused,scalar;scalar,27,0.66309
+c,gelu,64,256,512,cpu_output_block8+fused,scalar;scalar,44,0.42227
+c,bias,64,256,512,cpu_output_block8+fused,scalar;scalar,56,0.38269
+c,none,64,256,512,cpu_output_block8,scalar,53,0.37235
+c,none,256,256,256,cpu_output_block4,scalar,21,0.74146
+llvm,relu,9,65,17,cpu_output_block4+fused,scalar;scalar,5000,0.00406
+llvm,relu,32,128,64,cpu_output_block8+fused,scalar;scalar,934,0.03044
+llvm,relu,64,256,512,cpu_output_block8+fused,scalar;scalar,15,1.31794
+llvm,relu,256,256,256,cpu_output_block8+fused,scalar;scalar,8,1.89875
+llvm,gelu,64,256,512,cpu_output_block8+fused,scalar;scalar,11,1.74052
+llvm,bias,64,256,512,cpu_output_block8+fused,scalar;scalar,14,1.29521
+llvm,none,64,256,512,cpu_output_block8,scalar,14,1.29485
+llvm,none,256,256,256,cpu_output_block8,scalar,10,1.83193

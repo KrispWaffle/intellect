@@ -195,6 +195,31 @@ matches `Baseline` bit for bit. The CUDA tile and the C and LLVM output blocks
 apply it to each finished accumulator. Non-leaf matmul operands remain
 materialized. A fused stage removes one launch and one scratch buffer.
 
+Fusing replaced, on C and LLVM, a measured policy that left an eligible block's
+bias add in a separate stage. Against the build before this change, with the
+builds alternated five times and every output compared bit for bit with
+`Baseline`, medians on a Ryzen 7 7800X3D (clang 23, whole `run_into` calls) and
+an RTX 5070 (GPU events):
+
+| Backend | M x K x N | Epilogue | Before (ms) | Fused (ms) | Speedup |
+|---|---|---|---:|---:|---:|
+| C, block4 | 32x128x64 | `relu(m + b)` | 0.0297 | 0.0204 | 1.46x |
+| C, block4 | 256x256x256 | `relu(m + b)` | 0.759 | 0.663 | 1.15x |
+| C, block8 | 64x256x512 | `gelu(m + b)` | 0.437 | 0.409 | 1.07x |
+| LLVM, block8 | 32x128x64 | `relu(m + b)` | 0.0363 | 0.0304 | 1.19x |
+| LLVM, block8 | 256x256x256 | `relu(m + b)` | 2.35 | 1.90 | 1.24x |
+| LLVM, block8 | 64x256x512 | `gelu(m + b)` | 1.69 | 1.67 | 1.01x |
+| CUDA, scalar | 256x256x256 | `relu(m + b)` | 0.0270 | 0.0247 | 1.09x |
+| CUDA, 64x64 tile | 1024x1024x4096 | `relu(m + b)` | 1.163 | 1.107 | 1.05x |
+| CUDA, 64x64 tile | 1024x1024x1024 | `m + b`, unchanged plan | 0.308 | 0.312 | 0.99x |
+
+An LLVM block's lanes take consecutive columns of one row whenever the block
+width divides the row, and the renderer states that so clang vectorizes their
+loads. Without it, fusing made LLVM block8 stages 1.6x slower; with it, an
+unfused LLVM block8 matmul at 256x256x256 also went from 2.38 ms to 1.86 ms.
+The program and each run's results are in
+[benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
+
 ## Reduction prologues
 
 `Default` and `Fast` can evaluate a single-consumer elementwise reduction input
@@ -496,7 +521,8 @@ The sweep compared forced schedules on an earlier PR head. It did not time
 this automatic policy implementation or establish exact crossover boundaries
 on other machines. See the [CPU calibration evidence](benchmarks.md#cpu-matmul-calibration-on-lyrica)
 for the measured scope, bias comparisons, and noise limits. Those bias
-comparisons predate fused blocks.
+comparisons predate fused blocks; [matmul epilogues](#matmul-epilogues)
+measures fused blocks against a block and a separate stage.
 
 ## Explicit CPU output blocks
 

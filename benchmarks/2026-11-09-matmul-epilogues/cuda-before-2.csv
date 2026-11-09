@@ -1,0 +1,7 @@
+device,act,m,k,n,default_plan,baseline_plan,calls,default_ms
+cuda,relu,256,256,256,scalar+fused;scalar,scalar;scalar,232,0.02819
+cuda,relu,512,512,512,cuda_matmul64+fused;scalar,scalar;scalar,340,0.06108
+cuda,relu,1024,1024,1024,cuda_matmul64+fused;scalar,scalar;scalar,70,0.31545
+cuda,relu,1024,1024,4096,cuda_matmul64+fused;scalar,scalar;scalar,19,1.17082
+cuda,gelu,1024,1024,1024,cuda_matmul64+fused;scalar,scalar;scalar,69,0.31956
+cuda,bias,1024,1024,1024,cuda_matmul64+fused,scalar;scalar,69,0.30915
