@@ -133,7 +133,7 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
 void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   std::string id = std::to_string(u.id);
-  std::string res = "%v" + id;
+  std::string res = "%v" + id + lane_suffix;
 
   switch (u.op) {
     case Op::DEFINE_GLOBAL:
@@ -205,7 +205,7 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::LOAD:
     case Op::STORE: {
-      std::string ptr = "%p" + id;
+      std::string ptr = "%p" + id + lane_suffix;
       emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
            ", i64 " + get_val(*u.src[1]));
       if (u.op == Op::LOAD) {
@@ -399,7 +399,6 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     a_strides = a_view.strides;
     b_strides = b_view.strides;
   }
-  const std::string dest = "%" + param_name(info, stage.destination_buffer);
   const std::string inner = std::to_string(layout.inner);
 
   emit("br label %" + tag + ".outer");
@@ -477,17 +476,17 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit("br label %" + tag + ".done");
   }
   emit_label(tag + ".done");
+  // Each lane finishes as the scalar lowering does after its reduction loop,
+  // under its own value names.
+  const auto store = store_steps(lin, spec);
   for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j), value = results[j];
-    if (kind == ReduceKind::Mean) {
-      value = p + "m" + l;
-      emit(value + " = fdiv float " + results[j] + ", " +
-           float_constant(static_cast<float>(layout.extent)));
-    }
-    emit(p + "w" + l + " = getelementptr inbounds float, ptr " + dest +
-         ", i64 " + outs[j]);
-    emit("store float " + value + ", ptr " + p + "w" + l + ", align 4");
+    lane_suffix = ".l" + std::to_string(j);
+    val_map[store.loop->id] = outs[j];
+    val_map[store.acc->id] = results[j];
+    for (const auto &u : store.steps)
+      emit_op(info, *u, 0);
   }
+  lane_suffix.clear();
   emit(p + "q.next = add nuw nsw i64 " + p + "q, " + std::to_string(width));
   emit("br label %" + tag + ".outer");
   emit_label(tag + ".exit");

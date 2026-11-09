@@ -303,8 +303,8 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
     for (int j = 0; j < 1; j++) {
       const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;
       if (row >= 2ull || col >= 4ull) continue;
-      const unsigned long long index = (batch * 2ull + row) * 4ull + col;
-      output[index] = acc[i][j];
+      const int o = (int)((batch * 2ull + row) * 4ull + col);
+      output[o] = acc[i][j];
     }
 }
 )CUDA"};

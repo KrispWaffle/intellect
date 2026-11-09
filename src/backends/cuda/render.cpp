@@ -114,6 +114,85 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   }
 }
 
+std::string int_literal(int value) {
+  return value == INT_MIN ? std::string("(-2147483647 - 1)") : std::to_string(value);
+}
+
+std::string literal(const IOp &constant) {
+  return constant.dtype == Dtype::FLOAT ? float_literal(std::get<float>(constant.arg))
+                                        : int_literal(std::get<int>(constant.arg));
+}
+
+using Names = std::unordered_map<int, std::string>;
+
+Names bind_externals(const Linearizer &lin, const KernelInfo &info,
+                     const StageDescriptor &stage) {
+  Names names;
+  for (const auto &u : lin.iops)
+    if (u->op == Op::DEFINE_GLOBAL)
+      names[u->id] = param_name(info, std::get<int>(u->arg));
+  for (const auto &u : stage.external_dependencies)
+    if (u->op == Op::CONST)
+      names[u->id] = literal(*u);
+  return names;
+}
+
+template <class Emit>
+void emit_instruction(const IOp &u, Names &names, Emit &emit) {
+  auto val = [&](const IOpPtr &s) -> const std::string & { return names.at(s->id); };
+  const std::string name = "v" + std::to_string(u.id);
+  switch (u.op) {
+  case Op::CONST:
+    names[u.id] = literal(u);
+    return;
+  case Op::IADD:
+  case Op::IMUL:
+  case Op::IDIV:
+  case Op::IREM: {
+    const char *symbol = u.op == Op::IADD   ? " + "
+                         : u.op == Op::IMUL ? " * "
+                         : u.op == Op::IDIV ? " / " : " % ";
+    emit("int ", name, " = ", val(u.src[0]), symbol, val(u.src[1]), ";");
+    break;
+  }
+  case Op::INDEX: {
+    const std::string &x = val(u.src[0]);
+    emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
+         float_literal(static_cast<float>(std::get<int>(u.arg))), ") ? __float2int_rz(", x,
+         ") : 0;");
+    break;
+  }
+  case Op::ITOF:
+    emit("float ", name, " = __int2float_rn(", val(u.src[0]), ");");
+    break;
+  case Op::LOAD:
+    emit("float ", name, " = ", val(u.src[0]), "[", val(u.src[1]), "];");
+    break;
+  case Op::STORE:
+    emit(val(u.src[0]), "[", val(u.src[1]), "] = ", val(u.src[2]), ";");
+    return;
+  case Op::DEFINE_ACC:
+  case Op::READ_ACC:
+    emit("float ", name, " = ", val(u.src[0]), ";");
+    break;
+  case Op::WRITE_ACC:
+    emit(val(u.src[0]), " = ", val(u.src[1]), ";");
+    return;
+  case Op::RAND:
+    for (const auto &line : rand_hash(name + "_h", val(u.src[0]), val(u.src[1]), u))
+      emit(line);
+    emit("float ", name, " = ", rand_value(name + "_h"), ";");
+    break;
+  default: {
+    std::vector<std::string> args;
+    for (const auto &operand : u.src)
+      args.push_back(val(operand));
+    emit("float ", name, " = ", elementwise_expression(u, args), ";");
+  }
+  }
+  names[u.id] = name;
+}
+
 void parameters(const KernelInfo &info, CudaText &out) {
   // The kernel ABI keeps inputs disjoint from writable storage. Read-only
   // inputs may alias each other; scratch slots may be reused across stages.
@@ -290,7 +369,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
                    const std::string &entry_name, CudaText &out,
                    const StageSchedule &schedule = {}) {
-  std::unordered_map<int, std::string> val_map;
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
     if (indent_level > std::numeric_limits<size_t>::max() / 2)
@@ -298,19 +376,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     out.spaces(indent_level * 2);
     (out << ... << parts);
     out << "\n";
-  };
-
-  auto int_literal = [](int value) {
-    return value == INT_MIN ? std::string("(-2147483647 - 1)")
-                            : std::to_string(value);
-  };
-  auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
-  auto constant = [&](const IOpPtr &u) {
-    if (u->dtype == Dtype::FLOAT) {
-      val_map[u->id] = float_literal(std::get<float>(u->arg));
-    } else {
-      val_map[u->id] = int_literal(std::get<int>(u->arg));
-    }
   };
 
   const bool tree = schedule.kind == ScheduleKind::CudaTreeReduction;
@@ -360,23 +425,14 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   emit("if (tid >= ", stage.output_numel, "ull) return;");
   if (staged && r.loopless())
     emit("if (threadIdx.x != 0u) return;");
-  for (auto &u : lin.iops) {
-    if (u->op == Op::DEFINE_GLOBAL)
-      val_map[u->id] = param_name(info, std::get<int>(u->arg));
-  }
-  for (auto &u : stage.external_dependencies) {
-    if (u->op == Op::CONST)
-      constant(u);
-  }
+  Names val_map = bind_externals(lin, info, stage);
+  auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
 
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
     std::string id = std::to_string(u->id);
     std::string name = "v" + id;
     switch (u->op) {
-    case Op::CONST:
-      constant(u);
-      break;
     case Op::LOOP: {
       std::string index = "i" + id;
       val_map[u->id] = index;
@@ -419,33 +475,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("if (lane != 0u) return;");
       }
       break;
-    case Op::IADD:
-    case Op::IMUL:
-    case Op::IDIV:
-    case Op::IREM: {
-      const char *symbol = u->op == Op::IADD ? " + "
-                           : u->op == Op::IMUL ? " * "
-                           : u->op == Op::IDIV ? " / " : " % ";
-      emit("int ", name, " = ", val(u->src[0]), symbol, val(u->src[1]), ";");
-      val_map[u->id] = name;
-      break;
-    }
-    case Op::INDEX: {
-      const std::string &x = val(u->src[0]);
-      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
-           float_literal(static_cast<float>(std::get<int>(u->arg))), ") ? __float2int_rz(", x,
-           ") : 0;");
-      val_map[u->id] = name;
-      break;
-    }
-    case Op::ITOF:
-      emit("float ", name, " = __int2float_rn(", val(u->src[0]), ");");
-      val_map[u->id] = name;
-      break;
-    case Op::LOAD:
-      emit("float ", name, " = ", val(u->src[0]), "[", val(u->src[1]), "];");
-      val_map[u->id] = name;
-      break;
     case Op::STORE:
       // After the combine only lane 0 holds the whole reduction.
       emit(tree ? "if (lane == 0u) " : "", val(u->src[0]), "[", val(u->src[1]),
@@ -453,8 +482,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
-      emit("float ", name, " = ", val(u->src[0]), ";");
-      val_map[u->id] = name;
+      emit_instruction(*u, val_map, emit);
       if (tree && u == r.acc && tree_op != Op::ADD) {
         // Every lane seeds with step 0; repeating it cannot change a min/max.
         at = name + "_at";
@@ -462,9 +490,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       }
       break;
     case Op::WRITE_ACC:
-      if (staged && u->src[0] == r.acc)
-        break;
-      emit(val(u->src[0]), " = ", val(u->src[1]), ";");
+      if (!staged || u->src[0] != r.acc)
+        emit_instruction(*u, val_map, emit);
       break;
     case Op::ADD:
     case Op::MINIMUM:
@@ -482,34 +509,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         val_map[u->id] = name;
         break;
       }
-      [[fallthrough]];
-    case Op::CMPLT:
-    case Op::CMPEQ:
-    case Op::WHERE:
-    case Op::EXP:
-    case Op::LOG:
-    case Op::SQRT:
-    case Op::ABS:
-    case Op::TANH:
-    case Op::ERF:
-    case Op::POW:
-    case Op::SIN:
-    case Op::COS:
-    case Op::SUB:
-    case Op::MUL:
-    case Op::DIV: {
-      std::vector<std::string> args;
-      for (const auto &operand : u->src)
-        args.push_back(val(operand));
-      emit("float ", name, " = ", elementwise_expression(*u, args), ";");
-      val_map[u->id] = name;
-      break;
-    }
-    case Op::RAND:
-      for (const auto &line : rand_hash(name + "_h", val(u->src[0]), val(u->src[1]), *u))
-        emit(line);
-      emit("float ", name, " = ", rand_value(name + "_h"), ";");
-      val_map[u->id] = name;
+      emit_instruction(*u, val_map, emit);
       break;
     case Op::DEFINE_GLOBAL:
     case Op::BUFFER:
@@ -526,6 +526,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::SLICE:
     case Op::PAD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
+    default:
+      emit_instruction(*u, val_map, emit);
     }
   }
   indent_level = 0;
@@ -551,21 +553,9 @@ void batch_base(const std::vector<int> &shape, const std::vector<int> &strides,
           << "ull) % " << output[d + lead] << "ull) * " << strides[d] << "ull";
 }
 
-void broadcast_offset(const std::vector<int> &shape,
-                      const std::vector<int> &output, CudaText &out) {
-  auto strides = contiguous_strides(shape);
-  auto out_strides = contiguous_strides(output);
-  size_t lead = output.size() - shape.size();
-  out << "0ull";
-  for (size_t d = 0; d < shape.size(); d++)
-    if (shape[d] != 1)
-      out << " + ((index / " << out_strides[d + lead]
-          << "ull) % " << output[d + lead] << "ull) * " << strides[d] << "ull";
-}
-
 void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
                   const StagePlan &stage, const KernelLaunch &launch,
-                  CudaText &out) {
+                  const Linearizer &lin, const StageDescriptor &scalar, CudaText &out) {
   const auto &compute = stage.compute;
   const auto &as = compute->src[0]->shape, &bs = compute->src[1]->shape;
   const auto &shape = stage.value->shape;
@@ -669,27 +659,21 @@ void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
       << "    for (int j = 0; j < " << r << "; j++) {\n"
       << "      const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;\n"
       << "      if (row >= " << m << "ull || col >= " << n << "ull) continue;\n"
-      << "      const unsigned long long index = (batch * " << m << "ull + row) * "
-      << n << "ull + col;\n";
-  if (stage.value != compute) {
-    bool left = stage.value->src[0] != compute;
-    const auto &bias = stage.value->src[left ? 0 : 1];
-    auto bias_value = [&] {
-      if (bias->op == Op::CONST) {
-        out << float_literal(std::get<float>(bias->arg));
-      } else {
-        out << name(buffer_index(plan, bias)) << "[";
-        broadcast_offset(bias->shape, shape, out);
-        out << "]";
-      }
-    };
-    out << "      acc[i][j] = __fadd_rn(";
-    if (left) bias_value(); else out << "acc[i][j]";
-    out << ", ";
-    if (left) out << "acc[i][j]"; else bias_value();
-    out << ");\n";
-  }
-  out << "      " << name(stage.destination_buffer) << "[index] = acc[i][j];\n    }\n}\n";
+      << "      const int o = (int)((batch * " << m << "ull + row) * " << n << "ull + col);\n";
+  // Each output finishes as the scalar lowering of the stage does after its K
+  // loop, with that loop's sum in acc[i][j] and its flat index in o.
+  const auto store = store_steps(lin, scalar);
+  Names names = bind_externals(lin, info, scalar);
+  names[store.loop->id] = "o";
+  names[store.acc->id] = "acc[i][j]";
+  auto emit = [&](const auto &...parts) {
+    out << "      ";
+    (out << ... << parts);
+    out << "\n";
+  };
+  for (const auto &u : store.steps)
+    emit_instruction(*u, names, emit);
+  out << "    }\n}\n";
 }
 
 // Loads a 32x32 tile of 32 outputs x 32 consecutive terms; each owner keeps
@@ -1081,7 +1065,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       throw std::overflow_error("CUDA stage grid exceeds uint32 range");
     launch.grid_x = static_cast<uint32_t>(grid);
     if (s.kind == ScheduleKind::CudaMatmul)
-      tiled_stage(plan, info, stage, launch, text);
+      tiled_stage(plan, info, stage, launch, lin, scalar, text);
     else if (group)
       row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (layout && layout->kernel == CudaReductionKernel::Tile)

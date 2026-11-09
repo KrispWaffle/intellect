@@ -1061,6 +1061,48 @@ void Linearizer::lower(const KernelPlan &plan,
   lowered_plan = plan;
 }
 
+StoreSteps store_steps(const Linearizer &lin, const StageDescriptor &stage) {
+  if (stage.loops.size() != 1 || stage.instruction_end - stage.instruction_begin < 3)
+    throw std::logic_error("store steps need a stage with one LOOP");
+  StoreSteps result{stage.loops.front(), nullptr, {}};
+  std::unordered_map<const IOp *, int> depth;
+  int level = -1;
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+    const IOp *u = lin.iops[pos].get();
+    level -= u->op == Op::ENDLOOP;
+    depth[u] = level;
+    level += u->op == Op::LOOP;
+  }
+  const IOpPtr &store = lin.iops[stage.instruction_end - 2];
+  if (store->op != Op::STORE || depth.at(store.get()) != 0)
+    throw std::logic_error("store steps need the stage STORE last in its LOOP");
+  std::unordered_set<const IOp *> seen;
+  std::vector<IOpPtr> pending{store};
+  while (!pending.empty()) {
+    IOpPtr u = std::move(pending.back());
+    pending.pop_back();
+    if (u == result.loop || !depth.count(u.get()) || !seen.insert(u.get()).second)
+      continue;
+    if (depth.at(u.get()) != 0 || u->op == Op::LOOP || u->op == Op::ENDLOOP ||
+        u->op == Op::DEFINE_ACC || u->op == Op::WRITE_ACC)
+      throw std::logic_error("stage STORE reads its accumulation loop");
+    if (u->op == Op::READ_ACC) {
+      if (result.acc)
+        throw std::logic_error("stage STORE reads more than one accumulator");
+      result.acc = u;
+      continue;
+    }
+    result.steps.push_back(u);
+    for (const auto &s : u->src)
+      pending.push_back(s);
+  }
+  if (!result.acc)
+    throw std::logic_error("stage STORE reads no accumulator");
+  std::sort(result.steps.begin(), result.steps.end(),
+            [](const IOpPtr &a, const IOpPtr &b) { return a->id < b->id; });
+  return result;
+}
+
 std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
                                               const Linearizer &lin) {
   const auto &original = lin.lowered_plan;

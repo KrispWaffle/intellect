@@ -1120,7 +1120,7 @@ static void tile_negative_controls() {
                               "for (int p = valid - 1; p >= 0; p--)"},
     {"schedule_tile_17", "p < valid;", "p < valid - 1;"},
     {"schedule_subnormal", "__fmul_rn(a[i], b[j])", "test_ftz(__fmul_rn(a[i], b[j]))"},
-    {"schedule_bias_1_right", "acc[i][j] = __fadd_rn(acc[i][j], buf", "acc[i][j] = __fsub_rn(acc[i][j], buf"},
+    {"schedule_bias_1_right", "= __fadd_rn(acc[i][j], v", "= __fsub_rn(acc[i][j], v"},
   };
   for (int tile : {16, 64}) for (const auto &mutation : mutants) {
     bool found = false;

@@ -53,7 +53,7 @@ private:
                   const StageDescriptor &spec, const StagePlan *plan);
   void emit_op(const KernelInfo &info, const IOp &u);
   void emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                   const StagePlan &stage);
+                   const StagePlan &stage, const StageDescriptor &spec);
 
   friend CCode generate_c(const KernelPlan &, const std::string &);
 };

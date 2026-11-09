@@ -371,6 +371,63 @@ static void lowering_helpers() {
   check(lowered_stages(empty, lin).empty(), "empty lowering reconstructed");
 }
 
+// The tile and CPU block renderers finish each output with these steps, so they
+// must be exactly what the scalar STORE needs after the accumulation loop.
+static void store_step_slices() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan_of = [&](const TensorPtr &output, genType backend, ScheduleMode mode) {
+    return plan_stages(graph.lower(output), backend, mode);
+  };
+  auto steps_of = [](const KernelPlan &plan) {
+    Linearizer lin;
+    lin.linearize(plan);
+    return store_steps(lin, lin.stage_specs.back());
+  };
+  auto ops = [](const StoreSteps &s) {
+    std::vector<Op> result;
+    for (const auto &u : s.steps) result.push_back(u->op);
+    return result;
+  };
+  auto unfused = steps_of(plan_of(matmul(t({9, 5}), t({5, 7})), genType::C, ScheduleMode::Default));
+  check(ops(unfused) == std::vector<Op>{Op::STORE} && unfused.acc->op == Op::READ_ACC &&
+        unfused.steps[0]->src[1] == unfused.loop && unfused.steps[0]->src[2] == unfused.acc,
+        "an unfused matmul stores its accumulator at the loop index");
+  auto mean_steps = steps_of(plan_of(mean(t({4, 37}), {1}), genType::C, ScheduleMode::Baseline));
+  check(ops(mean_steps) == std::vector<Op>{Op::CONST, Op::DIV, Op::STORE} &&
+        std::get<float>(mean_steps.steps[0]->arg) == 37.0f &&
+        mean_steps.steps[1]->src[0] == mean_steps.acc, "a mean divides its sum by its constant count");
+  auto biased = plan_of(matmul(t({9, 5}), t({5, 33})) + t({33}), genType::ASM, ScheduleMode::Default);
+  auto bias = steps_of(biased);
+  check(biased.stages.size() == 1 && biased.stages[0].compute != biased.stages[0].value,
+        "matmul bias fixture is fused");
+  const auto add = std::find_if(bias.steps.begin(), bias.steps.end(),
+                                [](const IOpPtr &u) { return u->op == Op::ADD; });
+  check(add != bias.steps.end() && (*add)->src[0] == bias.acc && (*add)->src[1]->op == Op::LOAD &&
+        bias.steps.back()->op == Op::STORE && bias.steps.back()->src[2] == *add &&
+        std::none_of(bias.steps.begin(), bias.steps.end(),
+                     [](const IOpPtr &u) { return u->op == Op::MUL; }),
+        "a fused bias loads and adds after the K loop and never re-enters it");
+  auto rooted = plan_of(sqrt(mean(t({3, 37}), {1}, true) + tensor(0.25f)), genType::ASM,
+                        ScheduleMode::Default);
+  auto root_steps = steps_of(rooted);
+  check(rooted.stages[0].compute != rooted.stages[0].value &&
+        ops(root_steps) == std::vector<Op>{Op::CONST, Op::DIV, Op::CONST, Op::ADD, Op::SQRT, Op::STORE},
+        "a reduction epilogue follows its mean in operand order");
+  auto split = plan_of(sum(t({3, 37}), {1}), genType::C, ScheduleMode::Baseline);
+  split.stages[0].schedule = {ScheduleKind::CpuSplitSum};
+  Linearizer lanes;
+  lanes.linearize(split);
+  rejects_as<std::logic_error>([&] { store_steps(lanes, lanes.stage_specs[0]); },
+                               "a split sum has more than one accumulator");
+  Linearizer elementwise;
+  elementwise.linearize(plan_of(t({6, 7}) * tensor(2.0f), genType::C, ScheduleMode::Default));
+  rejects_as<std::logic_error>([&] { store_steps(elementwise, elementwise.stage_specs[0]); },
+                               "an elementwise stage has no accumulator");
+}
+
 static const StageSchedule strict_candidates[] = {
   cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32),
   cuda_staged_schedule()};
@@ -1057,7 +1114,7 @@ static const NativeMutant native_mutants[] = {
   {"strict_min_specials_suffix", genType::C, 4, [](std::string &s) {
      return replace_once(s, "s2 = (s2 < v2 ||", "s2 = (s2 <= v2 ||"); }},
   {"strict_mean_suffix_keepdims", genType::C, 8, [](std::string &s) {
-     return replace_once(s, " / 37.0f;", " / 36.0f;"); }},
+     return replace_once(s, " = 37.0f;", " = 36.0f;"); }},
   {"strict_max_specials_suffix", genType::LLVM, 8, [](std::string &s) {
      return rewrite_llvm_line(s, "n3.pick = or i1 ", [](const std::string &p, const std::string &) {
        return p + "n3.pick = or i1 " + p + "n3.lt, false"; }); }},
@@ -1901,6 +1958,7 @@ int main(int argc, char **argv) {
       invalid_plans();
       layout_helpers();
       lowering_helpers();
+      store_step_slices();
       strict_legality();
       strict_tampering();
       reduction_launch_policy();
