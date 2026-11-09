@@ -519,8 +519,9 @@ fixtures, and fails unless every registered test runs in exactly one group
 and every group belongs to exactly one shard. `tools.ci_groups` also checks
 that the workflow matrix lists each shard in `SHARDS`.
 The configuration step runs this check, so a newly added suite cannot silently
-lose CI coverage. The filters target the CPU-only CI presets; a configuration
-with examples or CUDA hardware tests may need different groups. Later groups
+lose CI coverage. The filters also cover the `debug` preset, whose examples
+run in the execution group unless another of their labels places them; a
+configuration with CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
