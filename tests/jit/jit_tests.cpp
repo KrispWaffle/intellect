@@ -156,7 +156,14 @@ std::vector<ParallelCase> parallel_cases() {
 void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   const auto log = root / "stage-log.txt";
   const unsigned default_threads = cpu_threads();
-  for (const auto &c : parallel_cases()) {
+  const auto cases = parallel_cases();
+  // References for plans that split long sums, as Default and Fast do.
+  const auto split_cases = [] {
+    HostSplitSums split;
+    return parallel_cases();
+  }();
+  for (size_t n = 0; n < cases.size(); ++n) {
+    const auto &c = cases[n];
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
       GenerateOptions go;
       go.schedule = mode;
@@ -167,10 +174,13 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
       const auto serial = run_poisoned(k, tag + " on one thread");
       set_cpu_threads(8);
       equal(run_poisoned(k, tag + " on eight threads"), serial);
-      if (c.reference) {
-        check(c.reference->values.size() == serial.size(), tag + ": reference size");
+      const bool split = std::any_of(g.plan.stages.begin(), g.plan.stages.end(), [](const auto &s) {
+        return s.schedule.kind == ScheduleKind::CpuSplitSum;
+      });
+      if (const auto &reference = split ? split_cases[n].reference : c.reference) {
+        check(reference->values.size() == serial.size(), tag + ": reference size");
         for (size_t i = 0; i < serial.size(); ++i)
-          check(host_matches(serial[i], c.reference->values[i], c.tolerance),
+          check(host_matches(serial[i], reference->values[i], c.tolerance),
                 tag + ": host reference at " + std::to_string(i));
       }
       if (mode != ScheduleMode::Default) continue;

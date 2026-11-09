@@ -113,7 +113,8 @@ void parity(bool adam) {
 
 void scheduled_training(ScheduleMode schedule, bool adam) {
   // Both the scalar loss and each broadcast parameter gradient reduce at least
-  // 32 terms, so Fast exercises tree reductions in forward and backward work.
+  // 32 terms, so CUDA Fast exercises tree reductions and CPU Default and Fast
+  // split sums in forward and backward work.
   constexpr int rows = 33, columns = 65;
   auto x = zeros({rows, columns}), target = zeros({rows, columns});
   auto p = zeros({columns}), q = zeros({columns});
@@ -141,7 +142,8 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   baseline.graph.reset();
   auto expected = reference->compile(reference_loss, baseline);
   auto actual = nn::compile_resident(*optimizer, loss, selected);
-  const float tolerance = cuda && schedule == ScheduleMode::Fast ? 2e-5f : 0;
+  const bool reassociates = cuda ? schedule == ScheduleMode::Fast : schedule != ScheduleMode::Baseline;
+  const float tolerance = reassociates ? 2e-5f : 0;
   const auto initial = copy(p);
   for (int step = 0; step < 4; ++step) {
     x->values()[0] = 0.125f * static_cast<float>(step + 1);

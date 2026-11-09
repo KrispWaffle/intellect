@@ -125,7 +125,7 @@ private:
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global, std::vector<int> stage_cuts);
-  IOpPtr emit_reduce(const IOpPtr &node);
+  IOpPtr emit_reduce(const IOpPtr &node, int lanes = 1);
   IOpPtr emit_matmul(const IOpPtr &node);
   IOpPtr emit_gather(const IOpPtr &node);
   IOpPtr emit_scatter(const IOpPtr &node);

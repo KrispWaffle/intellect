@@ -296,7 +296,9 @@ that the helpers reject bad registrations and set the documented properties.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
   through the native JIT with input rebinding and source mutants.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
-  under the default schedule.
+  under the default schedule. A C or LLVM kernel that
+  [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
+  a reference that adds in the same order, and the split kernels are counted.
 - `execution`, `execution.cli`: the `Kernel` API on CPU backends, and the CLI's
   device options. `execution.function`: the function JIT's tracing, replay,
   specialization and eviction, outputs and rejected calls on the CPU, and

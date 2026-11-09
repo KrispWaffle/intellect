@@ -664,9 +664,14 @@ inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedul
 
 inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend, ScheduleMode mode) {
   const auto &c = stage.compute;
-  if (backend != genType::CUDA || mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
+  if (mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
     return false;
   auto kind = c->reduction.kind;
+  if (stage.schedule.kind == ScheduleKind::CpuSplitSum)
+    return (backend == genType::C || backend == genType::LLVM) &&
+           (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
+  if (backend != genType::CUDA)
+    return false;
   if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)
     return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
   const bool one = checked_numel(stage.value->shape) == 1;

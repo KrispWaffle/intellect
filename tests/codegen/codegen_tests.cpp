@@ -127,6 +127,30 @@ static std::vector<NumericCase> all_numeric_cases() {
   return cases;
 }
 
+static bool has_split_sum(const KernelPlan &plan) {
+  return std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
+    return stage.schedule.kind == ScheduleKind::CpuSplitSum;
+  });
+}
+
+// A case's host reference with sequential sums, and with the split sums that
+// Default gives C and LLVM; a kernel's plan says which one it computes.
+struct References {
+  HostTensor sequential, split;
+  const HostTensor &of(const KernelPlan &plan) const {
+    return has_split_sum(plan) ? split : sequential;
+  }
+};
+
+static References case_references(const NumericCase &c) {
+  References result{c.ref(c.inputs), {}};
+  if (test_schedule != ScheduleMode::Baseline) {
+    HostSplitSums split;
+    result.split = c.ref(c.inputs);
+  }
+  return result;
+}
+
 static GenerateOptions options_for(genType backend, const std::string &name,
                                    bool optimize = true,
                                    X86ABI abi = native_x86_abi) {
@@ -142,7 +166,8 @@ static GenerateOptions options_for(genType backend, const std::string &name,
 // ---------------------------------------------------------------------------
 // Numeric cases: each is compiled per backend group, optimized and not, and
 // checked bit-exactly (any NaN matches NaN) against a host reference from
-// reference.hpp. The unit group also interprets every case's IR.
+// reference.hpp that adds in the kernel's order (References). The unit group
+// also interprets every case's IR.
 
 // ---------------------------------------------------------------------------
 // Driver generation. Each group gets one C driver that calls its kernels in
@@ -456,7 +481,7 @@ static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
 }
 
 // block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
-static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expected,
+static void emit_kernel(Group &g, const NumericCase &c, const References &references,
                         bool optimize, const std::filesystem::path &root, int block) {
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
   if (block) name += "_b" + std::to_string(block);
@@ -480,6 +505,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
     check(false, tag + ": generate threw: " + e.what());
     return;
   }
+  const HostTensor &expected = references.of(k.plan);
   check(k.kernel_name == name && k.backend == g.backend,
         tag + ": kernel name/backend metadata");
   if (g.backend == genType::ASM)
@@ -607,12 +633,12 @@ static void emit_kernel(Group &g, const NumericCase &c, const HostTensor &expect
   b << "  }\n";
 }
 
-static void emit_case(Group &g, const NumericCase &c, const HostTensor &expected,
+static void emit_case(Group &g, const NumericCase &c, const References &references,
                       bool optimize, const std::filesystem::path &root) {
-  emit_kernel(g, c, expected, optimize, root, 0);
+  emit_kernel(g, c, references, optimize, root, 0);
   if (g.backend == genType::C || g.backend == genType::LLVM)
     for (int block : {4, 8})
-      emit_kernel(g, c, expected, optimize, root, block);
+      emit_kernel(g, c, references, optimize, root, block);
 }
 
 static void write_driver(Group &g, const std::filesystem::path &root) {
@@ -663,7 +689,7 @@ static void write_artifacts(const std::filesystem::path &root) {
   }
   auto cases = all_numeric_cases();
   for (const auto &c : cases) {
-    auto expected = c.ref(c.inputs);
+    const auto expected = case_references(c);
     for (bool optimize : {true, false})
       for (auto &g : groups)
         emit_case(g, c, expected, optimize, root);
@@ -725,13 +751,16 @@ static void test_binding_ownership() {
 }
 
 static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true,
-                                   bool loop_nests = false) {
+                                   bool loop_nests = false, KernelPlan *plan = nullptr) {
   ComputationGraph cg;
   auto root = cg.lower(t);
   if (optimize)
     cg.optimize(root);
   Linearizer lin;
-  lin.linearize(plan_stages(root, genType::C, test_schedule), loop_nests);
+  auto planned = plan_stages(root, genType::C, test_schedule);
+  lin.linearize(planned, loop_nests);
+  if (plan)
+    *plan = std::move(planned);
   return lin;
 }
 
@@ -1655,21 +1684,31 @@ static void test_numeric_case_inventory() {
 }
 
 static void test_numeric_ir() {
+  size_t split = 0;
   for (const auto &c : all_numeric_cases()) {
-    auto expected = c.ref(c.inputs);
+    const auto references = case_references(c);
     Tensors inputs;
     for (auto &h : c.inputs) inputs.push_back(array(h.shape, h.values));
     for (bool opt : {false, true})
       for (bool nests : {false, true}) {
         std::string tag = "IR/" + c.name + (opt ? "/opt" : "/noopt") + (nests ? "/nests" : "");
         auto out = c.build(inputs);
+        KernelPlan plan;
+        auto lin = linearize_tensor(out, opt, nests, &plan);
+        const auto &expected = references.of(plan);
+        split += !nests && has_split_sum(plan);
         check(out->shape == expected.shape, tag + ": shape");
-        auto got = interpret(linearize_tensor(out, opt, nests), expected.values.size());
+        auto got = interpret(lin, expected.values.size());
         for (size_t i = 0; i < got.size(); i++)
           check(host_matches(got[i], expected.values[i], c.tolerance()),
                 tag + ": value " + std::to_string(i));
       }
   }
+  // Exact inventory over the case corpus, optimized and not: a case that
+  // stops splitting its sums fails here. Update it when the corpus changes.
+  const size_t expected_split = test_schedule == ScheduleMode::Default ? 50 : 0;
+  check(split == expected_split, "IR: " + std::to_string(split) +
+        " plans split a sum, expected " + std::to_string(expected_split));
 }
 
 // CPU stages that read through views run a loop per dimension, so their index
