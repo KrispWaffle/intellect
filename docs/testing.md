@@ -66,6 +66,15 @@ as `test-artifacts/Debug` and `jit-work/Debug`, never into the sources.
 `tools/build.py`, `tools/run_tests.py` and CMake reject build or artifact
 directories inside `src/`, `tools/`, `tests/` and the other source directories.
 
+Test programs that run kernels through the JIT use its
+[module cache](api.md#module-cache) in your user cache directory, which every
+build tree and worktree shares, so a kernel built before, in this run or an
+earlier one, is not compiled again. The `c`, `asm-*` and `llvm` groups compile
+their generated files with the compiler directly and do not use the cache. `jit` disables the cache for its checks of
+the compiler itself and tests the cache in directories of its own, and the
+device probe never uses it. To start cold, delete the cache directory, or on
+Linux point `XDG_CACHE_HOME` at an absolute directory of its own.
+
 ## Labels and selection
 
 Every test has a *suite* label naming the area that owns it (`codegen`, `jit`,
@@ -252,7 +261,11 @@ that the helpers reject bad registrations and set the documented properties.
   wrapper can make a split stage's first range wait, up to 60 s, until a
   second thread enters the stage. `execution.program` checks the same for a
   CPU program, and `nn` checks that training steps give the same bits on one
-  and eight threads.
+  and eight threads. The module cache checks swap two kernels' records, so a
+  hit must run the stored module and leave no `compiler.log`. They also cover
+  damaged records, another compiler, an empty `compile_cache_directory`, eight
+  threads building one kernel, and, with sparse files, the 512 MiB trim.
+  `execution.program` checks that a rebuilt program is a hit.
 - `jit.thread_limit`: with `RLIMIT_NPROC` at 0, so no worker thread can
   start, a kernel whose stages split still runs twice on eight CPU threads with
   the bits of one thread. The same wait, with a 1 s limit, times out there and

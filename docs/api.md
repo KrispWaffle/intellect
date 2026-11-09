@@ -449,6 +449,40 @@ writable application-controlled directory. Each compile owns a fresh child
 directory. `keep_artifacts=true` retains it for inspection, including failures.
 Examples and tests put artifacts under the project build directory.
 
+### Module cache
+
+`compile_cache_directory` keeps every module the JIT builds, for later builds
+in any process. It defaults to `default_jit_cache_directory()`:
+`$XDG_CACHE_HOME/intellect/jit` when that variable is absolute, else
+`~/.cache/intellect/jit`; `~/Library/Caches/intellect/jit` on macOS; and
+`%LOCALAPPDATA%\intellect\cache\jit` on Windows. When the variable it needs is
+unset the default is empty. An empty directory disables the cache, so every
+build runs the compiler.
+
+A build's key is the SHA-256 of the intellect version, the process's
+architecture, the compiler's path as given or found, its file's canonical path,
+size and modification time, the compiler arguments, and every source file's
+name and text. On a hit the JIT copies the stored module into
+the build's work directory and loads that copy instead of starting the
+compiler. The work directory then holds the sources and the module but no
+`compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
+a miss. Failed builds are not stored. Neither is a source that contains the word
+`include`, `incbin` or `embed`, because the key cannot see the files that
+`#include`, `#embed` or an assembler `.include` or `.incbin` reads; generated
+sources never contain them.
+
+Each record stores the module's SHA-256, and a record that does not match it,
+such as one truncated by a crash, is removed and rebuilt. Stores are published
+by rename, so concurrent processes see a whole record or none. Cache errors,
+such as a read-only directory, never fail a build. The first store into a
+directory in each process removes the least recently used records until the
+rest total at most 512 MiB. Delete the directory to clear the cache.
+
+The key stamps only the compiler file itself. After updating a program it
+runs, such as `cc1`, the assembler, the linker or the compiler behind a ccache
+wrapper, without changing that file, clear the cache. Anyone who can write the
+cache directory can run code in the processes that use it.
+
 ## Gradients and training
 
 `gradients(output, parameters)` (`frontend/autograd.hpp`) differentiates an expression
