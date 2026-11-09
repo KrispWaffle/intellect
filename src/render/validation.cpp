@@ -273,6 +273,9 @@ void Verifier::check_int_op(const IOp &u) {
   case Op::IMUL:
     r = {a.lo * b.lo, a.hi * b.hi};
     break;
+  case Op::INDEX:
+    r = {0, std::get<int>(u.arg) - 1};
+    break;
   default:
     if (b.lo < 1)
       fail(where(u) + " divisor %" + std::to_string(u.src[1]->id) +
@@ -483,6 +486,13 @@ KernelInfo Verifier::run() {
       if (u->op == Op::WRITE_ACC)
         expect_float(*u, *u->src[1]);
       break;
+    case Op::CMPEQ:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 2);
+      if (!is_int_value(*u->src[0]) || !is_int_value(*u->src[1]))
+        for (auto &s : u->src)
+          expect_float(*u, *s);
+      break;
     case Op::ADD:
     case Op::SUB:
     case Op::MUL:
@@ -490,7 +500,6 @@ KernelInfo Verifier::run() {
     case Op::MINIMUM:
     case Op::MAXIMUM:
     case Op::CMPLT:
-    case Op::CMPEQ:
     case Op::POW:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 2);
@@ -515,16 +524,20 @@ KernelInfo Verifier::run() {
       expect_arity(*u, 1);
       expect_float(*u, *u->src[0]);
       break;
-    case Op::INDEX: {
+    case Op::INDEX:
+      if (!std::holds_alternative<int>(u->arg) || std::get<int>(u->arg) < 1)
+        fail(where(*u) + " needs a positive int bound");
+      if (u->src.size() == 2) {
+        check_int_op(*u);
+        break;
+      }
       expect_dtype(*u, Dtype::INT);
       expect_arity(*u, 1);
       expect_float(*u, *u->src[0]);
-      if (!std::holds_alternative<int>(u->arg) || std::get<int>(u->arg) < 1 ||
-          std::get<int>(u->arg) > max_gather_rows)
-        fail(where(*u) + " needs an int bound in [1, 2^24]");
+      if (std::get<int>(u->arg) > max_gather_rows)
+        fail(where(*u) + " of a float needs a bound of at most 2^24");
       ranges[u] = {0, std::get<int>(u->arg) - 1};
       break;
-    }
     case Op::ITOF:
       expect_dtype(*u, Dtype::FLOAT);
       expect_arity(*u, 1);

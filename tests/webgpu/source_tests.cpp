@@ -2,6 +2,7 @@
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
+#include <cctype>
 #include <iostream>
 #include <limits>
 #include <sstream>
@@ -91,6 +92,17 @@ static void constants() {
   check(g.source.find("f32_bits(0x3f000000u)") != std::string::npos, "finite constants keep their bits");
   check(g.source.find("bitcast<f32>(0x") == std::string::npos, "no constant-expression float");
   rejects([&] { generate(x * tensor(2.0f), {genType::WGSL, "_"}); }, "kernel name '_'");
+  // WGSL rejects a bitcast of a negative abstract integer, which a padded read
+  // at a constant coordinate would make, so every bitcast<u32> takes a name.
+  auto corner = generate(slice(pad(tensor({1}, {42}), {{1, 0}}, -1.0f), 0, 0, 1), {genType::WGSL});
+  size_t bitcasts = 0;
+  for (size_t at = corner.source.find("bitcast<u32>("); at != std::string::npos;
+       at = corner.source.find("bitcast<u32>(", at + 1), bitcasts++) {
+    const char next = corner.source[at + std::string("bitcast<u32>(").size()];
+    check(std::isalpha(static_cast<unsigned char>(next)) || next == '_',
+          "a pad bound bitcasts a named i32, not a constant expression");
+  }
+  check(bitcasts > 0, "the constant-coordinate pad tests its bound");
 }
 
 static void helpers() {

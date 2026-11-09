@@ -37,13 +37,15 @@ enum class Op {
   LOG,
   SQRT,
   CMPLT,
+  // In kernel IR, CMPEQ also compares two ints, still giving 1.0 or 0.0.
   CMPEQ,
   RESHAPE,
   PERMUTE,
   EXPAND,
   WHERE,
   DETACH,
-  // INDEX converts a float to an int index: (int)x for 0 <= x < arg, else 0.
+  // INDEX(x) converts a float to an int index: (int)x for 0 <= x < arg, else
+  // 0. INDEX(c, s) of two ints is c - s for s <= c < s + arg, else 0.
   INDEX,
   ITOF,
   GATHER,
@@ -183,8 +185,7 @@ std::vector<int> gather_shape(const std::vector<int> &table,
 void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
                  const std::vector<int> &steps, const std::vector<int> &shape);
 // Throws unless a PAD of source placed at starts has this shape: equal ranks,
-// starts >= 0, shape[d] >= source[d] + starts[d], and no padded axis longer
-// than 2^24, which keeps its coordinates exact in float32.
+// starts >= 0 and shape[d] >= source[d] + starts[d].
 void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
                const std::vector<int> &shape);
 
@@ -324,14 +325,14 @@ std::shared_ptr<Tensor> expand(const std::shared_ptr<Tensor> &a,
 std::shared_ptr<Tensor> slice(const std::shared_ptr<Tensor> &a, int axis,
                               int start, int stop, int step = 1);
 // widths[d] = {before, after} copies of value around axis d, one pair per
-// axis; both are nonnegative and a padded axis holds at most 2^24 elements.
+// axis; both are nonnegative.
 std::shared_ptr<Tensor> pad(const std::shared_ptr<Tensor> &a,
                             const std::vector<std::pair<int, int>> &widths,
                             float value = 0.0f);
 // The tensors end to end along axis, as torch.cat: equal ranks and equal
-// extents off that axis, with at most 2^24 elements along it. Each part is
-// padded to the result with -0 and the parts are added, so every value keeps
-// its bits, except that a NaN may come back as another NaN.
+// extents off that axis. Each part is padded to the result with -0 and the
+// parts are added, so every value keeps its bits, except that a NaN may come
+// back as another NaN.
 std::shared_ptr<Tensor> concat(const std::vector<std::shared_ptr<Tensor>> &tensors,
                                int axis = 0);
 // Equal shapes joined along a new axis, as torch.stack: concat of each tensor

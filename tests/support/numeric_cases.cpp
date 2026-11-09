@@ -1753,6 +1753,11 @@ static void view_cases(std::vector<NumericCase> &cases) {
         padded_ref({{1, 0}, {2, 1}}, fill));
   }
   add("pad_one_side", {r({4})}, padded({{0, 3}}, 1.0f), padded_ref({{0, 3}}, 1.0f));
+  // The read lands on padding at a constant coordinate, so both operands of its
+  // bound test are constants.
+  add("pad_constant_coordinate", {r({1})},
+      [](const Tensors &t) { return slice(pad(t[0], {{1, 0}}, -1.0f), 0, 0, 1); },
+      [](const Hosts &h) { return host_slice(host_pad(h[0], {{1, 0}}, -1.0f), 0, 0, 1, 1); });
   add("pad_unit_axes", {r({1, 3, 1})}, padded({{2, 1}, {0, 0}, {1, 1}}, -1.0f),
       padded_ref({{2, 1}, {0, 0}, {1, 1}}, -1.0f));
   add("pad_empty_input", {{{0, 3}, {}}}, padded({{2, 1}, {0, 1}}, -0.0f),

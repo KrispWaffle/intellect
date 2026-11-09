@@ -429,10 +429,9 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
 
 // In the context indexing a PAD: the source index its element reads, clamped
 // into the source, and 1.0 where that element is the source's rather than the
-// fill. Index arithmetic has no signed values, so each padded coordinate takes
-// a float round trip: INDEX clamps c - start into the source, and the element
-// is real when the clamped index converts back to c - start. A padded axis is
-// at most 2^24 long, so every value involved is an exact float.
+// fill. Index arithmetic has no signed values, so INDEX clamps c - start
+// without forming it, and the element is real when the clamped index plus
+// start is c again.
 std::pair<Linearizer::Index, IOpPtr> Linearizer::pad_source(const IOp &node) {
   const auto &shape = node.src[0]->shape;
   const auto strides = contiguous_strides(shape);
@@ -441,24 +440,18 @@ std::pair<Linearizer::Index, IOpPtr> Linearizer::pad_source(const IOp &node) {
   for (size_t d = 0; d < shape.size(); d++) {
     Index c = coordinate_index(d);
     if (node.shape[d] != shape[d]) {
-      IOpPtr padded = lower(c);
-      IOpPtr position = emit(Op::ITOF, Dtype::FLOAT);
-      position->src = {padded};
-      if (node.starts[d]) {
-        auto start = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(node.starts[d]));
-        auto shifted = emit(Op::SUB, Dtype::FLOAT);
-        shifted->src = {position, start};
-        position = shifted;
-      }
+      IOpPtr padded = lower(c), start = iconst(node.starts[d]);
       auto clamped = emit(Op::INDEX, Dtype::INT, shape[d]);
-      clamped->src = {position};
-      auto back = emit(Op::ITOF, Dtype::FLOAT);
-      back->src = {clamped};
+      clamped->src = {padded, start};
+      IOpPtr back = ibinary(Op::IADD, clamped, start);
       auto inside = emit(Op::CMPEQ, Dtype::FLOAT);
-      inside->src = {back, position};
+      inside->src = {back, padded};
+      // NVRTC folds a select of the compares back into integer tests, but not
+      // a float product.
       if (valid) {
-        auto both = emit(Op::MUL, Dtype::FLOAT);
-        both->src = {valid, inside};
+        auto zero = emit(Op::CONST, Dtype::FLOAT, 0.0f);
+        auto both = emit(Op::WHERE, Dtype::FLOAT);
+        both->src = {valid, inside, zero};
         inside = both;
       }
       valid = inside;
