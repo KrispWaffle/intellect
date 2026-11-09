@@ -677,15 +677,6 @@ static bool is_binary(const IOpPtr &n, Op op) {
 static bool is_float_const(const IOpPtr &x) {
   return x->op == Op::CONST && std::holds_alternative<float>(x->arg);
 }
-// Bitwise, so -0.0f never matches 0.0f.
-static bool is_float_const(const IOpPtr &x, float value) {
-  return is_float_const(x) && std::bit_cast<uint32_t>(std::get<float>(x->arg)) ==
-                                  std::bit_cast<uint32_t>(value);
-}
-// Replacing n by an operand is only valid if the output shape survives.
-static bool same_shape(const IOpPtr &n, const IOpPtr &x) {
-  return n->shape == x->shape;
-}
 
 static IOpPtr const_fold(const IOpPtr &n) {
   if (!(is_binary(n, Op::ADD) || is_binary(n, Op::SUB) ||
@@ -718,60 +709,8 @@ static IOpPtr const_fold(const IOpPtr &n) {
   return folded;
 }
 
-static IOpPtr mul_one(const IOpPtr &n) {
-  if (!is_binary(n, Op::MUL))
-    return nullptr;
-  if (is_float_const(n->src[1], 1.0f) && same_shape(n, n->src[0]))
-    return n->src[0];
-  if (is_float_const(n->src[0], 1.0f) && same_shape(n, n->src[1]))
-    return n->src[1];
-  return nullptr;
-}
-
-static IOpPtr div_one(const IOpPtr &n) {
-  if (is_binary(n, Op::DIV) && is_float_const(n->src[1], 1.0f) &&
-      same_shape(n, n->src[0]))
-    return n->src[0];
-  return nullptr;
-}
-
-// x + (-0) == x for every x; x + (+0) turns -0 into +0.
-static IOpPtr add_zero(const IOpPtr &n) {
-  if (!is_binary(n, Op::ADD))
-    return nullptr;
-  if (is_float_const(n->src[1], -0.0f) && same_shape(n, n->src[0]))
-    return n->src[0];
-  if (is_float_const(n->src[0], -0.0f) && same_shape(n, n->src[1]))
-    return n->src[1];
-  return nullptr;
-}
-
-// x - (+0) == x + (-0) == x.
-static IOpPtr sub_zero(const IOpPtr &n) {
-  if (is_binary(n, Op::SUB) && is_float_const(n->src[1], 0.0f) &&
-      same_shape(n, n->src[0]))
-    return n->src[0];
-  return nullptr;
-}
-
-// 2*x and x+x round the same exact value, including overflow and -0.
-static IOpPtr times_two(const IOpPtr &n) {
-  if (!is_binary(n, Op::MUL))
-    return nullptr;
-  IOpPtr x = is_float_const(n->src[1], 2.0f)   ? n->src[0]
-             : is_float_const(n->src[0], 2.0f) ? n->src[1]
-                                               : nullptr;
-  if (!x)
-    return nullptr;
-  auto sum = std::make_shared<IOp>(*n);
-  sum->op = Op::ADD;
-  sum->src = {x, x};
-  return sum;
-}
-
 static const std::vector<OptimizationRule> optimization_rules = {
-    {"const_fold", const_fold}, {"mul_one", mul_one},   {"div_one", div_one},
-    {"add_zero", add_zero},     {"sub_zero", sub_zero}, {"times_two", times_two},
+    {"const_fold", const_fold},
 };
 void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)

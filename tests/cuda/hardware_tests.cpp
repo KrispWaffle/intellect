@@ -20,11 +20,10 @@
 
 class ConstantDivisionHardwareTests {
   static void exact(const std::vector<float> &actual, const std::vector<float> &expected,
-                    const std::string &name, bool any_nan = false) {
+                    const std::string &name) {
     check(actual.size() == expected.size(), name + " size");
     for (size_t i = 0; i < actual.size(); ++i)
-      check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]) ||
-            (any_nan && std::isnan(actual[i]) && std::isnan(expected[i])),
+      check(std::bit_cast<uint32_t>(actual[i]) == std::bit_cast<uint32_t>(expected[i]),
             name + " exact bits at " + std::to_string(i));
   }
 public:
@@ -39,8 +38,7 @@ public:
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           exact(CudaJitKernel::compile(std::move(generated)).run(), expected,
                 std::string(divisor.name) + (optimize ? " optimized" : " unoptimized") +
-                " schedule " + std::to_string(static_cast<int>(mode)),
-                optimize && divisor.bits == 0x3f800000u);
+                " schedule " + std::to_string(static_cast<int>(mode)));
         }
       }
       for (int columns : {3, 10, 32, 64}) {

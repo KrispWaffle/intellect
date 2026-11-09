@@ -1498,10 +1498,10 @@ static std::string capture_render(const TensorPtr &t, genType backend) {
 
 static void test_render_compat() {
   auto a = tensor({3}, {1, 2, 3});
-  auto out = a * tensor(1.0f);
+  auto out = a * (tensor(1.0f) + tensor(1.0f));
   auto opt = generate(out).source;
   auto noopt = generate(out, options_for(genType::C, "kernel", false)).source;
-  check(opt != noopt, "render: optimization changes a*1 (test is meaningful)");
+  check(opt != noopt, "render: optimization folds 1 + 1 (test is meaningful)");
 
   set_noopt(nullptr);
   check(capture_render(out, genType::C) == opt, "render: prints generate() source");

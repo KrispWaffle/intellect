@@ -88,7 +88,7 @@ a kernel to see its steps:
 | --- | --- |
 | tensor graph | The `Tensor` expression as you built it, one node per `Tensor`. |
 | lowered | The IR graph after lowering: identical subexpressions are merged, and identity reshapes, permutes, expands and empty reductions disappear. |
-| *rule name* | One step per optimization rewrite (`const_fold`, `mul_one`, `times_two`, ...), showing the whole graph after that rewrite. Nodes the rule produced are tagged NEW, and the side panel shows the matched node and its replacement as a diff. |
+| *rule name* | One step per optimization rewrite, such as `const_fold`, showing the whole graph after that rewrite. Nodes the rule produced are tagged NEW, and the side panel shows the matched node and its replacement as a diff. |
 | schedule | The optimized graph with each node labeled by the stage that computes it (`S2`, or `S2→buf5` for the node a stage writes), plus tables of stages, their schedules and reasons, and buffers. |
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
