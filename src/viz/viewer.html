@@ -445,11 +445,11 @@ function prepare(trace) {
   for (const [i, k] of trace.kernels.entries()) {
     k.index = i;
     const parts = k.scope ? k.scope.split('/') : [];
-    const untraced = k.root_op === 'untraced';
-    k.title = parts.length && !untraced ? parts[parts.length - 1]
+    const named = k.root_op === 'untraced' || k.parent != null;
+    k.title = parts.length && !named ? parts[parts.length - 1]
       : k.name && k.name !== 'kernel' ? k.name
       : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
-    k.path = (untraced ? parts : parts.slice(0, -1)).join(' / ');
+    k.path = (named ? parts : parts.slice(0, -1)).join(' / ');
     k.compiled_ids = k.compiled_ids || [];
     k.compiled_sources = k.compiled_sources || [];
     k.where = [...new Set(k.compiled_sources.filter(Boolean))].join(', ');

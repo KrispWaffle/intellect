@@ -69,13 +69,11 @@ kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
 `train/loss`. `nn::Optimizer::compile` times its compilation as
 `optimizer compile`, and every `TrainStep` call is timed as `train step`. With
 the LLVM or assembly backend, the step labels its kernels `loss`,
-`param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, the
-step is one program instead, and its stage runs appear inside `train step`
-without kernel names, like other program stages. On CUDA the step is also one
-program. Its stages are listed as kernels titled by what they compute, such as
-`kernel_stage_17_matmul_16x32`, with their scope below. The timeline shows
-one `compile` event for the program inside `optimizer compile` and one `run`
-event per call inside `train step`, both on `CUDA device N`, without per-stage
+`param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, and
+on CUDA, the step is one [program](#programs) instead. The timeline shows one
+`compile` event for the program inside `optimizer compile`. Inside
+`train step`, the CPU shows a `run` event per stage, named by its stage, and
+CUDA shows one `run` event per call, on `CUDA device N`, without per-stage
 runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
 and serves the page, or writes it with `viz FILE`.
 
@@ -102,8 +100,18 @@ list shows it under each title, and the filter matches it. See
 Those IDs identify compiled instances. A generated graph compiled twice lists
 both IDs. They can be searched as `kernel 2` and used with `emit --kernel 2` or
 `bench --kernel 2` when the program follows the same compilation order.
-Graph IDs prefixed with `#` still identify viewer entries. Program stages that
-bypass `generate()` have source-only entries with their compilation IDs.
+Graph IDs prefixed with `#` still identify viewer entries.
+
+### Programs
+
+A C or CUDA `jit()` function, a training step and a resident training step
+each compile one program: several stages that run in order and pass values to
+each other. A program gets an entry whose **program graph** step shows its
+inputs and stages as one graph, an edge per value a stage reads. Each stage
+gets its own entry, titled by what it computes, such as
+`kernel_stage_17_matmul_16x32`, with its **schedule** (its subgraph, schedule
+kind and reason), **stage graph**, **linearized IR** and **source**, including
+CUDA launch dimensions. Stage entries list their compilation IDs.
 
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement

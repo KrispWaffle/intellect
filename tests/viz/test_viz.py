@@ -84,7 +84,6 @@ def validate_kernel(k):
             for stage in st["stages"]:
                 check(re.fullmatch(r"[a-z_]+_(scalar|\d+(x\d+)*)", stage.get("summary", "")),
                       f"{where}: stage {stage['index']} summary {stage.get('summary')}")
-            # Entries are the stage functions the source defines, in order.
             entries = [s["entry"] for s in st["stages"] if "entry" in s]
             code = next((s for s in k["steps"] if s["kind"] == "code"), None)
             if code and k["backend"] in ("C", "CUDA", "WGSL"):
@@ -104,6 +103,45 @@ def validate_kernel(k):
                 ids.add(line["id"])
         if st["kind"] == "code":
             check(st["source"] and st["bindings"], f"{where}: source and bindings")
+
+
+def check_programs(kernels, events, backends):
+    programs = [k for k in kernels if k["root_op"] == "program"]
+    check(sorted(p["backend"] for p in programs) == backends,
+          f"one entry per program: {[p['backend'] for p in programs]}")
+    for p in programs:
+        where = f"program #{p['id']} ({p['backend']})"
+        children = [k for k in kernels if k.get("parent") == p["id"]]
+        check([s["name"] for s in p["steps"]] == ["program graph"], f"{where}: steps")
+        graph = p["steps"][0] if p["steps"] else {"nodes": []}
+        stages = [p["nodes"][i] for i in graph["nodes"] if p["nodes"][i]["op"] == "STAGE"]
+        check(p["stages"] == len(children) == len(stages) > 0,
+              f"{where}: {p['stages']} stages, {len(children)} children, {len(stages)} STAGE nodes")
+        check([n["arg"] for n in stages] == [c["name"] for c in children],
+              f"{where}: STAGE nodes name the children in order")
+        language = "CUDA" if p["backend"] == "CUDA" else "C"
+        for i, c in enumerate(children):
+            at = f"{where} stage {i}"
+            check([s["name"] for s in c["steps"]] ==
+                  ["schedule", "stage graph", "linearized IR", f"{language} source"],
+                  f"{at}: steps {[s['name'] for s in c['steps']]}")
+            rows = next((s["stages"] for s in c["steps"] if s["kind"] == "schedule"), [])
+            check(len(rows) == 1 and rows[0]["schedule"] and rows[0]["reason"],
+                  f"{at}: one schedule row with its kind and reason")
+            if rows:
+                check(c["name"] == f"kernel_stage_{i}_{rows[0].get('summary')}",
+                      f"{at}: {c['name']} is named by its row's summary")
+            code = next((s for s in c["steps"] if s["kind"] == "code"), {"launches": []})
+            if language == "CUDA":
+                check(code["launches"] and
+                      all(l["grid"] > 0 and l["block"] > 0 for l in code["launches"]),
+                      f"{at}: launches with their dimensions")
+            else:
+                check(any(e["cat"] == "run" and e.get("kernel") == c["id"] for e in events),
+                      f"{at}: its runs land on it")
+        if language == "C":
+            check(any(e["cat"] == "compile" and e.get("kernel") == p["id"] for e in events),
+                  f"{where}: its compile lands on it")
 
 
 def main():
@@ -188,6 +226,7 @@ def main():
         check(0 < kept < len(rewrites), f"snapshots stop at the budget ({kept} kept)")
 
     events = trace["events"]
+    check_programs(kernels, events, ["C", "CUDA"] if args.cc else ["CUDA"])
     ids = {k["id"] for k in kernels}
     check(all(e["kernel"] in ids for e in events if e["cat"] == "codegen"),
           "codegen events name recorded kernels")
@@ -210,6 +249,21 @@ def main():
               "the page embeds the same kernels")
 
     check_exit_server(str(Path(args.exe).resolve()))
+
+    limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
+    ids = {k["id"] for k in limit["kernels"]}
+    check(len(ids) == 2000 and limit["dropped_kernels"] == 7 + 9,
+          f"{len(ids)} entries kept, {limit['dropped_kernels']} dropped at the limit, "
+          "and compiles of dropped stages drop nothing more")
+    check(all(k.get("parent", k["id"]) in ids for k in limit["kernels"]),
+          "no stage is written without its program")
+    last = [k for k in limit["kernels"] if k["root_op"] == "program"][-1]
+    check(last["stages"] == 8 and
+          sum(k.get("parent") == last["id"] for k in limit["kernels"]) == 1,
+          "the program at the limit keeps one of its 8 stages")
+    kept = [k for k in limit["kernels"] if k.get("parent") == last["id"]]
+    check(len(kept) == 1 and kept[0]["compiled_ids"] == [1],
+          f"a compile lands on the stage the limit kept: {[k['compiled_ids'] for k in kept]}")
 
     for name in ("empty.json", "cleared.json"):
         check(json.loads((out / name).read_text(encoding="utf-8"))["kernels"] == [], f"{name} has no kernels")
