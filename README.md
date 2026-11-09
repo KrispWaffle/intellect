@@ -148,8 +148,8 @@ int main() {
 ```
 
 This needs a CUDA-enabled build (automatically detected, or required with
-`-DINTELLECT_ENABLE_CUDA=ON`); see
-[Optional CUDA execution](#optional-cuda-execution). `Device::cuda(0)` requests
+`-DINTELLECT_ENABLE_CUDA=ON`); see the
+[CUDA guide](docs/cuda.md). `Device::cuda(0)` requests
 CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
@@ -358,54 +358,6 @@ generated C instead. The examples also build by default and require a C compiler
 Examples that are not about CUDA run on the GPU when CUDA is available and on
 the CPU otherwise, so they need no edits for your machine.
 
-- [simple.cpp](examples/simple.cpp): add two tensors and print `11 22 33`. On
-  the CPU, requires a GCC-compatible compiler on PATH or configured in CMake.
-- [basic.cpp](examples/basic.cpp): generate C and inspect argument bindings.
-- [basic_jit.cpp](examples/basic_jit.cpp): compile elementwise multiplication
-  once, then run it twice. Prints `10 40 90` on each run.
-- [jit.cpp](examples/jit.cpp): combine matmul, broadcast bias, and row reduction;
-  reuse the kernel and replace its inputs.
-- [backends.cpp](examples/backends.cpp): emit C, LLVM IR, assembly, and CUDA.
-- [linear_regression.cpp](examples/linear_regression.cpp): train a linear
-  regression model with `nn::SGD` and check that it recovers the true weights.
-- [spiral.cpp](examples/spiral.cpp): classify a three-armed spiral. Softmax
-  regression with SGD stalls near 50% while an MLP with Adam reaches 99%; both
-  decision regions are drawn in the terminal. Needs no data.
-- [mnist.cpp](examples/mnist.cpp): train an MLP on MNIST with Adam. Pass a
-  directory with the uncompressed IDX files to train one epoch and report test
-  accuracy (about 95%, around 20 seconds on a laptop). With no arguments it
-  trains on a random batch.
-- [ir.cpp](examples/ir.cpp): print the internal graph and linearized IR before
-  and after optimization for matmul, broadcast bias, and row reduction.
-- [viz.cpp](examples/viz.cpp): record rewrites, a tiled CUDA schedule, assembly
-  and a few training steps, then serve the viewer (or write it with `viz out.html`).
-- [transformer.cpp](examples/transformer.cpp): train a small character-level
-  transformer, built from `nn::Embedding`, `nn::LayerNorm`,
-  `nn::MultiheadAttention` and `nn::Linear`, on built-in text and generate from
-  it. Pass `--cpu` or `--cuda` to choose the device, or `--help` for model
-  options.
-- [gpt2.cpp](examples/webgpu/gpt2.cpp): load pretrained GPT-2 from
-  `model.safetensors`, `vocab.json` and `merges.txt` (download them from
-  [openai-community/gpt2](https://huggingface.co/openai-community/gpt2)) and
-  show the most likely next tokens for each prompt, for example
-  `intellect examples/webgpu/gpt2.cpp path/to/gpt2 --webgpu "The capital of France is"`.
-  Pass `--cpu`, `--cuda` or `--webgpu` to choose the device. Without a prompt
-  it reads one per line from stdin until an empty line.
-- [gpt2_chat.cpp](examples/webgpu/gpt2_chat.cpp): chat with the same model in the
-  terminal. Each reply is sampled and streamed one token at a time; GPT-2 is a
-  completion model, so it is autocomplete dressed as a chat. It uses WebGPU
-  when Dawn loads (see [WebGPU](docs/webgpu.md)), otherwise CUDA or the CPU.
-- [stable_diffusion.cpp](examples/webgpu/stable_diffusion.cpp): generate a 512x512
-  image with Stable Diffusion 1.5,
-  `intellect examples/webgpu/stable_diffusion.cpp path/to/sd-v1-5 "a horse in space" -o horse.png`.
-  Three compiled kernels (text encoder, one denoising step, VAE decoder) run
-  in float32. `intellect export` writes the same kernels with a page where you
-  type a prompt in the browser; see [Stable Diffusion](docs/webgpu.md#stable-diffusion).
-- [emit_program.cpp](examples/emit_program.cpp): write a standalone C program.
-- [schedule.cpp](examples/schedule.cpp): print Baseline and Default plans, run
-  both on CUDA, verify results, and compare average times. See the
-  [build and run commands](docs/performance.md#run-and-time-both-schedules).
-
 To build and run the tests:
 
 ```sh
@@ -415,58 +367,6 @@ ctest --preset debug --parallel 4
 ```
 
 Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
-
-## Optional CUDA execution
-
-CUDA source generation works in every build, without a toolkit or GPU:
-
-```sh
-build/debug/intellect --emit cuda --example matmul --name forward_pass
-```
-
-CUDA support is detected automatically. Use `-DINTELLECT_ENABLE_CUDA=ON` to
-require NVRTC and the CUDA Driver API, or `OFF` to disable them.
-Then `intellect --emit cuda --run --device 0` compiles and executes on the GPU.
-No `nvcc` or native JIT compiler is used. By default, each `CudaJitKernel` retains
-its device buffers between calls, but uploads current host inputs on every run.
-Set `CudaJitOptions::reuse_device_buffers=false` for per-call allocation instead.
-See the [CUDA guide](docs/cuda.md) for the memory tradeoff, build requirements,
-rebinding, strict float32 behavior and benchmark commands.
-The default `ScheduleMode::Baseline` assigns one thread per output and keeps
-reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
-direct matmul bias add and uses a strict tiled matmul for large 2D
-inputs and for 2D inputs of at least 32x32 outputs that it reads transposed in
-place, with bit-identical
-results. Large outputs use a 64x64 tile in which each thread keeps 4x4 outputs
-in registers; smaller ones use a 16x16 tile. It also fuses same-shape reduction epilogues such as
-`sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
-On CUDA, a row group evaluates last-axis reductions and the elementwise work
-around them in one block per row, summing in index order on one thread and
-folding min/max across the block with the exact tree combine. Strict sums and means choose 32- or 256-thread blocks by reduction
-length, output count and axis layout. The measured launch and producer-fusion
-policies are described in [launch selection](docs/performance.md#cuda-reduction-launch-selection).
-It runs min/max reductions as
-warp-shuffle trees that keep the sequential result bit for bit. The opt-in
-`ScheduleMode::Fast` adds tree sums and means, also inside row groups, splitting
-large full reductions across blocks; these reassociate additions. Explicit plans can also request strict
-4/8-output CPU blocks in C or LLVM and smaller-block, 32x32 shared-tile or
-one-block staged CUDA reductions. `Baseline` stays unchanged, and the shared tile
-remains explicit.
-See the [performance guide](docs/performance.md) for plan mutation, legality and
-finite CPU/CUDA schedule benchmarks. CUDA also supports explicit synchronous
-[device-resident execution](docs/cuda.md#device-resident-execution), opt-in
-[verified scratch sharing](docs/cuda.md#scratch-sharing-versus-allocation-retention)
-and [optional autotuning](docs/cuda.md#optional-autotuning) of strict scalar and
-tile16 schedules for eligible matmul stages.
-
-## Optional WebGPU execution
-
-WGSL source generation works in every build. To run WGSL, install Dawn with
-`python scripts/fetch_dawn.py` (Linux x64, macOS on Apple silicon or Windows
-x64) and set `INTELLECT_DAWN` to the library it prints; then `Device::webgpu()`
-runs a `Kernel` on the GPU, with no CUDA toolkit or CPU fallback. `export_webgpu()` and
-`intellect export` write a kernel, its weights and a JavaScript runtime that
-run in a browser with WebGPU. See the [WebGPU guide](docs/webgpu.md).
 
 ## Documentation
 
