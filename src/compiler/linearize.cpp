@@ -592,8 +592,12 @@ IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
 }
 
 // One output element of a REDUCE, inside the outer loop over its result.
-// Inputs are combined in row-major order of the reduced coordinates.
-IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
+// Inputs are combined in row-major order of the reduced coordinates. With
+// lanes > 1, a sum or mean adds term r into partial sum r % lanes, each from
+// +0 in ascending r, then adds partial j + half into partial j for half =
+// lanes / 2, lanes / 4, ..., 1. With 8 lanes the result is
+// ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7)).
+IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
   const IOpPtr &x = node->src[0];
   const auto &shape = x->shape;
   const auto &axes = node->reduction.axes;
@@ -654,23 +658,48 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node) {
     return base ? ibinary(Op::IADD, base, offset) : offset;
   };
 
-  IOpPtr acc;
-  if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
-    acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+  IOpPtr value;
+  if ((kind == ReduceKind::Sum || kind == ReduceKind::Mean) && lanes > 1) {
+    std::vector<IOpPtr> partial;
+    for (int j = 0; j < lanes; j++)
+      partial.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
+    const int groups = count / lanes;
+    if (groups > 0) {
+      auto g = open_loop(0, groups);
+      auto first = scale(g, lanes);
+      for (int j = 0; j < lanes; j++)
+        accumulate(Op::ADD, partial[j],
+                   emit_expr_at(x, index_at(j ? ibinary(Op::IADD, first, iconst(j)) : first)));
+      close_loop(g);
+    }
+    for (int j = 0; j < count % lanes; j++)
+      accumulate(Op::ADD, partial[j], emit_expr_at(x, index_at(iconst(groups * lanes + j))));
+    for (auto &acc : partial)
+      acc = read_acc(acc);
+    for (size_t half = partial.size() / 2; half > 0; half /= 2)
+      for (size_t j = 0; j < half; j++) {
+        auto sum = emit(Op::ADD, Dtype::FLOAT);
+        sum->src = {partial[j], partial[j + half]};
+        partial[j] = sum;
+      }
+    value = partial[0];
+  } else if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
+    auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
     auto r = open_loop(0, count);
     accumulate(Op::ADD, acc, emit_expr_at(x, index_at(r)));
     close_loop(r);
+    value = read_acc(acc);
   } else {
     // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
-    acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
+    auto acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
     if (count > 1) {
       auto r = open_loop(1, count);
       accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
                  emit_expr_at(x, index_at(r)));
       close_loop(r);
     }
+    value = read_acc(acc);
   }
-  IOpPtr value = read_acc(acc);
   if (kind == ReduceKind::Mean) {
     auto divisor = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(count));
     auto mean = emit(Op::DIV, Dtype::FLOAT);
@@ -882,7 +911,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
       result = emit_scatter(plan.compute);
       break;
     case Op::REDUCE:
-      result = emit_reduce(plan.compute);
+      result = emit_reduce(plan.compute, plan.schedule.kind == ScheduleKind::CpuSplitSum
+                                             ? cpu_split_sum_lanes : 1);
       break;
     default:
       throw std::logic_error(op_to_str(plan.compute->op) + " id " +
@@ -934,9 +964,10 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   if (!loop_nests)
     return lower(plan, nullptr);
   // A flat probe finds the strides each stage divides its flat index by. Each
-  // becomes a loop boundary where they nest. CPU output blocks stay flat, as
-  // their renderers start the scalar tail at a flat index, unless the output
-  // is shorter than one block and so is all tail.
+  // becomes a loop boundary where they nest. Split sums render as scalar
+  // stages. CPU output blocks stay flat, as their renderers start the scalar
+  // tail at a flat index, unless the output is shorter than one block and so
+  // is all tail.
   Linearizer probe;
   probe.probing = true;
   probe.lower(plan, nullptr);
@@ -944,7 +975,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
     const auto &schedule = plan.stages[i].schedule;
     const int numel = checked_numel(plan.stages[i].value->shape);
-    if (schedule.kind != ScheduleKind::Scalar &&
+    if (schedule.kind != ScheduleKind::Scalar && schedule.kind != ScheduleKind::CpuSplitSum &&
         !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
       continue;
     auto strides = probe.stage_strides[i];

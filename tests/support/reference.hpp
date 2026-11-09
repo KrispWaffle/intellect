@@ -130,9 +130,36 @@ inline float host_max(float acc, float value) {
   return acc > value ? acc : value;
 }
 
+// Default and Fast add a C or LLVM sum or mean of at least 32 terms in 8
+// lanes, unless its terms call the math library, which the cases that call it
+// cover with their tolerance. Written out rather than read from the planner,
+// so tests compare two answers. host_reduce adds that way while a
+// HostSplitSums is alive.
+inline bool host_split_sums = false;
+struct HostSplitSums {
+  bool saved = host_split_sums;
+  HostSplitSums() { host_split_sums = true; }
+  ~HostSplitSums() { host_split_sums = saved; }
+  HostSplitSums(const HostSplitSums &) = delete;
+  HostSplitSums &operator=(const HostSplitSums &) = delete;
+};
+
+// Term r adds into lane r % 8 from +0; lane j + half then adds into lane j
+// for half = 4, 2 and 1 (docs/operations.md#reductions).
+inline float host_split_sum(const std::vector<float> &terms) {
+  float lanes[8] = {};
+  for (size_t r = 0; r < terms.size(); r++)
+    lanes[r % 8] = lanes[r % 8] + terms[r];
+  for (int half = 4; half > 0; half /= 2)
+    for (int j = 0; j < half; j++)
+      lanes[j] = lanes[j] + lanes[j + half];
+  return lanes[0];
+}
+
 // axes must be sorted, unique and nonnegative. The reduced coordinates are
 // visited in row-major order; Sum starts from +0, Mean divides the final sum
-// by float(R), and Min/Max start from the first element.
+// by float(R), and Min/Max start from the first element. Under HostSplitSums,
+// a sum or mean of at least 32 terms adds them as host_split_sum does.
 inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
                               const std::vector<int> &axes, bool keepdims) {
   if (axes.empty())
@@ -156,11 +183,14 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
   if (r == 0 && !out.values.empty() &&
       (kind == ReduceKind::Min || kind == ReduceKind::Max))
     throw std::invalid_argument("host reference: min/max of nothing");
+  const bool split = host_split_sums && r >= 32 &&
+                     (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
   size_t next = 0;
   host_each(kept_shape, [&](const std::vector<int> &kept) {
     float acc = 0.0f;
     bool first = true;
     std::vector<int> full(a.shape.size());
+    std::vector<float> terms;
     auto combine = [&](const std::vector<int> &red) {
       for (size_t i = 0, k = 0, j = 0; i < a.shape.size(); i++)
         full[i] = reduced[i] ? red[j++] : kept[k++];
@@ -168,12 +198,16 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
       if (kind == ReduceKind::Min || kind == ReduceKind::Max) {
         acc = first ? v : kind == ReduceKind::Min ? host_min(acc, v)
                                                   : host_max(acc, v);
+      } else if (split) {
+        terms.push_back(v);
       } else {
         acc = acc + v;
       }
       first = false;
     };
     host_each(reduced_shape, combine);
+    if (split)
+      acc = host_split_sum(terms);
     if (kind == ReduceKind::Mean) {
       volatile float count = static_cast<float>(r);
       acc = acc / count;

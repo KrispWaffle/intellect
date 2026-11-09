@@ -103,11 +103,12 @@ options.graph->schedule = ScheduleMode::Fast;
 auto train = nn::compile_resident(optimizer, loss, options);
 ```
 
-`Default` preserves the strict arithmetic order while using eligible fusion,
-tiled matmuls and exact CUDA tree min/max reductions. `Fast` additionally
-uses CUDA tree sum/mean reductions. Their reassociation can change losses,
-gradients, optimizer state and the training trajectory; it is an explicit
-choice. On CPU, `Fast` has the same behavior as `Default`. Requested outputs
+`Default` uses eligible fusion, tiled matmuls and exact CUDA tree min/max
+reductions, and on the CPU [splits sums](performance.md#cpu-split-sums) of 32
+or more terms. `Fast` additionally uses CUDA tree sum/mean reductions. Their
+reassociation can change losses, gradients, optimizer state and the training
+trajectory; it is an explicit choice. On CPU, `Fast` has the same behavior as
+`Default`. Requested outputs
 and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
@@ -154,8 +155,9 @@ external input and a host comparison on each call. Explicit `upload_state()`
 always refreshes all state targets together, including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the selected
-schedule's correctness contract. Only explicit `Fast` CUDA sum/mean reductions
-permit reassociation; no mode enables fast math or FMA contraction. Performance
+schedule's correctness contract. Only CPU split sums under `Default` and `Fast`
+and CUDA sum/mean reductions under `Fast` reassociate; no mode enables fast
+math or FMA contraction. Performance
 depends on the amount of shared work and transfer overhead. Measure warmed
 complete calls in the target environment, and include explicit checkpoint
 costs when the application needs a checkpoint every step.

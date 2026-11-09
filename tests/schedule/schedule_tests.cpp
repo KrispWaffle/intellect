@@ -447,8 +447,6 @@ static void cpu_matmul_policy() {
     {"zero M", matmul(t({0, 128}), b), "empty output or zero K"},
     {"zero N", matmul(a, t({128, 0})), "empty output or zero K"},
     {"zero K", matmul(t({32, 0}), t({0, 64})), "empty output or zero K"},
-    {"sum", sum(a, {1}), "scalar elementwise or reduction stage"},
-    {"mean", mean(a, {1}), "scalar elementwise or reduction stage"},
     {"min", (min)(a, {1}), "scalar elementwise or reduction stage"},
     {"max", (max)(a, {1}), "scalar elementwise or reduction stage"},
     {"elementwise", a * a, "scalar elementwise or reduction stage"},
@@ -522,6 +520,95 @@ static void accepted_and_rejected(const KernelPlan &good, const KernelPlan &bad,
   render_plan(good, backend);
   rejects([&] { validate_plan(bad, backend); }, what);
   if (backend != genType::ASM) rejects([&] { render_plan(bad, backend); }, "renderer " + what);
+}
+// Default and Fast split C and LLVM sums and means of at least 32 terms, unless
+// their terms call the math library; everything else keeps sequential sums.
+static void cpu_split_sum_policy() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  const std::string split = "split CPU sum", scalar = "scalar elementwise or reduction stage",
+                    calls = "sequential sum of math library calls", prologue = "; fused reduction prologue";
+  auto x = t({3, 32}), shared = exp(t({3, 32}));
+  // math: the case calls exp or log, which assembly rejects.
+  struct Case { const char *name; TensorPtr output; std::string reason; bool math = false; };
+  const Case cases[] = {
+    {"sum of 32", sum(x, {1}), split},
+    {"mean of 32", mean(x, {1}), split},
+    {"sum of 31", sum(t({3, 31}), {1}), scalar},
+    {"prefix sum", sum(t({32, 3}), {0}), split},
+    {"nonadjacent sum", sum(t({4, 3, 8}), {0, 2}), split},
+    {"sum to one output", sum(t({4, 8})), split},
+    {"min", (min)(x, {1}), scalar},
+    {"max", (max)(x, {1}), scalar},
+    {"empty output", sum(t({0, 32}), {1}), scalar},
+    {"prologue", sum(x * x, {1}), split + prologue},
+    {"epilogue", sqrt(mean(x, {1})), split + "; fused reduction epilogue"},
+    {"exp prologue", sum(exp(x), {1}), calls + prologue, true},
+    {"log prologue", mean(log(x) * x, {1}), calls + prologue, true},
+    {"stored exp", sum(shared, {1}, true) * shared, split, true},
+  };
+  for (const auto &c : cases)
+    for (bool optimize : {false, true})
+      for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+          if (c.math && backend == genType::ASM) continue;
+          GenerateOptions options{backend};
+          options.optimize = optimize;
+          options.schedule = mode;
+          auto plan = generate(c.output, options).plan;
+          const std::string tag = std::string(c.name) + " " + backend_label(backend) + " mode " +
+                                  std::to_string(static_cast<int>(mode));
+          const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
+                           mode != ScheduleMode::Baseline;
+          const auto splits = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+            return s.schedule.kind == ScheduleKind::CpuSplitSum;
+          });
+          check(splits == (cpu && c.reason.starts_with(split)), tag + " split selection");
+          if (!cpu) continue;
+          const auto reduce = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
+            return s.compute && s.compute->op == Op::REDUCE;
+          });
+          check(reduce != plan.stages.end() && reduce->reason == c.reason,
+                tag + " reason: " + (reduce == plan.stages.end() ? "none" : reduce->reason));
+          check(reduce->schedule.output_block == 0 && reduce->schedule.reduction_chunk == 0 &&
+                reduce->schedule.reduction_blocks == 0 && !reduce->schedule.tile_m, tag + " fields");
+        }
+
+  // Explicit plans may split any nonempty C or LLVM sum or mean, however short.
+  auto short_sum = generate(sum(t({3, 2}), {1}), {genType::C});
+  auto good = short_sum.plan;
+  good.stages[0].schedule = {ScheduleKind::CpuSplitSum};
+  for (auto backend : {genType::C, genType::LLVM}) {
+    validate_plan(good, backend);
+    render_plan(good, backend);
+  }
+  for (auto backend : {genType::ASM, genType::CUDA, genType::WGSL})
+    rejects([&] { validate_plan(good, backend); },
+            "split sum on backend " + std::to_string(static_cast<int>(backend)));
+  using Mutation = std::function<void(StageSchedule &)>;
+  const std::pair<const char *, Mutation> fields[] = {
+    {"block", [](auto &s) { s.output_block = 8; }},
+    {"chunk", [](auto &s) { s.reduction_chunk = 8; }},
+    {"tile", [](auto &s) { s.tile_m = 16; }},
+    {"blocks", [](auto &s) { s.reduction_blocks = 2; }},
+  };
+  for (const auto &[name, mutate] : fields) {
+    auto bad = good;
+    mutate(bad.stages[0].schedule);
+    accepted_and_rejected(good, bad, genType::C, std::string("split sum with a ") + name);
+  }
+  auto rejected = [&](const TensorPtr &output, const std::string &what) {
+    auto plan = generate(output, {genType::C}).plan;
+    for (auto &stage : plan.stages)
+      if (stage.compute) stage.schedule = {ScheduleKind::CpuSplitSum};
+    rejects([&] { validate_plan(plan, genType::C); }, what);
+    rejects([&] { render_plan(plan, genType::C); }, "renderer " + what);
+  };
+  rejected((max)(x, {1}), "split max");
+  rejected(matmul(t({2, 32}), t({32, 2})), "split matmul");
+  rejected(sum(t({0, 32}), {1}), "split sum with an empty output");
+  rejected(sum(t({3, 0}), {1}), "split sum with an empty domain");
 }
 static size_t nonempty_before(const KernelPlan &plan, size_t stage) {
   size_t n = 0;
@@ -1084,10 +1171,14 @@ static void reduction_launch_policy() {
         check(generate(root, options).plan.stages[0].schedule.kind == ScheduleKind::Scalar,
               "Baseline reduction launch remains scalar");
         options.schedule = ScheduleMode::Default;
+        int terms = 1;
+        for (int axis : c.axes) terms *= c.shape[axis];
+        const bool split = outputs && terms >= 32;
         for (auto backend : {genType::C, genType::LLVM, genType::ASM}) {
           options.backend = backend;
-          check(generate(root, options).plan.stages[0].schedule.kind == ScheduleKind::Scalar,
-                "shape-based CUDA launch leaves CPU schedules scalar");
+          check(generate(root, options).plan.stages[0].schedule.kind ==
+                    (split && backend != genType::ASM ? ScheduleKind::CpuSplitSum : ScheduleKind::Scalar),
+                "CPU schedules ignore the CUDA launch and split long C and LLVM sums");
         }
       }
   auto input = tensor({257, 513}, std::vector<float>(257 * 513, 1.0f));
@@ -1806,6 +1897,7 @@ int main(int argc, char **argv) {
       structure();
       cpu_matmul_policy();
       cpu_matmul_bias_policy();
+      cpu_split_sum_policy();
       invalid_plans();
       layout_helpers();
       lowering_helpers();

@@ -4,10 +4,11 @@ This guide covers stage plans, matmul bias and reduction fusion, strict
 16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
-reductions. Everything except tree sum/mean keeps the strict float32
-contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
+reductions. Everything except CUDA tree sum/mean and
+[CPU split sums](#cpu-split-sums) keeps the strict float32 contract described
+in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
-calibrated on one machine. Every schedule splits large C stages across
+calibrated on one machine, and splits C and LLVM sums of 32 or more terms. Every schedule splits large C stages across
 [CPU threads](#cpu-threads). Eligible CPU blocks take priority over bias fusion.
 CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
@@ -20,8 +21,8 @@ download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
 FMA, Tensor Cores and matmul tile sizes other than 16x16x16 and 64x64x16 are
-outside this work. Reassociated reductions exist only as tree sum/mean stages and the sums
-of `Fast` row groups.
+outside this work. Reassociated reductions exist only as CUDA tree sum/mean stages, the sums
+of `Fast` row groups and CPU split sums.
 
 ## Graph optimization versus schedules
 
@@ -50,7 +51,9 @@ modes are:
   tree reductions for min/max. A nonempty strict sum or mean with one output,
   such as a loss, uses one 256-thread block whose other threads stage the terms
   in shared memory while thread 0 adds them in order. Those with few outputs use
-  32-thread blocks on any reduction axis. Assembly stays scalar. Results match
+  32-thread blocks on any reduction axis. On C and LLVM it
+  [splits sums and means](#cpu-split-sums) of 32 or more terms, which round
+  differently from `Baseline`. Assembly stays scalar. Other results match
   `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
   [row groups](#cuda-row-groups). These reassociate
@@ -144,6 +147,8 @@ why a stage is scalar:
 | `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
+| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
+| `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
 
@@ -224,8 +229,9 @@ is a reduction epilogue, only its elementwise suffix moves into the consuming
 loop; the earlier reduction stays materialized. Eligible matmul bias fusion is
 retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;
 explicit CPU output blocks and CUDA reduction-block schedules require materialized
-inputs. Baseline is unchanged. Default preserves the rounded operations and strict
-sum order; min/max retain their NaN and tie selection. Arithmetic NaNs follow the
+inputs. Baseline is unchanged. Default preserves the rounded operations and, apart
+from [CPU split sums](#cpu-split-sums), the strict sum order; min/max retain
+their NaN and tie selection. Arithmetic NaNs follow the
 existing [floating-point contract](operations.md#floating-point-behavior), which
 does not specify their payload bits.
 
@@ -470,8 +476,9 @@ Only nonempty ordinary 2D matmuls with positive K qualify. Fusion selection and
 stage selection use the same internal CPU policy. A qualifying matmul stays
 blocked when followed by a bias add, with the add in a separate stage. Smaller
 or ineligible matmuls remain eligible for [direct bias fusion](#direct-bias-fusion).
-Fused CPU matmul stages themselves stay scalar. Vector and batched matmuls and
-CPU reductions retain their existing automatic scalar schedules. `Baseline`
+Fused CPU matmul stages themselves stay scalar. Vector and batched matmuls
+retain their existing automatic scalar schedules, and CPU sums and means use
+[split sums](#cpu-split-sums). `Baseline`
 remains the public default and stays scalar. CUDA selection is unchanged.
 
 The tables use recommendations from the October 29 and 30, 2026 lyrica sweep.
@@ -547,6 +554,93 @@ To force block4, set `output_block` to 4 in the example. To force unblocked
 execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
+
+## CPU split sums
+
+A sequential sum waits for each addition before starting the next, and the
+native compiler may not reorder float additions to use vector registers.
+`Default` and `Fast` therefore give a C or LLVM sum or mean stage of 32 or more
+terms the `ScheduleKind::CpuSplitSum` schedule, which adds the terms into 8
+partial sums and combines them in the fixed order given under
+[reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
+two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
+renderers need nothing new, and a split stage still nests its loops and splits
+its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
+before.
+
+Automatic selection never splits:
+
+- any sum under `Baseline` or on assembly, which stay sequential, or on CUDA
+  and WebGPU, which keep their own reduction schedules;
+- min and max, sums of fewer than 32 terms, and empty outputs;
+- sums whose terms call `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`,
+  with the reason `sequential sum of math library calls`. Each call clobbers
+  every vector register, so the partial sums would be spilled around it.
+
+Matmuls keep one ascending sum per output. Each output reads its column of B
+N floats apart, so splitting K does not let the compiler use vector registers,
+while [CPU output blocks](#explicit-cpu-output-blocks) already run independent
+outputs side by side.
+
+An explicit plan may set `CpuSplitSum`, with every other schedule field zero,
+on a C or LLVM stage whose compute is a nonempty sum or mean, of any length and
+with or without a fused prologue or epilogue. Validation rejects it on other
+backends, on min, max and matmul stages, and on empty outputs or domains.
+
+### Split sum measurements
+
+These ran on 2026-11-09 on the Intel Core i7-12700 described under
+[CPU threads](#measurements), pinned to one performance core with `taskset -c 2`
+so that `cpu_threads()` is 1, under Linux 6.8 with the `powersave` governor,
+GCC 13.3 for C, clang 18.1.3 for LLVM, and a Release build. A small program
+timed `Kernel::run_into` with inputs drawn by `nn::uniform(-0.5, 0.5)`, 15
+samples of at least 50 ms each. Each entry is the median of three runs,
+alternating with the binary built before this change. Errors are the largest
+absolute difference from a float64 reference.
+
+| Workload | Backend | `Default` before (ms) | After (ms) | Speedup | Max error before / after |
+|---|---|---:|---:|---:|---|
+| `sum(x, {1})`, `x` [1024,4096] | C | 1.736 | 0.342 | 5.1x | 1.2e-4 / 2.9e-5 |
+| | LLVM | 1.735 | 0.382 | 4.5x | 1.2e-4 / 2.9e-5 |
+| Layer norm of [1024,1024] | C | 1.788 | 1.108 | 1.6x | 7.5e-7 / 2.0e-7 |
+| | LLVM | 1.203 | 0.560 | 2.1x | 7.5e-7 / 2.0e-7 |
+| `sum(x, {0})`, `x` [1024,4096] | C | 8.470 | 8.459 | 1.0x | 2.6e-5 / 8.6e-6 |
+| | LLVM | 8.486 | 8.467 | 1.0x | 2.6e-5 / 8.6e-6 |
+| `sum(exp(x), {1})`, `x` [512,512] | C | 0.439 | 0.439 | 1.0x | unchanged |
+| | LLVM | 0.523 | 0.524 | 1.0x | unchanged |
+
+`Baseline` times did not change. The column sum's terms lie 16 KiB apart, so
+memory, not the chain of additions, sets its time. Split, the sum of `exp`
+terms measured 0.524 ms in C and 0.538 ms in LLVM, 19% and 3% slower, which is
+why such sums stay sequential.
+
+`kernel_analysis --size 512` on the CPU, pinned the same way, with 300 samples,
+gave these `Default` times in ms, fastest sample / median, each the median of
+three alternating runs. `Baseline` did not change.
+
+| Case | Before | After |
+|---|---:|---:|
+| `norm` | 0.418 / 0.478 | 0.270 / 0.293 |
+| `loss` | 0.867 / 0.975 | 0.845 / 0.925 |
+
+The `loss` row sums still add `exp` terms sequentially; its label sum and
+batch sum split.
+
+A hand-written row sum in the generated C's style, compiled with the JIT's
+flags, set the threshold and lane count. Eight lanes ran a row of 24 terms
+faster than a sequential sum with both compilers. At 16 terms they ran as fast
+with GCC and 12% slower with clang. At 1024 terms they ran 4.8 times as fast
+with GCC and 4.0 times with clang. 16 or 32 lanes gained at most another 14%
+there, but with GCC ran rows of 64 terms 14% and 53% slower than 8 lanes.
+Adding the partial sums in neighbouring pairs, `(s0 + s1) + (s2 + s3)`, slowed
+clang's 1024-term rows from 0.40 to 0.54 ms per 4M terms.
+
+Matmul times did not change: `Default` generates the same source as before.
+A 1024x1024x1024 matmul takes 402 ms in C and 282 ms in LLVM on one core
+(5.3 and 7.6 GFLOP/s). A hand-written matmul with K split into 2, 4 or 8 lanes
+ran at 1.0 GFLOP/s, as fast as the `Baseline` loop and 5 times slower than
+block8. PyTorch was not installed on this machine, so there is no comparison
+with it here.
 
 ## CPU loop nests
 

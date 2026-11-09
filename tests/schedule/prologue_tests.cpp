@@ -392,20 +392,30 @@ public:
     auto cases = edge_cases();
     auto training = workloads(true);
     cases.insert(cases.end(), training.begin(), training.end());
+    size_t backends = 0, splits = 0;
     for (auto backend : {genType::C, genType::LLVM}) {
       const auto &compiler = backend == genType::C ? cc : clang;
       if (compiler.compiler.empty()) continue;
+      ++backends;
       for (bool optimize : {false, true}) for (const auto &c : cases) {
         auto baseline = run_poisoned(JitKernel::compile(c.root, options(backend, ScheduleMode::Baseline, optimize),
                                                         compiler), c.name + " native Baseline");
         for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
           auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
+          const auto &stages = kernel.generated().plan.stages;
+          // Split sums reassociate, as CUDA Fast sums do.
+          const bool split = std::any_of(stages.begin(), stages.end(), [](const auto &stage) {
+            return stage.schedule.kind == ScheduleKind::CpuSplitSum;
+          });
+          splits += split;
           const auto name = c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
                             " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized");
-          same(run_poisoned(kernel, name), baseline, name, true, c.nan_bits);
+          same(run_poisoned(kernel, name), baseline, name, c.exact_fast || !split, c.nan_bits);
         }
       }
     }
+    // Exact inventory: a case that stops splitting its sums fails here.
+    check(splits == backends * 56, "native kernels with split sums: " + std::to_string(splits));
   }
 
   static int cuda(bool required) {

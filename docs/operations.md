@@ -109,6 +109,20 @@ an empty domain. Empty axes remain identity operations. Min/max start with the
 first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
+Under the `Default` and `Fast` schedules, C and LLVM kernels split a sum or
+mean of 32 or more terms into 8 partial sums, which the native compiler can keep
+in vector registers. Numbering the terms in the row-major order above, term `r`
+adds into partial sum `s[r % 8]`, each partial sum adds its terms in ascending
+order from +0, and the partial sums then add as
+`((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))`. Mean divides that total
+by the reduction size. A sum whose terms call `exp`, `log`, `tanh`, `erf`,
+`pow`, `sin` or `cos` keeps the sequential order, because each call would spill
+the partial sums. Split sums round differently from `Baseline` but give the same
+bits on every call, and a sum of `-0` terms is still +0. On CUDA only `Fast`
+reassociates sums, in [tree reductions](cuda.md#tree-reductions); assembly
+keeps the sequential order. [CPU split sums](performance.md#cpu-split-sums) has
+the selection rules and measurements.
+
 ## Argmax, argmin and cumsum
 
 `argmax(x, axis, keepdims = false)` and `argmin` return the index of the first
@@ -134,8 +148,9 @@ each row, masked to `-0` past position `i`, which is exact because
 `x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
 additions, and the masked copies, `n` times the input's element count, must fit
 in `INT_MAX` elements. `Baseline` stores those copies as scratch before summing
-them; `Default` sums them as it builds them. Like other sums, it may
-reassociate only under CUDA `Fast`.
+them; `Default` sums them as it builds them. Like other sums, it splits on C
+and LLVM under `Default` and `Fast` once the axis has 32 or more elements, and
+reassociates on CUDA under `Fast`.
 
 Each of the three builds `arange(n)` on the host, so its kernel takes the
 positions as one extra input binding.
@@ -328,7 +343,9 @@ assembly included, and their gradients come from those operations.
   an empty batch counted as 1, fit in `INT_MAX`, it adds by taps: for each of
   the group's input channels, an output adds that channel's `kH * kW` products
   of input and weight in row-major kernel order, starting from the first
-  product, then sums those channel totals from +0 in channel order. Past
+  product, then sums those channel totals from +0 in channel order, or in the
+  [split order](#reductions) on C and LLVM under `Default` and `Fast` when a
+  group has 32 or more input channels. Past
   `INT_MAX`, as in a ResNet layer of 512 channels at 28x28 and batch 64, it
   adds by matmul: for each kernel position, an output sums that position's
   products over the group's input channels from +0 in channel order, then adds

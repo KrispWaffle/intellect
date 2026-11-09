@@ -20,17 +20,22 @@ struct BufferDescriptor {
   IOpPtr source;
 };
 
-// Baseline and Default keep the scalar evaluation order bit for bit. Fast is
-// Default plus CUDA tree sum/mean reductions, inside row groups too, which
+// Baseline keeps the scalar evaluation order bit for bit. Default also keeps
+// it, except that C and LLVM split long sums (CpuSplitSum). Fast is Default
+// plus CUDA tree sum/mean reductions, inside row groups too, which
 // reassociate additions.
 enum class ScheduleMode { Baseline, Default, Fast };
 // CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
 // on one thread in index order; CudaTreeRow sums across the block, as
 // CudaTreeReduction does. WgslTreeReduction gives each output one workgroup
 // of reduction_chunk invocations that stride its terms and combine them in a
-// tree, reassociating sums.
+// tree, reassociating sums. CpuSplitSum adds a C or LLVM sum or mean into
+// cpu_split_sum_lanes partial sums, so the native compiler can keep them in
+// vector registers; see Linearizer::emit_reduce for the order.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
-                          CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction };
+                          CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
+                          CpuSplitSum };
+inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {
   return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;

@@ -588,6 +588,42 @@ int cpu_matmul_block_width(const IOp &compute, genType backend) {
   return 0;
 }
 
+// On an Intel Core i7-12700, a row sum split into 8 lanes ran faster than one
+// sequential sum from 24 terms with GCC 13.3 and clang 18, and no faster at 16.
+constexpr int cpu_split_sum_min_terms = 32;
+
+bool cpu_split_sum(const StagePlan &stage) {
+  const auto &reduce = *stage.compute;
+  const auto kind = reduce.reduction.kind;
+  return (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
+         checked_numel(stage.value->shape) != 0 &&
+         reduction_size(reduce.src[0]->shape, reduce.reduction.axes) >= cpu_split_sum_min_terms;
+}
+
+// Whether evaluating node, down to the materialized values, calls the C math
+// library. Each call clobbers every vector register, so a split sum of such
+// terms spills its lanes around every call: a sum of 512 exp terms per row ran
+// 19% slower in C and 3% slower in LLVM split than sequential.
+bool calls_math_library(const IOpPtr &node, const std::unordered_set<const IOp *> &materialized) {
+  std::vector<const IOp *> pending{node.get()};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    const IOp *n = pending.back();
+    pending.pop_back();
+    if (!seen.insert(n).second || is_leaf(*n) || materialized.count(n))
+      continue;
+    switch (n->op) {
+    case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
+    case Op::POW: case Op::SIN: case Op::COS:
+      return true;
+    default:
+      for (const auto &source : n->src)
+        pending.push_back(source.get());
+    }
+  }
+  return false;
+}
+
 // A matmul re-reads each operand element once per output row or column, so it
 // reads a RESHAPE/PERMUTE chain in place only over stored data: an input or a
 // compute result, never an expression it would recompute.
@@ -777,6 +813,11 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "scalar gather or scatter stage";
     return {};
   }
+  if (stage.compute && stage.compute->op == Op::REDUCE &&
+      (backend == genType::C || backend == genType::LLVM) && cpu_split_sum(stage)) {
+    reason = "split CPU sum";
+    return {ScheduleKind::CpuSplitSum};
+  }
   if (backend == genType::WGSL) {
     reason = "WGSL renders other stages as scalar loops";
     return {};
@@ -894,6 +935,18 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("unsupported CPU output block");
     validate_blocked(stage, "CPU output block");
     contiguous_layout(*stage.compute);
+    return;
+  }
+  if (s.kind == ScheduleKind::CpuSplitSum) {
+    if (backend != genType::C && backend != genType::LLVM)
+      throw std::invalid_argument("CPU split sums need the C or LLVM backend");
+    if (s.output_block || s.reduction_chunk)
+      throw std::invalid_argument("CPU split sum schedule must have zero block and chunk fields");
+    validate_blocked(stage, "CPU split sum", true);
+    const auto &compute = *stage.compute;
+    if (compute.op != Op::REDUCE || (compute.reduction.kind != ReduceKind::Sum &&
+                                     compute.reduction.kind != ReduceKind::Mean))
+      throw std::invalid_argument("CPU split sum schedule needs a sum or mean stage");
     return;
   }
   if (s.kind == ScheduleKind::CudaReduction) {
@@ -1292,6 +1345,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
     stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
+    if (stage.schedule.kind == ScheduleKind::CpuSplitSum &&
+        calls_math_library(stage.compute->src[0], materialized)) {
+      stage.schedule = {};
+      stage.reason = "sequential sum of math library calls";
+    }
     const auto *layout = cuda_reduction_layout(stage.schedule);
     if (selected.prologues.count(stage.compute.get()) && layout &&
         layout->kernel != CudaReductionKernel::Staged) {
@@ -1422,10 +1480,11 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       const auto *layout = cuda_reduction_layout(stage.schedule);
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
+          stage.schedule.kind != ScheduleKind::CpuSplitSum &&
           stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
           stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
-        throw std::invalid_argument("reduction prologue needs a scalar, staged or CUDA tree schedule");
+        throw std::invalid_argument("reduction prologue needs a scalar, split, staged or CUDA tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -1457,6 +1516,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_tree_row";
   case ScheduleKind::WgslTreeReduction:
     return "wgsl_tree_reduction";
+  case ScheduleKind::CpuSplitSum:
+    return "cpu_split_sum";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
