@@ -63,8 +63,9 @@ struct Program {
   // fn returned the tensor itself. A resident program swaps it with state on
   // commit; otherwise each call downloads it into the tensor.
   std::vector<ValueId> writes;
-  // Resident only: per write_back tensor, the input value holding its state.
-  // Calls do not upload these.
+  // Per write_back tensor: the input value holding its current value, or
+  // no_value when a host program does not read it. Calls of a resident
+  // program do not upload these.
   std::vector<ValueId> state;
   // Resident only: false until state holds a complete upload.
   bool uploaded = false;
@@ -173,14 +174,12 @@ struct CompiledFunction::Impl {
       for (ValueId id = 0; id < planned.values.size(); ++id)
         if (planned.values[id].input == targets[j])
           current = id;
-      if (resident) {
-        // State needs storage even when the program does not read it.
-        if (current == no_value) {
-          current = planned.values.size();
-          planned.values.push_back({targets[j]->shape, targets[j]});
-        }
-        state.push_back(current);
+      // Resident state needs storage even when the program does not read it.
+      if (resident && current == no_value) {
+        current = planned.values.size();
+        planned.values.push_back({targets[j]->shape, targets[j]});
       }
+      state.push_back(current);
       if (next == current)
         continue;
       // A swap needs a produced destination of its own. The CPU downloads the
@@ -289,14 +288,12 @@ struct CompiledFunction::Impl {
 
   // One upload per external value: the caller's input for a placeholder, or
   // the current values of a captured tensor, so live parameters are re-read.
-  // A resident program's state is not uploaded.
   static std::vector<program_detail::ProgramUpload> uploads(const Program &program,
                                                             const TensorList &inputs) {
     const auto &values = program.executor.plan().values;
     std::vector<program_detail::ProgramUpload> result;
     for (ValueId id = 0; id < values.size(); ++id) {
-      if (!values[id].input ||
-          std::find(program.state.begin(), program.state.end(), id) != program.state.end())
+      if (!values[id].input)
         continue;
       const auto input = program.inputs[id];
       const Tensor &t = input ? *inputs[*input] : *values[id].input;
@@ -393,8 +390,20 @@ struct CompiledFunction::Impl {
         return executor.download(writes);
       }
       // Byte comparison, not tensor identity, decides what changed, so every
-      // host edit is seen and unchanged parameters stay on the device.
-      executor.upload_inputs(uploaded, true);
+      // host edit is seen and unchanged parameters stay on the device. The
+      // write_back tensors are not compared: a resident program keeps them,
+      // and a host call rewrites them, so their comparison would always fail
+      // and only add a copy.
+      std::vector<program_detail::ProgramUpload> compared, rewritten;
+      for (const auto &upload : uploaded)
+        (std::find(program->state.begin(), program->state.end(), upload.value) ==
+                 program->state.end()
+             ? compared
+             : rewritten)
+            .push_back(upload);
+      if (!options.resident)
+        executor.upload_inputs(rewritten);
+      executor.upload_inputs(compared, true);
       executor.run();
       downloads.insert(downloads.end(), writes.begin(), writes.end());
       // All or nothing: a failed download writes no output or tensor.
