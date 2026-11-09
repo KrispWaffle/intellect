@@ -25,12 +25,12 @@ inline std::vector<float> pattern(size_t n, unsigned salt) {
   return v;
 }
 
-// k's stage functions with their output counts, in execution order, as
+// k's stage functions with their iteration counts, in execution order, as
 // check_stage_log takes them.
 inline std::vector<std::pair<std::string, size_t>> stage_names(const GeneratedKernel &k) {
   std::vector<std::pair<std::string, size_t>> names;
-  for (const size_t outputs : cpu_stage_outputs(k.bindings))
-    names.emplace_back(stage_name(k.kernel_name, names.size()), outputs);
+  for (const auto &stage : k.cpu_stages)
+    names.emplace_back(stage_name(k.kernel_name, names.size()), stage.iterations);
   return names;
 }
 
@@ -57,7 +57,7 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
   }
   // Several logged kernels may share one translation unit in a program module.
   // stage_log_wait returns once *entered moves past alone, the count of
-  // outputs entered while only the waiting call had entered its run.
+  // iterations entered while only the waiting call had entered its run.
   std::string head =
       "#include <stdio.h>\n#include <time.h>\n#ifndef STAGE_LOG\n#define STAGE_LOG\n"
       "static unsigned long stage_log_clock;\nstatic int stage_log_threads, stage_log_lock;\n"
@@ -75,7 +75,7 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
       "  }\n"
       "}\n#endif\n";
   std::string tail;
-  for (const auto &[name, outputs] : stage_names(k)) {
+  for (const auto &[name, iterations] : stage_names(k)) {
     const std::string inner = name + "_logged", entered = name + "_entered";
     const auto at = k.source.find("void " + name + "(");
     if (at == std::string::npos)
@@ -90,8 +90,8 @@ inline void log_stages(GeneratedKernel &k, const std::filesystem::path &log,
             "    stage_log_thread = __atomic_add_fetch(&stage_log_threads, 1, __ATOMIC_SEQ_CST);\n";
     if (rendezvous_seconds > 0) {
       // Runs of a stage never overlap, so earlier runs entered whole
-      // multiples of its outputs.
-      const std::string n = std::to_string(outputs) + "ull";
+      // multiples of its iterations.
+      const std::string n = std::to_string(iterations) + "ull";
       tail += "  unsigned long long before = __atomic_fetch_add(&" + entered +
               ", (unsigned long long)(end - begin), __ATOMIC_SEQ_CST);\n"
               "  if (begin == 0 && (unsigned long long)end < " + n + ")\n"
@@ -124,8 +124,8 @@ struct StageSplit {
   size_t threads = 0;
 };
 
-// Throws unless every stage in stages, named with its output count in
-// execution order, ran its outputs exactly once over disjoint ranges, and
+// Throws unless every stage in stages, named with its iteration count in
+// execution order, ran its iterations exactly once over disjoint ranges, and
 // every range of a stage stopped before any range of the next one started.
 // Reports the widest split any stage used.
 inline StageSplit check_stage_log(const std::vector<StageCall> &calls,
@@ -146,7 +146,7 @@ inline StageSplit check_stage_log(const std::vector<StageCall> &calls,
     unsigned long first_start = ~0ul, last_stop = 0;
     for (const auto &r : ranges) {
       if (r.begin != covered || r.end <= r.begin)
-        throw std::runtime_error(what + ": " + name + " ranges do not tile its outputs at " +
+        throw std::runtime_error(what + ": " + name + " ranges do not tile its iterations at " +
                                  std::to_string(r.begin));
       covered = r.end;
       threads.insert(r.thread);
@@ -155,7 +155,7 @@ inline StageSplit check_stage_log(const std::vector<StageCall> &calls,
     }
     if (covered != static_cast<long>(count))
       throw std::runtime_error(what + ": " + name + " covered " + std::to_string(covered) +
-                               " of " + std::to_string(count) + " outputs");
+                               " of " + std::to_string(count) + " iterations");
     if (first_start < previous_stop)
       throw std::runtime_error(what + ": " + name + " started before the previous stage finished");
     previous_stop = last_stop;

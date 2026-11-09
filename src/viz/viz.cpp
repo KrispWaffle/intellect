@@ -640,7 +640,8 @@ struct KernelRecord {
     bool scalar = std::all_of(plan.stages.begin(), plan.stages.end(),
                               [](const StagePlan &s) {
                                 return s.schedule.kind == ScheduleKind::Scalar ||
-                                       s.schedule.kind == ScheduleKind::CpuSplitSum;
+                                       s.schedule.kind == ScheduleKind::CpuSplitSum ||
+                                       s.schedule.kind == ScheduleKind::CpuOutputLanes;
                               });
     if (!scalar) {
       put_key(out, "note");

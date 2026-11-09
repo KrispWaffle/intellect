@@ -14,10 +14,13 @@
 //
 // Accepted programs start with DEFINE_GLOBALs (inputs, then scratch, then the
 // output last) followed by stages. A stage is a nest of LOOPs from 0, one
-// top-level, whose bounds multiply to numel of its destination. Its innermost
-// body may hold further LOOPs and accumulators, and exactly one STORE at the
-// row-major position in the nest, which is the nest's only LOOP when it has
-// one. A scratch buffer is read only by stages after the one that writes it. With
+// top-level. Its innermost body may hold further LOOPs and accumulators, and
+// W >= 1 STOREs to its destination, whose numel the nest's bounds times W
+// make. With p the row-major position in the nest, one STORE writes p, and
+// lane l of W writes (p / S) * S * W + l * S + p % S, where S, lane 1's
+// position at p = 0, is a product of the innermost bounds. Each index is a
+// sum of loop indices times constants. A scratch buffer is read only by
+// stages after the one that writes it. With
 // Linearizer::buffer_specs empty (legacy IR) the program must be a single
 // elementwise loop whose accesses all use the loop index; every buffer is then
 // assumed to hold the loop bound.

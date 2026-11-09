@@ -57,14 +57,18 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
 // Its source defines
 //   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
 //                                   int begin, int end)
-// which writes outputs [begin, end) of that binding, for 0 <= begin <= end <= n.
-// Calls on disjoint ranges of one stage may run concurrently. A stage reads
-// earlier stages' scratch, so every range of stage k must finish before stage
-// k + 1 starts.
+// which runs iterations [begin, end) of the stage, for
+// 0 <= begin <= end <= iterations. Each iteration writes its own
+// n / iterations outputs: one, or a CpuOutputLanes stage's lanes. Calls on
+// disjoint ranges of one stage may run concurrently. A stage reads earlier
+// stages' scratch, so every range of stage k must finish before stage k + 1
+// starts.
 struct CpuStage {
   // Estimated scalar instructions for the whole stage. Each instruction of one
-  // output counts once per trip of its enclosing inner loops, times n.
+  // iteration counts once per trip of its enclosing inner loops, times
+  // iterations.
   double work;
+  size_t iterations;
 };
 
 // The output count n of each C stage, in execution order: the numel of each

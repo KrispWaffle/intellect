@@ -755,6 +755,111 @@ bool cpu_split_sum(const StagePlan &stage) {
          reduction_size(reduce.src[0]->shape, reduce.reduction.axes) >= cpu_split_sum_min_terms;
 }
 
+// Below this, lanes lost on one thread: nn::conv2d's sum over 1 to 3 input
+// channels ran up to 1.1 times slower in lanes with C and 1.2 to 1.3 times with
+// LLVM. Over 4 it ran as fast with C and 1.17 times slower with LLVM, and over 6
+// 2.8 to 2.9 times as fast.
+constexpr int cpu_output_lanes_min_terms = 4;
+
+bool calls_math_library(const IOp &node) {
+  switch (node.op) {
+  case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
+  case Op::POW: case Op::SIN: case Op::COS:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// How well output lanes along operand dim `dim` of a reduction's operand fit
+// it, worst first. The lanes share the part broadcast along dim; constants
+// cost nothing, so lanes need some other shared part. The rest, the lane part,
+// is evaluated per lane, down to the materialized values. A fused PAD there
+// rules lanes out: each lane would test its own coordinates and load
+// conditionally. A math library call there runs once per lane, so such an axis
+// ranks below one without.
+enum class LaneFit { None, MathCalls, Plain };
+
+LaneFit lane_fit(const IOpPtr &operand, size_t dim,
+                 const std::unordered_set<const IOp *> &materialized) {
+  const size_t rank = operand->shape.size();
+  // Below a view no dim of a node is the lane axis's, so all of it is lane part.
+  struct Visit {
+    const IOp *node;
+    bool below_view;
+  };
+  std::vector<Visit> pending{{operand.get(), false}};
+  std::unordered_set<const IOp *> seen[2];
+  bool shares = false, math = false;
+  while (!pending.empty()) {
+    const auto [node, below_view] = pending.back();
+    pending.pop_back();
+    if (!seen[below_view].insert(node).second)
+      continue;
+    if (!below_view) {
+      const size_t lead = rank - node->shape.size();
+      if (dim < lead || node->shape[dim - lead] == 1) {
+        shares |= node->op != Op::CONST && !broadcast_constant(*node);
+        continue;
+      }
+    }
+    if (is_leaf(*node) || materialized.count(node))
+      continue;
+    if (node->op == Op::PAD)
+      return LaneFit::None;
+    math |= calls_math_library(*node);
+    const bool view = !is_elementwise(*node) && node->op != Op::EXPAND;
+    for (const auto &source : node->src)
+      pending.push_back({source.get(), below_view || view});
+  }
+  return !shares ? LaneFit::None : math ? LaneFit::MathCalls : LaneFit::Plain;
+}
+
+// On an AMD Ryzen 7 7800X3D with clang 23 and the library's 16 threads, lanes
+// ran nn::conv2d 4.0 to 4.5 times as fast as the C sums before them, a
+// window-sum convolution 2.1 to 2.2 times and batched and column sums of
+// products 3.0 to 8.5 times. The innermost candidate reads neighbors in memory.
+// Lanes along a batch axis, which shares nothing, ran 1.4 to 1.7 times slower,
+// and a sum over trailing axes is left to split sums: lanes along its rows ran
+// 6% to 19% slower at 16 terms. With a math library call in every candidate's
+// lane part, lanes still ran 1.9 times as fast with LLVM and 7% to 10% faster
+// with C, while 8 lanes over a fused PAD ran a padded window sum 1.1 to 1.6
+// times slower than one sum with C. The rule does not model how often each lane
+// re-reads its inputs: on one thread, a 1x1 convolution ran 1.2 to 1.4 times
+// slower along columns, which it takes, than along output channels.
+std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage,
+                                              const std::unordered_set<const IOp *> &materialized) {
+  const auto &reduce = *stage.compute;
+  const auto kind = reduce.reduction.kind;
+  const auto &operand = reduce.src[0];
+  const auto &out = stage.value->shape;
+  if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) || checked_numel(out) == 0 ||
+      reduction_size(operand->shape, reduce.reduction.axes) < cpu_output_lanes_min_terms ||
+      contiguous_reduction(reduce))
+    return std::nullopt;
+  std::vector<bool> reduced(operand->shape.size(), false);
+  for (int a : reduce.reduction.axes)
+    reduced[static_cast<size_t>(a)] = true;
+  std::optional<StageSchedule> best;
+  LaneFit best_fit = LaneFit::None;
+  size_t axis = 0;
+  for (size_t dim = 0; dim < operand->shape.size(); dim++) {
+    if (reduced[dim]) {
+      axis += reduce.reduction.keepdims;
+      continue;
+    }
+    const int width = out[axis] % 8 == 0 ? 8 : out[axis] % 4 == 0 ? 4 : 0;
+    const LaneFit fit = width ? lane_fit(operand, dim, materialized) : LaneFit::None;
+    if (fit != LaneFit::None && fit >= best_fit) {
+      best = StageSchedule{ScheduleKind::CpuOutputLanes, 0, 0, 0, width, 0, 0,
+                           static_cast<int>(axis)};
+      best_fit = fit;
+    }
+    axis++;
+  }
+  return best;
+}
+
 // Whether evaluating node, down to the materialized values, calls the C math
 // library. Each call clobbers every vector register, so a split sum of such
 // terms spills its lanes around every call: a sum of 512 exp terms per row ran
@@ -767,14 +872,10 @@ bool calls_math_library(const IOpPtr &node, const std::unordered_set<const IOp *
     pending.pop_back();
     if (!seen.insert(n).second || is_leaf(*n) || materialized.count(n))
       continue;
-    switch (n->op) {
-    case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
-    case Op::POW: case Op::SIN: case Op::COS:
+    if (calls_math_library(*n))
       return true;
-    default:
-      for (const auto &source : n->src)
-        pending.push_back(source.get());
-    }
+    for (const auto &source : n->src)
+      pending.push_back(source.get());
   }
   return false;
 }
@@ -1011,8 +1112,10 @@ StageSchedule cuda_tile(std::uint64_t batches, std::uint64_t m, std::uint64_t n,
 }
 
 // `transposed` says the stage's matmul reads a transposed view in place.
-StageSchedule select_schedule(const StagePlan &stage, genType backend,
-                               ScheduleMode mode, bool transposed, std::string &reason) {
+StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleMode mode,
+                               bool transposed,
+                               const std::unordered_set<const IOp *> &materialized,
+                               std::string &reason) {
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
     return {};
@@ -1030,6 +1133,12 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "split CPU sum";
     return {ScheduleKind::CpuSplitSum};
   }
+  if (stage.compute && stage.compute->op == Op::REDUCE &&
+      (backend == genType::C || backend == genType::LLVM))
+    if (auto lanes = cpu_output_lanes(stage, materialized)) {
+      reason = "CPU output lanes";
+      return *lanes;
+    }
   if (backend == genType::WGSL) {
     reason = "WGSL renders other stages as scalar loops";
     return {};
@@ -1102,7 +1211,8 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
     StagePlan stage{};
     stage.value = stage.compute = matmul;
     std::string reason;
-    return select_schedule(stage, backend, mode, true, reason).kind != ScheduleKind::CudaMatmul;
+    return select_schedule(stage, backend, mode, true, {}, reason).kind !=
+           ScheduleKind::CudaMatmul;
   });
   return views;
 }
@@ -1126,6 +1236,8 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
 }
 
 void validate_schedule(const StagePlan &stage, genType backend) {
+  if (stage.schedule.lane_axis && stage.schedule.kind != ScheduleKind::CpuOutputLanes)
+    throw std::invalid_argument("only CPU output lanes have a lane axis");
   if (stage.schedule.kind == ScheduleKind::WgslTreeReduction) {
     const auto &s = stage.schedule;
     if (backend != genType::WGSL)
@@ -1146,8 +1258,24 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CPU output blocks need the C or LLVM backend");
     if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
       throw std::invalid_argument("unsupported CPU output block");
-    validate_blocked(stage, "CPU output block", stage.compute && stage.compute->op == Op::MATMUL);
+    if (stage.compute && stage.compute->op != Op::MATMUL)
+      throw std::invalid_argument("CPU output blocks need a matmul; a reduction takes CPU output lanes");
+    validate_blocked(stage, "CPU output block", true);
     contiguous_layout(*stage.compute);
+    return;
+  }
+  if (s.kind == ScheduleKind::CpuOutputLanes) {
+    if (backend != genType::C && backend != genType::LLVM)
+      throw std::invalid_argument("CPU output lanes need the C or LLVM backend");
+    if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
+      throw std::invalid_argument("unsupported CPU output lanes");
+    validate_blocked(stage, "CPU output lanes", true);
+    if (stage.compute->op != Op::REDUCE)
+      throw std::invalid_argument("CPU output lanes need a reduction stage");
+    const auto &shape = stage.value->shape;
+    if (s.lane_axis < 0 || s.lane_axis >= static_cast<int>(shape.size()) ||
+        shape[s.lane_axis] % s.output_block)
+      throw std::invalid_argument("CPU output lanes need an output axis that their count divides");
     return;
   }
   if (s.kind == ScheduleKind::CpuSplitSum) {
@@ -1555,7 +1683,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                      [&](const IOpPtr &s) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
-    stage.schedule = select_schedule(stage, backend, mode, transposed, stage.reason);
+    stage.schedule = select_schedule(stage, backend, mode, transposed, materialized, stage.reason);
     if (stage.schedule.kind == ScheduleKind::CpuSplitSum &&
         calls_math_library(stage.compute->src[0], materialized)) {
       stage.schedule = {};
@@ -1698,10 +1826,11 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
           stage.schedule.kind != ScheduleKind::CpuSplitSum &&
+          stage.schedule.kind != ScheduleKind::CpuOutputLanes &&
           stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
           stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
-        throw std::invalid_argument("reduction prologue needs a scalar, split, staged or CUDA tree schedule");
+        throw std::invalid_argument("reduction prologue needs a scalar, split, laned, staged or CUDA tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -1735,6 +1864,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "wgsl_tree_reduction";
   case ScheduleKind::CpuSplitSum:
     return "cpu_split_sum";
+  case ScheduleKind::CpuOutputLanes:
+    return "cpu_output_lanes";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
@@ -1758,6 +1889,8 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << " chunk=" << stage.schedule.reduction_chunk;
     if (stage.schedule.reduction_blocks > 1)
       out << " split=" << stage.schedule.reduction_blocks;
+    if (stage.schedule.kind == ScheduleKind::CpuOutputLanes)
+      out << " axis=" << stage.schedule.lane_axis;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

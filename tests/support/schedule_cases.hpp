@@ -458,8 +458,7 @@ struct StrictCase {
 
 // 37 values cross a 32-value chunk. Rows: a sum only ascending order cancels to +0; all -0, which
 // a -0 or first-value seed gets wrong; a signed-zero tie won by the last value (-0); NaN first,
-// at both chunk edges and last; the opposite tie (+0); opposing infinities; subnormals. Ten
-// outputs leave rows 8 and 9 in the scalar tail of both 4- and 8-wide CPU blocks.
+// at both chunk edges and last; the opposite tie (+0); opposing infinities; subnormals.
 inline std::vector<std::vector<float>> strict_special_rows() {
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float inf = std::numeric_limits<float>::infinity();
@@ -511,29 +510,29 @@ inline std::vector<StrictCase> strict_schedule_cases() {
     }
   for (const auto &[kind, name] : kinds) {
     std::string k = name;
-    reduction(k + "_specials_suffix", kind, suffix, {1}, false, 1, 1, 1);
-    reduction(k + "_specials_prefix", kind, prefix, {0}, false, 1, 1, 0);
-    reduction(k + "_specials_middle_keepdims", kind, middle, {1}, true, 1, 1, 0);
+    reduction(k + "_specials_suffix", kind, suffix, {1}, false, 0, 1, 1);
+    reduction(k + "_specials_prefix", kind, prefix, {0}, false, 0, 1, 0);
+    reduction(k + "_specials_middle_keepdims", kind, middle, {1}, true, 0, 1, 0);
   }
 
-  reduction("sum_suffix_tail", K::Sum, random({17, 33}), {1}, false, 1, 1, 1);
-  reduction("mean_suffix_keepdims", K::Mean, random({37, 37}), {1}, true, 1, 1, 1);
-  reduction("sum_prefix", K::Sum, random({37, 37}), {0}, false, 1, 1, 0);
-  reduction("max_prefix_pair", K::Max, random({37, 3, 4}), {0, 1}, false, 1, 1, 0);
-  reduction("sum_middle", K::Sum, random({5, 37, 9}), {1}, false, 1, 1, 0);
-  reduction("mean_middle_keepdims", K::Mean, random({5, 37, 9}), {1}, true, 1, 1, 0);
-  reduction("min_middle_pair", K::Min, random({3, 5, 7, 9}), {1, 2}, false, 1, 1, 0);
-  reduction("sum_suffix_pair", K::Sum, random({3, 4, 37}), {1, 2}, false, 1, 1, 1);
-  reduction("max_suffix_pair_keepdims", K::Max, random({3, 4, 37}), {1, 2}, true, 1, 1, 1);
-  reduction("sum_all", K::Sum, random({37, 5}), {0, 1}, false, 1, 1, 1);
-  reduction("mean_all_keepdims", K::Mean, random({7, 9}), {0, 1}, true, 1, 1, 1);
-  reduction("sum_r1", K::Sum, random({9, 1}), {1}, false, 1, 1, 1);
-  reduction("min_r1_middle", K::Min, random({4, 1, 9}), {1}, false, 1, 1, 0);
-  reduction("sum_two_chunks_tail", K::Sum, random({33, 65}), {1}, false, 1, 1, 1);
-  reduction("mean_three_chunks", K::Mean, random({40, 96}), {1}, false, 1, 1, 1);
-  reduction("max_three_ctas", K::Max, random({70, 40}), {1}, false, 1, 1, 1);
-  reduction("sum_three_ctas_prefix", K::Sum, random({40, 70}), {0}, false, 1, 1, 0);
-  reduction("sum_suffix_trailing_one", K::Sum, random({5, 37, 1}), {1}, false, 1, 1, 1);
+  reduction("sum_suffix_tail", K::Sum, random({17, 33}), {1}, false, 0, 1, 1);
+  reduction("mean_suffix_keepdims", K::Mean, random({37, 37}), {1}, true, 0, 1, 1);
+  reduction("sum_prefix", K::Sum, random({37, 37}), {0}, false, 0, 1, 0);
+  reduction("max_prefix_pair", K::Max, random({37, 3, 4}), {0, 1}, false, 0, 1, 0);
+  reduction("sum_middle", K::Sum, random({5, 37, 9}), {1}, false, 0, 1, 0);
+  reduction("mean_middle_keepdims", K::Mean, random({5, 37, 9}), {1}, true, 0, 1, 0);
+  reduction("min_middle_pair", K::Min, random({3, 5, 7, 9}), {1, 2}, false, 0, 1, 0);
+  reduction("sum_suffix_pair", K::Sum, random({3, 4, 37}), {1, 2}, false, 0, 1, 1);
+  reduction("max_suffix_pair_keepdims", K::Max, random({3, 4, 37}), {1, 2}, true, 0, 1, 1);
+  reduction("sum_all", K::Sum, random({37, 5}), {0, 1}, false, 0, 1, 1);
+  reduction("mean_all_keepdims", K::Mean, random({7, 9}), {0, 1}, true, 0, 1, 1);
+  reduction("sum_r1", K::Sum, random({9, 1}), {1}, false, 0, 1, 1);
+  reduction("min_r1_middle", K::Min, random({4, 1, 9}), {1}, false, 0, 1, 0);
+  reduction("sum_two_chunks_tail", K::Sum, random({33, 65}), {1}, false, 0, 1, 1);
+  reduction("mean_three_chunks", K::Mean, random({40, 96}), {1}, false, 0, 1, 1);
+  reduction("max_three_ctas", K::Max, random({70, 40}), {1}, false, 0, 1, 1);
+  reduction("sum_three_ctas_prefix", K::Sum, random({40, 70}), {0}, false, 0, 1, 0);
+  reduction("sum_suffix_trailing_one", K::Sum, random({5, 37, 1}), {1}, false, 0, 1, 1);
   reduction("min_nonadjacent_trailing_one", K::Min, random({5, 3, 37, 1}), {0, 2}, true, 0, 1, 0);
   reduction("sum_nonadjacent", K::Sum, random({3, 4, 5}), {0, 2}, false, 0, 1, 0);
   reduction("max_nonadjacent_keepdims", K::Max, random({6, 5, 7, 3}), {1, 3}, true, 0, 1, 0);
@@ -566,42 +565,106 @@ inline std::vector<StrictCase> strict_schedule_cases() {
       [](const Hosts &h) {
         return host_binary('+', host_reduce(host_matmul(h[0], h[1]), K::Sum, {1}, false),
                            host_reduce(h[2], K::Mean, {1}, false));
-      }, 3, 2, 2);
+      }, 1, 2, 2);
   add("mixed_nonadjacent", {random({4, 5, 6})},
       [](const Tensors &t) { return (max)(t[0], {0, 2}, true) * sum(t[0], {1}, true); },
       [](const Hosts &h) {
         return host_binary('*', host_reduce(h[0], K::Max, {0, 2}, true),
                            host_reduce(h[0], K::Sum, {1}, true));
-      }, 1, 2, 0);
+      }, 0, 2, 0);
   add("reduce_of_reduce", {random({6, 7, 37})},
       [](const Tensors &t) { return sum((max)(t[0], {2}), {0}); },
       [](const Hosts &h) {
         return host_reduce(host_reduce(h[0], K::Max, {2}, false), K::Sum, {0}, false);
-      }, 2, 2, 1);
+      }, 0, 2, 1);
   add("reduce_of_expression", {random({11, 37}), random({11, 37}), random({11, 37})},
       [](const Tensors &t) { return sum(t[0] * t[1] + t[2], {1}); },
       [](const Hosts &h) {
         return host_reduce(host_binary('+', host_binary('*', h[0], h[1]), h[2]), K::Sum, {1}, false);
-      }, 1, 1, 1);
+      }, 0, 1, 1);
   add("empty_and_live", {random({0, 5}), random({5, 37})},
       [](const Tensors &t) { return sum(t[0], {0}) + sum(t[1], {1}); },
       [](const Hosts &h) {
         return host_binary('+', host_reduce(h[0], K::Sum, {0}, false),
                            host_reduce(h[1], K::Sum, {1}, false));
-      }, 1, 1, 1);
+      }, 0, 1, 1);
   add("vector_matmul_fallback", {random({37, 9}), random({9, 5})},
       [](const Tensors &t) { return matmul(mean(t[0], {0}), t[1]); },
       [](const Hosts &h) { return host_matmul(host_reduce(h[0], K::Mean, {0}, false), h[1]); },
-      1, 1, 0);
+      0, 1, 0);
   add("batched_matmul_fallback", {random({2, 9, 33}), random({33, 7})},
       [](const Tensors &t) { return sum(matmul(t[0], t[1]), {2}); },
       [](const Hosts &h) { return host_reduce(host_matmul(h[0], h[1]), K::Sum, {2}, false); },
-      1, 1, 1);
+      0, 1, 1);
+  return cases;
+}
+
+// Reductions whose outputs fill CPU output lanes, with the expected count of
+// Baseline stages that take 4 and 8 lanes. Each output is one strict special
+// row, so every lane must keep its own ascending order, +0 start and NaN.
+struct LaneCase {
+  NumericCase numeric;
+  size_t lanes4, lanes8;
+};
+
+inline std::vector<LaneCase> lane_cases() {
+  using K = ReduceKind;
+  const auto rows = strict_special_rows();
+  const size_t picked[] = {0, 1, 2, 3, 5, 7, 8, 9, 4, 6, 1, 0};
+  // [37, n]: column o holds row picked[o]. [n, 37, 2]: (o, j) holds row picked[(o + j) % n].
+  auto columns = [&](int n) {
+    HostTensor x{{37, n}, std::vector<float>(37 * size_t(n))};
+    for (int o = 0; o < n; ++o)
+      for (int r = 0; r < 37; ++r) x.values[size_t(r) * n + o] = rows[picked[o]][r];
+    return x;
+  };
+  auto middle = [&](int n) {
+    HostTensor x{{n, 37, 2}, std::vector<float>(size_t(n) * 74)};
+    for (int o = 0; o < n; ++o)
+      for (int r = 0; r < 37; ++r)
+        for (int j = 0; j < 2; ++j) x.values[(size_t(o) * 37 + r) * 2 + j] = rows[picked[(o + j) % n]][r];
+    return x;
+  };
+  // Exact factors, -0 and an infinity that turns one term of every lane into NaN.
+  HostTensor factor{{37, 1}, std::vector<float>(37)};
+  for (int r = 0; r < 37; ++r)
+    factor.values[r] = r == 11   ? -0.0f
+                       : r == 29 ? std::numeric_limits<float>::infinity()
+                                 : float(1 << (r % 3));
+  std::vector<LaneCase> cases;
+  auto add = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
+                 std::function<HostTensor(const Hosts &)> ref, size_t lanes4, size_t lanes8) {
+    cases.push_back({{"lanes_" + name, std::move(inputs), std::move(build), std::move(ref)}, lanes4, lanes8});
+  };
+  const std::pair<K, const char *> kinds[] = {{K::Sum, "sum"}, {K::Mean, "mean"}, {K::Min, "min"}, {K::Max, "max"}};
+  for (const auto &[kind, name] : kinds) {
+    add(std::string(name) + "_specials_columns", {columns(8)},
+        [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{0}); },
+        [kind](const Hosts &h) { return host_reduce(h[0], kind, {0}, false); }, 1, 1);
+    add(std::string(name) + "_specials_middle", {middle(8)},
+        [kind](const Tensors &t) { return reduce(t[0], kind, std::vector<int>{1}); },
+        [kind](const Hosts &h) { return host_reduce(h[0], kind, {1}, false); }, 1, 1);
+  }
+  for (int n : {8, 12, 6})
+    add("sum_product_" + std::to_string(n), {columns(n), factor},
+        [](const Tensors &t) { return sum(t[0] * t[1], {0}); },
+        [](const Hosts &h) { return host_reduce(host_binary('*', h[0], h[1]), K::Sum, {0}, false); },
+        n % 4 == 0, n % 8 == 0);
+  HostTensor bias{{8}, {0.5f, -0.0f, 0.0f, -1.0f, 2.0f, -0.0f, 3.0f, -4.0f}};
+  add("mean_product_bias", {middle(8), {{37, 1}, factor.values}, bias},
+      [](const Tensors &t) { return mean(t[0] * t[1], {1}) + reshape(t[2], {8, 1}); },
+      [](const Hosts &h) {
+        HostTensor b{{8, 1}, h[2].values};
+        return host_binary('+', host_reduce(host_binary('*', h[0], h[1]), K::Mean, {1}, false), b);
+      }, 1, 1);
   return cases;
 }
 
 inline constexpr StageSchedule cpu_block_schedule(int width) {
   return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width, 0};
+}
+inline constexpr StageSchedule cpu_lanes_schedule(int width, int axis) {
+  return {ScheduleKind::CpuOutputLanes, 0, 0, 0, width, 0, 0, axis};
 }
 inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
   return {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
@@ -743,25 +806,30 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
                       s.reduction_chunk == 4096;
   const bool scalar = staged || (s.kind == ScheduleKind::CudaReduction && s.output_block == 32 &&
                                  s.reduction_chunk == 0);
-  // CPU blocks run a fused matmul epilogue and the scalar CUDA reduction layouts a fused
-  // reduction epilogue; the 32x32 tile runs neither.
-  const bool epilogue = scalar || (s.kind == ScheduleKind::CpuOutputBlock && c && c->op == Op::MATMUL);
+  const bool lanes = s.kind == ScheduleKind::CpuOutputLanes;
+  // CPU blocks run a fused matmul epilogue, and CPU lanes and the scalar CUDA reduction
+  // layouts a fused reduction epilogue; the 32x32 tile runs neither.
+  const bool epilogue =
+      scalar || lanes || (s.kind == ScheduleKind::CpuOutputBlock && c && c->op == Op::MATMUL);
   if (!c || (c != stage.value && !epilogue) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;
   bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
-  // Trees and staged4096 evaluate a fused producer per term; the others read a buffer.
-  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction && !staged &&
+  // Trees, staged4096 and lanes evaluate a fused producer per term; the others read a buffer.
+  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction && !staged && !lanes &&
       c->src[0]->op != Op::CONST &&
       std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
                    [&](const auto &buffer) { return buffer.source == c->src[0]; }))
     return false;
-  if (s.kind == ScheduleKind::CpuOutputBlock) {
-    if (backend != genType::C && backend != genType::LLVM) return false;
-    if (c->op == Op::MATMUL)
-      return in.size() == 2 && c->src[1]->shape.size() == 2 && in.back() > 0;
-    return adjacent;
+  if (s.kind == ScheduleKind::CpuOutputBlock)
+    return (backend == genType::C || backend == genType::LLVM) && c->op == Op::MATMUL &&
+           in.size() == 2 && c->src[1]->shape.size() == 2 && in.back() > 0;
+  if (lanes) {
+    const auto &out = stage.value->shape;
+    return (backend == genType::C || backend == genType::LLVM) && reduction &&
+           (s.output_block == 4 || s.output_block == 8) && !s.reduction_chunk && s.lane_axis >= 0 &&
+           s.lane_axis < static_cast<int>(out.size()) && out[s.lane_axis] % s.output_block == 0;
   }
   // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
   // partials in module memory bounded at 65536 slots.
@@ -797,6 +865,23 @@ inline void render_test_plan(GeneratedKernel &generated) {
   }
 }
 
+// Explicitly selects width output lanes on every stage with an output axis that
+// width divides, along its outermost such axis.
+inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
+  size_t forced = 0;
+  for (auto &stage : generated.plan.stages)
+    for (int axis = 0; stage.value && axis < static_cast<int>(stage.value->shape.size()); ++axis)
+      if (strict_schedule_legal(stage, generated.backend, cpu_lanes_schedule(width, axis),
+                                &generated.plan)) {
+        stage.schedule = cpu_lanes_schedule(width, axis);
+        stage.reason = "test-selected " + schedule_name(stage.schedule.kind);
+        ++forced;
+        break;
+      }
+  if (forced) render_test_plan(generated);
+  return forced;
+}
+
 // Explicitly selects s wherever the contract allows it; automatic policy stays untouched.
 inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedule &s) {
   size_t forced = 0;
@@ -818,6 +903,9 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   if (stage.schedule.kind == ScheduleKind::CpuSplitSum)
     return (backend == genType::C || backend == genType::LLVM) &&
            (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
+  if (stage.schedule.kind == ScheduleKind::CpuOutputLanes)
+    return (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
+           strict_schedule_legal(stage, backend, stage.schedule);
   if (backend != genType::CUDA)
     return false;
   if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)

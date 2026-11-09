@@ -23,7 +23,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
 | `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking and stage entries | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
-| `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
+| `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
@@ -249,7 +249,7 @@ that the helpers reject bad registrations and set the documented properties.
   instead, with NaN and infinities still exact, because each math library rounds
   those functions its own way; the assembly groups check that the assembly backend rejects them
   with an error naming the C and LLVM backends. The `c` group also calls each
-  stage function over three uneven ranges, last range first, and requires the
+  stage function over three uneven ranges of its iterations, last range first, and requires the
   same bits as the whole-kernel call (any NaN matches NaN). It checks output bounds and
   unchanged inputs, calls empty kernels with NULL buffers, and checks
   callee-saved registers and the stack pointer through a raw ABI harness for
@@ -265,7 +265,7 @@ that the helpers reject bad registrations and set the documented properties.
   references, including from several calling threads at once.
   `tests/support/stage_log.hpp` wraps each stage function so every call logs
   its range, thread and start and stop ticks. The log shows that large stages
-  ran as several ranges, that each stage's ranges covered its outputs once, and
+  ran as several ranges, that each stage's ranges covered its iterations once, and
   that each stage finished before the next began. To show that a large stage
   ran on several threads without depending on how fast workers wake, the
   wrapper can make a split stage's first range wait, up to 60 s, until a
@@ -320,8 +320,10 @@ that the helpers reject bad registrations and set the documented properties.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, and that merged stages in the trace `viz` writes have the same
   code. `example.viz` writes the viewer page.
-- `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
-  through the native JIT with input rebinding and source mutants.
+- `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
+  output lanes through the native JIT with input rebinding and source mutants. A
+  laned C stage must hold one accumulator and one store per lane, and the
+  poisoned output must catch a lane whose store was removed.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
   under the default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against

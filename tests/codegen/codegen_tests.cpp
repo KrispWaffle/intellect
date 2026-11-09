@@ -124,6 +124,7 @@ static std::vector<NumericCase> all_numeric_cases() {
   auto cases = numeric_cases();
   for (auto &c : schedule_cases()) cases.push_back(std::move(c.numeric));
   for (auto &c : strict_schedule_cases()) cases.push_back(std::move(c.numeric));
+  for (auto &c : lane_cases()) cases.push_back(std::move(c.numeric));
   return cases;
 }
 
@@ -480,11 +481,13 @@ static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
   return found;
 }
 
-// block > 0 forces CpuOutputBlock wherever legal and emits nothing if no stage qualifies.
+// width > 0 forces CpuOutputBlock, or CpuOutputLanes with lanes, wherever
+// legal and emits nothing if no stage qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const References &references,
-                        bool optimize, const std::filesystem::path &root, int block) {
+                        bool optimize, const std::filesystem::path &root, int width,
+                        bool lanes = false) {
   std::string name = c.name + (optimize ? "_opt" : "_noopt");
-  if (block) name += "_b" + std::to_string(block);
+  if (width) name += (lanes ? "_l" : "_b") + std::to_string(width);
   std::string tag = g.dir + "/" + name;
   Tensors inputs;
   for (const auto &input : c.inputs)
@@ -499,7 +502,8 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     auto root = c.build(inputs);
     built = built_arrays(root, inputs);
     k = generate(root, options_for(g.backend, name, optimize, g.abi));
-    if (block && !force_test_schedule(k, cpu_block_schedule(block)))
+    if (width && !(lanes ? force_test_lanes(k, width)
+                         : force_test_schedule(k, cpu_block_schedule(width))))
       return;
   } catch (const std::exception &e) {
     check(false, tag + ": generate threw: " + e.what());
@@ -582,19 +586,21 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
   b << "    record(\"" << name << "[repeat]\", " << verify_call << ");\n";
   g.records++;
   if (g.backend == genType::C) {
-    // Each stage runs as three uneven ranges, last first; one may be empty,
-    // and none needs to be a multiple of an output block.
+    // Each stage runs as three uneven ranges of its iterations, last first;
+    // one may be empty, and none needs to be a multiple of an output block.
     const auto &out = k.bindings.back();
     b << "    static float full[" << out.numel + 1 << "];\n";
     b << "    memcpy(full, storage[" << nargs - 1 << "] + 1, " << out.numel << "ul * 4);\n";
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
-    const auto outputs = cpu_stage_outputs(k.bindings);
-    for (size_t j = 0; j < outputs.size(); j++) {
+    std::vector<size_t> iterations;
+    for (const auto &stage : k.cpu_stages)
+      iterations.push_back(stage.iterations);
+    for (size_t j = 0; j < iterations.size(); j++) {
       const std::string stage = stage_name(name, j);
       g.decls << "void " << stage << "(";
       for (size_t i = 0; i < nargs; i++) g.decls << "float *, ";
       g.decls << "int, int);\n";
-      const size_t n = outputs[j];
+      const size_t n = iterations[j];
       const size_t cuts[] = {0, n / 3, n - n / 5, n};
       for (size_t piece = 3; piece-- > 0;) {
         b << "    " << stage << "(";
@@ -607,11 +613,11 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     g.records++;
     // Ranges of 7 start and end inside the blocks of every loop of a nest.
     b << "    prepare(storage, bits, sizes, " << nargs << ");\n";
-    for (size_t j = 0; j < outputs.size(); j++) {
-      b << "    for (int at = 0; at < " << outputs[j] << "; at += 7)\n      "
+    for (size_t j = 0; j < iterations.size(); j++) {
+      b << "    for (int at = 0; at < " << iterations[j] << "; at += 7)\n      "
         << stage_name(name, j) << "(";
       for (size_t i = 0; i < nargs; i++) b << "args[" << i << "], ";
-      b << "at, at + 7 < " << outputs[j] << " ? at + 7 : " << outputs[j] << ");\n";
+      b << "at, at + 7 < " << iterations[j] << " ? at + 7 : " << iterations[j] << ");\n";
     }
     b << "    record(\"" << name << "[chunks]\", " << verify_call << " + same_output(\"" << name
       << "[chunks]\", storage, sizes, " << nargs << ", full));\n";
@@ -637,8 +643,9 @@ static void emit_case(Group &g, const NumericCase &c, const References &referenc
                       bool optimize, const std::filesystem::path &root) {
   emit_kernel(g, c, references, optimize, root, 0);
   if (g.backend == genType::C || g.backend == genType::LLVM)
-    for (int block : {4, 8})
-      emit_kernel(g, c, references, optimize, root, block);
+    for (int width : {4, 8})
+      for (bool lanes : {false, true})
+        emit_kernel(g, c, references, optimize, root, width, lanes);
 }
 
 static void write_driver(Group &g, const std::filesystem::path &root) {
@@ -1861,6 +1868,70 @@ static void test_loop_nests() {
   CodegenC().generate(lin, "k");
 }
 
+// A laned stage runs output_numel / lanes iterations and stores each lane at
+// its own position, so the verifier checks every lane's store and the stage
+// still computes the scalar plan's values.
+static void test_output_lanes() {
+  HostRandom rng(31);
+  auto host_x = host_random(rng, {8, 5, 3}), host_w = host_random(rng, {1, 5, 1});
+  auto out = sum(array(host_x.shape, host_x.values) * array(host_w.shape, host_w.values), {1});
+  auto expected = host_reduce(host_binary('*', host_x, host_w), ReduceKind::Sum, {1}, false);
+  ComputationGraph cg;
+  auto root = cg.lower(out);
+  cg.optimize(root);
+  auto plan = plan_stages(root, genType::C, ScheduleMode::Default);
+  check(plan.stages.size() == 1 && plan.stages[0].schedule.kind == ScheduleKind::CpuOutputLanes &&
+            plan.stages[0].schedule.output_block == 8 && plan.stages[0].schedule.lane_axis == 0,
+        "lanes: Default takes 8 lanes along the axis the factor is broadcast along");
+  auto unlaned = plan;
+  unlaned.stages[0].schedule = {};
+  Linearizer scalar;
+  scalar.linearize(unlaned, true);
+  plan.stages[0].schedule = cpu_lanes_schedule(4, 0);
+  Linearizer lin;
+  lin.linearize(plan, true);
+  const auto &stage = lin.stage_specs.at(0);
+  check(stage.iterations == 6 && stage.output_numel == 24, "lanes: 24 outputs in 6 iterations");
+  check(std::count_if(lin.iops.begin(), lin.iops.end(), [](const IOpPtr &u) { return u->op == Op::STORE; }) == 4 &&
+            std::count_if(lin.iops.begin(), lin.iops.end(),
+                          [](const IOpPtr &u) { return u->op == Op::DEFINE_ACC; }) == 4,
+        "lanes: one accumulator and one store per lane");
+  const auto got = interpret(lin, expected.values.size());
+  for (size_t i = 0; i < got.size(); i++)
+    check(host_matches(got[i], expected.values[i], 0.0f), "lanes: value " + std::to_string(i));
+  check(got == interpret(scalar, expected.values.size()), "lanes: the unlaned stage's values");
+  validate_stages(lin, "k");
+  CodegenC().generate(lin, "k");
+  CodegenLLVM().generate(lin, "k");
+
+  // Lane l of iteration p stores (p / 3) * 12 + l * 3 + p % 3; anything else
+  // leaves an output unwritten or writes one twice.
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a missing lane store", [](Linearizer &l) {
+       l.iops.erase(std::find(l.iops.begin(), l.iops.end(), find_op(l, Op::STORE, 3)));
+     }},
+    {"two lanes at one position", [](Linearizer &l) { find_op(l, Op::STORE, 2)->src[1] = find_op(l, Op::STORE, 1)->src[1]; }},
+    {"lanes out of order", [](Linearizer &l) {
+       std::swap(find_op(l, Op::STORE, 1)->src[1], find_op(l, Op::STORE, 2)->src[1]);
+     }},
+    {"a lane at the unlaned position", [](Linearizer &l) {
+       find_op(l, Op::STORE, 0)->src[1] = l.stage_specs[0].loops.back();
+     }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    Linearizer bad;
+    bad.linearize(plan, true);
+    mutate(bad);
+    expect_throw([&] { validate_kernel(bad, "k"); }, std::string("lanes: verifier rejects ") + name);
+  }
+  Linearizer miscounted;
+  miscounted.linearize(plan, true);
+  miscounted.stage_specs[0].iterations = 24;
+  expect_throw([&] { CodegenC().generate(miscounted, "k"); },
+               "lanes: C rejects stage_specs that count outputs as iterations");
+}
+
 static void test_pad_bounds() {
   const int n = (1 << 24) + 1;
   auto out = slice(pad(expand(tensor(1.0f), {n}), {{0, 2}}, -1.0f), 0, n - 2, n + 2);
@@ -1895,9 +1966,10 @@ static bool strict_llvm_arithmetic(const std::string &src) {
 }
 
 // Plan-aware C/LLVM rendering: all-scalar plans reproduce the legacy scalar source, forced blocks
-// change it without relaxed arithmetic, and their scalar lowering still matches the reference.
+// and lanes change it without relaxed arithmetic, and their scalar lowering still matches the
+// reference.
 static void test_cpu_schedules() {
-  size_t blocked = 0;
+  size_t blocked = 0, laned = 0;
   for (const auto &c : all_numeric_cases()) {
     auto expected = c.ref(c.inputs);
     Tensors inputs;
@@ -1948,6 +2020,35 @@ static void test_cpu_schedules() {
             check(host_matches(got[i], expected.values[i], c.tolerance()),
                   wtag + ": scalar semantics " + std::to_string(i));
         }
+        for (int width : {4, 8}) {
+          auto forced = k;
+          const size_t n = force_test_lanes(forced, width);
+          if (!n) continue;
+          ++laned;
+          const std::string wtag = tag + "/l" + std::to_string(width);
+          check(forced.source != legacy, wtag + ": lanes change the source");
+          if (backend == genType::C) {
+            size_t next = 0;
+            for (const auto &stage : forced.plan.stages)
+              if (const size_t numel = checked_numel(stage.value->shape))
+                check(forced.cpu_stages.at(next++).iterations ==
+                          numel / (stage.schedule.kind == ScheduleKind::CpuOutputLanes ? width : 1),
+                      wtag + ": stage iterations");
+          }
+          auto src = lower_case(forced.source);
+          for (const char *word : {"fma", "pragma", "vector.reduce", "fast-math", "unsafe"})
+            check(!contains(src, word), wtag + ": source contains '" + word + "'");
+          if (backend == genType::LLVM)
+            check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
+          for (bool nests : {false, true}) {
+            Linearizer semantic;
+            semantic.linearize(forced.plan, nests);
+            auto got = interpret(semantic, expected.values.size());
+            for (size_t i = 0; i < got.size(); i++)
+              check(host_matches(got[i], expected.values[i], c.tolerance()),
+                    wtag + (nests ? "" : "/flat") + ": scalar semantics " + std::to_string(i));
+          }
+        }
       }
       if (c.calls_math_library) {
         check_assembly_rejects_math(c, inputs, options_for(genType::ASM, "blk", opt), c.name);
@@ -1958,11 +2059,15 @@ static void test_cpu_schedules() {
     }
   }
   // Exact inventory over the case corpus: a case that disappears or stops
-  // blocking fails here. Update the counts when the corpus changes. Default
-  // fuses more stages than Baseline, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1132 : 1144;
+  // blocking or taking lanes fails here. Update the counts when the corpus
+  // changes. Only matmuls block, and a block runs its matmul's epilogue, so
+  // Default blocks as many kernels as Baseline.
+  const size_t expected_blocked = 608;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
+  const size_t expected_laned = 248;
+  check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
+        std::to_string(expected_laned));
 }
 
 static size_t arithmetic_ops(const Linearizer &lin) {
@@ -2296,6 +2401,7 @@ int main(int argc, char **argv) {
       {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},
+      {"output_lanes", test_output_lanes},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},

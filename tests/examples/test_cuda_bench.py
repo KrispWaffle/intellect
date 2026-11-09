@@ -408,18 +408,13 @@ CPU_TIMINGS = ('reference_ms', 'codegen_ms', 'compile_wall_ms', 'first_call_ms',
 
 
 def must_block(stage, schedule):
-    """Whether a CPU block schedule has to cover this stage: 2D matmul or unfused adjacent-axis REDUCE, nonempty."""
-    if schedule == 'scalar' or stage['compute_op'] not in ('MATMUL', 'REDUCE'):
-        return False
-    if stage['fused'] and stage['compute_op'] == 'REDUCE':
+    """Whether a CPU block schedule has to cover this stage: a nonempty 2D matmul with K > 0."""
+    if schedule == 'scalar' or stage['compute_op'] != 'MATMUL':
         return False
     if elements(stage['output_shape']) == 0:
         return False
-    if stage['compute_op'] == 'MATMUL':
-        a, b = stage['lhs_shape'], stage['rhs_shape']
-        return len(a) == len(b) == 2 and a[-1] > 0
-    axes = stage['axes']
-    return reduce_count(stage) > 0 and all(y == x + 1 for x, y in zip(axes, axes[1:]))
+    a, b = stage['lhs_shape'], stage['rhs_shape']
+    return len(a) == len(b) == 2 and a[-1] > 0
 
 
 def cpu_stage_text(stage):
@@ -463,51 +458,39 @@ def expected_cpu_checks(backends, suite, corpus=False):
 
     Reviewed against special_cases() and numeric_cases.cpp, not generated from
     verify() output. Baseline plans fuse only reduction prologues; both block
-    widths require a nonempty 2D matmul with K > 0 or a nonempty, adjacent-axis
-    reduction with R > 0 of a stored operand. Empty axes lower to identity. Current optimize rules do not change
-    eligibility for these cases. Update this inventory deliberately when the
-    suite or eligibility contract changes; never infer it from recorded rows.
+    widths require a nonempty 2D matmul with K > 0, so reductions run scalar
+    only. Current optimize rules do not change eligibility for these cases.
+    Update this inventory deliberately when the suite or eligibility contract
+    changes; never infer it from recorded rows.
     --case filters timed workloads only, so it never narrows this inventory.
     """
     assert suite in ('smoke', 'representative'), 'unknown CPU correctness suite'
     kinds = ('sum', 'mean', 'min', 'max')
     scalar_only = set()
     if corpus:
-        # Reduction identities, nonadjacent axes, empty domains/outputs are
-        # excluded. One-element reductions still have a legal all-tail block.
-        names = {f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
-            'all', 'all_keepdims', 'last_negative', 'first', 'negative_pair',
-            'middle_rank4', 'one_element', 'long_rows', 'specials', 'signed_zero_columns')}
-        names.update(('reduce_sugar_free', 'reduce_sugar_keepdims'))
-        names.update('matmul_' + suffix for suffix in (
-            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials'))
-        # Every composed case except empty_stage_feeds_output and
-        # reduce_of_broadcast, whose only reduction fuses its product, has at
-        # least one eligible stage (including reduce_feeds_matmul's reduction and
-        # the batched_attention_like reduction, despite their ineligible matmuls).
+        # Only cases with a 2D matmul of positive K block. Vector, batched and
+        # K=0 matmuls are excluded, as are reduce_feeds_matmul and
+        # batched_attention_like, whose matmuls are vector and batched.
+        names = {'matmul_' + suffix for suffix in (
+            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials')}
         names.update('composed_' + suffix for suffix in (
-            'linear_bias_sum', 'center_rows', 'shared_matmul', 'shared_elementwise',
-            'nested_reduce', 'matmul_chain', 'reduce_feeds_matmul', 'expression_operands',
-            'same_input_both_sides', 'intern_axes', 'intern_kinds', 'intern_keepdims',
-            'normalize_rows', 'scalar_results', 'batched_attention_like'))
-        # Fixed HostRandom(20261017) corpus: eligible reductions 1/5/9/25/29
-        # have axes [1,2]/[0]/[2]/[1]/[0,1,2]; 13/17/21 have empty axes.
-        # Matmuls 6/18/22 are 2D with K=3; others are vector/batched or K=0.
-        # All eight random composed graphs have positive 2D matmul/reduction.
-        names.update(('random_1_reduce_sum', 'random_5_reduce_max', 'random_9_reduce_mean',
-                      'random_25_reduce_min', 'random_29_reduce_max',
-                      'random_6_matmul', 'random_18_matmul', 'random_22_matmul',
+            'linear_bias_sum', 'shared_matmul', 'matmul_chain', 'expression_operands',
+            'same_input_both_sides'))
+        # Fixed HostRandom(20261017) corpus: matmuls 6/18/22 are 2D with K=3;
+        # others are vector/batched or K=0. All eight random composed graphs
+        # have a positive 2D matmul.
+        names.update(('random_6_matmul', 'random_18_matmul', 'random_22_matmul',
                       'random_3_composed_max', 'random_7_composed_sum', 'random_11_composed_mean',
                       'random_15_composed_sum', 'random_19_composed_min', 'random_23_composed_max',
                       'random_27_composed_max', 'random_31_composed_sum'))
     else:
-        names = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
-        names.update(('matmul-specials-37x37x37', 'matmul-no-fma-1x2x8', 'sum-order-8x3-axis1'))
+        names = {'matmul-specials-37x37x37', 'matmul-no-fma-1x2x8'}
+        scalar_only = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
+        scalar_only.add('sum-order-8x3-axis1')
         if suite == 'representative':
             names.update(('matmul_no_fma', 'matmul_specials', 'matmul_long_k'))
-            names.update(f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
-                'specials', 'signed_zero_columns', 'long_rows', 'middle_rank4'))
-            scalar_only = {f'reduce_{kind}_empty_output' for kind in kinds}
+            scalar_only.update(f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
+                'specials', 'signed_zero_columns', 'long_rows', 'middle_rank4', 'empty_output'))
             scalar_only.update(('reduce_sum_empty_domain', 'reduce_mean_empty_domain'))
     return {(name, backend, schedule, optimize)
             for name in names | scalar_only for backend in backends
@@ -726,7 +709,7 @@ class CpuArtifactTests(unittest.TestCase):
                 stage.update(schedule='cpu_output_block' if blocked else 'scalar',
                              output_block=int(schedule[5:]) if blocked and schedule != 'scalar' else 0)
             return change
-        for name, schedule, blocked in (('odd', 'block4', False), ('suffix', 'block8', False),
+        for name, schedule, blocked in (('odd', 'block4', False), ('suffix', 'block8', True),
                                         ('batched', 'block4', True), ('apart', 'block8', True)):
             with self.subTest(name=name, schedule=schedule):
                 self.rejects('does not match its schedule', force(name, schedule, blocked))
@@ -741,18 +724,20 @@ class CpuArtifactTests(unittest.TestCase):
                      self.plan(c, 'odd', 'c', 'block4')['stages'][0].__setitem__('reads', [1]))
 
     def test_fused_reduction_never_blocks(self):
-        def fuse(name, value_op):
+        def fuse(name, value_op, blocked=False):
             def change(c, s, r, k):
                 for schedule in CPU_SCHEDULES:
                     plan = self.plan(c, name, 'c', schedule)
                     plan['stages'][0].update(value_op=value_op, fused=True)
+                    if blocked and schedule != 'scalar':
+                        plan['stages'][0].update(schedule='cpu_output_block', output_block=int(schedule[5:]))
                     plan['stage_schedules'] = cpu_stage_text(plan['stages'][0])
                 for row in s:
                     if row['case'] == name and row['backend'] == 'c':
                         row['stage_schedules'] = self.plan(c, name, 'c', row['schedule'])['stage_schedules']
             return change
         self.check(fuse('odd', 'MAXIMUM'))
-        self.rejects('does not match its schedule', fuse('suffix', 'SQRT'))
+        self.rejects('does not match its schedule', fuse('suffix', 'SQRT', True))
 
     def test_summary_and_samples(self):
         for key, value, message in (('blocked_stages', '0', 'summary stage metadata'),
@@ -797,10 +782,10 @@ class CpuArtifactTests(unittest.TestCase):
 
 
     def test_expected_inventory_contract(self):
-        for suite, count in (('smoke', 33), ('representative', 96)):
+        for suite, count in (('smoke', 15), ('representative', 46)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 474)):
+                    for corpus, per_backend in ((False, count), (True, 132)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -809,16 +794,19 @@ class CpuArtifactTests(unittest.TestCase):
         self.assertNotIn(('reduce_min_empty_output', 'c', 'block4', '1'), special)
         corpus = expected_cpu_checks(['c'], 'smoke', True)
         for name in ('matmul_k0', 'matmul_batch_both', 'reduce_sum_outer_unsorted_keepdims',
-                     'reduce_sum_empty_axes_identity', 'reduce_sum_empty_domain', 'random_13_reduce_min'):
+                     'reduce_sum_empty_axes_identity', 'reduce_sum_empty_domain', 'random_13_reduce_min',
+                     'reduce_sum_one_element', 'composed_batched_attention_like'):
             self.assertFalse(any(key[0] == name for key in corpus), name)
-        for name in ('reduce_sum_one_element', 'composed_batched_attention_like', 'random_6_matmul'):
+        for name in ('composed_matmul_chain', 'random_6_matmul'):
             self.assertIn((name, 'c', 'block8', '0'), corpus)
+        self.assertIn(('tail-sum-37x37-axis0', 'c', 'scalar', '1'), special)
+        self.assertNotIn(('tail-sum-37x37-axis0', 'c', 'block4', '1'), special)
 
     def test_missing_whole_case_and_schedule_optimization_pairs(self):
         for corpus in (False, True):
             for suite in ('smoke', 'representative'):
                 original = cpu_check_rows(['c', 'llvm'], suite, corpus)
-                name = 'reduce_sum_all' if corpus else 'tail-sum-37x37-axis0'
+                name = 'matmul_mat_mat' if corpus else 'matmul-specials-37x37x37'
                 for schedule, optimize in ((None, None), ('block4', '1'), ('block8', '0' if corpus else '1')):
                     rows = [r for r in original if not (r['case'] == name and
                             (schedule is None or (r['schedule'], r['optimize']) == (schedule, optimize)))]
@@ -853,7 +841,7 @@ class CpuArtifactTests(unittest.TestCase):
         self.corpus = cpu_check_rows(['c', 'llvm'], 'smoke', True)
         self.config.update(verify_corpus=True, corpus_configurations=len(self.corpus))
         self.assertEqual(self.check(), (24, 72))
-        self.corpus = [r for r in self.corpus if r['case'] != 'reduce_sum_all']
+        self.corpus = [r for r in self.corpus if r['case'] != 'matmul_mat_mat']
         self.config['corpus_configurations'] = len(self.corpus)
         self.rejects('corpus configuration coverage', lambda *args: None)
 
@@ -2061,10 +2049,10 @@ def run_cpu(args):
         assert config['suite'] == 'smoke' and (rows, samples) == (len(config['cases']) * 3 * backends,
                                                                   len(config['cases']) * 6 * backends)
         plans = [p for c in config['cases'] for b in c['plans'].values() for p in b.values()]
-        # Smoke: five blockable matmul/reduction stages per block schedule plus two declared fallbacks.
-        assert sum(p['blocked_stages'] for p in plans) == 2 * 5 * backends
+        # Smoke: two blockable 2D matmul stages per block schedule plus declared fallbacks.
+        assert sum(p['blocked_stages'] for p in plans) == 2 * 2 * backends
         reasons = {s['reason'].split('not legal: ')[-1] for p in plans for s in p['stages'] if 'not legal' in s['reason']}
-        assert reasons == {'batched or vector matmul', 'nonadjacent reduction axes'}, reasons
+        assert reasons == {'batched or vector matmul', 'not a matmul'}, reasons
         assert invoke(exe, *command).returncode != 0, 'existing artifacts were overwritten'
         print(f'CPU schedule benchmark smoke passed: {rows} summaries, {samples} samples')
         custom_directory = Path(temporary) / 'custom'
