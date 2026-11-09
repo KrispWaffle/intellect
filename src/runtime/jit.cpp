@@ -2,8 +2,11 @@
 #include "cli/source_capture.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
+#include "runtime/module_cache.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
+#include "support/cache_directory.hpp"
+#include "support/sha256.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -90,7 +93,7 @@ static std::string binding_name(const BufferBinding &b) {
   return role_name(b.role) + " binding " + std::to_string(b.argument_index);
 }
 
-static std::string random_hex() {
+std::string jit_detail::random_hex() {
   static std::atomic<unsigned long long> counter{0};
   std::random_device rd;
   unsigned long long value =
@@ -332,7 +335,7 @@ public:
     if (!fs::is_directory(root))
       fail("work root '" + root.string() + "' is not a directory");
     for (int attempt = 0; attempt < 64; attempt++) {
-      fs::path candidate = root / ("jit-" + random_hex());
+      fs::path candidate = root / ("jit-" + jit_detail::random_hex());
       std::error_code ec;
       if (fs::create_directory(candidate, ec)) {
         path = candidate;
@@ -883,12 +886,78 @@ static std::vector<fs::path> compiler_args(const ModuleSources &sources, const f
   return args;
 }
 
+fs::path default_jit_cache_directory() {
+  const auto root = user_cache_directory();
+  return root.empty() ? root : root / "jit";
+}
+
+// A universal compiler builds for the architecture of the process that runs it.
+static constexpr std::string_view host_architecture =
+#if defined(__x86_64__) || defined(_M_X64)
+    "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    "arm64";
+#elif defined(__i386__) || defined(_M_IX86)
+    "x86";
+#elif defined(__arm__) || defined(_M_ARM)
+    "arm";
+#else
+    "unknown";
+#endif
+
+static std::optional<std::string> cache_key(const fs::path &compiler, const ModuleSources &sources) {
+  // The key cannot see a file that #include, #embed, .include or .incbin pulls
+  // in. Generated sources never name one, so any mention skips the cache.
+  for (const auto &[name, text] : sources)
+    for (const char *word : {"include", "incbin", "embed"})
+      if (text.find(word) != std::string::npos)
+        return std::nullopt;
+  std::error_code ec;
+  const auto file = fs::canonical(compiler, ec);
+  const auto size = ec ? 0 : fs::file_size(file, ec);
+  const auto modified = ec ? fs::file_time_type{} : fs::last_write_time(file, ec);
+  if (ec)
+    return std::nullopt;
+  sha256::Sha256 digest;
+  auto field = [&](const void *data, size_t bytes) {
+    digest.update(std::to_string(bytes) + ":");
+    digest.update(data, bytes);
+  };
+  auto text = [&](std::string_view s) { field(s.data(), s.size()); };
+  auto path = [&](const fs::path &p) {
+    field(p.native().data(), p.native().size() * sizeof(fs::path::value_type));
+  };
+  text("intellect-jit-1");
+  text(INTELLECT_VERSION);
+  text(host_architecture);
+  // Links such as clang++ or ccache's gcc resolve to one file but compile differently.
+  path(compiler);
+  path(file);
+  text(std::to_string(size));
+  // libc++ counts file time in __int128, which std::to_string does not accept.
+  text(std::to_string(static_cast<long long>(modified.time_since_epoch().count())));
+  for (const auto &arg : compiler_args(sources, {}))
+    path(arg);
+  for (const auto &[name, source] : sources) {
+    text(name);
+    text(source);
+  }
+  return digest.hex();
+}
+
 static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
                              const fs::path &dir, const JitOptions &options,
                              const std::string &what) {
   for (const auto &[name, text] : sources)
     write_file(dir / name, text);
   const auto module = module_file(dir);
+  const auto &cache = options.compile_cache_directory;
+  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources);
+  if (key)
+    if (const auto bytes = module_cache::load(cache, *key)) {
+      write_file(module, *bytes);
+      return module;
+    }
   const auto log = dir / "compiler.log";
   const auto result =
       run_process(compiler, compiler_args(sources, dir), dir, log, options.compile_timeout);
@@ -898,6 +967,8 @@ static fs::path build_module(const fs::path &compiler, const ModuleSources &sour
          (result.success ? "produced no module" : result.status) +
          (diagnostics.empty() ? "" : ":\n" + diagnostics));
   }
+  if (key)
+    module_cache::store(cache, *key, module);
   return module;
 }
 

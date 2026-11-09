@@ -138,6 +138,10 @@ void edges() {
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "CPU rejects CUDA controls");
   bad = options; bad.graph = GraphCompileOptions{}; bad.graph->schedule = static_cast<ScheduleMode>(-1);
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported schedule");
+  bad = CompileOptions{Device::cuda()};
+  generate_options(bad);
+  bad.native.compile_cache_directory = options.native.work_root / "cache";
+  rejects<std::invalid_argument>([&] { generate_options(bad); }, "CUDA rejects the native compile cache");
   auto p = tensor({1}, {2});
   auto plan = plan_program({p + tensor(1.0f)}, generate_options(options));
   const auto id = input_id(plan, p), output = plan.results[0];
@@ -357,6 +361,36 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
+void cached_module() {
+  auto cached = options;
+  const auto root = fs::absolute(options.native.work_root).parent_path();
+  cached.native.work_root = root / "program-cache-work";
+  cached.native.compile_cache_directory = root / "program-cache";
+  cached.native.keep_artifacts = true;
+  fs::remove_all(cached.native.work_root);
+  fs::remove_all(cached.native.compile_cache_directory);
+  auto x = tensor({2}, {2, 3});
+  auto plan = plan_program({sum(x * x), x * x + x}, generate_options(cached));
+  for (int build = 0; build < 2; ++build) {
+    ProgramExecutor program(plan, cached);
+    upload_inputs(program);
+    program.run();
+    same(read(program, plan.results[0]), {13}, "cached program reduction");
+    same(read(program, plan.results[1]), {6, 12}, "cached program elementwise stage");
+  }
+  size_t builds = 0, compiled = 0;
+  for (const auto &entry : fs::directory_iterator(cached.native.work_root)) {
+    ++builds;
+    compiled += fs::exists(entry.path() / "compiler.log");
+    check(fs::exists(entry.path() / "program.c"), "every build writes its program source");
+  }
+  check(builds == 2 && compiled == 1, "the second build of a program is a cache hit");
+  check(std::distance(fs::directory_iterator(cached.native.compile_cache_directory),
+                      fs::directory_iterator{}) == 1,
+        "one program stores one record");
+  fs::remove_all(cached.native.work_root);
+  fs::remove_all(cached.native.compile_cache_directory);
+}
 // Program stages split across threads like JitKernel stages, with the same bits.
 void parallel_stages() {
   auto x = tensor({128, 300}, pattern(128 * 300, 3));
@@ -409,7 +443,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
     differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); combined_module();
-    parallel_stages();
+    cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;

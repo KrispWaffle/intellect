@@ -62,12 +62,11 @@ def main():
         assert not list(Path(directory).iterdir()), "listing must not create traces or artifacts"
 
         # Derive the expected coverage independently, with the PATH used by probes.
-        # Explicit temporary roots let us verify JIT cleanup without inspecting
-        # unrelated processes' files in the machine's shared temporary directory.
         temporary = Path(directory, "probe-temp")
         temporary.mkdir()
         normal = dict(os.environ, VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")),
-                      TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary))
+                      TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary),
+                      XDG_CACHE_HOME=str(temporary))
         inventory = list(csv.DictReader(io.StringIO(run("devices", environment=normal))))
         expected = {(row["device"], row["backend"]): row for row in inventory}
         available = {key for key, row in expected.items() if row["status"] != "unavailable"}

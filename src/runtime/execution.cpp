@@ -110,6 +110,8 @@ static void check_options(Device device, const CompileOptions &options) {
     reject("options.native.compile_timeout requires the CPU device");
   if (native.keep_artifacts != defaults.keep_artifacts)
     reject("options.native.keep_artifacts requires the CPU device");
+  if (native.compile_cache_directory != defaults.compile_cache_directory)
+    reject("options.native.compile_cache_directory requires the CPU device");
   // A moved-from context keeps CudaContext::device()'s logic_error.
   if (options.cuda.context) {
     int context_device = options.cuda.context->device();

@@ -46,6 +46,7 @@ void probe_device(Row &row, genType backend, [[maybe_unused]] int ordinal = 0) {
     {
       JitOptions options;
       options.work_root = std::filesystem::temp_directory_path();
+      options.compile_cache_directory.clear();
       auto kernel = JitKernel::compile(expression, {backend}, options);
       kernel.run_into(output);
     }

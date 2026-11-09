@@ -53,6 +53,7 @@ add_library(intellect_core STATIC
     src/render/validation.cpp
     src/runtime/cpu_pool.cpp
     src/runtime/jit.cpp
+    src/runtime/module_cache.cpp
     src/runtime/execution.cpp
     src/runtime/function.cpp
     src/runtime/program.cpp
@@ -115,6 +116,9 @@ target_compile_options(intellect_core PRIVATE ${intellect_exhaustive_switch})
 include(cmake/Sanitizers.cmake)
 intellect_enable_sanitizers(intellect_core)
 
+set_property(SOURCE src/runtime/jit.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
+
 # Default compilers for JitKernel when JitOptions::compiler is empty. They are
 # baked into the library, independent of BUILD_TESTING. Set one to OFF to
 # leave it unconfigured, so the JIT searches PATH at run time instead.
@@ -145,8 +149,6 @@ if(INTELLECT_BUILD_CLI)
     add_executable(intellect src/cli/main.cpp src/cli/list.cpp src/cli/source_runner.cpp
         src/cli/object.cpp src/cli/process.cpp)
     target_link_libraries(intellect PRIVATE intellect::intellect intellect_cli_kernel)
-    # Only the executable carries the version: a change to the libraries would
-    # invalidate every cached program.
     target_compile_definitions(intellect PRIVATE "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
     # It compiles user files against these, so building the CLI builds them.
     add_dependencies(intellect intellect_kernel_driver intellect_source_capture)
