@@ -241,6 +241,49 @@ void borrowed_results() {
   same(read(program, results[0]), {-5, 24}, "a run without results keeps them in storage");
   same(read(program, results[1]), {19}, "and reads them from storage");
 }
+void stage_names() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto b = tensor({3, 4}, {1, 0, -1, 2, 0, 1, 1, -2, 3, -1, 0, 1});
+  auto x = tensor({2, 3}, {0.5f, -1, 2, 0, 1, -0.25f});
+  std::vector<std::shared_ptr<Tensor>> roots{matmul(a, b), sum(x, {1}, true), exp(x), sum(x)};
+  auto named = generate_options(options);
+  named.kernel_name = "step";
+  auto plan = plan_program(roots, named);
+  const auto copy = append_program_copy(plan, plan.results[2], named);
+  const std::vector<std::string> expected{
+      "step_stage_0_matmul_2x4", "step_stage_1_reduce_sum_2x1", "step_stage_2_exp_2x3",
+      "step_stage_3_reduce_sum_scalar", "step_stage_4_copy_2x3"};
+  check(plan.stages.size() == expected.size(), "one stage per root and the copy");
+  for (size_t k = 0; k < plan.stages.size(); ++k) {
+    const auto &kernel = plan.stages[k].kernel;
+    check(kernel.kernel_name == expected[k], "stage " + std::to_string(k) + " is named " +
+                                                 expected[k] + ", not " + kernel.kernel_name);
+    validate_kernel_name(kernel.kernel_name);
+    check(kernel.source.find("void " + kernel.kernel_name + "(") != std::string::npos,
+          kernel.kernel_name + " source defines its entry");
+  }
+  ProgramExecutor program(std::move(plan), options);
+  upload_inputs(program);
+  program.run();
+  for (size_t i = 0; i < roots.size(); ++i)
+    same(read(program, program.plan().results[i]), Kernel::compile(roots[i], options).run(),
+         expected[i]);
+  same(read(program, copy), Kernel::compile(roots[2], options).run(), expected[4]);
+
+  auto rows = named;
+  rows.kernel_name = "row";
+  rows.backend = genType::CUDA;
+  rows.schedule = ScheduleMode::Default;
+  auto y = tensor({2, 64}, pattern(128, 3));
+  for (const auto &[root, kind] : {std::pair{sum(y - mean(y, {1}, true), {1}, true), "sum"},
+                                   std::pair{(max)(y - mean(y, {1}, true), {1}, true), "max"}}) {
+    const auto row = plan_program({root}, rows);
+    const auto &last = row.stages.back().kernel;
+    check(is_row_kind(last.plan.stages[0].schedule.kind), std::string(kind) + " runs as a CUDA row stage");
+    const auto name = "row_stage_" + std::to_string(row.stages.size() - 1) + "_reduce_" + kind + "_2x1";
+    check(last.kernel_name == name, "a CUDA row stage is named " + name + ", not " + last.kernel_name);
+  }
+}
 void combined_module() {
   auto x = tensor({2}, {2, 3});
   auto shared = x * x;
@@ -408,7 +451,7 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); stage_names(); combined_module();
     parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
