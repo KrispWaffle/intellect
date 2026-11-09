@@ -310,7 +310,7 @@ thresholds. The original summary medians remain available in the raw artifacts.
 After both single-call positions, `batch-samples.csv` records a supplementary
 `after_late` measurement for the tiny reuse cases. `--batch-launches` defaults
 to 100, matching the second A/A run's batched measurement.
-One batch uploads once, repeats the complete direct launch sequence inside one
+One batch uploads its changed inputs once, repeats the complete direct launch sequence inside one
 CUDA-event pair without synchronizing between repetitions, and downloads once.
 Each batch's output is checked. Total GPU-event and wall times and their values
 per repetition are recorded separately. This measurement never replaces the
@@ -807,17 +807,18 @@ parallel execution within each matmul; there is no CPU `--threads` option.
 
 Both throughput figures count `2*N^3` FLOPs per completed matmul:
 
-- **End-to-end** includes host-to-device uploads, execution, downloads,
-  synchronization and API overhead. Use this for comparisons with the CPU
-  benchmarks at the same matrix size.
+- **End-to-end** includes comparing the inputs with their last upload,
+  execution, downloads, synchronization and API overhead. The inputs do not
+  change, so they upload only during warm-up. Use this for comparisons with the
+  CPU benchmarks at the same matrix size.
 - **GPU execution** uses the sum of the backend's synchronized CUDA-event
   timings, excluding host transfers and host-side overhead.
 
 Compilation, warm-up, output verification and printing are outside the timed
 intervals. Before each interval, the benchmark fills the host output with NaN.
 After it, the benchmark checks the last timed result, so an interval whose calls
-write nothing fails. Device buffers are reused, but the API still uploads inputs and
-downloads the output on every call. The generated kernel uses the backend's
+write nothing fails. Device buffers are reused, the unchanged inputs stay on the
+device, and the API downloads the output on every call. The generated kernel uses the backend's
 scalar Baseline matmul schedule. It does not call cuBLAS. This measures
 library throughput, not peak GPU capacity.
 Without CUDA support or an available device, the program exits with 77;
@@ -972,9 +973,12 @@ elementwise work into reductions with few outputs. It measures two independent a
   Each fallback records its reason. Scalar and staged updates stay sequential;
   the min/max tree fallback is exact.
 - `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
-  with the default true mode. Both modes upload current host inputs on every
-  run. Default reuse retains each instance's device allocations until
-  destruction, so idle kernels still consume device memory.
+  with the default true mode. Allocate mode uploads every input on every run.
+  The inputs do not change, so reuse mode uploads them only on the first run;
+  later runs compare them with a host copy instead (see
+  [unchanged inputs](cuda.md#unchanged-inputs)). Default reuse retains each
+  instance's device allocations until destruction, so idle kernels still
+  consume device memory.
 
 ```sh
 cmake --build build/cuda-msvc --config Release --target example_cuda_bench --parallel 4

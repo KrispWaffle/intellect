@@ -47,7 +47,7 @@ int main(int argc, char **argv) try {
   constexpr int runs = 20;
   double baseline_ms = 0;
   std::cout << "\nAverage of " << runs
-            << " runs, including transfers and allocations, excluding compilation\n"
+            << " runs, including the output download, excluding compilation and the warm-up uploads\n"
             << std::fixed << std::setprecision(3);
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     CompileOptions execution{Device::cuda(0)};
@@ -56,7 +56,7 @@ int main(int argc, char **argv) try {
     auto result = kernel.run(); // Warm up before timing.
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < runs; ++i)
-      result = kernel.run(); // Upload inputs, execute, and download output.
+      result = kernel.run(); // Compare unchanged inputs, execute, and download output.
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - start).count() / runs;
     if (result.size() != static_cast<size_t>(n) * n)

@@ -40,8 +40,9 @@ struct FunctionOptions {
 // over, such as parameters, stay live inputs that every call reads; tensors fn
 // creates are constants of its trace. In a program, a subexpression shared by
 // several outputs runs once per call. The CPU reads inputs and captured
-// tensors in place; CUDA uploads each once per call. With LLVM, ASM and WebGPU,
-// outputs compile separately, so a shared subexpression runs once per output.
+// tensors in place; CUDA uploads those whose bytes changed since their last
+// upload. With LLVM, ASM and WebGPU, outputs compile separately, so a shared
+// subexpression runs once per output.
 // Do not call one CompiledFunction concurrently.
 class CompiledFunction {
 public:

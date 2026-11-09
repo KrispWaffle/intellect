@@ -252,7 +252,10 @@ struct CompiledFunction::Impl {
                                       program->last_id);
       if (this->program->backend == genType::C)
         return executor.run(uploaded, downloads);
-      executor.run(uploaded);
+      // Byte comparison, not tensor identity, decides what changed, so every
+      // host edit is seen and unchanged parameters stay on the device.
+      executor.upload_inputs(uploaded, true);
+      executor.run();
       executor.download(downloads);
       return;
     }

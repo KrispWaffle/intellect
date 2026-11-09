@@ -73,7 +73,9 @@ the example's generated files at that destination.
   of reading stages. Peak live scratch counts simultaneous logical lifetimes,
   including inputs and outputs of each stage. CUDA's physical scratch count
   comes from the actual allocation plan. Neither includes all device memory.
-- Host `run_into()` timing includes input uploads and output download on CUDA.
+- Host `run_into()` timing on CUDA includes the output download and comparing
+  the inputs with their last upload. The inputs do not change, so only the
+  first warm-up uploads them.
   Device-resident `run_device()` timing excludes initial buffer allocation,
   input uploads, and the validation download; inputs stay unchanged on the GPU.
   Both paths synchronize before returning. This measures repeated forward

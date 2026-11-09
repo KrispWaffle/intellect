@@ -629,8 +629,8 @@ static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
 }
 
 // A CUDA function shares work between outputs and uploads each external value
-// once per call. Every jit() transfer copies straight between caller memory and
-// the device, so the 512 KiB input takes the same path as the 4 KiB one.
+// at most once per call. Every value here changes on every call; the 512 KiB
+// input copies through the pinned snapshot and the 4 KiB one directly.
 static void function_program() {
   CallerContexts caller;
   auto w = ramp({16, 64}, 0.125f);
@@ -693,6 +693,77 @@ static void function_program() {
   caller.preserved("function program");
 }
 
+// Kernel::run and CUDA jit() keep an unchanged input on the device and upload
+// one whose host bytes changed, however the caller changed them. Each step
+// compares with a kernel that holds no copies, so it uploads every input.
+static void changed_inputs() {
+  // w is above the 64 KiB at which jit() copies through its pinned snapshot.
+  auto x = ramp({8, 256}, 0.25f), w = ramp({256, 128}, 0.125f), b = ramp({128}, 1.0f);
+  const uint64_t x_bytes = 8 * 256 * sizeof(float), w_bytes = 256 * 128 * sizeof(float),
+                 b_bytes = 128 * sizeof(float);
+  auto graph = matmul(x, w) + b;
+  auto k = Kernel::compile(graph, Device::cuda(0));
+  auto reference = Kernel::compile(graph, on_gpu(false));
+  const auto w_index = input_index(k.generated(), w);
+  auto step = [&](uint64_t uploaded, const std::string &what) {
+    ScopedDriverProbe probe;
+    const auto got = k.run();
+    const auto bytes = probe.counters().htod_bytes;
+    check(bytes == uploaded, what + ": uploaded " + std::to_string(bytes) + " bytes, expected " +
+          std::to_string(uploaded));
+    equal_bits(got, reference.run(), what);
+  };
+  step(x_bytes + w_bytes + b_bytes, "first run uploads every input");
+  step(0, "unchanged inputs stay on the device");
+  w->values()[5] += 1.0f;
+  step(w_bytes, "edit through values()");
+  std::get<float *>(w->data)[7] = -2.0f;
+  step(w_bytes, "edit through the raw pointer");
+  auto kept = b->values();
+  step(0, "taking a span changes nothing");
+  kept[0] = 9.0f;
+  step(b_bytes, "edit through a span kept across runs");
+  x->values()[3] = -0.0f;
+  step(x_bytes, "an equal value with different bits");
+  k.bind_input(w_index, std::make_shared<Tensor>(w->shape, values_of(w)));
+  step(0, "rebinding to equal bytes");
+  std::vector<float> borrowed = values_of(w);
+  borrowed[11] = 4.0f;
+  k.bind_input(w_index, std::span<const float>(borrowed));
+  reference.bind_input(w_index, std::span<const float>(borrowed));
+  step(w_bytes, "rebinding to a borrowed span");
+  borrowed[12] = -4.0f;
+  step(w_bytes, "edit of the borrowed span");
+  k.reset_inputs();
+  reference.reset_inputs();
+  step(w_bytes, "reset to the original tensor");
+  {
+    ScopedDriverProbe probe;
+    reference.run();
+    reference.run();
+    check(probe.counters().htod_bytes == 2 * (x_bytes + w_bytes + b_bytes),
+          "without retained buffers every run uploads every input");
+  }
+
+  auto f = jit([&](const TensorList &in) -> TensorList { return {matmul(in.at(0), w) + b}; },
+               Device::cuda(0));
+  auto call = [&](const std::shared_ptr<Tensor> &input, uint64_t uploaded, const std::string &what) {
+    ScopedDriverProbe probe;
+    const auto out = f({input});
+    const auto bytes = probe.counters().htod_bytes;
+    check(bytes == uploaded, "jit " + what + ": uploaded " + std::to_string(bytes) + " bytes, expected " +
+          std::to_string(uploaded));
+    equal_bits(values_of(out[0]), Kernel::compile(matmul(input, w) + b, on_gpu(false)).run(), "jit " + what);
+  };
+  call(x, x_bytes + w_bytes + b_bytes, "first call uploads the input and captured tensors");
+  call(x, 0, "unchanged call");
+  std::get<float *>(w->data)[9] = 3.0f;
+  call(x, w_bytes, "raw edit of a captured weight");
+  call(std::make_shared<Tensor>(x->shape, values_of(x)), 0, "new input with equal bytes");
+  x->values()[1] = 5.0f;
+  call(x, x_bytes, "edited input");
+}
+
 // download_ms covers every output of a call. A trailing scalar must not hide
 // the large readback before it. Minimums over interleaved calls damp noise.
 static void function_download_timing() {
@@ -738,6 +809,7 @@ int main(int argc, char **argv) {
     stage_timing();
     function_graphs();
     function_program();
+    changed_inputs();
     function_download_timing();
     std::cout << "Execution CUDA: " << checks << " checks passed\n";
     return 0;
