@@ -213,6 +213,14 @@ def main():
               ["kernel_stage_0", None, "kernel_stage_1", "kernel_stage_2"],
               f"an empty stage has no entry and takes no number: {sched['stages']}")
 
+    nans = by_scope.get("nan payloads", [])
+    check(len(nans) == 1, "one kernel with two NaN payloads")
+    if nans:
+        lowered = next(s for s in nans[0]["steps"] if s["name"] == "lowered")
+        consts = {nans[0]["nodes"][i].get("arg") for i in lowered["nodes"]}
+        check({"nan(0x7fc00001)", "nan(0x7fc00002)"} <= consts,
+              f"NaN constants keep their payloads apart: {sorted(a for a in consts if a)}")
+
     failing = by_scope.get("failing", [])
     check(len(failing) == 1 and failing[0]["status"] == "failed", "a throwing generate is recorded as failed")
 

@@ -61,6 +61,12 @@ struct Event {
 
 std::string float_text(float value) {
   char buf[32];
+  // to_chars writes every NaN as "nan", but generated code keeps NaN payloads.
+  if (const auto bits = std::bit_cast<std::uint32_t>(value);
+      std::isnan(value) && (bits & 0x7fffffffu) != 0x7fc00000u) {
+    std::snprintf(buf, sizeof buf, "nan(0x%08x)", static_cast<unsigned>(bits));
+    return buf;
+  }
   auto end = std::to_chars(buf, buf + sizeof buf, value).ptr;
   return std::string(buf, end);
 }

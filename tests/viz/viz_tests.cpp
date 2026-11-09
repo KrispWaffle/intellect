@@ -6,6 +6,7 @@
 #include "compiler/program_plan.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -127,6 +128,12 @@ int main(int argc, char **argv) {
       viz::Scope scope("layers");
       auto both = layers();
       generate(both[0] + both[1]);
+    }
+    {
+      viz::Scope scope("nan payloads");
+      auto x = tensor({2}, {1, 2});
+      generate(x * tensor(std::bit_cast<float>(0x7fc00001u)) +
+               x * tensor(std::bit_cast<float>(0x7fc00002u)));
     }
     {
       // A program viz::program records without running it: CUDA source needs

@@ -70,7 +70,7 @@ kernels generated inside `Scope("train")` and then `Scope("loss")` are labeled
 `optimizer compile`, and every `TrainStep` call is timed as `train step`. With
 the LLVM or assembly backend, the step labels its kernels `loss`,
 `param 0 grad`, `param 0 update 0` and so on. On CPU with the C backend, and
-on CUDA, the step is one [program](#programs) instead. The timeline shows one
+on CUDA, the step is one [program](#stages-and-programs) instead. The timeline shows one
 `compile` event for the program inside `optimizer compile`. Inside
 `train step`, the CPU shows a `run` event per stage, named by its stage, and
 CUDA shows one `run` event per call, on `CUDA device N`, without per-stage
@@ -80,8 +80,8 @@ and serves the page, or writes it with `viz FILE`.
 ## What the page shows
 
 The **Kernels** tab lists one entry per `generate()` call, including those made
-by `Kernel::compile`, `JitKernel::compile` and `CudaJitKernel::compile`. Select
-a kernel to see its steps:
+by `Kernel::compile`, `JitKernel::compile` and `CudaJitKernel::compile`, and
+one per [program](#stages-and-programs). Select a kernel to see its steps:
 
 | Step | Shows |
 | --- | --- |
@@ -102,16 +102,37 @@ both IDs. They can be searched as `kernel 2` and used with `emit --kernel 2` or
 `bench --kernel 2` when the program follows the same compilation order.
 Graph IDs prefixed with `#` still identify viewer entries.
 
-### Programs
+### Stages and programs
 
 A C or CUDA `jit()` function, a training step and a resident training step
-each compile one program: several stages that run in order and pass values to
-each other. A program gets an entry whose **program graph** step shows its
-inputs and stages as one graph, an edge per value a stage reads. Each stage
-gets its own entry, titled by what it computes, such as
-`kernel_stage_17_matmul_16x32`, with its **schedule** (its subgraph, schedule
-kind and reason), **stage graph**, **linearized IR** and **source**, including
-CUDA launch dimensions. Stage entries list their compilation IDs.
+each compile one program: several stage kernels that run in order and pass
+values to each other. A program gets an entry whose **program graph** step
+shows its inputs and stages as one graph, an edge per value a stage reads.
+Each stage is recorded as its own entry, titled by what it computes, such as
+`kernel_stage_17_matmul_16x32`, with its own schedule, stage graph,
+linearized IR and source, and its compilation IDs.
+
+A `generate()` kernel with several stages keeps every step above, and the
+viewer also cuts out each stage: its subgraph, with what it reads from inputs
+and other stages drawn as `BUFFER` nodes, its schedule row with the schedule
+kind and reason, and the excerpt of the source that defines its function,
+such as `kernel_stage_3`, with its CUDA launch. LLVM and assembly kernels have
+no function per stage, so their stages show no source. Traces recorded before
+stages were marked in the schedule show no stages.
+
+The kernel list shows only top-level entries. Select a kernel or program with
+stages to list them below it, one row per group of identical stages: what they
+compute (`matmul_16x32`), `×n` for a group of several, their stage numbers,
+and their summed profiled time, or run time without a profile. Stages are
+identical when their schedule (kind, tile, block, chunk, split and reason),
+subgraph, output shape and CUDA launches match, whatever buffers they read
+and write, so repeated layers appear once. Click a row to open its first
+stage; the row then lists that stage's steps and links to the others with the
+same code. The details of a kernel or program list how many stages it has and
+how many are distinct, and rank the groups by time. The filter also matches
+stages and shows the groups that match. The URL names a recorded entry by its
+ID (`#k=21`) and a stage cut from a kernel by the kernel's ID and the stage
+number (`#k=1.13`).
 
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
@@ -125,8 +146,8 @@ by total time, one table per section of the [profile report](cli.md#profiling-no
 with each row's source location, calls, total, mean, minimum and maximum time,
 and share of its section. Click a row to open that kernel's graph, or **code**
 for its generated source. The kernel list then shows each profiled kernel's
-total, and its details list its profile rows. Program, resident and function
-rows open their first stage. **Timeline** returns to the timeline described next;
+total, and its details list its profile rows. Stage rows open their stage;
+program, function, training step and resident rows open the program. **Timeline** returns to the timeline described next;
 traces without a profile show only the timeline.
 
 The **Profiler** tab's timeline has a lane per device: `host` holds
@@ -137,7 +158,7 @@ download times, and CUDA program runs list their execution time. Below the
 timeline, a sortable table totals codegen, compile and run time per kernel, which is the quickest way to find the slowest one.
 
 Keyboard: `↑`/`↓` (or `k`/`j`) move between steps and continue into the next
-kernel, `[`/`]` move between kernels, `/` filters the list, `1`/`2` switch
+row of the kernel list, `[`/`]` move between rows, `/` filters the list, `1`/`2` switch
 tabs and `?` lists every shortcut. The URL remembers the selected kernel and
 step, so reloading keeps your place.
 
