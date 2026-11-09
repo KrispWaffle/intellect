@@ -37,7 +37,7 @@ intellect_add_test_program(intellect_cuda_smoke STANDALONE SOURCES smoke.cpp
 target_include_directories(intellect_cuda_smoke PRIVATE "${PROJECT_SOURCE_DIR}/src")
 intellect_add_cuda_test(cuda.smoke intellect_cuda_smoke TIMEOUT 120 LABELS cuda
     PROPERTIES FIXTURES_SETUP cuda_driver)
-intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES SOURCES hardware_tests.cpp)
+intellect_add_test_program(intellect_cuda_tests NUMERIC_CASES CUDA_TEST_HOOKS SOURCES hardware_tests.cpp)
 intellect_add_cuda_test(cuda.hardware intellect_cuda_tests TIMEOUT 1200 LABELS cuda
     PROPERTIES FIXTURES_REQUIRED cuda_driver)
 intellect_add_test_program(intellect_cuda_residency_tests NUMERIC_CASES STRICT_FP CUDA_TEST_HOOKS

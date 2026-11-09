@@ -140,9 +140,13 @@ bound, where intellect gives 0.
    `run_poisoned` runs into two buffers with different fill patterns and fails
    on any element left unwritten. CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
-   `poisoned()` and `run_device`. When a loop skips cases or counts what it
-   ran, compare the count with an exact inventory (case names or a literal
-   total), not a lower bound, so losing cases fails.
+   `poisoned()` and `run_device`. A test built with `CUDA_TEST_HOOKS` can
+   instead call `cuda_detail::test::poison_allocations(true)`, which fills
+   every device allocation with a value no check expects. `cuda.hardware` does
+   this, because its kernels share one context and could otherwise read an
+   earlier kernel's output from recycled memory. When a loop skips cases or
+   counts what it ran, compare the count with an exact inventory (case names
+   or a literal total), not a lower bound, so losing cases fails.
 3. Register it in the area's `CMakeLists.txt`:
 
 ```cmake
