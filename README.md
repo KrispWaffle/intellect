@@ -264,8 +264,8 @@ forward({nn::rand({32, 16})});             // a new shape compiles another plan
 
 Parameters the function closes over, like `w`, are read on every call.
 Values the function computes on the host are frozen at trace time. On CUDA,
-each signature runs as one program, so work shared by several outputs runs
-once per call. See
+and with C on the CPU, each signature runs as one program, so work shared by
+several outputs runs once per call. See
 [function JIT](docs/api.md#function-jit) and [CUDA graph replay](docs/cuda.md#cuda-graph-replay).
 
 ## Generate source

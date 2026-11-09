@@ -2,8 +2,10 @@
 #ifndef FUNCTION_HPP
 #error "intellect.hpp must provide the function JIT"
 #endif
+#include "cli/source_capture.hpp"
 #include "support/check.hpp"
-#include "support/poison.hpp"
+#include "support/reference.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -56,6 +58,38 @@ template <class F> std::string invalid(F f, const std::string &what) {
   return rejects_exactly<std::invalid_argument>(f, what, "function jit:");
 }
 
+// Records every kernel and program stage compiled on this thread while it
+// lives. A C function exposes no kernels, so this is how tests see its stages.
+class Compiled {
+public:
+  Compiled() : previous(source_capture::on_compile) {
+    kernels().clear();
+    source_capture::on_compile = [](const GeneratedKernel &kernel) -> std::uint64_t {
+      kernels().push_back(kernel);
+      return kernels().size();
+    };
+  }
+  ~Compiled() {
+    source_capture::on_compile = previous;
+    kernels().clear();
+  }
+  Compiled(const Compiled &) = delete;
+  Compiled &operator=(const Compiled &) = delete;
+  static std::vector<GeneratedKernel> &kernels() {
+    static std::vector<GeneratedKernel> compiled;
+    return compiled;
+  }
+
+private:
+  std::uint64_t (*previous)(const GeneratedKernel &);
+};
+
+bool reads(const GeneratedKernel &kernel, const std::shared_ptr<Tensor> &tensor) {
+  for (const auto &binding : kernel.bindings)
+    if (binding.role == BufferRole::Input && binding.input == tensor) return true;
+  return false;
+}
+
 // Replays read new inputs and live parameters without calling fn again.
 void replay() {
   auto w = tensor({3}, {10, 20, 30});
@@ -72,9 +106,6 @@ void replay() {
   w->values()[0] = 100;
   equal_bits(values(f({tensor({3}, {4, 5, 6}), tensor({3}, {-1, 0, 1})})[0]), {96, 20, 36}, "live parameter");
   check(calls == 1 && f.traces() == 1 && f.specializations() == 1, "one trace for one signature");
-  auto plan = f.kernels({{3}, {3}});
-  check(plan && plan->size() == 1 && plan->front().device() == Device::cpu(), "inspect the cached plan");
-  check(!f.kernels({{4}, {4}}), "no plan for unseen shapes");
 
   // Replays bind the caller's tensors only for the duration of the call.
   auto x = tensor({3}, {1, 1, 1}), y = tensor({3}, {1, 1, 1});
@@ -126,9 +157,11 @@ void specialize() {
   h({tensor({1}, {0})});
   h({tensor({3}, {0, 0, 0})});
   check(traced == 3 && h.specializations() == 2, "bounded cache");
-  check(h.kernels({{1}}) && h.kernels({{3}}) && !h.kernels({{2}}), "least recently called plan evicted");
+  h({tensor({1}, {0})});
+  h({tensor({3}, {0, 0, 0})});
+  check(traced == 3, "the two most recent plans stay cached");
   equal_bits(values(h({tensor({2}, {4, 5})})[0]), {5, 6}, "evicted plan retraces");
-  check(traced == 4, "retrace after eviction");
+  check(traced == 4, "least recently called plan was evicted");
   h.clear();
   check(h.specializations() == 0, "clear drops plans");
   h({tensor({1}, {0})});
@@ -145,6 +178,7 @@ void matmul_selection_boundary() {
     return {matmul(in.at(0), in.at(1))};
   };
   auto f = jit(expression, selected), baseline = jit(expression, reference);
+  Compiled compiled;
   int iteration = 0;
   for (int n : {7, 8, 7, 8}) {
     auto a = zeros({8, 64}), b = zeros({64, n});
@@ -152,16 +186,21 @@ void matmul_selection_boundary() {
       a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
     for (size_t i = 0; i < b->values().size(); ++i)
       b->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 13) - 6) / 11.0f;
-    equal_bits(values(f({a, b}).at(0)), values(baseline({a, b}).at(0)),
+    const size_t before = compiled.kernels().size();
+    auto product = values(f({a, b}).at(0));
+    const bool fresh = iteration < 2;
+    check(compiled.kernels().size() == before + (fresh ? 1 : 0),
+          "a new matmul specialization compiles one stage");
+    if (fresh) {
+      const auto &plan = compiled.kernels().back().plan;
+      check(plan.stages.size() == 1, "matmul specialization has one stage");
+      const int width = n == 7 ? 0 : 4;
+      check(plan.stages[0].schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
+                plan.stages[0].schedule.output_block == width,
+            "matmul specialization crosses the automatic block boundary");
+    }
+    equal_bits(product, values(baseline({a, b}).at(0)),
                "matmul boundary replay " + std::to_string(iteration));
-    const auto *kernels = f.kernels({{8, 64}, {64, n}});
-    check(kernels && kernels->size() == 1, "matmul specialization has one kernel");
-    const auto &plan = kernels->front().generated().plan;
-    check(plan.stages.size() == 1, "matmul specialization has one stage");
-    const int width = n == 7 ? 0 : 4;
-    check(plan.stages[0].schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-              plan.stages[0].schedule.output_block == width,
-          "matmul specialization crosses the automatic block boundary");
     const size_t count = iteration == 0 ? 1 : 2;
     check(f.traces() == count && f.specializations() == count,
           "only new matmul shapes trace and compile");
@@ -187,7 +226,6 @@ void outputs() {
   scale = 3.0f;
   out = f({tensor({2, 2}, {1, 1, 1, 1}), tensor({5}, {0, 0, 0, 0, 0})});
   equal_bits(values(out[0]), {2, 2, 2, 2}, "host constants are frozen into the trace");
-  check(f.kernels({{2, 2}, {5}})->size() == 4, "one kernel per output");
 }
 
 // Gradients built inside the function compile into the plan like any output.
@@ -290,120 +328,90 @@ void cuda_construction() {
                                     "function jit:");
   check(!gpu.cuda_graphs({{2}}) && !gpu.cuda_timings({{2}}), "no CUDA program for unseen shapes");
   auto host = jit(identity, cpu());
+  rejects_exactly<std::logic_error>([&] { host.kernels({{2}}); }, "C function kernels",
+                                    "function jit:");
   rejects_exactly<std::logic_error>([&] { host.cuda_graphs({{2}}); }, "CPU function CUDA graphs",
                                     "function jit:");
   rejects_exactly<std::logic_error>([&] { host.cuda_timings({{2}}); }, "CPU function CUDA timings",
                                     "function jit:");
 }
 
-FunctionOptions reuse_cpu() {
-  auto options = cpu();
-  options.reuse_outputs = true;
-  return options;
-}
-
-void equal_outputs(const TensorList &a, const TensorList &b, const std::string &name) {
-  check(a.size() == b.size(), name + " output count");
-  for (size_t i = 0; i < a.size(); ++i) {
-    check(a[i]->shape == b[i]->shape, name + " output shape");
-    equal_bits(values(a[i]), values(b[i]), name + " output " + std::to_string(i));
-  }
-}
-
-std::vector<const Tensor *> reads(const Kernel &kernel) {
-  std::vector<const Tensor *> result;
-  for (const auto &binding : kernel.generated().bindings)
-    if (binding.role == BufferRole::Input) result.push_back(binding.input.get());
+// Each output compiled alone on the real inputs: what a C function computed
+// before it ran as one program.
+std::vector<std::vector<float>> separately(const CompiledFunction::Function &fn,
+                                           const TensorList &inputs, const FunctionOptions &options) {
+  std::vector<std::vector<float>> result;
+  for (const auto &output : fn(inputs))
+    result.push_back(Kernel::compile(output, options.compile).run());
   return result;
 }
 
-// Only the dependency placeholder, not the producer's original inputs, feeds
-// a reused reduction. This checks that equal results did not hide a fallback.
-void reused_reduction(const Kernel &producer, const Kernel &consumer,
-                      const std::string &name) {
-  const auto inputs = reads(consumer);
-  check(inputs.size() == 1, name + " has one input");
-  for (const Tensor *input : reads(producer))
-    check(input != inputs[0], name + " does not recompute the producer");
+void equal_outputs(const TensorList &actual, const std::vector<std::vector<float>> &expected,
+                   const std::string &name) {
+  check(actual.size() == expected.size(), name + " output count");
+  for (size_t i = 0; i < actual.size(); ++i)
+    equal_bits(values(actual[i]), expected[i], name + " output " + std::to_string(i));
 }
 
-void reuse_replay() {
-  check(!cpu().reuse_outputs, "output reuse is opt-in");
-  auto w = tensor({3}, {0.5f, 1.0f, 2.0f});
-  TensorList traced;
-  auto expression = [&](const TensorList &in) -> TensorList {
-    auto y = in.at(0) * w + in.at(1);
-    auto row = sum(y, {1});
-    return {y, sum(y), row, mean(y), sum(row)};
-  };
-  auto baseline = jit(expression, cpu());
-  auto reused = jit([&](const TensorList &in) { return traced = expression(in); }, reuse_cpu());
-  auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
-  auto bias = tensor({3}, {1, -1, 2});
-  const auto x_owners = x.use_count(), bias_owners = bias.use_count();
-  auto expected = baseline({x, bias});
-  auto actual = reused({x, bias});
-  equal_outputs(actual, expected, "reuse first call");
-  equal_bits(values(actual[0]), {1.5f, 1, 8, 3, 4, 14}, "reuse expected producer");
-  const auto *plan = reused.kernels({{2, 3}, {3}});
-  check(plan && plan->size() == 5, "reuse preserves one kernel per output");
-  for (size_t i : {1u, 2u, 3u}) reused_reduction((*plan)[0], (*plan)[i], "direct consumer");
-  reused_reduction((*plan)[2], (*plan)[4], "chained reduction");
-  check(reads((*baseline.kernels({{2, 3}, {3}}))[1]).size() == 3,
-        "default reduction retains all producer inputs");
-  check(traced[0]->op == Op::ADD && traced[1]->src.at(0) == traced[0] &&
-        traced[2]->src.at(0) == traced[0] && traced[4]->src.at(0) == traced[2],
-        "reuse leaves the caller's graph intact");
-  auto original = traced[1];
-  equal_bits(run_poisoned(Kernel::compile(original, cpu().compile), "original graph"), {0},
-             "original graph still compiles with its zero trace inputs");
+HostTensor host(const std::shared_ptr<Tensor> &t) { return {t->shape, values(t)}; }
 
-  x->values()[0] = -10;
-  w->values()[1] = 3;
-  bias->values()[2] = -4;
-  expected = baseline({x, bias});
-  reused.call_into({x, bias}, actual);
-  equal_outputs(actual, expected, "reuse reads changed inputs and parameters");
-  check(reused.traces() == 1 && baseline.traces() == 1, "reuse replays without retracing");
-  check(x.use_count() == x_owners && bias.use_count() == bias_owners,
-        "reuse does not retain caller inputs");
-  for (const auto &out : actual) check(out.use_count() == 1, "reuse does not retain caller outputs");
-  std::weak_ptr<Tensor> lifetime = actual[0];
-  actual.clear();
-  check(lifetime.expired(), "reused producer storage is released after the call");
+// #37: a C function runs as one program, so a subexpression shared by several
+// outputs runs once per call. With a kernel per output, each output that
+// needs y read b to recompute it.
+void shared_subexpression() {
+  auto w = tensor({3, 4}, {0.5f, -1, 2, 0.25f, 1.5f, 3, -0.5f, 1, -2, 0.75f, 1, -1.25f});
+  auto b = tensor({4}, {0.1f, -0.2f, 0.3f, 1});
+  Compiled compiled;
+  auto f = jit([&](const TensorList &in) -> TensorList {
+    auto y = matmul(in.at(0), w) + b;
+    return {y, sum(y, {1}), y * y, y, in.at(0), w};
+  }, cpu());
+  auto x = tensor({2, 3}, {1, 2, -3, 0.5f, -4, 6});
+  TensorList outputs{zeros({2, 4}), zeros({2}), zeros({2, 4}), zeros({2, 4}), zeros({2, 3}), zeros({3, 4})};
+  const auto x_owners = x.use_count();
+  for (int call = 0; call < 3; ++call) {
+    const std::string name = "shared subexpression call " + std::to_string(call);
+    x->values()[0] = static_cast<float>(call) - 1.5f;
+    w->values()[1] = 0.5f * static_cast<float>(call);
+    for (const auto &out : outputs)
+      std::fill(out->values().begin(), out->values().end(), std::nanf(""));
+    f.call_into({x}, outputs);
+    const auto y = host_binary('+', host_matmul(host(x), host(w)), host(b));
+    equal_bits(values(outputs[0]), y.values, name + " y");
+    equal_bits(values(outputs[1]), host_reduce(y, ReduceKind::Sum, {1}, false).values, name + " row sums");
+    equal_bits(values(outputs[2]), host_binary('*', y, y).values, name + " square");
+    equal_bits(values(outputs[3]), y.values, name + " repeated y");
+    equal_bits(values(outputs[4]), values(x), name + " input passthrough");
+    equal_bits(values(outputs[5]), values(w), name + " captured passthrough");
+  }
+  check(f.traces() == 1, "the shared function traced once");
+  size_t readers = 0;
+  for (const auto &kernel : compiled.kernels())
+    readers += reads(kernel, b);
+  check(readers == 1, "one stage reads b, so y runs once per call");
+  check(x.use_count() == x_owners, "the plan does not retain its input");
 }
 
-void reuse_fallbacks() {
-  auto expression = [](const TensorList &in) -> TensorList {
-    auto x = in.at(0), y = x * tensor(3.0f);
-    auto different = x * tensor(3.0f);
-    auto constant = expand(tensor(4.0f), {3});
-    return {sum(y), y, sum(different), y + tensor(1.0f), y,
-            sum(y, {}), x, sum(x), constant, sum(constant)};
-  };
-  auto baseline = jit(expression, cpu());
-  auto reused = jit(expression, reuse_cpu());
-  auto x = tensor({3}, {1, -2, 4});
-  equal_outputs(reused({x}), baseline({x}), "noneligible outputs");
-  const auto &plan = *reused.kernels({{3}});
-  const auto original = reads(plan[1]);
-  for (size_t i : {0u, 2u, 3u, 4u, 5u, 6u, 7u})
-    check(reads(plan[i]) == original, "noneligible output retains original input " + std::to_string(i));
-  check(reads(plan[8]).empty() && reads(plan[9]).empty(),
-        "input-free producer is not materialized for reuse");
-
-  // Backend selection remains explicit; the opt-in flag leaves ASM unchanged.
+// LLVM and assembly keep a kernel per output: kernels() lists them, and a
+// shared subexpression runs once per output.
+void per_output_kernels() {
 #if defined(__x86_64__) || defined(_M_X64)
-  auto asm_options = reuse_cpu();
-  asm_options.compile.backend = Backend::ASM;
-  auto assembly = jit([](const TensorList &in) -> TensorList {
+  auto options = cpu();
+  options.compile.backend = Backend::ASM;
+  TensorList traced;
+  auto assembly = jit([&](const TensorList &in) -> TensorList {
+    traced = in;
     auto y = in.at(0) * tensor(3.0f);
     return {y, sum(y)};
-  }, asm_options);
-  auto out = assembly({x});
-  equal_bits(values(out[1]), {9}, "ASM fallback result");
-  const auto &asm_plan = *assembly.kernels({{3}});
-  check(reads(asm_plan[0]) == reads(asm_plan[1]), "ASM fallback keeps independent compilation");
+  }, options);
+  auto out = assembly({tensor({3}, {1, -2, 4})});
+  equal_bits(values(out[0]), {3, -6, 12}, "ASM product");
+  equal_bits(values(out[1]), {9}, "ASM sum");
+  const auto *plan = assembly.kernels({{3}});
+  check(plan && plan->size() == 2, "ASM compiles a kernel per output");
+  check(reads((*plan)[0].generated(), traced.at(0)) && reads((*plan)[1].generated(), traced.at(0)),
+        "the ASM sum recomputes the product from the input");
+  check(!assembly.kernels({{4}}), "no ASM plan for unseen shapes");
 #endif
 }
 
@@ -416,97 +424,65 @@ struct AliasStorage {
   ~AliasStorage() { tensor.data = saved; }
 };
 
-void reuse_failures() {
+// The program writes outputs in place, so every check runs before the first
+// write. A failed call leaves the plan usable and retains nothing.
+void program_failures() {
   auto w = tensor({2}, {10, 20});
   auto f = jit([&](const TensorList &in) -> TensorList {
     auto y = in.at(0) * tensor(2.0f);
     return {y, sum(y), w + tensor(1.0f)};
-  }, reuse_cpu());
+  }, cpu());
   auto x = tensor({2}, {3, 4}), a = zeros({2}), s = zeros({}), b = zeros({2});
   f.call_into({x}, {a, s, b});
-  reused_reduction(f.kernels({{2}})->at(0), f.kernels({{2}})->at(1), "failure fixture reuse");
   a->values()[0] = -101; a->values()[1] = -102;
   s->values()[0] = -103;
   b->values()[0] = -104; b->values()[1] = -105;
-  invalid([&] { f.call_into({x}, {x, s, b}); }, "reuse output aliases input");
-  invalid([&] { f.call_into({x}, {w, s, b}); }, "reuse output aliases a later captured read");
-  invalid([&] { f.call_into({x}, {a, s, a}); }, "reuse duplicate outputs");
+  invalid([&] { f.call_into({x}, {x, s, b}); }, "output aliases input");
+  invalid([&] { f.call_into({x}, {w, s, b}); }, "output aliases a later captured read");
+  invalid([&] { f.call_into({x}, {a, s, a}); }, "duplicate outputs");
   {
     AliasStorage alias(*s, a->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "reuse partial output overlap");
+    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial output overlap");
   }
   {
     AliasStorage alias(*s, x->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "reuse partial input overlap");
+    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial input overlap");
   }
   {
     AliasStorage alias(*s, w->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "reuse partial captured overlap");
+    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial captured overlap");
   }
-  equal_bits(values(x), {3, 4}, "reuse alias rejections preserve input");
-  equal_bits(values(w), {10, 20}, "reuse alias rejections preserve captured input");
-  equal_bits(values(a), {-101, -102}, "reuse alias rejections precede producer writes");
-  equal_bits(values(s), {-103}, "reuse alias rejections precede reduction writes");
-  equal_bits(values(b), {-104, -105}, "reuse alias rejections precede later writes");
-
-  // A malformed output span fails after the reduction binds its producer.
-  // The guard must release that active dependency on the exceptional path.
+  // Malformed metadata passes the function's checks; the program checks
+  // every result's size before it runs.
   s->numel = 0;
   rejects_exactly<std::invalid_argument>([&] { f.call_into({x}, {a, s, b}); },
-                                        "reuse active dependency failure", "jit:");
+                                        "malformed output", "program:");
   s->numel = 1;
-  check(x.use_count() == 1 && a.use_count() == 1,
-        "active dependency failure releases dynamic bindings");
-  f.call_into({x}, {a, s, b});
-  equal_bits(values(s), {14}, "reuse recovers after active dependency failure");
-
-  // Contiguous storage preflight succeeds, but the last kernel rejects a
-  // changed captured shape after the reused reduction has already executed.
-  w->shape = {1, 2}; w->strides = {2, 1};
-  x->values()[0] = 8;
-  rejects_exactly<std::invalid_argument>([&] { f.call_into({x}, {a, s, b}); },
-                                        "reuse late execution failure", "jit:");
-  w->shape = {2}; w->strides = {1};
-  equal_bits(values(a), {16, 8}, "producer ran before late failure");
-  equal_bits(values(s), {24}, "reused reduction ran before late failure");
+  equal_bits(values(x), {3, 4}, "rejections preserve input");
+  equal_bits(values(w), {10, 20}, "rejections preserve captured input");
+  equal_bits(values(a), {-101, -102}, "rejections precede the first write");
+  equal_bits(values(s), {-103}, "rejections precede the reduction write");
+  equal_bits(values(b), {-104, -105}, "rejections precede later writes");
   check(x.use_count() == 1 && a.use_count() == 1 && s.use_count() == 1 && b.use_count() == 1,
-        "late failure releases dynamic bindings");
+        "failed calls retain nothing");
   f.call_into({x}, {a, s, b});
-  equal_bits(values(b), {11, 21}, "reuse recovers after execution failure");
+  equal_bits(values(s), {14}, "the plan recovers after failures");
+  equal_bits(values(b), {11, 21}, "the plan reads its captured tensor after failures");
 
   size_t attempts = 0;
   auto failed_trace = jit([&](const TensorList &in) -> TensorList {
     auto y = in.at(0) * tensor(2.0f);
     if (++attempts == 1) return {y, sum(y), nullptr};
     return {y, sum(y)};
-  }, reuse_cpu());
-  invalid([&] { failed_trace({x}); }, "reuse incomplete trace");
-  check(failed_trace.specializations() == 0, "failed reuse plan is not cached");
-  equal_bits(values(failed_trace({x})[1]), {24}, "reuse retraces after failure");
+  }, cpu());
+  invalid([&] { failed_trace({x}); }, "incomplete trace");
+  check(failed_trace.specializations() == 0, "failed plan is not cached");
+  equal_bits(values(failed_trace({x})[1]), {14}, "retraces after failure");
 }
 
-void reuse_specialize() {
-  auto options = reuse_cpu();
-  options.max_specializations = 2;
-  auto f = jit([](const TensorList &in) -> TensorList {
-    auto y = in.at(0) * tensor(3.0f);
-    return {y, sum(y)};
-  }, options);
-  for (int n : {1, 2, 1, 3}) {
-    auto out = f({tensor({n}, std::vector<float>(n, 2.0f))});
-    equal_bits(values(out[1]), {6.0f * n}, "reuse specialized reduction");
-    reused_reduction(f.kernels({{n}})->at(0), f.kernels({{n}})->at(1), "specialized reuse");
-  }
-  check(f.traces() == 3 && f.specializations() == 2 && !f.kernels({{2}}),
-        "reuse keeps LRU specialization semantics");
-  equal_bits(values(f({tensor({2}, {4, 5})})[1]), {27}, "reuse evicted shape retraces");
-  check(f.traces() == 4, "reuse retrace count");
-  f.clear();
-  check(f.specializations() == 0, "reuse clear drops dependencies");
-  equal_bits(values(f({tensor({1}, {7})})[1]), {21}, "reuse works after clear");
-}
-
-void reuse_numerics() {
+// One program keeps each output's float32 rounding, reduction order and the
+// native JIT's strict arithmetic: it matches every output compiled alone.
+void program_numerics() {
   const float inf = std::numeric_limits<float>::infinity();
   const float nan = std::numeric_limits<float>::quiet_NaN();
   const float tiny = std::numeric_limits<float>::denorm_min();
@@ -523,29 +499,30 @@ void reuse_numerics() {
     auto y = transpose(matmul(in.at(0), in.at(1)));
     return {y, sum(y, {1}), sum(y)};
   };
-  TensorList matrix_inputs{tensor({2, 3}, {1.0f / 3, 1.0f / 7, 1.0f / 11, -1, 2, 3}),
-                           tensor({3, 2}, {3, 1, 7, -1, -11, 2})};
+  const TensorList inputs{a, b, c};
+  const TensorList matrix_inputs{tensor({2, 3}, {1.0f / 3, 1.0f / 7, 1.0f / 11, -1, 2, 3}),
+                                 tensor({3, 2}, {3, 1, 7, -1, -11, 2})};
   for (bool optimize : {false, true})
     for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
-      auto plain = cpu(), reuse = reuse_cpu();
+      auto options = cpu();
       GraphCompileOptions graph; graph.optimize = optimize; graph.schedule = schedule;
-      plain.compile.graph = graph; reuse.compile.graph = graph;
-      auto baseline = jit(expression, plain), f = jit(expression, reuse);
-      auto result = f({a, b, c});
-      equal_outputs(result, baseline({a, b, c}), "reuse strict numerical edges");
+      options.compile.graph = graph;
+      auto result = jit(expression, options)(inputs);
+      equal_outputs(result, separately(expression, inputs, options), "strict numerical edges");
       check(std::bit_cast<uint32_t>(result[0]->values()[0]) == 0,
-            "reuse keeps multiply/add uncontracted");
-      check(std::signbit(result[0]->values()[4]), "reuse preserves negative zero");
-      auto matrix_baseline = jit(matrix_expression, plain), matrix = jit(matrix_expression, reuse);
-      equal_outputs(matrix(matrix_inputs), matrix_baseline(matrix_inputs),
-                    "reuse materialized transpose and matmul");
+            "the program keeps multiply/add uncontracted");
+      check(std::signbit(result[0]->values()[4]), "the program preserves negative zero");
+      equal_outputs(jit(matrix_expression, options)(matrix_inputs),
+                    separately(matrix_expression, matrix_inputs, options),
+                    "materialized transpose and matmul");
     }
   auto empty_expression = [](const TensorList &in) -> TensorList {
     auto y = exp(in.at(0));
     return {y, sum(y), mean(y)};
   };
-  auto empty_baseline = jit(empty_expression, cpu()), empty = jit(empty_expression, reuse_cpu());
-  equal_outputs(empty({zeros({0, 3})}), empty_baseline({zeros({0, 3})}), "reuse empty producer");
+  const TensorList empty_inputs{zeros({0, 3})};
+  equal_outputs(jit(empty_expression, cpu())(empty_inputs),
+                separately(empty_expression, empty_inputs, cpu()), "empty producer");
 }
 } // namespace
 
@@ -570,11 +547,10 @@ int main(int argc, char **argv) {
     into();
     rejected();
     cuda_construction();
-    reuse_replay();
-    reuse_fallbacks();
-    reuse_failures();
-    reuse_specialize();
-    reuse_numerics();
+    shared_subexpression();
+    per_output_kernels();
+    program_failures();
+    program_numerics();
     check(fs::is_empty(config.root), "kernels clean up their artifacts");
     fs::remove_all(config.root);
     std::cout << "Function JIT: " << checks << " checks passed\n";

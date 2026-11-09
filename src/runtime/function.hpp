@@ -12,18 +12,14 @@
 using TensorList = std::vector<std::shared_ptr<Tensor>>;
 
 struct FunctionOptions {
-  // Compiles every output kernel, or on CUDA one program for all outputs.
-  // On CUDA, set compile.cuda.graphs to replay each program as a CUDA graph;
-  // tuning and reuse_device_buffers = false are rejected at construction.
+  // Compiles one program for all outputs with C on the CPU or on CUDA, and
+  // a kernel per output with LLVM, ASM or WebGPU. On CUDA, set
+  // compile.cuda.graphs to replay each program as a CUDA graph; tuning and
+  // reuse_device_buffers = false are rejected at construction.
   CompileOptions compile;
   // Plans kept per function, one per input-shape signature. A new signature
   // past the limit evicts the least recently called plan. Must be nonzero.
   size_t max_specializations = 16;
-  // Opt in to CPU/C reuse for {y, sum(y)} and other direct, nonempty-axis
-  // reductions of an exact earlier computed output. Reuses an existing
-  // materialization boundary; other outputs and LLVM/ASM still recompute.
-  // Ignored on CUDA, where the program already shares work between outputs.
-  bool reuse_outputs = false;
 
   FunctionOptions() = default;
   // Intentional implicit conversions for jit(fn, Device::cuda(0)).
@@ -33,19 +29,20 @@ struct FunctionOptions {
 
 // Function-level JIT, like jax.jit or tinygrad's TinyJit. The first call with
 // a list of input shapes traces fn on placeholder inputs of those shapes,
-// compiles the returned tensors and caches that plan: one Kernel per output, or
-// on CUDA one program for all outputs. Later calls with the same shapes bind
-// the new inputs and replay the plan without calling fn, rebuilding the graph
-// or recompiling. Other shapes trace and compile again.
+// compiles the returned tensors and caches that plan: with C on the CPU or on
+// CUDA one program for all outputs, otherwise one Kernel per output. Later
+// calls with the same shapes bind the new inputs and replay the plan without
+// calling fn, rebuilding the graph or recompiling. Other shapes trace and
+// compile again.
 //
 // Tracing only builds expressions: fn sees placeholder values, so any branch on
 // input values or host state is frozen into the plan. ARRAY tensors fn closes
 // over, such as parameters, stay live inputs that every call reads; tensors fn
-// creates are constants of its trace. Off CUDA, outputs compile separately, so
-// by default a subexpression shared by two outputs runs once per output;
-// reuse_outputs enables the limited CPU reduction reuse described in
-// FunctionOptions. On CUDA, a shared subexpression runs once per call and each
-// call uploads the inputs and captured tensors whose bytes changed.
+// creates are constants of its trace. In a program, a subexpression shared by
+// several outputs runs once per call. The CPU reads inputs and captured
+// tensors in place; CUDA uploads those whose bytes changed since their last
+// upload. With LLVM, ASM and WebGPU, outputs compile separately, so a shared
+// subexpression runs once per output.
 // Do not call one CompiledFunction concurrently.
 class CompiledFunction {
 public:
@@ -71,9 +68,10 @@ public:
   size_t traces() const; // calls of fn so far
   size_t specializations() const;
   // Inspect the cached plan for these input shapes, or nullptr when they have
-  // none. Inspection does not count as a call for eviction. kernels() lists a
-  // CPU/LLVM/ASM plan's kernels in output order and throws std::logic_error for
-  // a CUDA function; the CUDA accessors throw std::logic_error for the others.
+  // none. Inspection does not count as a call for eviction. kernels() lists an
+  // LLVM, ASM or WebGPU plan's kernels in output order and throws
+  // std::logic_error for a program (C or CUDA); the CUDA accessors throw
+  // std::logic_error for the others.
   const std::vector<Kernel> *
   kernels(const std::vector<std::vector<int>> &input_shapes) const;
   const CudaTimings *

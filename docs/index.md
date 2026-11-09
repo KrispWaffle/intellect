@@ -20,8 +20,8 @@ using intellect in a C++ project, or jump to the [API reference](api.md).
 
 - **[Execution](api.md#execution):** compile once, rebind inputs, reuse output
   storage, and select a device or backend.
-- **[Function JIT](api.md#function-jit):** trace a function and reuse compiled
-  kernels for later calls with the same input shapes.
+- **[Function JIT](api.md#function-jit):** trace a function and reuse its
+  compiled program for later calls with the same input shapes.
 - **[Gradients and training](api.md#gradients-and-training):** differentiate
   expressions, collect parameters in modules, update them with optimizers, and
   save checkpoints PyTorch can load.
