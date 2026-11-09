@@ -148,8 +148,9 @@ bool validate_metadata(const GeneratedKernel &k) {
           (static_cast<uint64_t>(l.output_numel) + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
     } else if (s.kind == ScheduleKind::CudaMatmul) {
-      if (s.tile_m != 16 || s.tile_n != 16 || s.tile_k != 16 ||
-          l.shared_bytes != 2048 || l.block_x != 256 || l.lhs_buffer >= k.bindings.size() ||
+      const uint64_t t = static_cast<uint64_t>(cuda_matmul_tile(s));
+      if (!t || l.shared_bytes != t * 16 * 2 * sizeof(float) || l.block_x != 256 ||
+          l.lhs_buffer >= k.bindings.size() ||
           l.rhs_buffer >= k.bindings.size() ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
           !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
@@ -168,7 +169,7 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (!m || !n || !inner)
         reject("tiled matmul requires nonempty matrices and K");
       uint64_t batches = static_cast<uint64_t>(b.numel) / m / n;
-      uint64_t grid = batches * ((m + 15) / 16) * ((n + 15) / 16);
+      uint64_t grid = batches * ((m + t - 1) / t) * ((n + t - 1) / t);
       if (grid > std::numeric_limits<uint32_t>::max() || grid != l.grid_x)
         reject("invalid tiled matmul grid");
     } else if (s.kind == ScheduleKind::CudaReduction) {
@@ -422,12 +423,14 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto plan = snapshot_plan(f.plan);
   bool schedules_match = true;
   for (auto &stage : plan.stages) if (tile_eligible(stage)) {
+    // The tiled candidate keeps a requested register tile; tile16 replaces the rest.
+    const int t = cuda_matmul_tile(stage.schedule) == 64 ? 64 : 16;
     auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
-                    StageSchedule{ScheduleKind::CudaMatmul,16,16,16,0,0};
+                    StageSchedule{ScheduleKind::CudaMatmul,t,t,16,0,0};
     if (!same_schedule(stage.schedule, schedule)) {
       schedules_match = false;
       stage.reason = choice == CudaTuneCandidate::Scalar ? "tuning candidate scalar"
-                                                         : "tuning candidate tile16";
+                                                         : "tuning candidate tile" + std::to_string(t);
       if (stage.compute != stage.value) stage.reason += "; fused matmul bias";
     }
     stage.schedule = schedule;

@@ -12,6 +12,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 static size_t scratch_count(const KernelPlan &plan) {
   return static_cast<size_t>(std::count_if(plan.buffer_specs.begin(), plan.buffer_specs.end(),
@@ -115,6 +116,26 @@ static void structure() {
   auto selected = plan_stages(root, genType::CUDA, ScheduleMode::Default);
   check(selected.stages.size() == 1 && selected.stages[0].schedule.kind == ScheduleKind::CudaMatmul,
         "measured large matmul selects tiled CUDA");
+  // Default takes the 64x64 register tile from 32 of its blocks, as in plain
+  // and transposed-in-place matmuls; fewer blocks keep the 16x16 tile.
+  for (auto [m, k, n, transposed, tile] : std::vector<std::tuple<int, int, int, bool, int>>{
+           {512, 1024, 256, false, 64}, {448, 2048, 256, false, 16}, {256, 2048, 256, false, 16},
+           {512, 64, 256, true, 64}, {448, 64, 256, true, 16}}) {
+    auto x = std::make_shared<Tensor>(std::vector<int>{m, k}, std::vector<float>(size_t(m) * k));
+    auto y = std::make_shared<Tensor>(transposed ? std::vector<int>{n, k} : std::vector<int>{k, n},
+                                      std::vector<float>(size_t(k) * n));
+    ComputationGraph g;
+    auto plan = plan_stages(g.lower(matmul(x, transposed ? transpose(y) : y)), genType::CUDA,
+                            ScheduleMode::Default);
+    const auto &s = plan.stages.back().schedule;
+    const std::string name = std::to_string(m) + "x" + std::to_string(k) + "x" + std::to_string(n) +
+                             (transposed ? " transposed" : "");
+    check(s.kind == ScheduleKind::CudaMatmul && s.tile_m == tile && s.tile_n == tile && s.tile_k == 16,
+          name + " selects the " + std::to_string(tile) + " tile");
+    check(plan.stages.back().reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
+                                                           : "strict 16x16x16 matmul"),
+          name + " tile reason");
+  }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
     check(plan.stages[0].schedule.kind == ScheduleKind::CpuOutputBlock &&

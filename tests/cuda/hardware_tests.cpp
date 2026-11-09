@@ -281,13 +281,14 @@ static void api(bool reuse) {
    input.reset(); check(!lifetime.expired(),"original retained"); equal_bits(retained.run(),{9},"lifetime");}
   check(lifetime.expired(),"original released");
 }
-static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode mode, bool reuse) {
+static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode mode, bool reuse,
+                           int tile) {
   const auto &c = test.numeric;
   Tensors inputs;
   for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
   GenerateOptions go{genType::CUDA};
   go.optimize = optimize; go.schedule = mode; go.kernel_name = "test_" + c.name;
-  auto generated = force_test_tiles(generate(c.build(inputs), go));
+  auto generated = force_test_tiles(generate(c.build(inputs), go), tile);
   size_t tiles = 0;
   for (const auto &launch : generated.launches) tiles += launch.schedule.kind == ScheduleKind::CudaMatmul;
   check(tiles == test.tiled_stages, c.name + " actual tile dispatch");
@@ -1075,7 +1076,7 @@ static void small_view_tiles(bool reuse) {
 }
 // Explicit in-place plans of the small view cases, tiled whether or not the
 // automatic plan would tile them.
-static void view_tiles(bool reuse) {
+static void view_tiles(bool reuse, int tile) {
   const std::set<std::string> transposed{
       "schedule_view_rhs_transpose", "schedule_view_lhs_transpose", "schedule_view_both_transpose",
       "schedule_view_batch_permute", "schedule_view_of_matmul", "schedule_view_bias"};
@@ -1092,7 +1093,7 @@ static void view_tiles(bool reuse) {
     for (auto &stage : plan.stages)
       if (stage.compute && stage.compute->op == Op::MATMUL &&
           stage.compute->src[0]->shape.size() >= 2 && stage.compute->src[1]->shape.size() >= 2) {
-        stage.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
+        stage.schedule = {ScheduleKind::CudaMatmul, tile, tile, 16};
         ++tiles;
       }
     check(tiles == c.tiled_stages, name + " view tile count");
@@ -1113,16 +1114,15 @@ static void tile_negative_controls() {
     const char *after;
   };
   const Mutant mutants[] = {
-    {"schedule_no_fma", "acc = __fadd_rn(acc, __fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]));",
-                        "acc = __fmaf_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx], acc);"},
+    {"schedule_no_fma", "acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));",
+                        "acc[i][j] = __fmaf_rn(a[i], b[j], acc[i][j]);"},
     {"schedule_cancellation", "for (int p = 0; p < valid; p++)",
                               "for (int p = valid - 1; p >= 0; p--)"},
     {"schedule_tile_17", "p < valid;", "p < valid - 1;"},
-    {"schedule_subnormal", "__fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx])",
-                           "test_ftz(__fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]))"},
-    {"schedule_bias_1_right", "acc = __fadd_rn(acc, buf", "acc = __fsub_rn(acc, buf"},
+    {"schedule_subnormal", "__fmul_rn(a[i], b[j])", "test_ftz(__fmul_rn(a[i], b[j]))"},
+    {"schedule_bias_1_right", "acc[i][j] = __fadd_rn(acc[i][j], buf", "acc[i][j] = __fsub_rn(acc[i][j], buf"},
   };
-  for (const auto &mutation : mutants) {
+  for (int tile : {16, 64}) for (const auto &mutation : mutants) {
     bool found = false;
     for (const auto &c : schedule_cases()) if (c.numeric.name == mutation.name) {
       found = true;
@@ -1130,7 +1130,7 @@ static void tile_negative_controls() {
       for (const auto &h : c.numeric.inputs)
         inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Default;
-      auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
+      auto generated = force_test_tiles(generate(c.numeric.build(inputs), options), tile);
       auto pos = generated.source.find(mutation.before);
       check(pos != std::string::npos, c.numeric.name + " mutant anchor");
       generated.source.replace(pos, std::string(mutation.before).size(), mutation.after);
@@ -1211,14 +1211,15 @@ int main(int argc,char **argv) {
         ++runs;
       }
       automatic_tile(reuse);
-      view_tiles(reuse);
+      for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
-        for (bool optimize : {false, true}) for (const auto &c : schedules) {
-          scheduled_case(c, optimize, mode, reuse);
-          ++runs;
-        }
+        for (bool optimize : {false, true}) for (const auto &c : schedules)
+          for (int tile : {16, 64}) {
+            scheduled_case(c, optimize, mode, reuse, tile);
+            ++runs;
+          }
       for (bool optimize : {false, true}) for (const auto &c : stricts)
         for (const auto &layout : cuda_reduction_layouts_under_test) {
         reductions += strict_case(c, optimize, reuse, layout);

@@ -287,13 +287,13 @@ inline KernelPlan in_place_views(KernelPlan plan) {
 }
 
 // Exercise legal small and batched tiles without changing the measured auto policy.
-inline GeneratedKernel force_test_tiles(GeneratedKernel generated) {
+inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16) {
   for (auto &stage : generated.plan.stages) {
     const auto &m = stage.compute;
     if (m && m->op == Op::MATMUL && m->src[0]->shape.size() >= 2 &&
         m->src[1]->shape.size() >= 2 && m->src[0]->shape.back() > 0 &&
         checked_numel(m->shape) > 0) {
-      stage.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
+      stage.schedule = {ScheduleKind::CudaMatmul, tile, tile, 16};
       stage.reason = "test-selected strict tile";
     }
   }

@@ -385,7 +385,8 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
 ## Optional autotuning
 
 Off by default. Set `CudaJitOptions::tune.enabled = true` to compare the strict
-scalar and tile16 schedules for eligible matmul stages on the first run. The
+scalar and tiled schedules for eligible matmul stages on the first run (tile16,
+or the 64x64 tile where the requested plan has it). The
 requested plan is the fallback. Tuning is not a `GenerateOptions` setting and does
 not change fusion, stage partitioning, fixed reduction schedules, shape
 specialization, numerical policy, or `Baseline` and `Default` behavior.
@@ -574,7 +575,7 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` (default) | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. | — |
-| `Default` | Fuses a direct matmul bias add, uses a strict 16x16x16 shared-memory tile for large ordinary 2D matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
+| `Default` | Fuses a direct matmul bias add, uses a strict shared-memory tile for large ordinary 2D matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place (64x64 with 4x4 outputs per thread when the output covers at least 32 such tiles, otherwise 16x16; see [strict tiled matmul](performance.md#strict-tiled-matmul)), fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
 | `Fast` | `Default` plus tree sum/mean, including the sums inside row groups (`ScheduleKind::CudaTreeRow`). | No: additions are reassociated |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
@@ -583,7 +584,7 @@ in one launch: under `Default`, thread 0 of each row's block sums in index
 order, and min/max fold across the block with the
 [tree reduction](#tree-reductions)'s exact combine, so the results also match
 `Baseline` bit for bit. Under `Fast`, the block also sums as a tree. Tiles accumulate each output in ascending K, so they match scalar results bit for
-bit. Explicit tile16 plans also accept batched and broadcast matmuls with rank
+bit. Explicit tile plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output; `Default` does not yet select
 them automatically for batches. A tile reads a transposed or reshaped operand in
 place from its source buffer, which the launch names as its matmul operand

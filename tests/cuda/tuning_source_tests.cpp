@@ -262,26 +262,50 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
   const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;
   const unsigned long long block = (unsigned long long)blockIdx.x;
   const unsigned long long batch = block / 1ull;
-  const unsigned long long row = (block / 1ull % 1ull) * 16ull + ty;
-  const unsigned long long col = (block % 1ull) * 16ull + tx;
+  const unsigned long long row0 = (block / 1ull % 1ull) * 16ull;
+  const unsigned long long col0 = (block % 1ull) * 16ull;
   const unsigned long long a_base = 0ull;
   const unsigned long long b_base = 0ull;
-  float acc = __uint_as_float(0u);
+  float acc[1][1];
+#pragma unroll
+  for (int i = 0; i < 1; i++)
+#pragma unroll
+    for (int j = 0; j < 1; j++)
+      acc[i][j] = __uint_as_float(0u);
   for (unsigned long long base = 0; base < 3ull; base += 16ull) {
-    a_tile[ty * 16 + tx] = (row < 2ull && base + tx < 3ull) ? buf0[a_base + row * 3ull + base + tx] : __uint_as_float(0u);
-    b_tile[ty * 16 + tx] = (col < 4ull && base + ty < 3ull) ? buf1[b_base + (base + ty) * 4ull + col] : __uint_as_float(0u);
+#pragma unroll
+    for (int i = 0; i < 1; i++) {
+      const unsigned long long row = row0 + 16 * i + ty;
+      a_tile[(16 * i + ty) * 16 + tx] = (row < 2ull && base + tx < 3ull) ? buf0[a_base + row * 3ull + base + tx] : __uint_as_float(0u);
+      const unsigned long long col = col0 + 16 * i + tx;
+      b_tile[ty * 16 + 16 * i + tx] = (col < 4ull && base + ty < 3ull) ? buf1[b_base + (base + ty) * 4ull + col] : __uint_as_float(0u);
+    }
     __syncthreads();
     const int valid = (3ull - base < 16ull) ? (int)(3ull - base) : 16;
-    if (row < 2ull && col < 4ull) {
-      for (int p = 0; p < valid; p++)
-        acc = __fadd_rn(acc, __fmul_rn(a_tile[ty * 16 + p], b_tile[p * 16 + tx]));
+    for (int p = 0; p < valid; p++) {
+      float a[1], b[1];
+#pragma unroll
+      for (int i = 0; i < 1; i++) {
+        a[i] = a_tile[(16 * i + ty) * 16 + p];
+        b[i] = b_tile[p * 16 + 16 * i + tx];
+      }
+#pragma unroll
+      for (int i = 0; i < 1; i++)
+#pragma unroll
+        for (int j = 0; j < 1; j++)
+          acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));
     }
     __syncthreads();
   }
-  if (row < 2ull && col < 4ull) {
-    const unsigned long long index = (batch * 2ull + row) * 4ull + col;
-    output[index] = acc;
-  }
+#pragma unroll
+  for (int i = 0; i < 1; i++)
+#pragma unroll
+    for (int j = 0; j < 1; j++) {
+      const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;
+      if (row >= 2ull || col >= 4ull) continue;
+      const unsigned long long index = (batch * 2ull + row) * 4ull + col;
+      output[index] = acc[i][j];
+    }
 }
 )CUDA"};
   for (int i = 0; i < 2; ++i) {

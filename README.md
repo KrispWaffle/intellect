@@ -434,10 +434,11 @@ See the [CUDA guide](docs/cuda.md) for the memory tradeoff, build requirements,
 rebinding, strict float32 behavior and benchmark commands.
 The default `ScheduleMode::Baseline` assigns one thread per output and keeps
 reduction and matmul inner loops sequential. `ScheduleMode::Default` fuses a
-direct matmul bias add and uses a strict 16x16x16 tiled matmul for large 2D
+direct matmul bias add and uses a strict tiled matmul for large 2D
 inputs and for 2D inputs of at least 32x32 outputs that it reads transposed in
 place, with bit-identical
-results. It also fuses same-shape reduction epilogues such as
+results. Large outputs use a 64x64 tile in which each thread keeps 4x4 outputs
+in registers; smaller ones use a 16x16 tile. It also fuses same-shape reduction epilogues such as
 `sqrt(mean + eps)` and `log(sum)` before broadcasting across a row.
 On CUDA, a row group evaluates last-axis reductions and the elementwise work
 around them in one block per row, summing in index order on one thread and

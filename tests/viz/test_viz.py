@@ -146,7 +146,7 @@ def main():
     check(len(cuda) == 1, "one CUDA kernel")
     if cuda:
         sched = next(s for s in cuda[0]["steps"] if s["kind"] == "schedule")
-        check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [16, 16, 16]
+        check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [64, 64, 16]
                   for s in sched["stages"]), "the CUDA plan has a tiled matmul stage")
         code = next(s for s in cuda[0]["steps"] if s["kind"] == "code")
         check(code["lang"] == "cuda" and code["launches"], "CUDA source has launches")

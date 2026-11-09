@@ -747,6 +747,21 @@ bool transposed_view(const IOpPtr &operand) {
 // matmul reading a transposed view below this extent keeps the size threshold.
 constexpr int cuda_transposed_tile_min_extent = 32;
 
+// On an RTX 5070 (48 SMs), the 64x64 register tile ran 0.82-0.89x the speed of
+// the 16x16 tile with 6-16 of its blocks, 1.24-1.36x with 24-25, 1.4-1.8x with
+// 32-49 and 2-3x with 100 or more. Fewer blocks leave SMs idle.
+constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
+
+StageSchedule cuda_tile(int m, int n, std::string &reason, const std::string &suffix) {
+  const std::uint64_t blocks = ((std::uint64_t(m) + 63) / 64) * ((std::uint64_t(n) + 63) / 64);
+  if (blocks >= cuda_register_tile_min_blocks) {
+    reason = "strict 64x64x16 register-tiled matmul" + suffix;
+    return {ScheduleKind::CudaMatmul, 64, 64, 16};
+  }
+  reason = "strict 16x16x16 matmul" + suffix;
+  return {ScheduleKind::CudaMatmul, 16, 16, 16};
+}
+
 // `transposed` says the stage's matmul reads a transposed view in place.
 StageSchedule select_schedule(const StagePlan &stage, genType backend,
                                ScheduleMode mode, bool transposed, std::string &reason) {
@@ -803,10 +818,8 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     return {};
   }
   if (transposed && a[0] >= cuda_transposed_tile_min_extent &&
-      b[1] >= cuda_transposed_tile_min_extent) {
-    reason = "strict 16x16x16 matmul reads a transposed operand in place";
-    return {ScheduleKind::CudaMatmul, 16, 16, 16};
-  }
+      b[1] >= cuda_transposed_tile_min_extent)
+    return cuda_tile(a[0], b[1], reason, " reads a transposed operand in place");
   std::uint64_t products = std::uint64_t(a[a.size() - 2]) *
                            std::uint64_t(b.back()) * std::uint64_t(a.back());
   if (a[a.size() - 2] < 16 || b.back() < 16 || a.back() < 128 ||
@@ -814,8 +827,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "matmul below measured conservative tile threshold";
     return {};
   }
-  reason = "strict 16x16x16 matmul";
-  return {ScheduleKind::CudaMatmul, 16, 16, 16};
+  return cuda_tile(a[0], b[1], reason, "");
 }
 
 // Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
@@ -938,7 +950,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   if (backend != genType::CUDA || !stage.compute ||
       stage.compute->op != Op::MATMUL)
     throw std::invalid_argument("CUDA matmul schedule needs a CUDA matmul stage");
-  if (s.tile_m != 16 || s.tile_n != 16 || s.tile_k != 16)
+  const int t = cuda_matmul_tile(s);
+  if (!t)
     throw std::invalid_argument("unsupported CUDA matmul tile");
   const auto &a = stage.compute->src[0]->shape;
   const auto &b = stage.compute->src[1]->shape;
@@ -949,8 +962,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   std::uint64_t batches = 1;
   for (size_t i = 0; i + 2 < out.size(); i++)
     batches *= static_cast<std::uint64_t>(out[i]);
-  std::uint64_t grid = batches * ((std::uint64_t(a[a.size() - 2]) + 15) / 16) *
-                       ((std::uint64_t(b.back()) + 15) / 16);
+  std::uint64_t grid = batches * ((std::uint64_t(a[a.size() - 2]) + t - 1) / t) *
+                       ((std::uint64_t(b.back()) + t - 1) / t);
   if (grid == 0 || grid > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
 }
