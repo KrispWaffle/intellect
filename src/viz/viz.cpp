@@ -2,6 +2,7 @@
 #include "viz/server.hpp"
 #include "compiler/graph.hpp"
 #include "compiler/linearize.hpp"
+#include "compiler/program_plan.hpp"
 #include "compiler/schedule.hpp"
 #include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
 #include <algorithm>
@@ -232,7 +233,8 @@ void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
 
 struct KernelRecord {
   std::uint64_t id = 0;
-  std::string name, scope, backend, schedule, status = "ok", error, root_op;
+  std::string name, scope, schedule, status = "ok", error, root_op;
+  genType backend = genType::C;
   bool optimize = true;
   std::vector<int> shape;
   double start_us = 0, dur_us = 0;
@@ -392,6 +394,11 @@ struct KernelRecord {
     std::unordered_set<const IOp *> boundaries;
     for (const auto &s : plan.stages)
       boundaries.insert(s.value.get());
+    // The C, CUDA and WGSL renderers give each nonempty stage its own entry,
+    // numbered among the nonempty ones.
+    const bool entries = backend == genType::C || backend == genType::CUDA ||
+                         backend == genType::WGSL;
+    size_t emitted = 0;
     std::string &out = step.extra;
     put_key(out, "stages");
     out += '[';
@@ -445,6 +452,14 @@ struct KernelRecord {
       put_ints(out, s.read_buffers);
       put_key(out, "reason");
       put_string(out, s.reason);
+      if (s.value) {
+        put_key(out, "summary");
+        put_string(out, program_detail::stage_summary(s));
+        if (entries && checked_numel(s.value->shape)) {
+          put_key(out, "entry");
+          put_string(out, stage_name(name, emitted++));
+        }
+      }
       put_key(out, "nodes");
       put_ints(out, members);
       out += '}';
@@ -640,7 +655,7 @@ struct KernelRecord {
     put_key(out, "scope");
     put_string(out, scope);
     put_key(out, "backend");
-    put_string(out, backend);
+    put_string(out, backend_text(backend));
     put_key(out, "schedule");
     put_string(out, schedule);
     put_key(out, "optimize");
@@ -1035,7 +1050,7 @@ KernelTrace::KernelTrace(const GenerateOptions &options) {
   record->start_us = now_us();
   record->name = options.kernel_name;
   record->scope = scope_path();
-  record->backend = backend_text(options.backend);
+  record->backend = options.backend;
   record->schedule = options.schedule == ScheduleMode::Default ? "Default"
                      : options.schedule == ScheduleMode::Fast  ? "Fast"
                                                                : "Baseline";
@@ -1154,7 +1169,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id,
     record->id = s.next_kernel++;
     record->name = kernel.kernel_name;
     record->scope = scope_path();
-    record->backend = backend_text(kernel.backend);
+    record->backend = kernel.backend;
     record->root_op = "untraced";
     if (!kernel.bindings.empty())
       record->shape = kernel.bindings.back().shape;

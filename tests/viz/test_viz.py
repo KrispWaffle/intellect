@@ -81,6 +81,22 @@ def validate_kernel(k):
                 check(stage["value"] in stage["nodes"], f"{where}: stage {stage['index']} computes its value")
             roles = [b["role"] for b in st["buffers"]]
             check(roles and roles[-1] == "output", f"{where}: output buffer last")
+            for stage in st["stages"]:
+                check(re.fullmatch(r"[a-z_]+_(scalar|\d+(x\d+)*)", stage.get("summary", "")),
+                      f"{where}: stage {stage['index']} summary {stage.get('summary')}")
+            # Entries are the stage functions the source defines, in order.
+            entries = [s["entry"] for s in st["stages"] if "entry" in s]
+            code = next((s for s in k["steps"] if s["kind"] == "code"), None)
+            if code and k["backend"] in ("C", "CUDA", "WGSL"):
+                defined = re.findall(rf"^\S.*?\b({re.escape(k['name'])}_stage_\d+)\(",
+                                     code["source"], re.M)
+                check(entries and entries == defined,
+                      f"{where}: entries {entries} are the stage definitions {defined}")
+                if code["launches"]:
+                    check([l["entry"] for l in code["launches"]] == entries,
+                          f"{where}: launches run the entries")
+            else:
+                check(not entries, f"{where}: no entries without per-stage functions")
         if st["kind"] == "linear":
             ids = set()
             for line in st["lines"]:
@@ -150,6 +166,14 @@ def main():
                   for s in sched["stages"]), "the CUDA plan has a tiled matmul stage")
         code = next(s for s in cuda[0]["steps"] if s["kind"] == "code")
         check(code["lang"] == "cuda" and code["launches"], "CUDA source has launches")
+
+    empty = by_scope.get("empty stage", [])
+    check(len(empty) == 1, "one kernel with an empty stage")
+    if empty:
+        sched = next(s for s in empty[0]["steps"] if s["kind"] == "schedule")
+        check([s.get("entry") for s in sched["stages"]] ==
+              ["kernel_stage_0", None, "kernel_stage_1", "kernel_stage_2"],
+              f"an empty stage has no entry and takes no number: {sched['stages']}")
 
     failing = by_scope.get("failing", [])
     check(len(failing) == 1 and failing[0]["status"] == "failed", "a throwing generate is recorded as failed")

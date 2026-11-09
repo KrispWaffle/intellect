@@ -114,6 +114,16 @@ int main(int argc, char **argv) {
       check(threw, "the broken tensor still fails to generate");
     }
     {
+      // Unoptimized, the [0,4] sum stays a stage of its own between others.
+      viz::Scope scope("empty stage");
+      auto a = tensor({2, 4}, {1, 2, 3, 4, 5, 6, 7, 8});
+      auto empty = sum(a, std::vector<int>{0}, true) + tensor({0, 4}, {});
+      GenerateOptions options;
+      options.optimize = false;
+      generate(sum(empty, std::vector<int>{0}, true) + sum(a, std::vector<int>{0}, true),
+               options);
+    }
+    {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
       auto x = tensor({4}, {1, 2, 3, 4});
