@@ -29,12 +29,15 @@ Windows. Omit `--cuda` to use the CPU C backend.
 `--case` accepts `matmul`, `norm`, `attention`, `attention_exp_log_softmax`,
 `loss`, `embedding`, `embedding_onehot`, or `all` (the default).
 The default size is 256, with 100 measured calls after two warmups per execution
-path. `--size N` accepts 2 through 512; activations and matrices are `N x N`.
+path. `--size N` accepts 2 through 2048; activations and matrices are `N x N`.
 Smaller sizes are launch-bound: at `N=32` each CUDA launch costs about 5 us
 regardless of schedule, and identical Baseline/Default code differed by up to
 45% between runs. The report prints a warning below 256 or 100 samples.
 Attention has `N` tokens, `N` features, and a causal mask that the kernel
-computes from index vectors, so no `[N,N]` mask is uploaded. `attention` weights
+computes from index vectors, so no `[N,N]` mask is uploaded. `--heads H`, which
+must divide `N`, splits the features into `H` heads of `N/H` each, as
+`nn::MultiheadAttention` does, so both attention matmuls are batched over the
+heads. Other cases ignore it. `attention` weights
 the values with `nn::softmax`; `attention_exp_log_softmax` uses
 `exp(nn::log_softmax(scores))`, the formulation `nn::softmax` replaced in the
 transformer example. The loss case has
@@ -50,6 +53,7 @@ Compare a small attention workload with a larger one:
 ```cmd
 build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 64 --out build\attention-64
 build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 512 --out build\attention-512
+build\gcc-release\examples\kernel_analysis.exe --cuda --case attention --size 1024 --heads 16 --out build\attention-1024x16
 ```
 
 Try `--case matmul --size 512` to reach the current automatic CUDA tiling
