@@ -2178,6 +2178,50 @@ static void native_matmul_views(const JitOptions &cc, const JitOptions &clang) {
   }
 }
 
+// Each consumer of a shared reshape, permute or slice of stored data reads that
+// data in place, so the view takes no stage. A shared pad, or a shared view of
+// an expression, is stored once.
+static void shared_views() {
+  auto x = std::make_shared<Tensor>(std::vector<int>{4, 6}, std::vector<float>(24, 1.0f));
+  using T = std::shared_ptr<Tensor>;
+  auto columns = [](const T &rows) {
+    return slice(rows, 1, 0, rows->shape[1] - 2) * slice(rows, 1, 2, rows->shape[1]);
+  };
+  // Like conv2d's windows: each row slice of the padded input has two consumers.
+  auto windows = [&](const T &v) {
+    auto padded = pad(v, {{1, 1}, {1, 1}});
+    T out;
+    for (int i = 0; i < 3; i++) {
+      auto term = columns(slice(padded, 0, i, i + v->shape[0]));
+      out = out ? out + term : term;
+    }
+    return out;
+  };
+  auto stored = [](const KernelPlan &plan) {
+    std::vector<Op> ops;
+    for (size_t i = 0; i + 1 < plan.stages.size(); i++)
+      ops.push_back(plan.stages[i].value->op);
+    return ops;
+  };
+  auto reduced = sum(std::make_shared<Tensor>(std::vector<int>{4, 5, 6}, std::vector<float>(120, 1.0f)),
+                     std::vector<int>{1});
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
+      ComputationGraph graph;
+      check(stored(plan_stages(graph.lower(columns(slice(x, 0, 0, 3))), backend, mode)).empty(),
+            tag + " a shared slice of an input is read in place");
+      check(stored(plan_stages(graph.lower(windows(x)), backend, mode)) == std::vector<Op>{Op::PAD},
+            tag + " row slices of a shared pad read the stored pad in place");
+      check(stored(plan_stages(graph.lower(columns(slice(reduced, 0, 0, 3))), backend, mode)) ==
+                std::vector<Op>{Op::REDUCE},
+            tag + " a shared slice of a reduction reads the reduction's stage");
+      check(stored(plan_stages(graph.lower(columns(slice(x * x, 0, 0, 3))), backend, mode)) ==
+                std::vector<Op>{Op::SLICE},
+            tag + " a shared slice of an expression is stored once");
+    }
+}
+
 int main(int argc, char **argv) {
   try {
     bool native_only = false, require_llvm = false;
@@ -2221,6 +2265,7 @@ int main(int argc, char **argv) {
       row_fusion();
       tree_tampering();
       matmul_views();
+      shared_views();
     }
     std::cout << "Schedules: " << checks << " checks passed\n";
     return 0;

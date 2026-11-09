@@ -276,6 +276,21 @@ constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
 constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
+// Reshapes, permutes, slices and broadcasts of a leaf, a compute result or a
+// shared pad, which partition stores. Reading such a view costs index math and
+// one load, so every consumer reads it in place. A pad also tests each padded
+// coordinate in float32, so a shared pad is stored once instead.
+bool view_of_stored(const IOp &node,
+                    const std::unordered_map<const IOp *, size_t> &consumers) {
+  const IOp *source = &node;
+  while (is_movement(*source) || source->op == Op::SLICE || source->op == Op::EXPAND)
+    source = source->src[0].get();
+  // find, not at: MSVC 14.44 crashes (C1001) compiling consumers.at here. A
+  // source below node is an operand, so it has a count.
+  return is_leaf(*source) || needs_stage(*source) ||
+         (source != &node && source->op == Op::PAD && consumers.find(source)->second > 1);
+}
+
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
@@ -284,7 +299,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const RowReductions &rows = {}) {
   // A fused remap reads its source at another index, so a value below it with
   // another consumer would be evaluated once per path, exponentially often in
-  // chains. Store such a value instead.
+  // chains. Store such a value instead, unless it is a view of stored data.
   std::unordered_map<const IOp *, size_t> consumers;
   for (const auto &node : order)
     for (const auto &source : node->src)
@@ -301,7 +316,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     pending.pop_back();
     if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
       continue;
-    if (consumers[node] > 1) {
+    if (consumers[node] > 1 && !view_of_stored(*node, consumers)) {
       stored.insert(node);
       continue;
     }

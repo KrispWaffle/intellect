@@ -1896,6 +1896,38 @@ static void view_cases(std::vector<NumericCase> &cases) {
         return gradients(sum(concat({side, x, side}, 1) * t[0]), {x})[0];
       },
       [](const Hosts &h) { return host_slice(h[0], 1, 2, 5, 1); });
+  // Shared slices of stored data are read in place by every consumer: row
+  // slices of a shared pad, as conv2d's windows are, and of a reduction.
+  add("slice_of_shared_pad", {r({3, 4})},
+      [](const Tensors &t) {
+        auto p = pad(t[0], {{1, 1}, {1, 1}}, -2.0f);
+        TensorPtr out;
+        for (int i = 0; i < 3; i++) {
+          auto rows = slice(p, 0, i, i + 3);
+          auto term = slice(rows, 1, 0, 4) * slice(rows, 1, 2, 6);
+          out = out ? out + term : term;
+        }
+        return out;
+      },
+      [](const Hosts &h) {
+        auto p = host_pad(h[0], {{1, 1}, {1, 1}}, -2.0f);
+        HostTensor out;
+        for (int i = 0; i < 3; i++) {
+          auto rows = host_slice(p, 0, i, i + 3, 1);
+          auto term = host_binary('*', host_slice(rows, 1, 0, 4, 1), host_slice(rows, 1, 2, 6, 1));
+          out = i ? host_binary('+', out, term) : term;
+        }
+        return out;
+      });
+  add("slice_shared_reduction", {r({3, 5, 4})},
+      [](const Tensors &t) {
+        auto v = slice(sum(t[0], std::vector<int>{1}), 0, 0, 2);
+        return slice(v, 1, 0, 3) + slice(v, 1, 1, 4);
+      },
+      [](const Hosts &h) {
+        auto v = host_slice(host_reduce(h[0], ReduceKind::Sum, {1}, false), 0, 0, 2, 1);
+        return host_binary('+', host_slice(v, 1, 0, 3, 1), host_slice(v, 1, 1, 4, 1));
+      });
   add("slice_shared", {r({4, 4})},
       [](const Tensors &t) {
         auto e = t[0] * tensor(3.0f);
