@@ -64,7 +64,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Baseline`. Engage with `emplace()` only for expressions. |
 | `native` | CPU only. The unchanged `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
-| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations but uploads current inputs on each call. |
+| `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and a host copy of each input, and uploads only [inputs whose bytes changed](cuda.md#unchanged-inputs). |
 | `cuda.reuse_scratch` | False; CUDA scratch sharing is opt-in. |
 | `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
@@ -172,14 +172,16 @@ least recently called plan.
 On a CUDA device, each specialization runs as one program, like a
 [resident training step](resident-training.md). A subexpression shared by
 several outputs, such as `y` in `{y, sum(y)}`, runs once per call. Each call
-uploads every input and captured ARRAY tensor once, runs the program's stages
-on one stream, then downloads each output. Set `compile.cuda.graphs` to replay
+compares every input and captured ARRAY tensor with a host copy of its last
+upload and uploads [those whose bytes changed](cuda.md#unchanged-inputs), so
+unchanged parameters stay on the device. It then runs the program's stages on
+one stream and downloads each output. Set `compile.cuda.graphs` to replay
 a call's launches as one CUDA graph. The program needs persistent device
 buffers and does not support tuning, so the constructor rejects
 `compile.cuda.tune.enabled`, `compile.cuda.reuse_device_buffers = false`, and
 graphs combined with `stage_timing`. `reuse_outputs` does not apply to CUDA.
 A CUDA function whose outputs are all its inputs or captured tensors compiles
-no kernels; each call uploads those values and downloads them back.
+no kernels; each call uploads those values that changed and downloads them back.
 
 Set `FunctionOptions::reuse_outputs = true` to opt in to a narrow CPU/C
 optimization: a returned reduction such as `sum(y)` or `mean(y)` can read `y`
@@ -1076,11 +1078,12 @@ rejects CUDA source. `CudaJitKernel::compile` accepts a tensor with
 `GenerateOptions{genType::CUDA}`, or an existing CUDA `GeneratedKernel`.
 `CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
 (default true). The first nonempty run allocates input, scratch and output device
-buffers; the instance retains them until destruction. This saves repeated
-allocation but holds device memory while the kernel is idle. Set the option to
-false before compiling for per-call allocation and release instead. Both modes
-upload current host inputs and download output on every nonempty run; retained
-device buffers do not cache host values. See the [CUDA guide](cuda.md) for input
+buffers; the instance retains them until destruction, with a host copy of each
+input's last upload. This saves repeated allocation and lets a run skip
+[inputs whose bytes did not change](cuda.md#unchanged-inputs), but holds device
+and host memory while the kernel is idle. Set the option to false before
+compiling for per-call allocation and release instead; every run then uploads
+every input. Both modes download the output on every nonempty run. See the [CUDA guide](cuda.md) for input
 lifetime, empty programs, timings, launch metadata and deployment requirements.
 CUDA compilation needs an enabled runtime; source generation does not.
 

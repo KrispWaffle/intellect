@@ -64,7 +64,13 @@ static void batched_host_launches() {
   auto kernel = CudaJitKernel::compile(generated);
   auto expected = kernel.run();
   std::vector<float> output(expected.size());
+  // Each batch reads new bytes with the same row sums, so it must upload.
+  std::vector<float> input(148, 1.0f);
+  for (const auto &b : generated.bindings)
+    if (b.role == BufferRole::Input) kernel.bind_input(b.argument_index, std::span<const float>(input));
   for (size_t repetitions : {size_t(1), size_t(3)}) {
+    input[0] = input[0] == 2.0f ? 0.0f : 2.0f;
+    input[1] = 2.0f - input[0];
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     auto before = probe.counters();
     kernel.run_batched_into(output,repetitions);

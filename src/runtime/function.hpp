@@ -45,7 +45,7 @@ struct FunctionOptions {
 // by default a subexpression shared by two outputs runs once per output;
 // reuse_outputs enables the limited CPU reduction reuse described in
 // FunctionOptions. On CUDA, a shared subexpression runs once per call and each
-// call uploads every input and captured tensor once.
+// call uploads the inputs and captured tensors whose bytes changed.
 // Do not call one CompiledFunction concurrently.
 class CompiledFunction {
 public:

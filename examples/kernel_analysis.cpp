@@ -579,7 +579,7 @@ int main(int argc, char **argv) try {
          << "Wall timings are whole-call measurements, not arithmetic costs or GPU occupancy.\n"
          << "CUDA execution events span all launches and any gaps between them. Compare schedules by\n"
          << "GPU execution medians: wall times add host launch and synchronization jitter.\n"
-         << "Host calls upload all inputs and download output; resident calls exclude those transfers.\n"
+         << "Host calls compare inputs with their last upload and download output; resident calls exclude both.\n"
          << "Allocation buffers persist across warm calls; scratch reuse shares storage across nonoverlapping lifetimes.\n"
          << "Samples interleave every variant and path round-robin, so interference spreads evenly;\n"
          << "consecutive calls of one path do not share warm caches.\n"

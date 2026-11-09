@@ -360,6 +360,11 @@ struct CudaJitKernel::Impl {
   std::optional<cuda_detail::CudaSemanticKey> key;
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
+  // With retained buffers: per binding, the host bytes of the input's last
+  // completed upload, or empty. A run copies only inputs whose bytes differ,
+  // so it sees every host edit, however it was made, and unchanged weights stay
+  // on the device.
+  mutable std::vector<std::vector<float>> uploaded;
   void compile_executable(ContextOperation &, Executable &, Budget *, CudaTimings *) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   // Tuning trials (budget set) always launch directly.
@@ -674,6 +679,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   p->host_sizes.resize(p->bindings.size());
   for (size_t i = 0; i < p->bindings.size(); ++i)
     if (p->bindings[i].role != BufferRole::Scratch) p->host_sizes[i] = p->bindings[i].byte_size;
+  p->uploaded.resize(p->bindings.size());
   ContextOperation op(p->owner->state);
   auto &id = p->identity;
   auto attr = [&](int &value, CUdevice_attribute a) {
@@ -1235,12 +1241,22 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
       if (p.bindings[i].role != BufferRole::Scratch) admitted[i] = host.slots[i].pointer();
     p.times.allocation_ms = elapsed(t);
     t = Clock::now();
+    std::vector<size_t> changed;
     try {
-      for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input)
-        copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
+      for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
+        const size_t bytes = p.bindings[i].byte_size;
+        auto &last = p.uploaded[i];
+        if (p.options.reuse_device_buffers && last.size() == p.bindings[i].numel &&
+            (!bytes || std::memcmp(last.data(), inputs[i], bytes) == 0)) continue;
+        last.clear();
+        copy_htod(op, admitted[i], inputs[i], bytes);
+        changed.push_back(i);
+      }
       // Pageable HtoD can return before default-stream DMA completes.
       check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
     } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
+    if (p.options.reuse_device_buffers)
+      for (size_t i : changed) p.uploaded[i].assign(inputs[i], inputs[i] + p.bindings[i].numel);
     p.times.upload_ms = elapsed(t);
     p.maybe_tune(op, admitted);
     auto &selected = *p.executable;

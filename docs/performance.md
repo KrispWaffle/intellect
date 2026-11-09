@@ -15,9 +15,9 @@ for strict sum/mean with one output and small scalar blocks for other strict
 sum/mean; only the opt-in `Fast` mode selects reassociated tree sums.
 
 Tuning stays disabled by default and is separate from source generation and
-schedule policy. Host CUDA calls still upload current inputs and download their
-output on every run. The explicit synchronous resident API does not change that
-host behavior.
+schedule policy. Host CUDA calls upload the inputs whose bytes changed and
+download their output on every run. The explicit synchronous resident API does
+not change that host behavior.
 
 FMA, Tensor Cores and matmul tile sizes other than 16x16x16 and 64x64x16 are
 outside this work. Reassociated reductions exist only as tree sum/mean stages and the sums
@@ -33,9 +33,10 @@ of `Fast` row groups.
   stages execute. It never changes graph semantics.
 
 All four combinations are valid. The CUDA runtime's `reuse_device_buffers`
-setting is a third, separate axis: it changes allocation retention, never the
-plan. `reuse_scratch` separately permits verified lifetime sharing. Neither
-setting makes host input values resident. The schedule modes are:
+setting is a third, separate axis: it changes allocation retention, and with it
+whether host calls [skip unchanged inputs](cuda.md#unchanged-inputs), never the
+plan. `reuse_scratch` separately permits verified lifetime sharing. The schedule
+modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
@@ -93,8 +94,9 @@ Without CUDA support or a usable device, the example prints the plans and exits
 with 77; `--require` makes missing CUDA an error.
 
 After one warm-up, it reports the average of 20 synchronous host calls for each
-schedule and the Baseline/Default time ratio. Times include input uploads,
-execution, output downloads, and allocations. Compilation, warm-up, verification,
+schedule and the Baseline/Default time ratio. Times include execution, output
+downloads, and comparing the inputs with their last upload; the inputs do not
+change, so only the warm-up uploads them. Compilation, warm-up, verification,
 and printing are excluded. This is a simple end-to-end comparison; use the
 [finite CUDA benchmark](benchmarks.md#cuda-schedules-and-buffer-reuse) for GPU-only
 timings and measurements in rotating schedule order.
@@ -1156,7 +1158,9 @@ scalar versus staged32 isolates the reduction schedule. Residency and scratch
 sharing each have their own explicit false baseline.
 
 The host chain binds its second kernel to the actual host output of the first
-kernel. It therefore pays intermediate download and re-upload on every iteration.
+kernel. It therefore pays the intermediate download on every iteration. With
+`reuse_device_buffers=false` it also re-uploads the intermediate; with retention,
+the second kernel compares the unchanged intermediate instead.
 The resident chain instead passes the caller-owned intermediate device output to
 the second kernel. Inputs upload once per case/policy and remain alive across all
 allocation combinations. The benchmark checks every stage output against

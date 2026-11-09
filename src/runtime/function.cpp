@@ -279,7 +279,10 @@ struct CompiledFunction::Impl {
       auto &executor = program->executor;
       source_capture::Profile profile(source_capture::Kind::Function, program->first_id,
                                       program->last_id);
-      executor.run(uploaded);
+      // Byte comparison, not tensor identity, decides what changed, so every
+      // host edit is seen and unchanged parameters stay on the device.
+      executor.upload_inputs(uploaded, true);
+      executor.run();
       std::vector<program_detail::ProgramDownload> downloads;
       for (size_t i = 0; i < outputs.size(); i++)
         downloads.push_back({executor.plan().results[i], outputs[i]->values()});
