@@ -493,7 +493,7 @@ and names it in the failure.
 The suite is split into four named groups:
 
 - Numerical correctness and code generation, including neural-network tests,
-  CUDA source checks, deep tests and graph fuzzing.
+  CUDA and WebGPU source checks, deep tests and graph fuzzing.
 - JIT and execution.
 - Scheduling, including structural regression checks.
 - Tooling and visualization.

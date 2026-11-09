@@ -14,7 +14,7 @@ import subprocess
 
 
 GROUPS = {
-    "codegen": ["-L", "^(codegen|nn|cuda)$", "-LE", "^schedule$"],
+    "codegen": ["-L", "^(codegen|nn|cuda|webgpu)$", "-LE", "^schedule$"],
     "execution": ["-L", "^(jit|execution)$", "-LE", "^(codegen|nn|cuda|schedule|viz)$"],
     "schedule": ["-L", "^schedule$"],
     "tools": ["-L", "^(tools|viz)$"],
