@@ -113,8 +113,9 @@ void parity(bool adam) {
 
 void scheduled_training(ScheduleMode schedule, bool adam) {
   // Both the scalar loss and each broadcast parameter gradient reduce at least
-  // 32 terms, so CUDA Fast exercises tree reductions and CPU Default and Fast
-  // split sums in forward and backward work.
+  // 32 terms, so CUDA Fast exercises tree reductions in forward and backward
+  // work. CPU Default and Fast split the loss's sum; the gradients sum over
+  // rows, not trailing axes, so they stay sequential.
   constexpr int rows = 33, columns = 65;
   auto x = zeros({rows, columns}), target = zeros({rows, columns});
   auto p = zeros({columns}), q = zeros({columns});

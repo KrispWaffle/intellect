@@ -728,11 +728,15 @@ int cpu_matmul_block_width(const IOp &compute, genType backend) {
 // sequential sum from 24 terms with GCC 13.3 and clang 18, and no faster at 16.
 constexpr int cpu_split_sum_min_terms = 32;
 
+// Only a sum over trailing axes, whose terms are neighbors in memory, gained:
+// a column sum ran no faster split, and a convolution's sum over channels and
+// kernel taps ran 1.5 to 4 times slower, because its step stops folding into
+// loop indices once term r goes to partial sum r % 8.
 bool cpu_split_sum(const StagePlan &stage) {
   const auto &reduce = *stage.compute;
   const auto kind = reduce.reduction.kind;
   return (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
-         checked_numel(stage.value->shape) != 0 &&
+         checked_numel(stage.value->shape) != 0 && contiguous_reduction(reduce) &&
          reduction_size(reduce.src[0]->shape, reduce.reduction.axes) >= cpu_split_sum_min_terms;
 }
 
