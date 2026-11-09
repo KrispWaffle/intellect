@@ -311,7 +311,9 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
   std::unordered_map<const IOp *, const IOp *> fused_owner;
   for (const auto &[value, compute] : fusions)
     fused_owner[compute.get()] = value;
-  // Propagate ownership through the single-consumer epilogue chain.
+  // Propagate ownership through each epilogue. Nothing outside a legal
+  // epilogue reads its matmul or nodes before the endpoint, so this claims
+  // exactly those nodes.
   for (const auto &node : order)
     for (const auto &source : node->src)
       if (auto fused = fused_owner.find(source.get());
@@ -372,28 +374,21 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
   return stages;
 }
 
+std::unordered_set<const IOp *> boundary_set(const std::vector<IOpPtr> &baseline) {
+  std::unordered_set<const IOp *> result;
+  for (const auto &node : baseline)
+    result.insert(node.get());
+  return result;
+}
+
+// Reduction epilogues: single-consumer chains of elementwise operations of the
+// reduction's shape whose side inputs are leaves or Baseline boundaries.
 Fusions select_fusions(const GraphInfo &graph,
                         const std::vector<IOpPtr> &baseline,
                         bool include_prefixes = false) {
-  std::unordered_set<const IOp *> boundaries;
-  for (const auto &node : baseline)
-    boundaries.insert(node.get());
+  const auto boundaries = boundary_set(baseline);
   Fusions result;
   for (const auto &node : graph.order) {
-    if (node->op == Op::ADD) for (size_t side = 0; side < 2; side++) {
-      const auto &compute = node->src[side];
-      const auto &bias = node->src[1 - side];
-      if (compute->op != Op::MATMUL || compute->shape != node->shape ||
-          graph.consumers.at(compute.get()) != 1)
-        continue;
-      // Avoid an extra bias materialization or any duplicated expensive work.
-      if (!is_leaf(*bias) && !boundaries.count(bias.get()))
-        continue;
-      result.emplace(node.get(), compute);
-      break;
-    }
-    if (result.count(node.get()))
-      continue;
     const bool unary = node->op == Op::EXP || node->op == Op::LOG ||
                        node->op == Op::SQRT || node->op == Op::ABS ||
                        node->op == Op::TANH || node->op == Op::ERF ||
@@ -427,12 +422,150 @@ Fusions select_fusions(const GraphInfo &graph,
   // validation can also accept an explicitly chosen shorter epilogue.
   auto endpoints = result;
   for (const auto &[value, compute] : result)
-    if (compute->op == Op::REDUCE)
-      for (const auto &source : value->src)
-        if (auto prefix = result.find(source.get());
-            prefix != result.end() && prefix->second == compute)
-          endpoints.erase(source.get());
+    for (const auto &source : value->src)
+      if (auto prefix = result.find(source.get());
+          prefix != result.end() && prefix->second == compute)
+        endpoints.erase(source.get());
   return endpoints;
+}
+
+// Every endpoint -> matmul at which the matmul's stage may end, for the
+// matmuls in owners. The stage evaluates the matmul, its epilogue up to the
+// endpoint and the inline values those read. An epilogue node is elementwise,
+// has the matmul's shape and reads the matmul or a non-boundary epilogue node,
+// so a Baseline boundary can only end an epilogue. An inline value is any other
+// non-leaf, non-boundary operand, built from leaves, boundaries and inline
+// values. Each node joins at most one matmul's stage, and RAND never joins. A
+// matmul outside owners is stored, so a stage reads it as an operand. An
+// endpoint is legal when nothing outside its stage, a returned program output
+// included, reads the matmul or any other node of the stage.
+Fusions legal_epilogues(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
+                        const std::unordered_set<const IOp *> &owners) {
+  const auto boundaries = boundary_set(baseline);
+  auto uses = [&](const IOp *node) {
+    auto it = graph.consumers.find(node);
+    return it == graph.consumers.end() ? size_t(0) : it->second;
+  };
+  // A matmul or epilogue node -> its matmul, an inline value -> the matmul
+  // whose stage reads it, and a matmul -> the reader edges into its stage that
+  // come from nodes not seen yet.
+  std::unordered_map<const IOp *, IOpPtr> region, inlined;
+  std::unordered_map<const IOp *, size_t> unread;
+  // The inline values node would add to matmul's stage, the reader edges into
+  // the stage it consumes and the edges those values add, or nullopt when node
+  // cannot join that stage.
+  struct Join {
+    std::vector<const IOp *> added;
+    size_t inside = 0, added_uses = 0;
+  };
+  auto join = [&](const IOp &node, const IOpPtr &matmul) -> std::optional<Join> {
+    // node's operands, then those of each inline value it adds; true marks node's.
+    std::vector<std::pair<const IOp *, bool>> pending;
+    for (const auto &s : node.src)
+      pending.emplace_back(s.get(), true);
+    Join result;
+    for (size_t i = 0; i < pending.size(); i++) {
+      // MSVC 14.44 crashes compiling a structured binding here.
+      const IOp *s = pending[i].first;
+      const bool direct = pending[i].second;
+      const auto r = region.find(s);
+      const auto in = inlined.find(s);
+      if ((direct && r != region.end() && r->second == matmul &&
+           (s == matmul.get() || !boundaries.count(s))) ||
+          (in != inlined.end() && in->second == matmul) ||
+          std::find(result.added.begin(), result.added.end(), s) != result.added.end()) {
+        ++result.inside;
+      } else if (s == matmul.get() ||
+                 (r != region.end() && r->second.get() != s && !boundaries.count(s)) ||
+                 in != inlined.end() || s->op == Op::RAND) {
+        // An inline value that reads the matmul, or another stage's node.
+        // Another matmul is stored: this stage reading it keeps it unfused.
+        return std::nullopt;
+      } else if (!is_leaf(*s) && !boundaries.count(s)) {
+        result.added.push_back(s);
+        result.added_uses += uses(s);
+        ++result.inside;
+        for (const auto &source : s->src)
+          pending.emplace_back(source.get(), false);
+      }
+    }
+    return result;
+  };
+  Fusions legal;
+  for (const auto &node : graph.order) {
+    if (node->op == Op::MATMUL) {
+      if (!owners.count(node.get()))
+        continue;
+      region[node.get()] = node;
+      unread[node.get()] = uses(node.get());
+      continue;
+    }
+    if (!is_elementwise(*node) || node->op == Op::RAND)
+      continue;
+    // Of the stages node could join, prefer one it ends legally. In m1 + m2
+    // where m1 has another reader, m1's stage never becomes legal but m2's
+    // does.
+    const size_t closed = uses(node.get());
+    IOpPtr matmul;
+    std::optional<Join> joined;
+    size_t open = 0;
+    for (const auto &s : node->src) {
+      auto it = region.find(s.get());
+      if (it == region.end() || (it->second != s && boundaries.count(s.get())) ||
+          it->second->shape != node->shape)
+        continue;
+      auto candidate = join(*node, it->second);
+      if (!candidate)
+        continue;
+      const size_t after =
+          unread.at(it->second.get()) + closed + candidate->added_uses - candidate->inside;
+      if (!matmul || after == closed) {
+        matmul = it->second;
+        joined = std::move(candidate);
+        open = after;
+      }
+      if (after == closed)
+        break;
+    }
+    if (!matmul)
+      continue;
+    region[node.get()] = matmul;
+    for (const auto *value : joined->added)
+      inlined[value] = matmul;
+    unread.at(matmul.get()) = open;
+    if (open == closed)
+      legal.emplace(node.get(), matmul);
+  }
+  return legal;
+}
+
+// Each matmul's latest legal endpoint in graph order. Every later legal
+// endpoint reads an earlier one, so this is the largest stage.
+Fusions longest_epilogues(const GraphInfo &graph, const Fusions &legal) {
+  std::unordered_map<const IOp *, const IOp *> latest;
+  for (const auto &node : graph.order)
+    if (auto it = legal.find(node.get()); it != legal.end())
+      latest[it->second.get()] = node.get();
+  Fusions result;
+  for (const auto &[matmul, endpoint] : latest)
+    result.emplace(endpoint, legal.at(endpoint));
+  return result;
+}
+
+std::vector<const IOp *> fused_nodes(const IOp *value,
+                                     const std::unordered_set<const IOp *> &stops) {
+  std::vector<const IOp *> result, pending{value};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    const IOp *node = pending.back();
+    pending.pop_back();
+    if (is_leaf(*node) || (node != value && stops.count(node)) || !seen.insert(node).second)
+      continue;
+    result.push_back(node);
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
+  return result;
 }
 
 using BufferMap = std::unordered_map<const IOp *, size_t>;
@@ -735,17 +868,31 @@ public:
                           genType backend, ScheduleMode mode) {
     if (mode == ScheduleMode::Baseline)
       return {};
-    Selection result{select_fusions(graph, baseline), {}};
-    std::erase_if(result.epilogues, [backend](const auto &fusion) {
-      return cpu_matmul_block_width(*fusion.second, backend) != 0;
-    });
+    std::unordered_set<const IOp *> matmuls;
+    for (const auto &node : graph.order)
+      if (node->op == Op::MATMUL)
+        matmuls.insert(node.get());
+    Selection result{longest_epilogues(graph, legal_epilogues(graph, baseline, matmuls)), {}};
+    // A reduction epilogue that would evaluate a node of a matmul epilogue
+    // yields to it.
+    const auto boundaries = boundary_set(baseline);
+    std::unordered_set<const IOp *> taken;
+    for (const auto &[value, compute] : result.epilogues)
+      for (const auto *node : fused_nodes(value, boundaries))
+        taken.insert(node);
+    for (const auto &[value, compute] : select_fusions(graph, baseline)) {
+      const auto nodes = fused_nodes(value, boundaries);
+      if (std::none_of(nodes.begin(), nodes.end(),
+                       [&](const IOp *node) { return taken.count(node) != 0; }))
+        result.epilogues.emplace(value, compute);
+    }
     for (const auto &node : graph.order) {
       if (!eligible(*node, graph) || !profitable(node, backend, mode))
         continue;
       auto epilogue = result.epilogues.find(node->src[0].get());
       if (epilogue != result.epilogues.end()) {
-        // Retain tiled matmul bias fusion. A reduction epilogue can move to
-        // this loop, but its earlier reduction must become a boundary again.
+        // Retain a matmul epilogue. A reduction epilogue can move to this
+        // loop, but its earlier reduction must become a boundary again.
         if (epilogue->second->op != Op::REDUCE)
           continue;
         result.epilogues.erase(epilogue);
@@ -850,10 +997,6 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     return {};
   }
   if (backend == genType::C || backend == genType::LLVM) {
-    if (stage.compute != stage.value) {
-      reason = "fused CPU matmul uses scalar schedule";
-      return {};
-    }
     if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
       reason = "CPU matmul block threshold";
       return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width};
@@ -898,8 +1041,9 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
   return views;
 }
 
-// Blocked schedules cover one unfused compute with a nonempty recurrence; empty
-// outputs and domains keep the scalar schedule's constant lowering.
+// Blocked schedules cover one compute with a nonempty recurrence, and an
+// epilogue where the schedule allows one; empty outputs and domains keep the
+// scalar schedule's constant lowering.
 void validate_blocked(const StagePlan &stage, const std::string &what,
                        bool epilogue = false) {
   const auto &s = stage.schedule;
@@ -936,7 +1080,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CPU output blocks need the C or LLVM backend");
     if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
       throw std::invalid_argument("unsupported CPU output block");
-    validate_blocked(stage, "CPU output block");
+    validate_blocked(stage, "CPU output block", stage.compute && stage.compute->op == Op::MATMUL);
     contiguous_layout(*stage.compute);
     return;
   }
@@ -1363,7 +1507,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     }
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
-                          ? "; fused reduction epilogue" : "; fused matmul bias";
+                          ? "; fused reduction epilogue" : "; fused matmul epilogue";
     if (selected.prologues.count(stage.compute.get()))
       stage.reason += "; fused reduction prologue";
     plan.stages.push_back(std::move(stage));
@@ -1383,9 +1527,12 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     members.insert(node.get());
   const auto baseline = partition({&plan.root, 1}, graph.order, {});
   const auto candidates = select_fusions(graph, baseline, true);
-  std::unordered_set<const IOp *> baseline_boundaries;
-  for (const auto &node : baseline)
-    baseline_boundaries.insert(node.get());
+  // Only the plan's fused matmuls start a stage; every other matmul is stored.
+  std::unordered_set<const IOp *> owners;
+  for (const auto &stage : plan.stages)
+    if (stage.compute && stage.compute != stage.value && stage.compute->op == Op::MATMUL)
+      owners.insert(stage.compute.get());
+  const auto legal = legal_epilogues(graph, baseline, owners);
   Fusions fusions;
   std::unordered_set<const IOp *> fused_computes;
   std::unordered_set<const IOp *> materialized;
@@ -1416,29 +1563,32 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       throw std::invalid_argument("duplicate fused compute");
     const auto &value = stage.value;
     const auto &compute = stage.compute;
-    if (compute->op == Op::REDUCE) {
-      auto candidate = candidates.find(value.get());
-      if (candidate == candidates.end() || candidate->second != compute)
-        throw std::invalid_argument("invalid reduction epilogue");
-      if (!fusions.emplace(value.get(), compute).second)
-        throw std::invalid_argument("duplicate fused stage");
-      continue;
-    }
-    if (value->op != Op::ADD || compute->op != Op::MATMUL ||
-        value->shape != compute->shape || graph.consumers.at(compute.get()) != 1)
-      throw std::invalid_argument("invalid matmul bias epilogue");
-    size_t side;
-    if (value->src[0] == compute)
-      side = 0;
-    else if (value->src[1] == compute)
-      side = 1;
-    else
-      throw std::invalid_argument("epilogue does not directly consume its matmul");
-    const auto &bias = value->src[1 - side];
-    if (!is_leaf(*bias) && !baseline_boundaries.count(bias.get()))
-      throw std::invalid_argument("epilogue bias is not a leaf or materialized boundary");
+    const auto &epilogues = compute->op == Op::REDUCE ? candidates : legal;
+    auto epilogue = epilogues.find(value.get());
+    if (epilogue == epilogues.end() || epilogue->second != compute)
+      throw std::invalid_argument(compute->op == Op::REDUCE
+                                      ? "invalid reduction epilogue"
+                                      : "stage value is not a legal epilogue of its matmul");
     if (!fusions.emplace(value.get(), compute).second)
       throw std::invalid_argument("duplicate fused stage");
+  }
+  // A fused stage evaluates its compute and reads every other boundary from a
+  // stage, so a reduction and a matmul epilogue never claim the same node.
+  auto stops = boundary_set(baseline);
+  stops.insert(materialized.begin(), materialized.end());
+  for (const auto &stage : plan.stages) {
+    if (!stage.compute || stage.compute == stage.value)
+      continue;
+    bool evaluates_compute = false;
+    for (const auto *node : fused_nodes(stage.value.get(), stops))
+      for (const auto &source : node->src) {
+        evaluates_compute = evaluates_compute || source == stage.compute;
+        if (source != stage.compute && !is_leaf(*source) && !materialized.count(source.get()) &&
+            stops.count(source.get()))
+          throw std::invalid_argument("fused stage reads a value no stage stores");
+      }
+    if (!evaluates_compute)
+      throw std::invalid_argument("fused stage reads its compute through a stored value");
   }
   for (const auto &[value, compute] : fusions)
     if (rows.count(compute.get()))

@@ -155,9 +155,10 @@ CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 
 `ScheduleMode::Default` computes same-shape reduction epilogues once per output
 and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
-separate C and LLVM shape rules. Qualifying CPU blocks take priority over bias
-fusion and leave the add separate. Smaller or ineligible matmuls retain eligible
-bias fusion. On CUDA, `Default` fuses eligible bias adds, tiles large 2D matmuls
+separate C and LLVM shape rules. On every backend it evaluates
+[matmul epilogues](docs/performance.md#matmul-epilogues) such as
+`relu(matmul + bias)` in the matmul's stage, including CPU blocks and CUDA
+tiles. On CUDA, `Default` also tiles large 2D matmuls
 and those of at least 32x32 outputs that read a transposed operand in place, runs
 [row groups](docs/performance.md#cuda-row-groups) such as layer normalization
 and softmax in one launch, gives min/max reductions parallel tree kernels, uses
@@ -388,4 +389,4 @@ Tests need Python 3.9+ and GCC or clang. Clang 15+ enables LLVM execution tests.
 - [WebGPU execution](docs/webgpu.md): Dawn setup, WGSL generation, browser export and numerical differences.
 - [Benchmarks](docs/benchmarks.md): optional CPU/CUDA PyTorch comparisons, JIT and ahead-of-time measurements.
 - [Performance schedules](docs/performance.md): stage plans, tiled CUDA matmul,
-  bias fusion, explicit CPU/reduction schedules and finite latency benchmarks.
+  epilogue fusion, explicit CPU/reduction schedules and finite latency benchmarks.

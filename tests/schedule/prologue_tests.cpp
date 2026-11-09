@@ -216,11 +216,11 @@ public:
         auto mat = graph.lower(sum(matmul(input({3, 4}), input({4, 65})), {1}));
         check(materialized(plan_stages(mat, backend, mode), mat->src[0]), "matmul boundary preserved");
         auto biased = matmul(input({1025, 4}), input({4, 65})) + bias;
-        for (const auto &root : {sum(biased, {1}), sum(exp(biased), {1})}) {
-          auto retained = plan_stages(graph.lower(root), backend, mode);
-          check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(biased) &&
+        for (const auto &operand : {biased, exp(biased)}) {
+          auto retained = plan_stages(graph.lower(sum(operand, {1})), backend, mode);
+          check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(operand) &&
                 retained.stages[0].compute->op == Op::MATMUL,
-                "matmul bias stays fused before a reduction prologue");
+                "a matmul epilogue keeps the reduction's operand instead of a prologue");
         }
         for (const auto &root : {sum(reshape(x * x, {65, 1025}), {1}), sum(transpose(x * x), {1})}) {
           auto remapped = graph.lower(root);

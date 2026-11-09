@@ -130,15 +130,17 @@ void shared_blocked_matmul() {
       for (size_t i = 0; i < bias->values().size(); ++i)
         bias->values()[i] = static_cast<float>(static_cast<int>(i) - iteration) / 3.0f;
     }, roots.size() == 2 ? "shared blocked matmul" : "blocked matmul bias",
-    [](const ProgramPlan &plan, ScheduleMode mode) {
-      check(plan.stages.size() == 2, "matmul and bias each execute once");
+    [separate = roots.size() == 2](const ProgramPlan &plan, ScheduleMode mode) {
+      // Only an unshared matmul fuses its add, into the same automatic block.
+      const bool fused = !separate && mode != ScheduleMode::Baseline;
+      check(plan.stages.size() == (fused ? 1u : 2u), "matmul and bias each execute once");
       size_t matmuls = 0;
       for (const auto &program_stage : plan.stages) {
         check(program_stage.kernel.backend == genType::C, "shared matmul uses C");
         for (const auto &stage : program_stage.kernel.plan.stages) {
           if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
           ++matmuls;
-          check(stage.value == stage.compute, "shared matmul remains unfused");
+          check((stage.value != stage.compute) == fused, "only an unshared matmul fuses");
           const int width = mode == ScheduleMode::Baseline ? 0 : 4;
           check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
                     stage.schedule.output_block == width,

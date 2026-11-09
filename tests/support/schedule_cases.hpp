@@ -143,6 +143,69 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Tensors &t) { return matmul(t[0], t[1]) * tensor(-0.0f); },
                    [](const Hosts &h) {
                      return host_binary('*', host_matmul(h[0], h[1]), host_scalar(-0.0f));
+                   }}, 1, true});
+  // relu(x) is MAXIMUM(x, 0): NaN propagates, and a tie such as relu(-0) takes the +0.
+  HostTensor specials = random({33});
+  const float special_values[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u),
+                                  std::numeric_limits<float>::infinity(),
+                                  -std::numeric_limits<float>::infinity(),
+                                  std::numeric_limits<float>::quiet_NaN()};
+  for (size_t i = 0; i < std::size(special_values); ++i) specials.values[i * 5] = special_values[i];
+  cases.push_back({{"schedule_relu_bias", {random({17, 31}), random({31, 33}), specials},
+                   [](const Tensors &t) { return relu(matmul(t[0], t[1]) + t[2]); },
+                   [](const Hosts &h) {
+                     return host_binary('M', host_binary('+', host_matmul(h[0], h[1]), h[2]),
+                                        host_scalar(0.0f));
+                   }}, 1, true});
+  cases.push_back({{"schedule_relu_signed_zero", {random({17, 15}), random({15, 33})},
+                   [](const Tensors &t) { return relu(matmul(t[0], t[1]) * tensor(-0.0f)); },
+                   [](const Hosts &h) {
+                     return host_binary('M', host_binary('*', host_matmul(h[0], h[1]), host_scalar(-0.0f)),
+                                        host_scalar(0.0f));
+                   }}, 1, true});
+  cases.push_back({{"schedule_leaky_relu", {random({17, 31}), random({31, 33}), random({33})},
+                   [](const Tensors &t) {
+                     auto x = matmul(t[0], t[1]) + t[2];
+                     return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(0.125f));
+                   },
+                   [](const Hosts &h) {
+                     auto x = host_binary('+', host_matmul(h[0], h[1]), h[2]);
+                     return host_binary('*', x, host_where(host_binary('<', host_scalar(0.0f), x),
+                                                           host_scalar(1.0f), host_scalar(0.125f)));
+                   }}, 1, true});
+  cases.push_back({{"schedule_backward_mask", {random({17, 31}), random({33, 31}), random({17, 33})},
+                   [](const Tensors &t) {
+                     return matmul(t[0], transpose(t[1])) * less(tensor(0.0f), t[2]);
+                   },
+                   [](const Hosts &h) {
+                     return host_binary('*', host_matmul(h[0], host_permute(h[1], {1, 0})),
+                                        host_binary('<', host_scalar(0.0f), h[2]));
+                   }}, 1, true});
+  HostTensor rows{{33}, {}}, columns{{33}, {}};
+  for (int i = 0; i < 33; ++i) rows.values.push_back(static_cast<float>(i));
+  columns.values = rows.values;
+  cases.push_back({{"schedule_attention_mask", {random({33, 16}), random({33, 16}), rows, columns},
+                   [](const Tensors &t) {
+                     return matmul(t[0], transpose(t[1])) / tensor(4.0f) +
+                            where(less(reshape(t[2], {33, 1}), t[3]), tensor(-1e9f), tensor(0.0f));
+                   },
+                   [](const Hosts &h) {
+                     auto causal = host_binary('<', HostTensor{{33, 1}, h[2].values}, h[3]);
+                     return host_binary('+', host_binary('/', host_matmul(h[0], host_permute(h[1], {1, 0})),
+                                                         host_scalar(4.0f)),
+                                        host_where(causal, host_scalar(-1e9f), host_scalar(0.0f)));
+                   }}, 1, true});
+  // P feeds the epilogue and a later, larger stage, so the matmul stays stored.
+  cases.push_back({{"schedule_shared_side",
+                   {random({17, 31}), random({31, 33}), random({33}), random({33}), random({2, 17, 33})},
+                   [](const Tensors &t) {
+                     auto p = t[2] * t[3];
+                     return (matmul(t[0], t[1]) + p) + p * t[4];
+                   },
+                   [](const Hosts &h) {
+                     auto p = host_binary('*', h[2], h[3]);
+                     return host_binary('+', host_binary('+', host_matmul(h[0], h[1]), p),
+                                        host_binary('*', p, h[4]));
                    }}, 1});
   cases.push_back({{"schedule_nested", {random({17, 15}), random({15, 31}), random({31, 33}), random({33})},
                    [](const Tensors &t) { return matmul(matmul(t[0], t[1]), t[2]) + t[3]; },
@@ -160,7 +223,7 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Tensors &t) { return matmul(t[0], t[1]) + t[2] * t[3]; },
                    [](const Hosts &h) {
                      return host_binary('+', host_matmul(h[0], h[1]), host_binary('*', h[2], h[3]));
-                   }}, 1});
+                   }}, 1, true});
   cases.push_back({{"schedule_reduction_bias", {random({17, 31}), random({31, 33}), random({3, 33})},
                    [](const Tensors &t) { return sum(t[2], {0}) + matmul(t[0], t[1]); },
                    [](const Hosts &h) {
@@ -172,6 +235,31 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Hosts &h) {
                      return host_binary('+', host_matmul(h[0], h[1]), host_matmul(h[2], h[3]));
                    }}, 2, true});
+  // An add of two matmuls fuses into the one whose stage it can end, never a
+  // dot it broadcasts or a product that a later matmul also reads.
+  for (bool left : {false, true}) {
+    const std::string side = left ? "left" : "right";
+    cases.push_back({{"schedule_dot_plus_matmul_" + side, {random({17, 31}), random({31, 33}), random({15})},
+                     [left](const Tensors &t) {
+                       auto m = matmul(t[0], t[1]), dot = matmul(t[2], t[2]);
+                       return left ? dot + m : m + dot;
+                     },
+                     [left](const Hosts &h) {
+                       auto m = host_matmul(h[0], h[1]), dot = host_matmul(h[2], h[2]);
+                       return left ? host_binary('+', dot, m) : host_binary('+', m, dot);
+                     }}, 1, true});
+    cases.push_back({{"schedule_shared_plus_matmul_" + side,
+                     {random({17, 31}), random({31, 17}), random({17, 15}), random({15, 17})},
+                     [left](const Tensors &t) {
+                       auto shared = matmul(t[0], t[1]), m = matmul(t[2], t[3]);
+                       return matmul(left ? shared + m : m + shared, shared);
+                     },
+                     [left](const Hosts &h) {
+                       auto shared = host_matmul(h[0], h[1]), m = host_matmul(h[2], h[3]);
+                       return host_matmul(left ? host_binary('+', shared, m) : host_binary('+', m, shared),
+                                          shared);
+                     }}, 3, true});
+  }
   cases.push_back({{"schedule_shared_matmul", {random({17, 31}), random({31, 33}), random({33})},
                    [](const Tensors &t) {
                      auto m = matmul(t[0], t[1]);
@@ -180,7 +268,7 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Hosts &h) {
                      auto m = host_matmul(h[0], h[1]);
                      return host_binary('+', host_binary('+', m, h[2]), host_binary('-', m, h[2]));
-                   }}, 1});
+                   }}, 1, true});
   cases.push_back({{"schedule_shape_change", {random({17, 31}), random({31, 1}), random({17, 33})},
                    [](const Tensors &t) { return matmul(t[0], t[1]) + t[2]; },
                    [](const Hosts &h) { return host_binary('+', host_matmul(h[0], h[1]), h[2]); }}, 1});
@@ -188,7 +276,7 @@ inline std::vector<ScheduleCase> schedule_cases() {
                    [](const Tensors &t) { return t[2] - matmul(t[0], t[1]) / tensor(3.0f); },
                    [](const Hosts &h) {
                      return host_binary('-', h[2], host_binary('/', host_matmul(h[0], h[1]), host_scalar(3.0f)));
-                   }}, 1});
+                   }}, 1, true});
 
   // Reshape/permute operands that a matmul reads in place (names start with schedule_view_).
   auto view = [&](std::string name, Hosts inputs, std::function<TensorPtr(const Tensors &)> build,
@@ -598,7 +686,10 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
                       s.reduction_chunk == 4096;
   const bool scalar = staged || (s.kind == ScheduleKind::CudaReduction && s.output_block == 32 &&
                                  s.reduction_chunk == 0);
-  if (!c || (c != stage.value && !scalar) || checked_numel(c->shape) == 0) return false;
+  // CPU blocks run a fused matmul epilogue and the scalar CUDA reduction layouts a fused
+  // reduction epilogue; the 32x32 tile runs neither.
+  const bool epilogue = scalar || (s.kind == ScheduleKind::CpuOutputBlock && c && c->op == Op::MATMUL);
+  if (!c || (c != stage.value && !epilogue) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
   const auto &axes = c->reduction.axes;

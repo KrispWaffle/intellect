@@ -73,18 +73,13 @@ static void structure() {
                 name + " small automatic schedule");
           check(!stage.reason.empty(), name + " fallback reason");
         }
-        const bool blocked_bias = backend == genType::LLVM && c.fewer_stages &&
-            std::any_of(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
-              return stage.schedule.kind == ScheduleKind::CpuOutputBlock;
-            });
-        const bool fewer_stages = c.fewer_stages && !blocked_bias;
-        check(fewer_stages ? selected.stages.size() < baseline.stages.size() - in_place
+        check(c.fewer_stages ? selected.stages.size() < baseline.stages.size() - in_place
                              : selected.stages.size() == baseline.stages.size() - in_place,
               name + " stage fusion count");
-        check(fewer_stages ? scratch_count(selected) < scratch_count(baseline) - in_place
+        check(c.fewer_stages ? scratch_count(selected) < scratch_count(baseline) - in_place
                              : scratch_count(selected) == scratch_count(baseline) - in_place,
               name + " scratch fusion count");
-        if (name == "schedule_shared_matmul" || name == "schedule_shape_change") {
+        if (name == "schedule_shape_change" || name == "schedule_shared_side") {
           size_t materialized = 0;
           for (const auto &stage : selected.stages)
             if (stage.compute && stage.compute->op == Op::MATMUL) {
@@ -399,17 +394,20 @@ static void store_step_slices() {
   check(ops(mean_steps) == std::vector<Op>{Op::CONST, Op::DIV, Op::STORE} &&
         std::get<float>(mean_steps.steps[0]->arg) == 37.0f &&
         mean_steps.steps[1]->src[0] == mean_steps.acc, "a mean divides its sum by its constant count");
-  auto biased = plan_of(matmul(t({9, 5}), t({5, 33})) + t({33}), genType::ASM, ScheduleMode::Default);
-  auto bias = steps_of(biased);
-  check(biased.stages.size() == 1 && biased.stages[0].compute != biased.stages[0].value,
-        "matmul bias fixture is fused");
-  const auto add = std::find_if(bias.steps.begin(), bias.steps.end(),
+  auto rectified = plan_of(relu(matmul(t({9, 5}), t({5, 33})) + t({33})), genType::ASM,
+                          ScheduleMode::Default);
+  auto relu_steps = steps_of(rectified);
+  check(rectified.stages.size() == 1 && rectified.stages[0].compute != rectified.stages[0].value,
+        "matmul relu fixture is fused");
+  const auto add = std::find_if(relu_steps.steps.begin(), relu_steps.steps.end(),
                                 [](const IOpPtr &u) { return u->op == Op::ADD; });
-  check(add != bias.steps.end() && (*add)->src[0] == bias.acc && (*add)->src[1]->op == Op::LOAD &&
-        bias.steps.back()->op == Op::STORE && bias.steps.back()->src[2] == *add &&
-        std::none_of(bias.steps.begin(), bias.steps.end(),
+  const auto &stored = relu_steps.steps.back();
+  check(add != relu_steps.steps.end() && (*add)->src[0] == relu_steps.acc &&
+        (*add)->src[1]->op == Op::LOAD && stored->op == Op::STORE &&
+        stored->src[2]->op == Op::MAXIMUM && stored->src[2]->src[0] == *add &&
+        std::none_of(relu_steps.steps.begin(), relu_steps.steps.end(),
                      [](const IOpPtr &u) { return u->op == Op::MUL; }),
-        "a fused bias loads and adds after the K loop and never re-enters it");
+        "a fused relu loads, adds and clamps after the K loop and never re-enters it");
   auto rooted = plan_of(sqrt(mean(t({3, 37}), {1}, true) + tensor(0.25f)), genType::ASM,
                         ScheduleMode::Default);
   auto root_steps = steps_of(rooted);
@@ -426,6 +424,98 @@ static void store_step_slices() {
   elementwise.linearize(plan_of(t({6, 7}) * tensor(2.0f), genType::C, ScheduleMode::Default));
   rejects_as<std::logic_error>([&] { store_steps(elementwise, elementwise.stage_specs[0]); },
                                "an elementwise stage has no accumulator");
+}
+
+static void legal_epilogue_rejections() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  const std::string illegal = "stage value is not a legal epilogue of its matmul";
+  auto fused_index = [](const KernelPlan &plan) {
+    for (size_t i = 0; i < plan.stages.size(); ++i)
+      if (plan.stages[i].compute && plan.stages[i].compute->op == Op::MATMUL &&
+          plan.stages[i].compute != plan.stages[i].value)
+        return i;
+    throw std::runtime_error("plan has no fused matmul stage");
+  };
+  auto rejected = [&](KernelPlan plan, const std::string &what, const std::string &message) {
+    rejects_exactly<std::invalid_argument>([&] { validate_plan(plan, genType::C); }, what, message);
+  };
+
+  // An explicit shorter epilogue is legal: relu(m + b) stores m + b, then clamps it.
+  auto a = t({17, 31}), b = t({31, 33}), bias = t({33});
+  auto biased = matmul(a, b) + bias;
+  auto shorter = plan_stages(graph.lower(relu(biased)), genType::C, ScheduleMode::Baseline);
+  check(shorter.stages.size() == 2 && shorter.stages[0].value->op == Op::MATMUL,
+        "relu Baseline fixture stores the matmul");
+  shorter.stages[0].value = shorter.root->src[0];
+  shorter.stages[0].read_buffers = {0, 1, 2};
+  shorter.buffer_specs[shorter.stages[0].destination_buffer].source = shorter.root->src[0];
+  shorter.stages[1].read_buffers = {shorter.stages[0].destination_buffer};
+  validate_plan(shorter, genType::C);
+  generate_c(shorter, "shorter");
+  generate_cuda(shorter, "shorter");
+
+  // m1 + m2 may fuse into either matmul and store the other.
+  auto pair = graph.lower(matmul(a, b) + matmul(t({17, 31}), t({31, 33})));
+  auto chosen = plan_stages(pair, genType::C, ScheduleMode::Default);
+  check(chosen.stages.size() == 2 && chosen.stages[1].value == pair &&
+        chosen.stages[1].compute->op == Op::MATMUL && chosen.stages[0].value->op == Op::MATMUL,
+        "m1 + m2 fuses into one matmul and stores the other");
+  auto other = chosen;
+  const size_t stored = other.stages[0].destination_buffer;
+  other.stages[0].value = other.stages[0].compute = chosen.stages[1].compute;
+  other.stages[1].compute = chosen.stages[0].value;
+  other.buffer_specs[stored].source = other.stages[0].value;
+  other.stages[0].read_buffers = chosen.stages[1].read_buffers;
+  std::erase(other.stages[0].read_buffers, stored);
+  other.stages[1].read_buffers = chosen.stages[0].read_buffers;
+  other.stages[1].read_buffers.push_back(stored);
+  validate_plan(other, genType::C);
+  generate_c(other, "other");
+
+  auto shared = graph.lower(relu(biased) * sum(biased, {1}, true));
+  auto past = plan_stages(shared, genType::C, ScheduleMode::Default);
+  check(past.stages[fused_index(past)].value == shared->src[0]->src[0],
+        "a shared add ends its matmul epilogue");
+  past.stages[fused_index(past)].value = shared->src[0];
+  rejected(past, "endpoint past a shared node", illegal);
+
+  auto nested = graph.lower(matmul(matmul(t({17, 15}), t({15, 31})), t({31, 33})) + bias);
+  auto swapped = plan_stages(nested, genType::C, ScheduleMode::Default);
+  swapped.stages[fused_index(swapped)].compute = nested->src[0]->src[0];
+  rejected(swapped, "compute swapped to an unrelated matmul", illegal);
+
+  // An add that broadcasts the matmul would recompute it per column.
+  auto widened = graph.lower(matmul(a, t({31, 1})) + t({17, 33}));
+  auto broadcast = plan_stages(widened, genType::C, ScheduleMode::Default);
+  check(broadcast.stages.size() == 2 && !broadcast.stages[1].compute, "broadcast add stays separate");
+  broadcast.stages[1].compute = widened->src[0];
+  rejected(broadcast, "epilogue that changes the matmul's shape", illegal);
+
+  auto p = t({33}) * t({33});
+  auto side = graph.lower((matmul(a, b) + p) + p * t({2, 17, 33}));
+  auto inline_shared = plan_stages(side, genType::C, ScheduleMode::Default);
+  check(inline_shared.stages.size() == 2 && inline_shared.stages[0].value == side->src[0]->src[0],
+        "a shared side input keeps the matmul stored");
+  inline_shared.stages[0].value = side->src[0];
+  rejected(inline_shared, "epilogue whose inline value another stage reads", illegal);
+
+  // A reduction epilogue and a matmul epilogue that would both evaluate log(r) + m.
+  auto r = sum(t({17, 5}), {1}, true);
+  auto meet = log(r) + matmul(a, t({31, 1}));
+  auto both = graph.lower(exp(meet));
+  auto overlap = plan_stages(both, genType::C, ScheduleMode::Default);
+  check(overlap.stages.size() == 2 && overlap.stages[1].value == both &&
+        overlap.stages[1].compute->op == Op::MATMUL && overlap.stages[0].value->op == Op::REDUCE,
+        "the matmul epilogue takes the node a reduction epilogue would also take");
+  auto claimed = overlap;
+  claimed.stages[0].value = both->src[0];
+  claimed.stages[1].compute = claimed.stages[0].compute;
+  claimed.stages[0].compute = both->src[0]->src[1];
+  rejected(claimed, "a reduction epilogue through a matmul's epilogue",
+           "fused stage reads a value no stage stores");
 }
 
 static const StageSchedule strict_candidates[] = {
@@ -526,7 +616,7 @@ static constexpr CpuMatmulShape cpu_matmul_bias_shapes[] = {
     {64, 256, 512, 8, 8}, {8, 64, 8, 4, 8}, {8, 8, 16, 0, 4},
     {9, 65, 17, 4, 4}, {9, 21, 13, 0, 0},
 };
-static void cpu_matmul_bias_policy() {
+static void cpu_matmul_epilogue_policy() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
   };
@@ -546,10 +636,10 @@ static void cpu_matmul_bias_policy() {
               const auto &plan = generated.plan;
               const int width = mode == ScheduleMode::Baseline ? 0 :
                   backend == genType::C ? s.c_width : backend == genType::LLVM ? s.llvm_width : 0;
-              const bool separate = width || mode == ScheduleMode::Baseline;
+              const bool separate = mode == ScheduleMode::Baseline;
               const std::string tag = "bias " + std::to_string(s.m) + "x" + std::to_string(s.k) +
                                       "x" + std::to_string(s.n) + " " + backend_label(backend);
-              check(plan.stages.size() == (separate ? 2u : 1u), tag + " blocking takes priority over fusion");
+              check(plan.stages.size() == (separate ? 2u : 1u), tag + " a block runs the fused add");
               check(scratch_count(plan) == (separate ? 1u : 0u), tag + " materialized matmul storage");
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
@@ -570,6 +660,48 @@ static void cpu_matmul_bias_policy() {
     validate_plan(fused, backend);
     render_plan(fused, backend);
   }
+  // A block runs a matmul's epilogue but not a reduction's.
+  auto reduced = graph.lower(sqrt(mean(t({8, 16}), {1})));
+  auto separate = plan_stages(reduced, genType::C, ScheduleMode::Baseline);
+  auto joined = plan_stages(reduced, genType::C, ScheduleMode::Default);
+  check(separate.stages.size() == 2 && joined.stages.size() == 1 &&
+        joined.stages[0].compute == reduced->src[0], "reduction epilogue fixture");
+  separate.stages[0].schedule = joined.stages[0].schedule = cpu_block_schedule(4);
+  for (auto backend : {genType::C, genType::LLVM}) {
+    const std::string tag = std::string("block on a fused reduction ") + backend_label(backend);
+    validate_plan(separate, backend);
+    rejects_exactly<std::invalid_argument>([&] { validate_plan(joined, backend); }, tag,
+                                           "CPU output block schedule needs an unfused matmul or reduction");
+    rejects([&] { render_plan(joined, backend); }, "renderer " + tag);
+  }
+}
+// An add of two matmuls fuses into the one whose stage it can end, in either
+// operand order. The other is a dot it broadcasts or a product the final
+// matmul also reads.
+static void epilogue_matmul_choice() {
+  size_t seen = 0;
+  for (const auto &c : schedule_cases()) {
+    const auto &name = c.numeric.name;
+    const bool dot = name.starts_with("schedule_dot_plus_matmul_");
+    if (!dot && !name.starts_with("schedule_shared_plus_matmul_")) continue;
+    ++seen;
+    auto inputs = host_inputs(c.numeric);
+    ComputationGraph graph;
+    auto root = graph.lower(c.numeric.build(inputs));
+    const auto &add = dot ? root : root->src[0];
+    const auto &other = dot ? (add->src[0]->shape == add->shape ? add->src[1] : add->src[0]) : root->src[1];
+    const auto &fused = add->src[0] == other ? add->src[1] : add->src[0];
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
+      const std::string tag = name + " " + backend_label(backend);
+      auto plan = plan_stages(root, backend, ScheduleMode::Default);
+      validate_plan(plan, backend);
+      check(plan.stages.size() == (dot ? 2u : 3u), tag + " stage count");
+      check(std::count_if(plan.stages.begin(), plan.stages.end(), [&](const StagePlan &s) {
+              return s.value == add && s.compute == fused;
+            }) == 1, tag + " add fuses into the matmul it ends");
+    }
+  }
+  check(seen == 4, "both operand orders of both matmul choices");
 }
 static void accepted_and_rejected(const KernelPlan &good, const KernelPlan &bad, genType backend,
                                   const std::string &what) {
@@ -974,70 +1106,6 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   }
   std::cout << "Native automatic matmul: " << runs << " distinct kernels plus compiled baseline oracles\n";
 }
-static void native_cpu_matmul_bias(const JitOptions &cc, const JitOptions &clang) {
-  HostRandom rng(25);
-  size_t runs = 0;
-  for (const auto &s : cpu_matmul_bias_shapes) {
-    const Hosts data{host_random(rng, {s.m, s.k}), host_random(rng, {s.k, s.n}),
-                     host_random(rng, {s.n})};
-    for (bool left : {false, true})
-      for (auto backend : {genType::C, genType::LLVM}) {
-        const auto &compiler = backend == genType::C ? cc : clang;
-        if (compiler.compiler.empty()) continue;
-        Tensors inputs;
-        for (const auto &h : data)
-          inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
-        auto product = matmul(inputs[0], inputs[1]);
-        auto output = left ? inputs[2] + product : product + inputs[2];
-        GenerateOptions reference{backend};
-        reference.schedule = ScheduleMode::Baseline;
-        auto baseline = JitKernel::compile(generate(output, reference), compiler);
-        const int width = backend == genType::C ? s.c_width : s.llvm_width;
-        std::set<std::string> compiled_sources;
-        for (bool optimize : {false, true})
-          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-            GenerateOptions options{backend};
-            options.optimize = optimize;
-            options.schedule = mode;
-            auto generated = generate(output, options);
-            const std::string tag = "native bias " + std::to_string(s.m) + "x" + std::to_string(s.k) +
-                                    "x" + std::to_string(s.n) + " " + backend_label(backend);
-            check(generated.plan.stages.size() == (width ? 2u : 1u) &&
-                  generated.plan.stages[0].schedule.output_block == width, tag + " selected plan");
-            if (!compiled_sources.insert(generated.source).second) continue;
-            auto kernel = JitKernel::compile(std::move(generated), compiler);
-            for (size_t j = 0; j < data.size(); ++j)
-              std::copy(data[j].values.begin(), data[j].values.end(), inputs[j]->values().begin());
-            equal_bits(run_poisoned(kernel, tag), baseline.run(), tag + " finite baseline");
-            auto a = inputs[0]->values(), b = inputs[1]->values(), bias = inputs[2]->values();
-            std::fill(a.begin(), a.end(), 0.0f);
-            std::fill(b.begin(), b.end(), 1.0f);
-            for (int j = 0; j < s.n; ++j) {
-              b[s.n + j] = std::bit_cast<float>(0x3f7ffffeu);
-              const float specials[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u),
-                                        std::numeric_limits<float>::infinity(),
-                                        -std::numeric_limits<float>::infinity(),
-                                        std::numeric_limits<float>::quiet_NaN()};
-              bias[j] = specials[j % 6];
-            }
-            for (int i = 0; i < s.m; ++i) {
-              auto row = a.subspan(size_t(i) * s.k, s.k);
-              if (i % 3 == 0) {
-                row[0] = -1.0f;
-                row[1] = std::bit_cast<float>(0x3f800001u);
-              } else if (i % 3 == 1) {
-                row[0] = 16777216.0f; row[2] = 1.0f; row[3] = -16777216.0f;
-              } else {
-                std::fill(row.begin(), row.end(), -0.0f);
-              }
-            }
-            equal_bits(run_poisoned(kernel, tag + " specials"), baseline.run(), tag + " strict special baseline");
-            ++runs;
-          }
-      }
-  }
-  std::cout << "Native automatic matmul bias: " << runs << " distinct kernels plus compiled baseline oracles\n";
-}
 static void native_epilogues(const JitOptions &cc, const JitOptions &clang) {
   HostTensor input{{3, 37}, std::vector<float>(3 * 37)};
   for (size_t i = 0; i < input.values.size(); ++i)
@@ -1124,6 +1192,119 @@ static const NativeMutant native_mutants[] = {
      s += "declare float @llvm.fma.f32(float, float, float)\n";
      return found; }},
 };
+// Automatic CPU blocks finish each output with its matmul epilogue. Every
+// kernel matches a compiled Baseline kernel bit for bit, through specials and
+// the scalar tail, and a mutated lane must not.
+static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &clang) {
+  HostRandom rng(25);
+  using Epilogue = std::function<TensorPtr(const TensorPtr &, const TensorPtr &)>;
+  const std::pair<const char *, Epilogue> epilogues[] = {
+    {"bias", [](const TensorPtr &m, const TensorPtr &b) { return m + b; }},
+    {"left bias", [](const TensorPtr &m, const TensorPtr &b) { return b + m; }},
+    {"relu", [](const TensorPtr &m, const TensorPtr &b) { return relu(m + b); }},
+    {"leaky relu", [](const TensorPtr &m, const TensorPtr &b) {
+       auto x = m + b;
+       return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(0.125f));
+     }},
+    {"backward mask", [](const TensorPtr &m, const TensorPtr &b) { return m * less(tensor(0.0f), b); }},
+    {"gelu", [](const TensorPtr &m, const TensorPtr &b) { return nn::gelu(m + b); }},
+  };
+  // The first line of lane 0's relu clamp: (x > 0 || x != x) ? x : 0.
+  auto flip_c_relu = [](std::string &source) {
+    for (size_t at = source.find(" != "); at != std::string::npos; at = source.find(" != ", at + 1)) {
+      auto begin = source.rfind('\n', at) + 1, compare = source.find(" > ", begin);
+      if (compare < at) {
+        source.replace(compare, 3, " < ");
+        return true;
+      }
+    }
+    return false;
+  };
+  auto flip_llvm_relu = [](std::string &source) {
+    return replace_once(source, ".l0.lt = fcmp ogt ", ".l0.lt = fcmp olt ");
+  };
+  size_t runs = 0, mutants = 0;
+  bool c_mutant = false, llvm_mutant = false;
+  for (const auto &s : cpu_matmul_bias_shapes) {
+    const Hosts data{host_random(rng, {s.m, s.k}), host_random(rng, {s.k, s.n}),
+                     host_random(rng, {s.n})};
+    for (const auto &[name, epilogue] : epilogues)
+      for (auto backend : {genType::C, genType::LLVM}) {
+        const auto &compiler = backend == genType::C ? cc : clang;
+        if (compiler.compiler.empty()) continue;
+        Tensors inputs;
+        for (const auto &h : data)
+          inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+        auto output = epilogue(matmul(inputs[0], inputs[1]), inputs[2]);
+        GenerateOptions reference{backend};
+        reference.schedule = ScheduleMode::Baseline;
+        auto baseline = JitKernel::compile(generate(output, reference), compiler);
+        const int width = backend == genType::C ? s.c_width : s.llvm_width;
+        std::set<std::string> compiled_sources;
+        for (bool optimize : {false, true})
+          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+            GenerateOptions options{backend};
+            options.optimize = optimize;
+            options.schedule = mode;
+            auto generated = generate(output, options);
+            const auto &stage = generated.plan.stages.back();
+            const std::string tag = std::string("native ") + name + " " + std::to_string(s.m) + "x" +
+                                    std::to_string(s.k) + "x" + std::to_string(s.n) + " " +
+                                    backend_label(backend);
+            check(generated.plan.stages.size() == 1 &&
+                  stage.compute && stage.compute->op == Op::MATMUL && stage.compute != stage.value &&
+                  stage.schedule.output_block == width, tag + " fused plan keeps its block");
+            if (!compiled_sources.insert(generated.source).second) continue;
+            auto mutated = generated;
+            auto kernel = JitKernel::compile(std::move(generated), compiler);
+            for (size_t j = 0; j < data.size(); ++j)
+              std::copy(data[j].values.begin(), data[j].values.end(), inputs[j]->values().begin());
+            equal_bits(run_poisoned(kernel, tag), baseline.run(), tag + " finite baseline");
+            auto a = inputs[0]->values(), b = inputs[1]->values(), bias = inputs[2]->values();
+            std::fill(a.begin(), a.end(), 0.0f);
+            std::fill(b.begin(), b.end(), 1.0f);
+            for (int j = 0; j < s.n; ++j) {
+              b[s.n + j] = std::bit_cast<float>(0x3f7ffffeu);
+              const float specials[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u),
+                                        std::numeric_limits<float>::infinity(),
+                                        -std::numeric_limits<float>::infinity(),
+                                        std::numeric_limits<float>::quiet_NaN()};
+              bias[j] = specials[j % 6];
+            }
+            for (int i = 0; i < s.m; ++i) {
+              auto row = a.subspan(size_t(i) * s.k, s.k);
+              if (i % 3 == 0) {
+                row[0] = -1.0f;
+                row[1] = std::bit_cast<float>(0x3f800001u);
+              } else if (i % 3 == 1) {
+                row[0] = 16777216.0f; row[2] = 1.0f; row[3] = -16777216.0f;
+              } else {
+                std::fill(row.begin(), row.end(), -0.0f);
+              }
+            }
+            equal_bits(run_poisoned(kernel, tag + " specials"), baseline.run(), tag + " strict special baseline");
+            ++runs;
+            bool &mutated_once = backend == genType::C ? c_mutant : llvm_mutant;
+            if (name != std::string("relu") || !width || mutated_once)
+              continue;
+            mutated_once = true;
+            check(backend == genType::C ? flip_c_relu(mutated.source) : flip_llvm_relu(mutated.source),
+                  tag + " mutant anchor");
+            // Compilation is outside fails_with: only a value mismatch counts as detection.
+            auto wrong = JitKernel::compile(std::move(mutated), compiler);
+            for (size_t j = 0; j < data.size(); ++j)
+              std::copy(data[j].values.begin(), data[j].values.end(), inputs[j]->values().begin());
+            fails_with([&] { equal_bits(wrong.run(), baseline.run(), tag + " lane mutant"); },
+                       tag + " lane mutant element");
+            ++mutants;
+          }
+      }
+  }
+  check(c_mutant == !cc.compiler.empty() && llvm_mutant == !clang.compiler.empty(),
+        "every available backend ran its lane mutant");
+  std::cout << "Native automatic matmul epilogues: " << runs << " distinct kernels, " << mutants
+            << " lane mutants detected\n";
+}
 static void native(const JitOptions &cc, const JitOptions &clang) {
   size_t runs = 0;
   for (auto backend : {genType::C, genType::LLVM}) {
@@ -1947,18 +2128,20 @@ int main(int argc, char **argv) {
       std::filesystem::create_directories(cc.work_root);
       native(cc, clang);
       native_cpu_matmul(cc, clang);
-      native_cpu_matmul_bias(cc, clang);
+      native_cpu_matmul_epilogue(cc, clang);
       native_epilogues(cc, clang);
       native_matmul_views(cc, clang);
     } else {
       structure();
       cpu_matmul_policy();
-      cpu_matmul_bias_policy();
+      cpu_matmul_epilogue_policy();
       cpu_split_sum_policy();
       invalid_plans();
       layout_helpers();
       lowering_helpers();
       store_step_slices();
+      legal_epilogue_rejections();
+      epilogue_matmul_choice();
       strict_legality();
       strict_tampering();
       reduction_launch_policy();
