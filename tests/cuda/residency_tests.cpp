@@ -684,7 +684,8 @@ static std::vector<float> values(const std::shared_ptr<Tensor> &t) {
   return {t->values().begin(), t->values().end()};
 }
 // One host step computes the loss, gradients and updates together, so each
-// array it reads crosses to the GPU exactly once per call.
+// array it reads crosses to the GPU at most once per call. The batch and the
+// updated parameters change every call; the learning rate uploads only once.
 static void host_train_step() {
   struct Model {
     std::shared_ptr<Tensor> x = zeros({64,256}), w = zeros({256,4}), b = zeros({4});
@@ -702,15 +703,17 @@ static void host_train_step() {
   const CompileOptions options{Device::cuda()};
   auto step = host.sgd.compile(host.loss,options);
   auto reference = nn::compile_resident(resident.sgd,resident.loss,options);
-  const uint64_t read_bytes = (host.x->numel + host.w->numel + host.b->numel + 1) * sizeof(float);
+  const uint64_t changing_bytes = (host.x->numel + host.w->numel + host.b->numel) * sizeof(float);
   std::vector<float> losses;
   for (int call = 0; call < 6; ++call) {
     host.batch(call); resident.batch(call);
     ScopedDriverProbe probe;
     const float loss = step();
     const auto p = probe.counters();
-    check(p.htod_bytes == read_bytes,"host step uploads each array once, call " + std::to_string(call) +
-          ": " + std::to_string(p.htod_bytes) + " != " + std::to_string(read_bytes) + " bytes");
+    const uint64_t expected = changing_bytes + (call ? 0 : sizeof(float));
+    check(p.htod_bytes == expected,"host step uploads each changed array once, call " +
+          std::to_string(call) + ": " + std::to_string(p.htod_bytes) + " != " +
+          std::to_string(expected) + " bytes");
     losses.push_back(loss);
     equal_bits({reference()},{loss},"host step loss equals resident, call " + std::to_string(call));
     reference.download_state();

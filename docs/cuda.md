@@ -164,7 +164,12 @@ host memory instead of a transfer, and a changed one costs its transfer plus a
 copy. For GPT-2 on an RTX 5070, comparing its 498 MB of weights took 19 ms per
 call where uploading them took 28 ms, so a call went from about 35 ms to 25 ms;
 the first call took about 50 ms longer to make the copies. CUDA `jit()` functions
-follow the same rule.
+follow the same rule. A function with
+[`write_back`](api.md#updating-captured-tensors) downloads each new value into
+its host tensor, which then differs from its copy, so the next call uploads it
+again. `Optimizer::compile` steps work this way. A `resident` function, like a
+[resident training step](resident-training.md), keeps those tensors on the
+device and never compares or uploads them during calls.
 
 ## Device-resident execution
 

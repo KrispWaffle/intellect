@@ -262,7 +262,8 @@ probs = forward({nn::rand({8, 16})});      // replays: no tracing or compiling
 forward({nn::rand({32, 16})});             // a new shape compiles another plan
 ```
 
-Parameters the function closes over, like `w`, are read on every call.
+Parameters the function closes over, like `w`, are read on every call, and
+`options.write_back` lets the function update them, as a training step does.
 Values the function computes on the host are frozen at trace time. On CUDA,
 and with C on the CPU, each signature runs as one program, so work shared by
 several outputs runs once per call. See

@@ -1,10 +1,13 @@
 # Resident training programs
 
-`nn::compile_resident` compiles the loss, gradients and optimizer assignments
-as one ordered program. Shared expressions are lowered and optimized together,
-so an intermediate used by several outputs can be computed once. The executor
-keeps parameter and optimizer buffers between calls. CPU/C supplies the same
-execution contract for validation; CUDA keeps these buffers on the device.
+`nn::compile_resident` compiles the loss and the optimizer's assignments as a
+resident [`jit()` function](api.md#updating-captured-tensors): the function
+returns the loss and each parameter's and optimizer buffer's new value, and the
+program keeps those buffers between calls. The session adds the optimizer's
+step count and accumulation state, which must match the buffers. Shared
+expressions are lowered and optimized together, so an intermediate used by
+several outputs can be computed once. CPU/C supplies the same execution
+contract for validation; CUDA keeps these buffers on the device.
 
 CPU stages compile together in one C translation unit and one compiler process.
 CUDA reuses intermediate storage after its last consumer; loss and both copies
@@ -127,9 +130,10 @@ float loss_before_update = train();
 const auto &activity = train.cuda_graphs();
 ```
 
-`train.info()` reports program stage/value/output counts and the logical size
-of one copy of the state targets. This excludes alternate buffers, intermediates
-and scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
+`train.info()` reports the program's stage and value counts, its outputs (the
+loss and one new value per state target) and the logical size of one copy of
+the state targets. The size excludes alternate buffers, intermediates and
+scratch. `cuda_timings()` and `cuda_graphs()` report CUDA diagnostics and
 throw for a CPU session. The returned references belong to the session.
 
 Returning a scalar loss requires synchronization and a small readback on every

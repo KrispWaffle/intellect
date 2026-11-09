@@ -210,7 +210,7 @@ def main():
         profiled = source("profile", resident)
         assert "resident training ok" in profiled.stderr, profiled.stderr
         profile = rows(profiled)
-        for kind in ("program", "resident"):
+        for kind in ("program", "function", "resident"):
             selected = [r for r in profile if r["kind"] == kind]
             assert len(selected) == 1 and selected[0]["calls"] == "3", profile
             first, last = inventory[0]["kernel_id"], inventory[-1]["kernel_id"]
@@ -230,7 +230,7 @@ def main():
         assert [r["kernel_id"] for r in rows(mixed)] == ["1"]
         mixed_inventory = rows(source("inspect", resident, "mixed"))
         mixed_profile = rows(source("profile", resident, "mixed"))
-        for kind in ("program", "resident"):
+        for kind in ("program", "function", "resident"):
             regional = [r for r in mixed_profile if r["kind"] == kind]
             assert len(regional) == 1 and regional[0]["kernel_id"] == "2", mixed_profile
             assert regional[0]["kernel"] == f"stages 2-{mixed_inventory[-1]['kernel_id']}", mixed_profile
@@ -239,7 +239,7 @@ def main():
 
         step = source("profile", fixture / "source_capture_step.cpp")
         assert "host training ok" in step.stderr, step.stderr
-        for kind in ("program", "step"):
+        for kind in ("program", "function", "step"):
             selected = [r for r in rows(step) if r["kind"] == kind]
             assert len(selected) == 1 and selected[0]["calls"] == "3", rows(step)
 

@@ -75,7 +75,7 @@ void parity(bool adam) {
   auto host = host_optimizer->compile(b.loss, options);
   auto resident = nn::compile_resident(*resident_optimizer, a.loss, options);
   const auto initial_w = copy(a.w), initial_b = copy(a.b);
-  check(resident.info().outputs == (adam ? 9u : 5u), "all training outputs present");
+  check(resident.info().outputs == (adam ? 7u : 3u), "the loss and every update present");
   check(resident.info().state_tensors == (adam ? 6u : 2u), "state targets retained");
   check(resident.info().stages > 0 && resident.info().values > 0, "program summary");
   check(resident.device() == options.device.value(), "selected device");

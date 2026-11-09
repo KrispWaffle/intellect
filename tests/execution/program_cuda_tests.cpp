@@ -578,6 +578,73 @@ void adam_transaction(bool graphs) {
   caller.preserved("Adam transaction recovery");
 }
 
+// #51: a jit() call that fails at any point changes no output and no
+// write_back tensor, and a resident one keeps the state it had. The faults
+// hit a launch after earlier work was queued and the download.
+void function_write_back(bool graphs) {
+  for (bool resident : {false, true}) {
+    const std::string mode = std::string(resident ? "resident" : "host") +
+                             (graphs ? " graphs" : " direct");
+    auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {4, 5, 6});
+    FunctionOptions options = Device::cuda(0);
+    options.compile.cuda.graphs = graphs;
+    options.write_back = {w};
+    options.resident = resident;
+    auto step = jit([&](const TensorList &) -> TensorList {
+      auto y = w + x;
+      return {sum(y * y), w - tensor(0.25f) * y};
+    }, options);
+    std::vector<float> state{1, 2, 3};
+    // The loss and the new state, from state, in the program's order.
+    auto reference = [&] {
+      float loss = 0;
+      std::vector<float> next(3);
+      for (size_t i = 0; i < 3; ++i) {
+        volatile float y = state[i] + x->values()[i];
+        volatile float square = y * y;
+        loss += square;
+        volatile float update = 0.25f * y;
+        next[i] = state[i] - update;
+      }
+      return std::pair{loss, next};
+    };
+    // The host tensor holds the state, or for a resident function the last
+    // download.
+    auto host = [&] {
+      if (resident) step.download_state();
+      return std::vector<float>(w->values().begin(), w->values().end());
+    };
+    auto loss = zeros({});
+    auto succeeds = [&](const std::string &what) {
+      auto [expected, next] = reference();
+      step.call_into({}, {loss});
+      equal_bits(loss->values(), std::vector<float>{expected}, mode + " " + what + " loss");
+      state = next;
+      equal_bits(host(), state, mode + " " + what + " state");
+    };
+    auto fails = [&](FaultPoint point, size_t occurrence, const std::string &what) {
+      const auto before = host();
+      loss->values()[0] = -7;
+      {
+        ScopedDriverProbe probe;
+        probe.fail_on(point, occurrence);
+        rejects<std::runtime_error>([&] { step.call_into({}, {loss}); }, mode + " " + what);
+        check(probe.counters().injected_failures == 1, mode + " " + what + " injected");
+      }
+      equal_bits(loss->values(), std::vector<float>{-7}, mode + " " + what + " writes no output");
+      equal_bits(host(), before, mode + " " + what + " keeps the state");
+    };
+    succeeds("first call");
+    fails(FaultPoint::Launch, graphs ? 1 : 2, "launch failure");
+    succeeds("retry after a launch failure");
+    // The host call downloads the loss, then w: failing the second copy must
+    // not leave the first written.
+    fails(FaultPoint::ProgramDownload, resident ? 1 : 2, "download failure");
+    x->values()[1] = -2;
+    succeeds("retry after a download failure");
+  }
+}
+
 void context_owned_host_cleanup() {
   CallerContext caller;
   ScopedDriverProbe probe;
@@ -636,6 +703,7 @@ int main(int argc, char **argv) {
     rejected_and_empty();
     allocation_and_execution_failure();
     adam_transaction(false); adam_transaction(true);
+    function_write_back(false); function_write_back(true);
     context_owned_host_cleanup();
     std::cout << "CUDA program: " << checks << " checks passed\n";
     return 0;
