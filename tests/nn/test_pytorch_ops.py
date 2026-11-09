@@ -116,6 +116,12 @@ def pooling(reference, forward_tolerance):
               gradient_tolerance=2 * FLOAT32_ULP_AT_1)
 
 
+def loss(reference):
+    # float32 sums of up to 24 terms, a division and a log or exp.
+    return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
+              gradient_tolerance=4 * FLOAT32_ULP_AT_1)
+
+
 OPS = {
     "argmax": Op(lambda x: torch.argmax(x, 1), forward_tolerance=0.0, gradient_tolerance=0.0),
     "argmin": Op(lambda x: torch.argmin(x, -1), forward_tolerance=0.0, gradient_tolerance=0.0),
@@ -204,6 +210,33 @@ OPS = {
         lambda x: F.avg_pool2d(x, 3, 2, 1, ceil_mode=True, count_include_pad=False), 2 * FLOAT32_ULP_AT_1),
     "avg_pool2d_ceil_include_pad": pooling(
         lambda x: F.avg_pool2d(x, (3, 2), 2, (1, 0), ceil_mode=True), 2 * FLOAT32_ULP_AT_1),
+    "mse_loss": loss(F.mse_loss),
+    "mse_loss_sum": loss(lambda x, t: F.mse_loss(x, t, reduction="sum")),
+    "mse_loss_none": loss(lambda x, t: F.mse_loss(x, t, reduction="none")),
+    "mse_loss_empty": loss(F.mse_loss),
+    "l1_loss": loss(F.l1_loss),
+    "l1_loss_none": loss(lambda x, t: F.l1_loss(x, t, reduction="none")),
+    "huber_loss": loss(F.huber_loss),
+    "huber_loss_delta": loss(lambda x, t: F.huber_loss(x, t, reduction="sum", delta=0.5)),
+    "binary_cross_entropy_with_logits": loss(F.binary_cross_entropy_with_logits),
+    "binary_cross_entropy_with_logits_none": loss(
+        lambda x, t: F.binary_cross_entropy_with_logits(x, t, reduction="none")),
+    "cross_entropy": loss(lambda x, t: F.cross_entropy(x, torch.softmax(t, 1))),
+    "cross_entropy_label_smoothing": loss(
+        lambda x, t: F.cross_entropy(x, t, reduction="sum", label_smoothing=0.2)),
+    "cross_entropy_none": loss(
+        lambda x, t: F.cross_entropy(x, t, reduction="none", label_smoothing=0.1)),
+    "nll_loss": loss(lambda x, labels: F.nll_loss(x, labels.long())),
+    "nll_loss_ignore_index": loss(lambda x, labels: F.nll_loss(x, labels.long(), ignore_index=1)),
+    "nll_loss_none_ignore_index": loss(
+        lambda x, labels: F.nll_loss(x, labels.long(), reduction="none", ignore_index=-100)),
+    "sparse_categorical_crossentropy": loss(lambda x, labels: F.cross_entropy(x, labels.long())),
+    "sparse_categorical_crossentropy_sum": loss(
+        lambda x, labels: F.cross_entropy(x, labels.long(), reduction="sum")),
+    "sparse_categorical_crossentropy_ignore_index": loss(
+        lambda x, labels: F.cross_entropy(x, labels.long(), ignore_index=-100)),
+    "sparse_categorical_crossentropy_none": loss(
+        lambda x, labels: F.cross_entropy(x, labels.long(), reduction="none")),
 }
 
 

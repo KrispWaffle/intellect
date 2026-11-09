@@ -611,30 +611,148 @@ TensorPtr avg_pool2d(const TensorPtr &x, Size2 kernel_size, Size2 stride, Size2 
   return total / (rows * columns);
 }
 
-TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits,
-                                          const TensorPtr &labels) {
-  if (!logits || !labels)
-    throw std::invalid_argument("sparse_categorical_crossentropy: null input");
-  if (logits->shape.size() != 2 || labels->shape.size() != 1 ||
-      labels->shape[0] != logits->shape[0] || logits->shape[0] == 0)
-    throw std::invalid_argument(
-        "sparse_categorical_crossentropy: expected logits [N, C] and labels "
-        "[N] with N > 0, got " + shape_to_str(logits->shape) + " and " +
-        shape_to_str(labels->shape));
-  int rows = logits->shape[0], classes = logits->shape[1];
+namespace {
+TensorPtr reduce_loss(const TensorPtr &loss, Reduction reduction) {
+  switch (reduction) {
+  case Reduction::Mean:
+    return mean(loss);
+  case Reduction::Sum:
+    return sum(loss);
+  case Reduction::None:
+    return loss;
+  }
+  throw std::invalid_argument("loss: unknown reduction");
+}
+
+void check_same_shape(const char *name, const TensorPtr &input, const TensorPtr &target) {
+  if (!input || !target)
+    throw std::invalid_argument(std::string(name) + ": null input");
+  if (input->shape != target->shape)
+    throw std::invalid_argument(std::string(name) + ": input " + shape_to_str(input->shape) +
+                                " and target " + shape_to_str(target->shape) +
+                                " must have the same shape");
+}
+
+void check_class_labels(const char *name, const TensorPtr &scores, const TensorPtr &labels) {
+  if (!scores || !labels)
+    throw std::invalid_argument(std::string(name) + ": null input");
+  if (scores->shape.size() != 2 || labels->shape.size() != 1 ||
+      labels->shape[0] != scores->shape[0] || scores->shape[0] == 0)
+    throw std::invalid_argument(std::string(name) + ": expected scores [N, C] and labels [N] "
+                                "with N > 0, got " + shape_to_str(scores->shape) + " and " +
+                                shape_to_str(labels->shape));
+}
+
+// nll_loss after check_class_labels.
+TensorPtr negative_log_likelihood(const TensorPtr &log_probs, const TensorPtr &labels,
+                                  Reduction reduction, std::optional<int> ignore_index) {
+  int rows = log_probs->shape[0], classes = log_probs->shape[1];
   std::vector<float> indices(classes);
   for (int c = 0; c < classes; c++)
     indices[c] = static_cast<float>(c);
-  auto one_hot = equal(reshape(labels, {rows, 1}), tensor({classes}, indices));
+  auto column = reshape(labels, {rows, 1});
+  auto one_hot = equal(column, tensor({classes}, indices));
   // Select instead of multiplying: a masked-out -inf must not become 0 * -inf.
-  auto picked = where(one_hot, log_softmax(logits, 1), tensor(0.0f));
+  auto picked = where(one_hot, log_probs, tensor(0.0f));
+  // +0 for a row whose label names a class, NaN for one whose label does not,
+  // such as -1, 2.5 or C. gather reads one value per row, where a match count
+  // adds a pass over [N, C], but its table holds at most 2^24 rows.
+  auto check = classes <= max_gather_rows
+                   ? reshape(gather(zeros({classes}), labels), {rows, 1})
+                   : where((max)(one_hot, {1}, true), tensor(0.0f),
+                           tensor(std::numeric_limits<float>::quiet_NaN()));
+  TensorPtr ignored;
+  if (ignore_index) {
+    ignored = equal(column, tensor(static_cast<float>(*ignore_index)));
+    check = where(ignored, tensor(0.0f), check);
+  }
   // Floats hold every integer up to 2^24, so up to 2^24 + 1 classes the IDs
   // are distinct and each row has at most one nonzero term. Summing rows first
   // then equals one full sum bit for bit, and a strict schedule adds N terms on
   // one thread instead of N * C. Past that, IDs repeat, one label can select
   // several terms in a row, and only the full sum keeps their rounding.
-  auto total = classes <= (1 << 24) + 1 ? sum(sum(picked, {1}, true)) : sum(picked);
-  return total / tensor(-static_cast<float>(rows));
+  TensorPtr total;
+  if (classes <= (1 << 24) + 1 || reduction == Reduction::None) {
+    auto row = sum(picked, {1}, true) + check;
+    if (ignored)
+      row = where(ignored, tensor(0.0f), row);
+    if (reduction == Reduction::None)
+      return -reshape(row, {rows});
+    total = sum(row);
+  } else {
+    total = sum(ignored ? where(ignored, tensor(0.0f), picked) : picked) + sum(check);
+  }
+  if (reduction == Reduction::Sum)
+    return -total;
+  if (!ignored)
+    return total / tensor(-static_cast<float>(rows));
+  // As in PyTorch, the mean is over the rows that are not ignored, so it is
+  // NaN when every row is.
+  return total / -sum(where(ignored, tensor(0.0f), tensor(1.0f)));
+}
+} // namespace
+
+TensorPtr mse_loss(const TensorPtr &input, const TensorPtr &target, Reduction reduction) {
+  check_same_shape("mse_loss", input, target);
+  auto difference = input - target;
+  return reduce_loss(difference * difference, reduction);
+}
+
+TensorPtr l1_loss(const TensorPtr &input, const TensorPtr &target, Reduction reduction) {
+  check_same_shape("l1_loss", input, target);
+  return reduce_loss(abs(input - target), reduction);
+}
+
+TensorPtr huber_loss(const TensorPtr &input, const TensorPtr &target, Reduction reduction,
+                     float delta) {
+  check_same_shape("huber_loss", input, target);
+  if (!(delta > 0.0f))
+    throw std::invalid_argument("huber_loss: delta must be positive");
+  auto difference = input - target;
+  auto size = abs(difference);
+  return reduce_loss(where(less(size, tensor(delta)), tensor(0.5f) * difference * difference,
+                           tensor(delta) * (size - tensor(0.5f * delta))),
+                     reduction);
+}
+
+TensorPtr binary_cross_entropy_with_logits(const TensorPtr &logits, const TensorPtr &target,
+                                           Reduction reduction) {
+  check_same_shape("binary_cross_entropy_with_logits", logits, target);
+  // max(x, 0) - x y + log(1 + exp(-|x|)). As in sigmoid, -|x| and max(x, 0)
+  // are wheres, so the gradient at x = 0 is sigmoid(0) - y, not -y.
+  auto negative = less(logits, tensor(0.0f));
+  auto loss = where(negative, tensor(0.0f), logits) - logits * target +
+              log(tensor(1.0f) + exp(where(negative, logits, -logits)));
+  return reduce_loss(loss, reduction);
+}
+
+TensorPtr cross_entropy(const TensorPtr &logits, const TensorPtr &probabilities,
+                        Reduction reduction, float label_smoothing) {
+  check_same_shape("cross_entropy", logits, probabilities);
+  if (logits->shape.size() != 2 || logits->shape[0] == 0)
+    throw std::invalid_argument("cross_entropy: expected logits and probabilities [N, C] with "
+                                "N > 0, got " + shape_to_str(logits->shape) +
+                                "; class indices take sparse_categorical_crossentropy");
+  if (!(label_smoothing >= 0.0f && label_smoothing <= 1.0f))
+    throw std::invalid_argument("cross_entropy: label_smoothing must be in [0, 1]");
+  auto target = probabilities;
+  if (label_smoothing > 0.0f)
+    target = target * tensor(1.0f - label_smoothing) +
+             tensor(label_smoothing / static_cast<float>(logits->shape[1]));
+  return reduce_loss(-sum(log_softmax(logits, 1) * target, {1}), reduction);
+}
+
+TensorPtr nll_loss(const TensorPtr &log_probs, const TensorPtr &labels, Reduction reduction,
+                   std::optional<int> ignore_index) {
+  check_class_labels("nll_loss", log_probs, labels);
+  return negative_log_likelihood(log_probs, labels, reduction, ignore_index);
+}
+
+TensorPtr sparse_categorical_crossentropy(const TensorPtr &logits, const TensorPtr &labels,
+                                          Reduction reduction,
+                                          std::optional<int> ignore_index) {
+  check_class_labels("sparse_categorical_crossentropy", logits, labels);
+  return negative_log_likelihood(log_softmax(logits, 1), labels, reduction, ignore_index);
 }
 
 float linear_lr(float base_lr, int step, int total_steps, float start_factor,

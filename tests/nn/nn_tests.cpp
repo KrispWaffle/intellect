@@ -1,5 +1,6 @@
 // New ops, autograd and nn. --clang adds LLVM; ASM and CUDA are source only.
 #include "intellect.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -615,6 +617,54 @@ void crossentropy(Backend be) {
   expect_throw([&] { nn::sparse_categorical_crossentropy(logits, tensor({2}, {0, 1})); },
                "cross-entropy with mismatched labels");
 
+  // PyTorch rejects a label that names no class; the kernel cannot, so the
+  // row gives NaN.
+  auto per_row = [](const std::vector<float> &labels, std::optional<int> ignore = std::nullopt) {
+    return nn::sparse_categorical_crossentropy(tensor({3, 4}, {1, 2, 3, 4, -1, 0, 1, 0, 2, 2, 2, 2}),
+                                               tensor({3}, labels), nn::Reduction::None, ignore);
+  };
+  auto unnamed = run(per_row({4, -1, 1.5f}), be);
+  check(unnamed.size() == 3 && std::isnan(unnamed[0]) && std::isnan(unnamed[1]) &&
+            std::isnan(unnamed[2]), "cross-entropy labels C, -1 and 1.5 give NaN:" + show(unnamed));
+  auto one_unnamed = run(per_row({3, 4, 2}), be);
+  check(one_unnamed.size() == 3 && std::isnan(one_unnamed[1]) &&
+            close({one_unnamed[0], one_unnamed[2]},
+                  {host_nll({1, 2, 3, 4}, 3), host_nll({2, 2, 2, 2}, 2)}, 1e-6f),
+        "cross-entropy NaN stays in the row whose label names no class:" + show(one_unnamed));
+  auto unnamed_mean = run(nn::sparse_categorical_crossentropy(logits, tensor({3}, {3, 4, 2})), be);
+  check(unnamed_mean.size() == 1 && std::isnan(unnamed_mean[0]),
+        "cross-entropy mean with a label that names no class is NaN");
+  // ignore_index outside [0, C) skips the row instead.
+  auto ignored = run(per_row({3, -1, 2}, -1), be);
+  check(close(ignored, {host_nll({1, 2, 3, 4}, 3), 0, host_nll({2, 2, 2, 2}, 2)}, 1e-6f),
+        "cross-entropy ignored row gives 0:" + show(ignored));
+  auto ignored_loss = nn::sparse_categorical_crossentropy(logits, tensor({3}, {3, -1, 2}),
+                                                          nn::Reduction::Mean, -1);
+  expect("cross-entropy mean skips ignored rows", be, ignored_loss,
+         {(host_nll({1, 2, 3, 4}, 3) + host_nll({2, 2, 2, 2}, 2)) / 2}, 1e-6f);
+  auto ignored_grad = run(gradients(ignored_loss, {logits})[0], be);
+  check(ignored_grad.size() == 12 && std::all_of(ignored_grad.begin(), ignored_grad.end(),
+                                                 [](float g) { return std::isfinite(g); }) &&
+            std::all_of(ignored_grad.begin() + 4, ignored_grad.begin() + 8,
+                        [](float g) { return g == 0; }),
+        "cross-entropy ignored row gets a zero gradient:" + show(ignored_grad));
+  auto all_ignored = tensor({3}, {-1, -1, -1});
+  auto all_mean = run(nn::nll_loss(logits, all_ignored, nn::Reduction::Mean, -1), be);
+  check(all_mean.size() == 1 && std::isnan(all_mean[0]), "nll_loss mean of only ignored rows is NaN");
+  expect("nll_loss sum of only ignored rows", be,
+         nn::nll_loss(logits, all_ignored, nn::Reduction::Sum, -1), {0});
+
+  auto x = tensor({2, 2}, {0, 1, 2, 3});
+  expect_throw([&] { nn::mse_loss(x, tensor({4}, {0, 1, 2, 3})); }, "mse_loss with mismatched shapes");
+  expect_throw([&] { nn::l1_loss(x, nullptr); }, "l1_loss with a null target");
+  expect_throw([&] { nn::huber_loss(x, x, nn::Reduction::Mean, 0.0f); }, "huber_loss with delta 0");
+  expect_throw([&] { nn::cross_entropy(x, x, nn::Reduction::Mean, 1.5f); },
+               "cross_entropy with label_smoothing 1.5");
+  expect_throw([&] { nn::cross_entropy(x, tensor({2}, {0, 1})); },
+               "cross_entropy with class indices");
+  expect_throw([&] { nn::nll_loss(tensor({4}, {0, 1, 2, 3}), tensor({4}, {0, 1, 2, 3})); },
+               "nll_loss with one-dimensional scores");
+
   const float neg_inf = -std::numeric_limits<float>::infinity();
   auto masked_logits = tensor({1, 2}, {0, neg_inf});
   auto masked_loss = nn::sparse_categorical_crossentropy(masked_logits, tensor({1}, {0}));
@@ -631,6 +681,10 @@ void crossentropy(Backend be) {
   expect("cross-entropy finite batch gradients with -inf", be,
          gradients(mixed_loss, {mixed_logits})[0],
          {-0.25f, 0, 0.25f, 0, 0, 0, 1.0f / 9, 1.0f / 9, -2.0f / 9}, 1e-6f);
+
+  auto probability_loss = run(nn::cross_entropy(masked_logits, tensor({1, 2}, {1, 0})), be);
+  check(probability_loss.size() == 1 && std::isnan(probability_loss[0]),
+        "cross_entropy multiplies a -inf logit by its 0 probability, as PyTorch does");
 
   auto impossible_loss = nn::sparse_categorical_crossentropy(masked_logits, tensor({1}, {1}));
   auto impossible_value = run(impossible_loss, be);
@@ -652,8 +706,8 @@ void crossentropy_duplicate_class_ids(Backend be) {
   values[0] = values[classes] = 0;
   values[1] = far;
   values[size_t(classes) + (1 << 24)] = values[size_t(classes) + (1 << 24) + 1] = near;
-  auto loss = nn::sparse_categorical_crossentropy(tensor({2, classes}, std::move(values)),
-                                                  tensor({2}, {1, 16777216.0f}));
+  auto logits = tensor({2, classes}, std::move(values));
+  auto loss = nn::sparse_categorical_crossentropy(logits, tensor({2}, {1, 16777216.0f}));
   const float flat = (far + near) + near, rows_first = far + (near + near);
   check(flat != rows_first, "duplicate class IDs: the two sum orders round differently");
   const float want = flat / -2.0f;
@@ -669,6 +723,17 @@ void crossentropy_duplicate_class_ids(Backend be) {
               (schedule == ScheduleMode::Baseline ? ", Baseline):" : ", Default):") + show(got) +
               ", want " + std::to_string(want));
   }
+  // The flat sum also gives NaN for a label that names no class and skips an
+  // ignored row.
+  CompileOptions o = base_options;
+  o.backend = be;
+  auto unnamed = Kernel::compile(
+      nn::sparse_categorical_crossentropy(logits, tensor({2}, {1, -1})), o).run();
+  check(unnamed.size() == 1 && std::isnan(unnamed[0]),
+        "cross-entropy flat sum with a label that names no class is NaN:" + show(unnamed));
+  auto ignored = Kernel::compile(nn::sparse_categorical_crossentropy(
+      logits, tensor({2}, {1, -1}), nn::Reduction::Mean, -1), o).run();
+  check(ignored == std::vector<float>{-far}, "cross-entropy flat sum skips an ignored row:" + show(ignored));
 }
 
 void nn_module() {

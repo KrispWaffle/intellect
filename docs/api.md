@@ -529,19 +529,36 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   [convolution and pooling](operations.md#convolution-and-pooling) for output
   sizes, rejected arguments, summation order and the `-inf` window that
   differs from PyTorch.
-- `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)`,
-  `logsumexp(x, axis = -1, keepdims = false)` and
-  `sparse_categorical_crossentropy(logits, labels)`. The first three follow
-  PyTorch on rows of infinities, NaN and empty axes (see
+- `softmax(x, axis = -1)`, `log_softmax(x, axis = -1)` and
+  `logsumexp(x, axis = -1, keepdims = false)` follow PyTorch on rows of
+  infinities, NaN and empty axes (see
   [softmax and logsumexp](operations.md#softmax-and-logsumexp)).
-  The loss takes logits `[N,C]` and labels `[N]` holding class indices as floats
-  (see [integer and boolean values](operations.md#integer-and-boolean-values)),
-  and returns the mean negative log-likelihood. A label outside `[0, C)` adds 0.
   `log_softmax` shifts by `detach(max(x, {axis}, true))`: forward values are
   bit-identical to the undetached expression, while the stabilizing max-path
   gradient is now exactly 0, including at ties. Its backward graph omits the
   max tie mask, tie-count sum and division; ordinary max gradients still split
   ties evenly. `softmax` and `logsumexp` detach their shift the same way.
+- The losses are `torch.nn.functional`'s. Each takes a `reduction` after its
+  tensors: `nn::Reduction::Mean` (the default), `Sum`, or `None`, which returns
+  the unreduced values.
+  `mse_loss(input, target)`, `l1_loss(input, target)`,
+  `huber_loss(input, target, reduction, delta = 1)` and
+  `binary_cross_entropy_with_logits(logits, target)` take two tensors of the
+  same shape; `delta` must be positive. The class losses take scores `[N,C]`
+  with N > 0, and `None` gives one value per row. `cross_entropy(logits,
+  probabilities, reduction, label_smoothing = 0)` takes target probabilities
+  `[N,C]`, mixed with `label_smoothing / C` as PyTorch does; `label_smoothing`
+  must be in `[0, 1]`. As in PyTorch, it multiplies, so a `-inf` logit makes
+  its row NaN even where its probability is 0. `nll_loss(log_probs, labels, reduction, ignore_index)` and
+  `sparse_categorical_crossentropy(logits, labels, reduction, ignore_index)`,
+  which is `nll_loss` of `log_softmax(logits, 1)`, take labels `[N]` holding
+  class indices as floats (see
+  [integer and boolean values](operations.md#integer-and-boolean-values)).
+  A label that is not an integer in `[0, C)` makes its row NaN, where PyTorch
+  throws. A label equal to `ignore_index` gives its row 0, and `Mean` divides by
+  the rows that are not ignored, so it is NaN when all are. `ignore_index`
+  defaults to none, not PyTorch's -100, so a -100 label is NaN unless you pass
+  `-100`.
 - `SGD(params, lr, momentum = 0, weight_decay = 0, nesterov = false)` and
   `Adam(params, lr = 0.001, b1 = 0.9, b2 = 0.999, eps = 1e-8)`.
   Parameters must be distinct ARRAY tensors. SGD follows `torch.optim.SGD` with

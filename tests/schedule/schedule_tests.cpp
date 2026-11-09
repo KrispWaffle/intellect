@@ -1356,12 +1356,13 @@ static void row_fusion() {
     {"softmax", nn::softmax(x), 1, 1, 5, 64},
     {"log_softmax", nn::log_softmax(x), 1, 1, 5, 64},
     {"logsumexp", nn::logsumexp(x, -1, true), 1, 1, 5, 64},
-    // The row stage reads reshape(labels) [5,1] and the class ids [64]; the
-    // all-axes loss sum stays its own reduction, even in Fast, whose sum
-    // would otherwise evaluate the rows as its prologue.
-    {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({5}, {0, 3, 63, 7, 1})), 2, 1, 5, 64},
+    // The label check's gather takes a stage first. The row stage reads
+    // reshape(labels) [5,1] and the class ids [64]; the all-axes loss sum
+    // stays its own reduction, even in Fast, whose sum would otherwise
+    // evaluate the rows as its prologue.
+    {"sparse_ce", nn::sparse_categorical_crossentropy(x, tensor({5}, {0, 3, 63, 7, 1})), 3, 1, 5, 64},
     {"small_sparse_ce", nn::sparse_categorical_crossentropy(input({3, 33}), tensor({3}, {0, 32, 7})),
-     2, 1, 3, 64},
+     3, 1, 3, 64},
     // One reduction under a profitable prologue (192 terms) keeps the
     // prologue, which stores only per-row values.
     {"prologue_one_row", sum(small - mean(small, {1}, true)), 2, 0, 0, 0},
