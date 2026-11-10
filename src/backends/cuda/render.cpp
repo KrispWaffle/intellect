@@ -975,10 +975,11 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
 std::string CodegenCUDA::generate(const Linearizer &lin,
                                   const std::string &kernel_name) {
   auto info = validate_stages(lin, kernel_name);
+  // A CPU scatter's LOOP runs slices, not elements.
   for (const auto &stage : lin.stage_specs)
-    if (stage.loops.size() != 1)
+    if (stage.loops.size() != 1 || stage.iterations != stage.output_numel)
       throw std::invalid_argument("CUDA: each thread runs one element of a flat stage "
-                                  "LOOP; linearize without loop nests");
+                                  "LOOP; linearize without loop nests or CPU scatters");
   reset();
   CudaText text(std::numeric_limits<size_t>::max());
   for (size_t i = 0; i < lin.stage_specs.size(); i++)

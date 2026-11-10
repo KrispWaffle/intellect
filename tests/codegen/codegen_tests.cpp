@@ -2002,6 +2002,8 @@ static void test_cpu_scatter() {
   CodegenC().generate(lin, "k");
   CodegenLLVM().generate(lin, "k");
   CodegenX86().generate(lin, "k");
+  expect_throw([&] { CodegenCUDA().generate(lin, "k"); },
+               "cpu scatter: CUDA rejects a stage whose LOOP runs slices");
 
   // STORE 0 copies the slice; LOAD 2 reads it back, LOAD 3 reads the values
   // and STORE 1 rewrites the row.
