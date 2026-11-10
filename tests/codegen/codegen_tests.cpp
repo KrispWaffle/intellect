@@ -2031,23 +2031,28 @@ static void test_cpu_scatter() {
   expect_throw([&] { CodegenC().generate(two_loops, "k"); },
                "cpu scatter: C rejects a rewriting stage split over two loops");
 
-  // On CUDA a warp runs each of the 15 table rows, eight to a block, from the
-  // plan; the linearized stage stays the per-element program.
+  // Rows of 2 with 6 ids are below the CUDA scatter threshold, so CUDA keeps
+  // the per-element stage. Forced, a warp runs each of the 15 table rows,
+  // eight to a block, from the plan; the linearized stage stays the
+  // per-element program.
   ComputationGraph cuda_graph;
-  auto rows_plan = plan_stages(cuda_graph.lower(out), genType::CUDA);
-  check(rows_plan.stages.size() == 1 && rows_plan.stages[0].schedule.kind == ScheduleKind::CudaScatter,
-        "cuda scatter: Baseline CUDA plan takes a CUDA scatter");
-  auto cuda_per_element = rows_plan;
-  cuda_per_element.stages[0].schedule = {};
+  auto cuda_per_element = plan_stages(cuda_graph.lower(out), genType::CUDA);
+  check(cuda_per_element.stages.size() == 1 &&
+            cuda_per_element.stages[0].schedule.kind == ScheduleKind::Scalar,
+        "cuda scatter: narrow rows with few ids stay per element");
+  auto rows_plan = cuda_per_element;
+  rows_plan.stages[0].schedule = {ScheduleKind::CudaScatter};
   Linearizer rows, cuda_scalar;
   rows.linearize(rows_plan);
   cuda_scalar.linearize(cuda_per_element);
   check(rows.pretty_print() == cuda_scalar.pretty_print(),
         "cuda scatter: the stage's IR is the per-element program");
   auto cuda = generate(out, options_for(genType::CUDA, "k"));
+  cuda.plan = rows_plan;
+  render_test_plan(cuda);
   check(cuda.launches.size() == 1 && cuda.launches[0].grid_x == 2 && cuda.launches[0].block_x == 256 &&
             cuda.launches[0].output_numel == 30 && contains(cuda.source, "__ballot_sync") &&
-            contains(cuda.source, "if (row >= 15ull) return;"),
+            contains(cuda.source, "if (warp >= 15ull) return;"),
         "cuda scatter: one launch of warps over the 15 rows");
 }
 

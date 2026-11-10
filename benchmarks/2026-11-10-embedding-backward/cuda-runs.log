@@ -1,9 +1,7 @@
-== run 1 before 13:10:04 load 1.58 gpu-apps 0
- 200 ps -eo pcpu,args --sort=-pcpu
-== run 2 after 13:10:10 load 1.53 gpu-apps 0
- 100 ps -eo pcpu,args --sort=-pcpu
-== run 3 after 13:10:15 load 1.49 gpu-apps 0
-== run 4 before 13:10:18 load 1.49 gpu-apps 0
-== run 5 before 13:10:23 load 1.41 gpu-apps 0
-== run 6 after 13:10:29 load 1.46 gpu-apps 0
-== done 13:10:32
+== run 1 before 14:01:58 load 1.30 gpu-apps 0
+== run 2 after 14:02:03 load 1.28 gpu-apps 0
+== run 3 after 14:02:08 load 1.25 gpu-apps 0
+== run 4 before 14:02:11 load 1.23 gpu-apps 0
+== run 5 before 14:02:17 load 1.21 gpu-apps 0
+== run 6 after 14:02:22 load 1.20 gpu-apps 0
+== done 14:02:26

@@ -42,10 +42,11 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // along the axes before the scatter axis, then applies the ids to it in
 // ascending order. Every element sees the scalar schedule's sequence of
 // updates, so results match it bit for bit; see Linearizer::emit_scatter_stage.
-// CudaScatter is the CUDA form, rendered from the plan: one warp per table row,
-// which copies the row and adds (or writes) each position whose id names it,
-// in ascending order, skipping the rest. Its linearized stage stays the scalar
-// per-element program.
+// CudaScatter is the CUDA form, rendered from the plan: one warp per chunk of
+// each table row (see CudaScatterChunks), which holds the chunk in registers
+// and adds (or writes) each position whose id names the row, in ascending
+// order, skipping the rest. Its linearized stage stays the scalar per-element
+// program.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
                           CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
                           CpuSplitSum, CpuOutputLanes, CpuScatter, CudaScatter };
@@ -186,6 +187,17 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
 // block to finish folds in a fixed order. Min/max keep the scalar result bit
 // for bit; sum/mean reassociate the additions.
 StageSchedule tree_reduction_schedule(int threads, int blocks = 1);
+
+// How a CudaScatter splits a nonempty scatter's table: rows are the indices of
+// the axes up to and including the scatter axis, each width elements wide.
+// A row splits into chunks of at most 512 columns, one warp each, whose lanes
+// hold per_lane columns: lane l the chunk's columns l, l + 32, ... A row of 64
+// takes one warp of 2 columns a lane, a row of 768 two warps of 12.
+struct CudaScatterChunks {
+  std::uint64_t rows, width, chunks, per_lane;
+  std::uint64_t warps() const { return rows * chunks; }
+};
+CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
                        ScheduleMode mode = ScheduleMode::Baseline);

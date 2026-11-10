@@ -291,12 +291,12 @@ static void verification() {
   tile.plan = {};
   check(!prepare_cuda_access(tile,true)->verified_access(), "planless tiled compatibility");
 
-  auto table = std::make_shared<Tensor>(std::vector<int>{300,3},std::vector<float>(900,1));
+  auto table = std::make_shared<Tensor>(std::vector<int>{300,8},std::vector<float>(2400,1));
   auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
-  auto upstream = std::make_shared<Tensor>(std::vector<int>{7,3},std::vector<float>(21,1));
-  // A gather runs one thread per element; a scatter, including the gather's
-  // table gradient, one warp per table row, eight to a block, which needs the
-  // plan to count rows.
+  auto upstream = std::make_shared<Tensor>(std::vector<int>{7,8},std::vector<float>(56,1));
+  // A gather runs one thread per element; a scatter of rows of 8, including
+  // the gather's table gradient, one warp per table row chunk, eight to a
+  // block, which needs the plan to count them.
   for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0],
                              scatter(table,ids,upstream), scatter_add(table,ids,upstream)}) {
     auto k = generate(lookup,{genType::CUDA});

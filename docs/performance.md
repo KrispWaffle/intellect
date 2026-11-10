@@ -42,8 +42,8 @@ plan. `reuse_scratch` separately permits verified lifetime sharing. The schedule
 modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
-  scalar except [CPU](#cpu-scatters) and [CUDA](#cuda-scatters) scatters, whose
-  results match the scalar form bit for bit. Its only fusion is the
+  scalar except [CPU](#cpu-scatters) and most [CUDA](#cuda-scatters) scatters,
+  whose results match the scalar form bit for bit. Its only fusion is the
   [reduction prologue](#reduction-prologues): a
   reduction evaluates its single-consumer elementwise input in its own loop.
   This is the public default.
@@ -145,7 +145,8 @@ why a stage is scalar:
 | `scalar elementwise or reduction stage` | not a matmul stage |
 | `scalar gather or scatter stage` | a gather, or a WebGPU scatter or gather's table gradient |
 | `CPU scatter by id position` | a C, LLVM or assembly [scatter](#cpu-scatters) or gather's table gradient, in every mode |
-| `CUDA scatter by table row` | a CUDA [scatter](#cuda-scatters) or gather's table gradient, in every mode |
+| `CUDA scatter by table row` | a CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
+| `scalar scatter: rows below the CUDA scatter threshold` | a CUDA scatter with rows of 1, or of 2 to 7 with width x ids below 256 |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -1110,32 +1111,61 @@ C, LLVM or assembly plan gives the per-element form back.
 
 ## CUDA scatters
 
-In every mode, an unfused, nonempty CUDA `scatter` or `scatter_add` stage,
-including the table gradient of `gather`, gets the `CudaScatter` schedule
-(`cuda_scatter`). Like a tiled matmul, it is rendered from the stage plan,
-and its linearized stage stays the scalar per-element program. It runs one
-warp per table row, that is, per index of the axes up to and including the
-scatter axis, eight rows to a 256-thread block. The lanes copy the row from
-the table, striding its columns, so neighboring lanes write neighboring
-addresses. The warp then takes the ids 32 at a time. Each lane compares one id
-with the row, as the scalar form does, and `__ballot_sync` gathers the
-matches. The warp applies the matching positions in ascending order: each lane
-rewrites its own columns with `__fadd_rn(element, value)` (or `value` for
-`scatter`). Each element therefore gets the scalar form's updates in its
-order, and the results match it, and the CPU scatters, bit for bit. A position
-that names another row never changed the element anyway. For an embedding
-gradient with V rows of width D and N ids, the warps make V * N / 32 compare
-steps and copy and add V * D + N * D elements. The scalar form made
-V * D * N compares, one thread per element. The runtime's launch check counts
-the rows from the plan, so a CUDA scatter launch needs its plan. CPU backends
-and WebGPU reject `CudaScatter`, and WebGPU keeps the scalar form.
+`CudaScatter` (`cuda_scatter`) is rendered from the stage plan, like a tiled
+matmul, and its linearized stage stays the scalar per-element program.
 
-On an RTX 3060 Ti (CUDA 12.9), the gradient of `sum(gather(table, ids) *
-scale)` went from 117.7 ms to 0.446 ms of GPU time for a `[50257, 768]` table
-and 1024 ids, and from 1.057 ms to 0.035 ms for `[8000, 64]` and 1024 ids. Both
-include the product's own launch. With a single id, the 50257-row scatter
-stage takes 0.36 ms, about the time the per-element form takes to write the
-table. The method is in
+**Layout.** A table row is an index of the axes up to and including the
+scatter axis; its width is the product of the axes after it. Each row splits
+into chunks of at most 512 columns, as evenly as 32 lanes allow. A row of 64
+takes one warp holding 2 columns a lane, and a row of 768 takes two warps
+holding 12. One warp runs each chunk, eight warps to a 256-thread block.
+
+**Each warp:**
+1. Lane `l` loads the chunk's columns `l`, `l + 32`, ... from the table into
+   registers, so neighboring lanes read and write neighboring addresses.
+2. The warp takes the ids 32 at a time. Each lane compares one id with the
+   row, as the scalar form does, and `__ballot_sync` gathers the matches.
+3. It applies the matching positions in ascending order. Each lane updates
+   its own columns with `__fadd_rn(element, value)` (or `value` for
+   `scatter`).
+4. It stores the chunk.
+
+Each element therefore gets the scalar form's updates in its order, and the
+results match it, and the CPU scatters, bit for bit. A position that names
+another row never changed the element anyway.
+
+**Cost.** For V rows of width D, N ids and C chunks a row, the warps make
+V * C * N / 32 compare steps and read and write V * D + N * D elements. The
+scalar form made V * D * N compares, one thread per element.
+
+**Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
+`scatter_add` stage, including the table gradient of `gather`, takes
+`CudaScatter` when its rows are at least 8 wide, or 2 to 7 wide with width x
+ids of at least 256. Other scatters keep the scalar stage, with the reason
+`scalar scatter: rows below the CUDA scatter threshold`. On a row of one
+element, a warp compares as many ids as the per-element threads, and its copy
+is less coalesced.
+
+**Checks.** The runtime's launch check counts the warps from the plan, so a
+CUDA scatter launch needs its plan. CPU backends and WebGPU reject
+`CudaScatter`; WebGPU keeps the scalar form. An explicit plan may force
+`CudaScatter` on any scatter.
+
+**Measurements.** On an RTX 3060 Ti (CUDA 12.9):
+
+- **Embedding gradients.** For `sum(gather(table, ids) * scale)` with a
+  `[50257, 768]` table and 1024 ids, GPU time went from 118.3 ms to 0.419 ms;
+  with `[8000, 64]` and 1024 ids, from 1.057 ms to 0.030 ms. Both include the
+  product's own launch.
+- **Single id.** With one id, the 50257-row scatter stage takes 0.36 ms,
+  about the time the per-element form takes to write the table.
+- **Sweep.** Over 2^20-element tables with widths 1 to 262144 and 16 to 1024
+  heavily repeated ids, every selected shape ran in 0.77x the scalar stage's
+  time or less. The shapes left scalar would have run up to 5.6x slower.
+  Four rows of 262144, with every id naming row 0, take 2.56 ms with 1024 ids,
+  against 10.1 ms for the scalar stage.
+
+The method and every row are in
 [`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
 
 ## CPU threads

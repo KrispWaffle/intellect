@@ -208,6 +208,45 @@ int main() {
               "CUDA scatter rejection names the backend: " + message);
       }
     }
+    // CUDA takes a scatter as warps over row chunks from rows of 8 elements, or
+    // from width * ids of 256 on rows of 2 to 7; narrower or sparser rows keep
+    // the per-element stage. The width is the product of the axes after the
+    // scatter axis.
+    {
+      struct Boundary { std::vector<int> table; int axis, ids; bool rows; };
+      const Boundary boundaries[] = {
+          {{64}, 0, 1024, false},      {{64, 1}, 0, 1024, false},
+          {{64, 2}, 0, 127, false},    {{64, 2}, 0, 128, true},
+          {{64, 4}, 0, 63, false},     {{64, 4}, 0, 64, true},
+          {{64, 7}, 0, 36, false},     {{64, 7}, 0, 37, true},
+          {{64, 8}, 0, 1, true},       {{3, 9, 2}, 1, 127, false},
+          {{3, 9, 2}, 1, 128, true},   {{3, 9, 4, 2}, 1, 1, true},
+      };
+      for (const auto &b : boundaries) {
+        auto values_shape = b.table;
+        values_shape[b.axis] = b.ids;
+        auto output = scatter_add(expand(tensor(0.0f), b.table), input({b.ids}), input(values_shape), b.axis);
+        std::string name = "scatter boundary";
+        for (int d : b.table) name += " " + std::to_string(d);
+        name += " axis " + std::to_string(b.axis) + " ids " + std::to_string(b.ids);
+        for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+          for (auto backend : {genType::CUDA, genType::C}) {
+            GenerateOptions options{backend};
+            options.schedule = schedule;
+            const auto generated = generate(output, options);
+            const auto &stage = generated.plan.stages.back();
+            const auto expected = backend == genType::C ? ScheduleKind::CpuScatter
+                                  : b.rows              ? ScheduleKind::CudaScatter
+                                                        : ScheduleKind::Scalar;
+            check(stage.schedule.kind == expected, name + ": " + schedule_name(stage.schedule.kind));
+            if (backend == genType::CUDA)
+              check(stage.reason == (b.rows ? "CUDA scatter by table row"
+                                            : "scalar scatter: rows below the CUDA scatter threshold"),
+                    name + ": reason " + stage.reason);
+          }
+        }
+      }
+    }
     // Check that the budgets actually reject both kinds of regression.
     auto kernel = generate(cases[2].build());
     auto extra_stage = kernel;

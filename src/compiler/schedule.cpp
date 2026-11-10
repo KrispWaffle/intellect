@@ -1140,9 +1140,27 @@ bool is_cpu_scatter_stage(const StagePlan &stage, genType backend) {
          (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
          checked_numel(stage.value->shape) > 0;
 }
-// The same stage on CUDA, which renders it as one warp per table row.
+// The same stage on CUDA, which renders it as warps over table row chunks.
 bool is_cuda_scatter_stage(const StagePlan &stage, genType backend) {
   return backend == genType::CUDA && is_cpu_scatter_stage(stage, genType::C);
+}
+
+// Whether a CUDA scatter beats the per-element stage. Over 2^20-element
+// tables with 16 to 1024 ids on an RTX 3060 Ti (benchmarks/2026-11-10-
+// embedding-backward/scatter_sweep.cpp), it ran in 0.77x the time or less
+// from rows of 8 elements up, and from width * ids of 256 on rows of 2 and 4.
+// Below that it lost: 2.8x slower on rows of 2 with 16 ids, 1.5x on rows of 4.
+// On rows of 1 a warp compares as many ids as the per-element threads and
+// copies less coalesced, so it lost 1.8x with 64 ids and 1.5x with 1024.
+constexpr std::uint64_t cuda_scatter_min_width = 8;
+constexpr std::uint64_t cuda_scatter_min_compares = 256;
+bool cuda_scatter_wins(const IOp &scatter) {
+  const auto &shape = scatter.shape;
+  const auto width = static_cast<std::uint64_t>(
+      element_count(std::vector<int>(shape.begin() + scatter.axis + 1, shape.end())));
+  const auto ids = static_cast<std::uint64_t>(element_count(scatter.src[0]->shape));
+  return width >= cuda_scatter_min_width ||
+         (width >= 2 && width * ids >= cuda_scatter_min_compares);
 }
 
 // `transposed` says the stage's matmul reads a transposed view in place.
@@ -1156,8 +1174,12 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     return {ScheduleKind::CpuScatter};
   }
   if (is_cuda_scatter_stage(stage, backend)) {
-    reason = "CUDA scatter by table row";
-    return {ScheduleKind::CudaScatter};
+    if (cuda_scatter_wins(*stage.compute)) {
+      reason = "CUDA scatter by table row";
+      return {ScheduleKind::CudaScatter};
+    }
+    reason = "scalar scatter: rows below the CUDA scatter threshold";
+    return {};
   }
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
@@ -1969,6 +1991,22 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     }
     produced.insert(stage.value.get());
   }
+}
+
+CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {
+  // At most 512 columns, 16 registers a lane. On an RTX 3060 Ti the gradient
+  // of a [50257, 768] gather with 1024 ids took 0.42 ms as two chunks a row
+  // and 0.75 ms as three of 256, and 2^20-element tables of rows from 1024 to
+  // 262144 wide with 16 ids ran 16-26% slower in chunks of 1024 than of 256.
+  constexpr std::uint64_t max_columns = 512;
+  const auto &shape = scatter.shape;
+  const auto axis = shape.begin() + scatter.axis + 1;
+  CudaScatterChunks c{};
+  c.rows = static_cast<std::uint64_t>(element_count(std::vector<int>(shape.begin(), axis)));
+  c.width = static_cast<std::uint64_t>(element_count(std::vector<int>(axis, shape.end())));
+  c.chunks = (c.width + max_columns - 1) / max_columns;
+  c.per_lane = (c.width + c.chunks * 32 - 1) / (c.chunks * 32);
+  return c;
 }
 
 std::string schedule_name(ScheduleKind kind) {

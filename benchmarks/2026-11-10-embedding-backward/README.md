@@ -43,28 +43,51 @@ after the change C also runs it on one thread.
 ## CUDA (`--set cuda`)
 
 The same gradient on an NVIDIA GeForce RTX 3060 Ti (driver 575.57.08, CUDA
-12.9 NVRTC), with the 50257x768 GPT-2 shape added. Before is `80a25ff`, which
-is `main` at `d539ec6` plus the CPU half of #41 and so has today's CUDA path.
-After is the per-row-warp CUDA scatter. Both are Release builds with
-`INTELLECT_ENABLE_CUDA=ON`. There are three processes per build, in the order
-before, after, after, before, before, after (`cuda-runs.log`), with 7 samples
-each.
+12.9 NVRTC), with the 50257x768 GPT-2 shape added.
 
-A sample is one `run_batched_into` batch of about 20 ms, divided by its
-calls. Its GPU-event time covers both of the gradient's launches: the
-`upstream * scale` product, and the scatter. The output of each batch is
-checked bit for bit against the host direct loop, so before, after and the
-CPU agree. Nothing else was building, testing or using the GPU. The table
-gives the median of the three process medians. Baseline and Default time the
-same.
+- **Builds:** before is `80a25ff`, which is `main` at `d539ec6` plus the CPU
+  half of #41 and so has today's CUDA path. After is the CUDA scatter as
+  merged here: warps over row chunks of at most 512 columns. Both are Release
+  builds with `INTELLECT_ENABLE_CUDA=ON`.
+- **Rounds:** three processes per build, in the order before, after, after,
+  before, before, after (`cuda-runs.log`), with 7 samples each.
+- **Sample:** one `run_batched_into` batch of about 20 ms, divided by its
+  calls. Its GPU-event time covers both of the gradient's launches: the
+  `upstream * scale` product, and the scatter.
+- **Check:** the output of each batch is compared bit for bit with the host
+  direct loop.
+- **Load:** nothing else was building, testing or using the GPU.
+
+The table gives the median of the three process medians. Baseline and Default
+time the same.
 
 | Table [V, D], N ids | Before | After | Speedup | CPU direct loop, 1 thread |
 |---|---:|---:|---:|---:|
-| 2000x64, 256 | 0.0729 ms | 0.0054 ms | 13x | 0.0080 ms |
-| 8000x64, 256 | 0.2658 ms | 0.0087 ms | 31x | 0.0409 ms |
-| 8000x64, 1024 | 1.057 ms | 0.0349 ms | 30x | 0.0480 ms |
-| 50257x768, 1024 | 117.7 ms | 0.446 ms | 264x | 11.27 ms |
+| 2000x64, 256 | 0.0729 ms | 0.0056 ms | 13x | 0.0081 ms |
+| 8000x64, 256 | 0.2658 ms | 0.0083 ms | 32x | 0.0411 ms |
+| 8000x64, 1024 | 1.057 ms | 0.0298 ms | 35x | 0.0499 ms |
+| 50257x768, 1024 | 118.3 ms | 0.419 ms | 282x | 11.06 ms |
 
-At 50257x768, per-stage timing puts the scatter at 0.43 ms with 1024 ids and
-0.36 ms with one id. That is about the time today's per-element kernel takes
-to write the table, so the coalesced row copy bounds it.
+## CUDA sweep (`scatter_sweep.cpp`)
+
+The sweep times `scatter_add(expand(0), ids, values, 0)` into a table of 2^20
+elements shaped `[rows, width]`, for widths 1 to 262144 and 16, 64, 256 and
+1024 ids, on the same GPU and the after build. It uses the reviewer's ids,
+`(i * 7919) % max(1, rows / 3)`, which repeat heavily on narrow tables: at 4
+rows every id names row 0. Two more shapes are a 1-D table of 1,000,000 with
+64 ids and `[4, 65536]` with 16 ids.
+
+Each shape runs the scatter stage forced to `Scalar`, the per-element kernel
+on `main` that this PR does not change, and forced to `CudaScatter`, and also
+records which schedule the planner selects. Samples alternate the two
+variants. Each sample is a batch of about 20 ms whose output is poisoned and
+compared bit for bit with a host loop. There are three processes
+(`sweep-*.csv`, `sweep-runs.log`) of 7 samples each.
+
+`sweep-summary.md` has every row. Among the shapes that select
+`cuda_scatter`, the slowest process ratio against the scalar stage is 0.761,
+at rows of 8 with 16 ids. The shapes the planner leaves scalar are rows of 1,
+and rows of 2 to 7 with width x ids below 256; there the warps would be up to
+5.6x slower. The reviewer's worst case, 4 rows of 262144 with all 1024 ids
+naming row 0, takes 2.56 ms against 10.1 ms for the scalar stage. Before row
+chunks it took 396 ms on the RTX 5070.

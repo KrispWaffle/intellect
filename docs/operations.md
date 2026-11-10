@@ -53,10 +53,11 @@ unchanged because a sum that starts at +0 is never -0. On C, LLVM and
 assembly the gradient is a [CPU scatter](performance.md#cpu-scatters): it
 writes the +0 table, then adds each position's gradient to the row its id
 names. Its work grows with the table plus the ids times the row width, the
-cost of a plain loop. On CUDA it is a [CUDA scatter](performance.md#cuda-scatters):
-each table row has a warp that compares every id with its row once and adds
-the gradient of each position that names it, without atomics or sorting. Its
-work grows with the table plus the rows times the ids divided by 32.
+cost of a plain loop. On CUDA, rows of 8 or more, and narrower rows with
+enough ids, take a [CUDA scatter](performance.md#cuda-scatters): warps over
+each row's columns compare every id with the row once and add the gradient of
+each position that names it, without atomics or sorting. Narrower rows keep
+one thread per table element, which compares every id with its row.
 
 A gather reads its table and ids from buffers, like a matmul's operands: an
 expression in either position takes a stage of its own first, and the gather's
@@ -94,11 +95,11 @@ ids apart, so its kernel takes one extra input binding.
 
 On C, LLVM and assembly a scatter is a [CPU scatter](performance.md#cpu-scatters),
 which copies the table and then applies each id position to its row. On CUDA
-it is a [CUDA scatter](performance.md#cuda-scatters): each table row has a
-warp that copies the row and applies the positions whose id names it. On
-WebGPU each result element is computed by its own thread, which compares every
-id with its row, so a scatter there does one comparison per table element and
-id position. Every backend gives each element the same updates in the same
+it is a [CUDA scatter](performance.md#cuda-scatters) when its rows are wide
+enough: warps over each row's columns copy it and apply the positions whose id
+names it. Narrower CUDA rows, and WebGPU, compute each result element in its
+own thread, which compares every id with its row, so a scatter there does one
+comparison per table element and id position. Every backend gives each element the same updates in the same
 order, so they agree bit for bit. A scatter reads its
 table, ids and values as a gather reads its operands, so the +0 values of
 `scatter`'s table gradient take no buffer.
