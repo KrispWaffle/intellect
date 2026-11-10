@@ -258,6 +258,31 @@ void numerical_edges() {
   compare({ab, ab + c, a + (b + c)}, {}, "addition order");
 }
 
+// #60: a constant root is a stage of its own, and a gather or scatter stage
+// reads an equal broadcast constant in place instead of reading that root's
+// buffer. Constants intern by value, so the two share one node.
+void constant_roots_beside_gathers() {
+  auto ids = tensor({2}, {2, 0});
+  auto table = tensor({4, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
+  auto unused = tensor({}, {1.0f});
+  const std::vector<std::pair<TensorList, std::string>> forests{
+      {{gather(expand(tensor(1.0f), {4, 3}), ids), tensor(1.0f)},
+       "gather of a broadcast constant root"},
+      // The gather gradient scatters into a broadcast zero, and the gradient
+      // of an unused parameter is a zero constant.
+      {gradients(sum(gather(table, ids)), {table, unused}),
+       "scatter gradient beside a constant gradient"}};
+  for (const auto &[outputs, what] : forests)
+    for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      GenerateOptions options;
+      options.schedule = schedule;
+      compare(outputs, options, what);
+      options.backend = genType::CUDA;
+      check(plan_program(outputs, options).stages.size() == outputs.size(),
+            what + " plans one CUDA stage per output");
+    }
+}
+
 void copy_results() {
   auto x = tensor({2}, {3, -4});
   auto plan = plan_program({x, x * tensor(3.0f)});
@@ -402,6 +427,7 @@ int main(int argc, char **argv) {
     scheduled_forests();
     training_forest();
     numerical_edges();
+    constant_roots_beside_gathers();
     copy_results();
     forest_validation();
     metadata_only_materializations();
