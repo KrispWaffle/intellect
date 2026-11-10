@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "examples"))
+sys.path.insert(0, str(ROOT / "examples/benchmarks"))
 from adaptive_cuda_bench import AdaptiveConfig
 from cuda_noise_advisory import CudaNoiseAdvisory
 
@@ -176,7 +176,7 @@ class CudaNoiseAdvisoryTests(unittest.TestCase):
 
     def test_committed_advisory_is_reproducible(self):
         self.assertEqual(self.GENERATED.read_text(encoding="utf-8"), CudaNoiseAdvisory.render(self.document))
-        result = subprocess.run([sys.executable, str(ROOT / "examples/cuda_noise_advisory.py"), "--check"],
+        result = subprocess.run([sys.executable, str(ROOT / "examples/benchmarks/cuda_noise_advisory.py"), "--check"],
                                 capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -184,7 +184,7 @@ class CudaNoiseAdvisoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "stale.json"
             target.write_text("{}\n", encoding="utf-8")
-            result = subprocess.run([sys.executable, str(ROOT / "examples/cuda_noise_advisory.py"),
+            result = subprocess.run([sys.executable, str(ROOT / "examples/benchmarks/cuda_noise_advisory.py"),
                                      "--output", str(target), "--check"],
                                     capture_output=True, text=True, timeout=30, check=False)
             self.assertNotEqual(result.returncode, 0)

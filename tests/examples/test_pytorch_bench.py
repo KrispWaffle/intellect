@@ -275,7 +275,7 @@ class WorkerTests(unittest.TestCase):
                 self.assertEqual(len(result.stdout.splitlines()), 1)
 
     def test_driver_optional_dependency(self):
-        driver = ROOT / "examples/compare_pytorch.py"
+        driver = ROOT / "examples/benchmarks/compare_pytorch.py"
         base = [sys.executable, "-S", str(driver), "--exe", str(self.exe)]
         # -S hides site-packages even if the developer has torch installed.
         result = subprocess.run(base + ["--list"], capture_output=True, text=True, timeout=20)

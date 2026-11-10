@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "examples"))
+sys.path.insert(0, str(ROOT / "examples/benchmarks"))
 from aa_noise_advisory import AaNoiseAdvisory
 from adaptive_cuda_bench import AdaptiveConfig
 
@@ -505,7 +505,7 @@ class AaNoiseAdvisoryTests(unittest.TestCase):
                 if module.split(".")[0] in forbidden:
                     raise AssertionError(f"{name} must not import {module}")
                 return real_import(module, *args, **kwargs)
-            spec = importlib.util.spec_from_file_location(name, ROOT / "examples" / (name + ".py"))
+            spec = importlib.util.spec_from_file_location(name, ROOT / "examples/benchmarks" / (name + ".py"))
             module = importlib.util.module_from_spec(spec)
             with self.subTest(module=name), patch("builtins.__import__", side_effect=guarded_import), \
                     patch.dict(sys.modules, {name: module}):

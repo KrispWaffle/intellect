@@ -164,7 +164,7 @@ if(INTELLECT_BUILD_CLI)
     set_target_properties(intellect PROPERTIES CXX_EXTENSIONS OFF)
 endif()
 
-option(INTELLECT_BUILD_EXAMPLES "Build the programs in examples/" ${PROJECT_IS_TOP_LEVEL})
+option(INTELLECT_BUILD_EXAMPLES "Build the benchmark programs in examples/benchmarks and test the examples" ${PROJECT_IS_TOP_LEVEL})
 include(cmake/Testing.cmake)
 include(CTest)
 # The tests drive the CLI.

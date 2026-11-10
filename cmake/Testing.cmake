@@ -134,7 +134,7 @@ endfunction()
 # on PATH and checks prerequisites first. Unless COMPILE_ONLY, the test is a GPU
 # test (GPU_EXCLUSIVE passes through): it skips with 77 when the driver is
 # missing, and with INTELLECT_REQUIRE_CUDA_TESTS fails instead (--require is
-# passed to both).
+# passed to both, after ARGS so that an `intellect` run passes it to the program).
 function(intellect_add_cuda_test name target)
     cmake_parse_arguments(PARSE_ARGV 2 cuda "COMPILE_ONLY;GPU_EXCLUSIVE" "TIMEOUT;WORKING_DIRECTORY;EXPECT_OUTPUT"
         "ARGS;LABELS;PROPERTIES")
@@ -179,6 +179,6 @@ function(intellect_add_cuda_test name target)
     intellect_add_test("${name}" ${gpu} TIMEOUT "${cuda_TIMEOUT}" LABELS ${cuda_LABELS} ${directory} ${expect}
         COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tools/run_cuda_test.py"
             --bin-dir "${bin_dir}" --cache "${cache}"
-            ${mode} -- "$<TARGET_FILE:${target}>" ${required} ${cuda_ARGS}
+            ${mode} -- "$<TARGET_FILE:${target}>" ${cuda_ARGS} ${required}
         PROPERTIES ${cuda_PROPERTIES})
 endfunction()

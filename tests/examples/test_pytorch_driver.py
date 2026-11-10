@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("pytorch_comparison", ROOT / "examples/compare_pytorch.py")
+SPEC = importlib.util.spec_from_file_location("pytorch_comparison", ROOT / "examples/benchmarks/compare_pytorch.py")
 DRIVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(DRIVER)
 

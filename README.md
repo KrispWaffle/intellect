@@ -25,7 +25,7 @@ Build the CLI once, then use it to compile and run your programs:
 ```sh
 cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release --target intellect --parallel
-./build/release/intellect examples/simple.cpp
+./build/release/intellect examples/basics/simple.cpp
 # Output: 11 22 33
 ```
 
@@ -177,7 +177,7 @@ neighboring outputs of other sums of a broadcast product together in
 CUDA `Default` results, are bit-identical to `Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
 reassociate additions: results are deterministic but round differently from
-`Baseline`. [schedule.cpp](examples/schedule.cpp) times both on
+`Baseline`. [schedule.cpp](examples/basics/schedule.cpp) times both on
 a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
@@ -186,9 +186,9 @@ in `options.native`. C, `ScheduleMode::Baseline`, strict float32 behavior, and
 disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
 and needs no runtime compiler, CUDA toolkit, or GPU.
 
-[examples/execution.cpp](examples/execution.cpp) compiles once, rebinds inputs,
-and reuses output storage on either device. Build target `example_execution`,
-then run `examples/execution` from the build directory; without options it uses
+[examples/basics/execution.cpp](examples/basics/execution.cpp) compiles once, rebinds inputs,
+and reuses output storage on either device. Run
+`intellect examples/basics/execution.cpp`; without options it uses
 CUDA when available and the CPU otherwise. Add `--backend llvm`,
 `--backend asm`, or `--cuda --device 0`; LLVM needs clang. Use
 `--compiler FILE --work-root DIR` for native compiler/artifact settings, and
@@ -205,7 +205,7 @@ generators, initializers, losses, optimizers, a shuffling batch iterator
 like `torch.nn.Module` and switch dropout off with `eval()`. Dropout draws its
 masks inside the compiled kernels, so a training step refills one seed value
 instead of a mask. This trains a two-layer MLP like the one in
-[mnist.cpp](examples/mnist.cpp), on one random batch:
+[mnist.cpp](examples/training/mnist.cpp), on one random batch:
 
 ```cpp
 #include "intellect.hpp"
@@ -297,7 +297,7 @@ std::cout << generated.source;
 any scratch buffers, then output. If you call the generated function yourself,
 allocate scratch and output buffers using those bindings. See the
 [buffer allocation rules](docs/api.md#source-generation) and
-[complete C program example](examples/emit_program.cpp).
+[complete C program example](examples/codegen/emit_program.cpp).
 
 ## Visualize compilation
 
@@ -308,10 +308,10 @@ optimization rewrite, stage plan, linearized program and generated source, with
 a profiler timeline of compiles and runs:
 
 ```sh
-VIZ=1 ./build/debug/examples/spiral
+VIZ=1 intellect examples/training/spiral.cpp
 # viz: serving 26 kernels and 24080 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 
-intellect examples/program_kernel.cpp --viz
+intellect examples/basics/program_kernel.cpp --viz
 ```
 
 Click **Download** to save the viewer and trace for later, or press Ctrl+C to
@@ -321,26 +321,39 @@ same from code. See [visualizing compilation](docs/viz.md).
 
 ## Try the included examples
 
-The CLI runs any example from its source file:
+Run the examples with the CLI, from their source files. They are grouped by
+topic:
+
+- `examples/basics/`: building, running, inspecting and visualizing kernels,
+  on the CPU and with CUDA.
+- `examples/codegen/`: printing generated source and IR, and writing a
+  standalone C program.
+- `examples/training/`: models trained with gradients and `nn`, from linear
+  regression to MNIST and a small transformer.
+- `examples/webgpu/`: GPT-2 and Stable Diffusion, natively or exported to the
+  browser; see [WebGPU](docs/webgpu.md).
+- `examples/benchmarks/`: benchmark workers and their Python drivers.
 
 ```sh
 intellect list devices
 intellect run matmul
-intellect examples/basic.cpp
-intellect examples/user_kernel.cpp
-intellect emit examples/program_kernel.cpp
-intellect bench --samples 30 examples/program_kernel.cpp
-intellect inspect examples/program_kernel.cpp
-intellect emit --kernel 1 examples/program_kernel.cpp
-intellect profile examples/program_kernel.cpp
-intellect profile examples/program_kernel.cpp --viz
+intellect examples/basics/basic.cpp
+intellect examples/basics/user_kernel.cpp
+intellect emit examples/basics/program_kernel.cpp
+intellect bench --samples 30 examples/basics/program_kernel.cpp
+intellect inspect examples/basics/program_kernel.cpp
+intellect emit --kernel 1 examples/basics/program_kernel.cpp
+intellect profile examples/basics/program_kernel.cpp
+intellect profile examples/basics/program_kernel.cpp --viz
 intellect doctor
-intellect --emit cuda emit examples/user_kernel.cpp
+intellect --emit cuda emit examples/basics/user_kernel.cpp
 ```
 
 Use the executable in your build directory, or add it to PATH. C++ file
-execution uses the build-generated `intellect.toml`. The benchmark workers are
-separate programs under `build/<preset>/examples`; see [Benchmarks](docs/benchmarks.md).
+execution uses the build-generated `intellect.toml`. Arguments after the file
+go to the program, as in `intellect examples/training/mnist.cpp DIR`. The
+benchmark workers are the only examples CMake builds, as separate programs under
+`build/<preset>/examples`; see [Benchmarks](docs/benchmarks.md).
 The [CLI guide](docs/cli.md#run-programs) describes kernel files,
 argument forwarding, caching, and current limits.
 `inspect` lists compiled kernels for selection with `--kernel`. `profile` times
@@ -365,7 +378,7 @@ cmake --build --preset debug --parallel
 
 With Visual Studio, use `./build/debug/Debug/intellect.exe`.
 With other Windows generators, add `.exe`. Use `intellect emit matmul` to print
-generated C instead. The examples also build by default and require a C compiler.
+generated C instead. The benchmark workers also build by default and require a C compiler.
 Examples that are not about CUDA run on the GPU when CUDA is available and on
 the CPU otherwise, so they need no edits for your machine.
 

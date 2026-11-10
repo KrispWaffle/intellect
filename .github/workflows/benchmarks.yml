@@ -74,7 +74,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: |
-          & $env:INTELLECT_GPU_PYTHON examples/capture_cuda_bench.py `
+          & $env:INTELLECT_GPU_PYTHON examples/benchmarks/capture_cuda_bench.py `
             --build-dir build/benchmark --config Release --target cpu_schedule_bench `
             --output-dir build/benchmark-results/cpu -- `
             --backend both --cc "$env:INTELLECT_GPU_CC" --clang "$env:INTELLECT_GPU_CLANG" `
@@ -85,7 +85,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 25
         run: |
-          & $env:INTELLECT_GPU_PYTHON examples/capture_cuda_bench.py `
+          & $env:INTELLECT_GPU_PYTHON examples/benchmarks/capture_cuda_bench.py `
             --build-dir build/benchmark --config Release `
             --output-dir build/benchmark-results/cuda -- --require `
             --suite "$env:BENCH_SUITE" --samples "$env:BENCH_SAMPLES" --warmups 3 --seed 20261023 `

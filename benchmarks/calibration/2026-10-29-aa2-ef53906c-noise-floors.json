@@ -13,7 +13,7 @@
     "run_number": 2,
     "source": "2026-10-29-aa2-ef53906c-supplied-floors.txt",
     "supplied_text_sha256_utf8_lf": "306a43eec67fe75ed203441ef0f090eaba4eb9bbe885f36038aa3a7558a924d6",
-    "repository_generator": "examples/aa_noise_advisory.py",
+    "repository_generator": "examples/benchmarks/aa_noise_advisory.py",
     "cuda": {
       "balanced_ab_ba_pairs": 8,
       "included": "original pairs 1-6 plus two recovery pairs",

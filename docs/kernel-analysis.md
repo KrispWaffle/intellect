@@ -1,6 +1,6 @@
 # Kernel analysis example
 
-`examples/kernel_analysis.cpp` isolates four forward computations and the
+`examples/benchmarks/kernel_analysis.cpp` isolates four forward computations and the
 embedding from a transformer so their schedules and runtime costs are easier
 to inspect. It needs no dataset. Every execution variant checks its output against an
 independent double-precision host calculation with absolute/relative tolerance

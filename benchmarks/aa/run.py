@@ -361,7 +361,7 @@ class AaComparisons:
     def source():
         if AaComparisons._source is None:
             spec = importlib.util.spec_from_file_location(
-                "aa_noise_advisory", AaArtifacts.ROOT / "examples/aa_noise_advisory.py")
+                "aa_noise_advisory", AaArtifacts.ROOT / "examples/benchmarks/aa_noise_advisory.py")
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             AaComparisons._source = module.AaNoiseAdvisory

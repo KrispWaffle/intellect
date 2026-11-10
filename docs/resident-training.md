@@ -184,7 +184,7 @@ model the examples train.
   RMSprop's momentum buffers sum normalized steps near 10, where float32
   spacing alone exceeds `5e-7`. That is
   tighter than the `rtol=2e-4, atol=2e-6` of the `mlp` workload in
-  `examples/compare_pytorch.py`, because the observed errors were far below
+  `examples/benchmarks/compare_pytorch.py`, because the observed errors were far below
   that. The script prints the largest absolute and relative error at every
   step and the share of the bar each case uses; `--rtol`, `--atol` and
   `--loss-atol` override the bar. It exits 77 when the configured Python has no

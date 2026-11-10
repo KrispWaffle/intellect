@@ -15,7 +15,7 @@ import statistics
 
 
 class AaNoiseAdvisory:
-    ROOT = Path(__file__).resolve().parents[1]
+    ROOT = Path(__file__).resolve().parents[2]
     NAME = "2026-10-29-aa2-ef53906c"
     SOURCE = ROOT / "benchmarks/calibration" / (NAME + "-supplied-floors.txt")
     OUTPUT = SOURCE.with_name(NAME + "-noise-floors.json")
@@ -159,7 +159,7 @@ class AaNoiseAdvisory:
                 "host": "lyrica", "run_directory": "C:\\junk\\intellect-perf\\" + AaNoiseAdvisory.NAME,
                 "revision": AaNoiseAdvisory.REVISION, "date": "2026-10-29", "run_number": 2,
                 "source": AaNoiseAdvisory.SOURCE.name, "supplied_text_sha256_utf8_lf": digest,
-                "repository_generator": "examples/aa_noise_advisory.py",
+                "repository_generator": "examples/benchmarks/aa_noise_advisory.py",
                 "cuda": {"balanced_ab_ba_pairs": 8, "included": "original pairs 1-6 plus two recovery pairs",
                          "excluded": "original B7 stalled; exclude both B7 and its partner A7",
                          "each_rep_separate_process": True, "cpu_core": 2, "samples": 15,

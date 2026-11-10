@@ -59,7 +59,9 @@ developer's explicit instructions and preferences take precedence over them.
 - `src/support/`: helpers the library and the CLI share, such as the JSON
   parser (`json`) that reads safetensors headers and CLI metadata.
 - `tests/`: suites grouped by area, with shared references in `tests/support/`.
-  `examples/` contains runnable usage examples; `docs/` holds detailed contracts.
+  `examples/` contains usage examples that run through the CLI
+  (`intellect examples/basics/simple.cpp`), grouped by topic; only the workers in
+  `examples/benchmarks/` are CMake targets. `docs/` holds detailed contracts.
 
 ## Build and check
 

@@ -1,4 +1,5 @@
-# Generates the emit_program example's C program, compiles it and runs it.
+# Runs the emit_program example through INTELLECT (with --cache-dir CACHE) to
+# generate its C program, then compiles and runs that program.
 # Its stdout becomes this script's stdout for CTest to check.
 file(MAKE_DIRECTORY "${WORK_DIR}")
 set(source "${WORK_DIR}/program.c")
@@ -7,7 +8,8 @@ if(CMAKE_HOST_WIN32)
     string(APPEND program ".exe")
 endif()
 
-execute_process(COMMAND "${GENERATOR}" "${source}" RESULT_VARIABLE result)
+execute_process(COMMAND "${INTELLECT}" --cache-dir "${CACHE}" "${EXAMPLE}" "${source}"
+    RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "emit_program failed: ${result}")
 endif()
