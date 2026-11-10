@@ -19,6 +19,12 @@
 void set_cpu_threads(unsigned threads);
 unsigned cpu_threads();
 
+// $XDG_CACHE_HOME/intellect/jit (when absolute) or ~/.cache/intellect/jit,
+// ~/Library/Caches/intellect/jit on macOS, %LOCALAPPDATA%\intellect\cache\jit
+// on Windows. Empty when the variable it needs is unset, which disables the
+// cache. See JitOptions::compile_cache_directory.
+std::filesystem::path default_jit_cache_directory();
+
 struct JitOptions {
   // Executable path or name, not a shell command. Empty uses the configured
   // INTELLECT_JIT_CLANG (LLVM) or INTELLECT_JIT_CC (C/ASM), then searches PATH.
@@ -26,6 +32,13 @@ struct JitOptions {
   std::filesystem::path work_root; // empty => current_path()/".intellect-jit"
   std::chrono::milliseconds compile_timeout{60000};
   bool keep_artifacts = false;
+  // Modules built before, by any process, keyed by the compiler (its path and
+  // its file's path, size and modification time), its arguments and every
+  // source byte. A hit
+  // copies the module into the work directory instead of starting the
+  // compiler. Empty disables the cache; cache errors never fail a build.
+  // Anyone who can write this directory can run code in this process.
+  std::filesystem::path compile_cache_directory = default_jit_cache_directory();
 };
 
 // Compiles and loads a native module in an owned directory below work_root.

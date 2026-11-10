@@ -100,7 +100,8 @@ with status 1 if any attempted probe fails or none passes, and 0 otherwise.
 An unavailable optional backend alone does not fail the command. Both flags work
 before or after `devices` and apply only to this subject.
 Native probes use files in the system temporary directory and remove them after
-the check. CUDA probes may populate the driver cache.
+the check. They always run the compiler and never read or fill the JIT
+[module cache](api.md#module-cache). CUDA probes may populate the driver cache.
 
 Trace inspection accepts raw JSON or the self-contained HTML saved with
 **Download** or `VIZ_PATH`. It needs neither the original source nor a working
@@ -393,6 +394,11 @@ same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
 `0` turns the limit off), each new build also removes the least recently used
 programs. `intellect cache clean` removes every cached program; `--cache-dir DIR`
 selects the cache to clean. Programs that are running stay until a later run.
+
+The JIT's [module cache](api.md#module-cache) is the `jit` directory in the
+default cache directory, whatever `--cache-dir` says. `intellect list cache`
+does not show it and `intellect cache clean` leaves it; delete the directory to
+clear it.
 
 ### Checking the setup
 

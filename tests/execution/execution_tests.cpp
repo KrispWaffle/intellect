@@ -325,6 +325,7 @@ void invalid() {
     {"compile_timeout", [](auto &o) { o.native.compile_timeout = 1000ms; }},
     {"zero compile_timeout", [](auto &o) { o.native.compile_timeout = 0ms; }},
     {"keep_artifacts", [](auto &o) { o.native.keep_artifacts = true; }},
+    {"compile_cache_directory", [](auto &o) { o.native.compile_cache_directory = config.root / "cache"; }},
   };
   auto c_kernel = generate(graph);
   auto cuda_kernel = generate(graph, gen(Backend::CUDA));

@@ -7,10 +7,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -248,6 +252,200 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   set_cpu_threads(0);
   fs::remove(log);
 }
+
+std::vector<fs::path> records(const fs::path &cache) {
+  std::vector<fs::path> found;
+  for (const auto &e : fs::directory_iterator(cache))
+    if (e.is_regular_file() && e.path().filename().string().size() == 64) found.push_back(e.path());
+  return found;
+}
+std::string read_bytes(const fs::path &p) {
+  std::ifstream in(p, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), {}};
+}
+void write_bytes(const fs::path &p, const std::string &bytes) {
+  std::ofstream(p, std::ios::binary) << bytes;
+}
+bool has_file(const fs::path &dir, const std::string &stem) {
+  for (const auto &e : fs::directory_iterator(dir))
+    if (e.path().stem() == stem) return true;
+  return false;
+}
+fs::path only_directory(const fs::path &root) {
+  check(entries(root) == 1, "one kept work directory");
+  return fs::directory_iterator(root)->path();
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+void default_cache_directory() {
+  auto saved = [](const char *name) -> std::optional<std::string> {
+    const char *value = std::getenv(name);
+    return value ? std::optional<std::string>(value) : std::nullopt;
+  };
+  const auto xdg = saved("XDG_CACHE_HOME"), home = saved("HOME");
+  setenv("HOME", "/home/someone", 1);
+  setenv("XDG_CACHE_HOME", "/var/cache/someone", 1);
+  check(JitOptions{}.compile_cache_directory == "/var/cache/someone/intellect/jit",
+        "the default cache follows an absolute XDG_CACHE_HOME");
+  setenv("XDG_CACHE_HOME", "relative", 1);
+  check(default_jit_cache_directory() == "/home/someone/.cache/intellect/jit",
+        "a relative XDG_CACHE_HOME falls back to HOME");
+  unsetenv("XDG_CACHE_HOME");
+  unsetenv("HOME");
+  check(JitOptions{}.compile_cache_directory.empty(), "no cache directory disables the default cache");
+  if (xdg) setenv("XDG_CACHE_HOME", xdg->c_str(), 1);
+  if (home) setenv("HOME", home->c_str(), 1);
+}
+#endif
+
+void compile_cache(JitOptions opts, const fs::path &root, const fs::path &sleeper) {
+  opts.compile_cache_directory = root / "compile cache & ; $()";
+  const auto &cache = opts.compile_cache_directory;
+  fs::remove_all(cache);
+  auto keep = opts; keep.keep_artifacts = true;
+  auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+  plus.cpu_stages.clear();
+  auto minus = plus;
+  minus.source = "void " + minus.kernel_name +
+                 "(float *a, float *out) { for (int i = 0; i < 3; ++i) out[i] = a[i] - 2.0f; }";
+
+  equal(run_poisoned(JitKernel::compile(plus, opts), "plus on a miss"), {3, 4, 5});
+  auto stored = records(cache);
+  check(stored.size() == 1, "a miss stores one record");
+  const auto plus_record = stored[0];
+  equal(run_poisoned(JitKernel::compile(minus, opts), "minus on a miss"), {-1, 0, 1});
+  stored = records(cache);
+  check(stored.size() == 2, "another source stores another record");
+  const auto minus_record = stored[0] == plus_record ? stored[1] : stored[0];
+
+  fs::copy_file(minus_record, plus_record, fs::copy_options::overwrite_existing);
+  equal(run_poisoned(JitKernel::compile(plus, keep), "plus from minus's record"), {-1, 0, 1});
+  const auto kept = only_directory(opts.work_root);
+  check(read_bytes(kept / "kernel.c") == plus.source, "a hit writes the kernel source");
+  check(fs::exists(kept / "entry.c") && has_file(kept, "module"), "a hit writes the entry and the module");
+  check(!fs::exists(kept / "compiler.log"), "a hit starts no compiler");
+  fs::remove_all(kept);
+  equal(run_poisoned(JitKernel::compile(plus, opts), "plus hit without keep_artifacts"), {-1, 0, 1});
+  check(entries(opts.work_root) == 0, "a hit's work directory is removed on unload");
+
+  fs::remove(plus_record);
+  equal(run_poisoned(JitKernel::compile(plus, opts), "plus rebuilt"), {3, 4, 5});
+  const auto good = read_bytes(plus_record);
+  const auto header = good.find('\n', good.find('\n') + 1) + 1;
+  const auto other = read_bytes(minus_record);
+  const std::pair<const char *, std::string> damaged[] = {
+      {"a truncated record", good.substr(0, good.size() / 2)},
+      {"an empty record", ""},
+      {"a record whose digest does not match", good.substr(0, header) + other.substr(header)},
+  };
+  for (const auto &[what, damage] : damaged) {
+    write_bytes(plus_record, damage);
+    equal(run_poisoned(JitKernel::compile(plus, opts), what), {3, 4, 5});
+    check(fs::exists(plus_record) && read_bytes(plus_record) != damage, std::string(what) + " is replaced");
+  }
+  fs::remove(plus_record);
+  fs::create_directories(plus_record / "occupied");
+  equal(run_poisoned(JitKernel::compile(plus, opts), "a directory at the record"), {3, 4, 5});
+  for (const auto &e : fs::directory_iterator(cache))
+    check(!e.path().filename().string().starts_with(".tmp-"), "a dropped store leaves no temporary file");
+  fs::remove_all(plus_record);
+  equal(run_poisoned(JitKernel::compile(plus, opts), "plus stored again"), {3, 4, 5});
+
+  auto slow = opts;
+  slow.compiler = root / ("cache " + sleeper.filename().string());
+  fs::copy_file(sleeper, slow.compiler, fs::copy_options::overwrite_existing);
+  slow.compile_timeout = std::chrono::milliseconds(200);
+  rejects([&] { JitKernel::compile(plus, slow); }, "another compiler misses the record");
+  fs::remove(slow.compiler);
+#ifndef _WIN32
+  auto alias = opts;
+  alias.compiler = root / "cache compiler alias";
+  fs::remove(alias.compiler);
+  fs::create_symlink(fs::canonical(opts.compiler), alias.compiler);
+  const auto before = records(cache).size();
+  equal(run_poisoned(JitKernel::compile(plus, alias), "plus through a compiler alias"), {3, 4, 5});
+  check(records(cache).size() == before + 1, "a compiler alias has its own record");
+  fs::remove(alias.compiler);
+#endif
+
+  const auto coefficient_h = root / "cache coefficient.h";
+  auto included = plus;
+  included.source = "#include \"" + coefficient_h.generic_string() + "\"\nvoid " + included.kernel_name +
+                    "(float *a, float *out) { for (int i = 0; i < 3; ++i) out[i] = a[i] + COEFFICIENT; }";
+  const auto stored_before = records(cache).size();
+  for (const auto &[coefficient, expected] :
+       {std::pair<const char *, std::vector<float>>{"2.0f", {3, 4, 5}}, {"5.0f", {6, 7, 8}}}) {
+    write_bytes(coefficient_h, std::string("#define COEFFICIENT ") + coefficient + "\n");
+    equal(run_poisoned(JitKernel::compile(included, opts), "a source that includes a header"), expected);
+  }
+  check(records(cache).size() == stored_before, "a source that includes a file is not cached");
+  fs::remove(coefficient_h);
+
+  auto off = keep; off.compile_cache_directory.clear();
+  for (int build = 0; build < 2; ++build) {
+    equal(run_poisoned(JitKernel::compile(plus, off), "plus without the cache"), {3, 4, 5});
+    const auto compiled = only_directory(opts.work_root);
+    check(fs::exists(compiled / "compiler.log"), "an empty compile_cache_directory always compiles");
+    fs::remove_all(compiled);
+  }
+
+  auto times = generate(tensor({3}, {1, 2, 3}) * tensor(3.0f));
+  auto shared = opts; shared.compile_cache_directory = root / "shared compile cache";
+  fs::remove_all(shared.compile_cache_directory);
+  std::vector<std::vector<float>> results(8);
+  std::vector<std::exception_ptr> errors(8);
+  {
+    std::vector<std::jthread> builders;
+    for (size_t i = 0; i < results.size(); ++i)
+      builders.emplace_back([&, i] {
+        try { results[i] = JitKernel::compile(times, shared).run(); }
+        catch (...) { errors[i] = std::current_exception(); }
+      });
+  }
+  for (size_t i = 0; i < results.size(); ++i) {
+    if (errors[i]) std::rethrow_exception(errors[i]);
+    equal(results[i], {3, 6, 9});
+  }
+  check(records(shared.compile_cache_directory).size() == 1, "concurrent builds of one source store one record");
+  check(entries(shared.compile_cache_directory) == 1, "concurrent stores leave no temporary file");
+  fs::remove_all(shared.compile_cache_directory);
+
+#ifndef _WIN32
+  auto trimmed = opts; trimmed.compile_cache_directory = root / "trimmed compile cache";
+  const auto &dir = trimmed.compile_cache_directory;
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto now = fs::file_time_type::clock::now();
+  auto old_file = [&](const fs::path &p, std::uintmax_t size, int hours) {
+    write_bytes(p, "");
+    fs::resize_file(p, size);
+    fs::last_write_time(p, now - std::chrono::hours(hours));
+  };
+  std::vector<fs::path> big;
+  for (int i = 0; i < 5; ++i) {
+    big.push_back(dir / (std::string(63, '0') + char('a' + i)));
+    old_file(big.back(), std::uintmax_t{150} << 20, 5 - i);
+  }
+  old_file(dir / "unrelated.bin", std::uintmax_t{600} << 20, 9);
+  old_file(dir / ".tmp-crashed", 0, 2);
+  old_file(dir / ".tmp-writing", 0, 0);
+  fs::copy_file(plus_record, dir / plus_record.filename());
+  fs::last_write_time(dir / plus_record.filename(), now - std::chrono::hours(10));
+  equal(run_poisoned(JitKernel::compile(plus, trimmed), "plus hit before trimming"), {3, 4, 5});
+  equal(run_poisoned(JitKernel::compile(times, trimmed), "a store that trims"), {3, 6, 9});
+  check(!fs::exists(big[0]) && !fs::exists(big[1]), "trimming removes the least recently used records");
+  check(fs::exists(big[2]) && fs::exists(big[3]) && fs::exists(big[4]), "trimming stops within the limit");
+  check(fs::exists(dir / plus_record.filename()), "a hit marks its record used");
+  std::uintmax_t total = 0;
+  for (const auto &r : records(dir)) total += fs::file_size(r);
+  check(records(dir).size() == 5 && total <= std::uintmax_t{512} << 20, "records total at most 512 MiB");
+  check(fs::exists(dir / "unrelated.bin"), "trimming keeps files that are not records");
+  check(!fs::exists(dir / ".tmp-crashed") && fs::exists(dir / ".tmp-writing"),
+        "trimming removes only stale temporary files");
+  fs::remove_all(dir);
+#endif
+  fs::remove_all(cache);
+}
 }
 
 int main(int argc, char **argv) {
@@ -270,6 +468,7 @@ int main(int argc, char **argv) {
     check(!root.empty() && !cc.empty() && !sleeper.empty(), "required test arguments");
     root=fs::absolute(root); fs::create_directories(root);
     JitOptions opts; opts.compiler=cc; opts.work_root=root / "native tests & shell ; $()";
+    opts.compile_cache_directory.clear();
     fs::create_directories(opts.work_root);
     check(entries(opts.work_root)==0, "work root initially clean");
     backend(genType::C, opts);
@@ -427,6 +626,12 @@ int main(int argc, char **argv) {
     check(entries(opts.work_root)==1,"keep successful artifacts");
     rejects([&]{ JitKernel::compile(bad,keep); },"keep failed compilation");
     check(entries(opts.work_root)==2,"keep failure artifacts");
+    fs::remove_all(opts.work_root);
+    fs::create_directories(opts.work_root);
+#if !defined(_WIN32) && !defined(__APPLE__)
+    default_cache_directory();
+#endif
+    compile_cache(opts, root, sleeper);
     fs::remove_all(opts.work_root);
     std::cout << "JIT: " << checks << " checks passed\n";
     return 0;

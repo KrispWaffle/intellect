@@ -109,7 +109,9 @@ configuration time with `-DINTELLECT_JIT_CC=/path/to/gcc`.
 
 The JIT writes temporary files under `.intellect-jit` in the current working
 directory and removes them when the kernel is destroyed. Set
-`options.native.work_root` to use another writable directory.
+`options.native.work_root` to use another writable directory. Built modules
+are cached in your user cache directory, so running the same program again
+skips the compiler; see the [module cache](api.md#module-cache).
 
 ## Embed the library in CMake
 
