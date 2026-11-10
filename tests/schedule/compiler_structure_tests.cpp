@@ -144,6 +144,55 @@ int main() {
               context + ": mask input bytes exceed the index-vector budget");
       }
     }
+    // Embedding backward (#41): on CPU backends a scatter applies each id to
+    // its row, so the C work estimate grows with V*D + N*D. The scalar form
+    // compares every id with every table element, V*D*N. CUDA keeps that
+    // form and rejects the CPU one.
+    {
+      constexpr int V = 2000, D = 64, N = 256;
+      auto table = input({V, D});
+      const auto grad = gradients(sum(gather(table, input({N})) * input({N, D})), {table})[0];
+      const double budget = 16.0 * (double(V) * D + double(N) * D);
+      auto work = [](const CCode &code) {
+        double total = 0;
+        for (const auto &stage : code.stages) total += stage.work;
+        return total;
+      };
+      for (auto backend : {genType::C, genType::ASM, genType::LLVM, genType::CUDA}) {
+        for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+          GenerateOptions options{backend};
+          options.schedule = schedule;
+          const auto generated = generate(grad, options);
+          const std::string context = "embedding backward backend=" +
+              std::to_string(static_cast<int>(backend)) + " schedule=" +
+              std::to_string(static_cast<int>(schedule));
+          const auto expected = backend == genType::CUDA ? ScheduleKind::Scalar : ScheduleKind::CpuScatter;
+          size_t scatters = 0;
+          for (const auto &stage : generated.plan.stages)
+            if (stage.compute && stage.compute->op == Op::SCATTER_ADD) {
+              ++scatters;
+              check(stage.schedule.kind == expected, context + ": scatter schedule");
+            }
+          check(scatters == 1, context + ": one scatter stage");
+          if (backend == genType::C)
+            check(work(generate_c(generated.plan, "k")) <= budget, context + ": scatter work exceeds V*D + N*D budget");
+        }
+      }
+      // Negative controls: the scalar form exceeds the budget, and GPU
+      // backends reject a forced CPU scatter.
+      auto scalar = generate(grad, GenerateOptions{genType::C}).plan;
+      for (auto &stage : scalar.stages) stage.schedule = {};
+      check(work(generate_c(scalar, "k")) > budget, "embedding backward: scalar scatter exceeds the budget");
+      for (auto backend : {genType::CUDA, genType::WGSL}) {
+        auto forced = scalar;
+        for (auto &stage : forced.stages)
+          if (stage.compute && stage.compute->op == Op::SCATTER_ADD) stage.schedule = {ScheduleKind::CpuScatter};
+        const auto message = rejects_exactly<std::invalid_argument>(
+            [&] { validate_plan(forced, backend); }, "GPU backend rejects a CPU scatter");
+        check(message.find("CPU scatter needs the C, LLVM or assembly backend") != std::string::npos,
+              "CPU scatter rejection names the backends: " + message);
+      }
+    }
     // Check that the budgets actually reject both kinds of regression.
     auto kernel = generate(cases[2].build());
     auto extra_stage = kernel;

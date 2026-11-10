@@ -37,9 +37,14 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // its own accumulator in the scalar order, so they share every read that does
 // not depend on that axis. Its stage runs numel / output_block iterations;
 // see StageDescriptor.
+// CpuScatter runs a C, LLVM or assembly SCATTER or SCATTER_ADD by id position
+// instead of by output element: each iteration copies one slice of the table
+// along the axes before the scatter axis, then applies the ids to it in
+// ascending order. Every element sees the scalar schedule's sequence of
+// updates, so results match it bit for bit; see Linearizer::emit_scatter_stage.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
                           CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
-                          CpuSplitSum, CpuOutputLanes };
+                          CpuSplitSum, CpuOutputLanes, CpuScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {

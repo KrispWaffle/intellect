@@ -42,7 +42,9 @@ plan. `reuse_scratch` separately permits verified lifetime sharing. The schedule
 modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
-  scalar. Its only fusion is the [reduction prologue](#reduction-prologues): a
+  scalar except C, LLVM and assembly [scatters](#cpu-scatters), whose results
+  match the scalar form bit for bit. Its only fusion is the
+  [reduction prologue](#reduction-prologues): a
   reduction evaluates its single-consumer elementwise input in its own loop.
   This is the public default.
 - `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
@@ -141,7 +143,8 @@ why a stage is scalar:
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
 | `scalar elementwise or reduction stage` | not a matmul stage |
-| `scalar gather or scatter stage` | a gather, a scatter or a gather's table gradient |
+| `scalar gather or scatter stage` | a gather, or a CUDA or WebGPU scatter or gather's table gradient |
+| `CPU scatter by id position` | a C, LLVM or assembly [scatter](#cpu-scatters) or gather's table gradient, in every mode |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -1068,11 +1071,48 @@ The stage's C function still runs any `[begin, end)` of its iterations: each
 loop runs only the blocks of its parent's block that meet the range. Index math
 is integer only, so results keep their bits.
 
+## CPU scatters
+
+In every mode, an unfused, nonempty `scatter` or `scatter_add` stage on C,
+LLVM or assembly, including the table gradient of `gather`, gets the
+`CpuScatter` schedule (`cpu_scatter`). The scalar form computes each table
+element on its own and compares every id with that element's row, so an
+embedding gradient with V rows of width D and N ids costs V * D * N steps.
+`CpuScatter` iterates over the table's slices along the axes before the
+scatter axis, so an axis-0 scatter has one slice and one iteration. Each
+iteration copies its slice of the table, then visits the id positions in
+ascending order. Each position checks its id as `gather` does, then rewrites
+every element of the named row with `element + value` (or `value` for
+`scatter`). An id that names no row writes row 0's own bits back. Every
+element therefore starts from the table's bits and gets the same updates in
+the same order as in the scalar form, so the results match bit for bit, NaN
+payloads and `-0` included. The work is V * D + N * D.
+
+On an Intel Core i7-12700 with GCC 13.3 for C and clang 18.1 for LLVM, the
+gradient of `sum(gather(table, ids) * scale)` for an `[8000, 64]` table and
+1024 ids went from 224 ms to 0.088 ms on C and from 248 ms to 0.064 ms on
+LLVM, on one thread. A loop that zeroes the table and adds each row takes 0.050
+ms. With 20 threads the scalar C form took 23.8 ms. Other shapes and the
+method are in
+[`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+
+An iteration reads and rewrites only its own slice of the stage's output. The
+IR verifier checks this: such an access must follow the loop that copied the
+slice, and its index must be the slice's start plus an offset that stays
+inside the slice. The C runtime can therefore split iterations across
+[threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
+it has one slice. A scatter of a few rows into a large table copies the table
+on one thread, where the scalar form split its work across threads. CUDA and WebGPU
+keep the scalar form, one thread per table element, and reject `CpuScatter`.
+Forcing `Scalar` on a C, LLVM or assembly plan gives the per-element form
+back.
+
 ## CPU threads
 
 A C kernel runs its stages in order, and a stage with enough work splits its
 iterations across threads ([API](api.md#cpu-threads)). An iteration writes one
-output, or one per lane of a stage in [output lanes](#cpu-output-lanes). Each range calls the
+output, one per lane of a stage in [output lanes](#cpu-output-lanes), or one
+slice of a [CPU scatter](#cpu-scatters). Each range calls the
 stage's generated function with its own `begin` and `end`. Plans, schedules
 and each output's arithmetic do not change, so every schedule keeps its bits.
 LLVM and assembly kernels run whole on the calling thread.

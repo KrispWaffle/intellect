@@ -18,7 +18,9 @@ struct StageDescriptor {
   // row-major position p in the nest when there is one lane, else lane l at
   // (p / stride) * stride * lanes + l * stride + p % stride, where stride is
   // the CpuOutputLanes lane axis's stride. Only CPU stages have more than one
-  // loop.
+  // loop. A CpuScatter stage instead has one LOOP whose iteration o stores
+  // its slice [o * S, (o + 1) * S), S = output_numel / iterations, from an
+  // inner loop nest, then reads and rewrites elements of that slice.
   std::vector<IOpPtr> loops;
   size_t destination_buffer;
   size_t output_numel;
@@ -149,6 +151,9 @@ private:
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
+  void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);
+  void finish_stage(std::vector<IOpPtr> loops, const IOpPtr &global, int numel, int iterations,
+                    size_t begin);
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);

@@ -137,13 +137,15 @@ std::vector<ParallelCase> parallel_cases() {
                      host_gather(table, ids, 0)});
   }
   {
-    HostTensor table{{300, 32}, std::vector<float>(300 * 32, 0.0f)}, ids{{400}, {}},
-        values{{400, 32}, pattern(400 * 32, 43)};
+    // A CPU scatter runs one iteration per slice before its axis, so the
+    // ranges rewrite disjoint slices of the output.
+    HostTensor table{{16, 300, 32}, pattern(16 * 300 * 32, 61)}, ids{{400}, {}},
+        values{{16, 400, 32}, pattern(16 * 400 * 32, 43)};
     for (int i = 0; i < 400; ++i) ids.values.push_back(float((i * 7) % 300));
     cases.push_back({"scatter_add",
                      scatter_add(tensor(table.shape, table.values), tensor(ids.shape, ids.values),
-                                 tensor(values.shape, values.values)),
-                     host_scatter(table, ids, values, 0, true)});
+                                 tensor(values.shape, values.values), 1),
+                     host_scatter(table, ids, values, 1, true)});
   }
   {
     // Default computes 8 neighbouring outputs per iteration of the sum, so its

@@ -873,6 +873,70 @@ IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   return read_acc(acc);
 }
 
+// A CpuScatter stage: one LOOP over the table's slices along the axes before
+// axis. Each iteration copies its slice of the table to global, then walks the
+// id positions in ascending order and rewrites the row each id names with
+// acc + value (SCATTER_ADD) or value (SCATTER), where acc is the element as
+// global holds it. An id that names no row rewrites row 0 with its own bits.
+// So each element gets emit_scatter's updates in emit_scatter's order, and
+// only reads and writes its own iteration's slice.
+void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global) {
+  const IOpPtr &node = plan.compute;
+  const IOpPtr &ids = node->src[0], &values = node->src[1], &table = node->src[2];
+  const int axis = node->axis, rows = node->shape[axis];
+  const int numel = checked_numel(node->shape), count = checked_numel(ids->shape);
+  int outer = 1;
+  for (int d = 0; d < axis; d++)
+    outer *= node->shape[d];
+  const int slice = numel / outer, inner = slice / rows;
+  size_t begin = iops.size();
+  const int o = open_nest(outer);
+  const IOpPtr loop = vars[o].nest[0];
+  while (iops[begin] != loop)
+    begin++;
+  const Index slice_start = times(digit(o, 1, outer), slice);
+  const int t = open_nest(slice);
+  const IOpPtr copy_at = lower(add(slice_start, digit(t, 1, slice)));
+  const IOpPtr element = read(table, copy_at);
+  auto copy = emit(Op::STORE, Dtype::FLOAT);
+  copy->src = {global, copy_at, element};
+  close_nest(t);
+  if (count > 0) {
+    const int p = open_nest(count);
+    const Index position = digit(p, 1, count);
+    const IOpPtr id = read(ids, lower(position));
+    auto row = emit(Op::INDEX, Dtype::INT, rows);
+    row->src = {id};
+    auto round_trip = emit(Op::ITOF, Dtype::FLOAT);
+    round_trip->src = {row};
+    auto valid = emit(Op::CMPEQ, Dtype::FLOAT);
+    valid->src = {round_trip, id};
+    const Index row_start = add(slice_start, times(opaque(row, rows), inner));
+    const Index value_start =
+        add(times(digit(o, 1, outer), static_cast<long long>(count) * inner),
+            times(position, inner));
+    const int i = open_nest(inner);
+    const Index step = digit(i, 1, inner);
+    const IOpPtr at = lower(add(row_start, step));
+    auto current = emit(Op::LOAD, Dtype::FLOAT);
+    current->src = {global, at};
+    IOpPtr update = read(values, lower(add(value_start, step)));
+    if (node->op == Op::SCATTER_ADD) {
+      auto sum = emit(Op::ADD, Dtype::FLOAT);
+      sum->src = {current, update};
+      update = sum;
+    }
+    auto next = emit(Op::WHERE, Dtype::FLOAT);
+    next->src = {valid, update, current};
+    auto write = emit(Op::STORE, Dtype::FLOAT);
+    write->src = {global, at, next};
+    close_nest(i);
+    close_nest(p);
+  }
+  close_nest(o);
+  finish_stage({loop}, global, numel, outer, begin);
+}
+
 // Writes every element of node's result to global; nothing for empty results.
 // With lanes (CpuOutputLanes), the stage runs numel / lanes iterations, each
 // writing lanes outputs a lane-axis stride apart. Each output has a context of
@@ -886,6 +950,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   vars.clear();
   next_ordinal = 0;
   const auto &schedule = plan.schedule;
+  if (schedule.kind == ScheduleKind::CpuScatter)
+    return emit_scatter_stage(plan, global);
   const int lanes = schedule.kind == ScheduleKind::CpuOutputLanes ? schedule.output_block : 1;
   int stride = 1;
   if (lanes > 1)
@@ -996,8 +1062,15 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     close_nest(inside);
   if (outside >= 0)
     close_nest(outside);
+  finish_stage(std::move(loops), global, numel, numel / lanes, begin);
+}
+
+// Records the stage that iops[begin, end) holds. Its own destination, which a
+// CPU scatter reads back, is not one of the buffers it reads.
+void Linearizer::finish_stage(std::vector<IOpPtr> loops, const IOpPtr &global, int numel,
+                              int iterations, size_t begin) {
   StageDescriptor stage{loops,          static_cast<size_t>(std::get<int>(global->arg)),
-                        static_cast<size_t>(numel), static_cast<size_t>(numel / lanes),
+                        static_cast<size_t>(numel), static_cast<size_t>(iterations),
                         begin,          iops.size(), {}, {}};
   std::unordered_set<IOp *> dependencies;
   std::unordered_set<size_t> reads;
@@ -1007,7 +1080,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       if (s->id < loops[0]->id && dependencies.insert(s.get()).second)
         stage.external_dependencies.push_back(s);
     }
-    if (iops[i]->op == Op::LOAD)
+    if (iops[i]->op == Op::LOAD && iops[i]->src[0] != global)
       reads.insert(static_cast<size_t>(std::get<int>(iops[i]->src[0]->arg)));
   }
   std::sort(stage.external_dependencies.begin(), stage.external_dependencies.end(),

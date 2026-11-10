@@ -1133,11 +1133,24 @@ StageSchedule cuda_tile(std::uint64_t batches, std::uint64_t m, std::uint64_t n,
   return {ScheduleKind::CudaMatmul, 16, 16, 16};
 }
 
+// An unfused scatter with a nonempty result, lowered for a CPU backend.
+bool is_cpu_scatter_stage(const StagePlan &stage, genType backend) {
+  return (backend == genType::C || backend == genType::LLVM || backend == genType::ASM) &&
+         stage.compute && stage.compute == stage.value &&
+         (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
+         checked_numel(stage.value->shape) > 0;
+}
+
 // `transposed` says the stage's matmul reads a transposed view in place.
 StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleMode mode,
                                bool transposed,
                                const std::unordered_set<const IOp *> &materialized,
                                std::string &reason) {
+  // Matches the scalar schedule bit for bit, so Baseline takes it too.
+  if (is_cpu_scatter_stage(stage, backend)) {
+    reason = "CPU scatter by id position";
+    return {ScheduleKind::CpuScatter};
+  }
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
     return {};
@@ -1256,6 +1269,17 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
 void validate_schedule(const StagePlan &stage, genType backend) {
   if (stage.schedule.lane_axis && stage.schedule.kind != ScheduleKind::CpuOutputLanes)
     throw std::invalid_argument("only CPU output lanes have a lane axis");
+  if (stage.schedule.kind == ScheduleKind::CpuScatter) {
+    const auto &s = stage.schedule;
+    if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
+      throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
+    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk ||
+        s.reduction_blocks)
+      throw std::invalid_argument("CPU scatter schedule must have zero tile, block and chunk fields");
+    if (!is_cpu_scatter_stage(stage, backend))
+      throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
+    return;
+  }
   if (stage.schedule.kind == ScheduleKind::WgslTreeReduction) {
     const auto &s = stage.schedule;
     if (backend != genType::WGSL)
@@ -1950,6 +1974,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cpu_split_sum";
   case ScheduleKind::CpuOutputLanes:
     return "cpu_output_lanes";
+  case ScheduleKind::CpuScatter:
+    return "cpu_scatter";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }

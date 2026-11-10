@@ -1963,6 +1963,73 @@ static void test_output_lanes() {
                "lanes: C rejects stage_specs that count outputs as iterations");
 }
 
+// A CPU scatter stage (#41) runs one iteration per slice before the scatter
+// axis: it copies the slice, then rewrites the rows its ids name. The verifier
+// lets it read and rewrite its destination only inside the slice the
+// iteration has written.
+static void test_cpu_scatter() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  HostTensor table{{3, 5, 2}, {}}, values{{3, 6, 2}, {}};
+  for (int i = 0; i < 30; i++)
+    table.values.push_back(i % 7 == 3 ? -0.0f : static_cast<float>(i) - 9.5f);
+  for (int i = 0; i < 36; i++)
+    values.values.push_back(i == 7 ? nan : i % 5 == 2 ? -0.0f : 0.25f * static_cast<float>(i - 11));
+  HostTensor ids{{6}, {4.0f, 1.0f, 4.0f, -1.0f, 2.5f, 0.0f}};
+  auto expected = host_scatter(table, ids, values, 1, true);
+  auto out = scatter_add(array(table.shape, table.values), array(ids.shape, ids.values),
+                         array(values.shape, values.values), 1);
+  ComputationGraph cg;
+  auto plan = plan_stages(cg.lower(out), genType::C);
+  check(plan.stages.size() == 1 && plan.stages[0].schedule.kind == ScheduleKind::CpuScatter,
+        "cpu scatter: Baseline C plan takes a CPU scatter");
+  auto per_element = plan;
+  per_element.stages[0].schedule = {};
+  Linearizer scalar;
+  scalar.linearize(per_element, true);
+  Linearizer lin;
+  lin.linearize(plan, true);
+  const auto &stage = lin.stage_specs.at(0);
+  check(stage.loops.size() == 1 && stage.iterations == 3 && stage.output_numel == 30 &&
+            stage.read_buffers == std::vector<size_t>{0, 1, 2},
+        "cpu scatter: three slice iterations that read only the inputs");
+  const auto got = interpret(lin, expected.values.size());
+  const auto want = interpret(scalar, expected.values.size());
+  for (size_t i = 0; i < got.size(); i++) {
+    check(host_matches(got[i], expected.values[i], 0.0f), "cpu scatter: value " + std::to_string(i));
+    check(float_bits(got[i]) == float_bits(want[i]), "cpu scatter: per-element bits " + std::to_string(i));
+  }
+  validate_stages(lin, "k");
+  CodegenC().generate(lin, "k");
+  CodegenLLVM().generate(lin, "k");
+  CodegenX86().generate(lin, "k");
+
+  // STORE 0 copies the slice; LOAD 2 reads it back, LOAD 3 reads the values
+  // and STORE 1 rewrites the row.
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a row index past the slice", [](Linearizer &l) { find_op(l, Op::INDEX)->arg = 6; }},
+    {"a read of the destination before the copy", [](Linearizer &l) {
+       find_op(l, Op::LOAD)->src[0] = find_op(l, Op::STORE)->src[0];
+     }},
+    {"a rewrite at the values' index, which spans other slices", [](Linearizer &l) {
+       find_op(l, Op::STORE, 1)->src[1] = find_op(l, Op::LOAD, 3)->src[1];
+     }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    Linearizer bad;
+    bad.linearize(plan, true);
+    mutate(bad);
+    expect_throw([&] { validate_kernel(bad, "k"); }, std::string("cpu scatter: verifier rejects ") + name);
+  }
+  Linearizer two_loops;
+  two_loops.linearize(plan, true);
+  auto &copy_nest = two_loops.stage_specs[0];
+  copy_nest.loops.push_back(find_op(two_loops, Op::LOOP, 1));
+  copy_nest.iterations = 30;
+  expect_throw([&] { CodegenC().generate(two_loops, "k"); },
+               "cpu scatter: C rejects a rewriting stage split over two loops");
+}
+
 static void test_pad_bounds() {
   const int n = (1 << 24) + 1;
   auto out = slice(pad(expand(tensor(1.0f), {n}), {{0, 2}}, -1.0f), 0, n - 2, n + 2);
@@ -2000,7 +2067,7 @@ static bool strict_llvm_arithmetic(const std::string &src) {
 // and lanes change it without relaxed arithmetic, and their scalar lowering still matches the
 // reference.
 static void test_cpu_schedules() {
-  size_t blocked = 0, laned = 0;
+  size_t blocked = 0, laned = 0, scattered = 0;
   for (const auto &c : all_numeric_cases()) {
     auto expected = c.ref(c.inputs);
     Tensors inputs;
@@ -2019,6 +2086,27 @@ static void test_cpu_schedules() {
         auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
                                             : CodegenLLVM().generate(lin, "blk");
         check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
+        // A CPU scatter (#41) applies ids by position. Flat and nested, its IR
+        // gives the scalar per-element form's bits and the reference.
+        if (std::any_of(k.plan.stages.begin(), k.plan.stages.end(), [](const StagePlan &stage) {
+              return stage.schedule.kind == ScheduleKind::CpuScatter;
+            })) {
+          ++scattered;
+          check(k.source != legacy, tag + ": CPU scatter changes the source");
+          const auto want = interpret(lin, expected.values.size());
+          for (bool nests : {false, true}) {
+            Linearizer semantic;
+            semantic.linearize(k.plan, nests);
+            const auto got = interpret(semantic, expected.values.size());
+            const std::string stag = tag + (nests ? "/scatter" : "/scatter/flat");
+            for (size_t i = 0; i < got.size(); i++) {
+              check(float_bits(got[i]) == float_bits(want[i]),
+                    stag + ": scalar scatter bits " + std::to_string(i));
+              check(host_matches(got[i], expected.values[i], c.tolerance()),
+                    stag + ": scalar semantics " + std::to_string(i));
+            }
+          }
+        }
         for (int width : {4, 8}) {
           auto forced = k;
           size_t n = force_test_schedule(forced, cpu_block_schedule(width));
@@ -2102,6 +2190,10 @@ static void test_cpu_schedules() {
   const size_t expected_laned = 280;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
+  // Every scatter case, optimized or not, on C and LLVM.
+  const size_t expected_scattered = 88;
+  check(scattered == expected_scattered, "scatter: " + std::to_string(scattered) +
+        " kernels with CPU scatters, expected " + std::to_string(expected_scattered));
 }
 
 static size_t arithmetic_ops(const Linearizer &lin) {
@@ -2437,6 +2529,7 @@ int main(int argc, char **argv) {
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
+      {"cpu_scatter", test_cpu_scatter},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},
