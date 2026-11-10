@@ -984,6 +984,11 @@ class ReductionPrologue {
                          const std::unordered_set<const IOp *> &pads) {
     if (backend != genType::CUDA)
       return true;
+    // NVRTC 13.3 for compute_100 and compute_120 compiles a scalar loop that
+    // evaluates the random hash, at trip counts such as 23, 39 and 41, into a
+    // branch to itself, so every mode keeps random draws stored.
+    if (draws_random(*node, pads))
+      return false;
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
@@ -1007,12 +1012,9 @@ class ReductionPrologue {
     // A sum of 4,096 or fewer outputs over other axes also lost fused, as
     // sum(a*b,{0}) over [4096,64] took 0.094 against 0.060 ms, but storing it
     // would store a convolution's products, which no schedule may.
-    // NVRTC 13.3 for compute_100 and compute_120 compiles a scalar loop that
-    // evaluates the random hash, at trip counts such as 23, 39 and 41, into a
-    // branch to itself, so Baseline keeps random draws stored.
     if (mode == ScheduleMode::Baseline)
-      return !draws_random(*node, pads) && (!contiguous_reduction(*node) || !long_terms ||
-                                            outputs > cuda_scalar_prologue_output_cutoff);
+      return !contiguous_reduction(*node) || !long_terms ||
+             outputs > cuda_scalar_prologue_output_cutoff;
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
