@@ -329,8 +329,17 @@ private:
     }
     case Op::INDEX: {
       const std::string &x = val(u->src[0]);
-      emit("let ", name, " = select(0, i32(", x, "), ", x, " >= 0.0 && ", x, " < ",
-           float_literal(static_cast<float>(std::get<int>(u->arg))), ");");
+      const int bound = std::get<int>(u->arg);
+      if (u->src.size() == 2) {
+        // Typed: two constant operands would make an abstract integer, and WGSL
+        // rejects a bitcast of a negative one.
+        const std::string d = name + "_d";
+        emit("let ", d, ": i32 = ", x, " - ", val(u->src[1]), ";");
+        emit("let ", name, " = select(0, ", d, ", bitcast<u32>(", d, ") < ", bound, "u);");
+      } else {
+        emit("let ", name, " = select(0, i32(", x, "), ", x, " >= 0.0 && ", x, " < ",
+             float_literal(static_cast<float>(bound)), ");");
+      }
       val_map[u->id] = name;
       break;
     }

@@ -221,11 +221,6 @@ void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
     throw std::invalid_argument("pad of " + shape_to_str(source) + " at starts " +
                                 shape_to_str(starts) + " cannot produce shape " +
                                 shape_to_str(shape));
-  for (size_t d = 0; d < source.size(); d++)
-    if (shape[d] != source[d] && shape[d] > max_gather_rows)
-      throw std::invalid_argument("pad to " + shape_to_str(shape) + " makes axis " +
-                                  std::to_string(d) + " " + std::to_string(shape[d]) +
-                                  " long; a padded axis holds at most 2^24 elements");
 }
 
 std::vector<int> permuted_shape(const std::vector<int> &shape,
@@ -764,10 +759,10 @@ std::shared_ptr<Tensor> pad(const std::shared_ptr<Tensor> &a,
                                   std::to_string(after) + "} on axis " +
                                   std::to_string(d) + " must be nonnegative");
     const long long extent = static_cast<long long>(shape[d]) + before + after;
-    if (extent > max_gather_rows && extent != shape[d])
-      throw std::invalid_argument("pad makes axis " + std::to_string(d) + " of " +
-                                  shape_to_str(shape) + " " + std::to_string(extent) +
-                                  " long; a padded axis holds at most 2^24 elements");
+    if (extent > INT_MAX)
+      throw std::overflow_error("pad makes axis " + std::to_string(d) + " of " +
+                                shape_to_str(shape) + " " + std::to_string(extent) +
+                                " long, beyond INT_MAX");
     starts.push_back(before);
     out.push_back(static_cast<int>(extent));
   }
@@ -789,7 +784,6 @@ std::shared_ptr<Tensor> concat(const std::vector<std::shared_ptr<Tensor>> &tenso
   const auto &first = tensors[0]->shape;
   const int d = normalize_axes(first, std::vector<int>{axis})[0];
   long long total = 0;
-  int filled = 0;
   for (const auto &t : tensors) {
     bool same = t->shape.size() == first.size();
     for (size_t k = 0; same && k < first.size(); k++)
@@ -799,12 +793,10 @@ std::shared_ptr<Tensor> concat(const std::vector<std::shared_ptr<Tensor>> &tenso
                                   shape_to_str(first) + " and " + shape_to_str(t->shape) +
                                   " needs equal ranks and equal extents off that axis");
     total += t->shape[d];
-    filled += t->shape[d] > 0;
   }
-  if (total > max_gather_rows && filled > 1)
-    throw std::invalid_argument("concat makes axis " + std::to_string(d) + " " +
-                                std::to_string(total) +
-                                " long; concat joins at most 2^24 elements along its axis");
+  if (total > INT_MAX)
+    throw std::overflow_error("concat makes axis " + std::to_string(d) + " " +
+                              std::to_string(total) + " long, beyond INT_MAX");
   std::shared_ptr<Tensor> result;
   int offset = 0;
   for (const auto &t : tensors) {

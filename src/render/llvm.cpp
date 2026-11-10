@@ -187,6 +187,13 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::INDEX: {
       std::string x = get_val(*u.src[0]);
+      if (u.src.size() == 2) {
+        emit(res + ".d = sub nsw i64 " + x + ", " + get_val(*u.src[1]));
+        emit(res + ".in = icmp ult i64 " + res + ".d, " + std::to_string(std::get<int>(u.arg)));
+        emit(res + " = select i1 " + res + ".in, i64 " + res + ".d, i64 0");
+        val_map[u.id] = res;
+        break;
+      }
       emit(res + ".lo = fcmp oge float " + x + ", " + float_constant(0.0f));
       emit(res + ".hi = fcmp olt float " + x + ", " +
            float_constant(static_cast<float>(std::get<int>(u.arg))));
@@ -246,13 +253,16 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
     }
 
     case Op::CMPLT:
-    case Op::CMPEQ:
-      emit(res + ".c = fcmp " + (u.op == Op::CMPLT ? "olt" : "oeq") +
-           " float " + get_val(*u.src[0]) + ", " + get_val(*u.src[1]));
+    case Op::CMPEQ: {
+      const char *compare = u.src[0]->dtype == Dtype::INT ? "icmp eq i64 "
+                            : u.op == Op::CMPLT           ? "fcmp olt float "
+                                                          : "fcmp oeq float ";
+      emit(res + ".c = " + compare + get_val(*u.src[0]) + ", " + get_val(*u.src[1]));
       emit(res + " = select i1 " + res + ".c, float " + float_constant(1.0f) +
            ", float " + float_constant(0.0f));
       val_map[u.id] = res;
       break;
+    }
 
     case Op::WHERE:
       emit(res + ".c = fcmp une float " + get_val(*u.src[0]) + ", " +

@@ -337,8 +337,7 @@ assembly included, and their gradients come from those operations.
   `groups` below 1, negative padding, `groups` that do not divide the weight's
   outputs, input channels other than `C / groups` times `groups`, and a bias
   other than `[out]`. As in PyTorch, the pools take an empty batch but reject
-  an empty channel or spatial axis and padding above half the kernel. A padded
-  axis holds at most 2^24 elements, the limit of `pad`.
+  an empty channel or spatial axis and padding above half the kernel.
 - `conv2d` pads `x` with +0 once and adds in one of two orders, chosen from
   the shapes alone. While its products, `N * out * C / groups * OH * OW` with
   an empty batch counted as 1, fit in `INT_MAX`, it adds by taps: for each of
@@ -407,16 +406,14 @@ gradients and `avg_pool2d` values stay within `2 * 2^-23 * max(1, |reference|)`.
   empty axis. `step` must be positive.
 - `pad(a, widths, value = 0)` surrounds `a` with `value`, like NumPy's constant
   `pad`: `widths` holds one `{before, after}` pair per axis, both nonnegative.
-  A padded axis holds at most 2^24 elements, because its coordinates pass
-  through float32. Padding an empty tensor gives `value` everywhere.
+  Padding an empty tensor gives `value` everywhere.
 - `concat(tensors, axis = 0)`, `stack(tensors, axis = 0)` and
   `split(a, size, axis = 0)` or `split(a, sizes, axis = 0)` follow `torch.cat`,
-  `torch.stack` and `torch.split`. `concat` needs equal ranks, equal extents
-  off `axis` and at most 2^24 elements along it. `stack` needs equal shapes and
-  inserts the new axis at `axis`, which counts over the result's rank. `split`
-  returns slices: chunks of `size` elements, the last possibly shorter, or the
-  given `sizes`, which must sum to the axis length. An empty axis splits into
-  one empty chunk.
+  `torch.stack` and `torch.split`. `concat` needs equal ranks and equal extents
+  off `axis`. `stack` needs equal shapes and inserts the new axis at `axis`,
+  which counts over the result's rank. `split` returns slices: chunks of `size`
+  elements, the last possibly shorter, or the given `sizes`, which must sum to
+  the axis length. An empty axis splits into one empty chunk.
 
 `slice` and `pad` copy their operand's bits, and `pad` writes `value`'s bits,
 NaN payloads included. `concat` pads each part with `-0` and adds the parts,
@@ -434,7 +431,7 @@ value below a fused `reshape` or `permute` that also has another consumer is
 stored once, so no value is evaluated once per path. A fused `slice` reads its
 operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,
 selecting `value` where that falls outside the operand. Index arithmetic has no
-signed values, so `pad` tests each padded coordinate in float32 and reads a
+signed values, so `pad` tests `c - before` as an unsigned int and reads a
 clamped index. A value below a `slice` or `pad` that has another consumer is
 stored once too, unless it is only reshapes, permutes, slices and broadcasts
 of an input, of a stored result, or of a shared `pad`, which is stored: each

@@ -397,12 +397,18 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   }
 
   case Op::INDEX: {
-    // (int)x is undefined for NaN and out-of-range x, so it stays in the arm
-    // the range test selects.
     std::string name = "idx" + id, x = val(u.src[0]);
-    emit("int " + name + " = (" + x + " >= 0.0f && " + x + " < " +
-         float_literal(static_cast<float>(std::get<int>(u.arg))) + ") ? (int)" + x +
-         " : 0;");
+    const int bound = std::get<int>(u.arg);
+    if (u.src.size() == 2) {
+      std::string d = "(" + x + " - " + val(u.src[1]) + ")";
+      emit("int " + name + " = (unsigned)" + d + " < " + std::to_string(bound) + "u ? " + d +
+           " : 0;");
+    } else {
+      // (int)x is undefined for NaN and out-of-range x, so it stays in the arm
+      // the range test selects.
+      emit("int " + name + " = (" + x + " >= 0.0f && " + x + " < " +
+           float_literal(static_cast<float>(bound)) + ") ? (int)" + x + " : 0;");
+    }
     val_map[u.id] = name;
     break;
   }

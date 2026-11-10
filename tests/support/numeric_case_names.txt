@@ -248,6 +248,7 @@ one_div_neg_zero
 one_div_zero
 one_element
 pad_broadcast
+pad_constant_coordinate
 pad_empty_input
 pad_empty_output
 pad_expression

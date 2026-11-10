@@ -1051,7 +1051,7 @@ static size_t index_of(Linearizer &lin, Op op) {
   return lin.iops.size();
 }
 
-static Linearizer indexed_program(int bound) {
+static Linearizer indexed_program(int bound, bool of_ints = false) {
   auto lin = valid_program();
   auto a = find_op(lin, Op::LOAD), b = find_op(lin, Op::LOAD, 1);
   auto row = std::make_shared<IOp>();
@@ -1059,7 +1059,17 @@ static Linearizer indexed_program(int bound) {
   row->dtype = Dtype::INT;
   row->arg = bound;
   row->src = {a};
-  lin.iops.insert(lin.iops.begin() + index_of(lin, Op::LOAD) + 1, row);
+  size_t at = index_of(lin, Op::LOAD) + 1;
+  if (of_ints) {
+    auto start = std::make_shared<IOp>();
+    start->op = Op::CONST;
+    start->dtype = Dtype::INT;
+    start->arg = 1;
+    row->src = {find_op(lin, Op::LOOP), start};
+    lin.iops.insert(lin.iops.begin() + at++, start);
+    lin.stage_specs.at(0).instruction_end++;
+  }
+  lin.iops.insert(lin.iops.begin() + at, row);
   lin.stage_specs.at(0).instruction_end++;
   b->src[1] = row;
   renumber(lin);
@@ -1067,19 +1077,21 @@ static Linearizer indexed_program(int bound) {
 }
 
 static void test_ir_validation() {
-  for (int bound : {1, 4}) {
-    auto lin = indexed_program(bound);
-    try {
-      CodegenC().generate(lin, "k");
-      CodegenLLVM().generate(lin, "k");
-      CodegenX86().generate(lin, "k");
-      CodegenCUDA().generate(lin, "k");
-      check(true, "ir: renderers accept a load at INDEX bound " + std::to_string(bound));
-    } catch (const std::exception &e) {
-      check(false, "ir: load at INDEX bound " + std::to_string(bound) +
-                       " rejected: " + e.what());
+  for (bool of_ints : {false, true})
+    for (int bound : {1, 4}) {
+      auto lin = indexed_program(bound, of_ints);
+      const std::string what = std::string(of_ints ? "INDEX of ints" : "INDEX") +
+                               " bound " + std::to_string(bound);
+      try {
+        CodegenC().generate(lin, "k");
+        CodegenLLVM().generate(lin, "k");
+        CodegenX86().generate(lin, "k");
+        CodegenCUDA().generate(lin, "k");
+        check(true, "ir: renderers accept a load at " + what);
+      } catch (const std::exception &e) {
+        check(false, "ir: load at " + what + " rejected: " + e.what());
+      }
     }
-  }
   {
     auto lin = valid_program();
     check(find_op(lin, Op::LOOP) && find_op(lin, Op::ENDLOOP) &&
@@ -1219,6 +1231,24 @@ static void test_ir_validation() {
        [](Linearizer &l) {
          l = indexed_program(4);
          find_op(l, Op::STORE)->src[2] = find_op(l, Op::INDEX);
+       }},
+      {"INDEX of ints bound past the buffer it indexes",
+       [](Linearizer &l) { l = indexed_program(5, true); }},
+      {"INDEX of an int and a float",
+       [](Linearizer &l) {
+         l = indexed_program(4, true);
+         find_op(l, Op::INDEX)->src[1] = find_op(l, Op::LOAD);
+       }},
+      {"INDEX of ints with a negative start",
+       [](Linearizer &l) {
+         l = indexed_program(4, true);
+         find_op(l, Op::INDEX)->src[1]->arg = -1;
+       }},
+      {"CMPEQ of an int and a float",
+       [](Linearizer &l) {
+         auto add = find_op(l, Op::ADD);
+         add->op = Op::CMPEQ;
+         add->src[0] = find_op(l, Op::LOOP);
        }},
   };
   for (auto &[name, mutate] : mutations) {
@@ -1643,10 +1673,18 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     case Op::MAXIMUM: f[pc] = host_max(in(0),in(1)); break;
     case Op::WHERE: f[pc] = in(0) != 0.0f ? in(1) : in(2); break;
     case Op::CMPLT: f[pc] = in(0) < in(1) ? 1.0f : 0.0f; break;
-    case Op::CMPEQ: f[pc] = in(0) == in(1) ? 1.0f : 0.0f; break;
+    case Op::CMPEQ:
+      f[pc] = (u.src[0]->dtype == Dtype::INT ? iv(0) == iv(1) : in(0) == in(1)) ? 1.0f : 0.0f;
+      break;
     case Op::INDEX: {
+      const int64_t bound = std::get<int>(u.arg);
+      if (u.src.size() == 2) {
+        const int64_t d = iv(0) - iv(1);
+        v[pc] = d >= 0 && d < bound ? d : 0;
+        break;
+      }
       float x = in(0);
-      v[pc] = x >= 0.0f && x < static_cast<float>(std::get<int>(u.arg)) ? static_cast<int64_t>(x) : 0;
+      v[pc] = x >= 0.0f && x < static_cast<float>(bound) ? static_cast<int64_t>(x) : 0;
       break;
     }
     case Op::ITOF: f[pc] = static_cast<float>(iv(0)); break;
@@ -1823,6 +1861,21 @@ static void test_loop_nests() {
                "loop nests: verifier rejects a nest loop that starts past 0");
   loops.back()->arg = 0;
   CodegenC().generate(lin, "k");
+}
+
+static void test_pad_bounds() {
+  const int n = (1 << 24) + 1;
+  auto out = slice(pad(expand(tensor(1.0f), {n}), {{0, 2}}, -1.0f), 0, n - 2, n + 2);
+  auto lin = linearize_tensor(out);
+  check(std::none_of(lin.iops.begin(), lin.iops.end(),
+                     [](const IOpPtr &u) {
+                       return u->op == Op::ITOF ||
+                              (u->op == Op::CMPEQ && u->src[0]->dtype == Dtype::FLOAT);
+                     }),
+        "pad bounds: no float conversion or float compare");
+  check(interpret(lin, 4) == std::vector<float>{1.0f, 1.0f, -1.0f, -1.0f},
+        "pad bounds: the fill starts right after the source past 2^24, where float32 "
+        "skips integers");
 }
 
 // Fast-math flags sit between an LLVM float opcode and its type or comparison condition.
@@ -2245,6 +2298,7 @@ int main(int argc, char **argv) {
       {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},
+      {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},
       {"feature_validation", test_feature_validation},
       {"unsupported_tensor_graphs", test_unsupported_tensor_graphs},

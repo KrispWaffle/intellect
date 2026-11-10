@@ -227,6 +227,15 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       break;
 
     case Op::INDEX: {
+      if (u->src.size() == 2) {
+        emit("movq " + int_operand(*u->src[0]) + ", %rax");
+        emit("subq " + int_operand(*u->src[1]) + ", %rax");
+        emit("xorl %edx, %edx");
+        emit("cmpq $" + std::to_string(std::get<int>(u->arg)) + ", %rax");
+        emit("cmovbq %rax, %rdx");
+        emit("movq %rdx, " + slot(slots.at(u->id)));
+        break;
+      }
       // ucomiss sets CF for less-than and for NaN, so both branches skip the
       // truncation and leave 0 for any value outside [0, bound).
       std::string zero = label("index", u->id);
@@ -314,7 +323,11 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     case Op::CMPLT:
     case Op::CMPEQ:
       // Unordered compares set ZF, PF and CF, so NaN is never less or equal.
-      if (u->op == Op::CMPLT) {
+      if (u->src[0]->dtype == Dtype::INT) {
+        emit("movq " + int_operand(*u->src[0]) + ", %rax");
+        emit("cmpq " + int_operand(*u->src[1]) + ", %rax");
+        emit("sete %al");
+      } else if (u->op == Op::CMPLT) {
         emit("movss " + slot(slots.at(u->src[1]->id)) + ", %xmm0");
         emit("ucomiss " + slot(slots.at(u->src[0]->id)) + ", %xmm0");
         emit("seta %al"); // rhs > lhs

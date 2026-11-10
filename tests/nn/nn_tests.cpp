@@ -2,6 +2,7 @@
 #include "intellect.hpp"
 #include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -369,14 +370,11 @@ void errors() {
   expect_throw([&] { pad(a, {{1, 1}}); }, "pad with one pair for two axes");
   expect_throw([&] { pad(a, {{0, 0}, {-1, 2}}); }, "negative pad width");
   expect_throw([&] { pad(nullptr, {}); }, "pad of null");
-  expect_throw([&] { pad(tensor({2}, {1, 2}), {{max_gather_rows, 0}}); },
-               "pad past 2^24 elements on an axis");
-  check(pad(expand(tensor(1.0f), {max_gather_rows - 2}), {{1, 1}})->shape ==
-            std::vector<int>{max_gather_rows},
-        "pad accepts 2^24 elements on an axis");
-  check(pad(expand(tensor(1.0f), {max_gather_rows + 1, 2}), {{0, 0}, {1, 0}})->shape ==
-            std::vector<int>{max_gather_rows + 1, 3},
-        "pad leaves an unpadded axis unbounded");
+  expect_throw([&] { pad(tensor({2}, {1, 2}), {{INT_MAX, 0}}); },
+               "pad past INT_MAX elements on an axis");
+  check(pad(expand(tensor(1.0f), {1 << 24}), {{1, 1}})->shape ==
+            std::vector<int>{(1 << 24) + 2},
+        "pad accepts more than 2^24 elements on an axis");
   expect_throw([&] { concat({}, 0); }, "concat of no tensors");
   expect_throw([&] { concat({a, nullptr}, 0); }, "concat with null");
   expect_throw([&] { concat({a, tensor({3, 2}, {1, 2, 3, 4, 5, 6})}, 0); },
@@ -384,8 +382,12 @@ void errors() {
   expect_throw([&] { concat({a, tensor({6}, {1, 2, 3, 4, 5, 6})}, 0); },
                "concat with different ranks");
   expect_throw([&] { concat({a, a}, 2); }, "concat axis past the rank");
-  auto long_axis = expand(tensor(1.0f), {max_gather_rows / 2 + 1});
-  expect_throw([&] { concat({long_axis, long_axis}, 0); }, "concat past 2^24 elements");
+  auto long_axis = expand(tensor(1.0f), {(1 << 23) + 1});
+  check(concat({long_axis, long_axis}, 0)->shape == std::vector<int>{(1 << 24) + 2},
+        "concat joins more than 2^24 elements");
+  auto longest_axis = expand(tensor(1.0f), {INT_MAX / 2 + 1});
+  expect_throw([&] { concat({longest_axis, longest_axis}, 0); },
+               "concat past INT_MAX elements");
   expect_throw([&] { stack({}, 0); }, "stack of no tensors");
   expect_throw([&] { stack({a, tensor({3, 2}, {1, 2, 3, 4, 5, 6})}, 0); },
                "stack of different shapes");

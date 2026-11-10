@@ -157,9 +157,14 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
   }
   case Op::INDEX: {
     const std::string &x = val(u.src[0]);
-    emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
-         float_literal(static_cast<float>(std::get<int>(u.arg))), ") ? __float2int_rz(", x,
-         ") : 0;");
+    const int bound = std::get<int>(u.arg);
+    if (u.src.size() == 2) {
+      const std::string d = "(" + x + " - " + val(u.src[1]) + ")";
+      emit("int ", name, " = (unsigned)", d, " < ", bound, "u ? ", d, " : 0;");
+    } else {
+      emit("int ", name, " = (", x, " >= 0.0f && ", x, " < ",
+           float_literal(static_cast<float>(bound)), ") ? __float2int_rz(", x, ") : 0;");
+    }
     break;
   }
   case Op::ITOF:
