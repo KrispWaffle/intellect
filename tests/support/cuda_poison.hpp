@@ -18,7 +18,7 @@ inline std::vector<float> run_cuda_poisoned(const CudaJitKernel &kernel, const s
   buffers.reserve(g.bindings.size());
   for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
     buffers.push_back(context.allocate(b.shape));
-    buffers.back().upload(std::span<const float>(std::get<float *>(b.input->data), b.numel));
+    buffers.back().upload(b.input->values());
     inputs.push_back({b.argument_index, &buffers.back()});
   }
   auto output = context.allocate(g.bindings.back().shape);

@@ -22,6 +22,14 @@ like `tensor(shape, values)`.
 Like every shape, a negative dimension throws `std::invalid_argument` and more
 than `INT_MAX` elements throws `std::overflow_error`.
 
+`numel()` is a tensor's element count, computed from `shape`. An ARRAY tensor
+owns its values. `values()` returns them as a writable span and marks the
+tensor as possibly changed for executors that keep inputs on a device; on a
+const tensor, `values()` returns a read-only span and marks nothing. Both throw
+`std::logic_error` unless `has_storage()`, which is true for an ARRAY that
+holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
+in `const_value`. Tensors are graph nodes, so they cannot be copied.
+
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include
@@ -200,7 +208,7 @@ calls.
 Each call returns new ARRAY tensors. `call_into(inputs, outputs)` writes into
 existing ARRAY tensors with the output shapes instead. Outputs must not share
 storage with each other or with any tensor the plan reads. Inputs must be
-contiguous ARRAY tensors, so pass the outputs of an earlier call directly but
+ARRAY tensors with storage, so pass the outputs of an earlier call directly but
 compile a lazy expression first. A plan binds the caller's inputs only during the
 call and does not keep them alive. If a call fails, its outputs' values are
 unspecified.
@@ -264,7 +272,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   so a failed call changes none of them. CUDA downloads the outputs and the new
   values in one batch, so a failed copy writes neither.
 - The listed tensors must be distinct, keep the shapes they had when the
-  function was traced, and not overlap one another or an output. A new value
+  function was traced, and not be passed as outputs. A new value
   may be the tensor itself, which writes nothing, an output, another tensor's
   new value or another captured tensor.
 - With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
@@ -383,9 +391,9 @@ retains its owner.
 
 Use the input binding's `argument_index`, not its position among inputs.
 Scratch and output bindings cannot be rebound. Spans need the exact element
-count. Tensor replacements also need the exact compiled shape and contiguous
-storage. `reset_inputs()` restores the original owners. At execution, each bound
-Tensor must still have the compiled shape and valid contiguous storage.
+count. Tensor replacements also need the exact compiled shape and storage.
+`reset_inputs()` restores the original owners. At execution, each bound Tensor
+must still have the compiled shape and its storage.
 
 `run()` allocates output; `run_into(span<float>)` requires exact-size output
 that does not overlap active inputs, including borrowed spans. Both allocate

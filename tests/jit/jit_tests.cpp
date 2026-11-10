@@ -333,8 +333,6 @@ int main(int argc, char **argv) {
       rejects([&]{ k.bind_input(k.generated().bindings.back().argument_index,std::span<const float>(values)); },"output binding");
       rejects([&]{ k.bind_input(idx,tensor({1,3},{1,2,3})); },"wrong shape");
       rejects([&]{ k.bind_input(idx,std::shared_ptr<const Tensor>{}); },"null Tensor binding");
-      auto noncontiguous=tensor({3},{1,2,3}); noncontiguous->strides={2};
-      rejects([&]{ k.bind_input(idx,noncontiguous); },"noncontiguous Tensor binding");
       std::vector<float> overlapping{1,2,3,4};
       k.bind_input(idx,std::span<const float>(overlapping.data(),3));
       rejects([&]{ k.run_into(std::span<float>(overlapping.data()+1,3)); },"partial output overlap");
@@ -346,10 +344,8 @@ int main(int argc, char **argv) {
         rejects([&]{ k.run(); },"replacement owner mutation"); retained->shape={3}; }
       k.reset_inputs(); check(weak.expired(),"replacement released");
       equal(k.run(),{3,4,5});
-      rejects([&]{ k.run_into(std::span<float>(std::get<float*>(a->data),3)); },"original overlap");
+      rejects([&]{ k.run_into(a->values()); },"original overlap");
       a->shape={1,3}; rejects([&]{ k.run(); },"owner shape mutation"); a->shape={3};
-      a->numel=2; rejects([&]{ k.run(); },"owner numel mutation"); a->numel=3;
-      auto saved=a->strides; a->strides={2}; rejects([&]{ k.run(); },"owner strides mutation"); a->strides=saved;
       auto moved=std::move(k); equal(moved.run(),{3,4,5});
       rejects([&]{ k.run(); },"moved run"); rejects([&]{ k.generated(); },"moved generated");
       rejects([&]{ k.reset_inputs(); },"moved reset");

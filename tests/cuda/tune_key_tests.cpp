@@ -111,10 +111,10 @@ static void semantics() {
   a.plan.root->reduction.axes.assign(100000,99);
   check(k.bytes == key(a).bytes,"transient ids and unused Args/reasons excluded");
   auto mutable_input = std::const_pointer_cast<Tensor>(a.bindings[0].input);
-  auto input_shape = mutable_input->shape; auto input_data = mutable_input->data;
-  mutable_input->shape = {-1}; mutable_input->data = static_cast<float *>(nullptr);
+  auto input_shape = mutable_input->shape;
+  mutable_input->shape = {-1};
   check(k.bytes == key(a).bytes,"frozen semantics never inspect mutable Tensor storage or shape");
-  mutable_input->shape = std::move(input_shape); mutable_input->data = input_data;
+  mutable_input->shape = std::move(input_shape);
   auto x = array(), y = array();
   auto ordered = fixture(binary(Op::MUL,binary(Op::ADD,x,y),binary(Op::SUB,x,y)));
   auto reversed = fixture(binary(Op::MUL,binary(Op::ADD,x,y),binary(Op::SUB,y,x)));

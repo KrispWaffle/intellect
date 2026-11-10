@@ -399,20 +399,14 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::CONST:
     if (!t->src.empty() || !t->shape.empty())
       throw std::invalid_argument(where + " must be a scalar with no sources");
-    if (!std::holds_alternative<float>(t->data))
-      throw std::invalid_argument(where + " must hold a float value");
-    node->arg = std::get<float>(t->data);
+    node->arg = t->const_value;
     break;
   case Op::ARRAY: {
     if (!t->src.empty())
       throw std::invalid_argument(where + " must have no sources");
-    if (!std::holds_alternative<float *>(t->data) ||
-        !std::get<float *>(t->data))
-      throw std::invalid_argument(where + " has no data buffer");
-    if (checked_numel(t->shape) != t->numel ||
-        t->strides != contiguous_strides(t->shape))
-      throw std::invalid_argument(where + " is not a contiguous row-major " +
-                                  shape_to_str(t->shape) + " array");
+    if (!t->has_storage())
+      throw std::invalid_argument(where + " has no storage for " +
+                                  shape_to_str(t->shape));
     node->shape = t->shape;
     node->tensor = t;
     break;

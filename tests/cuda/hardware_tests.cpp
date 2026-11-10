@@ -252,7 +252,7 @@ static void api(bool reuse) {
   auto replacement=tensor({3},{4,5,6}); std::weak_ptr<Tensor> weak=replacement;
   k.bind_input(idx,replacement); replacement.reset(); check(!weak.expired(),"binding retained");
   equal_bits(k.run(),{6,7,8},"owned binding");
-  {auto owner=weak.lock(); owner->strides={2}; rejects([&]{k.run();},"mutated owner"); owner->strides={1};}
+  {auto owner=weak.lock(); owner->shape={1,3}; rejects([&]{k.run();},"mutated owner"); owner->shape={3};}
   k.reset_inputs(); check(weak.expired(),"binding released"); equal_bits(k.run(),{3,4,5},"reset");
   auto moved=std::move(k); equal_bits(moved.run(),{3,4,5},"move");
   rejects([&]{k.run();},"moved run"); rejects([&]{k.generated();},"moved generated");

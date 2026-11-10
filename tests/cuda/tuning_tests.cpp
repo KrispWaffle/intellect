@@ -92,7 +92,7 @@ struct Inputs {
   Inputs(const CudaContext &c, const GeneratedKernel &g) {
     buffers.reserve(g.bindings.size());
     for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
-      const auto p = std::get<float *>(b.input->data);
+      const auto p = b.input->values().data();
       original.emplace_back();
       if (b.numel) original.back().assign(p,p + b.numel);
       buffers.push_back(c.allocate(b.shape)); buffers.back().upload(original.back());
@@ -270,7 +270,7 @@ static void selection_and_cache() {
       Fixture f(basic(10));
       for (auto &h : f.numeric.inputs) for (float &v : h.values) v *= -0.5f;
       for (size_t i = 0; i < f.tensors.size(); ++i)
-        std::copy(f.numeric.inputs[i].values.begin(),f.numeric.inputs[i].values.end(),std::get<float *>(f.tensors[i]->data));
+        std::copy(f.numeric.inputs[i].values.begin(),f.numeric.inputs[i].values.end(),f.tensors[i]->values().begin());
       f.generated.kernel_name = "different_cache_name";
       render_test_plan(f.generated);
       auto o = options(); o.tune.budget = budget; o.context = CudaContext::create();
@@ -549,9 +549,9 @@ static void resident_snapshot_and_isolation() {
       Fixture f(basic(100)); auto o = options(true); o.context = CudaContext::create();
       auto k = CudaJitKernel::compile(f.generated,o); Inputs in(*o.context,f.generated);
       auto out = o.context->allocate(f.generated.bindings.back().shape); out.upload(std::vector<float>(out.numel(),93));
-      const auto original_strides = f.tensors[0]->strides;
-      f.tensors[0]->strides = {17};
-      std::fill_n(std::get<float *>(f.tensors[0]->data),f.numeric.inputs[0].values.size(),37.0f);
+      const auto original_shape = f.tensors[0]->shape;
+      std::fill_n(f.tensors[0]->values().begin(),f.numeric.inputs[0].values.size(),37.0f);
+      f.tensors[0]->shape = {17};
       Hosts changed = f.numeric.inputs;
       for (float &v : changed[0].values) v *= 0.5f;
       k.bind_input(in.args[0].argument_index,std::span<const float>(changed[0].values));
@@ -563,7 +563,7 @@ static void resident_snapshot_and_isolation() {
       complete(k,tune.counters(),true,"resident");
       for (size_t i = 0; i < in.buffers.size(); ++i)
         equal_bits(download(in.buffers[i]),in.original[i],"resident input bits untouched",false);
-      f.tensors[0]->strides = original_strides;
+      f.tensors[0]->shape = original_shape;
       before = d.counters(); equal_bits(k.run(),f.numeric.ref(changed).values,"host replacement after resident tuning");
       after = d.counters();
       size_t bytes = 0; for (const auto &h : changed) bytes += h.values.size() * sizeof(float);

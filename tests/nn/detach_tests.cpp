@@ -141,7 +141,7 @@ struct DetachTests {
               "log_softmax explicitly detaches its stabilizing max");
         auto max_source = shift->src[0];
         auto max_grad = gradients(sum(current), {max_source})[0];
-        equal_bits(run(max_grad, options), std::vector<float>(max_source->numel, 0),
+        equal_bits(run(max_grad, options), std::vector<float>(max_source->numel(), 0),
                    "log_softmax max-path gradient is exactly positive zero");
         check(count(max_grad).equalities == 0, "zero max gradient does not build a tie mask");
       }

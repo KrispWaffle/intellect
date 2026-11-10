@@ -26,7 +26,7 @@ static std::string c_program(const GeneratedKernel &kernel) {
     std::string name = "arg" + std::to_string(binding.argument_index);
     out << "  static float " << name << "[" << (binding.numel ? binding.numel : 1) << "]";
     if (binding.role == BufferRole::Input) {
-      const float *data = std::get<float *>(binding.input->data);
+      const float *data = binding.input->values().data();
       out << " = {";
       for (size_t i = 0; i < binding.numel; i++)
         out << (i ? ", " : "") << float_text(data[i]);

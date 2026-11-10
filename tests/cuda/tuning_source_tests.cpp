@@ -133,8 +133,8 @@ static void frozen() {
     g.plan.root->shape = {-1}; g.plan.root->src.clear();
     g.plan.stages[0].schedule.kind = ScheduleKind::CpuOutputBlock;
     g.plan.stages.clear(); g.plan.buffer_specs.clear(); g.bindings.clear(); g.launches.clear();
-    a->shape = {-9}; a->strides.clear(); a->op = Op::STORE;
-    std::get<float *>(a->data)[0] = -123.0f;
+    a->values()[0] = -123.0f;
+    a->shape = {-9}; a->op = Op::STORE;
     b->shape = {0}; bias->op = Op::CONST;
     c.generated.plan.root->shape = {-2}; c.generated.plan.root->src.clear();
     c.generated.plan.stages.clear(); c.generated.plan.buffer_specs.clear();

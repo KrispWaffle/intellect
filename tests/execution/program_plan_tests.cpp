@@ -58,7 +58,7 @@ struct RunPlan {
     for (size_t i = 0; i < plan.values.size(); ++i) {
       const auto &input = plan.values[i].input;
       if (input && !values[i].empty())
-        std::copy_n(std::get<float *>(input->data), values[i].size(), values[i].begin());
+        std::copy_n(input->values().begin(), values[i].size(), values[i].begin());
     }
     for (size_t i = 0; i < kernels.size(); ++i) {
       const auto &stage = plan.stages[i];
@@ -330,9 +330,7 @@ void metadata_only_materializations() {
         if (binding.role != BufferRole::Input || plan.values[id].input)
           continue;
         ++placeholders;
-        check(binding.input->numel == 1024 * 1024 &&
-                  std::holds_alternative<float *>(binding.input->data) &&
-                  std::get<float *>(binding.input->data) == nullptr,
+        check(binding.input->numel() == 1024 * 1024 && !binding.input->has_storage(),
               "materialization and copy metadata allocate no host array");
       }
     check(placeholders >= 2, "large intermediate is shared by reduction and copy");

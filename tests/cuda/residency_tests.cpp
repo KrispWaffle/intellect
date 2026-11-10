@@ -42,7 +42,7 @@ struct Inputs {
     buffers.reserve(g.bindings.size());
     for (const auto &b : g.bindings) if (b.role == BufferRole::Input) {
       buffers.push_back(c.allocate(b.shape));
-      const auto p = std::get<float *>(b.input->data);
+      const auto p = b.input->values().data();
       buffers.back().upload(std::span<const float>(p,b.numel));
     }
     size_t i = 0;
@@ -397,7 +397,7 @@ static void host_observation() {
   Inputs inputs(c,k.generated()); auto out = c.allocate({3});
   const auto index = input_index(k.generated(),a);
   std::vector<float> replacement{7,8,9}; k.bind_input(index,std::span<const float>(replacement));
-  std::get<float *>(a->data)[0] = 100;
+  a->values()[0] = 100;
   k.run_device(inputs.args,out); equal_bits(download(out),{3,4,5},"resident sees uploaded snapshot not host mutation");
   {
     ScopedDriverProbe probe; equal_bits(k.run(),{9,10,11},"host replacement survives resident call");
@@ -410,14 +410,14 @@ static void host_observation() {
   equal_bits(k.run(),{9,22,11},"borrowed mutation observed after device run");
   k.reset_inputs(); equal_bits(k.run(),{102,4,5},"reset returns to mutated original");
   auto owner = tensor({3},{4,5,6}); k.bind_input(index,owner);
-  auto strides = owner->strides; owner->strides = {2};
+  owner->shape = {1,3};
   k.run_device(inputs.args,out); equal_bits(download(out),{3,4,5},"resident never validates host replacement storage");
   rejects<std::invalid_argument>([&] { k.run(); },"host still validates malformed replacement");
-  owner->strides = strides; equal_bits(k.run(),{6,7,8},"owned replacement observed");
-  auto original_strides = a->strides; a->strides = {2};
+  owner->shape = {3}; equal_bits(k.run(),{6,7,8},"owned replacement observed");
+  a->shape = {1,3};
   k.reset_inputs(); k.run_device(inputs.args,out);
   rejects<std::invalid_argument>([&] { k.run(); },"host validates original after resident call");
-  a->strides = original_strides;
+  a->shape = {3};
   std::vector<float> fresh{11,12,13}; inputs.buffers[0].upload(fresh);
   k.run_device(inputs.args,out); equal_bits(download(out),{13,14,15},"explicit upload updates resident snapshot");
 }
@@ -692,18 +692,18 @@ static void host_train_step() {
     nn::SGD sgd{std::vector<std::shared_ptr<Tensor>>{w,b},0.05f};
     std::shared_ptr<Tensor> loss = [&] { auto y = matmul(x,w) + b; return mean(y * y); }();
     Model() {
-      for (int i = 0; i < w->numel; ++i) w->values()[i] = 0.01f * float(i % 17) - 0.08f;
-      for (int i = 0; i < b->numel; ++i) b->values()[i] = 0.25f * float(i);
+      for (int i = 0; i < w->numel(); ++i) w->values()[i] = 0.01f * float(i % 17) - 0.08f;
+      for (int i = 0; i < b->numel(); ++i) b->values()[i] = 0.25f * float(i);
     }
     void batch(int call) {
-      for (int i = 0; i < x->numel; ++i) x->values()[i] = std::sin(0.37f * float(i) + float(call));
+      for (int i = 0; i < x->numel(); ++i) x->values()[i] = std::sin(0.37f * float(i) + float(call));
     }
   };
   Model host, resident;
   const CompileOptions options{Device::cuda()};
   auto step = host.sgd.compile(host.loss,options);
   auto reference = nn::compile_resident(resident.sgd,resident.loss,options);
-  const uint64_t changing_bytes = (host.x->numel + host.w->numel + host.b->numel) * sizeof(float);
+  const uint64_t changing_bytes = (host.x->numel() + host.w->numel() + host.b->numel()) * sizeof(float);
   std::vector<float> losses;
   for (int call = 0; call < 6; ++call) {
     host.batch(call); resident.batch(call);

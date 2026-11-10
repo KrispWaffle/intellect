@@ -863,7 +863,7 @@ float rms(const TensorPtr &t) {
   double total = 0;
   for (float v : t->values())
     total += double(v) * v;
-  return static_cast<float>(std::sqrt(total / t->numel));
+  return static_cast<float>(std::sqrt(total / t->numel()));
 }
 
 void generators() {
@@ -957,7 +957,7 @@ void initializers() {
   expect_throw([] { nn::xavier_normal({0, 0, 3}); }, "xavier_normal with no fans");
   expect_throw([] { nn::kaiming_normal({0, 5}); }, "kaiming_normal with fan_in 0");
   expect_throw([] { nn::kaiming_uniform({4, -1}); }, "kaiming_uniform of a negative shape");
-  check(nn::xavier_uniform({0, 5})->numel == 0, "xavier_uniform of an empty weight");
+  check(nn::xavier_uniform({0, 5})->numel() == 0, "xavier_uniform of an empty weight");
 }
 
 void parameter_counts() {

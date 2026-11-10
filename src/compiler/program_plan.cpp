@@ -20,7 +20,7 @@ bool leaf(const IOp &node) {
 
 // Ordinary input binding metadata, without allocating host array storage.
 // Only program executors may use these leaves: their bindings are redirected
-// to produced ValueIds rather than read through Tensor::data.
+// to produced ValueIds rather than read through Tensor::values().
 IOpPtr materialization(const std::vector<int> &shape) {
   auto placeholder = std::make_shared<Tensor>(Op::ARRAY, shape);
   auto array = std::make_shared<IOp>();
@@ -146,10 +146,9 @@ void validate_program(const ProgramPlan &plan) {
   std::unordered_set<const Tensor *> inputs;
   for (ValueId id = 0; id < plan.values.size(); ++id) {
     const auto &value = plan.values[id];
-    const auto numel = checked_numel(value.shape);
+    checked_numel(value.shape);
     if (value.input) {
-      if (value.input->op != Op::ARRAY || value.input->shape != value.shape ||
-          value.input->numel != numel)
+      if (value.input->op != Op::ARRAY || value.input->shape != value.shape)
         invalid("external value metadata does not match its ARRAY");
       if (!inputs.insert(value.input.get()).second)
         invalid("external ARRAY appears in more than one value");
@@ -189,8 +188,7 @@ void validate_program(const ProgramPlan &plan) {
         invalid("stage maps to an absent or incompatible global value");
       if (binding.role == BufferRole::Input) {
         if (!binding.input || binding.input != spec.source->tensor ||
-            binding.input->op != Op::ARRAY || binding.input->shape != binding.shape ||
-            binding.input->numel != static_cast<int>(binding.numel))
+            binding.input->op != Op::ARRAY || binding.input->shape != binding.shape)
           invalid("stage input lost its ordinary ARRAY binding");
         if (!available[id])
           invalid("stage reads a value before its producer");
