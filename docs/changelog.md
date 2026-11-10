@@ -13,7 +13,139 @@ the public API. Links in parentheses point to the pull requests.
 ???+ release "<version> - <date>" block above the previous one, so it starts open.
 Then change the previous block's ???+ to ???, so it starts collapsed. -->
 
-???+ release "0.2.0 - 2026-11-05"
+???+ release "0.3.0 - 2026-11-10"
+
+    ### Breaking changes
+
+    - `Tensor` member ops such as `t->sum()` are gone. Call the free functions, such
+      as `sum(t)` and `matmul(a, b)`, which throw on a null operand. ([#95](https://github.com/KrispWaffle/intellect/pull/95))
+    - `Tensor` owns ARRAY values in a private vector. The `data` and `strides` fields
+      are gone, and `numel` is the method `numel()`. Use `values()`, `has_storage()`
+      and `const_value` instead. ([#98](https://github.com/KrispWaffle/intellect/pull/98)) `numel()` and `contiguous_strides` return
+      `std::int64_t`. ([#111](https://github.com/KrispWaffle/intellect/pull/111)) Copy assignment is deleted, and `store()`,
+      `print_data()` and `elementwise_shape()` are removed. ([#79](https://github.com/KrispWaffle/intellect/pull/79))
+    - A C `jit()` function runs as one program per input-shape specialization, as a
+      CUDA one does. `FunctionOptions::reuse_outputs` is removed, `kernels()` throws
+      (count `traces()` instead), and `intellect bench` rejects the function. ([#89](https://github.com/KrispWaffle/intellect/pull/89))
+      A CUDA `Optimizer::compile` step also runs as one program and rejects tuning and
+      `reuse_device_buffers = false`. ([#72](https://github.com/KrispWaffle/intellect/pull/72)) `jit()` rejects a captured tensor whose
+      shape changed since the trace. ([#92](https://github.com/KrispWaffle/intellect/pull/92))
+    - On C and LLVM, `Default` and `Fast` add sums and means of 32 or more terms over
+      trailing axes in 8 partial sums, so they no longer round as `Baseline` does.
+      ([#91](https://github.com/KrispWaffle/intellect/pull/91), [#104](https://github.com/KrispWaffle/intellect/pull/104))
+    - `Baseline` fuses a single-consumer elementwise input into its reduction, as
+      `Default` does. Results keep their bits, but plans have fewer stages; build an
+      explicit plan for an unfused reference. ([#109](https://github.com/KrispWaffle/intellect/pull/109)) An explicit `CpuOutputBlock`
+      on a reduction is rejected; use `CpuOutputLanes`. ([#110](https://github.com/KrispWaffle/intellect/pull/110))
+    - `nn::dropout` draws its mask in the kernel, so masks differ from 0.2.0 for the
+      same `manual_seed`. ([#66](https://github.com/KrispWaffle/intellect/pull/66))
+    - `sparse_categorical_crossentropy` gives NaN for a row whose label is not a class
+      index, where it added 0 before. ([#87](https://github.com/KrispWaffle/intellect/pull/87))
+    - Program stages are named by what they compute, such as
+      `kernel_stage_17_matmul_16x32`. Match a stage by its `kernel_stage_<k>` prefix.
+      ([#96](https://github.com/KrispWaffle/intellect/pull/96))
+    - Generated C no longer guards products with `volatile`. Compile `intellect emit`
+      C with `-ffp-contract=off` to reproduce JIT bits. ([#78](https://github.com/KrispWaffle/intellect/pull/78))
+
+    ### Added
+
+    - **Operations:** `ones`, `full`, `arange`, `eye` and `nn::randn` ([#60](https://github.com/KrispWaffle/intellect/pull/60)); `pow`,
+      `sin` and `cos` ([#61](https://github.com/KrispWaffle/intellect/pull/61)); `argmax`, `argmin` and `cumsum` ([#62](https://github.com/KrispWaffle/intellect/pull/62)); `scatter` and
+      `scatter_add`, the inverses of `gather` ([#63](https://github.com/KrispWaffle/intellect/pull/63)); `slice`, `pad`, `concat`,
+      `stack` and `split`, which fuse as views ([#64](https://github.com/KrispWaffle/intellect/pull/64)); and `stateless_uniform`,
+      which every backend draws to the same bits ([#66](https://github.com/KrispWaffle/intellect/pull/66)). Shapes past `INT_MAX`
+      elements are allowed when nothing stores them. ([#111](https://github.com/KrispWaffle/intellect/pull/111))
+    - **Convolution and pooling:** `nn::conv2d` with stride, padding, dilation and
+      groups, `nn::max_pool2d`, `nn::avg_pool2d` and `nn::Conv2d`, in PyTorch's NCHW
+      layout ([#65](https://github.com/KrispWaffle/intellect/pull/65)). `nn::conv2d` is one window sum with its own gradient rule, one
+      rounding order for every backend and schedule, and no size limit. ([#112](https://github.com/KrispWaffle/intellect/pull/112))
+    - **Losses:** `mse_loss`, `l1_loss`, `huber_loss`,
+      `binary_cross_entropy_with_logits`, `cross_entropy` with target probabilities
+      and `nll_loss`, with `nn::Reduction`, `ignore_index` and `label_smoothing`.
+      ([#87](https://github.com/KrispWaffle/intellect/pull/87))
+    - **Training utilities:** `nn::Generator`, `kaiming_normal`, `xavier_uniform`,
+      `xavier_normal`, the `nn::Batches` iterator, `nn::gradcheck` and
+      `nn::parameter_count` ([#85](https://github.com/KrispWaffle/intellect/pull/85)). `nn::load` widens BOOL, integer, F16 and BF16
+      safetensors to float32 ([#67](https://github.com/KrispWaffle/intellect/pull/67)).
+    - **WebGPU:** `Backend::WGSL` generates WGSL with nothing installed, and
+      `Device::webgpu(n)` runs a `Kernel` through Dawn, loaded at run time. `intellect
+      list devices`, `doctor` and `--emit wgsl` support it. ([#81](https://github.com/KrispWaffle/intellect/pull/81)) `intellect export`
+      writes a kernel and its runtime for the browser, with a GPT-2 chat example
+      ([#82](https://github.com/KrispWaffle/intellect/pull/82)). `examples/stable_diffusion.cpp` runs Stable Diffusion 1.5 ([#83](https://github.com/KrispWaffle/intellect/pull/83)).
+    - **Runtime:** `FunctionOptions::write_back` lets a `jit()` function update
+      captured tensors, all or nothing, and `FunctionOptions::resident` keeps them in
+      the program between calls. Training steps run through it. ([#92](https://github.com/KrispWaffle/intellect/pull/92))
+      `set_cpu_threads` controls the new CPU worker pool ([#76](https://github.com/KrispWaffle/intellect/pull/76)). CPU JIT builds are
+      cached on disk; `JitOptions::compile_cache_directory` moves or disables the
+      cache ([#102](https://github.com/KrispWaffle/intellect/pull/102)).
+    - **Tooling:** VIZ opens each program stage as its own entry and merges identical
+      stages ([#100](https://github.com/KrispWaffle/intellect/pull/100)). `intellect profile` adds training `step` rows ([#72](https://github.com/KrispWaffle/intellect/pull/72)).
+      `kernel_analysis --heads H` splits attention into heads ([#99](https://github.com/KrispWaffle/intellect/pull/99)).
+
+    ### Changed
+
+    - `Backend` is the backend enum's name, and `genType` is its alias. Rebuild
+      objects compiled against the old header. ([#94](https://github.com/KrispWaffle/intellect/pull/94))
+    - The graph optimizer only folds constants; the identity rewrites such as `x*1`
+      are gone, with values unchanged ([#101](https://github.com/KrispWaffle/intellect/pull/101)). The docs no longer promise that
+      rewrites are exact for NaN, infinities and signed zero ([#77](https://github.com/KrispWaffle/intellect/pull/77)).
+    - `kaiming_uniform` on a shape of rank 3 or more uses convolution fans, and the
+      examples' shuffles and loss curves differ from 0.2.0. ([#85](https://github.com/KrispWaffle/intellect/pull/85))
+    - CUDA `Kernel::run` and `jit()` keep a host copy of their inputs to skip
+      unchanged ones: 498 MB for GPT-2 small. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
+
+    ### Performance
+
+    - C kernels run on several CPU threads: a 256 matmul went from 3.9 to 28.4
+      GFLOP/s, and a transformer step from 43.5 to 7.7 ms. ([#76](https://github.com/KrispWaffle/intellect/pull/76))
+    - CPU stages that read views loop once per dimension instead of dividing per
+      element: a permute round trip of `[8,128,12x64]` went from 3453 to 172 us in C.
+      ([#84](https://github.com/KrispWaffle/intellect/pull/84)) Windows, pads and shared slices get the same treatment ([#103](https://github.com/KrispWaffle/intellect/pull/103),
+      [#105](https://github.com/KrispWaffle/intellect/pull/105), [#108](https://github.com/KrispWaffle/intellect/pull/108)).
+    - Without `volatile`, a 1M-element `x*y+z` went from 0.125 to 0.070 ms in C.
+      ([#78](https://github.com/KrispWaffle/intellect/pull/78)) Split sums take a `[1024,4096]` row sum from 1.736 to 0.342 ms ([#91](https://github.com/KrispWaffle/intellect/pull/91)),
+      and output lanes take `sum(x * v, {0})` over `[1024,4096]` from 1.08 to
+      0.128 ms ([#110](https://github.com/KrispWaffle/intellect/pull/110)).
+    - `nn::conv2d` at x `[8,32,32,32]`, w `[64,32,3,3]` went from 15.22 to 2.206 ms
+      on CPU against its first version ([#112](https://github.com/KrispWaffle/intellect/pull/112)). Under `Baseline` a window sum of
+      that size went from 94.3 to 8.3 ms and 578 MiB to 2 MiB of scratch. ([#109](https://github.com/KrispWaffle/intellect/pull/109))
+    - CUDA host training steps run as one program: the transformer step went from
+      68.3 to 4.47 ms ([#72](https://github.com/KrispWaffle/intellect/pull/72)). C `jit()` outputs share work: two outputs of a
+      256x256 matmul went from 2.50 to 1.37 ms ([#89](https://github.com/KrispWaffle/intellect/pull/89)).
+    - Large CUDA matmuls use a 64x64 register tile: 2048^3 went from 6.38 to 2.02 ms
+      ([#86](https://github.com/KrispWaffle/intellect/pull/86)). Batched matmuls tile too: 16-head attention at 1024 tokens went
+      from 2.69 to 0.93 ms ([#99](https://github.com/KrispWaffle/intellect/pull/99)). Elementwise epilogues fuse into matmuls:
+      `relu(x @ w + b)` at 256^3 went from 0.759 to 0.663 ms in C ([#106](https://github.com/KrispWaffle/intellect/pull/106)).
+    - CUDA `Default` stages one-output sums: a loss at N=512 went from 1.658 to
+      0.621 ms. ([#68](https://github.com/KrispWaffle/intellect/pull/68)) Cross-entropy sums rows first, and causal attention computes
+      its mask in the kernel ([#75](https://github.com/KrispWaffle/intellect/pull/75)). `MultiheadAttention` slices its projection
+      instead of gathering it: 2000 steps went from 53.2 to 46.5 s ([#69](https://github.com/KrispWaffle/intellect/pull/69)).
+    - CUDA skips unchanged inputs: a repeated GPT-2 prompt uploads 0 bytes instead of
+      497,776,132, at about 25 ms instead of 35 per call. ([#90](https://github.com/KrispWaffle/intellect/pull/90))
+    - WebGPU builds each stage's pipeline from its own module: 549 stages went from
+      68.7 s to 2.5 s. A Stable Diffusion step takes 1.31 s instead of 18 s, and GPT-2
+      chat streams 29 tokens/s instead of 4.4. ([#83](https://github.com/KrispWaffle/intellect/pull/83))
+    - A JIT cache hit takes the first `jit()` call from 118.7 ms to 1.72 ms. ([#102](https://github.com/KrispWaffle/intellect/pull/102))
+
+    ### Fixed
+
+    - Copy-assigning a `Tensor` freed its storage twice, and a null left operand of
+      `+ - * /` or `matmul` crashed. Both are errors now. ([#79](https://github.com/KrispWaffle/intellect/pull/79))
+    - Threads that build tensors no longer race on tensor ids. ([#85](https://github.com/KrispWaffle/intellect/pull/85))
+    - `nn::RMSprop` saves and loads checkpoints, which threw in 0.2.0, and the loader
+      Adam shares handles a dict that holds the optimizer's own arrays. ([#73](https://github.com/KrispWaffle/intellect/pull/73))
+
+    ### Testing and CI
+
+    - `cuda.hardware` shares one CUDA context and poisons device allocations: it went
+      from 792 to 55.6 s. Two GPU tests share the device; `GPU_EXCLUSIVE` takes it
+      whole. ([#107](https://github.com/KrispWaffle/intellect/pull/107))
+    - The JIT cache took the debug suite from 202.8 to 91.4 s warm. ([#102](https://github.com/KrispWaffle/intellect/pull/102))
+    - The `webgpu` tests join the codegen CI group ([#93](https://github.com/KrispWaffle/intellect/pull/93)). `nn.optimizer_exact`
+      starts first, and near-limit ASan tests get 600 s ([#97](https://github.com/KrispWaffle/intellect/pull/97)).
+    - Visual Studio builds in deep directories stay under the path limit. ([#80](https://github.com/KrispWaffle/intellect/pull/80))
+
+??? release "0.2.0 - 2026-11-05"
 
     ### Breaking changes
 
