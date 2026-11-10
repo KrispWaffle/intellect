@@ -1149,9 +1149,10 @@ bool is_cuda_scatter_stage(const StagePlan &stage, genType backend) {
 // tables with 16 to 1024 ids on an RTX 3060 Ti (benchmarks/2026-11-10-
 // embedding-backward/scatter_sweep.cpp), it ran in 0.77x the time or less
 // from rows of 8 elements up, and from width * ids of 256 on rows of 2 and 4.
-// Below that it lost: 2.8x slower on rows of 2 with 16 ids, 1.5x on rows of 4.
-// On rows of 1 a warp compares as many ids as the per-element threads and
-// copies less coalesced, so it lost 1.8x with 64 ids and 1.5x with 1024.
+// With 16 ids it was 2.8x slower on rows of 2 and 1.5x on rows of 4; rows of 2
+// with 64 ids, which the rule also leaves scalar, ran in 0.89x, too close to
+// call. On rows of 1 a warp compares as many ids as the per-element threads
+// and copies less coalesced, so it lost 1.8x with 64 ids and 1.5x with 1024.
 constexpr std::uint64_t cuda_scatter_min_width = 8;
 constexpr std::uint64_t cuda_scatter_min_compares = 256;
 bool cuda_scatter_wins(const IOp &scatter) {

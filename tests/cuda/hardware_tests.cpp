@@ -1269,7 +1269,8 @@ static size_t scatter_oracle(const std::vector<NumericCase> &cases, bool reuse) 
       for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       compare(c.build(inputs), c.ref(c.inputs), c.tolerance(), c.name, optimize);
     }
-  // Rows of 600 and 520 elements span three chunks of 256, the last partial.
+  // Rows of 600 and 520 elements split into two chunks of 320 and 288
+  // columns, the second partial.
   // Ids repeat heavily, and some name no row.
   const float nan = std::numeric_limits<float>::quiet_NaN();
   HostRandom rng(43);
