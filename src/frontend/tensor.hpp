@@ -75,14 +75,14 @@ struct ReduceSpec {
   std::vector<int> axes;
   bool keepdims = false;
 };
-enum class genType{
+enum class Backend {
   LLVM,
   C,
   ASM,
   CUDA,
   WGSL
 };
-using Backend = genType;
+using genType = Backend;
 
 struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> shape;
