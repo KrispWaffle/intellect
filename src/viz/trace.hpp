@@ -11,6 +11,10 @@
 #include <utility>
 #include <vector>
 
+namespace program_detail {
+struct ProgramPlan;
+}
+
 namespace viz {
 
 struct KernelRecord;
@@ -40,9 +44,14 @@ private:
   IOpPtr lowered_root;
 };
 
+// Records a program as an entry and each stage as a child entry, and stamps
+// each stage kernel's viz_id so compiled() and run spans land on its child.
+// Returns the program's entry, or 0 when none was recorded. Never throws.
+std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options);
+
 // Notes that kernel compiled as capture instance id, called from source
-// ("file:line", or empty). A kernel generate() did not trace (a program stage)
-// gets an entry with its source. No-op when off.
+// ("file:line", or empty). A kernel no trace recorded gets an entry with its
+// source. No-op when off.
 void compiled(const GeneratedKernel &kernel, std::uint64_t id, std::string_view source);
 
 // One row of `intellect profile`: calls of one kind attributed to capture IDs

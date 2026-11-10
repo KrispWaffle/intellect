@@ -37,7 +37,7 @@ TensorPtr fit(TensorPtr g, const std::vector<int> &shape) {
 
 // The reduction result with its reduced axes kept as 1.
 TensorPtr keep_axes(const TensorPtr &t, const std::vector<int> &kept) {
-  return t->numel == 1 ? t : reshape(t, kept);
+  return t->numel() == 1 ? t : reshape(t, kept);
 }
 
 // The source-shaped gradient of a SLICE: g[c] at starts + steps * c on each
@@ -109,7 +109,7 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
                                  const std::vector<TensorPtr> &parameters) {
   if (!output)
     throw std::invalid_argument("gradients: output is null");
-  if (output->numel != 1)
+  if (output->numel() != 1)
     throw std::invalid_argument("gradients: output must hold one element, "
                                 "not " + shape_to_str(output->shape));
   std::unordered_set<const Tensor *> wanted;

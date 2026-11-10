@@ -326,7 +326,7 @@ static void lowering_helpers() {
   auto copy = plan;
   copy.stages[0].reason = "different diagnostic only";
   matches(copy, lin);
-  std::get<float *>(a->data)[0] = 7.0f;
+  a->values()[0] = 7.0f;
   matches(plan, lin);
   for (size_t i = 0; i < plan.buffer_specs.size(); ++i) {
     auto bad = plan;

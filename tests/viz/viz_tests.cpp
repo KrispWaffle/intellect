@@ -3,6 +3,10 @@
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
+#include "compiler/program_plan.hpp"
+#include "viz/trace.hpp"
+#include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -22,6 +26,13 @@ void check(bool ok, const std::string &what) {
   }
 }
 
+// Two softmaxes of one shape: the same stages twice, on other buffers.
+std::vector<std::shared_ptr<Tensor>> layers() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto b = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
+  return {nn::softmax(a, 1), nn::softmax(b, 1)};
+}
+
 std::string read(const fs::path &path) {
   std::ifstream file(path, std::ios::binary);
   std::ostringstream text;
@@ -29,12 +40,12 @@ std::string read(const fs::path &path) {
   return text.str();
 }
 
-// (0.5 + 0.5) folds, * 1 disappears and * 2 becomes an add: three rewrites.
-std::shared_ptr<Tensor> rewritten() {
+std::shared_ptr<Tensor> two_const_folds() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
   auto bias = tensor({2}, {10, 20});
-  return sum(matmul(a, b) * (tensor(0.5f) + tensor(0.5f)) + bias * tensor(2.0f),
+  return sum(matmul(a, b) * (tensor(0.5f) + tensor(0.5f)) +
+                 bias * (tensor(1.5f) + tensor(0.5f)),
              std::vector<int>{1});
 }
 } // namespace
@@ -43,7 +54,7 @@ int main(int argc, char **argv) {
   // With VIZ=1 in the environment: generate one kernel and return, leaving
   // the exit-time server to test_viz.py.
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
-    generate(rewritten());
+    generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }
   fs::path out, work_root;
@@ -70,7 +81,7 @@ int main(int argc, char **argv) {
 
     // Off unless enabled: nothing is stamped or recorded.
     check(!viz::enabled(), "tracing is off by default");
-    check(generate(rewritten()).viz_id == 0, "untraced kernel has no viz id");
+    check(generate(two_const_folds()).viz_id == 0, "untraced kernel has no viz id");
     viz::save(out / "empty.json");
     check(read(out / "empty.json").find("\"kernels\":[]") != std::string::npos,
           "an untraced run saves no kernels");
@@ -80,12 +91,12 @@ int main(int argc, char **argv) {
     {
       viz::Scope outer("</script><b>\"quoted\"");
       viz::Scope inner("inner");
-      auto first = generate(rewritten());
-      auto second = generate(rewritten());
+      auto first = generate(two_const_folds());
+      auto second = generate(two_const_folds());
       check(first.viz_id != 0 && second.viz_id != 0 &&
                 first.viz_id != second.viz_id,
             "each traced kernel gets its own viz id");
-      auto expr = rewritten();
+      auto expr = two_const_folds();
       std::string traced = generate(expr).source;
       viz::enable(false);
       std::string untraced = generate(expr).source;
@@ -114,20 +125,56 @@ int main(int argc, char **argv) {
       check(threw, "the broken tensor still fails to generate");
     }
     {
+      viz::Scope scope("layers");
+      auto both = layers();
+      generate(both[0] + both[1]);
+    }
+    {
+      viz::Scope scope("nan payloads");
+      auto x = tensor({2}, {1, 2});
+      generate(x * tensor(std::bit_cast<float>(0x7fc00001u)) +
+               x * tensor(std::bit_cast<float>(0x7fc00002u)));
+    }
+    {
+      // A program viz::program records without running it: CUDA source needs
+      // no GPU.
+      viz::Scope scope("program cuda");
+      GenerateOptions options;
+      options.backend = genType::CUDA;
+      auto plan = program_detail::plan_program(layers(), options);
+      check(viz::program(plan, options) != 0, "a traced program gets an entry");
+      std::vector<std::uint64_t> ids;
+      for (const auto &stage : plan.stages)
+        ids.push_back(stage.kernel.viz_id);
+      std::sort(ids.begin(), ids.end());
+      check(!ids.empty() && ids.front() != 0 &&
+                std::adjacent_find(ids.begin(), ids.end()) == ids.end(),
+            "each program stage gets its own viz id");
+    }
+    {
+      // Unoptimized, the [0,4] sum stays a stage of its own between others.
+      viz::Scope scope("empty stage");
+      auto a = tensor({2, 4}, {1, 2, 3, 4, 5, 6, 7, 8});
+      auto empty = sum(a, std::vector<int>{0}, true) + tensor({0, 4}, {});
+      GenerateOptions options;
+      options.optimize = false;
+      generate(sum(empty, std::vector<int>{0}, true) + sum(a, std::vector<int>{0}, true),
+               options);
+    }
+    {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
-      auto x = tensor({4}, {1, 2, 3, 4});
-      auto chain = x;
+      auto chain = tensor(0.0f);
       for (int i = 0; i < 3000; i++)
-        chain = chain * tensor(1.0f);
-      generate(chain + tensor(1.0f));
+        chain = chain + tensor(1.0f);
+      generate(tensor({4}, {1, 2, 3, 4}) + chain);
     }
     if (!cc.empty()) {
       viz::Scope scope("jit");
       CompileOptions options{Device::cpu()};
       options.native.compiler = cc;
       options.native.work_root = work_root.empty() ? out / "jit" : work_root;
-      auto kernel = Kernel::compile(rewritten(), options);
+      auto kernel = Kernel::compile(two_const_folds(), options);
       check(kernel.generated().viz_id != 0, "Kernel::compile stamps the viz id");
       // sum(a @ b + 2 * bias, 1) on the host. The NaN fill fails a kernel
       // that writes nothing, since NaN never compares equal.
@@ -136,6 +183,13 @@ int main(int argc, char **argv) {
       std::vector<float> into(expected.size(), std::numeric_limits<float>::quiet_NaN());
       kernel.run_into(into);
       check(into == expected, "traced run_into computes");
+      viz::Scope program("program");
+      auto f = jit([](const TensorList &in) -> TensorList {
+        return {nn::softmax(in.at(0), 1), nn::softmax(in.at(1), 1), sum(in.at(0))};
+      }, options);
+      auto out = f({tensor({2, 3}, {1, 2, 3, 4, 5, 6}), tensor({2, 3}, {6, 5, 4, 3, 2, 1})});
+      check(out.size() == 3 && out[2]->values().size() == 1 && out[2]->values()[0] == 21,
+            "the traced program computes");
     } else {
       std::puts("JIT checks skipped (no --cc)");
     }
@@ -154,6 +208,24 @@ int main(int argc, char **argv) {
     viz::save(out / "cleared.json");
     check(read(out / "cleared.json").find("\"kernels\":[]") != std::string::npos,
           "clear() drops recorded kernels");
+    {
+      // 2,000 entries are kept (docs/viz.md). Programs of 9 entries fill
+      // 1,998; the next keeps its entry and one stage, the one after nothing.
+      GenerateOptions options;
+      options.backend = genType::CUDA;
+      auto plan = program_detail::plan_program(layers(), options);
+      check(plan.stages.size() == 8, "the limit case has 8 stages");
+      for (int i = 0; i < 222; i++)
+        viz::program(plan, options);
+      check(viz::program(plan, options) != 0, "a program at the limit keeps its entry");
+      for (const auto &stage : plan.stages)
+        viz::compiled(stage.kernel, 1, "");
+      check(viz::program(plan, options) == 0, "a program past the limit records nothing");
+      for (const auto &stage : plan.stages)
+        viz::compiled(stage.kernel, 2, "");
+      viz::save(out / "limit.json");
+      viz::clear();
+    }
     bool rejected = false;
     try {
       viz::save(out / "missing-directory" / "trace.json");

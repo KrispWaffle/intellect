@@ -409,13 +409,12 @@ void scheduled_reductions(bool graphs) {
       for (ValueId id = 0; id < plan.values.size(); ++id) {
         const auto &input = plan.values[id].input;
         if (input)
-          program.upload(id, {std::get<float *>(input->data),
-                              static_cast<size_t>(input->numel)});
+          program.upload(id, input->values());
       }
       program.run();
       std::vector<std::vector<float>> actual;
       for (size_t i = 0; i < roots.size(); ++i) {
-        actual.push_back(read(program, plan.results[i], roots[i]->numel));
+        actual.push_back(read(program, plan.results[i], roots[i]->numel()));
         const auto expected = reference[i].run();
         if (schedule == ScheduleMode::Default)
           equal_bits(actual.back(), expected, "strict scheduled program output/gradient");

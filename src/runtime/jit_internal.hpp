@@ -5,6 +5,7 @@
 
 namespace jit_detail {
 std::filesystem::path compiler_path(const JitOptions &, genType);
+std::string random_hex();
 
 // Internal C program compiler. The caller validates the program and supplies
 // every binding's storage; the module never reads a Tensor's storage itself.

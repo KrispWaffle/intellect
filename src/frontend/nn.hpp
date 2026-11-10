@@ -287,9 +287,9 @@ void recipe_compiled(const TrainingRecipe &) noexcept;
 // written back to its target, so host and resident steps run the same stages.
 // A resident step keeps the targets in the program.
 CompiledFunction step_function(const TrainingRecipe &, const CompileOptions &, bool resident);
-// An ARRAY's storage, checked against the shape it had when the step compiled,
-// because the caller may change any Tensor between calls.
-std::span<float> host_storage(const Tensor &array, const std::vector<int> &shape);
+// Throws unless array is an ARRAY with storage and the shape it had when the
+// step compiled, because the caller may change any Tensor between calls.
+void check_storage(const Tensor &array, const std::vector<int> &shape);
 bool overlaps(std::span<const float> a, std::span<const float> b);
 // nn::conv2d with INT_MAX replaced by product_limit, so tests can run the
 // matmul body on small shapes.

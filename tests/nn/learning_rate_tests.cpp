@@ -156,7 +156,7 @@ private:
     check(recipe.step_inputs.size() == (adam ? 2 : 0) + groups, name + " scalar step inputs");
     const std::vector rate_inputs(recipe.step_inputs.end() - groups, recipe.step_inputs.end());
     for (const auto &rate_input : rate_inputs)
-      check(rate_input->op == Op::ARRAY && rate_input->shape.empty() && rate_input->numel == 1,
+      check(rate_input->op == Op::ARRAY && rate_input->shape.empty() && rate_input->numel() == 1,
             name + " LR is a scalar ARRAY");
     const auto repeated = nn::detail::prepare_recipe(*owner, actual.loss, true);
     check(repeated.step_inputs == recipe.step_inputs, name + " persistent step input identities");

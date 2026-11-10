@@ -2,8 +2,11 @@
 #include "cli/source_capture.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/jit_internal.hpp"
+#include "runtime/module_cache.hpp"
 #include "render/codegen.hpp"
 #include "render/cstyle.hpp"
+#include "support/cache_directory.hpp"
+#include "support/sha256.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -90,7 +93,7 @@ static std::string binding_name(const BufferBinding &b) {
   return role_name(b.role) + " binding " + std::to_string(b.argument_index);
 }
 
-static std::string random_hex() {
+std::string jit_detail::random_hex() {
   static std::atomic<unsigned long long> counter{0};
   std::random_device rd;
   unsigned long long value =
@@ -109,20 +112,12 @@ static const float *tensor_storage(const BufferBinding &b,
   std::string name = what + " for " + binding_name(b);
   if (!t)
     reject(name + " is null");
-  if (!std::holds_alternative<float *>(t->data))
-    reject(name + " holds a scalar, not array storage");
   if (t->shape != b.shape)
     reject(name + " has shape " + shape_to_str(t->shape) + ", expected " +
            shape_to_str(b.shape));
-  if (t->numel < 0 || static_cast<size_t>(t->numel) != b.numel)
-    reject(name + " reports numel " + std::to_string(t->numel) +
-           ", expected " + std::to_string(b.numel));
-  if (t->strides != contiguous_strides(b.shape))
-    reject(name + " is not contiguous row-major storage");
-  const float *data = std::get<float *>(t->data);
-  if (!data && b.numel)
+  if (!t->has_storage())
     reject(name + " has no storage");
-  return data;
+  return t->values().data();
 }
 
 static void validate_kernel(const GeneratedKernel &k) {
@@ -332,7 +327,7 @@ public:
     if (!fs::is_directory(root))
       fail("work root '" + root.string() + "' is not a directory");
     for (int attempt = 0; attempt < 64; attempt++) {
-      fs::path candidate = root / ("jit-" + random_hex());
+      fs::path candidate = root / ("jit-" + jit_detail::random_hex());
       std::error_code ec;
       if (fs::create_directory(candidate, ec)) {
         path = candidate;
@@ -847,14 +842,126 @@ static void write_file(const fs::path &file, const std::string &text) {
     fail("cannot write '" + file.string() + "'");
 }
 
-static const char *module_extension() {
+static fs::path module_file(const fs::path &dir) {
 #if defined(_WIN32)
-  return ".dll";
+  return dir / "module.dll";
 #elif defined(__APPLE__)
-  return ".dylib";
+  return dir / "module.dylib";
 #else
-  return ".so";
+  return dir / "module.so";
 #endif
+}
+
+struct SourceFile {
+  std::string name; // in the work directory
+  std::string text;
+};
+using ModuleSources = std::vector<SourceFile>;
+
+static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {
+  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
+#ifndef _WIN32
+  args.emplace_back("-fPIC");
+  for (const auto &[name, text] : sources)
+    if (fs::path(name).extension() == ".s") {
+      args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
+      break;
+    }
+#endif
+  args.emplace_back("-shared");
+  for (const auto &[name, text] : sources)
+    args.push_back(dir / name);
+  args.insert(args.end(), {"-o", module_file(dir)});
+#ifndef _WIN32
+  args.emplace_back("-lm");
+#endif
+  return args;
+}
+
+fs::path default_jit_cache_directory() {
+  const auto root = user_cache_directory();
+  return root.empty() ? root : root / "jit";
+}
+
+// A universal compiler builds for the architecture of the process that runs it.
+static constexpr std::string_view host_architecture =
+#if defined(__x86_64__) || defined(_M_X64)
+    "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    "arm64";
+#elif defined(__i386__) || defined(_M_IX86)
+    "x86";
+#elif defined(__arm__) || defined(_M_ARM)
+    "arm";
+#else
+    "unknown";
+#endif
+
+static std::optional<std::string> cache_key(const fs::path &compiler, const ModuleSources &sources) {
+  // The key cannot see a file that #include, #embed, .include or .incbin pulls
+  // in. Generated sources never name one, so any mention skips the cache.
+  for (const auto &[name, text] : sources)
+    for (const char *word : {"include", "incbin", "embed"})
+      if (text.find(word) != std::string::npos)
+        return std::nullopt;
+  std::error_code ec;
+  const auto file = fs::canonical(compiler, ec);
+  const auto size = ec ? 0 : fs::file_size(file, ec);
+  const auto modified = ec ? fs::file_time_type{} : fs::last_write_time(file, ec);
+  if (ec)
+    return std::nullopt;
+  sha256::Sha256 digest;
+  auto field = [&](const void *data, size_t bytes) {
+    digest.update(std::to_string(bytes) + ":");
+    digest.update(data, bytes);
+  };
+  auto text = [&](std::string_view s) { field(s.data(), s.size()); };
+  auto path = [&](const fs::path &p) {
+    field(p.native().data(), p.native().size() * sizeof(fs::path::value_type));
+  };
+  text("intellect-jit-1");
+  text(INTELLECT_VERSION);
+  text(host_architecture);
+  // Links such as clang++ or ccache's gcc resolve to one file but compile differently.
+  path(compiler);
+  path(file);
+  text(std::to_string(size));
+  // libc++ counts file time in __int128, which std::to_string does not accept.
+  text(std::to_string(static_cast<long long>(modified.time_since_epoch().count())));
+  for (const auto &arg : compiler_args(sources, {}))
+    path(arg);
+  for (const auto &[name, source] : sources) {
+    text(name);
+    text(source);
+  }
+  return digest.hex();
+}
+
+static fs::path build_module(const fs::path &compiler, const ModuleSources &sources,
+                             const fs::path &dir, const JitOptions &options,
+                             const std::string &what) {
+  for (const auto &[name, text] : sources)
+    write_file(dir / name, text);
+  const auto module = module_file(dir);
+  const auto &cache = options.compile_cache_directory;
+  const auto key = cache.empty() ? std::nullopt : cache_key(compiler, sources);
+  if (key)
+    if (const auto bytes = module_cache::load(cache, *key)) {
+      write_file(module, *bytes);
+      return module;
+    }
+  const auto log = dir / "compiler.log";
+  const auto result =
+      run_process(compiler, compiler_args(sources, dir), dir, log, options.compile_timeout);
+  if (!result.success || !fs::is_regular_file(module)) {
+    const auto diagnostics = read_log(log);
+    fail("compiling " + what + " with '" + compiler.string() + "' " +
+         (result.success ? "produced no module" : result.status) +
+         (diagnostics.empty() ? "" : ":\n" + diagnostics));
+  }
+  if (key)
+    module_cache::store(cache, *key, module);
+  return module;
 }
 
 struct jit_detail::ProgramModule::Impl {
@@ -885,16 +992,11 @@ jit_detail::ProgramModule::ProgramModule(
                                        : fs::absolute(options.work_root);
   root.make_preferred();
   impl->dir.create(root, options.keep_artifacts);
-  const auto &dir = impl->dir.path;
-  const auto source = dir / "program.c";
-  const auto module = dir / (std::string("module") + module_extension());
-  const auto log = dir / "compiler.log";
   std::string combined;
   std::vector<std::vector<std::string>> entries;
-  const auto prefix = "intellect_program_" + random_hex() + "_";
   for (size_t k = 0; k < kernels.size(); k++) {
     const auto &kernel = *kernels[k];
-    const auto base = prefix + std::to_string(k);
+    const auto base = "intellect_program_" + std::to_string(k);
     // Rename every symbol the source defines, so each program stage's entries
     // bind its own code even when generated names repeat. Missing or
     // mismatched definitions must not bind another stage's code.
@@ -913,23 +1015,8 @@ jit_detail::ProgramModule::ProgramModule(
       combined += "#undef " + from + "\n";
     combined += "\n";
   }
-  write_file(source, combined);
-  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
-#ifndef _WIN32
-  args.emplace_back("-fPIC");
-#endif
-  args.insert(args.end(), {"-shared", source, "-o", module});
-#ifndef _WIN32
-  args.emplace_back("-lm");
-#endif
-  const auto result = run_process(compiler, args, dir, log, options.compile_timeout);
-  if (!result.success || !fs::is_regular_file(module)) {
-    const auto diagnostics = read_log(log);
-    fail("compiling the C program with '" + compiler.string() + "' " +
-         (result.success ? "produced no module" : result.status) +
-         (diagnostics.empty() ? "" : ":\n" + diagnostics));
-  }
-  impl->module.load(module);
+  impl->module.load(build_module(compiler, {{"program.c", combined}}, impl->dir.path, options,
+                                 "the C program"));
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
@@ -1004,44 +1091,20 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
 
   auto impl = std::make_unique<Impl>();
   impl->dir.create(root, options.keep_artifacts);
-  const fs::path &dir = impl->dir.path;
   std::unordered_set<std::string> symbols;
   insert_symbols(kernel, symbols);
-  const auto prefix = "intellect_jit_entry_" + random_hex() + "_";
   std::vector<std::string> entries;
   for (size_t s = 0; s < calls.size(); s++)
-    entries.push_back(unique_symbol(prefix + std::to_string(s), symbols));
+    entries.push_back(unique_symbol("intellect_jit_entry_" + std::to_string(s), symbols));
   const char *extension = kernel.backend == genType::C      ? ".c"
                           : kernel.backend == genType::LLVM ? ".ll"
                                                             : ".s";
-  fs::path source = dir / (std::string("kernel") + extension);
-  fs::path wrapper = dir / "entry.c";
-  fs::path module = dir / (std::string("module") + module_extension());
-  fs::path log = dir / "compiler.log";
-  write_file(source, kernel.source);
-  write_file(wrapper, entry_source(kernel, calls, entries));
-
-  std::vector<fs::path> args = {"-std=c11", "-O2", "-fno-fast-math",
-                                "-ffp-contract=off"};
-#ifndef _WIN32
-  args.emplace_back("-fPIC");
-  if (kernel.backend == genType::ASM)
-    args.emplace_back("-Wa,--noexecstack"); // else dlopen may refuse it
-#endif
-  args.insert(args.end(), {"-shared", source, wrapper, "-o", module});
-#ifndef _WIN32
-  args.emplace_back("-lm"); // EXP, LOG and SQRT call libm
-#endif
-  ProcessResult result =
-      run_process(compiler, args, dir, log, options.compile_timeout);
-  if (!result.success || !fs::is_regular_file(module)) {
-    std::string diagnostics = read_log(log);
-    fail("compiling the " + backend_name(kernel.backend) + " kernel '" +
-         kernel.kernel_name + "' with '" + compiler.string() + "' " +
-         (result.success ? "produced no module" : result.status) +
-         (diagnostics.empty() ? "" : ":\n" + diagnostics));
-  }
-  impl->module.load(module);
+  impl->module.load(build_module(
+      compiler,
+      {{std::string("kernel") + extension, kernel.source},
+       {"entry.c", entry_source(kernel, calls, entries)}},
+      impl->dir.path, options,
+      "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'"));
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].outputs, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());

@@ -203,7 +203,9 @@ def main():
         emitted = run("emit", resident, error="resident training ok")
         planned = int(re.search(r"planned stages (\d+)", emitted.stderr)[1])
         captured = re.findall(r"// Captured kernel \d+: (\w+)", emitted.stdout)
-        assert planned > 0 and captured == [f"kernel_stage_{i}" for i in range(planned)], emitted.stdout
+        assert planned > 0 and len(captured) == planned and all(
+            re.fullmatch(rf"kernel_stage_{i}_[a-z_]+_(scalar|\d+(x\d+)*)", name)
+            for i, name in enumerate(captured)), emitted.stdout
         assert not run("bench", resident, code=1, error="does not support Program execution").stdout
 
         manifest = {key.strip(): json.loads(value) for key, value in

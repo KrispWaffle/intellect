@@ -4,6 +4,7 @@
 #include "compiler/kernel.hpp"
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <vector>
 
 // Internal representation for an ordered forest of outputs. Each stage is an
@@ -48,6 +49,9 @@ void validate_program(const ProgramPlan &plan);
 // Checks the new copy only; validate the completed program before execution.
 ValueId append_program_copy(ProgramPlan &plan, ValueId source,
                             const GenerateOptions &options = {});
+// What a stage computes, such as "matmul_16x32", as program stage names and
+// VIZ spell it.
+std::string stage_summary(const StagePlan &stage);
 } // namespace program_detail
 
 #endif

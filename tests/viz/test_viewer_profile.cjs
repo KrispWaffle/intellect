@@ -45,6 +45,17 @@ assert.equal(second.profile.length, 3, 'program rows still list on their first s
 assert.equal(third.profileTotal, null, 'failure-only rows have no time');
 assert.equal(trace.profile.find(r => r.id === 9).k, null, 'rows without a kernel entry stay unlinked');
 
+const scoped = prepare({ kernels: [
+  { id: 1, name: 'kernel_stage_17_matmul_16x32', root_op: 'untraced', scope: 'optimizer compile/jit trace', shape: [16, 32] },
+  { id: 2, name: 'kernel', root_op: 'MATMUL', scope: 'loss', shape: [16, 32] },
+  { id: 3, parent: 9, name: 'kernel_stage_3_exp_2x3', root_op: 'EXP', scope: 'jit trace', shape: [2, 3] },
+], events: [] }).kernels;
+assert.equal(scoped[0].title, 'kernel_stage_17_matmul_16x32', 'an untraced program stage is titled by its name');
+assert.equal(scoped[0].path, 'optimizer compile / jit trace', 'and its whole scope is its path');
+assert.equal(scoped[1].title, 'loss', 'a traced kernel is titled by its scope');
+assert.equal(scoped[1].path, '');
+assert.equal(scoped[2].title, 'kernel_stage_3_exp_2x3', 'a recorded program stage is titled by its name');
+
 const ranked = rankedProfile(trace.profile, 'kernel');
 assert.deepEqual(ranked.map(x => x.row.id), [2, 1, 3, 9, 4], 'slowest first, failures last');
 assert.equal(ranked[0].share, 50 / 86, 'share is of the same kind');

@@ -418,7 +418,7 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
   for (const auto &b : g.bindings) {
     if (b.role != BufferRole::Input) continue;
     v.buffers.push_back(context->allocate(b.shape));
-    v.buffers.back().upload(std::span<const float>(std::get<float *>(b.input->data), b.numel));
+    v.buffers.back().upload(b.input->values());
     v.inputs.push_back({b.argument_index, &v.buffers.back()});
   }
   v.output = context->allocate(g.bindings.back().shape);

@@ -133,10 +133,8 @@ void transactional_failure(const CompileOptions &selected) {
 
   // Only the parameter update reads the first correction.
   recipe.step_inputs[0]->shape = {1};
-  recipe.step_inputs[0]->strides = {1};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "changed Adam correction", "Optimizer:");
   recipe.step_inputs[0]->shape.clear();
-  recipe.step_inputs[0]->strides.clear();
   check(owner.steps() == 1, "a rejected step does not advance the Adam counter");
   equal_bits(values(recipe.step_inputs[0]), correction1, "first correction unchanged");
   equal_bits(values(recipe.step_inputs[1]), correction2, "second correction unchanged");
@@ -145,9 +143,9 @@ void transactional_failure(const CompileOptions &selected) {
   equal_bits({step()}, {expected()}, "Adam continues after a rejected step");
   equal_bits(values(p), values(q), "the retry uses the unchanged Adam history");
 
-  p->shape = {1, 2}; p->strides = {2, 1};
+  p->shape = {1, 2};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "changed target metadata", "Optimizer:");
-  p->shape = {2}; p->strides = {1};
+  p->shape = {2};
   check(owner.steps() == 2, "target rejection does not advance counter");
   equal_bits(values(p), values(q), "target rejection does not write parameters");
   rejects_exactly<std::invalid_argument>([&] { owner.compile(p * p, selected); },
@@ -159,12 +157,6 @@ void empty_target_storage() {
   auto p = zeros({0});
   nn::SGD owner({p});
   auto step = owner.compile(objective(p), options);
-  struct Restore {
-    Tensor &tensor;
-    float *allocation;
-    ~Restore() { tensor.data = allocation; }
-  } restore{*p, std::get<float *>(p->data)};
-  p->data = static_cast<float *>(nullptr);
   equal_bits({step()}, {0}, "zero-size targets do not require a storage pointer");
 }
 
@@ -249,11 +241,11 @@ void legacy_hooks() {
 
   auto a = tensor({1}, {1}), b = tensor({1}, {2});
   bool invalidate = true;
-  HookedSGD invalidating({a, b}, [&] { if (invalidate) { b->shape = {}; b->strides = {}; } });
+  HookedSGD invalidating({a, b}, [&] { if (invalidate) b->shape = {}; });
   auto invalid_step = invalidating.compile(objective(a) + objective(b), options);
   rejects_exactly<std::invalid_argument>([&] { invalid_step(); },
                                         "hook invalidates a later target", "Optimizer:");
-  b->shape = {1}; b->strides = {1}; invalidate = false;
+  b->shape = {1}; invalidate = false;
   equal_bits(values(a), {1}, "all target validation precedes first commit");
   equal_bits(values(b), {2}, "later target unchanged on rejection");
   invalid_step();
@@ -297,10 +289,8 @@ void rejected_input_runs_no_hook(const CompileOptions &selected) {
   auto expected = reference.compile(sum(q * q * y), selected);
   equal_bits({step()}, {expected()}, "hooked Adam first step");
   x->shape = {1, 2};
-  x->strides = {2, 1};
   rejects_exactly<std::invalid_argument>([&] { step(); }, "changed input shape", "Optimizer:");
   x->shape = {2};
-  x->strides = {1};
   check(calls == 1 && owner.steps() == 1, "a rejected input runs no hook and keeps the step count");
   equal_bits({step()}, {expected()}, "retry after a rejected input");
   equal_bits(values(p), values(q), "the retry uses the corrections of step 2");

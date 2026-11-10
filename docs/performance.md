@@ -1275,7 +1275,8 @@ directory and accurate label. On a system with runtime libraries already deploye
 run the executable directly. Other multi-configuration builds likewise add
 `Release/`; single-configuration builds omit it, and non-Windows builds omit
 `.exe`. Run with no concurrent GPU work. Project build/test/capture lanes hold
-`intellect-build`, and CTest's wrapped smoke test uses `RESOURCE_LOCK intellect_gpu`.
+`intellect-build`. CTest's wrapped smoke test may share the GPU with one other
+GPU test, so its timings are not measurements.
 
 The cases are finite and deterministic:
 

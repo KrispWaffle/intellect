@@ -399,20 +399,14 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   case Op::CONST:
     if (!t->src.empty() || !t->shape.empty())
       throw std::invalid_argument(where + " must be a scalar with no sources");
-    if (!std::holds_alternative<float>(t->data))
-      throw std::invalid_argument(where + " must hold a float value");
-    node->arg = std::get<float>(t->data);
+    node->arg = t->const_value;
     break;
   case Op::ARRAY: {
     if (!t->src.empty())
       throw std::invalid_argument(where + " must have no sources");
-    if (!std::holds_alternative<float *>(t->data) ||
-        !std::get<float *>(t->data))
-      throw std::invalid_argument(where + " has no data buffer");
-    if (checked_numel(t->shape) != t->numel ||
-        t->strides != contiguous_strides(t->shape))
-      throw std::invalid_argument(where + " is not a contiguous row-major " +
-                                  shape_to_str(t->shape) + " array");
+    if (!t->has_storage())
+      throw std::invalid_argument(where + " has no storage for " +
+                                  shape_to_str(t->shape));
     node->shape = t->shape;
     node->tensor = t;
     break;
@@ -596,8 +590,6 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   return intern(node, interned);
 }
 
-// Rules rebuild nodes instead of mutating them, and run on each node until no
-// precondition holds, so a match always means a real rewrite.
 static std::vector<IOpPtr>
 apply_optimizations_forest(const std::vector<IOpPtr> &roots,
                            const std::vector<OptimizationRule> &rules,
@@ -637,14 +629,16 @@ apply_optimizations_forest(const std::vector<IOpPtr> &roots,
     for (bool changed = true; changed;) {
       changed = false;
       for (const auto &rule : rules) {
-        if (rule.match(result)) {
-          IOpPtr rewritten = intern(rule.rewrite(result), table);
-          if (observer)
-            observer({rule, *node, result, rewritten});
-          result = std::move(rewritten);
-          changed = true;
-          break;
-        }
+        IOpPtr rewritten = rule.rewrite(result);
+        if (rewritten)
+          rewritten = intern(rewritten, table);
+        if (!rewritten || rewritten == result)
+          continue;
+        if (observer)
+          observer({rule, *node, result, rewritten});
+        result = std::move(rewritten);
+        changed = true;
+        break;
       }
     }
     // A shape change anywhere would silently corrupt a REDUCE or MATMUL user.
@@ -677,110 +671,40 @@ static bool is_binary(const IOpPtr &n, Op op) {
 static bool is_float_const(const IOpPtr &x) {
   return x->op == Op::CONST && std::holds_alternative<float>(x->arg);
 }
-// Bitwise, so -0.0f never matches 0.0f.
-static bool is_float_const(const IOpPtr &x, float value) {
-  return is_float_const(x) && std::bit_cast<uint32_t>(std::get<float>(x->arg)) ==
-                                  std::bit_cast<uint32_t>(value);
+
+static IOpPtr const_fold(const IOpPtr &n) {
+  if (!(is_binary(n, Op::ADD) || is_binary(n, Op::SUB) ||
+        is_binary(n, Op::MUL) || is_binary(n, Op::DIV)) ||
+      !is_float_const(n->src[0]) || !is_float_const(n->src[1]))
+    return nullptr;
+  float a = std::get<float>(n->src[0]->arg);
+  float b = std::get<float>(n->src[1]->arg);
+  float res;
+  switch (n->op) {
+  case Op::ADD:
+    res = a + b;
+    break;
+  case Op::MUL:
+    res = a * b;
+    break;
+  case Op::SUB:
+    res = a - b;
+    break;
+  default:
+    res = a / b;
+    break;
+  }
+  auto folded = std::make_shared<IOp>();
+  folded->op = Op::CONST;
+  folded->dtype = Dtype::FLOAT;
+  folded->arg = res;
+  folded->id = n->id;
+  folded->shape = n->shape;
+  return folded;
 }
-// Replacing n by an operand is only valid if the output shape survives.
-static bool same_shape(const IOpPtr &n, const IOpPtr &x) {
-  return n->shape == x->shape;
-}
 
-OptimizationRule const_fold = {
-    "const_fold",
-    [](IOpPtr n) {
-      return (is_binary(n, Op::ADD) || is_binary(n, Op::SUB) ||
-              is_binary(n, Op::MUL) || is_binary(n, Op::DIV)) &&
-             is_float_const(n->src[0]) && is_float_const(n->src[1]);
-    },
-    [](IOpPtr n) {
-      float a = std::get<float>(n->src[0]->arg);
-      float b = std::get<float>(n->src[1]->arg);
-      float res;
-      switch (n->op) {
-      case Op::ADD:
-        res = a + b;
-        break;
-      case Op::MUL:
-        res = a * b;
-        break;
-      case Op::SUB:
-        res = a - b;
-        break;
-      default:
-        res = a / b;
-        break;
-      }
-      auto folded = std::make_shared<IOp>();
-      folded->op = Op::CONST;
-      folded->dtype = Dtype::FLOAT;
-      folded->arg = res;
-      folded->id = n->id;
-      folded->shape = n->shape;
-      return folded;
-    }};
-
-OptimizationRule mul_one = {
-    "mul_one",
-    [](IOpPtr n) {
-      return is_binary(n, Op::MUL) &&
-             ((is_float_const(n->src[1], 1.0f) && same_shape(n, n->src[0])) ||
-              (is_float_const(n->src[0], 1.0f) && same_shape(n, n->src[1])));
-    },
-    [](IOpPtr n) {
-      bool rhs_one = is_float_const(n->src[1], 1.0f) && same_shape(n, n->src[0]);
-      return rhs_one ? n->src[0] : n->src[1];
-    }};
-
-OptimizationRule div_one = {
-    "div_one",
-    [](IOpPtr n) {
-      return is_binary(n, Op::DIV) && is_float_const(n->src[1], 1.0f) &&
-             same_shape(n, n->src[0]);
-    },
-    [](IOpPtr n) { return n->src[0]; }};
-
-// x + (-0) == x for every x; x + (+0) turns -0 into +0.
-OptimizationRule add_zero = {
-    "add_zero",
-    [](IOpPtr n) {
-      return is_binary(n, Op::ADD) &&
-             ((is_float_const(n->src[1], -0.0f) && same_shape(n, n->src[0])) ||
-              (is_float_const(n->src[0], -0.0f) && same_shape(n, n->src[1])));
-    },
-    [](IOpPtr n) {
-      bool rhs_zero =
-          is_float_const(n->src[1], -0.0f) && same_shape(n, n->src[0]);
-      return rhs_zero ? n->src[0] : n->src[1];
-    }};
-
-// x - (+0) == x + (-0) == x.
-OptimizationRule sub_zero = {
-    "sub_zero",
-    [](IOpPtr n) {
-      return is_binary(n, Op::SUB) && is_float_const(n->src[1], 0.0f) &&
-             same_shape(n, n->src[0]);
-    },
-    [](IOpPtr n) { return n->src[0]; }};
-
-// 2*x and x+x round the same exact value, including overflow and -0.
-OptimizationRule times_two = {
-    "times_two",
-    [](IOpPtr n) {
-      return is_binary(n, Op::MUL) && (is_float_const(n->src[0], 2.0f) ||
-                                       is_float_const(n->src[1], 2.0f));
-    },
-    [](IOpPtr n) {
-      IOpPtr x = is_float_const(n->src[1], 2.0f) ? n->src[0] : n->src[1];
-      auto sum = std::make_shared<IOp>(*n);
-      sum->op = Op::ADD;
-      sum->src = {x, x};
-      return sum;
-    }};
-
-std::vector<OptimizationRule> optimization_rules = {
-    const_fold, mul_one, div_one, add_zero, sub_zero, times_two,
+static const std::vector<OptimizationRule> optimization_rules = {
+    {"const_fold", const_fold},
 };
 void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)
