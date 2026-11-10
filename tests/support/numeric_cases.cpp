@@ -1448,6 +1448,14 @@ static void power_and_trig_cases(std::vector<NumericCase> &cases) {
       [](const Tensors &t) { return tensor(1.0f) / pow(t[0], t[1]); },
       each([](double x, double y) { return 1 / static_cast<float>(std::pow(x, y)); }), true);
   add("pow_empty", {empty, empty}, power, each([](double x, double) { return x; }), false);
+  // Under -fno-math-errno clang compiles a constant exponent of 0.5 as a square
+  // root, which is 1 ulp from glibc's powf at the subnormal and normal inputs
+  // here and gives NaN another sign; -0 and -inf still need powf's +0 and +inf.
+  HostTensor halves{{11}, {-inf, -2.0f, -0.0f, 0.0f, bits_to_float(0x0000072f),
+                           bits_to_float(0x00803773), bits_to_float(0x01808d76), 2.0f, 4.0f,
+                           inf, nan}};
+  add("pow_half", {halves}, [](const Tensors &t) { return pow(t[0], 0.5f); },
+      each([](double x, double) { return std::pow(x, 0.5); }), true);
 
   HostTensor angles{{29}, {-inf,  -FLT_MAX, -3e38f, -1e30f, -1e4f, -100.0f, -3.0f, -1.0f,
                            -0.5f, -1e-8f,   -tiny,  -0.0f,  0.0f,  tiny,    1e-8f, 0.5f,

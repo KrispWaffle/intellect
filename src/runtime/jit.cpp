@@ -865,7 +865,10 @@ struct SourceFile {
 using ModuleSources = std::vector<SourceFile>;
 
 static std::vector<fs::path> compiler_args(const ModuleSources &sources, const fs::path &dir) {
-  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off"};
+  // Generated code never reads errno. Without -fno-math-errno, GCC and clang
+  // keep sqrtf a call that may set it, so its loops do not vectorize.
+  std::vector<fs::path> args{"-std=c11", "-O2", "-fno-fast-math", "-ffp-contract=off",
+                             "-fno-math-errno"};
 #ifndef _WIN32
   args.emplace_back("-fPIC");
   for (const auto &[name, text] : sources)
