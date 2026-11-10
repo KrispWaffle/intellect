@@ -553,6 +553,17 @@ inline std::vector<StrictCase> strict_schedule_cases() {
   matmul_case("m1_wide", random({1, 33}), random({33, 37}));
   matmul_case("k1", random({4, 1}), random({1, 9}));
   matmul_case("odd", random({13, 37}), random({37, 11}));
+  // Blocks and the tail cross row and batch boundaries; broadcast batch axes
+  // read the same matrix for every index along them.
+  matmul_case("batched_odd", random({3, 5, 9}), random({3, 9, 7}));
+  matmul_case("broadcast_both", random({2, 1, 5, 9}), random({1, 3, 9, 6}));
+  matmul_case("broadcast_lhs", random({5, 9}), random({3, 9, 8}));
+  matmul_case("broadcast_rhs", random({3, 5, 9}), random({9, 16}));
+  matmul_case("batched_m1", random({5, 1, 9}), random({5, 9, 8}));
+  matmul_case("batched_n1", random({3, 7, 9}), random({3, 9, 1}));
+  add("matmul_batched_reshape", {random({10, 9}), random({2, 9, 7})},
+      [](const Tensors &t) { return matmul(reshape(t[0], {2, 5, 9}), t[1]); },
+      [](const Hosts &h) { return host_matmul({{2, 5, 9}, h[0].values}, h[1]); }, 1, 0, 0);
   HostTensor ordered{{4, 37}, {}};
   for (size_t row : {0u, 2u, 8u, 1u})
     ordered.values.insert(ordered.values.end(), rows[row].begin(), rows[row].end());
@@ -592,10 +603,10 @@ inline std::vector<StrictCase> strict_schedule_cases() {
       [](const Tensors &t) { return matmul(mean(t[0], {0}), t[1]); },
       [](const Hosts &h) { return host_matmul(host_reduce(h[0], K::Mean, {0}, false), h[1]); },
       0, 1, 0);
-  add("batched_matmul_fallback", {random({2, 9, 33}), random({33, 7})},
+  add("batched_matmul", {random({2, 9, 33}), random({33, 7})},
       [](const Tensors &t) { return sum(matmul(t[0], t[1]), {2}); },
       [](const Hosts &h) { return host_reduce(host_matmul(h[0], h[1]), K::Sum, {2}, false); },
-      0, 1, 1);
+      1, 1, 1);
   return cases;
 }
 
@@ -824,7 +835,7 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
     return false;
   if (s.kind == ScheduleKind::CpuOutputBlock)
     return (backend == genType::C || backend == genType::LLVM) && c->op == Op::MATMUL &&
-           in.size() == 2 && c->src[1]->shape.size() == 2 && in.back() > 0;
+           in.size() >= 2 && c->src[1]->shape.size() >= 2 && in.back() > 0;
   if (lanes) {
     const auto &out = stage.value->shape;
     return (backend == genType::C || backend == genType::LLVM) && reduction &&

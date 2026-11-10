@@ -47,7 +47,7 @@ modes are:
   This is the public default.
 - `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
-  same-shape reduction epilogues. On C and LLVM, an eligible 2D matmul output
+  same-shape reduction epilogues. On C and LLVM, an eligible matmul output
   block runs the epilogue in each lane. On CUDA, it runs
   [row groups](#cuda-row-groups) such as layer normalization and softmax in one
   launch each, selects the strict tile for large
@@ -151,7 +151,6 @@ why a stage is scalar:
 | `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
-| `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
@@ -599,6 +598,9 @@ builds and is now the slowest stage.
 For `[M,K] * [K,N]`, `Default` and `Fast` select the first matching entry in
 the backend's table in [src/compiler/schedule.cpp](../src/compiler/schedule.cpp). Every condition
 in an entry must match. Both tables try block8 before block4, then use scalar.
+A batched or broadcast matmul, such as attention's `[heads, T, d]` products,
+selects by the M, K and N of one of its matrices; see
+[batched CPU blocks](#batched-cpu-blocks).
 
 The C table is `c_matmul_block_thresholds`:
 
@@ -621,9 +623,10 @@ falls through to block4 if its conditions hold, then scalar. This alignment
 rule controls selection only. Explicit block8 plans still support scalar tails.
 The `9x21x13` matmul stays scalar on both backends.
 
-Only nonempty ordinary 2D matmuls with positive K qualify. A qualifying matmul
+Only nonempty matmuls with positive K whose operands both have rank 2 or more
+qualify. A qualifying matmul
 with a [matmul epilogue](#matmul-epilogues) stays blocked, and each lane
-evaluates the epilogue after its sum. Vector and batched matmuls
+evaluates the epilogue after its sum. Vector matmuls
 retain their existing automatic scalar schedules, and CPU sums and means use
 [split sums](#cpu-split-sums) or [output lanes](#cpu-output-lanes). `Baseline`
 remains the public default and stays scalar. CUDA selection is unchanged.
@@ -638,16 +641,68 @@ for the measured scope, bias comparisons, and noise limits. Those bias
 comparisons predate fused blocks; [matmul epilogues](#matmul-epilogues)
 measures fused blocks against a block and a separate stage.
 
+### Batched CPU blocks
+
+A batched or broadcast matmul blocks when its K is at least 32
+(`cpu_batched_block_min_k`), with the width the backend's table gives one of
+its matrices. So attention's `[heads, T, d]` products block like a `[T, d]`
+matmul of the same M, K and N, and a batch of one blocks like the 2D matmul
+it contains, from K = 32.
+
+A sweep of 196 batched shapes on lyrica (Ryzen 7 7800X3D, clang 23.1.4 for
+generated C and LLVM, Release, one thread), run twice, set the rule. It
+forced scalar, block4 and block8 on each shape's `Default` plan and timed
+whole `run_into` calls, medians of 7 samples with the variant order rotating.
+Each sample alternates two input sets into a NaN-poisoned output and compares
+every blocked output bit for bit with the scalar result for its set. The
+shapes below are batches x M x K x N, in ms, the mean of the two runs'
+medians. The sweep program, its data and `analyze.py`, which counts for a
+candidate rule the blocked shapes slower than scalar in any run and in every
+run, are in
+[benchmarks/2026-11-10-cpu-batched-blocks](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-cpu-batched-blocks).
+The first run's `default_plan` column comes from a build without the K floor.
+
+| Shape | Backend | Default | Scalar | block4 | block8 |
+|---|---|---|---:|---:|---:|
+| 12x512x64x512 (`QK^T`) | C | block4 | 326.9 | 58.39 | 58.32 |
+| 12x512x64x512 (`QK^T`) | LLVM | block8 | 333.7 | 68.83 | 22.44 |
+| 12x512x512x64 (PV) | C | block4 | 115.4 | 56.84 | 57.14 |
+| 12x512x512x64 (PV) | LLVM | block8 | 115.2 | 30.35 | 16.50 |
+| 12x512x32x512 | LLVM | block4 | 95.33 | 23.81 | 11.53 |
+| 12x512x16x512 | LLVM | scalar | 3.077 | 4.510 | 3.726 |
+| 16x300x17x300 | LLVM | scalar | 1.229 | 2.261 | 7.131 |
+| 4x127x129x65 | C | block4 | 2.131 | 1.712 | 1.844 |
+| 16x1x512x512 | C | scalar | 6.850 | 1.528 | 1.734 |
+
+With the 2D tables alone, every C shape they block ran at least 5% faster than
+scalar in both runs, but on LLVM all 38 shapes they block with K of 8 to 24,
+batches of one among them, ran 0.54-0.95x scalar's speed in both: at such K
+the scalar loop is already fast, 6x faster than C's at 12x512x16x512. From
+K = 32, every LLVM shape they block ran 1.09-16x faster. With the K floor, all
+217 blocked shapes ran at least 5% faster than scalar in both runs, and none
+slower. The tables stay conservative: 50 shapes they keep scalar run 1.2-14x
+faster blocked in both runs, such as outputs of one or two rows or columns
+over a long K, attention at K = 32 on C, and LLVM batches of 4x4 to 12x12
+matrices.
+
+On a 2D-equivalent `[1, 1024, 1024]` by `[1, 1024, 1024]`, C `Default` went
+from 2388-2751 ms to 312-317 ms on one thread, the time of the 2D matmul, and
+from 256-268 ms to 39.3-39.4 ms on 16. Attention's 12x512x64x512 `QK^T` went
+from 327-329 ms to 51.6-52.5 ms on one thread and from 20.6-20.8 ms to 6.7-7.1 ms
+on 16. These are the medians of 7 timed calls in two processes per build, the
+builds alternated, each call compared bit for bit with `Baseline`;
+`headline_bench.cpp` and its output are in the same directory.
+
 ## Explicit CPU output blocks
 
 `ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
 recurrences of a matmul in C or LLVM. Set `output_block` to 4 or 8, with all
-tile fields, `reduction_chunk` and `lane_axis` zero. It accepts an ordinary 2D
-matmul, with neither vector promotion nor batch dimensions, with or without an
-epilogue, with a nonempty output and positive K. A reduction takes
-[output lanes](#cpu-output-lanes) instead.
+tile fields, `reduction_chunk` and `lane_axis` zero. It accepts a matmul whose
+operands both have rank 2 or more, including batch dimensions that broadcast,
+with or without an epilogue, with a nonempty output and positive K. A
+reduction takes [output lanes](#cpu-output-lanes) instead.
 
-The output is `[M, N]` and each output visits K in the same ascending order as
+The output is `[batch..., M, N]` and each output visits K in the same ascending order as
 the scalar schedule. Only independent outputs interleave. Each lane then runs
 the stage's scalar epilogue instructions on its own result. This is not a
 reassociated dot product. The native compiler may vectorize independent outputs
@@ -657,7 +712,11 @@ Full blocks use the requested width; remaining outputs use the scalar tail.
 In C, a stage function's blocks start at its range's `begin`, so a range of any
 length gives the same results. An output smaller than the block is legal and
 renders exactly the scalar source. Empty outputs and zero K stay `Scalar`, as do
-batched/vector matmuls. ASM is unchanged and does not accept CPU blocks.
+vector matmuls. A block's outputs are consecutive in the flattened output, so
+one block can span two rows or two batches. Each lane finds its operands' rows,
+columns and batch matrices from its own output index, and reads a batch axis of
+extent 1 at the same matrix for every index. ASM is unchanged and does not
+accept CPU blocks.
 
 This complete example requests block8 on a known legal C matmul:
 

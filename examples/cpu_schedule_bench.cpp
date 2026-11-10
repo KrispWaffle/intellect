@@ -145,8 +145,10 @@ bool selects(const KernelPlan &plan) {
            (s.compute->reduction.kind == ReduceKind::Min || s.compute->reduction.kind == ReduceKind::Max);
   });
 }
-// Contract shapes for CpuOutputBlock: ordinary 2D matmul, with or without an
-// epilogue, nonempty output and positive K.
+// Shapes this benchmark forces to CpuOutputBlock: ordinary 2D matmul, with or
+// without an epilogue, nonempty output and positive K. The contract also takes
+// batched and broadcast matmuls; the CPU check inventory in
+// tests/examples/test_cuda_bench.py counts only these.
 const char *block_illegal(const StagePlan &s) {
   const auto &m = s.compute;
   if (checked_numel(m->shape) == 0) return "empty output";

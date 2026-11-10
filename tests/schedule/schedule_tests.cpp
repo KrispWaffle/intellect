@@ -159,12 +159,6 @@ static void structure() {
                  : stage.reason == "batched matmul below measured tile threshold",
             name + " batched reason");
     }
-    for (auto backend : {genType::C, genType::LLVM}) {
-      const auto plan = plan_stages(product, backend, ScheduleMode::Default);
-      check(plan.stages.back().schedule.kind == ScheduleKind::Scalar &&
-            plan.stages.back().reason == "CPU output blocks require ordinary 2D matmul",
-            name + " stays scalar on CPU");
-    }
     check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule.kind ==
               ScheduleKind::Scalar, name + " Baseline stays scalar");
   }
@@ -269,7 +263,32 @@ static void layout_helpers() {
   bad(mm, [](auto &n) { n.src[1]->shape = {3, -1}; }, "negative layout rhs dimension");
   bad(mm, [](auto &n) { n.src[1]->shape = {50000, 50000}; }, "layout rhs overflow", true);
   bad(mm, [](auto &n) { n.src[0]->shape = {3}; n.shape = {4}; }, "vector matmul layout");
-  bad(mm, [](auto &n) { n.src[0]->shape = {1, 2, 3}; n.shape = {1, 2, 4}; }, "batched matmul layout");
+  bad(mm, [](auto &n) { n.src[1]->shape = {3}; n.shape = {2}; }, "vector rhs matmul layout");
+  // A batched or broadcast matmul's layout is one matrix of it.
+  layout_is(graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{5, 1, 2, 3}, std::vector<float>(30)),
+                               std::make_shared<Tensor>(std::vector<int>{6, 3, 4}, std::vector<float>(72)))),
+            2, 3, 4);
+  // [2, 1, 5, 9] by [1, 3, 9, 6] is [2, 3, 5, 6], 90 outputs per lhs batch and
+  // 30 per rhs batch; broadcast axes and K have no term.
+  auto broadcast = graph.lower(matmul(std::make_shared<Tensor>(std::vector<int>{2, 1, 5, 9}, std::vector<float>(90)),
+                                      std::make_shared<Tensor>(std::vector<int>{1, 3, 9, 6}, std::vector<float>(162))));
+  auto terms_are = [&](int side, std::vector<MatmulTerm> expected) {
+    auto terms = matmul_terms(*broadcast, side, contiguous_strides(broadcast->src[side]->shape));
+    check(terms.size() == expected.size() &&
+              std::equal(terms.begin(), terms.end(), expected.begin(), [](const auto &x, const auto &y) {
+                return x.divisor == y.divisor && x.extent == y.extent && x.stride == y.stride;
+              }),
+          "broadcast matmul terms of operand " + std::to_string(side));
+  };
+  terms_are(0, {{90, 0, 45}, {6, 5, 9}});
+  terms_are(1, {{30, 3, 54}, {1, 6, 1}});
+  // A 2D matmul keeps o / N for the row and o % N for the column.
+  {
+    auto lhs = matmul_terms(*mm, 0, {3, 1}), rhs = matmul_terms(*mm, 1, {4, 1});
+    check(lhs.size() == 1 && lhs[0].divisor == 4 && !lhs[0].extent && lhs[0].stride == 3 &&
+              rhs.size() == 1 && rhs[0].divisor == 1 && rhs[0].extent == 4 && rhs[0].stride == 1,
+          "2D matmul terms");
+  }
   bad(red, [](auto &n) { n.op = Op::ADD; n.src.push_back(n.src[0]); }, "elementwise layout");
   for (auto axes : {std::vector<int>{}, {-1}, {1, 0}, {1, 1}, {std::numeric_limits<int>::max()}})
     bad(red, [=](auto &n) { n.reduction.axes = axes; }, "unnormalized layout axes");
@@ -594,12 +613,32 @@ static constexpr CpuMatmulShape cpu_matmul_boundary_shapes[] = {
     {33, 256, 512, 8, 8}, {32, 257, 512, 8, 8}, {32, 256, 513, 4, 4}, {33, 257, 520, 8, 8},
     {9, 21, 13, 0, 0}, {63, 257, 65, 4, 4}, {64, 256, 512, 8, 8},
 };
+struct CpuBatchedShape { std::vector<int> a, b; int c_width, llvm_width; };
+// Batched and broadcast matmuls take the widths the 2D tables give their
+// per-matrix M, K and N, from K = 32.
+static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
+    {{3, 9, 65}, {3, 65, 17}, 4, 4},      {{2, 1, 8, 64}, {1, 3, 64, 16}, 4, 8},
+    {{8, 64}, {3, 64, 16}, 4, 8},         {{4, 8, 64}, {64, 8}, 4, 8},
+    {{4, 1, 64}, {4, 64, 16}, 0, 0},      {{4, 8, 64}, {4, 64, 1}, 0, 0},
+    {{4, 32, 32}, {4, 32, 32}, 0, 4},     {{4, 32, 31}, {4, 31, 32}, 0, 0},
+    {{1, 16, 16}, {1, 16, 16}, 0, 0},     {{16, 16}, {3, 16, 16}, 0, 0},
+    {{2, 32, 256}, {2, 256, 512}, 8, 8},
+};
+static std::string dims_name(const std::vector<int> &shape) {
+  std::string text;
+  for (int d : shape) text += (text.empty() ? "" : "x") + std::to_string(d);
+  return text;
+}
 static void cpu_matmul_policy() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
   };
-  for (const auto &s : cpu_matmul_boundary_shapes) {
-    auto output = matmul(t({s.m, s.k}), t({s.k, s.n}));
+  std::vector<CpuBatchedShape> shapes;
+  for (const auto &s : cpu_matmul_boundary_shapes)
+    shapes.push_back({{s.m, s.k}, {s.k, s.n}, s.c_width, s.llvm_width});
+  shapes.insert(shapes.end(), std::begin(cpu_batched_matmul_shapes), std::end(cpu_batched_matmul_shapes));
+  for (const auto &s : shapes) {
+    auto output = matmul(t(s.a), t(s.b));
     for (bool optimize : {false, true}) {
       ComputationGraph graph;
       auto root = graph.lower(output);
@@ -607,8 +646,8 @@ static void cpu_matmul_policy() {
       for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
           auto plan = plan_stages(root, backend, mode);
-          std::string tag = "CPU matmul " + std::to_string(s.m) + "x" + std::to_string(s.k) + "x" +
-                            std::to_string(s.n) + " " + backend_label(backend);
+          std::string tag = "CPU matmul " + dims_name(s.a) + " by " + dims_name(s.b) + " " +
+                            backend_label(backend);
           check(plan.stages.size() == 1, tag + " one stage");
           const auto &stage = plan.stages[0];
           int width = mode == ScheduleMode::Baseline ? 0 :
@@ -618,6 +657,10 @@ static void cpu_matmul_policy() {
                 !stage.schedule.tile_k && !stage.schedule.reduction_chunk && !stage.schedule.reduction_blocks,
                 tag + " threshold selection");
           check(!stage.reason.empty(), tag + " selection reason");
+          if (backend == genType::C || backend == genType::LLVM)
+            check(mode == ScheduleMode::Baseline ||
+                      stage.reason == (width ? "CPU matmul block threshold" : "matmul below CPU block thresholds"),
+                  tag + " CPU selection reason");
           validate_plan(plan, backend);
           render_plan(plan, backend);
         }
@@ -629,10 +672,8 @@ static void cpu_matmul_policy() {
     {"vector lhs", matmul(t({128}), b), "vector matmul uses scalar promotion"},
     {"vector rhs", matmul(a, t({128})), "vector matmul uses scalar promotion"},
     {"dot", matmul(t({128}), t({128})), "vector matmul uses scalar promotion"},
-    {"batch lhs", matmul(t({1, 32, 128}), b), "CPU output blocks require ordinary 2D matmul"},
-    {"batch rhs", matmul(a, t({1, 128, 64})), "CPU output blocks require ordinary 2D matmul"},
-    {"broadcast", matmul(t({2, 1, 32, 128}), t({1, 3, 128, 64})),
-                  "CPU output blocks require ordinary 2D matmul"},
+    {"zero batch", matmul(t({0, 32, 128}), t({0, 128, 64})), "empty output or zero K"},
+    {"batched zero K", matmul(t({2, 32, 0}), t({2, 0, 64})), "empty output or zero K"},
     {"zero M", matmul(t({0, 128}), b), "empty output or zero K"},
     {"zero N", matmul(a, t({128, 0})), "empty output or zero K"},
     {"zero K", matmul(t({32, 0}), t({0, 64})), "empty output or zero K"},
@@ -1207,25 +1248,30 @@ static void equal_bits(const std::vector<float> &a, const std::vector<float> &b,
 }
 static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   HostRandom rng(19);
-  const CpuMatmulShape shapes[] = {
-    {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
-    {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4}, {9, 65, 17, 4, 4},
-    {32, 256, 512, 8, 8}, {33, 257, 513, 4, 4}, {9, 21, 13, 0, 0},
-  };
+  struct Shape { std::vector<int> a, b; int c_width, llvm_width; };
+  std::vector<Shape> shapes;
+  for (const CpuMatmulShape &s : std::initializer_list<CpuMatmulShape>{
+           {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
+           {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4}, {9, 65, 17, 4, 4},
+           {32, 256, 512, 8, 8}, {33, 257, 513, 4, 4}, {9, 21, 13, 0, 0}})
+    shapes.push_back({{s.m, s.k}, {s.k, s.n}, s.c_width, s.llvm_width});
+  // Batched and broadcast matmuls select by their per-matrix M, K and N.
+  for (const auto &s : cpu_batched_matmul_shapes)
+    shapes.push_back({s.a, s.b, s.c_width, s.llvm_width});
   size_t runs = 0;
   for (const auto &s : shapes) {
-    NumericCase c{"automatic_matmul_" + std::to_string(s.m) + "x" + std::to_string(s.k) + "x" +
-                      std::to_string(s.n),
-                  {host_random(rng, {s.m, s.k}), host_random(rng, {s.k, s.n})},
+    const int k = s.a.back(), n = s.b.back(), rows = int(checked_numel(s.a)) / k;
+    NumericCase c{"automatic_matmul_" + dims_name(s.a) + "_by_" + dims_name(s.b),
+                  {host_random(rng, s.a), host_random(rng, s.b)},
                   [](const Tensors &t) { return matmul(t[0], t[1]); },
                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }};
     Hosts specials = c.inputs;
     std::fill(specials[0].values.begin(), specials[0].values.end(), 0.0f);
     std::fill(specials[1].values.begin(), specials[1].values.end(), 1.0f);
-    for (int j = 0; j < s.n; ++j)
-      specials[1].values[s.n + j] = std::bit_cast<float>(0x3f7ffffeu);
-    for (int i = 0; i < s.m; ++i) {
-      float *row = specials[0].values.data() + i * s.k;
+    for (int j = 0; j < n; ++j)
+      specials[1].values[n + j] = std::bit_cast<float>(0x3f7ffffeu);
+    for (int i = 0; i < rows; ++i) {
+      float *row = specials[0].values.data() + i * k;
       switch (i % 8) {
       case 0:
         // The rounded product cancels -1 exactly; FMA leaves a nonzero result.
@@ -1235,11 +1281,11 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
       case 1:
         row[0] = 16777216.0f; row[2] = 1.0f; row[3] = -16777216.0f;
         break;
-      case 2: std::fill(row, row + s.k, -0.0f); break;
-      case 3: std::fill(row, row + s.k, std::bit_cast<float>(0x00000001u)); break;
+      case 2: std::fill(row, row + k, -0.0f); break;
+      case 3: std::fill(row, row + k, std::bit_cast<float>(0x00000001u)); break;
       case 4: row[0] = std::numeric_limits<float>::infinity(); break;
       case 5: row[0] = -std::numeric_limits<float>::infinity(); break;
-      case 6: row[s.k - 1] = std::numeric_limits<float>::quiet_NaN(); break;
+      case 6: row[k - 1] = std::numeric_limits<float>::quiet_NaN(); break;
       case 7:
         row[0] = std::numeric_limits<float>::infinity();
         row[2] = -std::numeric_limits<float>::infinity();
@@ -2284,13 +2330,15 @@ static void matmul_views() {
 
   // Four heads of width 64 at T = 256 reach the batched threshold, 2^24
   // products, in both QK^T and PV. A CUDA tile reads each head view in place;
-  // other backends and Baseline copy them and stay scalar.
+  // other backends and Baseline copy them. C and LLVM then block outside
+  // Baseline, and ASM and Baseline stay scalar.
   auto heads = [&](const std::shared_ptr<Tensor> &x) { return permute(reshape(x, {256, 4, 64}), {1, 0, 2}); };
   auto xq = input({256, 256}), xk = input({256, 256}), xv = input({256, 256}), probs = input({4, 256, 256});
   for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
     for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
       const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
       const bool tile = backend == genType::CUDA && mode != ScheduleMode::Baseline;
+      const bool block = (backend == genType::C || backend == genType::LLVM) && mode != ScheduleMode::Baseline;
       ComputationGraph graph;
       // QK^T has 4 * 4 * 4 blocks of 64x64 and PV 4 * 4 * 1, so only QK^T
       // takes the 64x64 tile.
@@ -2302,7 +2350,8 @@ static void matmul_views() {
         check(tile ? plan.stages.size() == 1 && copies(plan) == 0 &&
                          stage.read_buffers.size() == 2 && transposed_reads(plan, stage) == views &&
                          stage.schedule.kind == ScheduleKind::CudaMatmul && stage.schedule.tile_m == size
-                   : copies(plan) == views && stage.schedule.kind == ScheduleKind::Scalar,
+                   : copies(plan) == views &&
+                         stage.schedule.kind == (block ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar),
               tag + " attention " + what + (tile ? " tiles its head views in place" : " copies its head views"));
       }
     }
