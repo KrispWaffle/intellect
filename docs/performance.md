@@ -8,10 +8,11 @@ reductions. Everything except CUDA tree sum/mean and
 [CPU split sums](#cpu-split-sums) keeps the strict float32 contract described
 in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
-calibrated on one machine, and splits C and LLVM sums of 32 or more terms over
-trailing axes. Every schedule splits large C stages across
-[CPU threads](#cpu-threads). CPU blocks run fused matmul epilogues.
-CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
+calibrated on one machine, splits C and LLVM sums of 32 or more terms over
+trailing axes, and computes neighboring outputs of other C and LLVM sums of a
+broadcast product in [output lanes](#cpu-output-lanes). Every schedule splits
+large C stages across [CPU threads](#cpu-threads). CPU blocks run fused matmul
+epilogues. The 32x32 tiled CUDA reduction remains explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
 for strict sum/mean with one output and small scalar blocks for other strict
 sum/mean; only the opt-in `Fast` mode selects reassociated tree sums.
@@ -58,8 +59,10 @@ modes are:
   32-thread blocks on any reduction axis. On C and LLVM it
   [splits sums and means](#cpu-split-sums) of 32 or more terms over trailing
   axes, which round
-  differently from `Baseline`. Assembly stays scalar. Other results match
-  `Baseline` bit for bit.
+  differently from `Baseline`, and computes other sums and means with a part
+  of their operand broadcast along an output axis in
+  [output lanes](#cpu-output-lanes), which keep `Baseline`'s order. Assembly
+  stays scalar. Other results match `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
   [row groups](#cuda-row-groups). These reassociate
   additions, so sums round differently from `Baseline`; the fold order is fixed,
@@ -152,6 +155,7 @@ why a stage is scalar:
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
+| `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes) |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
@@ -289,8 +293,8 @@ transpose in `sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If
 the input is a reduction epilogue, only its elementwise suffix moves into the
 consuming loop; the earlier reduction stays materialized. A matmul epilogue that
 ends at the reduction's input keeps priority over the prologue. Prologues
-compose with reduction epilogues and CUDA tree/split schedules; explicit CPU
-output blocks and CUDA reduction-block schedules require materialized inputs.
+compose with reduction epilogues, CPU output lanes and CUDA tree/split
+schedules; CUDA reduction-block schedules require materialized inputs.
 Every schedule preserves the rounded operations, and min/max retain their NaN
 and tie selection. `Baseline` and `Default` also keep the strict sum order,
 apart from [CPU split sums](#cpu-split-sums). Arithmetic NaNs follow the
@@ -321,8 +325,8 @@ the reduction in a [row group](#cuda-row-groups) instead, when the row is 32 to
 Scalar reductions, including the CUDA scalar32 and staged4096 layouts, and CUDA
 tree reductions support these epilogues. In a tree, only the final result lane
 evaluates the epilogue after all partials are combined; in staged4096, thread 0
-evaluates it after the last chunk. Explicit CPU output blocks and the 32x32 tiled
-CUDA reduction remain unfused.
+evaluates it after the last chunk. CPU output lanes evaluate it for each lane.
+The 32x32 tiled CUDA reduction remains unfused.
 
 Training can opt into these schedules through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
@@ -590,7 +594,7 @@ Only nonempty ordinary 2D matmuls with positive K qualify. A qualifying matmul
 with a [matmul epilogue](#matmul-epilogues) stays blocked, and each lane
 evaluates the epilogue after its sum. Vector and batched matmuls
 retain their existing automatic scalar schedules, and CPU sums and means use
-[split sums](#cpu-split-sums). `Baseline`
+[split sums](#cpu-split-sums) or [output lanes](#cpu-output-lanes). `Baseline`
 remains the public default and stays scalar. CUDA selection is unchanged.
 
 The tables use recommendations from the October 29 and 30, 2026 lyrica sweep.
@@ -606,30 +610,23 @@ measures fused blocks against a block and a separate stage.
 ## Explicit CPU output blocks
 
 `ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
-recurrences in C or LLVM. Set `output_block` to 4 or 8, with all tile fields
-and `reduction_chunk` zero. It accepts a stage with a nonempty output and
-positive K or reduction count:
+recurrences of a matmul in C or LLVM. Set `output_block` to 4 or 8, with all
+tile fields, `reduction_chunk` and `lane_axis` zero. It accepts an ordinary 2D
+matmul, with neither vector promotion nor batch dimensions, with or without an
+epilogue, with a nonempty output and positive K. A reduction takes
+[output lanes](#cpu-output-lanes) instead.
 
-- ordinary 2D matmul, with neither vector promotion nor batch dimensions, with
-  or without an epilogue;
-- unfused sum, mean, min or max over adjacent normalized axes. Prefix, middle
-  and suffix axis intervals are supported, including `keepdims`.
-
-For a reduction, view the contiguous input as `[outer, extent, inner]` and
-the output as `[outer, inner]`. For 2D matmul, those extents are M, K and N.
-Each output visits K or the reduced elements in the same
-ascending order as the scalar schedule. Only independent outputs interleave.
-Mean divides once after the sum, and min/max retain the same NaN and signed-zero
-selection. Each lane then runs the stage's scalar epilogue instructions on its
-own result. This is not a tree reduction or a reassociated dot product. The native
-compiler may vectorize independent outputs without changing those recurrences.
+The output is `[M, N]` and each output visits K in the same ascending order as
+the scalar schedule. Only independent outputs interleave. Each lane then runs
+the stage's scalar epilogue instructions on its own result. This is not a
+reassociated dot product. The native compiler may vectorize independent outputs
+without changing those recurrences.
 
 Full blocks use the requested width; remaining outputs use the scalar tail.
 In C, a stage function's blocks start at its range's `begin`, so a range of any
 length gives the same results. An output smaller than the block is legal and
-renders exactly the scalar source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
-batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
-does not accept CPU blocks.
+renders exactly the scalar source. Empty outputs and zero K stay `Scalar`, as do
+batched/vector matmuls. ASM is unchanged and does not accept CPU blocks.
 
 This complete example requests block8 on a known legal C matmul:
 
@@ -691,7 +688,8 @@ Automatic selection never splits:
   channels and kernel taps. Their terms are not neighbors in memory, so the
   column sum ran no faster split, and a split convolution ran 1.5 to 4 times
   slower: once term `r` goes to partial sum `r % 8`, its step no longer folds
-  into [loop indices](#cpu-loop-nests);
+  into [loop indices](#cpu-loop-nests). Such sums of a broadcast product take
+  [output lanes](#cpu-output-lanes) instead;
 - sums whose terms call `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`,
   with the reason `sequential sum of math library calls`. Each call clobbers
   every vector register, so the partial sums would be spilled around it.
@@ -771,6 +769,158 @@ ran at 1.0 GFLOP/s, as fast as the `Baseline` loop and 5 times slower than
 block8. PyTorch was not installed on this machine, so there is no comparison
 with it here.
 
+## CPU output lanes
+
+A sum of products often has a factor that is the same for every output along
+one axis. A convolution's window of the input is the same for every output
+channel, and in `sum(a * b, {2})` of `[B,M,K,1]` and `[B,1,K,N]`, `a` is the
+same for every column. `Default` and `Fast` give such a C or LLVM sum or mean
+`ScheduleKind::CpuOutputLanes`: one step loop computes `output_block`
+neighboring outputs, or lanes, along output axis `lane_axis`, 8 where 8
+divides that axis and else 4. Each lane keeps its own accumulator, starts from
++0 and adds its terms in the scalar order, so its bits equal `Baseline`'s. The
+native compiler evaluates the part of the operand the lanes share once and
+keeps their accumulators in vector registers.
+
+A stage takes lanes when it is a sum or mean of 4 or more terms over axes other
+than the trailing ones, with a nonempty output. Its candidates are the output
+axes that 8 or 4 divides along which part of its operand, down to the
+materialized values, is broadcast; constants count for nothing. Lanes along a
+candidate share that part, and evaluate the rest of the operand, the lane
+part, once per lane. A fused `pad` in the lane part rules the candidate out,
+because each lane then tests its own coordinates and loads conditionally. The
+stage takes the innermost candidate whose lane part calls no math library
+function, such as `exp` or `tanh`, else the innermost candidate. The innermost
+axis reads neighbors in memory. So a window-sum convolution
+`sum(window(x) * w, {C, kH, kW})` takes lanes along its output channels, which
+share the window and its padding test, and `nn::conv2d`'s sum over input
+channels, whose padded input is stored, takes them along output positions,
+which share each kernel tap.
+
+On the machine [below](#output-lane-measurements), with `x` `[4,128,256,1]`
+and `y` `[4,1,256,128]`, every candidate's lane part in
+`sum(exp(x) * exp(y), {2})` calls `exp`, and lanes along its columns ran 1.9
+times as fast as one sum with LLVM and 7% to 10% faster with C. In
+`sum(x * exp(y), {2})`, lanes along rows, whose lane part is plain, ran 4.9
+times as fast as lanes along columns with LLVM and within 4% of them with C.
+Both renderers repeat the shared part for every lane and leave merging the
+copies to the native compiler, which merges LLVM's `exp` intrinsics but not C
+math library calls. So with C a math library call in the shared part still runs
+once per lane: the C kernel of the first sum calls `expf` 16 times per 8 lanes,
+and its LLVM kernel 9 times.
+
+With C, 8 lanes along the columns of a padded window sum with 6 output
+channels, `x` `[8,32,32,32]` or `[1,64,56,56]`, ran 1.1 to 1.6 times slower
+than none. LLVM ran them 1.6 to 1.7 times as fast as none, and 4 lanes ran as
+fast as none or up to 2.9 times as fast on both, which the rule does not model.
+
+Sums over trailing axes take [split sums](#cpu-split-sums) or stay
+sequential: lanes along the rows of `sum(x * v, {1})`, `x` `[65536,16]`, ran
+6% to 19% slower than one sum. `Baseline`, assembly, CUDA and WebGPU never take
+lanes, nor do min and max, sums with no broadcast part, and axes that neither 4
+nor 8 divides. Lanes along an axis that shares nothing, such as the batch of
+`sum(a * b, {2})` of `[8,64,64,1]` and `[8,1,64,64]`, ran 1.4 to 1.7 times
+slower than one sum. Sums of fewer than 4 terms keep one sum: on one thread,
+`nn::conv2d` of `x` `[1,C,32,32]` and `w` `[16,C,3,3]` over 1 to 3 input
+channels ran up to 1.1 times slower in lanes with C and 1.2 to 1.3 times slower
+with LLVM. Over 4 channels it takes lanes, which ran as fast as one sum with C
+and 1.17 times slower with LLVM, and over 6 they ran 2.8 to 2.9 times as fast.
+
+The rule does not model how often each lane re-reads its inputs: on one
+thread, lanes along the columns of the 1x1 convolution `sum(x * w, {2})` of
+`[8,1,64,32,32]` and `[1,64,64,1,1]`, which it takes, ran 8.7 ms with C and 8.8
+to 10.7 ms with LLVM, against 7.4 and 7.7 ms along output channels, though with
+16 threads and C they ran 0.65 ms against 0.87. A permuted view can make a plain
+lane part read strided memory, which the rule does not see either.
+
+A laned stage runs `numel / W` iterations, where `W` is `output_block`. With
+`S` the product of the output dims after `lane_axis`, iteration `p` writes lane
+`l` at `(p / S) * S * W + l * S + p % S`. Its loop nest runs `p` as two loop
+variables, below and above `S`, so every position is a sum of loop indices,
+and the kernel verifier requires exactly these `W` stores. The C stage
+function's `[begin, end)`, `CpuStage::iterations` and the
+[CPU threads](#cpu-threads) count iterations.
+
+An explicit plan may set `CpuOutputLanes` on a C or LLVM stage whose compute is
+a nonempty sum, mean, min or max, with or without a fused prologue or epilogue.
+`output_block` must be 4 or 8 and divide output axis `lane_axis`, and the tile
+fields, `reduction_chunk` and `reduction_blocks` must be zero. Min and max seed
+each lane with its first term, as the scalar schedule does. Validation rejects
+lanes on other backends and stages, and a nonzero `lane_axis` on any other
+schedule.
+
+### Output lane measurements
+
+These ran on 2026-11-09 on an AMD Ryzen 7 7800X3D (8 cores, 16 logical
+processors) under Windows 11, with clang 23.1.4 compiling the generated C and
+LLVM IR and the library built in Release with MSVC 19.44. Each run was its own
+process: it compiled the kernel with `Default`, ran it 3 times, timed 15
+samples of `Kernel::run_into`, each of enough calls to last about 20 ms, and
+took the median sample. A round ran every workload once with the build before
+this change and once with the build after it, in a shuffled order. Each row is
+the median of 5 rounds, or of 15 where rounds disagreed by more than 10%. Every
+output matched a float64 reference within a relative error of 1e-4, and both
+builds wrote the same bits. Other processes kept a median of 0.7 and at most 6
+logical processors busy. Every workload but the last three adds a bias.
+
+C, with the library's default 16 threads:
+
+| Workload | Before (ms) | After (ms) | Speedup | Lanes |
+|---|---:|---:|---:|---|
+| `nn::conv2d`, `x` [8,32,32,32], `w` [64,32,3,3], padding 1 | 7.39 | 1.87 | 4.0x | 8 along positions |
+| `nn::conv2d`, `x` [1,64,56,56], `w` [64,64,3,3], padding 1 | 6.26 | 1.38 | 4.5x | 8 along positions |
+| `nn::conv2d`, `x` [1,3,32,32], `w` [16,3,3,3], padding 1 | 0.058 | 0.044 | 1.3x | none, 3 terms |
+| Window sum, `x` [8,32,32,32], `w` [64,32,3,3] | 8.21 | 3.85 | 2.1x | 8 along channels |
+| Window sum, `x` [1,64,56,56], `w` [64,64,3,3] | 6.28 | 2.84 | 2.2x | 8 along channels |
+| Window sum, `x` [1,3,32,32], `w` [16,3,3,3] | 0.057 | 0.040 | 1.4x | 8 along channels |
+| Window sum of a stored padded `x` [8,32,34,34], `w` [64,32,3,3] | 7.05 | 1.93 | 3.7x | 8 along columns |
+| Window sum of a stored padded `x` [1,64,58,58], `w` [64,64,3,3] | 6.25 | 1.33 | 4.7x | 8 along columns |
+| Window sum of a stored padded `x` [1,3,34,34], `w` [16,3,3,3] | 0.050 | 0.044 | 1.1x | 8 along columns |
+| `sum(a * b, {2})`, [8,64,64,1] by [8,1,64,64] | 0.104 | 0.035 | 3.0x | 8 along columns |
+| `sum(a * b, {2})`, [4,128,256,1] by [4,1,256,128] | 1.03 | 0.181 | 5.7x | 8 along columns |
+| `sum(x * v, {0})`, `x` [1024,4096], `v` [1024,1] | 1.08 | 0.128 | 8.5x | 8 along columns |
+
+After the change, each process ran the second batched sum in about 0.18 or
+0.22 ms, at any load. On one thread, the laned sums ran 2.7 to 9.7 times as
+fast with C and 2.5 to 9.2 times as fast with LLVM, whose kernels always run on
+the calling thread, except the 3-channel window sum of a stored input, which
+LLVM ran as fast within noise. The 3-channel `nn::conv2d` stays scalar. LLVM
+ran it in the same time before and after, and C 4.7 times as fast on one
+thread, from the load change below.
+
+Before this change, a C load of an index plus a constant, which is how a lane
+reads its own factor, added the constant to an `int` and sign-extended the
+sum, so clang could not fold the constant into the address. C now renders such
+a load as `buf[(long long)x + c]`, which never forms an out-of-range pointer;
+LLVM IR already indexed in 64 bits. With the `int` add, the laned
+`nn::conv2d` and window-sum kernels of `x` [8,32,32,32] took 1.7 to 2.2 times
+as long, and the laned batched and column sums as long. Stages without lanes
+ran as fast or faster, with the same bits. The scalar 3-channel `nn::conv2d`
+gained most, because clang vectorizes its stage only with the 64-bit add: its
+compiled kernel has 34 packed multiplies against 2. Each ratio below is the
+median of 15 rounds, each of which timed both renderings of one `Default` plan
+back to back in one process:
+
+| Workload, C | New / old, 16 threads | New / old, 1 thread |
+|---|---:|---:|
+| `relu(x * y + z) * 0.5 - y`, `x` and `y` [1024,4096], `z` [4096] | 1.00 | 1.00 |
+| `matmul` of [256,48] and [48,256], scalar | 1.00 | 0.98 |
+| `sum(x, {1})`, `x` [1024,4096], split | 1.00 | 1.00 |
+| `nn::avg_pool2d`, `x` [8,32,32,32], 3x3, stride 1, padding 1 | 0.96 | 0.88 |
+| Gradient of `sum(y * y)` for that average pool | 0.97 | 0.95 |
+| `nn::max_pool2d`, the same | 0.97 | 0.98 |
+| Gradient of `sum(y * y)` for that max pool | 0.99 | 0.98 |
+| Gradient of `sum(y * y)` for a slice `y` of `x` [8,32,34,34] | 1.00 | 1.00 |
+| `nn::conv2d`, `x` [1,3,32,32], `w` [16,3,3,3], scalar | 0.84 | 0.21 |
+
+`nn::conv2d` gains more than the window sum because its lanes read neighboring
+positions of the stored padded input with vector loads and multiply them by one
+broadcast tap, so each step is vector loads, multiplies and adds. The window
+sum's lanes along channels share the window but read their weights
+`C * kH * kW` floats apart, 288 for `x` [8,32,32,32], so each tap gathers eight
+scalar loads into two vectors with shuffles before multiplying them by the
+broadcast window value.
+
 ## CPU loop nests
 
 A stage loops over its flat output index, and a reduction loops over its step.
@@ -797,28 +947,32 @@ reshaping a `[4,6]` transpose to `[6,4]` cuts the 6 at 4, that coordinate
 still divides.
 A min or max starts from its first element and runs its other steps as one
 loop from 1, so any coordinate of its step still divides. CPU output blocks
-keep a flat loop. CUDA and WebGPU map the flat loop to threads and run each
-reduction's step as one loop, so coordinates of the step still divide there.
+keep a flat loop. A stage in [output lanes](#cpu-output-lanes) loops over its
+iterations as two loop variables, the part outside the lane axis and the part
+inside it, so every lane's position is a sum of loop indices. CUDA and WebGPU
+map the flat loop to threads and run each reduction's step as one loop, so
+coordinates of the step still divide there.
 
-The stage's C function still runs any `[begin, end)` of its outputs: each loop
-runs only the blocks of its parent's block that meet the range. Index math is
-integer only, so results keep their bits.
+The stage's C function still runs any `[begin, end)` of its iterations: each
+loop runs only the blocks of its parent's block that meet the range. Index math
+is integer only, so results keep their bits.
 
 ## CPU threads
 
 A C kernel runs its stages in order, and a stage with enough work splits its
-outputs across threads ([API](api.md#cpu-threads)). Each range calls the
+iterations across threads ([API](api.md#cpu-threads)). An iteration writes one
+output, or one per lane of a stage in [output lanes](#cpu-output-lanes). Each range calls the
 stage's generated function with its own `begin` and `end`. Plans, schedules
 and each output's arithmetic do not change, so every schedule keeps its bits.
 LLVM and assembly kernels run whole on the calling thread.
 
 `CpuStage::work` estimates a stage's scalar instructions. It counts each
-instruction of one output once per trip of its inner loops and multiplies by
-the output count. With `T = cpu_threads()`, `src/runtime/cpu_pool.cpp`
+instruction of one iteration once per trip of its inner loops and multiplies by
+`CpuStage::iterations`. With `T = cpu_threads()`, `src/runtime/cpu_pool.cpp`
 computes, rounding down,
 
 ```text
-ranges  = min(outputs, 8 * T, work / 20000)
+ranges  = min(iterations, 8 * T, work / 20000)
 threads = min(T, ranges)
 ```
 
@@ -1270,8 +1424,8 @@ executable name; non-Windows builds omit `.exe`.
 
 - `--backend c|llvm|both` defaults to `both`. Each backend compares `scalar`,
   `block4` and `block8`; there is no CPU `--schedule` option. Block policies
-  start from `Baseline` and force every legal stage, recording scalar fallback
-  reasons for the others.
+  start from `Baseline` and force every legal 2D matmul stage, recording scalar
+  fallback reasons for the others. Reductions run scalar in all three.
 - The representative suite has 15 workloads covering wide, tall, odd, tiny and
   batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
   `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.

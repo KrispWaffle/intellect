@@ -425,6 +425,7 @@ int main() {
     huge.buffer_specs.back().shape={INT_MAX};
     auto &huge_stage=huge.stage_specs[0];
     huge_stage.output_numel=INT_MAX;
+    huge_stage.iterations=INT_MAX;
     huge_stage.loops[0]->src[0]->arg=INT_MAX;
     validate_stages(huge,"huge");
     check(huge.stage_specs[0].output_numel==static_cast<size_t>(INT_MAX),"INT_MAX stage count");

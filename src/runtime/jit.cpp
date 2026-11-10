@@ -736,15 +736,15 @@ namespace {
 struct StageCall {
   std::string callee;
   bool ranged; // a stage function; else the whole entry, which takes no range
-  size_t outputs;
+  size_t iterations;
   double work;
 };
 } // namespace
 
 // Checks the kernel's cpu_stages against its bindings and source and lists
 // the calls that run it. A C kernel that lists its stages runs each stage
-// function over ranges of its outputs. Any other kernel runs its whole entry
-// once, as one call that never splits.
+// function over ranges of its iterations. Any other kernel runs its whole
+// entry once, as one call that never splits.
 static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
   if (k.cpu_stages.empty())
     return {{k.kernel_name, false, 1, 0}};
@@ -755,23 +755,29 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     reject("kernel lists " + std::to_string(k.cpu_stages.size()) +
            " CPU stages, but its bindings have " + std::to_string(outputs.size()) +
            " nonempty scratch or output buffers");
+  std::vector<StageCall> calls;
+  std::vector<size_t> iterations;
+  for (size_t s = 0; s < outputs.size(); s++) {
+    const auto &stage = k.cpu_stages[s];
+    if (!(std::isfinite(stage.work) && stage.work >= 0))
+      reject("CPU stage " + std::to_string(s) + " has work " + std::to_string(stage.work) +
+             ", not a finite nonnegative estimate");
+    if (!stage.iterations || outputs[s] % stage.iterations)
+      reject("CPU stage " + std::to_string(s) + " runs " + std::to_string(stage.iterations) +
+             " iterations, which do not divide its " + std::to_string(outputs[s]) + " outputs");
+    iterations.push_back(stage.iterations);
+    calls.push_back({stage_name(k.kernel_name, s), true, stage.iterations, stage.work});
+  }
   std::vector<BufferRole> roles;
   for (const auto &b : k.bindings)
     roles.push_back(b.role);
-  // An edited entry would never run, because the stage functions are called directly.
-  if (k.source.find(c_entry_source(k.kernel_name, roles, outputs)) == std::string::npos)
+  // An edited entry would never run, because the stage functions are called
+  // directly. The entry also pins each stage's iterations to its source.
+  if (k.source.find(c_entry_source(k.kernel_name, roles, iterations)) == std::string::npos)
     reject("C kernel '" + k.kernel_name +
            "' lists cpu_stages, so the JIT calls its stage functions and not its entry, "
            "but the source does not contain the generated entry; clear cpu_stages to run "
            "a custom entry");
-  std::vector<StageCall> calls;
-  for (size_t s = 0; s < outputs.size(); s++) {
-    const double work = k.cpu_stages[s].work;
-    if (!(std::isfinite(work) && work >= 0))
-      reject("CPU stage " + std::to_string(s) + " has work " + std::to_string(work) +
-             ", not a finite nonnegative estimate");
-    calls.push_back({stage_name(k.kernel_name, s), true, outputs[s], work});
-  }
   return calls;
 }
 
@@ -1020,7 +1026,7 @@ jit_detail::ProgramModule::ProgramModule(
   for (size_t k = 0; k < kernels.size(); k++) {
     auto &loaded = impl->stages.emplace_back();
     for (size_t s = 0; s < calls[k].size(); s++)
-      loaded.push_back({impl->module.symbol(entries[k][s]), calls[k][s].outputs, calls[k][s].work});
+      loaded.push_back({impl->module.symbol(entries[k][s]), calls[k][s].iterations, calls[k][s].work});
   }
   for (const auto *kernel : kernels)
     impl->capture_ids.push_back(source_capture::compiled(*kernel));
@@ -1106,7 +1112,7 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
       impl->dir.path, options,
       "the " + backend_name(kernel.backend) + " kernel '" + kernel.kernel_name + "'"));
   for (size_t s = 0; s < calls.size(); s++)
-    impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].outputs, calls[s].work});
+    impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
   impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);

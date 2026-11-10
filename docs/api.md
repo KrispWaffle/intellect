@@ -337,10 +337,13 @@ void forward_pass_stage_0(float *buf0, float *buf1, ..., float *output, int begi
 `k.cpu_stages[k]` describes stage `k`, named `stage_name("forward_pass", k)`.
 Stage `k` writes the `k`-th scratch or output binding that has elements, and
 `cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
-function writes outputs `[begin, end)` of that binding, for
-`0 <= begin <= end <= n`. Each output's arithmetic does not depend on
-the range, so splitting a stage into disjoint ranges gives the same results as
-one call, apart from unspecified NaN payload bits. Ranges of one stage may run
+function runs iterations `[begin, end)` of the stage, for
+`0 <= begin <= end <= k.cpu_stages[k].iterations`. Each iteration writes
+`n / iterations` outputs of that binding that no other iteration writes: one,
+or one per lane of a stage in
+[output lanes](performance.md#cpu-output-lanes). Each output's arithmetic does
+not depend on the range, so splitting a stage into disjoint ranges gives the
+same results as one call, apart from unspecified NaN payload bits. Ranges of one stage may run
 concurrently, but every range of a stage must finish before the next stage
 starts, because later stages read earlier stages' scratch. `work` estimates the
 stage's scalar instructions. LLVM IR and assembly define only the entry, and
@@ -404,7 +407,7 @@ Its destructor unloads the module before removing its work directory.
 ### CPU threads
 
 A C kernel runs its stages in order. A stage with enough work splits its
-outputs into contiguous ranges, and the calling thread and up to
+iterations into contiguous ranges, and the calling thread and up to
 `cpu_threads() - 1` worker threads run them. Every range of a stage
 finishes before the next stage starts. Each output's arithmetic is the same on
 any number of threads, so results match a single-threaded run bit for bit, NaN
@@ -436,9 +439,10 @@ A C source you supply must define the `cpu_stages` functions its
 `GeneratedKernel` lists, and each must be safe to call concurrently on
 disjoint ranges. `cpu_stages` must be empty or list one stage for each
 scratch or output binding that has elements, each with finite, nonnegative
-`work`; the JIT rejects anything else. With stages listed, the JIT calls the
-stage functions and never the entry, so it also rejects a source that does not
-contain the entry exactly as the C renderer writes it. To run a source whose
+`work` and `iterations` that divide the binding's `numel`; the JIT rejects
+anything else. With stages listed, the JIT calls the stage functions and never
+the entry, so it also rejects a source that does not contain the entry exactly
+as the C renderer writes it, which runs each stage over its iterations. To run a source whose
 entry you changed, clear `cpu_stages`: the JIT then calls the entry once on
 the caller's thread, as it does for LLVM and assembly.
 

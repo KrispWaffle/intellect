@@ -609,13 +609,35 @@ IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const Index &index) {
   return result;
 }
 
-// One output element of a REDUCE, inside the outer loop over its result.
-// Inputs are combined in row-major order of the reduced coordinates. With
-// lanes > 1, a sum or mean adds term r into partial sum r % lanes, each from
-// +0 in ascending r, then adds partial j + half into partial j for half =
-// lanes / 2, lanes / 4, ..., 1. With 8 lanes the result is
+// The index into a REDUCE's operand of step 0 of the current output.
+Linearizer::Index Linearizer::reduce_base(const IOp &node) {
+  const auto &shape = node.src[0]->shape;
+  const auto strides = contiguous_strides(shape);
+  std::vector<bool> reduced(shape.size(), false);
+  for (int a : node.reduction.axes)
+    reduced[a] = true;
+  Index base;
+  size_t out_dim = 0;
+  for (size_t j = 0; j < shape.size(); j++) {
+    if (reduced[j] && !node.reduction.keepdims)
+      continue;
+    if (!reduced[j])
+      base = add(base, times(coordinate_index(out_dim), strides[j]));
+    out_dim++;
+  }
+  return base;
+}
+
+// Output elements of a REDUCE, one per base from reduce_base, inside the outer
+// loop over its result. One step loop serves them all, each in its own
+// accumulator, and each output combines its inputs in row-major order of the
+// reduced coordinates. With partials > 1 (one base only), a sum or mean adds
+// term r into partial sum r % partials, each from +0 in ascending r, then
+// adds partial j + half into partial j for half = partials / 2, partials / 4,
+// ..., 1. With 8 partials the result is
 // ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7)).
-IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
+std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
+                                            int partials) {
   const IOpPtr &x = node->src[0];
   const auto &shape = x->shape;
   const auto &axes = node->reduction.axes;
@@ -623,25 +645,12 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
   int count = reduction_size(shape, axes);
   auto strides = contiguous_strides(shape);
 
-  std::vector<bool> reduced(shape.size(), false);
-  for (int a : axes)
-    reduced[a] = true;
-  Index base; // the operand's index at step 0
-  size_t out_dim = 0;
-  for (size_t j = 0; j < shape.size(); j++) {
-    if (reduced[j] && !node->reduction.keepdims)
-      continue;
-    if (!reduced[j])
-      base = add(base, times(coordinate_index(out_dim), strides[j]));
-    out_dim++;
-  }
-
   if (count == 0) {
     if (kind == ReduceKind::Sum)
-      return emit(Op::CONST, Dtype::FLOAT, 0.0f);
+      return {bases.size(), emit(Op::CONST, Dtype::FLOAT, 0.0f)};
     if (kind == ReduceKind::Mean)
-      return emit(Op::CONST, Dtype::FLOAT,
-                  std::numeric_limits<float>::quiet_NaN());
+      return {bases.size(),
+              emit(Op::CONST, Dtype::FLOAT, std::numeric_limits<float>::quiet_NaN())};
     throw std::logic_error(op_to_str(node->op) + " id " +
                            std::to_string(node->id) +
                            " has an empty domain and no identity");
@@ -649,9 +658,10 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
 
   // Emitted before the step loop opens, so every step reuses this prefix of its
   // index from the enclosing scope.
-  lower(base);
+  for (const Index &base : bases)
+    lower(base);
   auto at = [&](const Index &step) {
-    Index index = base;
+    Index index;
     int inner = 1;
     for (size_t q = axes.size(); q-- > 0;) {
       index = add(index, times(mod(div(step, inner), shape[axes[q]]), strides[axes[q]]));
@@ -660,21 +670,23 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
     return index;
   };
 
-  IOpPtr value;
-  if ((kind == ReduceKind::Sum || kind == ReduceKind::Mean) && lanes > 1) {
+  std::vector<IOpPtr> values;
+  if ((kind == ReduceKind::Sum || kind == ReduceKind::Mean) && partials > 1) {
+    const Index &base = bases.front();
     std::vector<IOpPtr> partial;
-    for (int j = 0; j < lanes; j++)
+    for (int j = 0; j < partials; j++)
       partial.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
-    const int groups = count / lanes;
+    const int groups = count / partials;
     if (groups > 0) {
       const int g = open_nest(groups);
-      const Index first = times(digit(g, 1, groups), lanes);
-      for (int j = 0; j < lanes; j++)
-        accumulate(Op::ADD, partial[j], emit_expr_at(x, at(add(first, Index{{}, j}))));
+      const Index first = times(digit(g, 1, groups), partials);
+      for (int j = 0; j < partials; j++)
+        accumulate(Op::ADD, partial[j], emit_expr_at(x, add(base, at(add(first, Index{{}, j})))));
       close_nest(g);
     }
-    for (int j = 0; j < count % lanes; j++)
-      accumulate(Op::ADD, partial[j], emit_expr_at(x, at(Index{{}, groups * lanes + j})));
+    for (int j = 0; j < count % partials; j++)
+      accumulate(Op::ADD, partial[j],
+                 emit_expr_at(x, add(base, at(Index{{}, groups * partials + j}))));
     for (auto &acc : partial)
       acc = read_acc(acc);
     for (size_t half = partial.size() / 2; half > 0; half /= 2)
@@ -683,31 +695,42 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
         sum->src = {partial[j], partial[j + half]};
         partial[j] = sum;
       }
-    value = partial[0];
+    values.push_back(partial[0]);
   } else if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
-    auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+    std::vector<IOpPtr> accs;
+    for (size_t l = 0; l < bases.size(); l++)
+      accs.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
     const int r = open_nest(count);
-    accumulate(Op::ADD, acc, emit_expr_at(x, at(digit(r, 1, count))));
+    const Index step = at(digit(r, 1, count));
+    for (size_t l = 0; l < bases.size(); l++)
+      accumulate(Op::ADD, accs[l], emit_expr_at(x, add(bases[l], step)));
     close_nest(r);
-    value = read_acc(acc);
+    for (const auto &acc : accs)
+      values.push_back(read_acc(acc));
   } else {
     // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
-    auto acc = define_acc(emit_expr_at(x, base));
+    std::vector<IOpPtr> accs;
+    for (const Index &base : bases)
+      accs.push_back(define_acc(emit_expr_at(x, base)));
     if (count > 1) {
       const int r = open_nest(count, 1);
-      accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
-                 emit_expr_at(x, at(digit(r, 1, count))));
+      const Index step = at(digit(r, 1, count));
+      for (size_t l = 0; l < bases.size(); l++)
+        accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, accs[l],
+                   emit_expr_at(x, add(bases[l], step)));
       close_nest(r);
     }
-    value = read_acc(acc);
+    for (const auto &acc : accs)
+      values.push_back(read_acc(acc));
   }
-  if (kind == ReduceKind::Mean) {
-    auto divisor = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(count));
-    auto mean = emit(Op::DIV, Dtype::FLOAT);
-    mean->src = {value, divisor};
-    value = mean;
-  }
-  return value;
+  if (kind == ReduceKind::Mean)
+    for (auto &value : values) {
+      auto divisor = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(count));
+      auto mean = emit(Op::DIV, Dtype::FLOAT);
+      mean->src = {value, divisor};
+      value = mean;
+    }
+  return values;
 }
 
 // One output element of a MATMUL, inside the outer loop over its result:
@@ -847,81 +870,131 @@ IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
 }
 
 // Writes every element of node's result to global; nothing for empty results.
+// With lanes (CpuOutputLanes), the stage runs numel / lanes iterations, each
+// writing lanes outputs a lane-axis stride apart. Each output has a context of
+// its own, because an index that divides by the lane axis's stride is the
+// lane's own.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
   if (numel == 0)
     return;
-  expr_cache.clear();
-  index_cache.clear();
-  coords.clear();
-  dest_shape = node->shape;
   vars.clear();
   next_ordinal = 0;
+  const auto &schedule = plan.schedule;
+  const int lanes = schedule.kind == ScheduleKind::CpuOutputLanes ? schedule.output_block : 1;
+  int stride = 1;
+  if (lanes > 1)
+    for (size_t d = static_cast<size_t>(schedule.lane_axis) + 1; d < node->shape.size(); d++)
+      stride *= node->shape[d];
+  const int outer = numel / lanes / stride;
   size_t begin = iops.size();
-  const int f = open_nest(numel);
-  const std::vector<IOpPtr> loops(vars[f].nest.rbegin(), vars[f].nest.rend());
+  // Iteration outside * stride + inside writes lane l at
+  // (outside * lanes + l) * stride + inside, so the two are loop variables of
+  // their own and every position is a sum of loop indices.
+  std::vector<IOpPtr> loops;
+  Index first_lane;
+  auto open = [&](int extent, int coef) {
+    const int v = open_nest(extent);
+    loops.insert(loops.end(), vars[v].nest.rbegin(), vars[v].nest.rend());
+    first_lane = add(first_lane, times(digit(v, 1, extent), coef));
+    return v;
+  };
+  auto position = [&](IOpPtr x, int v) {
+    for (auto it = vars[v].nest.rbegin(); it != vars[v].nest.rend(); ++it)
+      x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
+    return x;
+  };
+  const int outside = outer > 1 || stride == 1 ? open(outer, stride * lanes) : -1;
+  const IOpPtr outside_position = outside < 0 ? nullptr : position(nullptr, outside);
+  const int inside = stride > 1 ? open(stride, 1) : -1;
   while (iops[begin] != loops[0])
     begin++;
-  IOpPtr position = loops[0];
-  for (size_t k = 1; k < loops.size(); k++)
-    position = add_term(scale(position, std::get<int>(loops[k]->src[0]->arg)), loops[k]);
-  flat = digit(f, 1, numel);
+  std::vector<IOpPtr> positions;
+  std::vector<IndexContext> outputs;
+  for (int l = 0; l < lanes; l++) {
+    IOpPtr x = outside_position;
+    if (lanes > 1)
+      x = x ? add_term(scale(x, lanes), iconst(l)) : iconst(l);
+    positions.push_back(inside < 0 ? x : position(x, inside));
+    outputs.push_back({node->shape, add(first_lane, Index{{}, static_cast<long long>(l) * stride}),
+                       {}, {}, {}});
+  }
+  auto in_lane = [&](int l, const auto &work) {
+    swap_context(outputs[static_cast<size_t>(l)]);
+    work();
+    swap_context(outputs[static_cast<size_t>(l)]);
+  };
 
   row_reductions.clear();
-  if (is_row_kind(plan.schedule.kind)) {
-    // Every read in a row group stays in its own row, so each reduction has
-    // one value for the whole element, including inside another reduction's
-    // loop. Dependency order defines each before any use. The CUDA renderer
-    // replaces this scalar form.
-    std::unordered_set<const IOp *> materialized;
-    for (const auto &entry : stage_global)
-      materialized.insert(entry.first);
-    const auto group = row_group(node, materialized);
-    for (const auto &reduce : group->reductions) {
-      enter(reduce->shape, broadcast_index(reduce->shape));
-      IOpPtr result = emit_reduce(reduce);
-      leave();
-      row_reductions.emplace(reduce.get(), std::move(result));
+  std::vector<IOpPtr> results(static_cast<size_t>(lanes));
+  in_lane(0, [&] {
+    if (is_row_kind(schedule.kind)) {
+      // Every read in a row group stays in its own row, so each reduction has
+      // one value for the whole element, including inside another reduction's
+      // loop. Dependency order defines each before any use. The CUDA renderer
+      // replaces this scalar form.
+      std::unordered_set<const IOp *> materialized;
+      for (const auto &entry : stage_global)
+        materialized.insert(entry.first);
+      const auto group = row_group(node, materialized);
+      for (const auto &reduce : group->reductions) {
+        enter(reduce->shape, broadcast_index(reduce->shape));
+        IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
+        leave();
+        row_reductions.emplace(reduce.get(), std::move(result));
+      }
     }
-  }
-  IOpPtr result;
-  if (plan.compute) {
+    if (!plan.compute)
+      return;
     switch (plan.compute->op) {
     case Op::MATMUL:
-      result = emit_matmul(plan.compute);
+      results[0] = emit_matmul(plan.compute);
       break;
     case Op::GATHER:
-      result = emit_gather(plan.compute);
+      results[0] = emit_gather(plan.compute);
       break;
     case Op::SCATTER:
     case Op::SCATTER_ADD:
-      result = emit_scatter(plan.compute);
+      results[0] = emit_scatter(plan.compute);
       break;
     case Op::REDUCE:
-      result = emit_reduce(plan.compute, plan.schedule.kind == ScheduleKind::CpuSplitSum
-                                             ? cpu_split_sum_lanes : 1);
       break;
     default:
       throw std::logic_error(op_to_str(plan.compute->op) + " id " +
                              std::to_string(plan.compute->id) + " is not a compute node");
     }
-    if (plan.compute != node) {
-      // Vector promotion changes matmul's coordinates, not the epilogue's.
-      dest_shape = node->shape;
-      coords.clear();
-      index_cache.clear();
-      expr_cache[plan.compute.get()] = result;
-      result = emit_expr(node);
-    }
-  } else {
-    result = emit_expr(node);
+  });
+  if (plan.compute && plan.compute->op == Op::REDUCE) {
+    std::vector<Index> bases(static_cast<size_t>(lanes));
+    for (int l = 0; l < lanes; l++)
+      in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });
+    results = emit_reduce(plan.compute, bases,
+                          schedule.kind == ScheduleKind::CpuSplitSum ? cpu_split_sum_lanes : 1);
   }
-  auto store = emit(Op::STORE, Dtype::FLOAT);
-  store->src = {global, position, result};
-  close_nest(f);
-  StageDescriptor stage{loops, static_cast<size_t>(std::get<int>(global->arg)),
-                        static_cast<size_t>(numel), begin, iops.size(), {}, {}};
+  for (int l = 0; l < lanes; l++)
+    in_lane(l, [&] {
+      IOpPtr result = results[static_cast<size_t>(l)];
+      if (!plan.compute) {
+        result = emit_expr(node);
+      } else if (plan.compute != node) {
+        // Vector promotion changes matmul's coordinates, not the epilogue's.
+        dest_shape = node->shape;
+        coords.clear();
+        index_cache.clear();
+        expr_cache[plan.compute.get()] = result;
+        result = emit_expr(node);
+      }
+      auto store = emit(Op::STORE, Dtype::FLOAT);
+      store->src = {global, positions[static_cast<size_t>(l)], result};
+    });
+  if (inside >= 0)
+    close_nest(inside);
+  if (outside >= 0)
+    close_nest(outside);
+  StageDescriptor stage{loops,          static_cast<size_t>(std::get<int>(global->arg)),
+                        static_cast<size_t>(numel), static_cast<size_t>(numel / lanes),
+                        begin,          iops.size(), {}, {}};
   std::unordered_set<IOp *> dependencies;
   std::unordered_set<size_t> reads;
   // Every instruction is a root; external operands are program-scope leaves.
@@ -950,9 +1023,10 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   if (!loop_nests)
     return lower(plan, nullptr);
   // The nested pass opens the same loop variables in the same order as this
-  // flat probe, because folding never reads cuts. Split sums render as scalar
-  // stages. CPU output blocks stay flat because their renderers start the
-  // scalar tail at a flat index, unless the whole output is tail.
+  // flat probe, because folding never reads cuts. Split sums and output lanes
+  // render as scalar stages. CPU output blocks stay flat because their
+  // renderers start the scalar tail at a flat index, unless the whole output
+  // is tail.
   Linearizer probe;
   probe.probing = true;
   probe.lower(plan, nullptr);
@@ -961,6 +1035,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
     const auto &schedule = plan.stages[i].schedule;
     const int numel = checked_numel(plan.stages[i].value->shape);
     if (schedule.kind != ScheduleKind::Scalar && schedule.kind != ScheduleKind::CpuSplitSum &&
+        schedule.kind != ScheduleKind::CpuOutputLanes &&
         !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
       continue;
     for (auto var : probe.probes[i]) {
@@ -1127,7 +1202,7 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
         stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
         s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
         s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk ||
-        s.reduction_blocks != e.reduction_blocks)
+        s.reduction_blocks != e.reduction_blocks || s.lane_axis != e.lane_axis)
       throw std::logic_error("scalar lowering has a different stage source or schedule");
     auto count = static_cast<size_t>(checked_numel(stage.value->shape));
     if (!count)

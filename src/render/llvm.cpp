@@ -354,20 +354,15 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
   }
 }
 
-// Each lane owns one output and keeps the scalar schedule's ascending
-// recurrence, seed and unflagged arithmetic; only independent outputs are
+// Each lane owns one matmul output and keeps the scalar schedule's ascending
+// recurrence and unflagged arithmetic; only independent outputs are
 // interleaved. Lane accumulators are phis of the recurrence loop.
 void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
                               const StagePlan &stage,
                               const StageDescriptor &spec, int full) {
   const IOp &compute = *stage.compute;
   const auto layout = contiguous_layout(compute);
-  const bool matmul = compute.op == Op::MATMUL;
-  const ReduceKind kind = matmul ? ReduceKind::Sum : compute.reduction.kind;
-  const bool seeded = kind == ReduceKind::Min || kind == ReduceKind::Max;
   const int width = stage.schedule.output_block;
-  const int start = seeded ? 1 : 0;
-  const bool recurrence = start < layout.extent;
   // Names derive from the stage's unique outer LOOP id.
   const std::string tag = "o" + std::to_string(spec.loops.front()->id);
   const std::string p = "%" + tag + ".";
@@ -396,19 +391,11 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit(name + " = load float, ptr " + name + ".p, align 4");
     return name;
   };
-  // A matmul operand may be read in place through a reshape or permute.
-  std::vector<int> a_strides{layout.extent, 1}, b_strides{layout.inner, 1};
-  std::string lhs, rhs;
-  if (!matmul) {
-    lhs = buffer(compute.src[0]);
-  } else {
-    auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
-    auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
-    lhs = buffer(a_view.source);
-    rhs = buffer(b_view.source);
-    a_strides = a_view.strides;
-    b_strides = b_view.strides;
-  }
+  // An operand may be read in place through a reshape or permute.
+  auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
+  auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
+  const std::string lhs = buffer(a_view.source), rhs = buffer(b_view.source);
+  const auto &a_strides = a_view.strides, &b_strides = b_view.strides;
   const std::string inner = std::to_string(layout.inner);
 
   emit("br label %" + tag + ".outer");
@@ -418,7 +405,7 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit(p + "qc = icmp slt i64 " + p + "q, " + std::to_string(full));
   emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
   emit_label(tag + ".lanes");
-  std::vector<std::string> outs, a, b, seeds;
+  std::vector<std::string> outs, a, b, results;
   // q is a multiple of width, so when width divides inner a block's lanes
   // share lane 0's row and take consecutive columns. Stating that lets clang
   // vectorize the lanes' loads whatever the store steps read after the loop:
@@ -442,61 +429,32 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
       col0 = col;
     }
     outs.push_back(o);
-    if (matmul) {
-      a.push_back(mul(p + "a" + l, row, a_strides[0]));
-      b.push_back(mul(p + "b" + l, col, b_strides[1]));
-    } else {
-      a.push_back(add(p + "a" + l, mul(p + "ra" + l, row,
-                                       layout.extent * layout.inner),
-                      col));
-    }
-    seeds.push_back(seeded ? load(p + "seed" + l, lhs, a.back())
-                           : float_constant(0.0f));
+    a.push_back(mul(p + "a" + l, row, a_strides[0]));
+    b.push_back(mul(p + "b" + l, col, b_strides[1]));
   }
-  std::vector<std::string> results = seeds;
-  if (recurrence) {
-    emit("br label %" + tag + ".loop");
-    emit_label(tag + ".loop");
-    emit(p + "r = phi i64 [ " + std::to_string(start) + ", %" + tag +
-         ".lanes ], [ " + p + "r.next, %" + tag + ".body ]");
-    for (int j = 0; j < width; j++) {
-      std::string l = std::to_string(j);
-      results[j] = p + "s" + l;
-      emit(results[j] + " = phi float [ " + seeds[j] + ", %" + tag +
-           ".lanes ], [ " + p + "n" + l + ", %" + tag + ".body ]");
-    }
-    emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
-    emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
-    emit_label(tag + ".body");
-    std::string step = mul(p + "d", p + "r", matmul ? b_strides[0] : layout.inner);
-    std::string a_step = matmul ? mul(p + "e", p + "r", a_strides[1]) : p + "r";
-    for (int j = 0; j < width; j++) {
-      std::string l = std::to_string(j), s = results[j], n = p + "n" + l;
-      std::string v;
-      if (matmul) {
-        std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], a_step));
-        std::string y = load(p + "y" + l, rhs, add(p + "yi" + l, b[j], step));
-        v = p + "v" + l;
-        emit(v + " = fmul float " + x + ", " + y);
-      } else {
-        v = load(p + "v" + l, lhs, add(p + "vi" + l, a[j], step));
-      }
-      if (seeded) {
-        // A NaN lhs wins, a NaN rhs fails the compare and wins, ties pick rhs.
-        emit(n + ".lt = fcmp " + (kind == ReduceKind::Min ? "olt" : "ogt") +
-             " float " + s + ", " + v);
-        emit(n + ".nan = fcmp uno float " + s + ", " + s);
-        emit(n + ".pick = or i1 " + n + ".lt, " + n + ".nan");
-        emit(n + " = select i1 " + n + ".pick, float " + s + ", float " + v);
-      } else {
-        emit(n + " = fadd float " + s + ", " + v);
-      }
-    }
-    emit(p + "r.next = add nuw nsw i64 " + p + "r, 1");
-    emit("br label %" + tag + ".loop");
-  } else {
-    emit("br label %" + tag + ".done");
+  emit("br label %" + tag + ".loop");
+  emit_label(tag + ".loop");
+  emit(p + "r = phi i64 [ 0, %" + tag + ".lanes ], [ " + p + "r.next, %" + tag + ".body ]");
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j);
+    results.push_back(p + "s" + l);
+    emit(results[j] + " = phi float [ " + float_constant(0.0f) + ", %" + tag +
+         ".lanes ], [ " + p + "n" + l + ", %" + tag + ".body ]");
   }
+  emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
+  emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
+  emit_label(tag + ".body");
+  std::string step = mul(p + "d", p + "r", b_strides[0]);
+  std::string a_step = mul(p + "e", p + "r", a_strides[1]);
+  for (int j = 0; j < width; j++) {
+    std::string l = std::to_string(j), v = p + "v" + l;
+    std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], a_step));
+    std::string y = load(p + "y" + l, rhs, add(p + "yi" + l, b[j], step));
+    emit(v + " = fmul float " + x + ", " + y);
+    emit(p + "n" + l + " = fadd float " + results[j] + ", " + v);
+  }
+  emit(p + "r.next = add nuw nsw i64 " + p + "r, 1");
+  emit("br label %" + tag + ".loop");
   emit_label(tag + ".done");
   // Each lane finishes as the scalar lowering does after its reduction loop,
   // under its own value names.

@@ -436,29 +436,35 @@ void artifacts() {
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(foreign, for_generated(Backend::ASM)); },
                                  "foreign ASM artifact", "jit:");
 
-  // A forced CPU block schedule must survive, rather than the Baseline the wrapper would generate.
+  // A forced CPU block or lane schedule must survive, rather than the Baseline the wrapper would generate.
   std::vector<Backend> blocked{Backend::C};
   if (!config.clang.empty()) blocked.push_back(Backend::LLVM);
-  size_t forced_cases = 0;
-  for (const auto &c : strict_schedule_cases()) {
-    if (c.numeric.name != "strict_matmul_odd" && c.numeric.name != "strict_sum_specials_suffix") continue;
+  std::vector<NumericCase> fixtures;
+  for (auto &c : strict_schedule_cases())
+    if (c.numeric.name == "strict_matmul_odd") fixtures.push_back(std::move(c.numeric));
+  for (auto &c : lane_cases())
+    if (c.numeric.name == "lanes_sum_specials_columns") fixtures.push_back(std::move(c.numeric));
+  check(fixtures.size() == 2, "forced schedule fixtures found");
+  for (const auto &c : fixtures) {
+    const bool lanes = c.name.starts_with("lanes_");
+    const auto kind = lanes ? ScheduleKind::CpuOutputLanes : ScheduleKind::CpuOutputBlock;
     for (auto backend : blocked) {
-      auto inputs = host_inputs(c.numeric);
-      auto generated = generate(c.numeric.build(inputs), gen(backend));
+      auto inputs = host_inputs(c);
+      auto generated = generate(c.build(inputs), gen(backend));
       auto baseline = generated.source;
-      check(force_test_schedule(generated, cpu_block_schedule(4)) == 1, c.numeric.name + " forced block");
-      check(generated.source != baseline, c.numeric.name + " forced source differs");
+      check((lanes ? force_test_lanes(generated, 4)
+                   : force_test_schedule(generated, cpu_block_schedule(4))) == 1,
+            c.name + " forced schedule");
+      check(generated.source != baseline, c.name + " forced source differs");
       auto k = Kernel::compile(generated, for_generated(backend));
-      same_generated(k.generated(), generated, c.numeric.name + " forced schedule preserved");
-      size_t blocks = 0;
+      same_generated(k.generated(), generated, c.name + " forced schedule preserved");
+      size_t forced = 0;
       for (const auto &stage : k.generated().plan.stages)
-        blocks += stage.schedule.kind == ScheduleKind::CpuOutputBlock;
-      check(blocks == 1, c.numeric.name + " executed block schedule");
-      exercise_inputs(k, c.numeric, inputs, equal_bits, check);
-      ++forced_cases;
+        forced += stage.schedule.kind == kind;
+      check(forced == 1, c.name + " executed forced schedule");
+      exercise_inputs(k, c, inputs, equal_bits, check);
     }
   }
-  check(forced_cases == 2 * blocked.size(), "forced schedule fixtures found");
 }
 
 void bindings() {

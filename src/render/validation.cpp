@@ -1,6 +1,7 @@
 #include "render/codegen.hpp"
 #include <algorithm>
 #include <climits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -114,21 +115,85 @@ static void expect_float(const IOp &u, const IOp &s) {
     fail(where(u) + " operand must be a float value, got " + where(s));
 }
 
-// Whether index is the row-major position in loops, outermost first:
-// ((loops[0] * bound1 + loops[1]) * bound2 + ...).
-static bool row_major(const IOp &index, const std::vector<const IOp *> &loops) {
-  const IOp *x = &index;
-  for (size_t k = loops.size(); k-- > 1;) {
-    if (x->op != Op::IADD || x->src.size() != 2 || x->src[1].get() != loops[k])
-      return false;
-    const IOp &product = *x->src[0];
-    if (product.op != Op::IMUL || product.src.size() != 2 ||
-        product.src[1]->op != Op::CONST || product.src[1]->dtype != Dtype::INT ||
-        std::get<int>(product.src[1]->arg) != std::get<int>(loops[k]->src[0]->arg))
-      return false;
-    x = product.src[0].get();
+// index as the coefficient of each of loops, then a constant, when it only
+// adds loop indices and multiplies them by constants; nullopt otherwise.
+static std::optional<std::vector<long long>> affine(const IOp &index,
+                                                    const std::vector<const IOp *> &loops) {
+  std::vector<long long> form(loops.size() + 1, 0);
+  if (index.op == Op::CONST && index.dtype == Dtype::INT) {
+    form.back() = std::get<int>(index.arg);
+    return form;
   }
-  return !loops.empty() && x == loops[0];
+  if (index.op == Op::LOOP) {
+    auto k = std::find(loops.begin(), loops.end(), &index);
+    if (k == loops.end())
+      return std::nullopt;
+    form[static_cast<size_t>(k - loops.begin())] = 1;
+    return form;
+  }
+  if ((index.op != Op::IADD && index.op != Op::IMUL) || index.src.size() != 2)
+    return std::nullopt;
+  auto a = affine(*index.src[0], loops), b = affine(*index.src[1], loops);
+  if (!a || !b)
+    return std::nullopt;
+  if (index.op == Op::IADD) {
+    for (size_t k = 0; k < form.size(); k++)
+      form[k] = (*a)[k] + (*b)[k];
+    return form;
+  }
+  auto constant = [](const std::vector<long long> &f) {
+    return std::all_of(f.begin(), f.end() - 1, [](long long c) { return c == 0; });
+  };
+  if (!constant(*a) && !constant(*b))
+    return std::nullopt;
+  const long long factor = constant(*a) ? a->back() : b->back();
+  const auto &scaled = constant(*a) ? *b : *a;
+  for (size_t k = 0; k < form.size(); k++)
+    form[k] = scaled[k] * factor;
+  return form;
+}
+
+// Whether STOREs at indices, all inside loops (outermost first), write each
+// element of a capacity-element buffer exactly once. With p the row-major
+// position in loops, one STORE must write p; with W of them, lane l writes
+// (p / S) * S * W + l * S + p % S, where S, lane 1's index at p = 0, is a
+// product of trailing loop bounds.
+static bool lane_positions(const std::vector<const IOp *> &indices,
+                           const std::vector<const IOp *> &loops, size_t capacity) {
+  std::vector<std::vector<long long>> forms;
+  for (const IOp *index : indices) {
+    auto form = affine(*index, loops);
+    if (!form)
+      return false;
+    forms.push_back(std::move(*form));
+  }
+  const long long lanes = static_cast<long long>(forms.size());
+  const long long stride = lanes > 1 ? forms[1].back() : 0;
+  for (long long l = 0; l < lanes; l++) {
+    const auto &form = forms[static_cast<size_t>(l)];
+    if (form.back() != l * stride)
+      return false;
+    long long radix = 1;
+    bool placed = lanes == 1;
+    for (size_t k = loops.size(); k-- > 0;) {
+      const int bound = std::get<int>(loops[k]->src[0]->arg);
+      // A loop of one trip is always 0, whatever its coefficient.
+      if (bound == 1)
+        continue;
+      if (!placed && radix == stride) {
+        radix *= lanes;
+        placed = true;
+      }
+      if (form[k] != radix || radix > static_cast<long long>(capacity))
+        return false;
+      radix *= bound;
+    }
+    if (!placed && radix != stride)
+      return false;
+    if ((placed ? radix : radix * lanes) != static_cast<long long>(capacity))
+      return false;
+  }
+  return lanes > 0;
 }
 
 namespace {
@@ -166,8 +231,8 @@ private:
   std::unordered_map<const IOp *, Range> ranges;
   std::vector<const IOp *> loops;
   std::unordered_set<const IOp *> open;
-  size_t stage_stores = 0;
   int stage_dest = -1;
+  std::vector<const IOp *> stage_nest, stage_indices; // the LOOPs and indices of its STOREs
   size_t stages = 0;
   std::vector<bool> written, complete;
 
@@ -318,8 +383,8 @@ void Verifier::check_loop(const IOp &u) {
       info.capacity.assign(info.num_globals, static_cast<size_t>(end));
     }
     stages++;
-    stage_stores = 0;
     stage_dest = -1;
+    stage_indices.clear();
   }
   bool dead = false;
   for (const IOp *l : loops)
@@ -342,8 +407,12 @@ void Verifier::check_endloop(const IOp &u) {
            std::to_string(loops.back()->id));
   }
   if (loops.size() == 1) {
-    if (stage_stores == 0)
+    if (stage_indices.empty())
       fail(where(*loops.back()) + " stage has no STORE");
+    if (!lane_positions(stage_indices, stage_nest, info.capacity[stage_dest]))
+      fail(where(*loops.back()) + " stage's STOREs do not write each element of " +
+           describe(stage_dest) + " once, at the lane positions of its loop nest");
+    written[stage_dest] = true;
     complete[stage_dest] = true;
   }
   open.erase(loops.back());
@@ -380,28 +449,21 @@ void Verifier::check_access(const IOp &u) {
       fail(where(u) + " must write a scratch or output buffer, not " +
            describe(b));
     expect_float(u, *u.src[2]);
-    if (!row_major(index, loops))
-      fail(where(u) + " must index the row-major position in its enclosing "
-           "LOOPs, the stage's loop nest");
-    if (++stage_stores > 1)
-      fail(where(*loops[0]) + " stage has more than one STORE");
-    if (written[b])
-      fail(where(u) + " writes " + describe(b) +
-           ", which an earlier stage already wrote");
-    long long count = 1;
-    for (const IOp *loop : loops) {
+    if (stage_indices.empty()) {
+      if (written[b])
+        fail(where(u) + " writes " + describe(b) +
+             ", which an earlier stage already wrote");
+      stage_dest = b;
+      stage_nest = loops;
+    } else if (b != stage_dest || loops != stage_nest) {
+      fail(where(u) + " must write " + describe(stage_dest) +
+           " inside the same LOOPs as its stage's first STORE");
+    }
+    for (const IOp *loop : loops)
       if (std::get<int>(loop->arg) != 0)
         fail(where(*loop) + " starts at " + std::to_string(std::get<int>(loop->arg)) +
              " but a stage's loop nest starts at 0");
-      count *= std::get<int>(loop->src[0]->arg);
-      if (count > INT_MAX)
-        break;
-    }
-    if (static_cast<unsigned long long>(count) != info.capacity[b])
-      fail(where(u) + " stage covers " + std::to_string(count) + " elements but " +
-           describe(b) + " holds " + std::to_string(info.capacity[b]) + " elements");
-    written[b] = true;
-    stage_dest = b;
+    stage_indices.push_back(&index);
   }
   Range r = ranges.at(&index);
   if (!r.empty() &&
@@ -617,12 +679,13 @@ KernelInfo validate_stages(const Linearizer &lin,
       count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
       nest.push_back(loop.get());
     }
-    if (count == 0 || stage.output_numel != count)
-      fail("stage_specs has incorrect or empty output count");
+    if (count == 0 || stage.iterations != count)
+      fail("stage_specs has incorrect or empty iteration count");
     std::unordered_set<const IOp *> seen;
     std::vector<IOpPtr> dependencies;
     std::unordered_set<size_t> reads;
     size_t destination = info.num_globals;
+    std::vector<const IOp *> stores;
     for (size_t i = first; i < end; i++) {
       const auto &u = lin.iops[i];
       for (const auto &s : u->src) {
@@ -639,10 +702,11 @@ KernelInfo validate_stages(const Linearizer &lin,
         reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
       if (u->op == Op::STORE) {
         destination = static_cast<size_t>(std::get<int>(u->src[0]->arg));
-        if (!row_major(*u->src[1], nest))
-          fail("stage_specs loops are not the nest the STORE indexes");
+        stores.push_back(u->src[1].get());
       }
     }
+    if (!lane_positions(stores, nest, stage.output_numel))
+      fail("stage_specs loops are not the nest the STOREs index");
     std::sort(dependencies.begin(), dependencies.end(),
               [&](const IOpPtr &a, const IOpPtr &b) {
                 return positions.at(a.get()) < positions.at(b.get());
@@ -655,7 +719,7 @@ KernelInfo validate_stages(const Linearizer &lin,
       fail("stage_specs read buffers are not exact and ordered");
     if (stage.destination_buffer != destination || destination >= info.num_globals ||
         info.roles[destination] == BufferRole::Input ||
-        info.capacity[destination] != count || produced[destination])
+        info.capacity[destination] != stage.output_numel || produced[destination])
       fail("stage_specs has incorrect destination or capacity");
     for (size_t b : read_buffers)
       if (info.roles[b] == BufferRole::Scratch && !produced[b])

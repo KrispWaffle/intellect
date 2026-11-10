@@ -171,8 +171,10 @@ a nonempty one-output strict sum or mean such as a loss in one block whose other
 threads load or compute the terms while thread 0 adds them in order.
 On C and LLVM, `Default` also splits sums and means of 32 or more terms over
 trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), which
-round differently from the default `ScheduleMode::Baseline`. Other results,
-and all CUDA `Default` results, are bit-identical to `Baseline`.
+round differently from the default `ScheduleMode::Baseline`, and computes
+neighboring outputs of other sums of a broadcast product together in
+[output lanes](docs/performance.md#cpu-output-lanes). Other results, and all
+CUDA `Default` results, are bit-identical to `Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
 reassociate additions: results are deterministic but round differently from
 `Baseline`. [schedule.cpp](examples/schedule.cpp) times both on

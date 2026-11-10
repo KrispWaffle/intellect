@@ -305,7 +305,7 @@ static void layout_helpers() {
 }
 static void lowering_helpers() {
   ComputationGraph graph;
-  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto a = tensor({4, 3}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12});
   auto plan = plan_stages(graph.lower(sum(a, {1})), genType::C);
   auto other = plan_stages(graph.lower((max)(a, {1})), genType::C);
   validate_plan(plan, genType::C);
@@ -348,11 +348,14 @@ static void lowering_helpers() {
   bad.stages[0].compute.reset();
   rejects_as<std::logic_error>([&] { lowered_stages(bad, lin); }, "changed lowered compute");
   bad = plan;
-  bad.stages[0].schedule = cpu_block_schedule(4);
+  bad.stages[0].schedule = cpu_lanes_schedule(4, 0);
   rejects_as<std::logic_error>([&] { lowered_stages(bad, lin); }, "schedule changed after lowering");
   Linearizer blocked;
   blocked.linearize(bad);
   matches(bad, blocked);
+  auto moved = bad;
+  moved.stages[0].schedule.lane_axis = 1;
+  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "lane axis changed after lowering");
   auto changed = lin;
   changed.buffers[0] = std::make_shared<IOp>(*changed.buffers[0]);
   rejects_as<std::logic_error>([&] { lowered_stages(plan, changed); }, "changed lowered input source");
@@ -556,12 +559,13 @@ static void legal_epilogue_rejections() {
 }
 
 static const StageSchedule strict_candidates[] = {
-  cpu_block_schedule(4), cpu_block_schedule(8), cuda_reduction_schedule(0), cuda_reduction_schedule(32),
-  cuda_staged_schedule()};
+  cpu_block_schedule(4), cpu_block_schedule(8), cpu_lanes_schedule(4, 0), cpu_lanes_schedule(8, 0),
+  cpu_lanes_schedule(4, 1), cpu_lanes_schedule(8, 1), cuda_reduction_schedule(0),
+  cuda_reduction_schedule(32), cuda_staged_schedule()};
 static std::string schedule_label(const StageSchedule &s) {
   return schedule_name(s.kind) + "{" + std::to_string(s.tile_m) + "," + std::to_string(s.tile_n) + "," +
          std::to_string(s.tile_k) + "," + std::to_string(s.output_block) + "," +
-         std::to_string(s.reduction_chunk) + "}";
+         std::to_string(s.reduction_chunk) + "," + std::to_string(s.lane_axis) + "}";
 }
 static const char *backend_label(genType backend) {
   switch (backend) {
@@ -697,20 +701,22 @@ static void cpu_matmul_epilogue_policy() {
     validate_plan(fused, backend);
     render_plan(fused, backend);
   }
-  // A block runs a matmul's epilogue but not a reduction's.
+  // A block runs a matmul's epilogue but no reduction, fused or not.
   auto reduced = graph.lower(sqrt(mean(t({8, 16}), {1})));
   auto separate = plan_stages(reduced, genType::C, ScheduleMode::Baseline);
   auto joined = plan_stages(reduced, genType::C, ScheduleMode::Default);
   check(separate.stages.size() == 2 && joined.stages.size() == 1 &&
         joined.stages[0].compute == reduced->src[0], "reduction epilogue fixture");
   separate.stages[0].schedule = joined.stages[0].schedule = cpu_block_schedule(4);
-  for (auto backend : {genType::C, genType::LLVM}) {
-    const std::string tag = std::string("block on a fused reduction ") + backend_label(backend);
-    validate_plan(separate, backend);
-    rejects_exactly<std::invalid_argument>([&] { validate_plan(joined, backend); }, tag,
-                                           "CPU output block schedule needs an unfused matmul or reduction");
-    rejects([&] { render_plan(joined, backend); }, "renderer " + tag);
-  }
+  for (auto backend : {genType::C, genType::LLVM})
+    for (const auto *plan : {&separate, &joined}) {
+      const std::string tag = std::string("block on a ") + (plan == &joined ? "fused " : "") +
+                              "reduction " + backend_label(backend);
+      rejects_exactly<std::invalid_argument>(
+          [&] { validate_plan(*plan, backend); }, tag,
+          "CPU output blocks need a matmul; a reduction takes CPU output lanes");
+      rejects([&] { render_plan(*plan, backend); }, "renderer " + tag);
+    }
 }
 // An add of two matmuls fuses into the one whose stage it can end, in either
 // operand order. The other is a dot it broadcasts or a product the final
@@ -839,6 +845,69 @@ static void cpu_split_sum_policy() {
   rejected(sum(t({0, 32}), {1}), "split sum with an empty output");
   rejected(sum(t({3, 0}), {1}), "split sum with an empty domain");
 }
+// Default and Fast give a C or LLVM sum of 4 or more terms lanes along an
+// output axis that 8 or 4 divides, that part of its operand is broadcast
+// along, and whose lane part holds no fused pad: the innermost such axis whose
+// lane part calls no math library function, else the innermost such axis; 8
+// lanes where 8 divides it, else 4. Sums over trailing axes, sums with no such
+// axis, short sums, min and max, and other backends and modes keep their
+// schedules.
+static void cpu_output_lanes_policy() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  // Output [2, channels, 8, 8]: every axis but the batch divides by 4.
+  auto window_sum = [&](const TensorPtr &source, int channels) {
+    auto window = reshape(slice(slice(source, 2, 1, 9), 3, 1, 9), {2, 1, 4, 8, 8});
+    return sum(window * reshape(t({channels, 4, 1, 1}), {1, channels, 4, 1, 1}), {2});
+  };
+  auto stored = t({2, 4, 10, 10});
+  auto padded = pad(t({2, 4, 8, 8}), {{0, 0}, {0, 0}, {1, 1}, {1, 1}});
+  struct Case { const char *name; TensorPtr output; int width = 0, axis = 0; bool math = false; };
+  const Case cases[] = {
+    {"stored window sum along columns", window_sum(stored, 8), 8, 3},
+    {"relu window sum along columns", window_sum(relu(stored), 8), 8, 3},
+    {"padded window sum along channels", window_sum(padded, 8), 8, 1},
+    {"padded window sum along 12 channels", window_sum(padded, 12), 4, 1},
+    {"padded window sum along 6 channels", window_sum(padded, 6)},
+    {"nn::conv2d along positions", nn::conv2d(t({1, 4, 8, 8}), t({16, 4, 3, 3}), nullptr, 1, 1), 8, 3},
+    {"nn::conv2d over 3 channels", nn::conv2d(t({1, 3, 8, 8}), t({16, 3, 3, 3}), nullptr, 1, 1)},
+    {"batched products along columns", sum(t({2, 4, 5, 1}) * t({2, 1, 5, 8}), {2}), 8, 2},
+    {"batched products of exp along rows", sum(t({2, 4, 5, 1}) * exp(t({2, 1, 5, 8})), {2}), 4, 1, true},
+    {"batched products of two exps along columns",
+     sum(exp(t({2, 4, 5, 1})) * exp(t({2, 1, 5, 8})), {2}), 8, 2, true},
+    {"column products", mean(t({16, 12}) * t({16, 1}), {0}), 4, 0},
+    {"products of 3 terms", sum(t({3, 8}) * t({3, 1}), {0})},
+    {"products sharing nothing", sum(t({16, 8}) * t({16, 8}), {0})},
+    {"row products", sum(t({8, 16}) * t({16}), {1})},
+    {"constant factor", sum(t({16, 8}) * tensor(2.0f), {0})},
+    {"max of products", (max)(t({16, 8}) * t({16, 1}), {0})},
+  };
+  for (const auto &c : cases)
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        if (c.math && backend == genType::ASM) continue;
+        GenerateOptions options{backend};
+        options.schedule = mode;
+        const auto plan = generate(c.output, options).plan;
+        const std::string tag = std::string(c.name) + " " + backend_label(backend) + " mode " +
+                                std::to_string(static_cast<int>(mode));
+        const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
+                         mode != ScheduleMode::Baseline;
+        std::vector<StageSchedule> lanes;
+        for (const auto &stage : plan.stages)
+          if (stage.schedule.kind == ScheduleKind::CpuOutputLanes) {
+            lanes.push_back(stage.schedule);
+            check(stage.reason.starts_with("CPU output lanes"), tag + " reason");
+          }
+        check(lanes.size() == size_t(cpu && c.width), tag + " lane selection");
+        if (!lanes.empty())
+          check(lanes[0].output_block == c.width && lanes[0].lane_axis == c.axis &&
+                    !lanes[0].reduction_chunk && !lanes[0].reduction_blocks && !lanes[0].tile_m,
+                tag + " lanes " + std::to_string(lanes[0].output_block) + " along axis " +
+                    std::to_string(lanes[0].lane_axis));
+      }
+}
 static size_t nonempty_before(const KernelPlan &plan, size_t stage) {
   size_t n = 0;
   for (size_t i = 0; i < stage; ++i) n += checked_numel(plan.stages[i].value->shape) != 0;
@@ -877,6 +946,7 @@ static std::vector<NumericCase> matrix_cases() {
   auto cases = numeric_cases();
   for (auto &c : schedule_cases()) cases.push_back(std::move(c.numeric));
   for (auto &c : strict_schedule_cases()) cases.push_back(std::move(c.numeric));
+  for (auto &c : lane_cases()) cases.push_back(std::move(c.numeric));
   return cases;
 }
 // Every stage, backend and canonical step-5 schedule: accepted exactly where the contract allows.
@@ -940,6 +1010,24 @@ static void strict_legality() {
       check(count(genType::ASM, cpu_block_schedule(4)) == 0, name + " ASM stays scalar");
     }
   }
+  for (const auto &c : lane_cases()) {
+    auto inputs = host_inputs(c.numeric);
+    ComputationGraph graph;
+    auto root = graph.lower(c.numeric.build(inputs));
+    for (int width : {4, 8}) {
+      size_t n = 0, asm_lanes = 0;
+      for (const auto &stage : plan_stages(root, genType::C, ScheduleMode::Baseline).stages)
+        for (int axis = 0; axis < static_cast<int>(stage.value->shape.size()); ++axis)
+          if (strict_schedule_legal(stage, genType::C, cpu_lanes_schedule(width, axis))) {
+            ++n;
+            break;
+          }
+      for (const auto &stage : plan_stages(root, genType::ASM, ScheduleMode::Baseline).stages)
+        asm_lanes += strict_schedule_legal(stage, genType::ASM, cpu_lanes_schedule(width, 0));
+      check(n == (width == 4 ? c.lanes4 : c.lanes8) && !asm_lanes,
+            c.numeric.name + " expected stages with " + std::to_string(width) + " lanes");
+    }
+  }
   check(accepted > 1000 && rejected > 1000, "legality matrix exercised both outcomes");
   std::cout << "Strict legality: " << accepted << " accepted, " << rejected << " rejected\n";
 }
@@ -950,7 +1038,7 @@ static KernelPlan strict_plan(genType backend) {
     auto h = host_random(rng, shape);
     return std::make_shared<Tensor>(h.shape, h.values);
   };
-  auto a = t({9, 33}), b = t({33, 13}), c = t({9, 37});
+  auto a = t({12, 33}), b = t({33, 13}), c = t({9, 37});
   ComputationGraph graph;
   return plan_stages(graph.lower(sum(matmul(a, b), {1}) + mean(c, {0, 1}, true)), backend,
                      ScheduleMode::Baseline);
@@ -966,32 +1054,49 @@ static void strict_tampering() {
   using SK = ScheduleKind;
   const StageSchedule scalar{}, tile{SK::CudaMatmul, 16, 16, 16};
   const auto cpu4 = cpu_block_schedule(4), cuda0 = cuda_reduction_schedule(0), cuda32 = cuda_reduction_schedule(32);
+  const auto lanes4 = cpu_lanes_schedule(4, 0);
   const auto staged = cuda_staged_schedule();
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
     {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
     {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 0, 32}},
     {"scalar elementwise output block", Op::ADD, scalar, {SK::Scalar, 0, 0, 0, 8, 0}},
-    {"block tile fields", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 16, 0, 0, 4, 0}},
+    {"block tile fields", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 16, 0, 0, 4, 0}},
     {"block tile k", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 16, 4, 0}},
-    {"block reduction chunk", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 32}},
-    {"block width 0", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 0, 0}},
-    {"block width 1", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 1, 0}},
+    {"block reduction chunk", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 32}},
+    {"block width 0", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 0, 0}},
+    {"block width 1", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 1, 0}},
     {"block width 2", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 2, 0}},
-    {"block width 5", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 5, 0}},
+    {"block width 5", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 5, 0}},
     {"block width 16", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 16, 0}},
-    {"block width 32", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 32, 0}},
-    {"block width negative", Op::REDUCE, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
+    {"block width 32", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 32, 0}},
+    {"block width negative", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
+    {"block lane axis", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 0, 0, 1}},
+    {"block on a reduction", Op::REDUCE, lanes4, cpu4},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"CUDA reduction on CPU", Op::REDUCE, cpu4, cuda0},
-    {"CUDA tiled reduction on CPU", Op::REDUCE, cpu4, cuda32},
-    {"CUDA staged reduction on CPU", Op::REDUCE, cpu4, staged},
+    {"lanes tile fields", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 16, 0, 0, 4, 0, 0, 0}},
+    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 4, 32, 0, 0}},
+    {"lanes split", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 4, 0, 2, 0}},
+    {"lanes width 0", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 0, 0, 0, 0}},
+    {"lanes width 2", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 2, 0, 0, 0}},
+    {"lanes width 16", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 16, 0, 0, 0}},
+    {"lanes width negative", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, -4, 0, 0, 0}},
+    {"lanes not dividing the axis", Op::REDUCE, lanes4, cpu_lanes_schedule(8, 0)},
+    {"lanes past the last axis", Op::REDUCE, lanes4, cpu_lanes_schedule(4, 1)},
+    {"lanes negative axis", Op::REDUCE, lanes4, cpu_lanes_schedule(4, -1)},
+    {"lanes on a matmul", Op::MATMUL, cpu4, lanes4},
+    {"lanes elementwise stage", Op::ADD, scalar, lanes4},
+    {"scalar lane axis", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 0, 0, 0, 1}},
+    {"CUDA reduction on CPU", Op::REDUCE, lanes4, cuda0},
+    {"CUDA tiled reduction on CPU", Op::REDUCE, lanes4, cuda32},
+    {"CUDA staged reduction on CPU", Op::REDUCE, lanes4, staged},
     {"CUDA tile on CPU", Op::MATMUL, cpu4, tile},
   };
   sets.push_back({genType::C, cpu});
   sets.push_back({genType::LLVM, cpu});
   sets.push_back({genType::ASM, {
     {"block on ASM reduction", Op::REDUCE, scalar, cpu4},
+    {"lanes on ASM reduction", Op::REDUCE, scalar, lanes4},
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
     {"CUDA reduction on ASM", Op::REDUCE, scalar, cuda0},
     {"CUDA staged reduction on ASM", Op::REDUCE, scalar, staged},
@@ -1034,6 +1139,8 @@ static void strict_tampering() {
     {"reduction on elementwise", Op::ADD, scalar, cuda0},
     {"staged reduction on elementwise", Op::ADD, scalar, staged},
     {"CPU block on CUDA", Op::REDUCE, cuda0, cpu4},
+    {"CPU lanes on CUDA", Op::REDUCE, cuda0, lanes4},
+    {"CUDA reduction lane axis", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, 0, 1}},
     {"CPU block on CUDA matmul", Op::MATMUL, tile, cpu_block_schedule(8)},
   }});
   size_t count = 0;
@@ -1185,9 +1292,7 @@ static GeneratedKernel forced_native(const NumericCase &c, const Tensors &inputs
                                      int width, size_t &forced) {
   GenerateOptions options{backend};
   options.kernel_name = "native_" + c.name + "_b" + std::to_string(width);
-  // The inventory counts blocks over stored operands, which a fused prologue is not.
-  auto generated = kernel_detail::render_plan(unfused(generate(c.build(inputs), options).plan, backend),
-                                              options);
+  auto generated = generate(c.build(inputs), options);
   forced = force_test_schedule(generated, cpu_block_schedule(width));
   return generated;
 }
@@ -1213,21 +1318,7 @@ struct NativeMutant {
   int width;
   std::function<bool(std::string &)> mutate;
 };
-// Lanes and rows follow strict_special_rows: lane j of the first 4-wide block owns row j.
 static const NativeMutant native_mutants[] = {
-  {"strict_sum_specials_suffix", genType::C, 4, [](std::string &s) {
-     return replace_once(s, "for (int r = 0; r < 37; r++) {", "for (int r = 36; r >= 0; r--) {"); }},
-  {"strict_sum_specials_suffix", genType::C, 4, [](std::string &s) {
-     return replace_once(s, "float s1 = 0.0f;", "float s1 = -0.0f;"); }},
-  {"strict_max_specials_suffix", genType::C, 4, [](std::string &s) {
-     return replace_once(s, " || s3 != s3) ? s3 : v3;", ") ? s3 : v3;"); }},
-  {"strict_min_specials_suffix", genType::C, 4, [](std::string &s) {
-     return replace_once(s, "s2 = (s2 < v2 ||", "s2 = (s2 <= v2 ||"); }},
-  {"strict_mean_suffix_keepdims", genType::C, 8, [](std::string &s) {
-     return replace_once(s, " = 37.0f;", " = 36.0f;"); }},
-  {"strict_max_specials_suffix", genType::LLVM, 8, [](std::string &s) {
-     return rewrite_llvm_line(s, "n3.pick = or i1 ", [](const std::string &p, const std::string &) {
-       return p + "n3.pick = or i1 " + p + "n3.lt, false"; }); }},
   {"schedule_no_fma", genType::LLVM, 4, [](std::string &s) {
      bool found = rewrite_llvm_line(s, "n0 = fadd float ", [](const std::string &p, const std::string &) {
        return p + "n0 = call float @llvm.fma.f32(float " + p + "x0, float " + p + "y0, float " + p + "s0)"; });
@@ -1388,6 +1479,67 @@ static void native(const JitOptions &cc, const JitOptions &clang) {
     check(found, std::string(m.name) + " native mutant case found");
   }
   std::cout << "Native blocks: " << runs << " forced kernels, " << mutants << " mutants detected\n";
+}
+
+// Forced lanes give every lane case its scalar reference bit for bit, and so do
+// the lanes Default picks. A laned C stage holds one accumulator and one store
+// per lane, and the poisoned output catches a lane whose store is missing.
+static void native_lanes(const JitOptions &cc, const JitOptions &clang) {
+  size_t runs = 0;
+  for (auto backend : {genType::C, genType::LLVM}) {
+    const auto &options = backend == genType::C ? cc : clang;
+    if (options.compiler.empty()) continue;
+    for (const auto &c : lane_cases()) {
+      auto inputs = host_inputs(c.numeric);
+      for (int width : {4, 8}) {
+        GenerateOptions forced{backend};
+        forced.kernel_name = "lanes" + std::to_string(width);
+        auto generated = generate(c.numeric.build(inputs), forced);
+        check(force_test_lanes(generated, width) == (width == 4 ? c.lanes4 : c.lanes8),
+              c.numeric.name + " forced " + std::to_string(width) + " lanes");
+        auto kernel = JitKernel::compile(std::move(generated), options);
+        exercise_inputs(kernel, c.numeric, inputs, equal_bits, check);
+        ++runs;
+      }
+      GenerateOptions automatic{backend};
+      automatic.schedule = ScheduleMode::Default;
+      auto generated = generate(c.numeric.build(inputs), automatic);
+      const bool product = c.numeric.name.find("product") != std::string::npos;
+      const bool laned = std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(),
+                                     [](const auto &stage) {
+                                       return stage.schedule.kind == ScheduleKind::CpuOutputLanes;
+                                     });
+      check(laned == (product && c.lanes4), c.numeric.name + " Default lanes");
+      auto kernel = JitKernel::compile(std::move(generated), options);
+      equal_bits(run_poisoned(kernel, c.numeric.name + " Default"), c.numeric.ref(c.numeric.inputs).values,
+                 c.numeric.name + " Default");
+    }
+  }
+  if (!cc.compiler.empty()) {
+    const auto c = lane_cases().front();
+    auto inputs = host_inputs(c.numeric);
+    auto lines = [](const std::string &text, const std::string &needle) {
+      std::vector<size_t> at;
+      for (size_t p = text.find(needle); p != std::string::npos; p = text.find(needle, p + 1))
+        at.push_back(text.rfind('\n', p) + 1);
+      return at;
+    };
+    for (int width : {4, 8}) {
+      auto generated = generate(c.numeric.build(inputs), GenerateOptions{genType::C, "lanes"});
+      force_test_lanes(generated, width);
+      const std::string tag = c.numeric.name + " " + std::to_string(width) + " lanes";
+      const auto stores = lines(generated.source, " output[");
+      check(lines(generated.source, "float acc").size() == size_t(width) && stores.size() == size_t(width),
+            tag + " hold one accumulator and one store per lane");
+      check(generated.cpu_stages.at(0).iterations == size_t(8 / width), tag + " iterations");
+      auto skipped = generated;
+      skipped.source.erase(stores[3], skipped.source.find('\n', stores[3]) + 1 - stores[3]);
+      auto kernel = JitKernel::compile(std::move(skipped), cc);
+      fails_with([&] { run_poisoned(kernel, tag + " without lane 3's store"); }, "not written");
+    }
+  }
+  check(runs > 0 || (cc.compiler.empty() && clang.compiler.empty()), "native lanes ran");
+  std::cout << "Native lanes: " << runs << " forced kernels\n";
 }
 
 static void reduction_launch_policy() {
@@ -2244,6 +2396,7 @@ int main(int argc, char **argv) {
       check(!require_llvm || !clang.compiler.empty(), "required LLVM compiler present");
       std::filesystem::create_directories(cc.work_root);
       native(cc, clang);
+      native_lanes(cc, clang);
       native_cpu_matmul(cc, clang);
       native_cpu_matmul_epilogue(cc, clang);
       native_epilogues(cc, clang);
@@ -2253,6 +2406,7 @@ int main(int argc, char **argv) {
       cpu_matmul_policy();
       cpu_matmul_epilogue_policy();
       cpu_split_sum_policy();
+      cpu_output_lanes_policy();
       invalid_plans();
       layout_helpers();
       lowering_helpers();

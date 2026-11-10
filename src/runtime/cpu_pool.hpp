@@ -12,11 +12,11 @@ using RangeEntry = void (*)(float **arguments, int begin, int end);
 
 struct LoadedStage {
   RangeEntry entry;
-  size_t outputs; // at most INT_MAX
+  size_t iterations; // at most INT_MAX
   double work;    // CpuStage::work
 };
 
-// Runs the stage over [0, outputs) and returns once every range is done.
+// Runs the stage over [0, iterations) and returns once every range is done.
 // Only one stage at a time uses the workers. A caller that finds them busy
 // runs its stage alone instead of waiting.
 void run(const LoadedStage &, float **arguments);

@@ -145,26 +145,15 @@ bool selects(const KernelPlan &plan) {
            (s.compute->reduction.kind == ReduceKind::Min || s.compute->reduction.kind == ReduceKind::Max);
   });
 }
-// Contract shapes for CpuOutputBlock: ordinary 2D matmul or unfused
-// adjacent-axis REDUCE of a stored operand, nonempty output and positive K or R.
-const char *block_illegal(const KernelPlan &plan, const StagePlan &s) {
+// Contract shapes for CpuOutputBlock: ordinary 2D matmul, with or without an
+// epilogue, nonempty output and positive K.
+const char *block_illegal(const StagePlan &s) {
   const auto &m = s.compute;
-  if (fused(s) && m->op == Op::REDUCE) return "fused reduction epilogue";
   if (checked_numel(m->shape) == 0) return "empty output";
-  if (m->op == Op::MATMUL) {
-    const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
-    if (a.size() != 2 || b.size() != 2) return "batched or vector matmul";
-    return a.back() == 0 ? "zero K" : nullptr;
-  }
-  if (m->op != Op::REDUCE) return "not a matmul or reduction";
-  const auto &axes = m->reduction.axes;
-  for (size_t i = 1; i < axes.size(); ++i)
-    if (axes[i] != axes[i - 1] + 1) return "nonadjacent reduction axes";
-  if (reduction_size(m->src[0]->shape, axes) == 0) return "empty reduction";
-  const bool stored = m->src[0]->op == Op::CONST ||
-                      std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
-                                  [&](const auto &b) { return b.source == m->src[0]; });
-  return stored ? nullptr : "fused prologue";
+  if (m->op != Op::MATMUL) return "not a matmul";
+  const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
+  if (a.size() != 2 || b.size() != 2) return "batched or vector matmul";
+  return a.back() == 0 ? "zero K" : nullptr;
 }
 // Forces every legal stage to an explicit output block, then renders the plan.
 // Planner or renderer rejection of a contract-legal stage is a disagreement,
@@ -174,7 +163,7 @@ size_t force_block(GeneratedKernel &g, int width) {
   size_t blocked = 0;
   for (auto &stage : g.plan.stages) {
     if (!stage.compute) continue;
-    if (const char *illegal = block_illegal(g.plan, stage)) {
+    if (const char *illegal = block_illegal(stage)) {
       stage.reason += "; " + label + " not legal: " + illegal;
       continue;
     }
@@ -464,14 +453,13 @@ void self_test(std::string_view inject) {
   expect(odd, genType::C, "scalar", 0, "baseline scalar");
   expect(odd, genType::C, "block4", inject == "schedule" ? 0 : 1, "forced strict 4-output block");
   expect(odd, genType::LLVM, "block8", 1, "forced strict 8-output block");
-  expect(suffix, genType::LLVM, "block4", 1, "forced strict 4-output block");
-  expect(middle, genType::C, "block8", 1, "forced strict 8-output block");
-  expect(middle, genType::LLVM, "block8", 1, "forced strict 8-output block");
+  expect(suffix, genType::LLVM, "block4", 0, "block4 not legal: not a matmul");
+  expect(middle, genType::C, "block8", 0, "block8 not legal: not a matmul");
   expect(batched, genType::C, "block4", 0, "block4 not legal: batched or vector matmul");
-  expect(apart, genType::LLVM, "block8", 0, "block8 not legal: nonadjacent reduction axes");
+  expect(apart, genType::LLVM, "block8", 0, "block8 not legal: not a matmul");
   expect(empty, genType::C, "block4", 0, "block4 not legal: empty output");
   expect(zero_k, genType::LLVM, "block4", 0, "block4 not legal: zero K");
-  expect(squares, genType::C, "block8", 0, "block8 not legal: fused prologue");
+  expect(squares, genType::C, "block8", 0, "block8 not legal: not a matmul");
   Options custom;
   custom.matmul = matmul_shape("9x21x13");
   auto cases = workloads(custom);
@@ -640,9 +628,8 @@ int main(int argc, char **argv) {
                      "                          [--work-root DIR] [--output-dir NEW_DIR]\n"
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
-                     "native JitKernel. block4/block8 force every legal stage (2D matmul or adjacent-axis REDUCE\n"
-                     "of a stored operand, nonempty, positive K/R) to CpuOutputBlock 4/8; other stages stay\n"
-                     "scalar with a reason.\n"
+                     "native JitKernel. block4/block8 force every legal stage (2D matmul, nonempty, positive K)\n"
+                     "to CpuOutputBlock 4/8; other stages stay scalar with a reason.\n"
                      "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
                      "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
                      "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"

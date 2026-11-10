@@ -830,7 +830,7 @@ Without CUDA support or an available device, the program exits with 77;
 above. It compares `scalar`, `block4` and `block8` for both C and LLVM across
 15 representative matmul/reduction workloads. The block policies start from
 `Baseline` and force `CpuOutputBlock` only on legal unfused ordinary 2D matmul
-or adjacent-axis reduction stages. Other shapes stay scalar with a reason.
+stages. Reductions and other shapes stay scalar with a reason.
 ASM and fused CPU blocks are unsupported. These forced policies bypass the
 automatic CPU matmul thresholds.
 
@@ -988,8 +988,8 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 
 Explicit tile16 covers legal batched and broadcast matmuls of any size;
 `Default` tiles them above the
-[batched threshold](performance.md#batched-matmuls). CPU reduction blocks and the 32x32
-shared tile remain explicit plan choices. `Default` selects staged4096 for a
+[batched threshold](performance.md#batched-matmuls). The 32x32 shared
+tile remains an explicit plan choice. `Default` selects staged4096 for a
 strict sum/mean with one output, such as `mse-4194304-all`, and
 scalar32 for other materialized strict sum/mean using layout, output count and
 reduction length. The policy adopts

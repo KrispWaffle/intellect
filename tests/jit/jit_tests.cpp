@@ -146,6 +146,14 @@ std::vector<ParallelCase> parallel_cases() {
                      host_scatter(table, ids, values, 0, true)});
   }
   {
+    // Default computes 8 neighbouring outputs per iteration of the sum, so its
+    // stage splits into ranges of iterations, not of outputs.
+    HostTensor a{{8, 96, 64, 1}, pattern(8 * 96 * 64, 53)}, b{{8, 1, 64, 72}, pattern(8 * 64 * 72, 59)};
+    cases.push_back({"sum of products in output lanes",
+                     sum(tensor(a.shape, a.values) * tensor(b.shape, b.values), {2}),
+                     host_reduce(host_binary('*', a, b), ReduceKind::Sum, {2}, false)});
+  }
+  {
     HostTensor x{{300, 400}, pattern(300 * 400, 47)};
     cases.push_back({"random draws", tensor(x.shape, x.values) +
                                          stateless_uniform(tensor({1}, {0.625f}), x.shape, 3),
@@ -181,6 +189,11 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
       const bool split = std::any_of(g.plan.stages.begin(), g.plan.stages.end(), [](const auto &s) {
         return s.schedule.kind == ScheduleKind::CpuSplitSum;
       });
+      if (c.name == "sum of products in output lanes")
+        check((mode != ScheduleMode::Baseline) ==
+                  (g.plan.stages.back().schedule.kind == ScheduleKind::CpuOutputLanes &&
+                   g.cpu_stages.back().iterations == 8 * 96 * 72 / 8),
+              tag + ": lanes outside Baseline");
       if (const auto &reference = split ? split_cases[n].reference : c.reference) {
         check(reference->values.size() == serial.size(), tag + ": reference size");
         for (size_t i = 0; i < serial.size(); ++i)
@@ -581,7 +594,8 @@ int main(int argc, char **argv) {
     auto foreign=go; foreign.backend=genType::ASM;
     foreign.x86_abi=native_x86_abi==X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
     rejects([&]{ JitKernel::compile(graph,foreign,opts); },"foreign ASM ABI");
-    for (int mutation=0;mutation<10;++mutation) {
+    check(generated.cpu_stages.size()==1 && generated.cpu_stages[0].iterations==3,"one stage of 3 iterations");
+    for (int mutation=0;mutation<13;++mutation) {
       auto g=generated;
       if (mutation==0) g.bindings[0].numel++;
       if (mutation==1) g.bindings[0].byte_size++;
@@ -593,6 +607,10 @@ int main(int argc, char **argv) {
       if (mutation==7) g.backend=genType::LLVM;
       if (mutation==8) g.cpu_stages[0].work=std::numeric_limits<double>::infinity();
       if (mutation==9) g.cpu_stages[0].work=-1;
+      if (mutation==10) g.cpu_stages[0].iterations=0;
+      if (mutation==11) g.cpu_stages[0].iterations=2;
+      // Divides the outputs, but the entry runs the stage over 3.
+      if (mutation==12) g.cpu_stages[0].iterations=1;
       rejects_exactly<std::invalid_argument>([&]{ JitKernel::compile(g,opts); },
                                              "malformed metadata " + std::to_string(mutation), "jit:");
     }

@@ -13,12 +13,16 @@
 #include "compiler/schedule.hpp"
 
 struct StageDescriptor {
-  // The stage's LOOP nest over its output, outermost first. The STORE sits in
-  // the innermost and writes the row-major position in the nest. Only CPU
-  // scalar stages have more than one.
+  // The stage's LOOP nest, outermost first, over iterations. Its innermost
+  // body holds one STORE per lane, output_numel / iterations of them: at the
+  // row-major position p in the nest when there is one lane, else lane l at
+  // (p / stride) * stride * lanes + l * stride + p % stride, where stride is
+  // the CpuOutputLanes lane axis's stride. Only CPU stages have more than one
+  // loop.
   std::vector<IOpPtr> loops;
   size_t destination_buffer;
   size_t output_numel;
+  size_t iterations;
   size_t instruction_begin;
   size_t instruction_end;
   std::vector<IOpPtr> external_dependencies;
@@ -145,7 +149,9 @@ private:
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
-  IOpPtr emit_reduce(const IOpPtr &node, int lanes = 1);
+  Index reduce_base(const IOp &node);
+  std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
+                                  int partials = 1);
   IOpPtr emit_matmul(const IOpPtr &node);
   IOpPtr emit_gather(const IOpPtr &node);
   IOpPtr emit_scatter(const IOpPtr &node);
