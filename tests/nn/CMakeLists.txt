@@ -83,6 +83,9 @@ intellect_add_test(nn.pytorch_optimizers TIMEOUT 900 LABELS nn jit residency
         --cc "${INTELLECT_TEST_CC}"
     PROPERTIES SKIP_RETURN_CODE 77)
 if(INTELLECT_ENABLE_CUDA)
+    # A ResNet layer's convolution, [64, 512, 28, 28] by [512, 512, 3, 3].
+    intellect_add_cuda_test(nn.cuda intellect_nn_tests
+        ARGS --cuda TIMEOUT 600 LABELS nn cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(nn.optimizer_exact.cuda intellect_optimizer_trajectory_tests
         ARGS --cuda TIMEOUT 1200 LABELS nn cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     # --require goes to the script, so a missing PyTorch still skips where CUDA is required.

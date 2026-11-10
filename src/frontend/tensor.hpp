@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 enum class Op {
@@ -85,6 +86,14 @@ enum class Backend {
 };
 using genType = Backend;
 
+struct Tensor;
+// A composite operation's own adjoint: given the upstream gradient of the node
+// that holds it, the {source, gradient} pairs to add, each source reachable
+// from that node through src.
+using GradientRule = std::function<
+    std::vector<std::pair<std::shared_ptr<Tensor>, std::shared_ptr<Tensor>>>(
+        const std::shared_ptr<Tensor> &)>;
+
 struct Tensor : std::enable_shared_from_this<Tensor> {
   std::vector<int> shape;
   int id;
@@ -107,6 +116,10 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   // call runs, so a random input such as dropout's seed changes for every
   // step while that call's loss and gradients share one draw.
   std::function<void(std::span<float>)> resample;
+  // Set by nn::conv2d on its convolution's sum. gradients() calls it instead
+  // of this node's op rule and differentiates nothing between this node and
+  // the sources it names. Lowering and plans never read it.
+  GradientRule gradient;
   // An ARRAY holding values, which must have checked_numel(shape_) elements.
   Tensor(std::vector<int> shape_, std::vector<float> values);
   // A CONST scalar.

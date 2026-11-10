@@ -54,7 +54,6 @@ static const std::map<std::string, Difference> documented_differences{
     {"cos_grad", Difference::TrigRange},
     {"composed_batched_attention_like", Difference::Cancelling},
     {"conv2d_groups", Difference::Cancelling},
-    {"conv2d_matmul_groups", Difference::Cancelling},
     {"softmax_single", Difference::AssumesFinite},
 };
 

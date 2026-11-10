@@ -255,11 +255,38 @@ policy, including the separate 1,024-output scalar cutoff.
 CPU backends fuse without a cost guard, and `Fast` skips it except for the
 permute rule below.
 
+Every backend stores a `pad` that a reduction reads more than once per
+element, because the reduction's operand has more elements than the pad, in a
+stage of its own before the reduction. The plan finds such pads from the graph
+before it chooses prologues, so a pad under a value it stores for other reasons
+is stored too, and views of a stored pad count as views of stored data: a
+window view two sums share is read in place by each, and the CUDA rules below
+that keep a prologue's permute or random draw out of a sum's loop look only
+above the stored pad. The sum's terms then read the padded values in place
+instead of testing each padded coordinate, and on C and LLVM
+[output lanes](#cpu-output-lanes) can go along its columns. A window-sum
+convolution, as `nn::conv2d` is, reads each padded element once per kernel tap
+and output channel. With C on 16 threads of the machine
+[below](#output-lane-measurements), at `x` [8,32,32,32] and 3x3, the sum ran
+1.93 ms over a stored padded input against 3.85 ms over the pad read in place,
+where lanes could go only along the output channels, whose weights lie
+`C * kH * kW` floats apart. Under `Baseline`, which has no lanes, storing the
+pad ran `nn::conv2d` at that shape in 7.2 ms against 8.2 ms; at `x`
+[1,64,56,56] and [1,3,32,32] it ran 8% slower in the median, within the
+round-to-round range. On an RTX 5070 it ran `nn::conv2d` of `x` [1,64,56,56]
+and `w` [64,64,3,3] in 0.140 ms against 0.357 ms, but of `x` [1,3,32,32] and
+`w` [16,3,3,3] in 0.034 ms against 0.028 ms, under `Default` and `Baseline`
+alike. On x86 assembly and WebGPU it is unmeasured. A pad read once per element
+stays fused: storing the two pads of `sum(concat({a * b, a - b}, 1), {1})`, `a`
+and `b` [4096,1024], made it 7.5 to 10.7 times slower with C and 1.5 to 2.8
+times slower with LLVM.
+
 `Baseline` gives every CUDA reduction one thread per output, fused or not, so
 fusion moves the producer's work from a parallel stage into those threads'
-loops. It keeps a producer of 256 or more terms per output materialized when
-the reduction is a contiguous suffix, at any output count, or has at most 4,096
-outputs. It also keeps a producer that draws random numbers, such as
+loops. Like `Default`'s sums, it keeps a producer of 256 or more terms per
+output materialized when the reduction is a contiguous suffix with at most
+4,096 outputs; a sum over other axes fuses at any output count, so no schedule
+stores a convolution's products. It also keeps a producer that draws random numbers, such as
 `stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
 and compute_120 compiles a scalar loop over such a draw, at trip counts such as
 23, 39 and 41, into an infinite loop. Each sample below compares the Baseline plan with and without the
@@ -274,8 +301,10 @@ stored producer on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release):
 | `sum(exp(x), {1})`, `[65536,256]` | 0.289 | 0.551 |
 
 Outside those regions fusion ran up to 2.7 times as fast. Within them,
-single-input producers such as `exp` sometimes broke even or won, so the rule
-gives up some speed to keep two-input products from losing up to 2 times.
+single-input producers such as `exp` sometimes broke even or won. The third
+row's region, 4,096 or fewer outputs of a sum over other axes, fuses anyway:
+in the sweep, such sums of 4,096 or more products ran up to 1.8 times slower
+fused, and most sums of 256 products ran 1.5 to 2.1 times faster.
 
 On CUDA, a prologue whose input would be a [row group](#cuda-row-groups) of two
 or more reductions stores that input as a row stage instead, as for the
@@ -737,9 +766,10 @@ A convolution's sum over its channels, or over channels and kernel taps, ran
 slower split. On a Ryzen 7 7800X3D under Windows 11, with clang 23 compiling C
 and all 16 threads, three alternating runs at `x` [8,32,32,32], `w`
 [64,32,3,3] and padding 1 gave 11.4 to 13.8 ms split against 7.4 to 8.8 ms
-sequential for `nn::conv2d`, which sums 32 channels, and 40 to 53 ms against
-10.6 to 12.7 ms for one sum over a window view of the input. Split, that
-window sum divided its step by 3 and 9 for every term.
+sequential for the form `nn::conv2d` had then, which summed 32 channels of
+window taps, and 40 to 53 ms against 10.6 to 12.7 ms for one sum over a
+window view of the input. Split, that window sum divided its step by 3 and 9
+for every term.
 
 `kernel_analysis --size 512` on the CPU, pinned the same way, with 300 samples,
 gave these `Default` times in ms, fastest sample / median, each the median of
@@ -788,14 +818,16 @@ axes that 8 or 4 divides along which part of its operand, down to the
 materialized values, is broadcast; constants count for nothing. Lanes along a
 candidate share that part, and evaluate the rest of the operand, the lane
 part, once per lane. A fused `pad` in the lane part rules the candidate out,
-because each lane then tests its own coordinates and loads conditionally. The
-stage takes the innermost candidate whose lane part calls no math library
-function, such as `exp` or `tanh`, else the innermost candidate. The innermost
-axis reads neighbors in memory. So a window-sum convolution
-`sum(window(x) * w, {C, kH, kW})` takes lanes along its output channels, which
-share the window and its padding test, and `nn::conv2d`'s sum over input
-channels, whose padded input is stored, takes them along output positions,
-which share each kernel tap.
+because each lane then tests its own coordinates and loads conditionally; a
+pad the sum reads more than once per element is
+[stored first](#reduction-prologues) and is no longer fused. The stage takes
+the innermost candidate whose lane part calls no math library function, such
+as `exp` or `tanh`, else the innermost candidate. The innermost axis reads
+neighbors in memory. So `nn::conv2d`, the window sum
+`sum(window(x) * w, {C, kH, kW})` of its stored padded input, takes lanes along
+the innermost of its output columns, rows and channels that 8 or 4 divides:
+lanes along columns or rows share each weight, and lanes along channels share
+the window.
 
 On the machine [below](#output-lane-measurements), with `x` `[4,128,256,1]`
 and `y` `[4,1,256,128]`, every candidate's lane part in
@@ -821,10 +853,11 @@ lanes, nor do min and max, sums with no broadcast part, and axes that neither 4
 nor 8 divides. Lanes along an axis that shares nothing, such as the batch of
 `sum(a * b, {2})` of `[8,64,64,1]` and `[8,1,64,64]`, ran 1.4 to 1.7 times
 slower than one sum. Sums of fewer than 4 terms keep one sum: on one thread,
-`nn::conv2d` of `x` `[1,C,32,32]` and `w` `[16,C,3,3]` over 1 to 3 input
-channels ran up to 1.1 times slower in lanes with C and 1.2 to 1.3 times slower
-with LLVM. Over 4 channels it takes lanes, which ran as fast as one sum with C
-and 1.17 times slower with LLVM, and over 6 they ran 2.8 to 2.9 times as fast.
+a sum over 1 to 3 input channels whose terms each add a 3x3 window's
+products, of `x` `[1,C,32,32]` and `w` `[16,C,3,3]`, ran up to 1.1 times slower
+in lanes with C and 1.2 to 1.3 times slower with LLVM. Over 4 channels it
+takes lanes, which ran as fast as one sum with C and 1.17 times slower with
+LLVM, and over 6 they ran 2.8 to 2.9 times as fast.
 
 The rule does not model how often each lane re-reads its inputs: on one
 thread, lanes along the columns of the 1x1 convolution `sum(x * w, {2})` of
@@ -861,7 +894,24 @@ this change and once with the build after it, in a shuffled order. Each row is
 the median of 5 rounds, or of 15 where rounds disagreed by more than 10%. Every
 output matched a float64 reference within a relative error of 1e-4, and both
 builds wrote the same bits. Other processes kept a median of 0.7 and at most 6
-logical processors busy. Every workload but the last three adds a bias.
+logical processors busy. Every workload but the last three adds a bias. The
+`nn::conv2d` rows here and below measured its form at the time, a sum over
+input channels whose terms each added one channel's 3x3 window products. It
+has since become the window sum of a stored padded input.
+
+Against that taps form, `nn::conv2d` with a bias runs 1.06 to 1.67 times
+slower on the CPU at the three shapes below, under `Default` and `Baseline`,
+and 1.2 to 7 times as fast as the conv2d of #65, before index folding,
+prologue fusion and lanes (median of 7 interleaved rounds, C on 16 threads).
+Each output is now one chain of `C * kH * kW` dependent additions, where the
+taps form chained only its `C` channel totals and added each channel's 9
+products in a chain of their own, which is the likely cost (inferred, not
+profiled); the one sum is the order
+[convolution](operations.md#convolution-and-pooling) documents. On the RTX
+5070 it runs within 4% of the taps form and 1.2 to 2.2 times as fast as #65's.
+The ResNet layer, `x` [64,512,28,28] by `w` [512,512,3,3], whose products the
+taps form could not hold, runs on CUDA in 253 ms with 210 MiB of scratch;
+#65's conv2d ran it as one matmul per kernel tap in 137 ms with 2.2 GiB.
 
 C, with the library's default 16 threads:
 
@@ -884,7 +934,7 @@ After the change, each process ran the second batched sum in about 0.18 or
 0.22 ms, at any load. On one thread, the laned sums ran 2.7 to 9.7 times as
 fast with C and 2.5 to 9.2 times as fast with LLVM, whose kernels always run on
 the calling thread, except the 3-channel window sum of a stored input, which
-LLVM ran as fast within noise. The 3-channel `nn::conv2d` stays scalar. LLVM
+LLVM ran as fast within noise. The 3-channel `nn::conv2d` stayed scalar. LLVM
 ran it in the same time before and after, and C 4.7 times as fast on one
 thread, from the load change below.
 
@@ -913,13 +963,13 @@ back to back in one process:
 | Gradient of `sum(y * y)` for a slice `y` of `x` [8,32,34,34] | 1.00 | 1.00 |
 | `nn::conv2d`, `x` [1,3,32,32], `w` [16,3,3,3], scalar | 0.84 | 0.21 |
 
-`nn::conv2d` gains more than the window sum because its lanes read neighboring
-positions of the stored padded input with vector loads and multiply them by one
-broadcast tap, so each step is vector loads, multiplies and adds. The window
-sum's lanes along channels share the window but read their weights
-`C * kH * kW` floats apart, 288 for `x` [8,32,32,32], so each tap gathers eight
-scalar loads into two vectors with shuffles before multiplying them by the
-broadcast window value.
+Sums over a stored padded input gain more than the window sum over a pad read
+in place, because their lanes read neighboring positions of the padded input
+with vector loads and multiply them by one broadcast weight, so each step is
+vector loads, multiplies and adds. The window sum's lanes along channels share
+the window but read their weights `C * kH * kW` floats apart, 288 for `x`
+[8,32,32,32], so each tap gathers eight scalar loads into two vectors with
+shuffles before multiplying them by the broadcast window value.
 
 ## CPU loop nests
 
