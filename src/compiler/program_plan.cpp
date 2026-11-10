@@ -34,6 +34,9 @@ IOpPtr materialization(const std::vector<int> &shape) {
 
 // A stage owns a cloned expression. Prior materializations become ordinary
 // ARRAY leaves, so existing renderers and validators need no special cases.
+// A leaf stays itself even when it is a materialized root: the forest
+// partition reads constants in place, and a gather or scatter stage inlines a
+// broadcast constant only while its source is still a CONST.
 IOpPtr cut_stage(const IOpPtr &root,
                  const std::unordered_map<const IOp *, IOpPtr> &materialized) {
   std::unordered_map<const IOp *, IOpPtr> cloned;
@@ -43,15 +46,15 @@ IOpPtr cut_stage(const IOpPtr &root,
     stack.pop_back();
     if (cloned.count(node.get()))
       continue;
+    if (leaf(*node)) {
+      cloned.emplace(node.get(), node);
+      continue;
+    }
     if (node != root) {
       if (auto found = materialized.find(node.get()); found != materialized.end()) {
         cloned.emplace(node.get(), found->second);
         continue;
       }
-    }
-    if (leaf(*node)) {
-      cloned.emplace(node.get(), node);
-      continue;
     }
     if (!done) {
       stack.emplace_back(node, true);
