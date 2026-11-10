@@ -948,6 +948,36 @@ static void test_constructors() {
   expect_error<invalid_argument>([] { full({2, -1}, 1); }, "full rejects a negative dimension");
 }
 
+// A shape may hold more than INT_MAX elements while nothing stores it.
+static void test_element_limits() {
+  using std::overflow_error;
+  auto wide = expand(tensor({1}, {1.0f}), {65536, 65536});
+  check(wide->numel() == std::int64_t{1} << 32, "an unstored expand counts 2^32 elements");
+  for (auto backend : {genType::C, genType::CUDA}) {
+    expect_error<overflow_error>([&] { generate(wide, options_for(backend, "k")); },
+                                 "a stored value of 2^32 elements");
+    expect_error<overflow_error>([&] { generate(sum(wide), options_for(backend, "k")); },
+                                 "a sum of 2^32 terms");
+  }
+  expect_error<overflow_error>([&] { expand(wide, {65536, 65536, 65536, 65536}); },
+                               "2^64 elements");
+  expect_error<overflow_error>([&] { flatten(wide); }, "flatten into a dimension past INT_MAX");
+  expect_error<std::invalid_argument>([&] { reshape(wide, {-1}); },
+                                      "reshape infers a dimension past INT_MAX");
+  // An input is a stored buffer, even in IR built without a Tensor.
+  auto input = std::make_shared<IOp>();
+  input->op = Op::ARRAY;
+  input->shape = {65536, 65536};
+  auto rows = std::make_shared<IOp>();
+  rows->op = Op::REDUCE;
+  rows->shape = {65536};
+  rows->reduction = {ReduceKind::Sum, {1}, false};
+  rows->src = {input};
+  input->dtype = rows->dtype = Dtype::FLOAT;
+  expect_error<overflow_error>([&] { plan_stages(rows, genType::C, ScheduleMode::Default); },
+                               "an input of 2^32 elements");
+}
+
 static void test_feature_validation() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   for (auto axes : {std::vector<int>{2}, std::vector<int>{-3},
@@ -2398,6 +2428,7 @@ int main(int argc, char **argv) {
       {"unsupported_options", test_unsupported_options},
       {"invalid_shapes", test_invalid_shapes},
       {"constructors", test_constructors},
+      {"element_limits", test_element_limits},
       {"numeric_case_inventory", test_numeric_case_inventory},
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},

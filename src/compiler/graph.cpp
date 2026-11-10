@@ -516,7 +516,7 @@ IOpPtr ComputationGraph::lower_node(const std::shared_ptr<Tensor> &t,
   }
   case Op::RESHAPE: {
     auto operand = lowered.at(t->src[0].get());
-    if (checked_numel(t->shape) != checked_numel(operand->shape))
+    if (element_count(t->shape) != element_count(operand->shape))
       throw std::invalid_argument(where + " cannot reshape " +
                                   shape_to_str(operand->shape) + " to " +
                                   shape_to_str(t->shape));

@@ -381,7 +381,7 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
                  const std::string &b) {
     return a == "0" ? b : b == "0" ? a : index(name, "add nuw nsw", a, b);
   };
-  auto mul = [&](const std::string &name, const std::string &a, int b) {
+  auto mul = [&](const std::string &name, const std::string &a, std::int64_t b) {
     return a == "0" || b == 1 ? a
                               : index(name, "mul nuw nsw", a, std::to_string(b));
   };

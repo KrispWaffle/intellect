@@ -207,7 +207,7 @@ CanonicalGraph bounded_graph(const IOp *root) {
                n->starts.size() + n->steps.size();
     if (add > word_limit - words) throw AdmissionLimit{};
     words += add;
-    checked_numel(n->shape);
+    element_count(n->shape);
     admit(graph.state.size() + 1, node_limit);
     graph.state.emplace(n, NodeState{});
     stack.push_back({n});

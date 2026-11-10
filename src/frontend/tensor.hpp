@@ -115,9 +115,9 @@ struct Tensor : std::enable_shared_from_this<Tensor> {
   Tensor(Op op_, std::vector<int> shape_,
          std::vector<std::shared_ptr<Tensor>> src_ = {});
 
-  // checked_numel(shape), so it throws only after shape is set to an invalid
-  // one.
-  int numel() const;
+  // element_count(shape), which may exceed INT_MAX for a node nothing stores.
+  // It throws only after shape is set to an invalid one.
+  std::int64_t numel() const;
   // An ARRAY holding numel() values. False for other ops and for an ARRAY
   // placeholder, Tensor(Op::ARRAY, shape), which allocates nothing; a
   // zero-element placeholder is an empty array.
@@ -147,12 +147,15 @@ private:
 };
 
 // Element count of a row-major shape; throws on negative dimensions or when
-// the count does not fit the int loop index used by generated kernels.
+// the count does not fit in int64. A shape nobody stores may be this large.
+std::int64_t element_count(const std::vector<int> &shape);
+// element_count of a shape that is stored or iterated, which throws past
+// INT_MAX: buffers and generated loops are indexed by int.
 int checked_numel(const std::vector<int> &shape);
-std::vector<int> contiguous_strides(const std::vector<int> &shape);
+std::vector<std::int64_t> contiguous_strides(const std::vector<int> &shape);
 // NumPy broadcast of two shapes: right-aligned dimensions must be equal or
 // one of them 1 (so 0 with 1 gives 0). Throws when incompatible or when the
-// result exceeds checked_numel's limit.
+// result exceeds element_count's limit.
 std::vector<int> broadcast_shape(const std::vector<int> &lhs,
                                  const std::vector<int> &rhs);
 // nullopt means every axis. Negative axes count from the end; out-of-range or
@@ -163,6 +166,7 @@ std::vector<int> normalize_axes(const std::vector<int> &shape,
 std::vector<int> reduction_shape(const std::vector<int> &shape,
                                  const std::vector<int> &axes, bool keepdims);
 // Number of elements each output of the reduction combines (1 for no axes).
+// Throws past INT_MAX, since a generated loop adds the terms.
 int reduction_size(const std::vector<int> &shape, const std::vector<int> &axes);
 // Checks spec against its operand shape (known kind, valid axes, Min/Max over
 // a nonempty domain) and returns it with axes normalized.

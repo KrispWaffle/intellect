@@ -140,25 +140,33 @@ class PrologueTests {
     return result;
   }
 
-  // nn::conv2d, and the same convolution as one sum over (C, kH, kW) of a
-  // window view of the padded input times the weight.
-  static std::vector<Case> convolutions() {
-    auto x = input({2, 3, 6, 6}), w = input({4, 3, 3, 3}), b = input({4});
-    // Axis a of length 8 becomes [3, 6]: element (i, o) reads padded[i + o].
+  // A 3x3 convolution of x [N, C, H, W] with padding 1, as one sum over
+  // (C, kH, kW) of a window view of the padded input times w [OC, C, 3, 3].
+  static TensorPtr window_sum(const TensorPtr &x, const TensorPtr &w) {
+    // Axis a of length L becomes [3, L - 2]: element (i, o) reads t[i + o].
     auto unfold = [](TensorPtr t, int a) {
+      const int length = t->shape[a];
       auto one = t->shape, copies = t->shape, flat = t->shape, rows = t->shape;
       one.insert(one.begin() + a, 1);
       copies.insert(copies.begin() + a, 4);
-      flat[a] = 32;
-      rows[a] = 9;
+      flat[a] = 4 * length;
+      rows[a] = length + 1;
       rows.insert(rows.begin() + a, 3);
-      t = slice(reshape(expand(reshape(t, one), copies), flat), a, 0, 27);
-      return slice(reshape(t, rows), a + 1, 0, 6);
+      t = slice(reshape(expand(reshape(t, one), copies), flat), a, 0, 3 * (length + 1));
+      return slice(reshape(t, rows), a + 1, 0, length - 2);
     };
+    const auto &s = x->shape;
     auto windows = unfold(unfold(pad(x, {{0, 0}, {0, 0}, {1, 1}, {1, 1}}), 2), 4);
-    auto products = reshape(windows, {2, 1, 3, 3, 6, 3, 6}) * reshape(w, {1, 4, 3, 3, 1, 3, 1});
+    return sum(reshape(windows, {s[0], 1, s[1], 3, s[2], 3, s[3]}) *
+                   reshape(w, {1, w->shape[0], s[1], 3, 1, 3, 1}),
+               {2, 3, 5});
+  }
+
+  // nn::conv2d, and the same convolution as a window sum.
+  static std::vector<Case> convolutions() {
+    auto x = input({2, 3, 6, 6}), w = input({4, 3, 3, 3}), b = input({4});
     return {{"conv2d", nn::conv2d(x, w, b, 1, 1)},
-            {"window_sum", sum(products, {2, 3, 5}) + reshape(b, {4, 1, 1})}};
+            {"window_sum", window_sum(x, w) + reshape(b, {4, 1, 1})}};
   }
 
 public:
@@ -273,6 +281,54 @@ public:
     permute_policy();
     nested_ownership();
     convolution_plans();
+    unstored_product_plans();
+  }
+
+  // The ResNet layer's window sum multiplies [64, 512, 512, 3, 28, 3, 28],
+  // 1.18e11 products, past INT_MAX. No plan stores them.
+  static void unstored_product_plans() {
+    auto y = window_sum(input({64, 512, 28, 28}), input({512, 512, 3, 3}));
+    for (auto backend : {genType::C, genType::CUDA})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const auto plan = generate(y, options(backend, mode)).plan;
+        check(plan.stages.size() == 1 && plan.stages[0].compute->op == Op::REDUCE &&
+                  plan.buffer_specs.size() == 3,
+              "the ResNet window sum is one reduction stage that reads only x and w");
+      }
+  }
+
+  // With x = w = 1/8, an output of a batch-2 ResNet window sum adds 3.7e9
+  // products in all: 72 inside, 48 on an edge and 32 at a corner, exactly. The
+  // slice reads a [3, 65536, 65536] product whose outer stride is 2^32.
+  static void unstored_product_runs(const JitOptions &cc, const JitOptions &clang) {
+    auto conv = window_sum(full({2, 512, 28, 28}, 0.125f), full({512, 512, 3, 3}, 0.125f));
+    std::vector<float> conv_expected(2 * 512 * 28 * 28);
+    for (size_t i = 0; i < conv_expected.size(); ++i) {
+      const size_t row = i / 28 % 28, col = i % 28;
+      conv_expected[i] = 8.0f * float(3 - (row == 0) - (row == 27)) * float(3 - (col == 0) - (col == 27));
+    }
+    std::vector<float> columns(65536), depth(65536);
+    columns[65535] = 5;
+    depth[65534] = 7;
+    depth[65535] = 11;
+    auto product = tensor({3, 1, 1}, {1, 2, 3}) * tensor({1, 65536, 1}, columns) *
+                   tensor({1, 1, 65536}, depth);
+    auto corner = slice(slice(product, 1, 65535, 65536), 2, 65534, 65536);
+    const std::vector<float> corner_expected{35, 55, 70, 110, 105, 165};
+    for (auto backend : {genType::C, genType::LLVM}) {
+      const auto &compiler = backend == genType::C ? cc : clang;
+      if (compiler.compiler.empty()) continue;
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const auto name = " backend=" + std::to_string(static_cast<int>(backend)) +
+                          " mode=" + std::to_string(static_cast<int>(mode));
+        same(run_poisoned(JitKernel::compile(conv, options(backend, mode), compiler),
+                          "unstored conv products" + name),
+             conv_expected, "unstored conv products" + name);
+        same(run_poisoned(JitKernel::compile(corner, options(backend, mode), compiler),
+                          "unstored product stride 2^32" + name),
+             corner_expected, "unstored product stride 2^32" + name);
+      }
+    }
   }
 
   // The padded input has 384 elements and the output 288. nn::conv2d's
@@ -491,6 +547,7 @@ public:
     }
     // Exact inventory: a case that stops splitting its sums fails here.
     check(splits == backends * 56, "native kernels with split sums: " + std::to_string(splits));
+    unstored_product_runs(cc, clang);
   }
 
   static int cuda(bool required) {

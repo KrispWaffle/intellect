@@ -19,8 +19,11 @@ like `tensor(shape, values)`.
 - `eye(n)` and `eye(n, m)` build an `[n, m]` matrix with 1 on the diagonal and
   +0 elsewhere.
 
-Like every shape, a negative dimension throws `std::invalid_argument` and more
-than `INT_MAX` elements throws `std::overflow_error`.
+Like every shape, a negative dimension throws `std::invalid_argument`. Like
+every stored value, an array of more than `INT_MAX` elements throws
+`std::overflow_error`. An unstored shape may count up to `INT64_MAX`, so
+`numel()` returns `std::int64_t`; see
+[limits on shapes](operations.md#broadcasting).
 
 `numel()` is a tensor's element count, computed from `shape`. An ARRAY tensor
 owns its values. `values()` returns them as a writable span and marks the

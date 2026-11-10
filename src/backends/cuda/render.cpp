@@ -546,7 +546,7 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   throw std::invalid_argument("CUDA: stage operand has no buffer");
 }
 
-void batch_base(const std::vector<int> &shape, const std::vector<int> &strides,
+void batch_base(const std::vector<int> &shape, const std::vector<std::int64_t> &strides,
                 const std::vector<int> &output, CudaText &out) {
   std::vector<int> batch(output.begin(), output.end() - 2);
   auto batch_strides = contiguous_strides(batch);
@@ -773,7 +773,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
   };
   // Element index of a terminal with these dims and strides, broadcast
   // right-aligned into the row space.
-  auto index = [&](const std::vector<int> &dims, const std::vector<int> &strides,
+  auto index = [&](const std::vector<int> &dims, const std::vector<std::int64_t> &strides,
                    bool column) -> std::string {
     const size_t lead = rank - dims.size();
     size_t first = 0;
