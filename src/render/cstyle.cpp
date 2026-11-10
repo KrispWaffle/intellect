@@ -261,34 +261,38 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
   auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
   const std::string lhs = buffer(a_view.source), rhs = buffer(b_view.source);
-  const auto &a_strides = a_view.strides, &b_strides = b_view.strides;
-  const std::string inner = int_literal(layout.inner);
   const int width = stage.schedule.output_block;
+  const auto a_terms = matmul_terms(compute, 0, a_view.strides);
+  const auto b_terms = matmul_terms(compute, 1, b_view.strides);
+  // Where output o reads an operand, before its K step.
+  auto base = [&](const std::string &o, const std::vector<MatmulTerm> &terms) {
+    std::string sum;
+    for (const auto &t : terms) {
+      std::string term = t.divisor == 1 ? o : o + " / " + std::to_string(t.divisor);
+      if (t.extent)
+        term += " % " + std::to_string(t.extent);
+      sum += (sum.empty() ? "" : " + ") + mul(term, t.stride);
+    }
+    return sum.empty() ? "0" : sum;
+  };
 
   emit("for (int q = begin; q < full; q += " + std::to_string(width) + ") {");
   indent_level++;
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j), o = "o" + l;
     emit("int " + o + " = q" + (j ? " + " + l : "") + ";");
-    // Output o is (o / inner, o % inner) of the [outer, inner] result.
-    std::string row = layout.outer == 1   ? "0"
-                      : layout.inner == 1 ? o
-                                          : o + " / " + inner;
-    std::string col = layout.inner == 1   ? "0"
-                      : layout.outer == 1 ? o
-                                          : o + " % " + inner;
-    emit("int a" + l + " = " + mul(row, a_strides[0]) + ";");
-    emit("int b" + l + " = " + mul(col, b_strides[1]) + ";");
+    emit("int a" + l + " = " + base(o, a_terms) + ";");
+    emit("int b" + l + " = " + base(o, b_terms) + ";");
     emit("float s" + l + " = " + float_literal(0.0f) + ";");
   }
   emit("for (int r = 0; r < " + int_literal(layout.extent) + "; r++) {");
   indent_level++;
-  std::string step = mul("r", b_strides[0]);
+  std::string step = mul("r", b_view.strides[b_view.strides.size() - 2]);
   if (step != "r") {
     emit("int d = " + step + ";");
     step = "d";
   }
-  std::string a_step = mul("r", a_strides[1]);
+  std::string a_step = mul("r", a_view.strides.back());
   if (a_step != "r") {
     emit("int e = " + a_step + ";");
     a_step = "e";

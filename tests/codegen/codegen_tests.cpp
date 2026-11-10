@@ -2092,8 +2092,11 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking or taking lanes fails here. Update the counts when the corpus
   // changes. Only matmuls block, and a block runs its matmul's epilogue, so
-  // Default blocks as many kernels as Baseline.
-  const size_t expected_blocked = 608;
+  // Default blocks as many kernels as Baseline. Batched and broadcast matmuls
+  // block too: the matmul_batch_*, schedule_batch_* and strict batched cases,
+  // schedule_view_batch_permute and composed_batched_attention_like at both
+  // widths, and random_10_matmul, with four outputs, at width 4.
+  const size_t expected_blocked = 780;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
   const size_t expected_laned = 280;

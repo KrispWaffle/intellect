@@ -395,8 +395,24 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
   auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
   const std::string lhs = buffer(a_view.source), rhs = buffer(b_view.source);
-  const auto &a_strides = a_view.strides, &b_strides = b_view.strides;
-  const std::string inner = std::to_string(layout.inner);
+  const auto a_terms = matmul_terms(compute, 0, a_view.strides);
+  const auto b_terms = matmul_terms(compute, 1, b_view.strides);
+  // Where output o reads an operand, before its K step, in values named
+  // name + term index.
+  auto base = [&](const std::string &name, const std::string &o,
+                  const std::vector<MatmulTerm> &terms) {
+    std::string sum = "0";
+    for (size_t t = 0; t < terms.size(); t++) {
+      const std::string n = name + "." + std::to_string(t);
+      std::string term = terms[t].divisor == 1
+                             ? o
+                             : index(n + "q", "udiv", o, std::to_string(terms[t].divisor));
+      if (terms[t].extent)
+        term = index(n + "r", "urem", term, std::to_string(terms[t].extent));
+      sum = add(n + "s", sum, mul(n + "m", term, terms[t].stride));
+    }
+    return sum;
+  };
 
   emit("br label %" + tag + ".outer");
   emit_label(tag + ".outer");
@@ -406,31 +422,24 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
   emit_label(tag + ".lanes");
   std::vector<std::string> outs, a, b, results;
-  // q is a multiple of width, so when width divides inner a block's lanes
-  // share lane 0's row and take consecutive columns. Stating that lets clang
-  // vectorize the lanes' loads whatever the store steps read after the loop:
-  // without it, a fused bias's per-lane index made block8 1.6x slower.
-  const bool one_row = layout.outer != 1 && layout.inner != 1 && layout.inner % width == 0;
-  std::string row0, col0;
+  // q is a multiple of width, so when width divides N a block's lanes share
+  // lane 0's batch and row and take consecutive columns. Stating that lets
+  // clang vectorize the lanes' loads whatever the store steps read after the
+  // loop: without it, a fused bias's per-lane index made block8 1.6x slower.
+  const int rows = static_cast<int>(checked_numel(compute.shape) / layout.inner);
+  const bool one_row = rows != 1 && layout.inner != 1 && layout.inner % width == 0;
+  const std::int64_t column_stride = b_view.strides.back();
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j);
     std::string o = j ? index(p + "t" + l, "add nuw nsw", p + "q", l) : p + "q";
-    // Output o is (o / inner, o % inner) of the [outer, inner] result.
-    std::string row = layout.outer == 1   ? "0"
-                      : layout.inner == 1 ? o
-                      : one_row && j      ? row0
-                                          : index(p + "row" + l, "udiv", o, inner);
-    std::string col = layout.inner == 1   ? "0"
-                      : layout.outer == 1 ? o
-                      : one_row && j      ? index(p + "col" + l, "add nuw nsw", col0, l)
-                                          : index(p + "col" + l, "urem", o, inner);
-    if (!j) {
-      row0 = row;
-      col0 = col;
-    }
     outs.push_back(o);
-    a.push_back(mul(p + "a" + l, row, a_strides[0]));
-    b.push_back(mul(p + "b" + l, col, b_strides[1]));
+    if (one_row && j) {
+      a.push_back(a[0]);
+      b.push_back(add(p + "b" + l, b[0], std::to_string(j * column_stride)));
+      continue;
+    }
+    a.push_back(base(p + "a" + l, o, a_terms));
+    b.push_back(base(p + "b" + l, o, b_terms));
   }
   emit("br label %" + tag + ".loop");
   emit_label(tag + ".loop");
@@ -444,8 +453,8 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
   emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
   emit_label(tag + ".body");
-  std::string step = mul(p + "d", p + "r", b_strides[0]);
-  std::string a_step = mul(p + "e", p + "r", a_strides[1]);
+  std::string step = mul(p + "d", p + "r", b_view.strides[b_view.strides.size() - 2]);
+  std::string a_step = mul(p + "e", p + "r", a_view.strides.back());
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j), v = p + "v" + l;
     std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], a_step));

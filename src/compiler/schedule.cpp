@@ -733,17 +733,26 @@ constexpr CpuMatmulBlockThreshold llvm_matmul_block_thresholds[] = {
     {4, 8, 8, 16, 1},
 };
 
+// A batched or broadcast matmul blocks by the tables above for one of its
+// matrices, from this K. In a 196-shape batched sweep on a Ryzen 7 7800X3D
+// with clang 23.1.4, every LLVM block the tables chose ran 0.54-0.95x scalar's speed at K = 8 to 24 and
+// 1.09-16x from 32; the C table starts at 64.
+constexpr int cpu_batched_block_min_k = 32;
+
 int cpu_matmul_block_width(const IOp &compute, genType backend) {
   if ((backend != genType::C && backend != genType::LLVM) || compute.op != Op::MATMUL)
     return 0;
   const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-  if (a.size() != 2 || b.size() != 2 || !a[0] || !a[1] || !b[1])
+  if (a.size() < 2 || b.size() < 2 || !checked_numel(compute.shape) || !a.back())
+    return 0;
+  const int m = a[a.size() - 2], k = a.back(), n = b.back();
+  if ((a.size() > 2 || b.size() > 2) && k < cpu_batched_block_min_k)
     return 0;
   const auto &thresholds = backend == genType::C ? c_matmul_block_thresholds
                                                 : llvm_matmul_block_thresholds;
   for (const auto &threshold : thresholds)
-    if (a[0] >= threshold.min_m && a[1] >= threshold.min_k &&
-        b[1] >= threshold.min_n && b[1] % threshold.n_multiple == 0)
+    if (m >= threshold.min_m && k >= threshold.min_k && n >= threshold.min_n &&
+        n % threshold.n_multiple == 0)
       return threshold.width;
   return 0;
 }
@@ -1175,18 +1184,6 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     return {};
   }
   const std::uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
-  if (a.size() != 2 || b.size() != 2) {
-    if (backend != genType::CUDA) {
-      reason = "CPU output blocks require ordinary 2D matmul";
-      return {};
-    }
-    const std::uint64_t outputs = checked_numel(stage.compute->shape);
-    if (m < 16 || n < 16 || outputs * k < cuda_batched_tile_min_products) {
-      reason = "batched matmul below measured tile threshold";
-      return {};
-    }
-    return cuda_tile(outputs / (m * n), m, n, reason, "");
-  }
   if (backend == genType::C || backend == genType::LLVM) {
     if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
       reason = "CPU matmul block threshold";
@@ -1194,6 +1191,14 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     }
     reason = "matmul below CPU block thresholds";
     return {};
+  }
+  if (a.size() != 2 || b.size() != 2) {
+    const std::uint64_t outputs = checked_numel(stage.compute->shape);
+    if (m < 16 || n < 16 || outputs * k < cuda_batched_tile_min_products) {
+      reason = "batched matmul below measured tile threshold";
+      return {};
+    }
+    return cuda_tile(outputs / (m * n), m, n, reason, "");
   }
   if (transposed && m >= cuda_transposed_tile_min_extent && n >= cuda_transposed_tile_min_extent)
     return cuda_tile(1, m, n, reason, " reads a transposed operand in place");
@@ -1558,9 +1563,9 @@ ContiguousLayout contiguous_layout(const IOp &compute) {
   validate_result(compute, where);
   if (compute.op == Op::MATMUL) {
     const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-    if (a.size() != 2 || b.size() != 2)
-      throw std::invalid_argument("contiguous layout needs an ordinary 2D matmul");
-    return {a[0], a[1], b[1]};
+    if (a.size() < 2 || b.size() < 2)
+      throw std::invalid_argument("contiguous layout needs matmul operands of rank 2 or more");
+    return {a[a.size() - 2], a.back(), b.back()};
   }
   const auto &axes = compute.reduction.axes;
   if (axes.empty())
@@ -1656,6 +1661,23 @@ std::optional<RowGroup> row_group(const IOpPtr &value,
   group.columns = group.shape.back();
   group.rows = checked_numel(group.shape) / group.columns;
   return group;
+}
+
+std::vector<MatmulTerm> matmul_terms(const IOp &compute, int side,
+                                     const std::vector<std::int64_t> &strides) {
+  const auto &out = compute.shape, &shape = compute.src[side]->shape;
+  const auto divisors = contiguous_strides(out);
+  const size_t rank = shape.size(), lead = out.size() - rank;
+  std::vector<MatmulTerm> terms;
+  for (size_t d = 0; d < rank; d++) {
+    // The lhs skips its last axis and the rhs its second to last: K.
+    if (shape[d] == 1 || d == rank - 1 - side)
+      continue;
+    const size_t axis = side && d == rank - 1 ? out.size() - 1 : lead + d;
+    const bool leading = std::all_of(out.begin(), out.begin() + axis, [](int e) { return e == 1; });
+    terms.push_back({divisors[axis], leading ? 0 : out[axis], strides[d]});
+  }
+  return terms;
 }
 
 StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,

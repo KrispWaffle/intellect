@@ -112,10 +112,11 @@ struct KernelPlan {
   std::vector<StagePlan> stages;
 };
 
-// Contiguous view of an ordinary 2D MATMUL (outer M, extent K, inner N) or of
-// a REDUCE over adjacent axes, whose operand is [outer, extent, inner] with
-// output [outer, inner]. Validates the compute and immediate operand metadata;
-// throws for malformed metadata, overflowing shapes or other layouts.
+// Contiguous view of one matrix of a MATMUL whose operands both have rank 2 or
+// more (outer M, extent K, inner N), or of a REDUCE over adjacent axes, whose
+// operand is [outer, extent, inner] with output [outer, inner]. Validates the
+// compute and immediate operand metadata; throws for malformed metadata,
+// overflowing shapes, vector matmuls or other layouts.
 struct ContiguousLayout {
   int outer;
   int extent;
@@ -131,6 +132,17 @@ struct StridedView {
   std::vector<std::int64_t> strides;
 };
 std::optional<StridedView> strided_view(const IOpPtr &node);
+// Output o of a MATMUL of rank-2-or-more operands, row-major over its
+// [batch..., M, N] result, reads operand src[side] at the sum of these terms
+// plus k times the operand's K stride. A term adds o / divisor % extent *
+// stride, where extent 0 means o / divisor needs no modulus. Axes of extent 1,
+// broadcast batch axes among them, have no term. strides are the operand's
+// from matmul_operand.
+struct MatmulTerm {
+  std::int64_t divisor, extent, stride;
+};
+std::vector<MatmulTerm> matmul_terms(const IOp &compute, int side,
+                                     const std::vector<std::int64_t> &strides);
 // Where a matmul reads an operand: its own buffer when buffers holds it, else
 // in place through its fused RESHAPE/PERMUTE chain.
 StridedView matmul_operand(const std::vector<BufferDescriptor> &buffers,
