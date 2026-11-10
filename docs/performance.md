@@ -41,7 +41,9 @@ plan. `reuse_scratch` separately permits verified lifetime sharing. The schedule
 modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
-  scalar and nothing fused. This is the public default.
+  scalar. Its only fusion is the [reduction prologue](#reduction-prologues): a
+  reduction evaluates its single-consumer elementwise input in its own loop.
+  This is the public default.
 - `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
   same-shape reduction epilogues. On C and LLVM, an eligible 2D matmul output
@@ -224,7 +226,7 @@ The program and each run's results are in
 
 ## Reduction prologues
 
-`Default` and `Fast` can evaluate a single-consumer elementwise reduction input
+Every schedule can evaluate a single-consumer elementwise reduction input
 inside the reduction loop, using the input's shape and ordinary broadcast
 indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
 `sum(exp(shifted), {-1}, true)` no longer materialize the multiply or exponential.
@@ -246,8 +248,30 @@ materialized input. Raising scalar32's output limit therefore does not prevent
 profitable fusion. A reduction with one output uses staged4096 either way: its
 loader threads evaluate a fused producer per term. Exact min/max retains its previous tree and scalar fusion
 policy, including the separate 1,024-output scalar cutoff.
-CPU backends retain prologue fusion without this CUDA Default cost guard, and
-`Fast` skips it except for the permute rule below.
+CPU backends fuse without a cost guard, and `Fast` skips it except for the
+permute rule below.
+
+`Baseline` gives every CUDA reduction one thread per output, fused or not, so
+fusion moves the producer's work from a parallel stage into those threads'
+loops. It keeps a producer of 256 or more terms per output materialized when
+the reduction is a contiguous suffix, at any output count, or has at most 4,096
+outputs. It also keeps a producer that draws random numbers, such as
+`stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
+and compute_120 compiles a scalar loop over such a draw, at trip counts such as
+23, 39 and 41, into an infinite loop. Each sample below compares the Baseline plan with and without the
+stored producer on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release):
+
+| Reduction | Fused ms | Stored ms |
+|---|---:|---:|
+| `sum(a * b, {1})`, `[16384,256]` | 0.100 | 0.082 |
+| `mean((p - t) * (p - t))`, 4M elements | 57.0 | 28.6 |
+| `sum(a * b, {0})`, `[4096,64]` | 0.094 | 0.060 |
+| `sum(a * b, {0})`, `[256,16384]` | 0.016 | 0.033 |
+| `sum(exp(x), {1})`, `[65536,256]` | 0.289 | 0.551 |
+
+Outside those regions fusion ran up to 2.7 times as fast. Within them,
+single-input producers such as `exp` sometimes broke even or won, so the rule
+gives up some speed to keep two-input products from losing up to 2 times.
 
 On CUDA, a prologue whose input would be a [row group](#cuda-row-groups) of two
 or more reductions stores that input as a row stage instead, as for the
@@ -260,15 +284,16 @@ Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
 producer joins the prologue as an index remap. On CUDA, a reduction without a
 tree schedule gives neighboring outputs to neighboring threads, so it copies a
 `permute` that would spread their loads further apart than reading the
-reduction's input directly. For example, Default copies the transpose in
-`sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If the input
-is a reduction epilogue, only its elementwise suffix moves into the consuming
-loop; the earlier reduction stays materialized. A matmul epilogue that ends at
-the reduction's input keeps priority over the prologue. Prologues compose with
-reduction epilogues and CUDA tree/split schedules; explicit CPU output blocks
-and CUDA reduction-block schedules require materialized inputs. Baseline is unchanged. Default preserves the rounded operations and, apart
-from [CPU split sums](#cpu-split-sums), the strict sum order; min/max retain
-their NaN and tie selection. Arithmetic NaNs follow the
+reduction's input directly. For example, `Baseline` and `Default` copy the
+transpose in `sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If
+the input is a reduction epilogue, only its elementwise suffix moves into the
+consuming loop; the earlier reduction stays materialized. A matmul epilogue that
+ends at the reduction's input keeps priority over the prologue. Prologues
+compose with reduction epilogues and CUDA tree/split schedules; explicit CPU
+output blocks and CUDA reduction-block schedules require materialized inputs.
+Every schedule preserves the rounded operations, and min/max retain their NaN
+and tie selection. `Baseline` and `Default` also keep the strict sum order,
+apart from [CPU split sums](#cpu-split-sums). Arithmetic NaNs follow the
 existing [floating-point contract](operations.md#floating-point-behavior), which
 does not specify their payload bits.
 

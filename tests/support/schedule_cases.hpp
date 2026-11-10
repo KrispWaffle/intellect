@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <limits>
+#include <set>
 #include <span>
 #include <stdexcept>
 
@@ -371,6 +372,62 @@ inline KernelPlan in_place_views(KernelPlan plan) {
       ++i;
     }
   }
+  return plan;
+}
+
+// The buffers a stage reads. validate_plan checks them against plan_stages' own count.
+inline std::vector<size_t> test_stage_reads(const KernelPlan &plan, const StagePlan &stage) {
+  if (checked_numel(stage.value->shape) == 0)
+    return {};
+  std::set<size_t> reads;
+  std::set<const IOp *> seen;
+  std::vector<IOpPtr> stack{stage.value};
+  while (!stack.empty()) {
+    auto node = std::move(stack.back());
+    stack.pop_back();
+    if (!seen.insert(node.get()).second || node->op == Op::CONST)
+      continue;
+    auto buffer = std::find_if(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                               [&](const auto &b) { return b.source == node; });
+    if (node != stage.value && buffer != plan.buffer_specs.end()) {
+      reads.insert(static_cast<size_t>(buffer - plan.buffer_specs.begin()));
+      continue;
+    }
+    if (node->op == Op::REDUCE && reduction_size(node->src[0]->shape, node->reduction.axes) == 0)
+      continue;
+    for (const auto &s : node->src)
+      stack.push_back(s);
+  }
+  return {reads.begin(), reads.end()};
+}
+
+// The explicit plan that stores every fused reduction prologue's operand in
+// its own stage, just before the reduction. It shows what fusion saves.
+inline KernelPlan unfused(KernelPlan plan, genType backend) {
+  size_t inputs = 0;
+  for (const auto &b : plan.buffer_specs)
+    inputs += b.role == BufferRole::Input;
+  for (size_t i = 0; i < plan.stages.size(); ++i) {
+    const auto compute = plan.stages[i].compute;
+    if (!compute || compute->op != Op::REDUCE || compute->src[0]->op == Op::CONST ||
+        std::any_of(plan.buffer_specs.begin(), plan.buffer_specs.end(),
+                    [&](const auto &b) { return b.source == compute->src[0]; }))
+      continue;
+    const size_t at = inputs + i;
+    for (auto &s : plan.stages) {
+      s.destination_buffer += s.destination_buffer >= at;
+      for (auto &r : s.read_buffers)
+        r += r >= at;
+    }
+    plan.buffer_specs.insert(plan.buffer_specs.begin() + static_cast<std::ptrdiff_t>(at),
+                             {BufferRole::Scratch, compute->src[0]->shape, compute->src[0]});
+    plan.stages.insert(plan.stages.begin() + static_cast<std::ptrdiff_t>(i),
+                       {compute->src[0], nullptr, at, {}, {}, "test-stored prologue operand"});
+    for (size_t s : {i, i + 1})
+      plan.stages[s].read_buffers = test_stage_reads(plan, plan.stages[s]);
+    ++i;
+  }
+  validate_plan(plan, backend);
   return plan;
 }
 

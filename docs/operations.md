@@ -148,10 +148,11 @@ the upstream gradient itself, so an upstream `-0` stays `-0`. `cumsum` sums `n` 
 each row, masked to `-0` past position `i`, which is exact because
 `x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
 additions, and the masked copies, `n` times the input's element count, must fit
-in `INT_MAX` elements. `Baseline` stores those copies as scratch before summing
-them; `Default` sums them as it builds them. Like other sums, it splits on C
-and LLVM under `Default` and `Fast` once the axis has 32 or more elements and
-only axes of 1 follow it, and reassociates on CUDA under `Fast`.
+in `INT_MAX` elements. Every schedule sums them as it builds them, except where
+the CUDA [prologue cost rules](performance.md#reduction-prologues) store them
+first. Like other sums,
+it splits on C and LLVM under `Default` and `Fast` once the axis has 32 or more
+elements and only axes of 1 follow it, and reassociates on CUDA under `Fast`.
 
 Each of the three builds `arange(n)` on the host, so its kernel takes the
 positions as one extra input binding.
@@ -371,16 +372,16 @@ assembly included, and their gradients come from those operations.
 By taps, `conv2d` multiplies each kernel position's window by that position's
 weight taps with broadcasting and adds the `kH * kW` products elementwise, so
 its only reduction is one `sum` over the group's input channels. The padded
-input is stored once and every window reads it in place. `Default` fuses the
-products into that sum, so a padded 3x3 convolution takes 3 stages forward,
-with or without a bias, and one without padding takes 2. `Baseline` first
-stores the products, `N * out * C / groups * OH * OW` floats of scratch, in one
-more stage. By
-matmul, `conv2d` runs one `matmul` per kernel position, each reading its window
-and its weight taps from stages of their own, so a 3x3 convolution takes 35
-stages forward under either schedule, with or without a bias. With stride 1,
-padding 1 and the default options, a 3x3 pool takes 2 stages forward, the
-padded input and then the windows read from it. Backward, `avg_pool2d` takes 6
+input is stored once and every window reads it in place. Every schedule fuses
+the products into that sum, so a padded 3x3 convolution takes 3 stages forward,
+with or without a bias, and one without padding takes 2. The exception is CUDA
+with 256 or more input channels per group, where the
+[prologue cost rules](performance.md#reduction-prologues) can store the
+products first. By matmul, `conv2d` runs one `matmul` per kernel position, each
+reading its window and its weight taps from stages of their own, so a 3x3
+convolution takes 35 stages forward under every schedule, with or without a
+bias. With stride 1, padding 1 and the default options, a 3x3 pool takes 2
+stages forward, the padded input and then the windows read from it. Backward, `avg_pool2d` takes 6
 stages and `max_pool2d`, which stores every window, 25. With a 7x7 kernel and
 padding 3 they take 10 and 109.
 

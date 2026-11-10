@@ -4,6 +4,7 @@
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
 #include "backends/cuda/driver_compat.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "frontend/resident_training.hpp"
 #include <bit>
 #include <climits>
@@ -663,6 +664,8 @@ static void qualified_inputs(bool retain, bool sharing) {
                     path == 1 || path == 4 ? host_matmul(h,h) :
                     host_reduce(path == 2 ? h : host_binary('+',h,h),ReduceKind::Sum,{1},false);
     auto g = generate(graph,{genType::CUDA});
+    // The staged tile reads a stored a + b, not a fused prologue.
+    if (path == 3) g = kernel_detail::render_plan(unfused(g.plan,genType::CUDA),{genType::CUDA});
     if (path == 1 || path == 4) g = force_test_tiles(std::move(g));
     if (path == 2 || path == 3)
       check(force_test_schedule(g,cuda_reduction_schedule(32)) == 1,"qualified staged reduction selected");

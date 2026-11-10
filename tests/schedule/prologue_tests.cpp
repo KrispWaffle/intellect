@@ -4,6 +4,7 @@
 #include "frontend/autograd.hpp"
 #include "runtime/jit.hpp"
 #include "frontend/nn.hpp"
+#include "compiler/kernel_internal.hpp"
 #include "compiler/program_plan.hpp"
 #include "backends/cuda/jit.hpp"
 #include <filesystem>
@@ -46,6 +47,12 @@ class PrologueTests {
     auto root = graph.lower(value);
     if (optimize) graph.optimize(root);
     return plan_stages(root, backend, mode);
+  }
+
+  // The Baseline kernel with every prologue operand stored by its own stage.
+  static GeneratedKernel unfused_kernel(const TensorPtr &root, genType backend, bool optimize) {
+    const auto go = options(backend, ScheduleMode::Baseline, optimize);
+    return kernel_detail::render_plan(unfused(generate(root, go).plan, backend), go);
   }
 
   static bool materialized(const KernelPlan &plan, const IOpPtr &value) {
@@ -128,7 +135,30 @@ class PrologueTests {
     result.push_back({"min_specials", (min)(-values, {1}), true, true});
     result.push_back({"max_specials", (max)(-values, {1}), true, true});
     result.push_back({"sum_nan", sum(-values, {1})});
+    for (auto &c : convolutions())
+      result.push_back(std::move(c));
     return result;
+  }
+
+  // nn::conv2d, and the same convolution as one sum over (C, kH, kW) of a
+  // window view of the padded input times the weight.
+  static std::vector<Case> convolutions() {
+    auto x = input({2, 3, 6, 6}), w = input({4, 3, 3, 3}), b = input({4});
+    // Axis a of length 8 becomes [3, 6]: element (i, o) reads padded[i + o].
+    auto unfold = [](TensorPtr t, int a) {
+      auto one = t->shape, copies = t->shape, flat = t->shape, rows = t->shape;
+      one.insert(one.begin() + a, 1);
+      copies.insert(copies.begin() + a, 4);
+      flat[a] = 32;
+      rows[a] = 9;
+      rows.insert(rows.begin() + a, 3);
+      t = slice(reshape(expand(reshape(t, one), copies), flat), a, 0, 27);
+      return slice(reshape(t, rows), a + 1, 0, 6);
+    };
+    auto windows = unfold(unfold(pad(x, {{0, 0}, {0, 0}, {1, 1}, {1, 1}}), 2), 4);
+    auto products = reshape(windows, {2, 1, 3, 3, 6, 3, 6}) * reshape(w, {1, 4, 3, 3, 1, 3, 1});
+    return {{"conv2d", nn::conv2d(x, w, b, 1, 1)},
+            {"window_sum", sum(products, {2, 3, 5}) + reshape(b, {4, 1, 1})}};
   }
 
 public:
@@ -141,27 +171,27 @@ public:
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
       for (bool optimize : {false, true}) {
         for (const auto &root : roots) {
-          auto baseline = plan(root, backend, ScheduleMode::Baseline, optimize);
-          check(baseline.stages.size() == 2, "Baseline retains producer and reduction stages");
-          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+          auto stored = unfused(plan(root, backend, ScheduleMode::Baseline, optimize), backend);
+          check(stored.stages.size() == 2, "the unfused plan stores the producer");
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
             auto fused = plan(root, backend, mode, optimize);
             check(fused.stages.size() == 1, "prologue removes one stage");
             const auto &stage = fused.stages.front();
             check(stage.compute->op == Op::REDUCE && !materialized(fused, stage.compute->src[0]),
                   "reduction computes its producer without a buffer");
-            check(scratch_bytes(baseline) - scratch_bytes(fused) == 1025 * 65 * sizeof(float),
+            check(scratch_bytes(stored) - scratch_bytes(fused) == 1025 * 65 * sizeof(float),
                   "prologue removes one full-size intermediate");
             if (backend == genType::CUDA)
               check(generate_cuda(fused, "fused").launches.size() + 1 ==
-                    generate_cuda(baseline, "baseline").launches.size(), "prologue removes one launch");
+                    generate_cuda(stored, "stored").launches.size(), "prologue removes one launch");
           }
         }
         for (const auto &c : workloads(false)) {
-          auto baseline = plan(c.root, backend, ScheduleMode::Baseline, optimize);
-          for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+          auto stored = unfused(plan(c.root, backend, ScheduleMode::Baseline, optimize), backend);
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
             auto fused = plan(c.root, backend, mode, optimize);
-            check(fused.stages.size() < baseline.stages.size(), c.name + " stage budget");
-            check(scratch_bytes(fused) < scratch_bytes(baseline), c.name + " scratch budget");
+            check(fused.stages.size() < stored.stages.size(), c.name + " stage budget");
+            check(scratch_bytes(fused) < scratch_bytes(stored), c.name + " scratch budget");
             // On CUDA a row group also evaluates its reductions' producers in place.
           check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
                     return is_row_kind(stage.schedule.kind) ||
@@ -242,6 +272,22 @@ public:
     cost_policy();
     permute_policy();
     nested_ownership();
+    convolution_plans();
+  }
+
+  // The padded input has 384 elements and the output 288. nn::conv2d's
+  // products have 864 and the window sum's 7776.
+  static void convolution_plans() {
+    for (const auto &c : convolutions())
+      for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
+        auto baseline = generate(c.root, options(backend, ScheduleMode::Baseline)).plan;
+        for (const auto &buffer : baseline.buffer_specs)
+          check(buffer.role == BufferRole::Input || checked_numel(buffer.shape) <= 384,
+                c.name + " Baseline stores no products");
+        check(scratch_bytes(baseline) ==
+              scratch_bytes(generate(c.root, options(backend, ScheduleMode::Default)).plan),
+              c.name + " Baseline stores what Default stores");
+      }
   }
 
   static void permute_policy() {
@@ -255,6 +301,13 @@ public:
     auto fused = generate(rows, options(genType::CUDA, ScheduleMode::Default));
     check(fused.plan.stages.size() == 1,
           "untiled CUDA reduction fuses a permute that keeps neighboring outputs adjacent");
+    // Baseline stores long producers anyway, so 64 terms isolate its permute rule.
+    auto tall = input({8192, 64}), wide = input({64, 8192});
+    auto baseline = options(genType::CUDA, ScheduleMode::Baseline);
+    check(generate(sum(transpose(tall * tall), {0}), baseline).plan.stages.size() == 2,
+          "Baseline copies a permute that spreads neighboring outputs");
+    check(generate(sum(transpose(wide * wide), {1}), baseline).plan.stages.size() == 1,
+          "Baseline fuses a permute that keeps neighboring outputs adjacent");
     auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Fast));
     check(tree.plan.stages.size() == 1 &&
           tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
@@ -343,6 +396,27 @@ public:
         check(scratch_bytes(selected.plan) == (keep ? checked_numel(shape) * sizeof(float) : 0),
               "fusion policy removes exactly the producer scratch buffer");
       }
+    for (int axis : {0, 1}) for (int terms : {255, 256})
+      for (int outputs : {4096, 4097}) for (auto kind : {ReduceKind::Sum, ReduceKind::Max}) {
+        const auto shape = axis == 0 ? std::vector<int>{terms, outputs}
+                                     : std::vector<int>{outputs, terms};
+        auto value = input(shape);
+        auto baseline = generate(reduce(value * value, kind, std::vector<int>{axis}),
+                                 options(genType::CUDA, ScheduleMode::Baseline));
+        const bool keep = terms >= 256 && (axis == 1 || outputs <= 4096);
+        check(baseline.plan.stages.size() == (keep ? 2u : 1u),
+              "Baseline stores long producers of contiguous runs or of at most 4096 outputs");
+      }
+    // The CUDA sources of these fused draws compile to an infinite loop; see draws_random.
+    auto rows = input({6, 39});
+    for (const auto &draw : {stateless_uniform(tensor({1}, {3.0f}), {6, 39}, 5), nn::dropout(rows, 0.5f)})
+      for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
+        auto root = reduce(draw, kind, std::vector<int>{1});
+        check(generate(root, options(genType::CUDA, ScheduleMode::Baseline)).plan.stages.size() == 2,
+              "CUDA Baseline stores a random draw before reducing it");
+        check(generate(root, options(genType::C, ScheduleMode::Baseline)).plan.stages.size() == 1,
+              "C Baseline fuses a random draw");
+      }
     for (int outputs : {1024, 1025}) for (auto kind : {ReduceKind::Min, ReduceKind::Max}) {
       auto value = input({outputs, 16});
       auto selected = generate(reduce(value * value, kind, std::vector<int>{1}),
@@ -398,9 +472,10 @@ public:
       if (compiler.compiler.empty()) continue;
       ++backends;
       for (bool optimize : {false, true}) for (const auto &c : cases) {
-        auto baseline = run_poisoned(JitKernel::compile(c.root, options(backend, ScheduleMode::Baseline, optimize),
-                                                        compiler), c.name + " native Baseline");
-        for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+        auto reference = run_poisoned(
+            JitKernel::compile(unfused_kernel(c.root, backend, optimize), compiler),
+            c.name + " native unfused");
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
           auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
           const auto &stages = kernel.generated().plan.stages;
           // Split sums reassociate, as CUDA Fast sums do.
@@ -410,7 +485,7 @@ public:
           splits += split;
           const auto name = c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +
                             " mode=" + std::to_string(static_cast<int>(mode)) + (optimize ? " optimized" : " unoptimized");
-          same(run_poisoned(kernel, name), baseline, name, c.exact_fast || !split, c.nan_bits);
+          same(run_poisoned(kernel, name), reference, name, c.exact_fast || !split, c.nan_bits);
         }
       }
     }
@@ -457,18 +532,19 @@ public:
     auto training = workloads(true);
     cases.insert(cases.end(), training.begin(), training.end());
     for (bool optimize : {false, true}) for (const auto &c : cases) {
-      const auto baseline = run_cuda_poisoned(CudaJitKernel::compile(c.root,
-          options(genType::CUDA, ScheduleMode::Baseline, optimize)), c.name + " CUDA Baseline");
-      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      const auto reference = run_cuda_poisoned(
+          CudaJitKernel::compile(unfused_kernel(c.root, genType::CUDA, optimize)),
+          c.name + " CUDA unfused");
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
         auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
-        if (c.name == "min_specials" || c.name == "max_specials")
+        if (mode != ScheduleMode::Baseline && (c.name == "min_specials" || c.name == "max_specials"))
           check(kernel.generated().plan.stages.size() == 1 &&
                 kernel.generated().plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
                 c.name + " automatically selects a tree with its prologue");
         const auto name = c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
                           (optimize ? " optimized" : " unoptimized");
-        same(run_cuda_poisoned(kernel, name), baseline, name,
-             mode == ScheduleMode::Default || c.exact_fast, c.nan_bits);
+        same(run_cuda_poisoned(kernel, name), reference, name,
+             mode != ScheduleMode::Fast || c.exact_fast, c.nan_bits);
       }
     }
     // Exercise the prologue inside one-warp, multi-warp and split tree loops.

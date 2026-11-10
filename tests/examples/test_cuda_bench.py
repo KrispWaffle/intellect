@@ -145,8 +145,7 @@ def validate_plan(plan, policy, version=2):
         row = stage['schedule'] == 'cuda_row'
         prologue = stage.get('prologue', False)  # Older schema 3 captures have no prologues.
         assert type(prologue) is bool, 'invalid prologue flag'
-        assert not prologue or (policy != 'baseline' and stage['compute_op'] == 'REDUCE'), \
-            'prologue outside a non-Baseline reduction'
+        assert not prologue or stage['compute_op'] == 'REDUCE', 'prologue outside a reduction'
         known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction', 'cuda_row') \
             if version >= 3 else ('scalar', 'cuda_matmul')
         assert stage['schedule'] in known, 'unknown stage schedule'
@@ -463,9 +462,9 @@ def expected_cpu_checks(backends, suite, corpus=False):
     """Schema-1 correctness inventory, independent of capture rows and totals.
 
     Reviewed against special_cases() and numeric_cases.cpp, not generated from
-    verify() output. Baseline plans do not fuse; both block widths require a
-    nonempty 2D matmul with K > 0 or a nonempty, adjacent-axis reduction with
-    R > 0. Empty axes lower to identity. Current optimize rules do not change
+    verify() output. Baseline plans fuse only reduction prologues; both block
+    widths require a nonempty 2D matmul with K > 0 or a nonempty, adjacent-axis
+    reduction with R > 0 of a stored operand. Empty axes lower to identity. Current optimize rules do not change
     eligibility for these cases. Update this inventory deliberately when the
     suite or eligibility contract changes; never infer it from recorded rows.
     --case filters timed workloads only, so it never narrows this inventory.
@@ -482,14 +481,15 @@ def expected_cpu_checks(backends, suite, corpus=False):
         names.update(('reduce_sugar_free', 'reduce_sugar_keepdims'))
         names.update('matmul_' + suffix for suffix in (
             'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials'))
-        # Every composed case except empty_stage_feeds_output has at least one
-        # eligible stage (including reduce_feeds_matmul's reduction and the
-        # batched_attention_like reduction, despite their ineligible matmuls).
+        # Every composed case except empty_stage_feeds_output and
+        # reduce_of_broadcast, whose only reduction fuses its product, has at
+        # least one eligible stage (including reduce_feeds_matmul's reduction and
+        # the batched_attention_like reduction, despite their ineligible matmuls).
         names.update('composed_' + suffix for suffix in (
             'linear_bias_sum', 'center_rows', 'shared_matmul', 'shared_elementwise',
             'nested_reduce', 'matmul_chain', 'reduce_feeds_matmul', 'expression_operands',
             'same_input_both_sides', 'intern_axes', 'intern_kinds', 'intern_keepdims',
-            'normalize_rows', 'reduce_of_broadcast', 'scalar_results', 'batched_attention_like'))
+            'normalize_rows', 'scalar_results', 'batched_attention_like'))
         # Fixed HostRandom(20261017) corpus: eligible reductions 1/5/9/25/29
         # have axes [1,2]/[0]/[2]/[1]/[0,1,2]; 13/17/21 have empty axes.
         # Matmuls 6/18/22 are 2D with K=3; others are vector/batched or K=0.
@@ -800,7 +800,7 @@ class CpuArtifactTests(unittest.TestCase):
         for suite, count in (('smoke', 33), ('representative', 96)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 480)):
+                    for corpus, per_backend in ((False, count), (True, 474)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -1490,7 +1490,7 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             forced['stages'][0]['prologue'] = True
             with self.assertRaisesRegex(AssertionError, 'reduction does not match'):
                 validate_plan(forced, policy, 3)
-        self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'suffix', 'baseline')
+        self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'baseline')
                      ['stages'][0].__setitem__('prologue', True))
         self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'default')
                      ['stages'][0].__setitem__('prologue', True))

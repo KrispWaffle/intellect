@@ -1194,7 +1194,7 @@ int main(int argc, char **argv) {
       }
       config << "{\"schema_version\":4,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
-                "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
+                "\"baseline\":\"ScheduleMode::Baseline; scalar stages, reduction prologues only\","
                 "\"default\":\"ScheduleMode::Default; automatic tiles, one-output strict sum/mean staged in one "
                 "256-thread block, other shape-selected strict 32-thread sum/mean, "
                 "matmul and reduction epilogue fusion, exact min/max tree reductions\","

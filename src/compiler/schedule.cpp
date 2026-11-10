@@ -840,6 +840,23 @@ bool permute_spreads_loads(const IOp &reduce) {
   return false;
 }
 
+// True when a reduction's unstored operand expression draws random numbers.
+bool draws_random(const IOp &reduce) {
+  std::vector<const IOp *> pending{reduce.src[0].get()};
+  std::unordered_set<const IOp *> seen;
+  while (!pending.empty()) {
+    const auto *node = pending.back();
+    pending.pop_back();
+    if (node->op == Op::RAND)
+      return true;
+    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+      continue;
+    for (const auto &source : node->src)
+      pending.push_back(source.get());
+  }
+  return false;
+}
+
 class ReductionPrologue {
   static bool eligible(const IOp &node, const GraphInfo &graph) {
     if (node.op != Op::REDUCE || node.reduction.axes.empty())
@@ -857,19 +874,36 @@ class ReductionPrologue {
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
-    const auto layout = select_reduction(stage, mode, reason);
+    const auto layout =
+        mode == ScheduleMode::Baseline ? StageSchedule{} : select_reduction(stage, mode, reason);
     // Measured on an RTX 5070: a fused sum(transpose(d*d),{0}), d=[256,16384],
     // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
     // axis instead: fused permuted trees measured up to 13x faster than
     // copying, and no slower beyond run-to-run noise.
     if (layout.kind != ScheduleKind::CudaTreeReduction && permute_spreads_loads(*node))
       return false;
-    if (mode != ScheduleMode::Default)
+    if (mode == ScheduleMode::Fast)
       return true;
     const auto outputs = checked_numel(node->shape);
+    const bool long_terms = reduction_size(node->src[0]->shape, node->reduction.axes) >=
+                            cuda_scalar_prologue_min_terms;
+    // Baseline gives each output one thread that adds all its terms, fused or
+    // not, so fusion moves the producer from a parallel stage into those
+    // loops. On an RTX 5070 that lost where a thread walks a contiguous run of
+    // 256 or more terms: sum(a*b,{1}) over [16384,256] took 0.100 ms fused
+    // against 0.082 ms stored, and mean((p-t)^2) over 4M elements 57 against
+    // 29 ms. It also lost where 4,096 or fewer outputs add 256 or more terms
+    // each: sum(a*b,{0}) over [4096,64] took 0.094 against 0.060 ms.
+    // Elsewhere fusion ran up to 2.7x faster.
+    // NVRTC 13.3 for compute_100 and compute_120 compiles a scalar loop that
+    // evaluates the random hash, at trip counts such as 23, 39 and 41, into a
+    // branch to itself, so Baseline keeps random draws stored.
+    if (mode == ScheduleMode::Baseline)
+      return !draws_random(*node) &&
+             (!long_terms ||
+              (!contiguous_reduction(*node) && outputs > cuda_scalar_prologue_output_cutoff));
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
-      return !contiguous_reduction(*node) ||
-             reduction_size(node->src[0]->shape, node->reduction.axes) < cuda_scalar_prologue_min_terms ||
+      return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
     // The fusion sweep covered strict sums. Preserve the existing min/max policy.
     return layout.kind == ScheduleKind::CudaTreeReduction ||
@@ -885,25 +919,26 @@ public:
 
   static Selection select(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
                           genType backend, ScheduleMode mode) {
-    if (mode == ScheduleMode::Baseline)
-      return {};
-    std::unordered_set<const IOp *> matmuls;
-    for (const auto &node : graph.order)
-      if (node->op == Op::MATMUL)
-        matmuls.insert(node.get());
-    Selection result{longest_epilogues(graph, legal_epilogues(graph, baseline, matmuls)), {}};
-    // A reduction epilogue that would evaluate a node of a matmul epilogue
-    // yields to it.
-    const auto boundaries = boundary_set(baseline);
-    std::unordered_set<const IOp *> taken;
-    for (const auto &[value, compute] : result.epilogues)
-      for (const auto *node : fused_nodes(value, boundaries))
-        taken.insert(node);
-    for (const auto &[value, compute] : select_fusions(graph, baseline)) {
-      const auto nodes = fused_nodes(value, boundaries);
-      if (std::none_of(nodes.begin(), nodes.end(),
-                       [&](const IOp *node) { return taken.count(node) != 0; }))
-        result.epilogues.emplace(value, compute);
+    Selection result;
+    if (mode != ScheduleMode::Baseline) {
+      std::unordered_set<const IOp *> matmuls;
+      for (const auto &node : graph.order)
+        if (node->op == Op::MATMUL)
+          matmuls.insert(node.get());
+      result.epilogues = longest_epilogues(graph, legal_epilogues(graph, baseline, matmuls));
+      // A reduction epilogue that would evaluate a node of a matmul epilogue
+      // yields to it.
+      const auto boundaries = boundary_set(baseline);
+      std::unordered_set<const IOp *> taken;
+      for (const auto &[value, compute] : result.epilogues)
+        for (const auto *node : fused_nodes(value, boundaries))
+          taken.insert(node);
+      for (const auto &[value, compute] : select_fusions(graph, baseline)) {
+        const auto nodes = fused_nodes(value, boundaries);
+        if (std::none_of(nodes.begin(), nodes.end(),
+                         [&](const IOp *node) { return taken.count(node) != 0; }))
+          result.epilogues.emplace(value, compute);
+      }
     }
     for (const auto &node : graph.order) {
       if (!eligible(*node, graph) || !profitable(node, backend, mode))
@@ -1056,7 +1091,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
 // below that threshold, so they keep it. An LLVM output-block matmul with a
 // transposed left operand measured 26-42% slower than copying it first at
 // n=512-1024.
-// Baseline never tiles, so its plans stay the same on every backend.
+// Baseline never tiles, so it copies every transposed view on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);
   std::erase_if(views, [&](const auto &view) {
@@ -1229,7 +1264,7 @@ struct Partition {
   Views views;
 };
 
-// On CUDA every row reduction starts inline. A legal group above
+// Outside Baseline, every CUDA row reduction starts inline. A legal group above
 // cuda_row_max_reductions stores its earliest reduction. A stage that
 // evaluates some but is not a legal row group either stores a prologue's
 // operand, when that operand alone is a row group of two or more reductions,
@@ -1240,12 +1275,10 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
   Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
-  if (mode == ScheduleMode::Baseline)
-    return result;
   const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
   auto prologues = fusions.prologues;
   std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
-  if (backend == genType::CUDA)
+  if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
     for (size_t i = 0; i < graph.order.size(); i++)
       if (row_reduction(*graph.order[i])) {
         result.rows.insert(graph.order[i].get());
