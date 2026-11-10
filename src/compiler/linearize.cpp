@@ -174,7 +174,7 @@ long long Linearizer::max_value(const Index &index) {
 // index == q * divisor + rest, but rest can still reach divisor. A digit that
 // crosses a multiple of divisor is cut there, so its rest part stays below it.
 std::pair<Linearizer::Index, Linearizer::Index> Linearizer::split(const Index &index,
-                                                                   int divisor) {
+                                                                   long long divisor) {
   Index q, rest;
   q.offset = index.offset / divisor;
   rest.offset = index.offset % divisor;
@@ -194,14 +194,16 @@ std::pair<Linearizer::Index, Linearizer::Index> Linearizer::split(const Index &i
   return {std::move(q), std::move(rest)};
 }
 
-Linearizer::Index Linearizer::div(const Index &index, int divisor) {
+Linearizer::Index Linearizer::div(const Index &index, long long divisor) {
   if (divisor == 1)
     return index;
   auto [q, rest] = split(index, divisor);
   const long long top = max_value(rest);
   if (top < divisor)
     return q;
-  IOpPtr quotient = ibinary(Op::IDIV, lower(rest), iconst(divisor));
+  // rest reaches divisor, so lower(rest) throws before a divisor past INT_MAX
+  // reaches generated code.
+  IOpPtr quotient = ibinary(Op::IDIV, lower(rest), iconst(static_cast<int>(divisor)));
   return add(q, opaque(quotient, static_cast<int>(top / divisor + 1)));
 }
 
@@ -305,7 +307,7 @@ const Linearizer::Index &Linearizer::coordinate_index(size_t dim) {
     return *c;
   if (dest_shape[dim] == 1)
     return c.emplace();
-  int inner = 1;
+  long long inner = 1;
   for (size_t d = dim + 1; d < dest_shape.size(); d++)
     inner *= dest_shape[d];
   return c.emplace(mod(div(flat, inner), dest_shape[dim]));
@@ -506,7 +508,7 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
       leave();
     } else if (node->op == Op::PAD) {
       const IOpPtr &source = node->src[0];
-      if (checked_numel(source->shape) == 0) {
+      if (element_count(source->shape) == 0) {
         result = emit(Op::CONST, Dtype::FLOAT, node->arg);
       } else {
         enter(node->shape, broadcast_index(node->shape));
@@ -657,9 +659,11 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
   }
 
   // Emitted before the step loop opens, so every step reuses this prefix of its
-  // index from the enclosing scope.
+  // index from the enclosing scope. A base past INT_MAX indexes an operand
+  // nobody stores, and its steps lower only the indices of what they read.
   for (const Index &base : bases)
-    lower(base);
+    if (max_value(base) <= std::numeric_limits<int>::max())
+      lower(base);
   auto at = [&](const Index &step) {
     Index index;
     int inner = 1;
@@ -764,7 +768,7 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   coords.clear();
 
   auto batch_offset = [&](const std::vector<int> &dims,
-                          const std::vector<int> &strides) {
+                          const std::vector<std::int64_t> &strides) {
     size_t lead = batch.size() - dims.size();
     Index offset;
     for (size_t j = 0; j < dims.size(); j++) {

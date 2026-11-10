@@ -10,7 +10,10 @@ broadcast array inputs and scalar constants by aligning dimensions from the righ
 plus `[3]` produces `[2,3]`. Rank-zero arrays also broadcast.
 A dimension of 0 can broadcast with 1, producing 0. It cannot broadcast with
 a dimension other than 0 or 1.
-Negative dimensions and element counts above `INT_MAX` are rejected.
+Negative dimensions are rejected. A shape may hold more than `INT_MAX`
+elements, up to `INT64_MAX`, while nothing stores it. Generation rejects a
+stored value of more than `INT_MAX` elements, a reduction of more than
+`INT_MAX` terms and an index past `INT_MAX`.
 
 ## Matrix multiplication
 
@@ -147,10 +150,10 @@ order from +0, where PyTorch adds from the end. On an axis of length 1 it is
 the upstream gradient itself, so an upstream `-0` stays `-0`. `cumsum` sums `n` copies of
 each row, masked to `-0` past position `i`, which is exact because
 `x + (-0)` is `x` for every `x`. An axis of length `n` therefore costs `n^2`
-additions, and the masked copies, `n` times the input's element count, must fit
-in `INT_MAX` elements. Every schedule sums them as it builds them, except where
-the CUDA [prologue cost rules](performance.md#reduction-prologues) store them
-first. Like other sums,
+additions. Every schedule sums the masked copies, `n` times the input's element
+count, as it builds them, except where the CUDA
+[prologue cost rules](performance.md#reduction-prologues) store them first, and
+stored copies must fit in `INT_MAX` elements. Like other sums,
 it splits on C and LLVM under `Default` and `Fast` once the axis has 32 or more
 elements and only axes of 1 follow it, and reassociates on CUDA under `Fast`.
 

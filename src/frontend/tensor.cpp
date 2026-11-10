@@ -16,28 +16,36 @@
 // Atomic so threads may build tensors, as with one nn::Generator each.
 static std::atomic<int> ids = 0;
 
-int checked_numel(const std::vector<int> &shape) {
+static std::int64_t count_within(const std::vector<int> &shape, std::int64_t limit,
+                                 const char *limit_name) {
   // Bounding the product of max(dim, 1) keeps every stride in range too,
   // even when a zero dimension makes the element count 0.
-  long long bound = 1;
-  int numel = 1;
+  std::int64_t bound = 1, numel = 1;
   for (int d : shape) {
     if (d < 0)
       throw std::invalid_argument("negative dimension in shape " +
                                   shape_to_str(shape));
-    bound *= std::max(d, 1);
-    if (bound > INT_MAX)
+    if (bound > limit / std::max(d, 1))
       throw std::overflow_error("element count of shape " +
-                                shape_to_str(shape) + " exceeds INT_MAX");
+                                shape_to_str(shape) + " exceeds " + limit_name);
+    bound *= std::max(d, 1);
     numel *= d;
   }
   return numel;
 }
 
-std::vector<int> contiguous_strides(const std::vector<int> &shape) {
-  checked_numel(shape);
-  std::vector<int> strides(shape.size());
-  int stride = 1;
+std::int64_t element_count(const std::vector<int> &shape) {
+  return count_within(shape, INT64_MAX, "INT64_MAX");
+}
+
+int checked_numel(const std::vector<int> &shape) {
+  return static_cast<int>(count_within(shape, INT_MAX, "INT_MAX"));
+}
+
+std::vector<std::int64_t> contiguous_strides(const std::vector<int> &shape) {
+  element_count(shape);
+  std::vector<std::int64_t> strides(shape.size());
+  std::int64_t stride = 1;
   for (int i = static_cast<int>(shape.size()) - 1; i >= 0; i--) {
     strides[i] = stride;
     stride *= std::max(shape[i], 1);
@@ -47,8 +55,8 @@ std::vector<int> contiguous_strides(const std::vector<int> &shape) {
 
 std::vector<int> broadcast_shape(const std::vector<int> &lhs,
                                  const std::vector<int> &rhs) {
-  checked_numel(lhs);
-  checked_numel(rhs);
+  element_count(lhs);
+  element_count(rhs);
   size_t rank = std::max(lhs.size(), rhs.size());
   std::vector<int> out(rank);
   for (size_t i = 0; i < rank; i++) {
@@ -60,7 +68,7 @@ std::vector<int> broadcast_shape(const std::vector<int> &lhs,
                                   shape_to_str(rhs));
     out[rank - 1 - i] = l == 1 ? r : l;
   }
-  checked_numel(out);
+  element_count(out);
   return out;
 }
 
@@ -92,7 +100,7 @@ std::vector<int> normalize_axes(const std::vector<int> &shape,
 
 static void check_normalized_axes(const std::vector<int> &shape,
                                   const std::vector<int> &axes) {
-  checked_numel(shape);
+  element_count(shape);
   for (size_t i = 0; i < axes.size(); i++)
     if (axes[i] < 0 || axes[i] >= static_cast<int>(shape.size()) ||
         (i > 0 && axes[i] <= axes[i - 1]))
@@ -122,11 +130,15 @@ std::vector<int> reduction_shape(const std::vector<int> &shape,
 int reduction_size(const std::vector<int> &shape,
                    const std::vector<int> &axes) {
   check_normalized_axes(shape, axes);
-  // checked_numel bounds the product of the dimensions, so this cannot wrap.
-  int size = 1;
+  // element_count bounds the product of the dimensions, so this cannot wrap.
+  std::int64_t size = 1;
   for (int axis : axes)
     size *= shape[axis];
-  return size;
+  if (size > INT_MAX)
+    throw std::overflow_error("reduction of " + shape_to_str(shape) + " over axes " +
+                              shape_to_str(axes) + " adds " + std::to_string(size) +
+                              " terms; a reduction adds at most INT_MAX");
+  return static_cast<int>(size);
 }
 
 ReduceSpec checked_reduce_spec(const std::vector<int> &shape,
@@ -151,8 +163,8 @@ std::vector<int> matmul_shape(const std::vector<int> &lhs,
     throw std::invalid_argument("matmul operands need rank >= 1, got " +
                                 shape_to_str(lhs) + " and " +
                                 shape_to_str(rhs));
-  checked_numel(lhs);
-  checked_numel(rhs);
+  element_count(lhs);
+  element_count(rhs);
   std::vector<int> a = lhs.size() == 1 ? std::vector<int>{1, lhs[0]} : lhs;
   std::vector<int> b = rhs.size() == 1 ? std::vector<int>{rhs[0], 1} : rhs;
   if (a.back() != b[b.size() - 2])
@@ -171,14 +183,14 @@ std::vector<int> matmul_shape(const std::vector<int> &lhs,
     out.push_back(a[a.size() - 2]);
   if (rhs.size() > 1)
     out.push_back(b.back());
-  checked_numel(out);
+  element_count(out);
   return out;
 }
 
 std::vector<int> gather_shape(const std::vector<int> &table,
                               const std::vector<int> &ids, int axis) {
-  checked_numel(table);
-  checked_numel(ids);
+  element_count(table);
+  element_count(ids);
   if (axis < 0 || axis >= static_cast<int>(table.size()))
     throw std::invalid_argument("gather axis " + std::to_string(axis) +
                                 " is out of range for table " + shape_to_str(table));
@@ -190,14 +202,14 @@ std::vector<int> gather_shape(const std::vector<int> &table,
   std::vector<int> out(table.begin(), table.begin() + axis);
   out.insert(out.end(), ids.begin(), ids.end());
   out.insert(out.end(), table.begin() + axis + 1, table.end());
-  checked_numel(out);
+  element_count(out);
   return out;
 }
 
 void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
                  const std::vector<int> &steps, const std::vector<int> &shape) {
-  checked_numel(source);
-  checked_numel(shape);
+  element_count(source);
+  element_count(shape);
   bool valid = starts.size() == source.size() && steps.size() == source.size() &&
                shape.size() == source.size();
   for (size_t d = 0; valid && d < source.size(); d++)
@@ -212,8 +224,8 @@ void check_slice(const std::vector<int> &source, const std::vector<int> &starts,
 
 void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
                const std::vector<int> &shape) {
-  checked_numel(source);
-  checked_numel(shape);
+  element_count(source);
+  element_count(shape);
   bool valid = starts.size() == source.size() && shape.size() == source.size();
   for (size_t d = 0; valid && d < source.size(); d++)
     valid = starts[d] >= 0 && shape[d] >= source[d] && shape[d] - source[d] >= starts[d];
@@ -225,7 +237,7 @@ void check_pad(const std::vector<int> &source, const std::vector<int> &starts,
 
 std::vector<int> permuted_shape(const std::vector<int> &shape,
                                 const std::vector<int> &order) {
-  checked_numel(shape);
+  element_count(shape);
   if (order.size() != shape.size())
     throw std::invalid_argument("permutation " + shape_to_str(order) +
                                 " does not match the rank of shape " +
@@ -298,11 +310,12 @@ Tensor::Tensor(float value) : id(ids++), op(Op::CONST), const_value(value) {}
 Tensor::Tensor(Op op_, std::vector<int> shape_,
                std::vector<std::shared_ptr<Tensor>> src_)
     : shape(std::move(shape_)), id(ids++), src(std::move(src_)), op(op_) {
-  checked_numel(shape);
+  element_count(shape);
 }
 
 Tensor::Tensor(std::vector<int> shape_, std::vector<float> values)
     : Tensor(Op::ARRAY, std::move(shape_)) {
+  checked_numel(shape);
   if (values.size() != static_cast<size_t>(numel()))
     throw std::invalid_argument("tensor of shape " + shape_to_str(shape) +
                                 " needs " + std::to_string(numel()) +
@@ -340,7 +353,7 @@ static std::shared_ptr<Tensor> make_binary_op(Op opcode,
   return make_node(opcode, {lhs, rhs}, std::move(out_shape));
 }
 
-int Tensor::numel() const { return checked_numel(shape); }
+std::int64_t Tensor::numel() const { return element_count(shape); }
 
 bool Tensor::has_storage() const {
   return op == Op::ARRAY && storage.size() == static_cast<size_t>(numel());
@@ -628,7 +641,7 @@ std::shared_ptr<Tensor> clamp(const std::shared_ptr<Tensor> &a, float lo, float 
 std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
                                 std::vector<int> new_shape) {
   const auto &shape = operand(a, "RESHAPE")->shape;
-  const int numel = a->numel();
+  const std::int64_t numel = a->numel();
   int inferred = -1;
   long long known = 1;
   for (size_t i = 0; i < new_shape.size(); i++) {
@@ -645,12 +658,12 @@ std::shared_ptr<Tensor> reshape(const std::shared_ptr<Tensor> &a,
     }
   }
   if (inferred >= 0) {
-    if (known == 0 || numel % known != 0)
+    if (known == 0 || numel % known != 0 || numel / known > INT_MAX)
       throw std::invalid_argument("cannot reshape " + shape_to_str(shape) +
                                   " to " + shape_to_str(new_shape));
     new_shape[inferred] = static_cast<int>(numel / known);
   }
-  if (checked_numel(new_shape) != numel)
+  if (element_count(new_shape) != numel)
     throw std::invalid_argument("cannot reshape " + shape_to_str(shape) +
                                 " (" + std::to_string(numel) +
                                 " elements) to " + shape_to_str(new_shape));
@@ -669,10 +682,14 @@ std::shared_ptr<Tensor> flatten(const std::shared_ptr<Tensor> &a,
                                 " is out of range for shape " +
                                 shape_to_str(shape));
   std::vector<int> merged(shape.begin(), shape.begin() + start);
-  int tail = 1;
+  std::int64_t tail = 1;
   for (int d = start; d < rank; d++)
     tail *= shape[d];
-  merged.push_back(tail);
+  if (tail > INT_MAX)
+    throw std::overflow_error("flatten of " + shape_to_str(shape) + " from axis " +
+                              std::to_string(start) + " makes a dimension of " +
+                              std::to_string(tail) + ", beyond INT_MAX");
+  merged.push_back(static_cast<int>(tail));
   return reshape(a, std::move(merged));
 }
 

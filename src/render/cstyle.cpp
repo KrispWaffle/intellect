@@ -254,8 +254,8 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
         return param_name(info, i);
     throw std::logic_error("C: compute operand has no buffer");
   };
-  auto mul = [](const std::string &a, int b) {
-    return a == "0" || b == 1 ? a : a + " * " + int_literal(b);
+  auto mul = [](const std::string &a, std::int64_t b) {
+    return a == "0" || b == 1 ? a : a + " * " + std::to_string(b);
   };
   // An operand may be read in place through a reshape or permute.
   auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);

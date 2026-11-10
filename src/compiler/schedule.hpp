@@ -128,7 +128,7 @@ ContiguousLayout contiguous_layout(const IOp &compute);
 // when a reshape regroups a non-contiguous permutation.
 struct StridedView {
   IOpPtr source;
-  std::vector<int> strides;
+  std::vector<std::int64_t> strides;
 };
 std::optional<StridedView> strided_view(const IOpPtr &node);
 // Where a matmul reads an operand: its own buffer when buffers holds it, else

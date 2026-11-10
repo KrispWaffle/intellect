@@ -132,8 +132,8 @@ private:
   static Index times(Index index, long long factor);
   static Index digit(int var, int stride, int extent);
   static long long max_value(const Index &index);
-  static std::pair<Index, Index> split(const Index &index, int divisor);
-  Index div(const Index &index, int divisor);
+  static std::pair<Index, Index> split(const Index &index, long long divisor);
+  Index div(const Index &index, long long divisor);
   Index mod(const Index &index, int divisor);
   Index opaque(IOpPtr value, int bound);
   int open_nest(int extent, int first = 0);

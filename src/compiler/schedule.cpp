@@ -68,7 +68,7 @@ bool row_reduction(const IOp &node) {
   const int rank = static_cast<int>(shape.size());
   return rank >= 2 && node.reduction.axes == std::vector<int>{rank - 1} &&
          shape.back() >= cuda_row_min_columns && shape.back() <= cuda_row_max_columns &&
-         checked_numel(shape) > 0;
+         element_count(shape) > 0;
 }
 
 // Reductions that CUDA row stages evaluate in place. Unlike other reductions,
@@ -91,7 +91,7 @@ void check_backend(genType backend) {
 void validate_node(const IOp &node, const std::string &where) {
   if (node.dtype != Dtype::FLOAT)
     throw std::invalid_argument(where + " must have dtype float");
-  checked_numel(node.shape);
+  element_count(node.shape);
   size_t arity = 2;
   switch (node.op) {
   case Op::CONST:
@@ -103,6 +103,7 @@ void validate_node(const IOp &node, const std::string &where) {
   case Op::ARRAY:
     if (!node.src.empty())
       throw std::invalid_argument(where + " must have no sources");
+    checked_numel(node.shape);
     return;
   case Op::RAND:
     if (!std::holds_alternative<int>(node.arg))
@@ -182,7 +183,7 @@ void validate_result(const IOp &node, const std::string &where) {
                node.op == Op::ERF || node.op == Op::SIN || node.op == Op::COS) {
       expect = node.src[0]->shape;
     } else if (node.op == Op::RESHAPE) {
-      if (checked_numel(node.shape) != checked_numel(node.src[0]->shape))
+      if (element_count(node.shape) != element_count(node.src[0]->shape))
         throw std::invalid_argument("reshape changes the element count");
       expect = node.shape;
     } else if (node.op == Op::PERMUTE) {
@@ -616,11 +617,11 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
         (node->op == Op::REDUCE &&
          reduction_size(node->src[0]->shape, node->reduction.axes) == 0) ||
         (node->op == Op::GATHER && node->src[0]->shape[node->axis] == 0) ||
-        (node->op == Op::PAD && checked_numel(node->src[0]->shape) == 0))
+        (node->op == Op::PAD && element_count(node->src[0]->shape) == 0))
       continue;
     // With no ids, a scatter reads only its table.
     if ((node->op == Op::SCATTER || node->op == Op::SCATTER_ADD) &&
-        checked_numel(node->src[0]->shape) == 0) {
+        element_count(node->src[0]->shape) == 0) {
       stack.push_back(node->src[2]);
       continue;
     }
@@ -923,7 +924,7 @@ bool permute_spreads_loads(const IOp &reduce) {
       inner = d;
   if (inner < 0)
     return false;
-  const int direct = contiguous_strides(shape)[inner];
+  const std::int64_t direct = contiguous_strides(shape)[inner];
   std::vector<std::pair<const IOp *, bool>> pending{{reduce.src[0].get(), false}};
   std::unordered_set<const IOp *> seen;
   while (!pending.empty()) {
@@ -1498,6 +1499,7 @@ ContiguousLayout contiguous_layout(const IOp &compute) {
     throw std::invalid_argument("contiguous layout needs a matmul or reduction");
   const std::string where = "contiguous layout " + op_to_str(compute.op);
   validate_node(compute, where);
+  checked_numel(compute.shape);
   for (const auto &s : compute.src) {
     if (s->dtype != Dtype::FLOAT)
       throw std::invalid_argument(where + " source must have dtype float");
@@ -1534,7 +1536,7 @@ std::optional<StridedView> strided_view(const IOpPtr &node) {
   for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
     const IOp &movement = **it;
     if (movement.op == Op::PERMUTE) {
-      std::vector<int> permuted(movement.permutation.size());
+      std::vector<std::int64_t> permuted(movement.permutation.size());
       for (size_t d = 0; d < permuted.size(); d++)
         permuted[d] = strides[movement.permutation[d]];
       strides = std::move(permuted);
@@ -1664,6 +1666,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   for (const auto &input : graph.inputs)
     plan.buffer_specs.push_back({BufferRole::Input, input->shape, input});
   for (const auto &value : selected.stages) {
+    if (const auto count = element_count(value->shape); count > std::numeric_limits<int>::max())
+      throw std::overflow_error("plan stores " + op_to_str(value->op) + " id " +
+                                std::to_string(value->id) + " of shape " +
+                                shape_to_str(value->shape) + ", " + std::to_string(count) +
+                                " elements; a buffer holds at most INT_MAX");
     StagePlan stage;
     stage.value = value;
     stage.destination_buffer = plan.buffer_specs.size();
