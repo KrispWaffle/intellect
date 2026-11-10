@@ -1909,7 +1909,7 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking fails here. Update the counts when the corpus changes. Default
   // fuses some stages, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1124 : 1332;
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1132 : 1340;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }

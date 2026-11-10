@@ -451,8 +451,10 @@ slice_matmul_result
 slice_negative
 slice_of_pad
 slice_of_permute
+slice_of_shared_pad
 slice_reduce
 slice_shared
+slice_shared_reduction
 slice_step
 slice_two_axes
 softmax_axis0

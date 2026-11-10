@@ -371,14 +371,19 @@ assembly included, and their gradients come from those operations.
 
 By taps, `conv2d` multiplies each kernel position's window by that position's
 weight taps with broadcasting and adds the `kH * kW` products elementwise, so
-its only reduction is one `sum` over the group's input channels. `Default`
-fuses the products into that sum, so a 3x3 convolution takes 9 stages forward,
-with or without a bias. `Baseline` first stores the products,
-`N * out * C / groups * OH * OW` floats of scratch, in a tenth stage. By
+its only reduction is one `sum` over the group's input channels. The padded
+input is stored once and every window reads it in place. `Default` fuses the
+products into that sum, so a padded 3x3 convolution takes 3 stages forward,
+with or without a bias, and one without padding takes 2. `Baseline` first
+stores the products, `N * out * C / groups * OH * OW` floats of scratch, in one
+more stage. By
 matmul, `conv2d` runs one `matmul` per kernel position, each reading its window
 and its weight taps from stages of their own, so a 3x3 convolution takes 35
-stages forward under either schedule, with or without a bias. A pool fuses
-into a few stages, forward or backward: at most 11 for kernels up to 7x7.
+stages forward under either schedule, with or without a bias. With stride 1,
+padding 1 and the default options, a 3x3 pool takes 2 stages forward, the
+padded input and then the windows read from it. Backward, `avg_pool2d` takes 6
+stages and `max_pool2d`, which stores every window, 25. With a 7x7 kernel and
+padding 3 they take 10 and 109.
 
 The shared numeric cases hold every backend, x86 assembly and CUDA included, bit
 for bit to references that add in the orders above, including NaN, infinities,
@@ -431,7 +436,10 @@ operand at `start + step * c` on each axis, and a fused `pad` at `c - before`,
 selecting `value` where that falls outside the operand. Index arithmetic has no
 signed values, so `pad` tests each padded coordinate in float32 and reads a
 clamped index. A value below a `slice` or `pad` that has another consumer is
-stored once too. A matmul never reads a `slice` or `pad` in place, and neither
+stored once too, unless it is only reshapes, permutes, slices and broadcasts
+of an input, of a stored result, or of a shared `pad`, which is stored: each
+consumer then reads that data in place, as every window of `conv2d` and the
+pools reads the stored padded input. A matmul never reads a `slice` or `pad` in place, and neither
 does a CUDA [row group](performance.md#cuda-row-groups): a matmul operand
 takes a stage of its own, and a reduction over a slice or pad of its rows runs
 as ordinary reduction stages.
