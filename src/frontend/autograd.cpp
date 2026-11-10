@@ -147,6 +147,11 @@ std::vector<TensorPtr> gradients(const TensorPtr &output,
     if (found == grads.end() || t->src.empty() || t->op == Op::DETACH)
       continue;
     TensorPtr g = found->second;
+    if (t->gradient) {
+      for (const auto &[source, gradient] : t->gradient(g))
+        contribute(source, gradient);
+      continue;
+    }
     TensorPtr out = t->shared_from_this();
     const TensorPtr &a = t->src[0];
     const TensorPtr &b = t->src.size() > 1 ? t->src[1] : a;

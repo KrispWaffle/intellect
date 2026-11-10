@@ -572,6 +572,7 @@ static const char *backend_label(genType backend) {
   case genType::C: return "C";
   case genType::LLVM: return "LLVM";
   case genType::ASM: return "ASM";
+  case genType::WGSL: return "WGSL";
   default: return "CUDA";
   }
 }
@@ -846,12 +847,12 @@ static void cpu_split_sum_policy() {
   rejected(sum(t({3, 0}), {1}), "split sum with an empty domain");
 }
 // Default and Fast give a C or LLVM sum of 4 or more terms lanes along an
-// output axis that 8 or 4 divides, that part of its operand is broadcast
-// along, and whose lane part holds no fused pad: the innermost such axis whose
-// lane part calls no math library function, else the innermost such axis; 8
-// lanes where 8 divides it, else 4. Sums over trailing axes, sums with no such
-// axis, short sums, min and max, and other backends and modes keep their
-// schedules.
+// output axis that 8 or 4 divides and that part of its operand is broadcast
+// along: the innermost such axis whose lane part calls no math library
+// function, else the innermost such axis; 8 lanes where 8 divides it, else 4.
+// A window sum re-reads its pad, which is then stored, so a padded window sum
+// takes columns too. Sums over trailing axes, sums with no such axis, short
+// sums, min and max, and other backends and modes keep their schedules.
 static void cpu_output_lanes_policy() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
@@ -867,11 +868,11 @@ static void cpu_output_lanes_policy() {
   const Case cases[] = {
     {"stored window sum along columns", window_sum(stored, 8), 8, 3},
     {"relu window sum along columns", window_sum(relu(stored), 8), 8, 3},
-    {"padded window sum along channels", window_sum(padded, 8), 8, 1},
-    {"padded window sum along 12 channels", window_sum(padded, 12), 4, 1},
-    {"padded window sum along 6 channels", window_sum(padded, 6)},
-    {"nn::conv2d along positions", nn::conv2d(t({1, 4, 8, 8}), t({16, 4, 3, 3}), nullptr, 1, 1), 8, 3},
-    {"nn::conv2d over 3 channels", nn::conv2d(t({1, 3, 8, 8}), t({16, 3, 3, 3}), nullptr, 1, 1)},
+    {"padded window sum along columns", window_sum(padded, 8), 8, 3},
+    {"padded window sum of 6 channels along columns", window_sum(padded, 6), 8, 3},
+    {"nn::conv2d along columns", nn::conv2d(t({1, 4, 8, 8}), t({16, 4, 3, 3}), nullptr, 1, 1), 8, 3},
+    {"nn::conv2d over 3 channels", nn::conv2d(t({1, 3, 8, 8}), t({16, 3, 3, 3}), nullptr, 1, 1), 8, 3},
+    {"nn::conv2d along channels", nn::conv2d(t({1, 3, 6, 6}), t({8, 3, 3, 3}), nullptr, 1, 1), 8, 1},
     {"batched products along columns", sum(t({2, 4, 5, 1}) * t({2, 1, 5, 8}), {2}), 8, 2},
     {"batched products of exp along rows", sum(t({2, 4, 5, 1}) * exp(t({2, 1, 5, 8})), {2}), 4, 1, true},
     {"batched products of two exps along columns",
@@ -906,6 +907,37 @@ static void cpu_output_lanes_policy() {
                     !lanes[0].reduction_chunk && !lanes[0].reduction_blocks && !lanes[0].tile_m,
                 tag + " lanes " + std::to_string(lanes[0].output_block) + " along axis " +
                     std::to_string(lanes[0].lane_axis));
+      }
+}
+// On every backend and in every mode, a pad that a reduction reads more than
+// once per element is stored. A pad a reduction reads once, one in an
+// elementwise stage and one in a stored operand that two reductions share stay
+// fused.
+static void stored_pads() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  auto padded = pad(t({2, 3, 4, 4}), {{0, 0}, {0, 0}, {1, 1}, {1, 1}});
+  auto shared = padded * t({3, 1, 1});
+  struct Case { const char *name; TensorPtr output; bool stored; };
+  const Case cases[] = {
+    {"sum reading a pad 4 times",
+     sum(reshape(padded, {2, 1, 3, 6, 6}) * t({1, 4, 3, 1, 1}), {2}), true},
+    {"sum reading a pad once", sum(padded * t({3, 1, 1}), {1}), false},
+    {"pad in an elementwise stage", padded * t({3, 1, 1}), false},
+    {"pad in a shared reduction operand", sum(shared, {1}) + (max)(shared, {1}), false},
+  };
+  for (const auto &c : cases)
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        GenerateOptions options{backend};
+        options.schedule = mode;
+        const auto plan = generate(c.output, options).plan;
+        size_t pads = 0;
+        for (const auto &stage : plan.stages)
+          pads += stage.value->op == Op::PAD;
+        check(pads == size_t(c.stored), std::string(c.name) + " " + backend_label(backend) +
+                                            " mode " + std::to_string(static_cast<int>(mode)));
       }
 }
 static size_t nonempty_before(const KernelPlan &plan, size_t stage) {
@@ -2341,7 +2373,7 @@ static void shared_views() {
   auto columns = [](const T &rows) {
     return slice(rows, 1, 0, rows->shape[1] - 2) * slice(rows, 1, 2, rows->shape[1]);
   };
-  // Like conv2d's windows: each row slice of the padded input has two consumers.
+  // Like the pools' windows: each row slice of the padded input has two consumers.
   auto windows = [&](const T &v) {
     auto padded = pad(v, {{1, 1}, {1, 1}});
     T out;
@@ -2407,6 +2439,7 @@ int main(int argc, char **argv) {
       cpu_matmul_epilogue_policy();
       cpu_split_sum_policy();
       cpu_output_lanes_policy();
+      stored_pads();
       invalid_plans();
       layout_helpers();
       lowering_helpers();

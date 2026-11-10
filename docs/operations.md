@@ -330,9 +330,10 @@ and
 `nn::avg_pool2d(x, kernel_size, stride = kernel_size, padding = 0, ceil_mode = false, count_include_pad = true)`
 follow `torch.nn.functional` on `x` `[N, C, H, W]`. Each spatial argument is an
 `int` for both axes or a `{height, width}` pair, and `weight` is
-`[out, C / groups, kH, kW]`. They are expressions of `pad`, strided `slice`,
-`sum`, `matmul` and elementwise operations, so they run on every backend, x86
-assembly included, and their gradients come from those operations.
+`[out, C / groups, kH, kW]`. They are expressions of `pad`, `slice`,
+`reshape`, `expand`, `sum` and elementwise operations, so they run on every
+backend, x86 assembly included. The pools' gradients come from those
+operations, and `conv2d`'s from a rule of its own.
 
 - An axis of `size` gives `(size + 2 padding - dilation (kernel - 1) - 1) / stride + 1`
   outputs, rounded down. With `ceil_mode` it rounds up, unless the last window
@@ -342,21 +343,29 @@ assembly included, and their gradients come from those operations.
   outputs, input channels other than `C / groups` times `groups`, and a bias
   other than `[out]`. As in PyTorch, the pools take an empty batch but reject
   an empty channel or spatial axis and padding above half the kernel.
-- `conv2d` pads `x` with +0 once and adds in one of two orders, chosen from
-  the shapes alone. While its products, `N * out * C / groups * OH * OW` with
-  an empty batch counted as 1, fit in `INT_MAX`, it adds by taps: for each of
-  the group's input channels, an output adds that channel's `kH * kW` products
-  of input and weight in row-major kernel order, starting from the first
-  product, then sums those channel totals from +0 in channel order, or in the
-  [split order](#reductions) on C and LLVM under `Default` and `Fast` when a
-  group has 32 or more input channels and the output has one position. Past
-  `INT_MAX`, as in a ResNet layer of 512 channels at 28x28 and batch 64, it
-  adds by matmul: for each kernel position, an output sums that position's
-  products over the group's input channels from +0 in channel order, then adds
-  the positions' sums in row-major order. Either way the bias comes last.
-  Padding takes part in the products, so an infinite or NaN weight that meets
-  padding gives NaN, as an explicit zero `pad` before `conv2d` would. PyTorch
-  adds in another order, so results differ from it by rounding.
+- `conv2d` pads `x` with +0 and computes each output as one sum: from +0, it
+  adds the products of input and weight in this loop order, outermost first:
+  the group's input channels, kernel rows, kernel columns. The bias comes
+  last. Padding takes part in the products, so an infinite or NaN weight that
+  meets padding gives NaN, as an explicit zero `pad` before `conv2d` would.
+  Every backend and schedule adds in this order, except that CUDA `Fast` may
+  sum an output of 32 or more products as a
+  [tree](performance.md#cuda-tree-reductions) when there are at most 1,024
+  outputs. PyTorch adds in another order, so results differ from it by
+  rounding.
+- `conv2d`'s gradients come from a rule of its own, not from the operations
+  above, and each is one sum in a fixed order. With `g` the gradient of the
+  output, the weight's adds `x` times `g` from +0 in the loop order batch,
+  output rows, output columns, with padding as +0 inputs. The input's adds
+  `g` times the weight from +0 in the loop order: the group's output channels,
+  kernel rows from last to first, kernel columns from last to first. It reads
+  `g` spread over the input's positions, with `stride - 1` zeros between
+  neighbors and zeros past each edge, and a tap that falls on such a zero
+  multiplies the weight by +0. That is exact for finite weights; an infinite
+  or NaN weight makes the input gradient NaN wherever it meets such a zero,
+  where PyTorch adds only the products that exist. CUDA `Fast` may sum these
+  as trees too, under the same condition. The bias's gradient is that of an
+  `add`.
 - `max_pool2d` keeps each window's first maximum in row-major order, and a NaN
   takes over from any value, so a window holding NaN gives its last NaN. The
   kept element gets the gradient: the first of tied maxima and the last NaN,
@@ -372,18 +381,32 @@ assembly included, and their gradients come from those operations.
   input never counts. That is PyTorch's float32 sum and division, so a window
   of `-0` averages to +0.
 
-By taps, `conv2d` multiplies each kernel position's window by that position's
-weight taps with broadcasting and adds the `kH * kW` products elementwise, so
-its only reduction is one `sum` over the group's input channels. The padded
-input is stored once and every window reads it in place. Every schedule fuses
-the products into that sum, so a padded 3x3 convolution takes 3 stages forward,
-with or without a bias, and one without padding takes 2. The exception is CUDA
-with 256 or more input channels per group, where the
-[prologue cost rules](performance.md#reduction-prologues) can store the
-products first. By matmul, `conv2d` runs one `matmul` per kernel position, each
-reading its window and its weight taps from stages of their own, so a 3x3
-convolution takes 35 stages forward under every schedule, with or without a
-bias. With stride 1, padding 1 and the default options, a 3x3 pool takes 2
+`conv2d` reads the padded input through a window view, `[N, C, kH, OH, kW, OW]`
+built from `reshape`, `expand` and `slice` alone, multiplies it by the weight
+with broadcasting and sums the product, which no schedule stores, so the
+forward is one reduction. Every backend stores
+[a pad the sum reads more than once](performance.md#reduction-prologues), as
+overlapping windows or several output channels per group read it, so such a
+padded convolution with one group takes 3 stages forward with a bias and 2
+without. One that reads each padded element once, such as a 1x1 convolution
+with one output channel per group, reads its pad in the sum and takes 2 and 1.
+With more groups the sum is reshaped, which takes a stage of its own when
+there is no bias. Backward, the input and weight gradients take one sum each.
+The weight gradient reads the padded input through a view of its own, so a
+step that also computes the output stores the padded input once and both sums
+read it in place, and the input gradient's sum reads the spread upstream
+gradient from a stored buffer when it reads it more than once. Convolutions of
+one input with the same geometry share one window view, which each reads in
+place. No schedule stores the products, with one limit: on CUDA, a
+convolution whose input draws random numbers, as `nn::dropout` does, or is
+read through a `permute` that spreads neighboring threads' loads still stores
+its products when it has no pad that it reads more than once per element:
+without padding, or when it reads each padded element at most once, as a
+depthwise convolution with a stride of at least its kernel does. In that
+second case the products are no larger than the padded input. Card #86 tracks
+both.
+
+With stride 1, padding 1 and the default options, a 3x3 pool takes 2
 stages forward, the padded input and then the windows read from it. Backward, `avg_pool2d` takes 6
 stages and `max_pool2d`, which stores every window, 25. With a 7x7 kernel and
 padding 3 they take 10 and 109.
@@ -392,8 +415,8 @@ The shared numeric cases hold every backend, x86 assembly and CUDA included, bit
 for bit to references that add in the orders above, including NaN, infinities,
 signed zeros, ties, `ceil_mode` and an empty batch. Against PyTorch in float64,
 the tests hold the C backend within `4 * 2^-23 * max(1, |reference|)` for
-`conv2d` values and `8 * 2^-23 * max(1, |reference|)` for its gradients, which
-sum up to 60 products in float32. `max_pool2d` values match exactly, and pooling
+`conv2d` values and `8 * 2^-23 * max(1, |reference|)` for its gradients, each
+one float32 sum of up to 60 products. `max_pool2d` values match exactly, and pooling
 gradients and `avg_pool2d` values stay within `2 * 2^-23 * max(1, |reference|)`.
 
 ## Shape operations
@@ -439,8 +462,11 @@ signed values, so `pad` tests `c - before` as an unsigned int and reads a
 clamped index. A value below a `slice` or `pad` that has another consumer is
 stored once too, unless it is only reshapes, permutes, slices and broadcasts
 of an input, of a stored result, or of a shared `pad`, which is stored: each
-consumer then reads that data in place, as every window of `conv2d` and the
-pools reads the stored padded input. A matmul never reads a `slice` or `pad` in place, and neither
+consumer then reads that data in place, as every window of the pools reads
+the stored padded input. A `pad` that a sum reads more than once per element
+is stored too, so the sum's terms read it in place. Such a view of stored data
+is read in place even when two stages evaluate it, as two convolutions of one
+input share a window view. A matmul never reads a `slice` or `pad` in place, and neither
 does a CUDA [row group](performance.md#cuda-row-groups): a matmul operand
 takes a stage of its own, and a reduction over a slice or pad of its rows runs
 as ordinary reduction stages.

@@ -479,53 +479,155 @@ TensorPtr window_counts(const WindowAxis &a, bool count_include_pad) {
   return count;
 }
 
-// Each kernel position's window [N, G, 1, C/G, OH*OW] times its taps
-// [1, G, out/G, C/G, 1]. The positions add elementwise, so the only
-// reduction is one sum over the group's input channels, which Default can
-// fuse the products into.
-TensorPtr conv2d_by_taps(const TensorPtr &padded, const TensorPtr &weight, const WindowAxis &h,
-                         const WindowAxis &w, int groups) {
-  const int n = padded->shape[0], out_channels = weight->shape[0], group_channels = weight->shape[1];
-  const int per_group = out_channels / groups, positions = checked_numel({h.out, w.out});
-  TensorPtr products;
-  for (int i = 0; i < h.kernel; i++)
-    for (int j = 0; j < w.kernel; j++) {
-      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
-                          {1, groups, per_group, group_channels, 1});
-      auto columns = reshape(window(padded, h, w, i, j), {n, groups, 1, group_channels, positions});
-      auto term = columns * taps;
-      products = products ? products + term : term;
-    }
-  return reshape(sum(products, {3}), {n, out_channels, h.out, w.out});
+// The length of an axis a convolution's views need, which must fit in int.
+int view_length(long long length) {
+  if (length > std::numeric_limits<int>::max())
+    throw std::overflow_error("conv2d: a window view needs an axis of " + std::to_string(length) +
+                              ", past INT_MAX");
+  return static_cast<int>(length);
 }
 
-// One matmul per kernel position, the results added in row-major order.
-// Groups are a batch axis: [G, out/G, C/G] @ [N, G, C/G, OH*OW].
-TensorPtr conv2d_by_matmul(const TensorPtr &padded, const TensorPtr &weight, const WindowAxis &h,
-                           const WindowAxis &w, int groups) {
-  const int n = padded->shape[0], out_channels = weight->shape[0], group_channels = weight->shape[1];
-  const int per_group = out_channels / groups, positions = checked_numel({h.out, w.out});
-  TensorPtr y;
-  for (int i = 0; i < h.kernel; i++)
-    for (int j = 0; j < w.kernel; j++) {
-      auto taps = reshape(slice(slice(weight, 2, i, i + 1), 3, j, j + 1),
-                          {groups, per_group, group_channels});
-      auto columns = reshape(window(padded, h, w, i, j), {n, groups, group_channels, positions});
-      auto term = matmul(taps, columns);
-      y = y ? y + term : term;
-    }
-  return reshape(y, {n, out_channels, h.out, w.out});
+std::vector<int> inserted(std::vector<int> shape, int axis, int length) {
+  shape.insert(shape.begin() + axis, length);
+  return shape;
+}
+
+std::vector<int> resized(std::vector<int> shape, int axis, int length) {
+  shape[axis] = length;
+  return shape;
+}
+
+// t's axis, at least a.reach() long, as [a.kernel, a.out]: element (j, o) is t
+// at o * stride + j * dilation. Copies of the axis read as rows one dilation
+// longer than it, so row j starts j * dilation further on. No read passes the
+// end of the axis, so its index folds to loop indices with no division.
+TensorPtr unfold(const TensorPtr &t, int axis, const WindowAxis &a) {
+  const auto shape = t->shape;
+  if (a.out == 0) // the input gradient of an empty input axis
+    return reshape(slice(t, axis, 0, 0), inserted(resized(shape, axis, 0), axis, a.kernel));
+  const int length = shape[axis];
+  const long long row = static_cast<long long>(length) + a.dilation;
+  const int copies = view_length((a.kernel * row + length - 1) / length);
+  auto rows = expand(reshape(t, inserted(shape, axis, 1)), inserted(shape, axis, copies));
+  rows = slice(reshape(rows, resized(shape, axis, view_length(static_cast<long long>(copies) * length))),
+               axis, 0, view_length(a.kernel * row));
+  rows = reshape(rows, inserted(resized(shape, axis, static_cast<int>(row)), axis, a.kernel));
+  return slice(rows, axis + 1, 0, (a.out - 1) * a.stride + 1, a.stride);
+}
+
+// padded [N, C, Ph, Pw] as [N, C, kH, OH, kW, OW].
+TensorPtr window_view(const TensorPtr &padded, const WindowAxis &h, const WindowAxis &w) {
+  return unfold(unfold(padded, 2, h), 4, w);
+}
+
+// step - 1 zeros between neighbors along axis.
+TensorPtr dilate(const TensorPtr &t, int axis, int step) {
+  const int n = t->shape[axis];
+  if (step == 1 || n <= 1)
+    return t;
+  std::vector<std::pair<int, int>> widths(t->shape.size() + 1, {0, 0});
+  widths[axis + 1] = {0, step - 1};
+  auto spaced = pad(reshape(t, inserted(t->shape, axis + 1, 1)), widths);
+  return slice(reshape(spaced, resized(t->shape, axis, view_length(static_cast<long long>(n) * step))),
+               axis, 0, (n - 1) * step + 1);
+}
+
+// t's axis moved offset positions along a zero axis of this length; what falls
+// outside that axis is cut off.
+TensorPtr place(const TensorPtr &t, int axis, int offset, int length) {
+  const int n = t->shape[axis];
+  const int first = std::clamp(-offset, 0, n), last = std::clamp(length - offset, first, n);
+  const int before = last > first ? offset + first : 0;
+  std::vector<std::pair<int, int>> widths(t->shape.size(), {0, 0});
+  widths[axis] = {before, length - before - (last - first)};
+  return pad(slice(t, axis, first, last), widths);
+}
+
+// t reversed along axis, as a view: k copies of the axis read as one axis of
+// k * k, whose element (q + 1)(k - 1) is t[k - 1 - q]. Each read takes one
+// remainder by k.
+TensorPtr flip(const TensorPtr &t, int axis) {
+  const int k = t->shape[axis];
+  if (k <= 1)
+    return t;
+  auto copies = expand(reshape(t, inserted(t->shape, axis, 1)), inserted(t->shape, axis, k));
+  return slice(reshape(copies, resized(t->shape, axis, view_length(static_cast<long long>(k) * k))),
+               axis, k - 1, k * (k - 1) + 1, k - 1);
+}
+
+// The axis of a window sum's input gradient: a window at stride 1, without
+// padding, for each input position, over the upstream gradient spread to
+// size + (kernel - 1) * dilation positions.
+WindowAxis adjoint(const WindowAxis &a) {
+  return {view_length(a.size + static_cast<long long>(a.kernel - 1) * a.dilation), a.kernel, 1, 0,
+          a.dilation, a.size};
+}
+
+// A window sum's shapes hold the group axis at 1. One group drops it, so a
+// convolution's sum is already [N, out, OH, OW], and returning it takes no
+// stage of its own to reshape it.
+std::vector<int> grouped(std::vector<int> shape, int groups) {
+  if (groups == 1)
+    shape.erase(shape.begin() + 1);
+  return shape;
+}
+
+// One sum from +0, over the summed channel, then the kernel row, then the
+// kernel column, of window(x) * taps, which is never stored. Forward, x
+// [N, G*B, H, W] and taps [G*A, B, kH, kW] give [N, G*A, OH, OW], summed over
+// the group's B input channels. Transposed, x [N, G*A, H, W] gives
+// [N, G*B, OH, OW], summed over the group's A channels: the forward's input
+// gradient. The result carries the sum's gradient rule, whose input gradient
+// is the other form.
+TensorPtr window_sum(const TensorPtr &x, const TensorPtr &taps, const WindowAxis &h,
+                     const WindowAxis &w, int groups, bool transposed) {
+  const int n = x->shape[0], a = taps->shape[0] / groups, b = taps->shape[1];
+  const int g = groups > 1; // how far the group axis moves the axes after it
+  const auto window_shape =
+      grouped(transposed ? std::vector<int>{n, groups, a, 1, h.kernel, h.out, w.kernel, w.out}
+                         : std::vector<int>{n, groups, 1, b, h.kernel, h.out, w.kernel, w.out},
+              groups);
+  const auto upstream_shape =
+      grouped(transposed ? std::vector<int>{n, groups, 1, b, 1, h.out, 1, w.out}
+                         : std::vector<int>{n, groups, a, 1, 1, h.out, 1, w.out},
+              groups);
+  const auto padded = pad_windows(x, h, w, 0.0f);
+  auto products = reshape(window_view(padded, h, w), window_shape) *
+                  reshape(taps, grouped({1, groups, a, b, h.kernel, 1, w.kernel, 1}, groups));
+  auto y = reshape(sum(products, {(transposed ? 1 : 2) + g, 3 + g, 5 + g}),
+                   {n, groups * (transposed ? b : a), h.out, w.out});
+  // y reaches x, padded and taps through src, so they are alive whenever the
+  // rule runs. Owning them would make ~Tensor recurse once per convolution of
+  // a chain.
+  std::weak_ptr<Tensor> weak_x = x, weak_padded = padded, weak_taps = taps;
+  y->gradient = [weak_x, weak_padded, weak_taps, h, w, groups, transposed, g, window_shape,
+                 upstream_shape](const TensorPtr &dy) {
+    const auto input = weak_x.lock(), padded_input = weak_padded.lock(), weight = weak_taps.lock();
+    if (!input || !padded_input || !weight)
+      throw std::logic_error("conv2d: gradient rule of a convolution whose operands are gone");
+    // The taps': one sum from +0 over (n, oh, ow) of window(x) * dy. Its view
+    // unfolds columns first, so it shares only the forward's padded x, which
+    // a training graph then stores once. The same view would be one node after
+    // lowering, which the plan would store: kH * kW times the input.
+    auto view = unfold(unfold(padded_input, 3, w), 2, h);
+    auto d_taps = reshape(sum(reshape(view, window_shape) * reshape(dy, upstream_shape),
+                              {0, 4 + g, 6 + g}),
+                          weight->shape);
+    // The input's: dy spread to input positions, stride - 1 zeros between
+    // neighbors and shifted by (kernel - 1) * dilation - padding, then summed
+    // in gather form with the taps flipped.
+    const auto ah = adjoint(h), aw = adjoint(w);
+    auto spread = place(dilate(dy, 2, h.stride), 2, ah.size - h.size - h.padding, ah.size);
+    spread = place(dilate(spread, 3, w.stride), 3, aw.size - w.size - w.padding, aw.size);
+    auto d_x = window_sum(spread, flip(flip(weight, 2), 3), ah, aw, groups, !transposed);
+    return std::vector<std::pair<TensorPtr, TensorPtr>>{{input, d_x}, {weight, d_taps}};
+  };
+  return y;
 }
 } // namespace
 
 TensorPtr conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias, Size2 stride,
                  Size2 padding, Size2 dilation, int groups) {
-  return detail::conv2d(x, weight, bias, stride, padding, dilation, groups,
-                        std::numeric_limits<int>::max());
-}
-
-TensorPtr detail::conv2d(const TensorPtr &x, const TensorPtr &weight, const TensorPtr &bias,
-                         Size2 stride, Size2 padding, Size2 dilation, int groups, int product_limit) {
   if (!x || !weight)
     throw std::invalid_argument("conv2d: input and weight must not be null");
   if (x->shape.size() != 4 || weight->shape.size() != 4)
@@ -547,15 +649,7 @@ TensorPtr detail::conv2d(const TensorPtr &x, const TensorPtr &weight, const Tens
                              padding.height, dilation.height, false);
   const auto w = window_axis("conv2d", "width", x->shape[3], weight->shape[3], stride.width,
                              padding.width, dilation.width, false);
-  const auto padded = pad_windows(x, h, w, 0.0f);
-  // The taps body's products [N, G, out/G, C/G, OH*OW], counted as
-  // checked_numel bounds a shape and capped just past the limit so the count
-  // cannot overflow.
-  long long products = 1;
-  for (int d : {x->shape[0], out_channels, group_channels, h.out, w.out})
-    products = std::min(products * std::max(d, 1), product_limit + 1LL);
-  auto y = products <= product_limit ? conv2d_by_taps(padded, weight, h, w, groups)
-                                     : conv2d_by_matmul(padded, weight, h, w, groups);
+  auto y = window_sum(x, weight, h, w, groups, false);
   return bias ? y + reshape(bias, {out_channels, 1, 1}) : y;
 }
 

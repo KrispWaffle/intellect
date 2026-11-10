@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -280,6 +281,126 @@ void source_only() {
   check(!cuda.launches.empty(), "cuda launches");
 }
 
+int reduction_stages(const KernelPlan &plan) {
+  int count = 0;
+  for (const auto &stage : plan.stages)
+    count += stage.compute && stage.compute->op == Op::REDUCE;
+  return count;
+}
+
+bool stores_at_most(const KernelPlan &plan, long long largest) {
+  for (const auto &buffer : plan.buffer_specs)
+    if (checked_numel(buffer.shape) > largest)
+      return false;
+  return true;
+}
+
+// On every backend and schedule, conv2d takes one reduction stage, and its
+// input and weight gradients one each besides the forward's, and no buffer is
+// larger than x, padded x, y, w or the upstream gradient spread with
+// stride - 1 zeros between neighbors over at least the input's positions: no
+// product is stored.
+void convolution_plans() {
+  // How the convolution reads the parameter x: directly, through dropout,
+  // which CUDA Baseline keeps out of a sum's loop, as NHWC permuted to NCHW,
+  // which CUDA keeps out of an untiled sum's loop, or in two convolutions of
+  // one geometry, whose window views lowering merges into one node.
+  enum class Input { Plain, Dropout, Nhwc, Twice };
+  struct Conv {
+    std::vector<int> x, w;
+    nn::Size2 stride, padding, dilation;
+    int groups;
+    Input input = Input::Plain;
+  };
+  // The third and fourth have sums of 256 or more terms with at most 4,096
+  // outputs, which CUDA Baseline stores the producer of when the sum is
+  // contiguous: the forward and input gradient of the third, the weight
+  // gradient of the fourth.
+  for (const auto &c : {Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1},
+                        Conv{{2, 4, 7, 8}, {6, 2, 3, 2}, {2, 3}, {1, 2}, {2, 1}, 2},
+                        Conv{{1, 64, 8, 8}, {64, 64, 3, 3}, 1, 1, 1, 1},
+                        Conv{{64, 3, 32, 32}, {16, 3, 3, 3}, 1, 1, 1, 1},
+                        Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1, Input::Dropout},
+                        Conv{{2, 4, 6, 7}, {8, 4, 3, 3}, 1, 1, 1, 1, Input::Nhwc},
+                        Conv{{2, 4, 6, 7}, {1, 4, 3, 3}, 1, 1, 1, 1, Input::Twice}}) {
+    auto x = full(c.input == Input::Nhwc ? std::vector<int>{c.x[0], c.x[2], c.x[3], c.x[1]} : c.x,
+                  0.5f);
+    auto w = full(c.w, 0.5f), b = full({c.w[0]}, 0.5f);
+    const auto input = c.input == Input::Dropout ? nn::dropout(x, 0.5f)
+                       : c.input == Input::Nhwc  ? permute(x, {0, 3, 1, 2})
+                                                 : x;
+    auto conv = [&](const TensorPtr &weight) {
+      return nn::conv2d(input, weight, b, c.stride, c.padding, c.dilation, c.groups);
+    };
+    const int convs = c.input == Input::Twice ? 2 : 1;
+    auto y = convs == 2 ? conv(w) + conv(full(c.w, 0.25f)) : conv(w);
+    // The upstream gradient 2y puts the forward sums into each gradient's plan.
+    const auto grads = gradients(sum(y * y), {x, w});
+    const long long padded = 1LL * c.x[0] * c.x[1] * (c.x[2] + 2 * c.padding.height) *
+                             (c.x[3] + 2 * c.padding.width);
+    const long long spread =
+        1LL * c.x[0] * c.w[0] *
+        std::max(c.x[2] + (c.w[2] - 1) * c.dilation.height, y->shape[2] * c.stride.height) *
+        std::max(c.x[3] + (c.w[3] - 1) * c.dilation.width, y->shape[3] * c.stride.width);
+    const long long largest = std::max<long long>(
+        {checked_numel(c.x), padded, checked_numel(y->shape), spread, checked_numel(c.w)});
+    const std::tuple<const char *, TensorPtr, int> roots[] = {{"conv2d", y, convs},
+                                                              {"input gradient", grads[0], 2 * convs},
+                                                              {"weight gradient", grads[1], convs + 1}};
+    for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+        for (const auto &[name, root, sums] : roots) {
+          GenerateOptions options{backend};
+          options.schedule = mode;
+          const auto plan = generate(root, options).plan;
+          const std::string tag = std::string(name) + " of x " + shape_to_str(c.x) + " input " +
+                                  std::to_string(static_cast<int>(c.input)) + ", backend " +
+                                  std::to_string(static_cast<int>(backend)) + ", schedule " +
+                                  std::to_string(static_cast<int>(mode));
+          check(reduction_stages(plan) == sums, tag + " is one sum per convolution, besides the forward's");
+          check(stores_at_most(plan, largest), tag + " stores no product");
+        }
+  }
+}
+
+// A ResNet layer: its products, [64, 512, 512, 3, 28, 3, 28], are 1.2e11
+// elements that no plan stores.
+const std::vector<int> resnet_x{64, 512, 28, 28}, resnet_w{512, 512, 3, 3};
+
+void resnet_layer_plans() {
+  try {
+    auto y = nn::conv2d(full(resnet_x, 0.125f), full(resnet_w, 0.125f), nullptr, 1, 1);
+    const long long padded = 64LL * 512 * 30 * 30;
+    for (auto backend : {genType::C, genType::CUDA})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions options{backend};
+        options.schedule = mode;
+        const auto plan = generate(y, options).plan;
+        const std::string tag = "ResNet layer, backend " + std::to_string(static_cast<int>(backend)) +
+                                ", schedule " + std::to_string(static_cast<int>(mode));
+        check(reduction_stages(plan) == 1, tag + " is one sum");
+        check(stores_at_most(plan, padded), tag + " stores no product");
+      }
+  } catch (const std::exception &e) {
+    check(false, std::string("ResNet layer plans: ") + e.what());
+  }
+}
+
+// x = w = 1/8, so each tap adds 1/64: an output adds 4608 taps inside, 3072
+// on an edge and 2048 in a corner, exactly 72, 48 and 32.
+void resnet_layer_cuda() {
+  auto y = nn::conv2d(full(resnet_x, 0.125f), full(resnet_w, 0.125f), nullptr, 1, 1);
+  const auto got = Kernel::compile(y, CompileOptions{Device::cuda()}).run();
+  size_t wrong = 0;
+  for (size_t i = 0; i < got.size(); i++) {
+    const size_t row = i / 28 % 28, column = i % 28;
+    const int edges = (row == 0 || row == 27) + (column == 0 || column == 27);
+    wrong += got[i] != (edges == 0 ? 72.0f : edges == 1 ? 48.0f : 32.0f);
+  }
+  check(got.size() == static_cast<size_t>(64) * 512 * 28 * 28 && wrong == 0,
+        "ResNet layer on CUDA: " + std::to_string(wrong) + " wrong outputs");
+}
+
 // Copies would share ARRAY storage and free it twice.
 static_assert(!std::is_copy_constructible_v<Tensor> && !std::is_copy_assignable_v<Tensor>);
 
@@ -425,36 +546,6 @@ void errors() {
   expect_throw([&] { nn::conv2d(image, kernel, nullptr, 1, 0, 3); }, "conv2d dilated kernel past the padded input");
   check(nn::conv2d(image, kernel, nullptr, 1, 0, {2, 1})->shape == std::vector<int>{1, 4, 1, 2},
         "conv2d accepts a dilated kernel as long as the input");
-  auto matmuls = [](const TensorPtr &root) {
-    std::vector<const Tensor *> todo{root.get()};
-    std::set<const Tensor *> seen;
-    int count = 0;
-    while (!todo.empty()) {
-      const Tensor *t = todo.back();
-      todo.pop_back();
-      if (!seen.insert(t).second)
-        continue;
-      count += t->op == Op::MATMUL;
-      for (const auto &s : t->src)
-        todo.push_back(s.get());
-    }
-    return count;
-  };
-  // The products [N, G, out/G, C/G, OH*OW] here are [1, 1, 4, 2, 4], 32
-  // elements, and an empty batch counts as one, as checked_numel bounds it.
-  auto empty_batch = expand(tensor(1.0f), {0, 2, 3, 3});
-  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 32)) == 0 &&
-            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 32)) == 0,
-        "conv2d multiplies by taps while its products fit the limit");
-  check(matmuls(nn::detail::conv2d(image, kernel, nullptr, 1, 0, 1, 1, 31)) == 4 &&
-            matmuls(nn::detail::conv2d(empty_batch, kernel, nullptr, 1, 0, 1, 1, 31)) == 4,
-        "conv2d runs one matmul per kernel position past the limit");
-  // A ResNet layer at batch 64: 1.3e10 products, past INT_MAX. Building the
-  // graph checks every tensor's element count.
-  auto resnet = nn::conv2d(expand(tensor(0.0f), {64, 512, 28, 28}),
-                           expand(tensor(0.0f), {512, 512, 3, 3}), nullptr, 1, 1);
-  check(resnet->shape == std::vector<int>{64, 512, 28, 28} && matmuls(resnet) == 9,
-        "conv2d past INT_MAX products builds by matmul");
   expect_throw([&] { nn::max_pool2d(nullptr, 2); }, "max_pool2d of null");
   expect_throw([&] { nn::avg_pool2d(reshape(image, {2, 3, 3}), 2); }, "avg_pool2d of a rank-3 input");
   expect_throw([&] { nn::max_pool2d(expand(tensor(1.0f), {1, 0, 3, 3}), 2); }, "max_pool2d with no channels");
@@ -558,8 +649,9 @@ void autograd() {
   auto bias = distinct({6}, 11, 0.01f);
   auto conv = nn::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2);
   gradcheck("conv2d", {image, kernel, bias}, sum(conv * conv));
-  conv = nn::detail::conv2d(image, kernel, bias, {2, 1}, 1, {1, 2}, 2, 0);
-  gradcheck("conv2d by matmul", {image, kernel, bias}, sum(conv * conv));
+  // Differentiating the input gradient runs the rule of its transposed sum.
+  gradcheck("conv2d input gradient", {image, kernel},
+            sum(gradients(sum(conv * conv), {image})[0] * image));
   image = distinct({2, 4, 4, 5}, 3, 0.05f);
   auto pooled = distinct({2, 4, 3, 3}, 5, 0.05f);
   gradcheck("max_pool2d", {image}, sum(nn::max_pool2d(image, 3, 2, 1, 1, true) * pooled));
@@ -1080,6 +1172,7 @@ void host_step_paths(const std::string &clang) {
 int main(int argc, char **argv) {
   fs::path root = fs::temp_directory_path() / "intellect-nn-tests";
   std::string cc, clang;
+  bool cuda = false, required = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (i + 1 < argc && a == "--work-root")
@@ -1088,10 +1181,30 @@ int main(int argc, char **argv) {
       cc = argv[++i];
     else if (i + 1 < argc && a == "--clang")
       clang = argv[++i];
+    else if (a == "--cuda")
+      cuda = true;
+    else if (a == "--require")
+      required = true;
     else {
-      std::fprintf(stderr, "usage: intellect_nn_tests [--work-root DIR] [--cc CC] [--clang CLANG]\n");
+      std::fprintf(stderr, "usage: intellect_nn_tests [--work-root DIR] [--cc CC] [--clang CLANG]"
+                           " [--cuda [--require]]\n");
       return 2;
     }
+  }
+  if (cuda) {
+    const auto available = CudaJitKernel::availability();
+    if (!available.available) {
+      std::printf("%s\n", available.reason.c_str());
+      return required ? 1 : 77;
+    }
+    try {
+      resnet_layer_cuda();
+    } catch (const std::exception &e) {
+      std::printf("FAIL unexpected exception: %s\n", e.what());
+      failures++;
+    }
+    std::printf("%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
+    return failures != 0;
   }
   try {
     fs::create_directories(root);
@@ -1118,6 +1231,8 @@ int main(int argc, char **argv) {
       std::puts("LLVM checks skipped (no --clang)");
     }
     source_only();
+    convolution_plans();
+    resnet_layer_plans();
     errors();
     autograd();
     nn_module();

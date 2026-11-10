@@ -103,8 +103,10 @@ def indexed_add(axis):
 
 
 def convolution(reference):
-    # float32 sums of up to 60 products, as the weight gradient adds one per
-    # batch element and output position.
+    # Each value is one float32 sum from +0: over 27, 12 and 9 products for the
+    # three cases' outputs, 36, 18 and 9 for their input gradients and 60, 24
+    # and 9, one per batch element and output position, for their weight
+    # gradients.
     return Op(reference, forward_tolerance=4 * FLOAT32_ULP_AT_1,
               gradient_tolerance=8 * FLOAT32_ULP_AT_1)
 

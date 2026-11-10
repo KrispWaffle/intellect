@@ -1858,13 +1858,14 @@ static void test_loop_nests() {
 
   // The flat lowering keeps a single step loop, which CUDA tree and staged
   // reductions need.
+  // C stores the padded input first, so the sum is the second stage.
   auto pool = fused("conv2d_pool_view", true);
-  const auto &sum_stage = pool.stage_specs.at(0);
+  const auto &sum_stage = pool.stage_specs.at(1);
   check(sum_stage.loops.size() == 4 && inner_loops(pool, sum_stage) == 3,
         "loop nests/pool_view: one loop per output and per reduced coordinate");
   check(divisions(pool) == 0, "loop nests/pool_view: nested index math divides");
   auto pool_flat = fused("conv2d_pool_view", false);
-  check(inner_loops(pool_flat, pool_flat.stage_specs.at(0)) == 1,
+  check(inner_loops(pool_flat, pool_flat.stage_specs.at(1)) == 1,
         "loop nests/pool_view: the flat lowering runs one step loop");
   auto pool_out = build("conv2d_pool_view").first;
   auto pool_options = [](genType backend) {
@@ -2095,7 +2096,7 @@ static void test_cpu_schedules() {
   const size_t expected_blocked = 608;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  const size_t expected_laned = 248;
+  const size_t expected_laned = 280;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
 }

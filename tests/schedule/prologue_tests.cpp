@@ -285,15 +285,16 @@ public:
   }
 
   // The ResNet layer's window sum multiplies [64, 512, 512, 3, 28, 3, 28],
-  // 1.18e11 products, past INT_MAX. No plan stores them.
+  // 1.18e11 products, past INT_MAX. No plan stores them. Each first stores the
+  // padded input, which the sum reads once per kernel tap and output channel.
   static void unstored_product_plans() {
     auto y = window_sum(input({64, 512, 28, 28}), input({512, 512, 3, 3}));
     for (auto backend : {genType::C, genType::CUDA})
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         const auto plan = generate(y, options(backend, mode)).plan;
-        check(plan.stages.size() == 1 && plan.stages[0].compute->op == Op::REDUCE &&
-                  plan.buffer_specs.size() == 3,
-              "the ResNet window sum is one reduction stage that reads only x and w");
+        check(plan.stages.size() == 2 && plan.stages[0].value->op == Op::PAD &&
+                  plan.stages[1].compute->op == Op::REDUCE && plan.buffer_specs.size() == 4,
+              "the ResNet window sum is one reduction stage that reads only the padded x and w");
       }
   }
 
@@ -331,8 +332,8 @@ public:
     }
   }
 
-  // The padded input has 384 elements and the output 288. nn::conv2d's
-  // products have 864 and the window sum's 7776.
+  // The padded input has 384 elements and the output 288. The products of
+  // both have 7776.
   static void convolution_plans() {
     for (const auto &c : convolutions())
       for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
@@ -459,9 +460,9 @@ public:
         auto value = input(shape);
         auto baseline = generate(reduce(value * value, kind, std::vector<int>{axis}),
                                  options(genType::CUDA, ScheduleMode::Baseline));
-        const bool keep = terms >= 256 && (axis == 1 || outputs <= 4096);
+        const bool keep = terms >= 256 && axis == 1 && outputs <= 4096;
         check(baseline.plan.stages.size() == (keep ? 2u : 1u),
-              "Baseline stores long producers of contiguous runs or of at most 4096 outputs");
+              "Baseline stores long producers of contiguous runs with at most 4096 outputs");
       }
     // The CUDA sources of these fused draws compile to an infinite loop; see draws_random.
     auto rows = input({6, 39});

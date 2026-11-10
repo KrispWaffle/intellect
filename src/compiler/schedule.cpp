@@ -278,26 +278,31 @@ constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 // Reshapes, permutes, slices and broadcasts of a leaf, a compute result or a
-// shared pad, which partition stores. Reading such a view costs index math and
-// one load, so every consumer reads it in place. A pad also tests each padded
-// coordinate in float32, so a shared pad is stored once instead.
+// pad that partition stores: a shared one or one of `pads`. Reading such a
+// view costs index math and one load, so every consumer reads it in place. A
+// pad also tests each padded coordinate, so a shared pad is stored once
+// instead.
 bool view_of_stored(const IOp &node,
-                    const std::unordered_map<const IOp *, size_t> &consumers) {
+                    const std::unordered_map<const IOp *, size_t> &consumers,
+                    const std::unordered_set<const IOp *> &pads) {
   const IOp *source = &node;
   while (is_movement(*source) || source->op == Op::SLICE || source->op == Op::EXPAND)
     source = source->src[0].get();
   // find, not at: MSVC 14.44 crashes (C1001) compiling consumers.at here. A
   // source below node is an operand, so it has a count.
   return is_leaf(*source) || needs_stage(*source) ||
-         (source != &node && source->op == Op::PAD && consumers.find(source)->second > 1);
+         (source != &node && source->op == Op::PAD &&
+          (consumers.find(source)->second > 1 || pads.count(source)));
 }
 
+// `pads` are pads stored in addition to what partition stores itself.
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
                              const Prologues &prologues = {},
                              const Views &views = {},
-                             const RowReductions &rows = {}) {
+                             const RowReductions &rows = {},
+                             const std::unordered_set<const IOp *> &pads = {}) {
   // A fused remap reads its source at another index, so a value below it with
   // another consumer would be evaluated once per path, exponentially often in
   // chains. Store such a value instead, unless it is a view of stored data.
@@ -307,7 +312,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
       ++consumers[source.get()];
   for (const auto &root : roots)
     ++consumers[root.get()];
-  std::unordered_set<const IOp *> stored, seen;
+  std::unordered_set<const IOp *> stored = pads, seen;
   std::vector<const IOp *> pending;
   for (const auto &node : order)
     if (is_remap(*node))
@@ -317,7 +322,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     pending.pop_back();
     if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
       continue;
-    if (consumers[node] > 1 && !view_of_stored(*node, consumers)) {
+    if (consumers[node] > 1 && !view_of_stored(*node, consumers, pads)) {
       stored.insert(node);
       continue;
     }
@@ -375,9 +380,12 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
         owner[s.get()] = stage;
         continue;
       }
+      // A value two stages evaluate owns a stage of its own, unless it is a
+      // view of stored data, which each reads in place.
       const bool separate = stores && !inline_operand(*node, *s);
       auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
-      if (!fresh && (separate || entry->second != stage))
+      if (!fresh && (separate || (entry->second != stage &&
+                                  !view_of_stored(*s, consumers, pads))))
         entry->second = s.get();
     }
   }
@@ -756,10 +764,10 @@ bool cpu_split_sum(const StagePlan &stage) {
          reduction_size(reduce.src[0]->shape, reduce.reduction.axes) >= cpu_split_sum_min_terms;
 }
 
-// Below this, lanes lost on one thread: nn::conv2d's sum over 1 to 3 input
-// channels ran up to 1.1 times slower in lanes with C and 1.2 to 1.3 times with
-// LLVM. Over 4 it ran as fast with C and 1.17 times slower with LLVM, and over 6
-// 2.8 to 2.9 times as fast.
+// Below this, lanes lost on one thread: a sum over 1 to 3 input channels, each
+// term adding a 3x3 window's products, ran up to 1.1 times slower in lanes with
+// C and 1.2 to 1.3 times with LLVM. Over 4 it ran as fast with C and 1.17 times
+// slower with LLVM, and over 6 2.8 to 2.9 times as fast.
 constexpr int cpu_output_lanes_min_terms = 4;
 
 bool calls_math_library(const IOp &node) {
@@ -817,17 +825,18 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim,
 }
 
 // On an AMD Ryzen 7 7800X3D with clang 23 and the library's 16 threads, lanes
-// ran nn::conv2d 4.0 to 4.5 times as fast as the C sums before them, a
-// window-sum convolution 2.1 to 2.2 times and batched and column sums of
-// products 3.0 to 8.5 times. The innermost candidate reads neighbors in memory.
-// Lanes along a batch axis, which shares nothing, ran 1.4 to 1.7 times slower,
-// and a sum over trailing axes is left to split sums: lanes along its rows ran
-// 6% to 19% slower at 16 terms. With a math library call in every candidate's
-// lane part, lanes still ran 1.9 times as fast with LLVM and 7% to 10% faster
-// with C, while 8 lanes over a fused PAD ran a padded window sum 1.1 to 1.6
-// times slower than one sum with C. The rule does not model how often each lane
-// re-reads its inputs: on one thread, a 1x1 convolution ran 1.2 to 1.4 times
-// slower along columns, which it takes, than along output channels.
+// ran a convolution's sum over the window taps of 32 or 64 input channels 4.0
+// to 4.5 times as fast as the C sums before them, a window-sum convolution over
+// a stored padded input 1.1 to 4.7 times and batched and column sums of
+// products 3.0 to 8.5 times. The innermost candidate reads neighbors in
+// memory. Lanes along a batch axis, which shares nothing, ran 1.4 to 1.7 times
+// slower, and a sum over trailing axes is left to split sums: lanes along its
+// rows ran 6% to 19% slower at 16 terms. With a math library call in every
+// candidate's lane part, lanes still ran 1.9 times as fast with LLVM and 7% to
+// 10% faster with C, while 8 lanes over a fused PAD ran a padded window sum 1.1
+// to 1.6 times slower than one sum with C. The rule does not model how often
+// each lane re-reads its inputs: on one thread, a 1x1 convolution ran 1.2 to
+// 1.4 times slower along columns, which it takes, than along output channels.
 std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage,
                                               const std::unordered_set<const IOp *> &materialized) {
   const auto &reduce = *stage.compute;
@@ -910,10 +919,10 @@ Views select_views(const GraphInfo &graph, const std::vector<StagePlan> &stages 
 }
 
 // An untiled CUDA reduction gives neighboring outputs to neighboring threads.
-// True when a PERMUTE in its prologue spreads their loads further apart than
-// reading the prologue's result would. A permute below a broadcast or another
-// remap counts as spreading.
-bool permute_spreads_loads(const IOp &reduce) {
+// True when a PERMUTE in its prologue, above the stored `pads`, spreads their
+// loads further apart than reading the prologue's result would. A permute
+// below a broadcast or another remap counts as spreading.
+bool permute_spreads_loads(const IOp &reduce, const std::unordered_set<const IOp *> &pads) {
   const auto &shape = reduce.src[0]->shape;
   std::vector<bool> reduced(shape.size(), false);
   for (int axis : reduce.reduction.axes)
@@ -930,7 +939,7 @@ bool permute_spreads_loads(const IOp &reduce) {
   while (!pending.empty()) {
     auto [node, remapped] = pending.back();
     pending.pop_back();
-    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+    if (is_leaf(*node) || needs_stage(*node) || pads.count(node) || !seen.insert(node).second)
       continue;
     if (node->op == Op::PERMUTE &&
         (remapped || node->shape != shape ||
@@ -942,8 +951,9 @@ bool permute_spreads_loads(const IOp &reduce) {
   return false;
 }
 
-// True when a reduction's unstored operand expression draws random numbers.
-bool draws_random(const IOp &reduce) {
+// True when a reduction's unstored operand expression, above the stored
+// `pads`, draws random numbers.
+bool draws_random(const IOp &reduce, const std::unordered_set<const IOp *> &pads) {
   std::vector<const IOp *> pending{reduce.src[0].get()};
   std::unordered_set<const IOp *> seen;
   while (!pending.empty()) {
@@ -951,7 +961,7 @@ bool draws_random(const IOp &reduce) {
     pending.pop_back();
     if (node->op == Op::RAND)
       return true;
-    if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+    if (is_leaf(*node) || needs_stage(*node) || pads.count(node) || !seen.insert(node).second)
       continue;
     for (const auto &source : node->src)
       pending.push_back(source.get());
@@ -970,7 +980,8 @@ class ReductionPrologue {
            graph.consumers.at(source.get()) == 1;
   }
 
-  static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode) {
+  static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode,
+                         const std::unordered_set<const IOp *> &pads) {
     if (backend != genType::CUDA)
       return true;
     StagePlan stage{};
@@ -982,7 +993,7 @@ class ReductionPrologue {
     // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
     // axis instead: fused permuted trees measured up to 13x faster than
     // copying, and no slower beyond run-to-run noise.
-    if (layout.kind != ScheduleKind::CudaTreeReduction && permute_spreads_loads(*node))
+    if (layout.kind != ScheduleKind::CudaTreeReduction && permute_spreads_loads(*node, pads))
       return false;
     if (mode == ScheduleMode::Fast)
       return true;
@@ -991,19 +1002,17 @@ class ReductionPrologue {
                             cuda_scalar_prologue_min_terms;
     // Baseline gives each output one thread that adds all its terms, fused or
     // not, so fusion moves the producer from a parallel stage into those
-    // loops. On an RTX 5070 that lost where a thread walks a contiguous run of
-    // 256 or more terms: sum(a*b,{1}) over [16384,256] took 0.100 ms fused
-    // against 0.082 ms stored, and mean((p-t)^2) over 4M elements 57 against
-    // 29 ms. It also lost where 4,096 or fewer outputs add 256 or more terms
-    // each: sum(a*b,{0}) over [4096,64] took 0.094 against 0.060 ms.
-    // Elsewhere fusion ran up to 2.7x faster.
+    // loops. It stores the same producers as Default's sums: on an RTX 5070,
+    // mean((p-t)^2) over 4M elements took 57 ms fused against 29 ms stored.
+    // A sum of 4,096 or fewer outputs over other axes also lost fused, as
+    // sum(a*b,{0}) over [4096,64] took 0.094 against 0.060 ms, but storing it
+    // would store a convolution's products, which no schedule may.
     // NVRTC 13.3 for compute_100 and compute_120 compiles a scalar loop that
     // evaluates the random hash, at trip counts such as 23, 39 and 41, into a
     // branch to itself, so Baseline keeps random draws stored.
     if (mode == ScheduleMode::Baseline)
-      return !draws_random(*node) &&
-             (!long_terms ||
-              (!contiguous_reduction(*node) && outputs > cuda_scalar_prologue_output_cutoff));
+      return !draws_random(*node, pads) && (!contiguous_reduction(*node) || !long_terms ||
+                                            outputs > cuda_scalar_prologue_output_cutoff);
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
       return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
@@ -1020,7 +1029,8 @@ public:
   };
 
   static Selection select(const GraphInfo &graph, const std::vector<IOpPtr> &baseline,
-                          genType backend, ScheduleMode mode) {
+                          genType backend, ScheduleMode mode,
+                          const std::unordered_set<const IOp *> &pads) {
     Selection result;
     if (mode != ScheduleMode::Baseline) {
       std::unordered_set<const IOp *> matmuls;
@@ -1043,7 +1053,7 @@ public:
       }
     }
     for (const auto &node : graph.order) {
-      if (!eligible(*node, graph) || !profitable(node, backend, mode))
+      if (!eligible(*node, graph) || !profitable(node, backend, mode, pads))
         continue;
       auto epilogue = result.epilogues.find(node->src[0].get());
       if (epilogue != result.epilogues.end()) {
@@ -1385,6 +1395,43 @@ std::vector<const IOp *> reached(const IOpPtr &value,
   return result;
 }
 
+// The pads a reduction reads more than once per element, which every plan
+// stores: on each path from a reduction's operand through values that are
+// neither leaves nor computes, the first pad, when it has fewer elements than
+// the operand. A convolution reads each padded element once per kernel tap and
+// output channel. Stored, the pad leaves the sum's terms no padding test, and
+// CPU output lanes can go along its columns: at x [8,32,32,32], 3x3, a window
+// sum took 1.93 ms over a stored padded input against 3.85 ms with lanes along
+// output channels over the pad read in place (C, 16 threads, Ryzen 7 7800X3D),
+// and at x [1,64,56,56] nn::conv2d took 0.140 ms against 0.357 ms on an RTX
+// 5070. A pad read once stays fused: storing the two pads of
+// sum(concat({a * b, a - b}, 1), {1}), a and b [4096,1024], made it 7.5 to 10.7
+// times slower with C.
+std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
+  std::unordered_set<const IOp *> pads;
+  for (const auto &reduce : graph.order) {
+    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
+      continue;
+    const auto reads = element_count(reduce->src[0]->shape);
+    std::unordered_set<const IOp *> seen;
+    std::vector<const IOp *> pending{reduce->src[0].get()};
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
+        continue;
+      if (node->op == Op::PAD) {
+        if (reads > element_count(node->shape))
+          pads.insert(node);
+        continue;
+      }
+      for (const auto &source : node->src)
+        pending.push_back(source.get());
+    }
+  }
+  return pads;
+}
+
 struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
@@ -1403,8 +1450,9 @@ struct Partition {
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
+  const auto pads = reread_pads(graph);
   Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
-  const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode);
+  const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, pads);
   auto prologues = fusions.prologues;
   std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
   if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
@@ -1426,7 +1474,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     std::erase_if(result.prologues,
                   [&](const IOp *reduce) { return result.rows.count(reduce) != 0; });
     result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
-                              views, result.rows);
+                              views, result.rows, pads);
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1795,8 +1843,13 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
+  // Any pad may be stored, as plans store those a reduction re-reads.
+  std::unordered_set<const IOp *> pads;
+  for (const auto &stage : plan.stages)
+    if (stage.value->op == Op::PAD)
+      pads.insert(stage.value.get());
   auto expected_stages =
-      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows);
+      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, pads);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
