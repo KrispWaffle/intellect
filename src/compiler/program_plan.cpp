@@ -68,6 +68,24 @@ IOpPtr cut_stage(const IOpPtr &root,
   }
   return cloned.at(root.get());
 }
+
+std::string program_stage_name(const std::string &prefix, size_t k,
+                               const KernelPlan &local) {
+  if (local.stages.size() != 1)
+    throw std::logic_error("program partition did not produce one ordinary stage");
+  const auto &stage = local.stages[0];
+  const IOp &node = stage.compute ? *stage.compute : *stage.value;
+  std::string what = node.op == Op::REDUCE ? "reduce_" + reduce_kind_to_str(node.reduction.kind)
+                     : node.op == Op::ARRAY ? "copy"
+                                            : op_to_str(node.op);
+  // std::tolower follows the C locale, which can map 'I' outside ASCII.
+  for (char &c : what)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  std::string shape;
+  for (int dim : stage.value->shape)
+    shape += (shape.empty() ? "" : "x") + std::to_string(dim);
+  return stage_name(prefix, k) + '_' + what + '_' + (shape.empty() ? "scalar" : shape);
+}
 } // namespace
 
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
@@ -113,10 +131,9 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   for (const auto &root : stages) {
     auto cut = cut_stage(root, materialized);
     auto local = plan_stages(cut, options.backend, options.schedule);
-    if (local.stages.size() != 1)
-      throw std::logic_error("program partition did not produce one ordinary stage");
     GenerateOptions stage_options = options;
-    stage_options.kernel_name = stage_name(options.kernel_name, result.stages.size());
+    stage_options.kernel_name =
+        program_stage_name(options.kernel_name, result.stages.size(), local);
     auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
     const ValueId destination = result.values.size();
     result.values.push_back({root->shape, {}});
@@ -231,9 +248,10 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   auto placeholder = materialization(plan.values[source].shape);
   if (plan.values[source].input)
     placeholder->tensor = plan.values[source].input;
-  GenerateOptions stage_options = options;
-  stage_options.kernel_name = stage_name(options.kernel_name, plan.stages.size());
   auto local = plan_stages(placeholder, options.backend, options.schedule);
+  GenerateOptions stage_options = options;
+  stage_options.kernel_name =
+      program_stage_name(options.kernel_name, plan.stages.size(), local);
   ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)

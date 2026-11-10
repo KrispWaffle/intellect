@@ -258,7 +258,15 @@ do not apply to `profile`.
 
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
-stages. `program` rows time the executor, and `resident` rows include uploads,
+stages. A Program stage's name, in the `kernel` column of `profile` and
+`inspect` and in `emit`, says what it computes:
+`<name>_stage_<k>_<op>_<shape>`. `<name>` is the program's kernel name,
+`kernel` by default, and `<k>` is the stage's index. `<op>` is its operation,
+such as `matmul`, `exp`, `permute`, or `copy`, with a reduction written as
+`reduce_sum`, `reduce_mean`, `reduce_max`, or `reduce_min`. `<shape>` is its
+output shape with dimensions joined by `x`, or `scalar`. For example,
+`kernel_stage_24_reduce_max_2x16x1` takes a maximum into a `[2,16,1]` output.
+`program` rows time the executor, and `resident` rows include uploads,
 execution, loss readback, and state commit. `function` rows cover a C or CUDA
 `jit()` call, including CUDA uploads and downloads. `step` rows cover an
 `Optimizer::compile` step call: uploads, execution, and downloads. C and CUDA

@@ -48,8 +48,6 @@ struct KernelLaunch {
   std::string source;
 };
 
-// Name of stage k of a kernel: its C range function or CUDA entry, or the
-// kernel of a program's stage k.
 inline std::string stage_name(const std::string &kernel_name, size_t stage) {
   return kernel_name + "_stage_" + std::to_string(stage);
 }
