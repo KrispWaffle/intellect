@@ -483,8 +483,8 @@ No changes to the library or existing benchmarks are needed.
   PyTorch uses IEEE float32 matmul. Autocast, `torch.compile`, and CUDA graphs are off.
 - The CPU comparison is **intellect's generated C compiled with `-O2`, without
   `-march`, versus PyTorch's MKL/oneDNN implementations** in the tested wheel.
-  Intellect also uses `-fno-fast-math -ffp-contract=off`; the Python report records
-  PyTorch's actual build configuration because other wheels can use different
+  Intellect also uses `-fno-fast-math -ffp-contract=off -fno-math-errno`; the Python
+  report records PyTorch's actual build configuration because other wheels can use different
   backends. This is the current default C JIT, not a CPU kernel tuned to match MKL.
   Both engines use **one** thread. The intellect worker calls `set_cpu_threads(1)`,
   and PyTorch intra-op/inter-op threads and the BLAS/OpenMP environment are fixed
@@ -779,8 +779,8 @@ with `cmake --preset release -DINTELLECT_MATMUL_BENCH_SIZE=512`, then rebuild
 `example_matmul_bench_aot`. Use the matching `--size 512` for the JIT comparison.
 
 CMake's C compiler compiles the AOT kernel with `-O2 -fno-fast-math
--ffp-contract=off`, or `/O2 /fp:strict` for MSVC. The JIT uses its configured
-GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
+-ffp-contract=off -fno-math-errno`, or `/O2 /fp:strict` for MSVC. The JIT uses
+its configured GCC-compatible compiler. Thus the default Visual Studio build compares MSVC
 AOT code with GCC JIT code, including compiler differences. To compare using
 the same compiler, configure a separate CMake build using GCC for C and G++
 for C++, and pass that GCC executable to the JIT's `--compiler` option.

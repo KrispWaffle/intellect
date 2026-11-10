@@ -130,7 +130,7 @@ if(MSVC)
     set_source_files_properties("${matmul_source}" PROPERTIES COMPILE_OPTIONS "/O2;/fp:strict")
 else()
     set_source_files_properties("${matmul_source}" PROPERTIES
-        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off")
+        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off;-fno-math-errno")
 endif()
 
 # Tests for these programs are registered in tests/examples/.

@@ -543,7 +543,8 @@ def execute(args, report=None):
                 if not args.cc:
                     raise Failure(f"{args.group} requires --cc PATH")
                 if args.group == "c":
-                    run_group(report, "c", args.cc, ["-std=c11", "-pedantic-errors"],
+                    run_group(report, "c", args.cc,
+                              ["-std=c11", "-pedantic-errors", "-fno-math-errno"],
                               generated_sources(artifacts, "c"), artifacts / "c")
                 else:
                     target = compiler_target(args.cc, artifacts / ("probe-" + args.group))

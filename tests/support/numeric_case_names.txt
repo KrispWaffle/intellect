@@ -266,6 +266,7 @@ permute_of_slice
 pow_base_grad
 pow_empty
 pow_exponent_grad
+pow_half
 pow_scalar_grad
 pow_signed_zero
 pow_specials

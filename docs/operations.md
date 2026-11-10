@@ -201,10 +201,16 @@ even for NaN `x`, `pow(1, y)` is 1 even for NaN `y`, and `pow(-1, +-inf)` is 1.
 A negative finite base with a finite non-integer exponent gives NaN. An odd
 integer exponent keeps the sign of a negative base or `-0`, through overflow
 and underflow: `pow(-0, -1)` is `-inf` and `pow(-2, -201)` is `-0`. Results
-beyond the float32 range overflow to infinity. `sin` and `cos` stay accurate for
-arguments as large as `FLT_MAX` and near multiples of pi, and give NaN at
-infinities. `sin` keeps the sign of `-0` and stays accurate near zero,
-including subnormals.
+beyond the float32 range overflow to infinity. On the C backend, clang
+compiles `pow` with a constant exponent of 0.5 as a square root, because the
+JIT passes `-fno-math-errno`. That case is then correctly rounded and can
+differ from the math library's `powf` by 1 ulp, and a finite negative base
+gives a NaN with the sign bit clear where glibc's `powf` sets it. This was
+measured with clang 18.1 and glibc 2.39; GCC 13.3 keeps the `powf` call.
+
+`sin` and `cos` stay accurate for arguments as large as `FLT_MAX` and near
+multiples of pi, and give NaN at infinities. `sin` keeps the sign of `-0` and
+stays accurate near zero, including subnormals.
 
 The x86 assembly backend has no `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or
 `cos` and rejects them with an error naming the C or LLVM backend.
@@ -534,8 +540,11 @@ IR are rejected.
 Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
-`-fno-fast-math -ffp-contract=off`. Compile `intellect emit` C the same way to
-get the same bits, because GCC contracts multiply-adds into FMA by default.
+`-fno-fast-math -ffp-contract=off -fno-math-errno`. Compile `intellect emit` C
+the same way to get the same bits, because GCC contracts multiply-adds into FMA
+by default. Generated code never reads `errno`, and `-fno-math-errno` lets clang
+vectorize `sqrtf`; it also changes `pow` with an exponent of 0.5, as
+[described above](#math-and-comparisons).
 The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and
 makes no other rewrites.
 
