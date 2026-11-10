@@ -281,15 +281,17 @@ stays fused: storing the two pads of `sum(concat({a * b, a - b}, 1), {1})`, `a`
 and `b` [4096,1024], made it 7.5 to 10.7 times slower with C and 1.5 to 2.8
 times slower with LLVM.
 
+Every CUDA mode keeps a producer that draws random numbers, such as
+`stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
+and compute_120 compiles a scalar loop over such a draw, at trip counts such as
+23, 39 and 41, into an infinite loop.
+
 `Baseline` gives every CUDA reduction one thread per output, fused or not, so
 fusion moves the producer's work from a parallel stage into those threads'
 loops. Like `Default`'s sums, it keeps a producer of 256 or more terms per
 output materialized when the reduction is a contiguous suffix with at most
 4,096 outputs; a sum over other axes fuses at any output count, so no schedule
-stores a convolution's products. It also keeps a producer that draws random numbers, such as
-`stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
-and compute_120 compiles a scalar loop over such a draw, at trip counts such as
-23, 39 and 41, into an infinite loop. Each sample below compares the Baseline plan with and without the
+stores a convolution's products. Each sample below compares the Baseline plan with and without the
 stored producer on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release):
 
 | Reduction | Fused ms | Stored ms |

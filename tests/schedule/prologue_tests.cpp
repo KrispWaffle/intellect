@@ -467,13 +467,14 @@ public:
     // The CUDA sources of these fused draws compile to an infinite loop; see draws_random.
     auto rows = input({6, 39});
     for (const auto &draw : {stateless_uniform(tensor({1}, {3.0f}), {6, 39}, 5), nn::dropout(rows, 0.5f)})
-      for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
-        auto root = reduce(draw, kind, std::vector<int>{1});
-        check(generate(root, options(genType::CUDA, ScheduleMode::Baseline)).plan.stages.size() == 2,
-              "CUDA Baseline stores a random draw before reducing it");
-        check(generate(root, options(genType::C, ScheduleMode::Baseline)).plan.stages.size() == 1,
-              "C Baseline fuses a random draw");
-      }
+      for (auto kind : {ReduceKind::Sum, ReduceKind::Min})
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+          auto root = reduce(draw, kind, std::vector<int>{1});
+          check(generate(root, options(genType::CUDA, mode)).plan.stages.size() == 2,
+                "CUDA stores a random draw before reducing it");
+          check(generate(root, options(genType::C, mode)).plan.stages.size() == 1,
+                "C fuses a random draw");
+        }
     for (int outputs : {1024, 1025}) for (auto kind : {ReduceKind::Min, ReduceKind::Max}) {
       auto value = input({outputs, 16});
       auto selected = generate(reduce(value * value, kind, std::vector<int>{1}),
