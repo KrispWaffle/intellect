@@ -217,7 +217,9 @@ def main():
             assert selected[0]["kernel_id"] == first, selected
             assert selected[0]["kernel"] == (f"stage {first}" if first == last else f"stages {first}-{last}"), selected
         stages = [r for r in profile if r["kind"] == "stage"]
-        assert {r["kernel_id"] for r in stages} == {r["kernel_id"] for r in inventory}, profile
+        assert {r["kernel_id"]: r["kernel"] for r in stages} == {r["kernel_id"]: r["kernel"] for r in inventory}, profile
+        losses = [r["kernel"] for r in inventory if r["output"] == "[]"]
+        assert len(losses) == 1 and re.fullmatch(r"kernel_stage_\d+_reduce_sum_scalar", losses[0]), inventory
         assert all(r["calls"] == "3" and r["failures"] == "0" for r in stages), stages
         assert {r["source"] for r in profile} == {training}, profile
         selected_stage = source("emit", "--kernel", inventory[-1]["kernel_id"], resident)

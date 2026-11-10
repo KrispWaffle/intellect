@@ -175,8 +175,8 @@ static void bindings(bool reuse) {
   auto replacement = tensor({3}, {4, 5, 6}); std::weak_ptr<Tensor> weak = replacement;
   k.bind_input(idx, replacement); replacement.reset(); check(!weak.expired(), "binding retained");
   equal_bits(k.run(), {6, 7, 8}, "owned binding");
-  { auto owner = weak.lock(); owner->strides = {2};
-    rejects_exactly<IA>([&] { k.run(); }, "mutated owner", "cuda jit:"); owner->strides = {1}; }
+  { auto owner = weak.lock(); owner->shape = {1, 3};
+    rejects_exactly<IA>([&] { k.run(); }, "mutated owner", "cuda jit:"); owner->shape = {3}; }
   k.reset_inputs(); check(weak.expired(), "binding released");
   equal_bits(k.run(), {3, 4, 5}, "reset");
   auto aliased = Kernel::compile(a + tensor({3}, {4, 5, 6}), on_gpu(reuse));
@@ -717,8 +717,6 @@ static void changed_inputs() {
   step(0, "unchanged inputs stay on the device");
   w->values()[5] += 1.0f;
   step(w_bytes, "edit through values()");
-  std::get<float *>(w->data)[7] = -2.0f;
-  step(w_bytes, "edit through the raw pointer");
   auto kept = b->values();
   step(0, "taking a span changes nothing");
   kept[0] = 9.0f;
@@ -757,8 +755,8 @@ static void changed_inputs() {
   };
   call(x, x_bytes + w_bytes + b_bytes, "first call uploads the input and captured tensors");
   call(x, 0, "unchanged call");
-  std::get<float *>(w->data)[9] = 3.0f;
-  call(x, w_bytes, "raw edit of a captured weight");
+  w->values()[9] = 3.0f;
+  call(x, w_bytes, "edit of a captured weight");
   call(std::make_shared<Tensor>(x->shape, values_of(x)), 0, "new input with equal bytes");
   x->values()[1] = 5.0f;
   call(x, x_bytes, "edited input");

@@ -2,7 +2,7 @@
 # harnesses' sanitizer-report rejection), of the
 # benchmark capture's source fingerprint in scripts/record_performance.py, of
 # the registration helpers in cmake/Testing.cmake, and of the registered suite
-# itself: labels, timeouts, fixtures, GPU locks and paths.
+# itself: labels, timeouts, fixtures, GPU requests and paths.
 intellect_test_work_dir(scratch tool-tests)
 foreach(suite build runner cuda_runner record_performance cli_harness)
     intellect_add_test(tools.${suite} TIMEOUT 60 LABELS tools

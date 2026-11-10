@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Count physical source lines in Git-tracked and unignored files.
+"""Count blank, comment, and code lines in Git-tracked and unignored files.
 
-Nonblank lines include comments. This is not a parser-based code-only count.
-Paths are relative to the repository root, regardless of the current directory.
+A code line has at least one character outside comments; a line holding only
+comments counts as a comment line. String literals, including C++ raw strings
+and Python docstrings, count as code. Paths are relative to the repository
+root, regardless of the current directory.
 """
 
 import argparse
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -26,6 +29,39 @@ LANGUAGES = {
 }
 FILENAMES = {"CMakeLists.txt": "CMake", "Makefile": "Make"}
 
+# Each pattern matches comments (group "comment") and string literals, so that
+# finditer skips comment markers inside strings. Unterminated literals and block
+# comments end at the line or file end instead of swallowing the rest.
+C_SYNTAX = re.compile(r"""
+    (?P<comment> //(?:[^\n\\]|\\.)* | /\*.*?(?:\*/|\Z) )
+  | \b(?:u8|[uUL])?R"(?P<delim>[^()\\\s]{0,16})\(.*?(?:\)(?P=delim)"|\Z)
+  | "(?:[^"\\\n]|\\.)*"?
+  | (?:\b(?:u8|[uUL])|(?<!\w))'(?:[^'\\\n]|\\.)*'?
+""", re.S | re.X)
+PYTHON_SYNTAX = re.compile(r"""
+    (?P<comment> \#[^\n]* )
+  | '''(?:\\.|.)*?(?:'''|\Z) | \"\"\"(?:\\.|.)*?(?:\"\"\"|\Z)
+  | '(?:[^'\\\n]|\\.)*'? | "(?:[^"\\\n]|\\.)*"?
+""", re.S | re.X)
+CMAKE_SYNTAX = re.compile(r"""
+    (?P<comment> \#\[(?P<eq>=*)\[.*?(?:\](?P=eq)\]|\Z) | \#[^\n]* )
+  | \[(?P<eq2>=*)\[.*?(?:\](?P=eq2)\]|\Z)
+  | "(?:[^"\\]|\\.)*"?
+""", re.S | re.X)
+MAKE_SYNTAX = re.compile(r"""
+    (?P<comment> \#[^\n]* )
+  | \\. | '[^'\n]*'? | "(?:[^"\\\n]|\\.)*"?
+""", re.S | re.X)
+SYNTAX = {
+    "C": C_SYNTAX,
+    "C/C++ headers": C_SYNTAX,
+    "C++": C_SYNTAX,
+    "C++ headers": C_SYNTAX,
+    "Python": PYTHON_SYNTAX,
+    "CMake": CMAKE_SYNTAX,
+    "Make": MAKE_SYNTAX,
+}
+
 
 def source_files(paths):
     result = subprocess.run(
@@ -40,16 +76,35 @@ def source_files(paths):
             yield name, path, language
 
 
+def count_lines(text, syntax):
+    """Return (lines, blank, comment, code) counts for one file's text."""
+    # Replace each comment with its newlines so line numbers stay aligned.
+    pieces, last = [], 0
+    for match in syntax.finditer(text):
+        if match.group("comment") is not None:
+            pieces += [text[last:match.start()], " " + "\n" * match.group().count("\n")]
+            last = match.end()
+    pieces.append(text[last:])
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    code_lines = "".join(pieces).split("\n")[:len(lines)]
+    blank = sum(not line.strip() for line in lines)
+    code = sum(bool(line.strip()) for line in code_lines)
+    return len(lines), blank, len(lines) - blank - code, code
+
+
 def print_table(rows, label):
+    headers = ["Files", "Lines", "Blank", "Comment", "Code"]
     width = max(len(label), len("Total"), *(len(row[0]) for row in rows))
-    print(f"{label:<{width}}  {'Files':>7}  {'Lines':>9}  {'Blank':>9}  {'Nonblank':>9}")
-    totals = [0, 0, 0, 0]
-    for name, values in rows:
-        print(f"{name:<{width}}  {values[0]:7d}  {values[1]:9d}  "
-              f"{values[2]:9d}  {values[3]:9d}")
-        totals = [a + b for a, b in zip(totals, values)]
-    print(f"{'Total':<{width}}  {totals[0]:7d}  {totals[1]:9d}  "
-          f"{totals[2]:9d}  {totals[3]:9d}")
+    print(f"{label:<{width}}" + "".join(f"  {header:>9}" for header in headers))
+    totals = [0] * len(headers)
+    for name, values in rows + [("Total", None)]:
+        if values is None:
+            values = totals
+        else:
+            totals = [a + b for a, b in zip(totals, values)]
+        print(f"{name:<{width}}" + "".join(f"  {value:9d}" for value in values))
 
 
 def main():
@@ -57,19 +112,18 @@ def main():
     parser.add_argument("paths", nargs="*", help="Git pathspecs, e.g. src examples")
     parser.add_argument("--by-file", action="store_true", help="show each file")
     args = parser.parse_args()
-    groups = defaultdict(lambda: [0, 0, 0, 0])
+    groups = defaultdict(lambda: [0] * 5)
     try:
         for name, path, language in source_files(args.paths):
-            lines = path.read_text(encoding="utf-8-sig").splitlines()
-            blank = sum(not line.strip() for line in lines)
-            counts = [1, len(lines), blank, len(lines) - blank]
+            text = path.read_text(encoding="utf-8-sig")
+            counts = [1, *count_lines(text, SYNTAX[language])]
             key = name if args.by_file else language
             groups[key] = [a + b for a, b in zip(groups[key], counts)]
     except (OSError, UnicodeError, subprocess.CalledProcessError) as error:
         print(f"count_loc: {error}", file=sys.stderr)
         return 1
     print_table(sorted(groups.items()), "File" if args.by_file else "Language")
-    print("\nNonblank includes comments. Counts include tests and examples.")
+    print("\nCode lines have at least one character outside comments; strings count as code.")
     print("Uses tracked and unignored files; skips symlinks and non-source files.")
     return 0
 

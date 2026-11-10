@@ -112,20 +112,12 @@ static const float *tensor_storage(const BufferBinding &b,
   std::string name = what + " for " + binding_name(b);
   if (!t)
     reject(name + " is null");
-  if (!std::holds_alternative<float *>(t->data))
-    reject(name + " holds a scalar, not array storage");
   if (t->shape != b.shape)
     reject(name + " has shape " + shape_to_str(t->shape) + ", expected " +
            shape_to_str(b.shape));
-  if (t->numel < 0 || static_cast<size_t>(t->numel) != b.numel)
-    reject(name + " reports numel " + std::to_string(t->numel) +
-           ", expected " + std::to_string(b.numel));
-  if (t->strides != contiguous_strides(b.shape))
-    reject(name + " is not contiguous row-major storage");
-  const float *data = std::get<float *>(t->data);
-  if (!data && b.numel)
+  if (!t->has_storage())
     reject(name + " has no storage");
-  return data;
+  return t->values().data();
 }
 
 static void validate_kernel(const GeneratedKernel &k) {

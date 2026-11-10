@@ -43,11 +43,13 @@ struct IOp {
   // the stack through nested shared_ptr destructors.
   ~IOp();
 };
-using OptRule = std::function<IOpPtr(IOpPtr)>;
+// rewrite returns the node that replaces its argument, or nullptr when the
+// rule does not apply. It must not modify its argument, whose sources are
+// already optimized. Only the returned node is offered to the rules again, so
+// a rule must not build nodes beneath it that would need rewriting themselves.
 struct OptimizationRule {
   std::string name;
-  std::function<bool(IOpPtr)> match;
-  OptRule rewrite;
+  std::function<IOpPtr(const IOpPtr &)> rewrite;
 };
 // One rule application during optimize(). original is the node of the input
 // graph being rewritten; before and after belong to the graph being built.
@@ -58,6 +60,9 @@ struct RewriteEvent {
   const IOpPtr &after;
 };
 using RewriteObserver = std::function<void(const RewriteEvent &)>;
+IOpPtr apply_optimizations(IOpPtr root,
+                           const std::vector<OptimizationRule> &rules,
+                           const RewriteObserver &observer = {});
 // Lowering caches belong to one graph instance; use a fresh graph (or clear())
 // after mutating any Tensor that was already lowered.
 class ComputationGraph {

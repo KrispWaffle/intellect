@@ -96,7 +96,7 @@ namespace
     const auto weight = w(name + ".weight");
     std::vector<int> shape = x->shape;
     const int in = shape.back(), out = weight->shape[0];
-    auto y = matmul(reshape(x, {int(x->numel / in), in}), transpose(weight));
+    auto y = matmul(reshape(x, {int(x->numel() / in), in}), transpose(weight));
     if (bias)
       y = y + w(name + ".bias");
     shape.back() = out;
@@ -113,7 +113,7 @@ namespace
   T group_norm(const Weights &w, const std::string &name, const T &x, float eps, int groups = 32)
   {
     const int n = x->shape[0], c = x->shape[1];
-    auto g = reshape(x, {n, groups, int(x->numel / n / groups)});
+    auto g = reshape(x, {n, groups, int(x->numel() / n / groups)});
     auto centered = g - mean(g, {2}, true);
     auto normalized = centered / sqrt(mean(centered * centered, {2}, true) + tensor(eps));
     return reshape(normalized, x->shape) * reshape(w(name + ".weight"), {c, 1, 1}) +

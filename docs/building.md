@@ -172,9 +172,11 @@ python scripts/count_loc.py src
 python scripts/count_loc.py --by-file src examples
 ```
 
-The script reports total, blank, and nonblank lines by language or file.
-Nonblank lines include comments. It counts C, C++, headers, Python, CMake,
-and Makefiles in tracked and unignored files. Tests and examples are included
+The script reports total, blank, comment, and code lines by language or file.
+A code line has at least one character outside comments, so `int x; // note`
+is code and a line holding only a comment is not. String literals, including
+C++ raw strings and Python docstrings, count as code. It counts C, C++, headers,
+Python, CMake, and Makefiles in tracked and unignored files. Tests and examples are included
 unless you select specific paths. Paths are relative to the repository root.
 Ignored build outputs, symlinks, and non-source files are skipped.
 

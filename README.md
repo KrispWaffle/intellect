@@ -237,7 +237,7 @@ operations. The assembly backend cannot run `exp`, `log`, `tanh`, `erf`, `pow`,
 `sin` or `cos`, or the softmax and activation functions built on them, so train
 with C, LLVM or CUDA.
 
-Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
+Use `detach(x)` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
 the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.

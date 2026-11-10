@@ -282,9 +282,8 @@ void rejected() {
   auto x = tensor({2}, {1, 2});
   invalid([&] { f({nullptr}); }, "null input");
   invalid([&] { f({x + x}); }, "lazy input");
-  auto strided = tensor({2}, {1, 2});
-  strided->strides = {2};
-  invalid([&] { f({strided}); }, "non-contiguous input");
+  auto placeholder = std::make_shared<Tensor>(Op::ARRAY, std::vector<int>{2});
+  invalid([&] { f({placeholder}); }, "input without storage");
   check(f.traces() == 0, "invalid inputs never trace");
 
   auto none = jit([](const TensorList &) { return TensorList{}; }, cpu());
@@ -415,15 +414,6 @@ void per_output_kernels() {
 #endif
 }
 
-// Temporary storage aliases are restored even if an assertion throws: each
-// Tensor still owns and deletes only its original allocation.
-struct AliasStorage {
-  Tensor &tensor;
-  std::variant<float *, float> saved;
-  AliasStorage(Tensor &t, float *data) : tensor(t), saved(t.data) { tensor.data = data; }
-  ~AliasStorage() { tensor.data = saved; }
-};
-
 // The program writes outputs in place, so every check runs before the first
 // write. A failed call leaves the plan usable and retains nothing.
 void program_failures() {
@@ -440,24 +430,6 @@ void program_failures() {
   invalid([&] { f.call_into({x}, {x, s, b}); }, "output aliases input");
   invalid([&] { f.call_into({x}, {w, s, b}); }, "output aliases a later captured read");
   invalid([&] { f.call_into({x}, {a, s, a}); }, "duplicate outputs");
-  {
-    AliasStorage alias(*s, a->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial output overlap");
-  }
-  {
-    AliasStorage alias(*s, x->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial input overlap");
-  }
-  {
-    AliasStorage alias(*s, w->values().data() + 1);
-    invalid([&] { f.call_into({x}, {a, s, b}); }, "partial captured overlap");
-  }
-  // Malformed metadata passes the function's checks; the program checks
-  // every result's size before it runs.
-  s->numel = 0;
-  rejects_exactly<std::invalid_argument>([&] { f.call_into({x}, {a, s, b}); },
-                                        "malformed output", "program:");
-  s->numel = 1;
   equal_bits(values(x), {3, 4}, "rejections preserve input");
   equal_bits(values(w), {10, 20}, "rejections preserve captured input");
   equal_bits(values(a), {-101, -102}, "rejections precede the first write");
@@ -545,17 +517,16 @@ void write_back() {
   // A rejected call writes nothing: every tensor is checked before the first
   // is written, so a malformed m leaves w unchanged too.
   m->shape = {1, 3};
-  m->strides = {3, 1};
   invalid([&] { step({x}); }, "write_back tensor changed shape");
   m->shape = {3};
-  m->strides = {1};
   {
-    AliasStorage alias(*m, w->values().data());
-    invalid([&] { step({x}); }, "write_back tensors overlap");
-  }
-  {
-    AliasStorage alias(*loss, m->values().data() + 2);
-    invalid([&] { step.call_into({x}, {loss}); }, "output overlaps a write_back tensor");
+    auto counter = zeros({});
+    auto counter_options = cpu();
+    counter_options.write_back = {counter};
+    auto count = jit([&](const TensorList &) -> TensorList {
+      return {counter * tensor(2.0f), counter + tensor(1.0f)};
+    }, counter_options);
+    invalid([&] { count.call_into({}, {counter}); }, "output is a write_back tensor");
   }
   equal_bits(values(w), hw, "rejected calls keep w");
   equal_bits(values(m), hm, "rejected calls keep m");
@@ -665,11 +636,9 @@ void resident_function() {
 
   // A rejected upload keeps the old state usable.
   w->shape = {1, 3};
-  w->strides = {3, 1};
   invalid([&] { step.upload_state(); }, "upload of a reshaped tensor");
   invalid([&] { step.download_state(); }, "download into a reshaped tensor");
   w->shape = {3};
-  w->strides = {1};
   expect_step("a rejected upload keeps the state");
   invalid([&] { step({tensor({2}, {1, 1})}); }, "other input shapes");
   check(step.specializations() == 1, "a resident function keeps one plan");

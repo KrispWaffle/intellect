@@ -155,9 +155,9 @@ downloads the output, and scratch stays on the device between stages.
 With `reuse_device_buffers`, a kernel keeps a host copy of the bytes each input
 last uploaded. Each run compares every input with its copy and uploads only the
 ones that differ. Bytes decide, not tensor identity or `values()` calls, so a run
-sees every change: through `values()`, the raw `data` pointer, a span kept from
-an earlier call, a borrowed span, or `bind_input`. Rebinding to other storage
-with the same bytes uploads nothing.
+sees every change: through `values()`, a span kept from an earlier call, a
+borrowed span, or `bind_input`. Rebinding to other storage with the same bytes
+uploads nothing.
 
 Comparing reads the input and its copy, so an unchanged input costs a pass over
 host memory instead of a transfer, and a changed one costs its transfer plus a
@@ -541,8 +541,9 @@ build/cuda-msvc/examples/Release/cuda_tuning.exe --require
 Single-configuration builds omit `Release/`; non-Windows builds omit `.exe`. The
 only option is `--require`. It exits after four checked calls and returns 77 when
 CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
-with the same required-or-skip policy and `intellect_gpu` lock as the other CUDA
-examples. It is a diagnostic, not a benchmark or latency guarantee.
+with the same required-or-skip policy as the other CUDA examples, and with the
+GPU to itself because tuning measures kernel time. It is a diagnostic, not a
+benchmark or latency guarantee.
 
 ### Tuning guarantees
 
@@ -674,8 +675,6 @@ dynamic shapes or other dtypes.
 Tests compare non-NaN results bit for bit and accept any NaN against NaN.
 Constant-division tests use raw-bit equality against runtime division on the
 same GPU, with optimization on and off under all three schedule modes.
-Optimized division by positive one is an identity and accepts any NaN against
-NaN. All other constant-division cases retain raw-bit equality.
 
 ## Tree reductions
 

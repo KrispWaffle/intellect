@@ -22,7 +22,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
-| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout and profile ranking | `viz`, `viz.layout`, `viz.profile` |
+| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking and stage entries | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
@@ -49,7 +49,7 @@ output, scalar shapes, nested profile sections, and failed-only timing fields.
 metadata recovery, and JSON/HTML trace inspection without execution.
 `execution.list_devices` checks device discovery, report formats, and optional
 compile-and-run probes with the GPU hidden (`CUDA_VISIBLE_DEVICES=-1`), so it
-runs without the GPU lock; in CUDA builds the hardware test
+requests no GPU slot; in CUDA builds the hardware test
 `execution.list_devices.cuda` repeats it with a CUDA device discovered and
 probed. `execution.source_runner` compiles and runs real files:
 cache hits and misses, header edits during compilation, Ctrl+C and killed
@@ -92,7 +92,7 @@ describe what a test needs or does:
 | `cli` | Runs the `intellect` executable |
 | `source` | CUDA source and metadata checks that need no CUDA toolkit |
 | `compile` | NVRTC compilation without a GPU |
-| `hardware` | Needs a CUDA device and holds the `intellect_gpu` lock |
+| `hardware` | Needs a GPU and takes one or both of its two CTest slots |
 | `residency`, `tuning` | CUDA residency and tuning subsets |
 
 `-L` and `-LE` take regular expressions and can be combined:
@@ -110,8 +110,12 @@ CTest runs a fixture's setup before a selected test that needs it, even with
 before the `schedule.*` backend groups; `cuda.smoke` before the hardware tests.
 Setup regenerates kernels and drivers, so a failed setup stops the backend
 tests from running against stale files. Backend groups can run in parallel.
-Tests with the `hardware` label share a resource lock, so `--parallel` never
-runs two of them at once.
+Hardware tests share one GPU with two slots. A test registered with `GPU`
+takes one slot, so `--parallel` runs at most two hardware tests at once. A test
+registered with `GPU_EXCLUSIVE` takes both slots and has the device alone. Use
+it when a check can fail because of GPU timing, such as a tuning budget. CTest
+reads the slot count from `tests/gpu_resources.json` through the build tree, so
+a plain `ctest` honors it. `--resource-spec-file` overrides it.
 
 ### Exit codes and skips
 
@@ -149,9 +153,13 @@ bound, where intellect gives 0.
    `run_poisoned` runs into two buffers with different fill patterns and fails
    on any element left unwritten. CUDA's `run_into` downloads the device output
    over the host buffer, so CUDA tests poison the device output with
-   `poisoned()` and `run_device`. When a loop skips cases or counts what it
-   ran, compare the count with an exact inventory (case names or a literal
-   total), not a lower bound, so losing cases fails.
+   `poisoned()` and `run_device`. A test built with `CUDA_TEST_HOOKS` can
+   instead call `cuda_detail::test::poison_allocations(true)`, which fills
+   every device allocation with a value no check expects. `cuda.hardware` does
+   this, because its kernels share one context and could otherwise read an
+   earlier kernel's output from recycled memory. When a loop skips cases or
+   counts what it ran, compare the count with an exact inventory (case names
+   or a literal total), not a lower bound, so losing cases fails.
 3. Register it in the area's `CMakeLists.txt`:
 
 ```cmake
@@ -178,15 +186,16 @@ regular expression (`.` matches newlines). A nonzero exit code passes through
 unchanged, so `SKIP_RETURN_CODE` still applies. `PASS_REGULAR_EXPRESSION` is a
 configuration error, because CTest then ignores the exit code and a program that
 prints its marker before failing would pass. `GPU` adds the `hardware` label and
-the GPU lock. Pass generated-file directories from `intellect_test_work_dir`,
-which appends the configuration.
+one GPU slot. `GPU_EXCLUSIVE` adds the label and both slots. Pass generated-file
+directories from `intellect_test_work_dir`, which appends the configuration.
 
-CUDA programs use `intellect_add_cuda_test(<name> <target> [COMPILE_ONLY]
-[ARGS ...] ...)` with the same options. It runs the target through
-`tools/run_cuda_test.py`, which puts the toolkit on PATH, checks the driver,
-and handles `--require`. Without `COMPILE_ONLY` the test is a GPU test that
-skips with 77. Register hardware tests inside `if(INTELLECT_ENABLE_CUDA)` and
-give them `PROPERTIES FIXTURES_REQUIRED cuda_driver`.
+CUDA programs use `intellect_add_cuda_test(<name> <target>
+[COMPILE_ONLY | GPU_EXCLUSIVE] [ARGS ...] ...)` with the same options. It runs
+the target through `tools/run_cuda_test.py`, which puts the toolkit on PATH,
+checks the driver, and handles `--require`. Without `COMPILE_ONLY` the test is
+a GPU test that skips with 77. `GPU_EXCLUSIVE` gives it the device alone.
+Register hardware tests inside `if(INTELLECT_ENABLE_CUDA)` and give them
+`PROPERTIES FIXTURES_REQUIRED cuda_driver`.
 
 A new area is a new directory with a `CMakeLists.txt`, an `add_subdirectory`
 line in `tests/CMakeLists.txt` and its name in `INTELLECT_TEST_SUITES`. A new
@@ -198,8 +207,9 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `ctest --show-only=json-v1` and fails if a test:
 
 - has no positive timeout or no suite label;
-- holds the GPU lock without the `hardware` label, or the reverse, or is a GPU
-  test that does not skip with 77;
+- requests GPU slots without the `hardware` label, or the reverse, requests
+  anything other than `gpu:1` or `gpu:2`, or is a GPU test that does not skip
+  with 77;
 - requires a fixture that no test sets up, or is a backend group without its
   generation fixture and skip code;
 - passes `--artifacts`, `--work-root`, `--scratch`, `--out`, `--work-dir` or
@@ -300,12 +310,16 @@ that the helpers reject bad registrations and set the documented properties.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
-  HTML: graph and stage structure, the rewrite sequence (the last snapshot must
-  equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
-  server over HTTP. `viz.layout` runs the viewer's layout code under Node.js
-  when it is installed, and `viz.profile` its mapping and ranking of profile
-  rows. `viz.download` checks downloaded trace round trips, script escaping and
-  the default profiler view. `example.viz` writes the viewer page.
+  HTML: graph and stage structure, each stage's function in the source, a
+  program's entry and one entry per stage, the rewrite sequence (the last
+  snapshot must equal the scheduled graph), compile and run events, the
+  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. `viz.layout`
+  runs the viewer's layout code under Node.js when it is installed, and
+  `viz.profile` its mapping and ranking of profile rows. `viz.download` checks
+  downloaded trace round trips, script escaping and the default profiler view.
+  `viz.stages` checks stage entries and their merging, with a rejection case
+  per rule, and that merged stages in the trace `viz` writes have the same
+  code. `example.viz` writes the viewer page.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
   through the native JIT with input rebinding and source mutants.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
@@ -506,7 +520,7 @@ and names it in the failure.
 The suite is split into four named groups:
 
 - Numerical correctness and code generation, including neural-network tests,
-  CUDA source checks, deep tests and graph fuzzing.
+  CUDA and WebGPU source checks, deep tests and graph fuzzing.
 - JIT and execution.
 - Scheduling, including structural regression checks.
 - Tooling and visualization.
@@ -532,8 +546,9 @@ fixtures, and fails unless every registered test runs in exactly one group
 and every group belongs to exactly one shard. `tools.ci_groups` also checks
 that the workflow matrix lists each shard in `SHARDS`.
 The configuration step runs this check, so a newly added suite cannot silently
-lose CI coverage. The filters target the CPU-only CI presets; a configuration
-with examples or CUDA hardware tests may need different groups. Later groups
+lose CI coverage. The filters also cover the `debug` preset, whose examples
+run in the execution group unless another of their labels places them; a
+configuration with CUDA hardware tests may need different groups. Later groups
 still run after a test failure, provided the build succeeded and the job was
 not cancelled. Any failed group fails the job.
 
@@ -588,8 +603,9 @@ with an optional comparison against an earlier run. See
 
 The `ci-cuda` preset enables CUDA and `INTELLECT_REQUIRE_CUDA_TESTS`, so missing
 hardware or runtime prerequisites fail instead of skipping. Examples are off.
-CTest's GPU resource lock serializes hardware tests, and workflow concurrency
-allows one GPU run at a time across branches. The job has a 45-minute timeout.
+CTest runs at most two hardware tests at once on the GPU's two slots, and
+workflow concurrency allows one GPU run at a time across branches. The job has
+a 45-minute timeout.
 
 The runner application must be running for GitHub to dispatch work to it. If
 the PC is asleep or the runner is stopped, the workflow stays queued. Start

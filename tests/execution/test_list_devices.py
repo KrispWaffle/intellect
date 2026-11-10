@@ -44,7 +44,6 @@ def main():
         webgpu = [row for row in devices if row["backend"] == "wgsl"]
         assert webgpu, "a missing Dawn or adapter must be reported explicitly"
         adapters = [row for row in webgpu if row["status"] == "adapter found"]
-        # Probing a device needs the GPU lock, which only the --cuda test holds.
         assert args.cuda or not found, "hide the GPU (CUDA_VISIBLE_DEVICES=-1) or pass --cuda"
         assert args.cuda or not adapters, "hide Dawn (INTELLECT_DAWN=missing) or pass --cuda"
         for row in devices:

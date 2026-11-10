@@ -468,9 +468,9 @@ def expected_cpu_checks(backends, suite, corpus=False):
         names = {f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
             'all', 'all_keepdims', 'last_negative', 'first', 'negative_pair',
             'middle_rank4', 'one_element', 'long_rows', 'specials', 'signed_zero_columns')}
-        names.update(('reduce_sugar_free', 'reduce_sugar_member'))
+        names.update(('reduce_sugar_free', 'reduce_sugar_keepdims'))
         names.update('matmul_' + suffix for suffix in (
-            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'member', 'no_fma', 'specials'))
+            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials'))
         # Every composed case except empty_stage_feeds_output has at least one
         # eligible stage (including reduce_feeds_matmul's reduction and the
         # batched_attention_like reduction, despite their ineligible matmuls).
@@ -775,7 +775,7 @@ class CpuArtifactTests(unittest.TestCase):
         for suite, count in (('smoke', 33), ('representative', 96)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 486)):
+                    for corpus, per_backend in ((False, count), (True, 480)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)

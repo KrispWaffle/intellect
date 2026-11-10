@@ -485,9 +485,8 @@ void bindings() {
               "output binding", "jit:");
   rejects_exactly<IA>([&] { k.bind_input(idx, tensor({1, 3}, {1, 2, 3})); }, "wrong shape", "jit:");
   rejects_exactly<IA>([&] { k.bind_input(idx, std::shared_ptr<const Tensor>{}); }, "null Tensor", "jit:");
-  auto noncontiguous = tensor({3}, {1, 2, 3});
-  noncontiguous->strides = {2};
-  rejects_exactly<IA>([&] { k.bind_input(idx, noncontiguous); }, "noncontiguous Tensor", "jit:");
+  auto placeholder = std::make_shared<Tensor>(Op::ARRAY, std::vector<int>{3});
+  rejects_exactly<IA>([&] { k.bind_input(idx, placeholder); }, "placeholder Tensor", "jit:");
   rejects_exactly<IA>([&] { k.bind_input(idx, tensor(1.0f)); }, "scalar Tensor", "jit:");
   std::vector<float> overlapping{1, 2, 3, 4};
   k.bind_input(idx, std::span<const float>(overlapping.data(), 3));
@@ -506,14 +505,11 @@ void bindings() {
   k.reset_inputs();
   check(weak.expired(), "replacement released by reset");
   equal_bits(k.run(), {3, 4, 5}, "second reset");
-  rejects_exactly<IA>([&] { k.run_into(std::span<float>(std::get<float *>(a->data), 3)); }, "original overlap", "jit:");
+  rejects_exactly<IA>([&] { k.run_into(a->values()); }, "original overlap", "jit:");
   a->shape = {1, 3}; rejects_exactly<IA>([&] { k.run(); }, "original shape mutation", "jit:"); a->shape = {3};
-  a->numel = 2; rejects_exactly<IA>([&] { k.run(); }, "original numel mutation", "jit:"); a->numel = 3;
-  auto strides = a->strides; a->strides = {2};
-  rejects_exactly<IA>([&] { k.run(); }, "original strides mutation", "jit:"); a->strides = strides;
-  std::get<float *>(a->data)[0] = 10;
+  a->values()[0] = 10;
   equal_bits(k.run(), {12, 4, 5}, "original value mutation");
-  std::get<float *>(a->data)[0] = 1;
+  a->values()[0] = 1;
 
   auto aliased = Kernel::compile(a + tensor({3}, {4, 5, 6}), o);
   for (const auto &b : aliased.generated().bindings)
