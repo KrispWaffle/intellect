@@ -176,24 +176,21 @@ def main():
     if traced:
         k = traced[0]
         names = [s["name"] for s in k["steps"]]
-        check(names == ["tensor graph", "lowered", "const_fold", "mul_one", "times_two",
+        check(names == ["tensor graph", "lowered", "const_fold", "const_fold",
                         "schedule", "stage graph", "linearized IR", "C source"],
               f"step sequence: {names}")
         steps = {s["name"]: s for s in k["steps"]}
         rewrites = [s for s in k["steps"] if s["kind"] == "rewrite"]
-        check(k["rewrites"] == 3 and all("root" in s and "focus" in s for s in rewrites),
+        check(k["rewrites"] == 2 and all("root" in s and "focus" in s for s in rewrites),
               "every rewrite has a snapshot and a focus node")
         # The last snapshot is the optimized graph, node for node.
         check(rewrites[-1]["root"] == steps["schedule"]["root"] and
               set(rewrites[-1]["nodes"]) == set(steps["schedule"]["nodes"]),
               "the last rewrite snapshot equals the scheduled graph")
         # Each rewrite's focus is what its rule produced.
-        fold = k["nodes"][rewrites[0]["focus"]]
-        check(fold["op"] == "CONST" and fold.get("arg") == "1", f"const_fold produced {fold}")
-        twice = k["nodes"][rewrites[2]["focus"]]
-        check(twice["op"] == "ADD" and twice["src"][0] == twice["src"][1],
-              f"times_two produced x + x: {twice}")
-        check(k["nodes"][rewrites[1]["focus"]]["op"] == "MATMUL", "mul_one left the matmul in place")
+        folds = [k["nodes"][s["focus"]] for s in rewrites]
+        check([(n["op"], n.get("arg")) for n in folds] == [("CONST", "1"), ("CONST", "2")],
+              f"const_fold produced {folds}")
         check(k["status"] == "ok" and k["backend"] == "C", "kernel metadata")
 
     cuda = by_scope.get("cuda", [])
@@ -228,8 +225,8 @@ def main():
     check(len(deep) == 1, "one deep kernel")
     if deep:
         rewrites = [s for s in deep[0]["steps"] if s["kind"] == "rewrite"]
-        check(len(rewrites) == 3000 and all(s["name"] == "mul_one" for s in rewrites),
-              f"3000 mul_one rewrites, got {len(rewrites)}")
+        check(len(rewrites) == 3000 and all(s["name"] == "const_fold" for s in rewrites),
+              f"3000 const_fold rewrites, got {len(rewrites)}")
         kept = sum("root" in s for s in rewrites)
         check(0 < kept < len(rewrites), f"snapshots stop at the budget ({kept} kept)")
 

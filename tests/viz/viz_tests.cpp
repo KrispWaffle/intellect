@@ -40,12 +40,12 @@ std::string read(const fs::path &path) {
   return text.str();
 }
 
-// (0.5 + 0.5) folds, * 1 disappears and * 2 becomes an add: three rewrites.
-std::shared_ptr<Tensor> rewritten() {
+std::shared_ptr<Tensor> two_const_folds() {
   auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
   auto b = tensor({3, 2}, {1, 2, 3, 4, 5, 6});
   auto bias = tensor({2}, {10, 20});
-  return sum(matmul(a, b) * (tensor(0.5f) + tensor(0.5f)) + bias * tensor(2.0f),
+  return sum(matmul(a, b) * (tensor(0.5f) + tensor(0.5f)) +
+                 bias * (tensor(1.5f) + tensor(0.5f)),
              std::vector<int>{1});
 }
 } // namespace
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
   // With VIZ=1 in the environment: generate one kernel and return, leaving
   // the exit-time server to test_viz.py.
   if (argc == 2 && std::string(argv[1]) == "--exit-serve") {
-    generate(rewritten());
+    generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }
   fs::path out, work_root;
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
 
     // Off unless enabled: nothing is stamped or recorded.
     check(!viz::enabled(), "tracing is off by default");
-    check(generate(rewritten()).viz_id == 0, "untraced kernel has no viz id");
+    check(generate(two_const_folds()).viz_id == 0, "untraced kernel has no viz id");
     viz::save(out / "empty.json");
     check(read(out / "empty.json").find("\"kernels\":[]") != std::string::npos,
           "an untraced run saves no kernels");
@@ -91,12 +91,12 @@ int main(int argc, char **argv) {
     {
       viz::Scope outer("</script><b>\"quoted\"");
       viz::Scope inner("inner");
-      auto first = generate(rewritten());
-      auto second = generate(rewritten());
+      auto first = generate(two_const_folds());
+      auto second = generate(two_const_folds());
       check(first.viz_id != 0 && second.viz_id != 0 &&
                 first.viz_id != second.viz_id,
             "each traced kernel gets its own viz id");
-      auto expr = rewritten();
+      auto expr = two_const_folds();
       std::string traced = generate(expr).source;
       viz::enable(false);
       std::string untraced = generate(expr).source;
@@ -164,18 +164,17 @@ int main(int argc, char **argv) {
     {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
-      auto x = tensor({4}, {1, 2, 3, 4});
-      auto chain = x;
+      auto chain = tensor(0.0f);
       for (int i = 0; i < 3000; i++)
-        chain = chain * tensor(1.0f);
-      generate(chain + tensor(1.0f));
+        chain = chain + tensor(1.0f);
+      generate(tensor({4}, {1, 2, 3, 4}) + chain);
     }
     if (!cc.empty()) {
       viz::Scope scope("jit");
       CompileOptions options{Device::cpu()};
       options.native.compiler = cc;
       options.native.work_root = work_root.empty() ? out / "jit" : work_root;
-      auto kernel = Kernel::compile(rewritten(), options);
+      auto kernel = Kernel::compile(two_const_folds(), options);
       check(kernel.generated().viz_id != 0, "Kernel::compile stamps the viz id");
       // sum(a @ b + 2 * bias, 1) on the host. The NaN fill fails a kernel
       // that writes nothing, since NaN never compares equal.

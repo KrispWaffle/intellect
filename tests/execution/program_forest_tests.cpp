@@ -21,25 +21,26 @@ uint32_t bits(const IOpPtr &value) {
 
 void shared_forward() {
   auto x = tensor({2}, {1.0f, 2.0f});
-  auto y = x * tensor(2.0f);
+  auto y = x * (tensor(2.0f) + tensor(1.0f));
   ComputationGraph graph;
   std::vector<IOpPtr> roots{
       graph.lower(sum(y)), graph.lower(y), graph.lower(mean(y)), graph.lower(y)};
   const auto original = roots;
   size_t rewrites = 0;
   graph.optimize_forest(roots, [&](const RewriteEvent &event) {
-    check(event.rule.name == "times_two", "only the shared multiply rewrites");
-    check(&event.original == original[1].get(), "observer identifies original node");
+    check(event.rule.name == "const_fold", "only the shared scale folds");
+    check(&event.original == original[1]->src[1].get(), "observer identifies original node");
     ++rewrites;
   });
   check(rewrites == 1, "shared forward operation rewrites once across roots");
   check(roots[0]->src[0] == roots[1] && roots[2]->src[0] == roots[1],
         "consumers retain one canonical forward value");
   check(roots[1] == roots[3], "repeated roots retain output order and identity");
-  check(roots[1]->op == Op::ADD && roots[1]->src[0] == roots[1]->src[1],
-        "existing times_two rule is preserved");
+  check(roots[1]->op == Op::MUL && bits(roots[1]->src[1]) == std::bit_cast<uint32_t>(3.0f),
+        "the shared scale is folded");
   check(roots[1]->src[0]->tensor == x, "ARRAY retains the live original Tensor");
-  check(original[1]->op == Op::MUL && original[0]->src[0] == original[1],
+  check(original[1]->op == Op::MUL && original[0]->src[0] == original[1] &&
+            original[1]->src[1]->op == Op::ADD,
         "input IOp graph is unchanged");
   check(y->op == Op::MUL && y->src[0] == x, "caller Tensor graph is unchanged");
   check(graph.lowered.at(y.get()) == original[1], "lowering cache is unchanged");
@@ -50,7 +51,8 @@ void canonical_roots() {
   auto other = tensor({2}, {3.0f, 4.0f});
   // Separate lowering contexts intentionally have distinct ARRAY IOp objects.
   std::vector<IOpPtr> roots{
-      lower(x * tensor(2.0f)), lower(x + x), lower(other + other),
+      lower(x * (tensor(1.0f) + tensor(1.0f))), lower(x * tensor(2.0f)),
+      lower(other * tensor(2.0f)),
       lower(sum(x, {0}, true)), lower(sum(x, {0}, false))};
   check(roots[0]->src[0] != roots[1]->src[0], "fixture starts with distinct lowerings");
   ComputationGraph graph;
@@ -101,8 +103,8 @@ void arithmetic_order() {
 void observer_order() {
   auto x = tensor({2}, {1.0f, 2.0f});
   std::vector<IOpPtr> roots{
-      lower((x * tensor(1.0f)) + (x * tensor(2.0f))),
-      lower((x / tensor(1.0f)) - tensor(0.0f))};
+      lower(x * (tensor(1.0f) + tensor(2.0f)) + tensor(3.0f) * tensor(4.0f)),
+      lower(x / (tensor(5.0f) - tensor(6.0f)))};
   using Event = std::pair<std::string, int>;
   std::vector<Event> single_events, forest_events;
   ComputationGraph graph;
@@ -113,18 +115,18 @@ void observer_order() {
   graph.optimize_forest(roots, [&](const RewriteEvent &event) {
     forest_events.emplace_back(event.rule.name, event.original.id);
   });
-  check(single_events == forest_events && single_events.size() == 4,
+  check(single_events == forest_events && single_events.size() == 3,
         "forest visits roots and sources in existing observer order");
 }
 
 void failure_recovery() {
   ComputationGraph graph;
   auto x = tensor({2}, {1.0f, 2.0f});
-  auto valid = lower(x * tensor(1.0f));
+  auto valid = lower(x * (tensor(1.0f) + tensor(1.0f)));
   std::vector<IOpPtr> roots{valid, nullptr};
   rejects_exactly<std::invalid_argument>([&] { graph.optimize_forest(roots); },
       "null root", "cannot optimize a null IOp");
-  check(roots[0] == valid && !roots[1] && valid->op == Op::MUL,
+  check(roots[0] == valid && !roots[1] && valid->op == Op::MUL && valid->src[1]->op == Op::ADD,
         "failed forest does not publish partial rewrites");
 
   auto bad = std::make_shared<IOp>();
@@ -148,7 +150,7 @@ void failure_recovery() {
       "cycle", "IOp graph has a cycle");
   check(roots[0] == valid && roots[1] == cycle, "cycle leaves roots unchanged");
 
-  roots = {valid, lower(x * tensor(2.0f))};
+  roots = {valid, lower(x * (tensor(2.0f) + tensor(2.0f)))};
   const auto original = roots;
   size_t observed = 0;
   rejects_exactly<std::runtime_error>([&] {
@@ -157,12 +159,13 @@ void failure_recovery() {
         throw std::runtime_error("observer failure");
     });
   }, "observer exception", "observer failure");
-  check(roots == original && valid->op == Op::MUL,
+  check(roots == original && valid->op == Op::MUL && valid->src[1]->op == Op::ADD,
         "observer exception preserves input graphs and root vector");
   graph.optimize_forest(roots);
-  check(roots[0]->op == Op::ARRAY && roots[1]->op == Op::ADD,
+  check(bits(roots[0]->src[1]) == std::bit_cast<uint32_t>(2.0f) &&
+            bits(roots[1]->src[1]) == std::bit_cast<uint32_t>(4.0f),
         "same forest can be optimized after a failure");
-  std::vector<IOpPtr> changed_shape{lower(x * tensor(2.0f))};
+  std::vector<IOpPtr> changed_shape{valid};
   const auto before_shape_failure = changed_shape;
   rejects_exactly<std::logic_error>([&] {
     graph.optimize_forest(changed_shape, [](const RewriteEvent &event) {
@@ -176,6 +179,27 @@ void failure_recovery() {
     throw std::runtime_error("empty forest called observer");
   });
   check(empty.empty(), "empty forest is a no-op");
+}
+
+void rule_returns_its_argument() {
+  auto x = tensor({2}, {1.0f, 2.0f});
+  size_t calls = 0;
+  auto counted = [&](IOpPtr n) {
+    if (++calls > 100)
+      throw std::logic_error("rules ran again on a node they did not change");
+    return n;
+  };
+  std::vector<OptimizationRule> rules{
+      {"none", [](const IOpPtr &) { return IOpPtr{}; }},
+      {"same", [&](const IOpPtr &n) { return counted(n); }},
+      {"equal", [&](const IOpPtr &n) { return counted(std::make_shared<IOp>(*n)); }}};
+  size_t rewrites = 0;
+  auto root = apply_optimizations(lower(x * tensor(3.0f)), rules,
+                                  [&](const RewriteEvent &) { ++rewrites; });
+  check(rewrites == 0, "returning the argument or an equal node is no rewrite");
+  check(root->op == Op::MUL && root->src[0]->tensor == x && bits(root->src[1]) ==
+            std::bit_cast<uint32_t>(3.0f),
+        "a rule that changes nothing leaves the graph as it was");
 }
 
 void deep_forest() {
@@ -217,6 +241,7 @@ int main() {
     arithmetic_order();
     observer_order();
     failure_recovery();
+    rule_returns_its_argument();
     deep_forest();
     std::cout << "Program forest: " << checks << " checks passed\n";
     return 0;
