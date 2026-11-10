@@ -103,13 +103,13 @@ GPT-2's 154 MB token embedding table, for example.
 
 Each `run()` or `run_into()` uploads the inputs that may have changed,
 dispatches all stages in one compute pass, and reads the output back. An input
-counts as changed when its tensor's `values()` was called since the last run
-(an optimizer's in-place update counts too), when `bind_input()` or
+counts as changed when its tensor's writable `values()` was called since the
+last run (an optimizer's in-place update counts too), when `bind_input()` or
 `reset_inputs()` changed what it reads, or always when it is a borrowed
-span. Writing through a tensor's raw `data` pointer, or through a span that
-an earlier `values()` call returned, is not seen: call `values()` again before
-writing a run's new values. Skipping unchanged weights matters: GPT-2's
-500 MB of weights took about 130 ms to upload on every token.
+span. Writing through a span that an earlier `values()` call returned is not
+seen: call `values()` again before writing a run's new values. Skipping
+unchanged weights matters: GPT-2's 500 MB of weights took about 130 ms to
+upload on every token.
 
 ## Generate WGSL
 

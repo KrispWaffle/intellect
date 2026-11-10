@@ -2,7 +2,7 @@
 // kernel_analysis [--cuda] [--require]
 //                 [--case all|matmul|norm|attention|attention_exp_log_softmax|loss|
 //                         embedding|embedding_onehot]
-//                 [--size N] [--samples N] [--out DIRECTORY]
+//                 [--size N] [--heads N] [--samples N] [--out DIRECTORY]
 #include "intellect.hpp"
 #include <algorithm>
 #include <charconv>
@@ -31,7 +31,7 @@ struct Options {
   bool cuda = false, required = false;
   // Below about N=256 CUDA calls are launch-bound, and fewer samples leave
   // schedule differences inside run-to-run noise.
-  int size = 256, samples = 100;
+  int size = 256, heads = 1, samples = 100;
   std::string selected = "all";
   std::filesystem::path out;
 };
@@ -66,7 +66,7 @@ T input(Workload &w, const std::string &name, std::vector<int> shape) {
   return t;
 }
 
-Workload workload(const std::string &name, int n) {
+Workload workload(const std::string &name, int n, int heads) {
   nn::manual_seed(42);
   Workload w;
   w.name = name;
@@ -105,21 +105,29 @@ Workload workload(const std::string &name, int n) {
     }
   } else if (attention) {
     auto keys = input(w, "key", {n, n}), values = input(w, "value", {n, n});
+    const int d = n / heads;
+    // Splits features into [heads, N, d] as MultiheadAttention splits its
+    // projections, so the matmuls are batched over heads.
+    auto split = [&](const T &t) {
+      return heads == 1 ? t : permute(reshape(t, {n, heads, d}), {1, 0, 2});
+    };
     auto mask = where(less(reshape(arange(n), {n, 1}), arange(n)), tensor(-1e9f), tensor(0.0f));
-    float scale = std::sqrt(float(n));
-    auto scores = matmul(x, transpose(keys)) / tensor(scale) + mask;
+    float scale = std::sqrt(float(d));
+    auto scores = matmul(split(x), transpose(split(keys))) / tensor(scale) + mask;
     auto weights = name == "attention" ? nn::softmax(scores) : exp(nn::log_softmax(scores));
-    w.expression = matmul(weights, values);
+    auto heads_out = matmul(weights, split(values));
+    w.expression = heads == 1 ? heads_out : reshape(permute(heads_out, {1, 0, 2}), {n, n});
     w.expected.resize(n * n);
-    for (int i = 0; i < n; ++i) {
+    for (int row = 0; row < heads * n; ++row) {
+      const int h = row / n, i = row % n;
       std::vector<double> scores_ref(i + 1, 0);
       for (int j = 0; j <= i; ++j)
-        for (int k = 0; k < n; ++k)
+        for (int k = h * d; k < (h + 1) * d; ++k)
           scores_ref[j] += double(a[i * n + k]) * keys->values()[j * n + k] / scale;
       double highest = *std::max_element(scores_ref.begin(), scores_ref.end());
       double denominator = 0;
       for (double &value : scores_ref) denominator += (value = std::exp(value - highest));
-      for (int j = 0; j < n; ++j) {
+      for (int j = h * d; j < (h + 1) * d; ++j) {
         double value = 0;
         for (int k = 0; k <= i; ++k)
           value += scores_ref[k] / denominator * values->values()[k * n + j];
@@ -410,7 +418,7 @@ void prepare(const Options &o, const Workload &w, Variant &v, const std::optiona
   for (const auto &b : g.bindings) {
     if (b.role != BufferRole::Input) continue;
     v.buffers.push_back(context->allocate(b.shape));
-    v.buffers.back().upload(std::span<const float>(std::get<float *>(b.input->data), b.numel));
+    v.buffers.back().upload(b.input->values());
     v.inputs.push_back({b.argument_index, &v.buffers.back()});
   }
   v.output = context->allocate(g.bindings.back().shape);
@@ -532,18 +540,21 @@ int main(int argc, char **argv) try {
       std::cout << "usage: kernel_analysis [--cuda] [--require]\n"
                 << "                       [--case all|matmul|norm|attention|attention_exp_log_softmax|\n"
                 << "                               loss|embedding|embedding_onehot]\n"
-                << "                       [--size 2..512] [--samples 1..1000] [--out DIRECTORY]\n"
-                << "Defaults: CPU, all cases, size 256, 100 samples after two warmups.\n"
+                << "                       [--size 2..2048] [--heads N] [--samples 1..1000] [--out DIRECTORY]\n"
+                << "Defaults: CPU, all cases, size 256, one head, 100 samples after two warmups.\n"
+                << "--heads splits the attention cases into N heads of size/N features each.\n"
                 << "Compares Baseline/Default schedules; CUDA also compares scratch reuse,\n"
                 << "host transfers versus resident buffers, and per-stage GPU time.\n"
                 << "Without a usable GPU, --cuda exits with 77, or 1 with --require.\n"
                 << "--out saves report.txt, summary.csv, stages.csv (CUDA), source and stage\n"
                 << "plans; generated files at that destination are overwritten.\n";
       return 0;
-    } else if ((arg == "--case" || arg == "--size" || arg == "--samples" || arg == "--out") && i + 1 < argc) {
+    } else if ((arg == "--case" || arg == "--size" || arg == "--heads" || arg == "--samples" ||
+                arg == "--out") && i + 1 < argc) {
       std::string value = argv[++i];
       if (arg == "--case") o.selected = value;
-      else if (arg == "--size") o.size = number(value, 2, 512);
+      else if (arg == "--size") o.size = number(value, 2, 2048);
+      else if (arg == "--heads") o.heads = number(value, 1, 2048);
       else if (arg == "--samples") o.samples = number(value, 1, 1000);
       else {
         if (value.empty()) throw std::invalid_argument("--out needs a directory");
@@ -551,6 +562,8 @@ int main(int argc, char **argv) try {
       }
     } else throw std::invalid_argument("unknown or incomplete argument: " + arg + "; use --help");
   }
+  if (o.size % o.heads)
+    throw std::invalid_argument("--heads must divide --size");
   const std::vector<std::string> cases{"matmul", "norm", "attention", "attention_exp_log_softmax",
                                        "loss", "embedding", "embedding_onehot"};
   if (o.selected != "all" && std::find(cases.begin(), cases.end(), o.selected) == cases.end())
@@ -573,7 +586,8 @@ int main(int argc, char **argv) try {
       << "resident_gpu_median_ms,resident_gpu_p95_ms,slowest_stage,slowest_stage_median_ms,source_matches_baseline,max_abs_error\n";
   stage_csv << std::fixed << std::setprecision(6)
             << "case,size,variant,stage,operation,launch,median_ms,p95_ms\n";
-  report << "Kernel analysis: N=" << o.size << " samples=" << o.samples << ", two warmups per path\n"
+  report << "Kernel analysis: N=" << o.size << " heads=" << o.heads << " samples=" << o.samples
+         << ", two warmups per path\n"
          << "Forward operations, and the embedding table gradient; size N means NxN\n"
          << "activations/weights, N tokens and N features, and a vocabulary of N.\n"
          << "Wall timings are whole-call measurements, not arithmetic costs or GPU occupancy.\n"
@@ -595,7 +609,7 @@ int main(int argc, char **argv) try {
       : std::vector<std::string>{"baseline", "default"};
   for (const auto &name : cases) {
     if (o.selected != "all" && o.selected != name) continue;
-    analyze(o, workload(name, o.size), variants, context, report, csv, stage_csv);
+    analyze(o, workload(name, o.size, o.heads), variants, context, report, csv, stage_csv);
   }
   report << "\nAll reference checks passed.\n";
   std::cout << report.str();

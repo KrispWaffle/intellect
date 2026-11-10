@@ -532,11 +532,11 @@ static void reduction_cases(std::vector<NumericCase> &cases) {
                                      r(K::Max, {1})),
                          host_binary('/', r(K::Max, {0, 1}), r(K::Min, {0, 1})));
                    }});
-  cases.push_back({"reduce_sugar_member", {x},
+  cases.push_back({"reduce_sugar_keepdims", {x},
                    [](const Tensors &t) {
-                     return t[0]->sum({0}, true) + t[0]->mean() - (t[0]->min)({1}, true) *
-                                                                      (t[0]->max)() +
-                            t[0]->reduce(ReduceKind::Mean, std::nullopt, true);
+                     return sum(t[0], {0}, true) + mean(t[0]) - (min)(t[0], {1}, true) *
+                                                                    (max)(t[0]) +
+                            reduce(t[0], ReduceKind::Mean, std::nullopt, true);
                    },
                    [](const Hosts &h) {
                      using K = ReduceKind;
@@ -579,9 +579,6 @@ static void matmul_cases(std::vector<NumericCase> &cases) {
   mm("n0", {2, 3}, {3, 0});
   mm("batch0", {0, 2, 3}, {3, 2});
 
-  cases.push_back({"matmul_member", {host_random(rng, {2, 3}), host_random(rng, {3, 2})},
-                   [](const Tensors &t) { return t[0]->matmul(t[1]); },
-                   [](const Hosts &h) { return host_matmul(h[0], h[1]); }});
   // Products that round: a fused multiply-add would change the last bits.
   HostTensor a{{1, 3}, {1.0f / 3.0f, 1.0f / 7.0f, 1.0f / 11.0f}};
   HostTensor b{{3, 1}, {3.0f, 7.0f, -11.0f}};
@@ -1691,7 +1688,7 @@ static void view_cases(std::vector<NumericCase> &cases) {
       [](const Tensors &t) { return slice(t[0], 0, 1, 11, 3); },
       [](const Hosts &h) { return host_slice(h[0], 0, 1, 11, 3); });
   add("slice_negative", {r({6, 4})},
-      [](const Tensors &t) { return t[0]->slice(-2, -4, -1, 2); },
+      [](const Tensors &t) { return slice(t[0], -2, -4, -1, 2); },
       [](const Hosts &h) { return host_slice(h[0], 0, -4, -1, 2); });
   add("slice_clamped", {r({2, 5})},
       [](const Tensors &t) { return slice(t[0], 1, -100, 100, 2); },
@@ -1712,7 +1709,7 @@ static void view_cases(std::vector<NumericCase> &cases) {
       [](const Tensors &t) { return slice(t[0], 0, 0, 5, 2) - t[1]; },
       [](const Hosts &h) { return host_binary('-', host_slice(h[0], 0, 0, 5, 2), h[1]); });
   add("slice_of_permute", {r({3, 5})},
-      [](const Tensors &t) { return slice(transpose(t[0]), 0, 1, 4) * t[0]->slice(1, 0, 3); },
+      [](const Tensors &t) { return slice(transpose(t[0]), 0, 1, 4) * slice(t[0], 1, 0, 3); },
       [](const Hosts &h) {
         return host_binary('*', host_slice(host_permute(h[0], {1, 0}), 0, 1, 4, 1),
                            host_slice(h[0], 1, 0, 3, 1));

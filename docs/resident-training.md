@@ -83,11 +83,10 @@ built-in `SGD`, `Adam`, `AdamW` and `RMSprop` retain their state. Calls on one s
 optimizer state are not concurrent.
 
 Inputs are identified by exact Tensor identity. Reusing a parameter Tensor in
-the loss reads its resident value; a distinct Tensor that happens to overlap
-its host storage remains a separate host input. Assignment targets must not
-overlap one another. Shapes and the expression structure are fixed at compile
-time; change values in existing batch arrays, or compile a new session for a
-new graph or shape.
+the loss reads its resident value; any other Tensor remains a separate host
+input. Shapes and the expression structure are fixed at compile time; change
+values in existing batch arrays, or compile a new session for a new graph or
+shape.
 
 ## Supported configurations
 

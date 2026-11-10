@@ -14,8 +14,8 @@ Negative dimensions and element counts above `INT_MAX` are rejected.
 
 ## Matrix multiplication
 
-`matmul(a,b)` and `a->matmul(b)` follow NumPy semantics and require inputs
-with at least one dimension.
+`matmul(a, b)` follows NumPy semantics and requires inputs with at least one
+dimension.
 A left vector is promoted to `[1,K]`, a right vector to `[K,1]`. The contracted
 K dimensions must match, leading batch dimensions broadcast, and only the
 inserted dimensions are squeezed. Multiplying two vectors gives a rank-zero result.
@@ -92,8 +92,8 @@ table, ids and values as a gather reads its operands, so the +0 values of
 
 ## Reductions
 
-Free functions and matching Tensor members provide `sum`, `mean`, `min`, `max`,
-and `reduce(a, ReduceKind, axes, keepdims)`. Omitted axes mean all axes;
+`sum`, `mean`, `min`, `max` and `reduce(a, ReduceKind, axes, keepdims)` build
+reductions. Omitted axes mean all axes;
 `sum(a, std::vector<int>{})` is the identity. For generic `reduce`, use
 `std::nullopt` for all axes and `std::vector<int>{}` for no axes. An empty
 `std::optional<std::vector<int>>{}` (including bare `{}` in that optional
@@ -395,15 +395,14 @@ gradients and `avg_pool2d` values stay within `2 * 2^-23 * max(1, |reference|)`.
 - `permute(a, order)` reorders axes: output axis `d` is input axis `order[d]`.
   `transpose(a, axis0, axis1)` swaps two axes; the defaults swap the last two.
 - `expand(a, shape)` broadcasts to a larger shape under the broadcasting rules.
-- `slice(a, axis, start, stop, step = 1)` and `a->slice(axis, start, stop, step)`
-  take `a[..., start:stop:step, ...]` on `axis` with Python's rules, as PyTorch
-  does: a negative `start` or `stop` counts from the end, both clamp to
-  `[0, n]`, and `start >= stop` gives an empty axis. `step` must be positive.
-- `pad(a, widths, value = 0)` and `a->pad(widths, value)` surround `a` with
-  `value`, like NumPy's constant `pad`: `widths` holds one `{before, after}`
-  pair per axis, both nonnegative. A padded axis holds at most 2^24 elements,
-  because its coordinates pass through float32. Padding an empty tensor gives
-  `value` everywhere.
+- `slice(a, axis, start, stop, step = 1)` takes `a[..., start:stop:step, ...]`
+  on `axis` with Python's rules, as PyTorch does: a negative `start` or `stop`
+  counts from the end, both clamp to `[0, n]`, and `start >= stop` gives an
+  empty axis. `step` must be positive.
+- `pad(a, widths, value = 0)` surrounds `a` with `value`, like NumPy's constant
+  `pad`: `widths` holds one `{before, after}` pair per axis, both nonnegative.
+  A padded axis holds at most 2^24 elements, because its coordinates pass
+  through float32. Padding an empty tensor gives `value` everywhere.
 - `concat(tensors, axis = 0)`, `stack(tensors, axis = 0)` and
   `split(a, size, axis = 0)` or `split(a, sizes, axis = 0)` follow `torch.cat`,
   `torch.stack` and `torch.split`. `concat` needs equal ranks, equal extents
@@ -440,7 +439,9 @@ result in place on every schedule. Only a CUDA tile also reads a transposed
 operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
 it first, because their strided reads measured slower than the copy. CUDA
 `Default` and `Fast` tile an ordinary 2D matmul with at least 32 output rows
-and columns to read such an operand in place. A
+and columns, and a batched matmul above its
+[size threshold](performance.md#batched-matmuls), to read such an operand in
+place. A
 `reshape` of a transposed operand, even one that only adds a size-1 axis, is
 copied, and so is a chain over any other expression, because a matmul reads
 each operand element many times. Reduction operands outside a
@@ -499,8 +500,8 @@ round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
 `-fno-fast-math -ffp-contract=off`. Compile `intellect emit` C the same way to
 get the same bits, because GCC contracts multiply-adds into FMA by default.
-The optimizer folds constants on the host and rewrites `x*1`, `x/1`, `x+(-0)`, `x-(+0)` and
-`2*x -> x+x`.
+The optimizer folds `+`, `-`, `*` and `/` of two constants on the host and
+makes no other rewrites.
 
 Generated constants preserve the bits of `-0.0f`, subnormals, infinities, and NaN.
 The compiled tests check this bit-for-bit for C, assembly and LLVM on the Windows test host. NaN payloads

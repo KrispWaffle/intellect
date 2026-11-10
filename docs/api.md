@@ -22,6 +22,14 @@ like `tensor(shape, values)`.
 Like every shape, a negative dimension throws `std::invalid_argument` and more
 than `INT_MAX` elements throws `std::overflow_error`.
 
+`numel()` is a tensor's element count, computed from `shape`. An ARRAY tensor
+owns its values. `values()` returns them as a writable span and marks the
+tensor as possibly changed for executors that keep inputs on a device; on a
+const tensor, `values()` returns a read-only span and marks nothing. Both throw
+`std::logic_error` unless `has_storage()`, which is true for an ARRAY that
+holds `numel()` values. A CONST scalar such as `tensor(2.0f)` holds its value
+in `const_value`. Tensors are graph nodes, so they cannot be copied.
+
 ## Execution
 
 `Kernel` is the common move-only executor. Include `intellect.hpp`, or include
@@ -51,7 +59,8 @@ Constructing a `Device` does not probe hardware or find a compiler.
 | Omitted for an expression, or `Device::cpu()` | `C`, `LLVM`, `ASM` | `C` |
 | Explicit `Device::cuda(ordinal)` | `CUDA` | `CUDA` |
 
-`Backend` aliases the existing `genType`; it does not describe a device.
+`Backend` names a source generator, not a device. `genType` is its former
+name and remains an alias, so `genType::C` and `Backend::C` are the same value.
 Setting `backend = Backend::CUDA` alone does not select CUDA for an expression.
 Invalid device/backend pairs fail; no automatic GPU selection or silent fallback
 occurs when a compiler or runtime is missing. CUDA execution requires an enabled
@@ -199,7 +208,7 @@ calls.
 Each call returns new ARRAY tensors. `call_into(inputs, outputs)` writes into
 existing ARRAY tensors with the output shapes instead. Outputs must not share
 storage with each other or with any tensor the plan reads. Inputs must be
-contiguous ARRAY tensors, so pass the outputs of an earlier call directly but
+ARRAY tensors with storage, so pass the outputs of an earlier call directly but
 compile a lazy expression first. A plan binds the caller's inputs only during the
 call and does not keep them alive. If a call fails, its outputs' values are
 unspecified.
@@ -263,7 +272,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   so a failed call changes none of them. CUDA downloads the outputs and the new
   values in one batch, so a failed copy writes neither.
 - The listed tensors must be distinct, keep the shapes they had when the
-  function was traced, and not overlap one another or an output. A new value
+  function was traced, and not be passed as outputs. A new value
   may be the tensor itself, which writes nothing, an output, another tensor's
   new value or another captured tensor.
 - With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
@@ -382,9 +391,9 @@ retains its owner.
 
 Use the input binding's `argument_index`, not its position among inputs.
 Scratch and output bindings cannot be rebound. Spans need the exact element
-count. Tensor replacements also need the exact compiled shape and contiguous
-storage. `reset_inputs()` restores the original owners. At execution, each bound
-Tensor must still have the compiled shape and valid contiguous storage.
+count. Tensor replacements also need the exact compiled shape and storage.
+`reset_inputs()` restores the original owners. At execution, each bound Tensor
+must still have the compiled shape and its storage.
 
 `run()` allocates output; `run_into(span<float>)` requires exact-size output
 that does not overlap active inputs, including borrowed spans. Both allocate
@@ -449,6 +458,40 @@ writable application-controlled directory. Each compile owns a fresh child
 directory. `keep_artifacts=true` retains it for inspection, including failures.
 Examples and tests put artifacts under the project build directory.
 
+### Module cache
+
+`compile_cache_directory` keeps every module the JIT builds, for later builds
+in any process. It defaults to `default_jit_cache_directory()`:
+`$XDG_CACHE_HOME/intellect/jit` when that variable is absolute, else
+`~/.cache/intellect/jit`; `~/Library/Caches/intellect/jit` on macOS; and
+`%LOCALAPPDATA%\intellect\cache\jit` on Windows. When the variable it needs is
+unset the default is empty. An empty directory disables the cache, so every
+build runs the compiler.
+
+A build's key is the SHA-256 of the intellect version, the process's
+architecture, the compiler's path as given or found, its file's canonical path,
+size and modification time, the compiler arguments, and every source file's
+name and text. On a hit the JIT copies the stored module into
+the build's work directory and loads that copy instead of starting the
+compiler. The work directory then holds the sources and the module but no
+`compiler.log`; `work_root`, `keep_artifacts` and cleanup on unload work as on
+a miss. Failed builds are not stored. Neither is a source that contains the word
+`include`, `incbin` or `embed`, because the key cannot see the files that
+`#include`, `#embed` or an assembler `.include` or `.incbin` reads; generated
+sources never contain them.
+
+Each record stores the module's SHA-256, and a record that does not match it,
+such as one truncated by a crash, is removed and rebuilt. Stores are published
+by rename, so concurrent processes see a whole record or none. Cache errors,
+such as a read-only directory, never fail a build. The first store into a
+directory in each process removes the least recently used records until the
+rest total at most 512 MiB. Delete the directory to clear the cache.
+
+The key stamps only the compiler file itself. After updating a program it
+runs, such as `cc1`, the assembler, the linker or the compiler behind a ccache
+wrapper, without changing that file, clear the cache. Anyone who can write the
+cache directory can run code in the processes that use it.
+
 ## Gradients and training
 
 `gradients(output, parameters)` (`frontend/autograd.hpp`) differentiates an expression
@@ -493,7 +536,7 @@ differentiated. `pad` sends its operand the gradient of the copied elements and
 nothing to `value`. `concat`, `stack` and `split` differentiate through the
 pads, reshapes and slices they build.
 
-`detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
+`detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
 updates are still read; it does not copy or freeze values. No gradient propagates
 through this node to its source; other paths still differentiate normally.

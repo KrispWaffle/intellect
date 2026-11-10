@@ -155,9 +155,9 @@ downloads the output, and scratch stays on the device between stages.
 With `reuse_device_buffers`, a kernel keeps a host copy of the bytes each input
 last uploaded. Each run compares every input with its copy and uploads only the
 ones that differ. Bytes decide, not tensor identity or `values()` calls, so a run
-sees every change: through `values()`, the raw `data` pointer, a span kept from
-an earlier call, a borrowed span, or `bind_input`. Rebinding to other storage
-with the same bytes uploads nothing.
+sees every change: through `values()`, a span kept from an earlier call, a
+borrowed span, or `bind_input`. Rebinding to other storage with the same bytes
+uploads nothing.
 
 Comparing reads the input and its copy, so an unchanged input costs a pass over
 host memory instead of a transfer, and a changed one costs its transfer plus a
@@ -541,8 +541,9 @@ build/cuda-msvc/examples/Release/cuda_tuning.exe --require
 Single-configuration builds omit `Release/`; non-Windows builds omit `.exe`. The
 only option is `--require`. It exits after four checked calls and returns 77 when
 CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
-with the same required-or-skip policy and `intellect_gpu` lock as the other CUDA
-examples. It is a diagnostic, not a benchmark or latency guarantee.
+with the same required-or-skip policy as the other CUDA examples, and with the
+GPU to itself because tuning measures kernel time. It is a diagnostic, not a
+benchmark or latency guarantee.
 
 ### Tuning guarantees
 
@@ -599,7 +600,7 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` (default) | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. | — |
-| `Default` | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, uses a strict shared-memory tile for large ordinary 2D matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place (64x64 with 4x4 outputs per thread when the output covers at least 32 such tiles, otherwise 16x16; see [strict tiled matmul](performance.md#strict-tiled-matmul)), fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
+| `Default` | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, uses a strict shared-memory tile for large ordinary 2D and batched matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place (64x64 with 4x4 outputs per thread when the output covers at least 32 such tiles across its batches, otherwise 16x16; see [strict tiled matmul](performance.md#strict-tiled-matmul)), fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), and uses a [tree reduction](#tree-reductions) for min/max of 32 or more terms. | Yes |
 | `Fast` | `Default` plus tree sum/mean, including the sums inside row groups (`ScheduleKind::CudaTreeRow`). | No: additions are reassociated |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
@@ -609,8 +610,9 @@ order, and min/max fold across the block with the
 [tree reduction](#tree-reductions)'s exact combine, so the results also match
 `Baseline` bit for bit. Under `Fast`, the block also sums as a tree. Tiles accumulate each output in ascending K, so they match scalar results bit for
 bit. Explicit tile plans also accept batched and broadcast matmuls with rank
->= 2 operands, positive K and a nonempty output; `Default` does not yet select
-them automatically for batches. A tile reads a transposed or reshaped operand in
+>= 2 operands, positive K and a nonempty output; `Default` selects them for
+[batched matmuls](performance.md#batched-matmuls) of at least 2^24 products
+with 16 or more output rows and columns. A tile reads a transposed or reshaped operand in
 place from its source buffer, which the launch names as its matmul operand
 buffer next to the operand's shape; a transposed operand swaps which thread
 loads each tile element so neighboring threads still load neighboring
@@ -674,8 +676,6 @@ dynamic shapes or other dtypes.
 Tests compare non-NaN results bit for bit and accept any NaN against NaN.
 Constant-division tests use raw-bit equality against runtime division on the
 same GPU, with optimization on and off under all three schedule modes.
-Optimized division by positive one is an identity and accepts any NaN against
-NaN. All other constant-division cases retain raw-bit equality.
 
 ## Tree reductions
 

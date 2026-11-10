@@ -11,26 +11,24 @@
 #include <stdexcept>
 
 class ConstantDivisionSourceTests {
-  static void arithmetic(const std::string &source, bool multiply, const std::string &name,
-                         bool identity = false) {
-    check((source.find("__fmul_rn(") != std::string::npos) == (multiply && !identity),
+  static void arithmetic(const std::string &source, bool multiply, const std::string &name) {
+    check((source.find("__fmul_rn(") != std::string::npos) == multiply,
           name + " rounded multiplication presence");
-    check((source.find("__fdiv_rn(") != std::string::npos) == (!multiply && !identity),
+    check((source.find("__fdiv_rn(") != std::string::npos) == !multiply,
           name + " rounded division presence");
   }
 public:
   static void run() {
     for (bool optimize : {false, true}) {
       for (const auto &divisor : CudaDivisionCases::divisors()) {
-        bool identity = optimize && divisor.bits == 0x3f800000u;
         for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
-          arithmetic(generated.source, divisor.multiply, divisor.name, identity);
+          arithmetic(generated.source, divisor.multiply, divisor.name);
           // The low-level emitter must use the same rule as plan-aware generation.
           Linearizer lin;
           lin.linearize(generated.plan);
           arithmetic(CodegenCUDA().generate(lin), divisor.multiply,
-                     std::string(divisor.name) + " legacy", identity);
+                     std::string(divisor.name) + " legacy");
         }
         auto reference = CudaDivisionCases::division(divisor, optimize, ScheduleMode::Baseline, true);
         arithmetic(reference.source, false, std::string(divisor.name) + " scalar reference");

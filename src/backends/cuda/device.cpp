@@ -2,6 +2,7 @@
 #include "backends/cuda/jit.hpp"
 #include "backends/cuda/runtime_internal.hpp"
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -69,7 +70,9 @@ struct ScopedDriverProbe::Impl {
 };
 namespace {
 thread_local ScopedDriverProbe *probe = nullptr;
+std::atomic<bool> poisoning{false};
 }
+void poison_allocations(bool on) noexcept { poisoning = on; }
 ScopedDriverProbe::ScopedDriverProbe() {
   if (probe) throw std::logic_error("cuda probe: nested scope");
   impl = std::make_unique<Impl>();
@@ -263,6 +266,13 @@ void DeviceAllocation::allocate(ContextOperation &operation, size_t bytes) {
   test::record_call(test::DriverCall::Allocate);
 #endif
   check(cuMemAlloc(&value, bytes), "cuMemAlloc", owner.get());
+#ifdef INTELLECT_CUDA_TEST_HOOKS
+  if (test::poisoning) {
+    check(cuMemsetD8(value, 0xde, bytes), "cuMemsetD8 poison", owner.get());
+    // Kernels run on non-blocking streams, which do not wait for the default stream.
+    check(stream_sync(nullptr), "cuStreamSynchronize poison", owner.get());
+  }
+#endif
 }
 CUresult DeviceAllocation::clear(ContextOperation &operation) noexcept {
   if (!value) return CUDA_SUCCESS;

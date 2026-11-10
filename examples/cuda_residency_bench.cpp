@@ -15,6 +15,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace {
 using Clock = std::chrono::steady_clock;
@@ -298,7 +299,7 @@ DeviceSetup setup(const CudaContext &context, const std::vector<Stage> &pipeline
         const auto &owners = pipeline[i].inputs;
         auto owner = std::find(owners.begin(), owners.end(), b.input);
         if (owner == owners.end()) throw std::runtime_error("unknown benchmark input owner");
-        const float *values = std::get<float *>((*owner)->data);
+        const float *values = std::as_const(**owner).values().data();
         start = Clock::now();
         d.external[i][input].upload(std::span<const float>(values, b.numel));
         d.upload_ms += elapsed(start);
@@ -574,7 +575,7 @@ int main(int argc, char **argv) {
             if (b.input) {
               auto owner = std::find(p.inputs.begin(), p.inputs.end(), b.input);
               if (owner == p.inputs.end()) throw std::runtime_error("unrecorded input");
-              const float *data = std::get<float *>((*owner)->data);
+              const float *data = std::as_const(**owner).values().data();
               plan << " input_fnv1a64=" << fingerprint(std::vector<float>(data, data + b.numel));
             }
             plan << '\n';
@@ -600,7 +601,7 @@ int main(int argc, char **argv) {
           device.external.front()[input++].download(values);
           download_ms += elapsed(start);
           start = Clock::now();
-          check(values, std::span<const float>(std::get<float *>(b.input->data), b.numel), "input unchanged");
+          check(values, b.input->values(), "input unchanged");
           compare_ms += elapsed(start);
         }
         setup_costs << work.numeric.name << ',' << policy << ',' << reference_ms << ',' << codegen_ms

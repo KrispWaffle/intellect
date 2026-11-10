@@ -374,7 +374,7 @@ int main(int argc, char **argv) try {
         wanted.push_back(inputs.back());
     }
     auto out = k.build(inputs);
-    auto upstream = inexact_values(static_cast<size_t>(out->numel), name_seed(k.name));
+    auto upstream = inexact_values(static_cast<size_t>(out->numel()), name_seed(k.name));
     auto grads = gradients(sum(out * tensor(out->shape, upstream)), wanted);
     std::printf("%s\n{\"name\": \"%s\", \"inputs\": [", c ? "," : "", k.name.c_str());
     for (size_t i = 0; i < k.inputs.size(); i++) {

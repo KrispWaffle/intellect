@@ -19,8 +19,7 @@ int main(int argc, char **argv) {
     // Use the GPU when CUDA is available, otherwise the CPU.
     auto device = CudaJitKernel::availability().available ? Device::cuda() : Device::cpu();
 
-    // (0.5 + 0.5) folds to 1, the multiply by one disappears and bias * 2
-    // becomes bias + bias: one rewrite step each.
+    // (0.5 + 0.5) folds to 1 in one rewrite step.
     {
       viz::Scope scope("rewrites");
       auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});

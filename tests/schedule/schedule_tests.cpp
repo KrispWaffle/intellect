@@ -131,6 +131,43 @@ static void structure() {
                                                            : "strict 16x16x16 matmul"),
           name + " tile reason");
   }
+  struct Batched { std::vector<int> a, b; int tile; };
+  for (const auto &[as, bs, tile] : std::vector<Batched>{
+           {{4, 256, 64}, {4, 64, 256}, 64}, {{4, 256, 63}, {4, 63, 256}, 0},
+           {{2, 64, 784}, {2, 784, 256}, 16}, {{4, 128, 64}, {4, 64, 128}, 0},
+           {{1024, 16, 64}, {1024, 64, 16}, 64}, {{2048, 15, 64}, {2048, 64, 16}, 0},
+           {{2048, 16, 64}, {2048, 64, 15}, 0}, {{64, 1, 512}, {512, 512}, 0},
+           {{256, 64}, {8, 64, 256}, 64}, {{2, 1, 128, 256}, {3, 256, 128}, 16}}) {
+    auto x = std::make_shared<Tensor>(as, std::vector<float>(checked_numel(as)));
+    auto y = std::make_shared<Tensor>(bs, std::vector<float>(checked_numel(bs)));
+    auto dims = [](const std::vector<int> &shape) {
+      std::string text;
+      for (int d : shape) text += (text.empty() ? "" : "x") + std::to_string(d);
+      return text;
+    };
+    const std::string name = dims(as) + " by " + dims(bs);
+    ComputationGraph g;
+    auto product = g.lower(matmul(x, y));
+    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
+      const auto plan = plan_stages(product, genType::CUDA, mode);
+      const auto &stage = plan.stages.back();
+      check(plan.stages.size() == 1 && stage.schedule.tile_m == tile && stage.schedule.tile_n == tile &&
+            stage.schedule.kind == (tile ? ScheduleKind::CudaMatmul : ScheduleKind::Scalar),
+            name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule"));
+      check(tile ? stage.reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
+                                                      : "strict 16x16x16 matmul")
+                 : stage.reason == "batched matmul below measured tile threshold",
+            name + " batched reason");
+    }
+    for (auto backend : {genType::C, genType::LLVM}) {
+      const auto plan = plan_stages(product, backend, ScheduleMode::Default);
+      check(plan.stages.back().schedule.kind == ScheduleKind::Scalar &&
+            plan.stages.back().reason == "CPU output blocks require ordinary 2D matmul",
+            name + " stays scalar on CPU");
+    }
+    check(plan_stages(product, genType::CUDA, ScheduleMode::Baseline).stages.back().schedule.kind ==
+              ScheduleKind::Scalar, name + " Baseline stays scalar");
+  }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
     check(plan.stages[0].schedule.kind == ScheduleKind::CpuOutputBlock &&
@@ -284,7 +321,7 @@ static void lowering_helpers() {
   auto copy = plan;
   copy.stages[0].reason = "different diagnostic only";
   matches(copy, lin);
-  std::get<float *>(a->data)[0] = 7.0f;
+  a->values()[0] = 7.0f;
   matches(plan, lin);
   for (size_t i = 0; i < plan.buffer_specs.size(); ++i) {
     auto bad = plan;
@@ -2049,6 +2086,31 @@ static void matmul_views() {
     check(forest.stages.size() == 3 - tile && program_copies == 1 - tile &&
           program_tiles == tile, "program plan tiles QK^T over K in place outside Baseline");
   }
+
+  // Four heads of width 64 at T = 256 reach the batched threshold, 2^24
+  // products, in both QK^T and PV. A CUDA tile reads each head view in place;
+  // other backends and Baseline copy them and stay scalar.
+  auto heads = [&](const std::shared_ptr<Tensor> &x) { return permute(reshape(x, {256, 4, 64}), {1, 0, 2}); };
+  auto xq = input({256, 256}), xk = input({256, 256}), xv = input({256, 256}), probs = input({4, 256, 256});
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA})
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      const std::string tag = std::to_string(int(backend)) + "/" + std::to_string(int(mode));
+      const bool tile = backend == genType::CUDA && mode != ScheduleMode::Baseline;
+      ComputationGraph graph;
+      // QK^T has 4 * 4 * 4 blocks of 64x64 and PV 4 * 4 * 1, so only QK^T
+      // takes the 64x64 tile.
+      for (const auto &[what, root, views, size] :
+           {std::tuple{"QK^T", matmul(heads(xq), transpose(heads(xk))), size_t(2), 64},
+            std::tuple{"PV", matmul(probs, heads(xv)), size_t(1), 16}}) {
+        auto plan = plan_stages(graph.lower(root), backend, mode);
+        const auto &stage = plan.stages.back();
+        check(tile ? plan.stages.size() == 1 && copies(plan) == 0 &&
+                         stage.read_buffers.size() == 2 && transposed_reads(plan, stage) == views &&
+                         stage.schedule.kind == ScheduleKind::CudaMatmul && stage.schedule.tile_m == size
+                   : copies(plan) == views && stage.schedule.kind == ScheduleKind::Scalar,
+              tag + " attention " + what + (tile ? " tiles its head views in place" : " copies its head views"));
+      }
+    }
 
   auto a = input({512, 512}), b = input({512, 512});
   ComputationGraph graph;

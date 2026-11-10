@@ -68,9 +68,13 @@ intellect_add_test(nn.resident_training TIMEOUT 300 LABELS nn jit residency
 intellect_add_test_program(intellect_optimizer_trajectory_tests STRICT_FP
     SOURCES optimizer_trajectory_tests.cpp)
 intellect_test_work_dir(optimizer_trajectory_work optimizer-trajectory-work)
+# CTest starts higher-COST tests first. Without cost data from an earlier run, as
+# in a fresh CI build, it would start this test, the longest in the CI codegen
+# group, late in registration order, and it would finish last.
 intellect_add_test(nn.optimizer_exact TIMEOUT 1200 LABELS nn jit residency
     COMMAND intellect_optimizer_trajectory_tests --work-root "${optimizer_trajectory_work}"
-        --cc "${INTELLECT_TEST_CC}")
+        --cc "${INTELLECT_TEST_CC}"
+    PROPERTIES COST 300)
 intellect_test_work_dir(pytorch_optimizers_work pytorch-optimizers-work)
 set(pytorch_optimizers "${CMAKE_CURRENT_SOURCE_DIR}/test_pytorch_optimizers.py"
     --exe "$<TARGET_FILE:intellect_optimizer_trajectory_tests>")

@@ -119,7 +119,11 @@ auto kernel = Kernel::compile(x * w + bias, options);
 
 The JIT creates temporary files under `.intellect-jit` in the current directory
 and cleans them up when the kernel is destroyed. Set `options.native.work_root`
-to use another writable directory. See the [execution reference](docs/api.md#execution)
+to use another writable directory. Built modules are cached in your user cache
+directory, such as `~/.cache/intellect/jit` on Linux, so building the same code
+again, in this process or a later one, copies the module instead of running
+the compiler. Set `options.native.compile_cache_directory` to move the cache or
+clear it to always compile. See the [execution reference](docs/api.md#execution)
 for input rebinding, output reuse, and compiler options.
 
 ## Run a matmul on the GPU
@@ -234,7 +238,7 @@ operations. The assembly backend cannot run `exp`, `log`, `tanh`, `erf`, `pow`,
 `sin` or `cos`, or the softmax and activation functions built on them, so train
 with C, LLVM or CUDA.
 
-Use `detach(x)` or `x->detach()` to keep forward values while stopping gradients
+Use `detach(x)` to keep forward values while stopping gradients
 through that expression. `nn::log_softmax` detaches its stabilizing max, keeping
 the forward result bit-identical while making the max-path gradient exactly 0
 and removing its tie-mask reduction and division from backward computation.

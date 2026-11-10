@@ -121,7 +121,9 @@ def must_tile(stage, policy):
     if policy == 'tile16':
         return True
     m, k, n = a[-2], a[-1], b[-1]
-    return len(a) == len(b) == 2 and m >= 16 and n >= 16 and k >= 128 and m * n * k >= 2 ** 27
+    if len(a) > 2 or len(b) > 2:
+        return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
+    return m >= 16 and n >= 16 and k >= 128 and m * n * k >= 2 ** 27
 
 
 def validate_plan(plan, policy, version=2):
@@ -477,9 +479,9 @@ def expected_cpu_checks(backends, suite, corpus=False):
         names = {f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
             'all', 'all_keepdims', 'last_negative', 'first', 'negative_pair',
             'middle_rank4', 'one_element', 'long_rows', 'specials', 'signed_zero_columns')}
-        names.update(('reduce_sugar_free', 'reduce_sugar_member'))
+        names.update(('reduce_sugar_free', 'reduce_sugar_keepdims'))
         names.update('matmul_' + suffix for suffix in (
-            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'member', 'no_fma', 'specials'))
+            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials'))
         # Every composed case except empty_stage_feeds_output has at least one
         # eligible stage (including reduce_feeds_matmul's reduction and the
         # batched_attention_like reduction, despite their ineligible matmuls).
@@ -798,7 +800,7 @@ class CpuArtifactTests(unittest.TestCase):
         for suite, count in (('smoke', 33), ('representative', 96)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 486)):
+                    for corpus, per_backend in ((False, count), (True, 480)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -1181,6 +1183,19 @@ class ScheduleArtifactTests(ArtifactTests):
                                      ('vector', 'tile16', tiled)):
             with self.subTest(name=name, policy=policy):
                 self.rejects('does not match its policy', change(name, policy))
+
+    def test_default_policy_tiles_batched_matmuls(self):
+        for a, b, out, tiled in (([4, 256, 64], [4, 64, 256], [4, 256, 256], True),
+                                 ([4, 256, 63], [4, 63, 256], [4, 256, 256], False),
+                                 ([64, 1, 512], [512, 512], [64, 1, 512], False),
+                                 ([2, 1, 128, 256], [3, 256, 128], [2, 3, 128, 128], True)):
+            stage = {'compute_op': 'MATMUL', 'lhs_shape': a, 'rhs_shape': b, 'output_shape': out}
+            self.assertEqual(must_tile(stage, 'default'), tiled, (a, b))
+        plan = schedule_plan('batched', 'default', [4, 256, 64], [4, 64, 256])
+        for item in (plan['stages'][0], plan['launches'][0]):
+            item.update(schedule='scalar', tile=[0, 0, 0])
+        with self.assertRaisesRegex(AssertionError, 'does not match its policy'):
+            validate_plan(plan, 'default')
 
     def test_fallback_and_fusion_reasons(self):
         self.rejects('without a recorded reason', lambda c, s, r, k:
@@ -2231,7 +2246,7 @@ def main():
                  for policy in POLICIES}
         assert any(len(p['launches']) > 1 for p in plans['baseline'])
         assert any(b['role'] == 'scratch' for p in plans['baseline'] for b in p['bindings'])
-        # Small and batched matmuls stay scalar by default but launch the forced tile.
+        # These small matmuls, batched ones included, stay scalar by default but launch the forced tile.
         assert not any(p['tiled_stages'] for p in plans['baseline'] + plans['default'])
         assert sum(p['tiled_stages'] for p in plans['tile16']) >= 4
         assert any(p['fused_stages'] for p in plans['default'])

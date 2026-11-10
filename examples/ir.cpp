@@ -1,6 +1,5 @@
 // Prints the internal graph and linearized instructions before and after
-// optimization. Constant folding removes the multiply by one, and bias * 2
-// becomes bias + bias. Matmul and reduction lower to loops and accumulators.
+// optimization. Matmul and reduction lower to loops and accumulators.
 // The last section selects the explicit CPU block and CUDA reduction schedules.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"

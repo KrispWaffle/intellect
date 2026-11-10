@@ -100,7 +100,8 @@ with status 1 if any attempted probe fails or none passes, and 0 otherwise.
 An unavailable optional backend alone does not fail the command. Both flags work
 before or after `devices` and apply only to this subject.
 Native probes use files in the system temporary directory and remove them after
-the check. CUDA probes may populate the driver cache.
+the check. They always run the compiler and never read or fill the JIT
+[module cache](api.md#module-cache). CUDA probes may populate the driver cache.
 
 Trace inspection accepts raw JSON or the self-contained HTML saved with
 **Download** or `VIZ_PATH`. It needs neither the original source nor a working
@@ -258,7 +259,15 @@ do not apply to `profile`.
 
 CSV columns are `kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source`.
 `kernel` rows summarize standalone calls; `stage` rows summarize native Program
-stages. `program` rows time the executor, and `resident` rows include uploads,
+stages. A Program stage's name, in the `kernel` column of `profile` and
+`inspect` and in `emit`, says what it computes:
+`<name>_stage_<k>_<op>_<shape>`. `<name>` is the program's kernel name,
+`kernel` by default, and `<k>` is the stage's index. `<op>` is its operation,
+such as `matmul`, `exp`, `permute`, or `copy`, with a reduction written as
+`reduce_sum`, `reduce_mean`, `reduce_max`, or `reduce_min`. `<shape>` is its
+output shape with dimensions joined by `x`, or `scalar`. For example,
+`kernel_stage_24_reduce_max_2x16x1` takes a maximum into a `[2,16,1]` output.
+`program` rows time the executor, and `resident` rows include uploads,
 execution, loss readback, and state commit. `function` rows cover a C or CUDA
 `jit()` call, including CUDA uploads and downloads. `step` rows cover an
 `Optimizer::compile` step call: uploads, execution, and downloads. C and CUDA
@@ -385,6 +394,11 @@ same manifest. Once the cache exceeds `INTELLECT_CACHE_MAX_MB` (default 2048;
 `0` turns the limit off), each new build also removes the least recently used
 programs. `intellect cache clean` removes every cached program; `--cache-dir DIR`
 selects the cache to clean. Programs that are running stay until a later run.
+
+The JIT's [module cache](api.md#module-cache) is the `jit` directory in the
+default cache directory, whatever `--cache-dir` says. `intellect list cache`
+does not show it and `intellect cache clean` leaves it; delete the directory to
+clear it.
 
 ### Checking the setup
 

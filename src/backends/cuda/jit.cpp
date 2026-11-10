@@ -122,12 +122,10 @@ namespace {
 [[noreturn]] void reject(const std::string &s) { throw std::invalid_argument("cuda jit: " + s); }
 [[noreturn]] void fail(const std::string &s) { throw std::runtime_error("cuda jit: " + s); }
 const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor> &t) {
-  if (!t || !std::holds_alternative<float *>(t->data)) reject("input must have array storage");
-  if (t->shape != b.shape || t->numel < 0 || static_cast<size_t>(t->numel) != b.numel ||
-      t->strides != contiguous_strides(b.shape)) reject("input shape, numel or contiguous strides changed");
-  auto p = std::get<float *>(t->data);
-  if (!p && b.numel) reject("input has no storage");
-  return p;
+  if (!t) reject("input must have array storage");
+  if (t->shape != b.shape) reject("input shape changed");
+  if (!t->has_storage()) reject("input has no storage");
+  return t->values().data();
 }
 const BufferBinding &input_binding(const std::vector<BufferBinding> &bindings, size_t i) {
   if (i >= bindings.size() || bindings[i].role != BufferRole::Input)

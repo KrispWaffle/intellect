@@ -88,11 +88,9 @@ int main() {
       for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
         GenerateOptions options{backend};
         options.schedule = schedule;
-        const std::string context = "division by one backend=" +
+        const std::string context = "backend=" +
             std::to_string(static_cast<int>(backend)) + " schedule=" +
             std::to_string(static_cast<int>(schedule));
-        within_budget(generate(matmul(input({2, 4}), input({4, 3})) / tensor(1.0f), options),
-                      {1, 0}, context);
         auto x = input({3, 1}), weights = input({3});
         auto mean_gradient = gradients(sum(mean(x, {1}) * weights), {x})[0];
         auto sum_gradient = gradients(sum(sum(x, {1}) * weights), {x})[0];

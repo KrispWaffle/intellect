@@ -1,11 +1,11 @@
-#include "cli/hash.hpp"
+#include "support/sha256.hpp"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
 #include <vector>
 
-namespace cli_hash {
+namespace sha256 {
 namespace {
 constexpr uint32_t rounds[64]{
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -97,4 +97,4 @@ std::string file(const std::filesystem::path &path) {
   if (in.bad()) throw std::runtime_error("cannot read " + path.string());
   return digest.hex();
 }
-} // namespace cli_hash
+} // namespace sha256

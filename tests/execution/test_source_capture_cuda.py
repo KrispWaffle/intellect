@@ -41,7 +41,9 @@ def main():
         assert "resident training ok" in emitted.stderr, emitted.stderr
         planned = int(re.search(r"planned stages (\d+)", emitted.stderr)[1])
         captured = re.findall(r"// Captured kernel \d+: (\w+)", emitted.stdout)
-        assert planned > 0 and captured == [f"kernel_stage_{i}" for i in range(planned)], emitted.stdout
+        assert planned > 0 and len(captured) == planned and all(
+            re.fullmatch(rf"kernel_stage_{i}_[a-z_]+_(scalar|\d+(x\d+)*)", name)
+            for i, name in enumerate(captured)), emitted.stdout
         assert "__global__" in emitted.stdout
         inspected = run("inspect", resident, "cuda")
         inventory = list(csv.DictReader(io.StringIO(inspected.stdout)))

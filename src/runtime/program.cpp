@@ -28,7 +28,8 @@ struct NativeProgram {
   std::vector<float *> borrowed_data;
 
   NativeProgram(const ProgramPlan &plan, const CompileOptions &options,
-                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs)
+                std::vector<std::pair<ValueId, ValueId>> swaps, InputStorage inputs,
+                std::uint64_t viz_id)
       : plan(plan), initialized(plan.values.size(), false), swaps(std::move(swaps)),
         borrowed(inputs == InputStorage::Borrowed), borrowed_data(plan.values.size(), nullptr) {
     if (borrowed && !this->swaps.empty())
@@ -61,7 +62,7 @@ struct NativeProgram {
           arguments[i][binding.argument_index] = buffer.empty() ? nullptr : buffer.data();
         }
     }
-    viz::Span span("compile", 0, "CPU");
+    viz::Span span("compile", viz_id, "CPU");
     module = std::make_unique<jit_detail::ProgramModule>(kernels, options.native);
   }
 
@@ -214,7 +215,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
     const auto &native = options.native;
     if (native.compiler != defaults.compiler || native.work_root != defaults.work_root ||
         native.compile_timeout != defaults.compile_timeout ||
-        native.keep_artifacts != defaults.keep_artifacts)
+        native.keep_artifacts != defaults.keep_artifacts ||
+        native.compile_cache_directory != defaults.compile_cache_directory)
       reject("native options require the CPU device");
     if (options.cuda.context && options.cuda.context->device() != device.ordinal())
       reject("CUDA context belongs to another device");
@@ -237,6 +239,7 @@ struct ProgramExecutor::Impl {
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
   std::uint64_t first_id = 0, last_id = 0;
+  std::uint64_t viz_id = 0;
   // The timeline row Kernel uses for this device.
   std::string lane;
 };
@@ -250,10 +253,12 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
   if (inputs == InputStorage::Borrowed && generated.backend != genType::C)
     reject("borrowed inputs require the CPU");
   impl->plan = std::move(plan);
+  impl->viz_id = viz::program(impl->plan, generated);
   const auto before = source_capture::last_id;
   if (generated.backend == genType::C) {
     validate_program(impl->plan);
-    impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps), inputs);
+    impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps),
+                                                   inputs, impl->viz_id);
   } else {
     CudaJitOptions cuda;
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
@@ -264,7 +269,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
     impl->lane = "CUDA device " + std::to_string(cuda.device);
-    viz::Span span("compile", 0, impl->lane);
+    viz::Span span("compile", impl->viz_id, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(
         impl->plan, cuda, std::move(swaps));
   }
@@ -320,7 +325,7 @@ void ProgramExecutor::run() {
   auto &self = checked();
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   if (self.native) return self.native->run();
-  viz::Span span("run", 0, self.lane);
+  viz::Span span("run", self.viz_id, self.lane);
   self.cuda->run();
   if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
 }

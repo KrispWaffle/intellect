@@ -544,8 +544,8 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
           case_input = true;
         }
       if (!case_input) {
-        const float *data = std::get<float *>(binding.input->data);
-        values.assign(data, data + binding.numel);
+        const auto data = binding.input->values();
+        values.assign(data.begin(), data.end());
       }
       bit = "i" + std::to_string(i);
       b << "    static const uint32_t " << bit << "[] = " << hex_list(values) << ";\n";
@@ -742,8 +742,7 @@ static void test_binding_ownership() {
   check(!weak_a.expired(), "ownership: binding keeps its input Tensor alive");
   check(weak_out.expired(), "ownership: output expression is not retained");
   if (!k.bindings.empty() && k.bindings[0].input) {
-    auto data = std::get<float *>(k.bindings[0].input->data);
-    check(data && data[2] == 3.5f, "ownership: input data readable");
+    check(k.bindings[0].input->values()[2] == 3.5f, "ownership: input data readable");
   }
   k = GeneratedKernel{};
   check(weak_a.expired(), "ownership: input released with the kernel "
@@ -997,11 +996,10 @@ static void test_unsupported_tensor_graphs() {
       "graph: ARRAY whose shape no longer matches its data");
   expect_throw(
       [] {
-        auto a = tensor({2, 2}, {1, 2, 3, 4});
-        a->strides = {1, 2};
+        auto a = std::make_shared<Tensor>(Op::ARRAY, std::vector<int>{2, 2});
         generate(a + a);
       },
-      "graph: non-contiguous ARRAY strides");
+      "graph: ARRAY placeholder without storage");
   expect_throw(
       [] {
         auto a = tensor({2}, {1, 2});
@@ -1375,7 +1373,7 @@ static void test_lowering_lifetime() {
     auto s = tensor(3.0f);
     auto first = cg.lower(s);
     check(std::get<float>(first->arg) == 3.0f, "lifetime: lowered constant");
-    s->data = 4.0f;
+    s->const_value = 4.0f;
     cg.clear();
     auto fresh = cg.lower(s);
     check(std::holds_alternative<float>(fresh->arg) &&
@@ -1396,7 +1394,7 @@ static void test_lowering_lifetime() {
     auto c = tensor(3.0f);
     auto out = a * c;
     auto before = generate(out).source;
-    c->data = 5.0f;
+    c->const_value = 5.0f;
     auto after = generate(out).source;
     check(before != after, "lifetime: generate sees mutated constants");
   }
@@ -1498,10 +1496,10 @@ static std::string capture_render(const TensorPtr &t, genType backend) {
 
 static void test_render_compat() {
   auto a = tensor({3}, {1, 2, 3});
-  auto out = a * tensor(1.0f);
+  auto out = a * (tensor(1.0f) + tensor(1.0f));
   auto opt = generate(out).source;
   auto noopt = generate(out, options_for(genType::C, "kernel", false)).source;
-  check(opt != noopt, "render: optimization changes a*1 (test is meaningful)");
+  check(opt != noopt, "render: optimization folds 1 + 1 (test is meaningful)");
 
   set_noopt(nullptr);
   check(capture_render(out, genType::C) == opt, "render: prints generate() source");
@@ -1585,8 +1583,8 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     written.emplace_back(n, spec.role == BufferRole::Input);
     if (spec.role == BufferRole::Input && n) {
       auto t = spec.source->tensor;
-      auto data = std::get<float *>(t->data);
-      std::copy(data, data+n, buffers.back().begin());
+      const auto data = t->values();
+      std::copy(data.begin(), data.end(), buffers.back().begin());
     }
   }
   if (buffers.empty()) throw std::runtime_error("interpret: descriptors required");
@@ -1853,7 +1851,7 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking fails here. Update the counts when the corpus changes. Default
   // fuses some stages, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1128 : 1328;
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1124 : 1324;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }

@@ -180,7 +180,7 @@ std::int64_t parameter_count(const std::vector<TensorPtr> &parameters) {
     if (!parameter)
       throw std::invalid_argument("parameter_count: parameter is null");
     if (seen.insert(parameter.get()).second)
-      count += parameter->numel;
+      count += parameter->numel();
   }
   return count;
 }
@@ -236,7 +236,7 @@ void Batches::next() {
 
 void gradcheck(const TensorPtr &loss, const std::vector<TensorPtr> &inputs,
                const CompileOptions &options, float step, float tolerance) {
-  if (!loss || loss->numel != 1)
+  if (!loss || loss->numel() != 1)
     throw std::invalid_argument("gradcheck: loss must have one element");
   for (const auto &input : inputs)
     if (!input || input->op != Op::ARRAY)
@@ -351,7 +351,7 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
   // whose range overflows is not shifted, since x - max would overflow too. max
   // rejects an empty row, and an empty x needs no shift.
   TensorPtr shifted = x;
-  if (x->numel != 0) {
+  if (x->numel() != 0) {
     const auto top = detach(max(x, axes, true));
     const auto finite_range =
         less(top - detach(min(x, axes, true)), tensor(std::numeric_limits<float>::infinity()));
@@ -1172,17 +1172,11 @@ static std::vector<TensorPtr> arrays(std::vector<TensorPtr> pending) {
   return found;
 }
 
-std::span<float> detail::host_storage(const Tensor &array, const std::vector<int> &shape) {
-  const int count = checked_numel(shape);
-  if (array.op != Op::ARRAY || array.shape != shape || array.numel != count ||
-      array.strides != contiguous_strides(shape) ||
-      !std::holds_alternative<float *>(array.data))
+void detail::check_storage(const Tensor &array, const std::vector<int> &shape) {
+  if (array.op != Op::ARRAY || array.shape != shape)
     throw std::invalid_argument("Optimizer: array storage changed after compile");
-  float *data = std::get<float *>(array.data);
-  if (!data && count)
+  if (!array.has_storage())
     throw std::invalid_argument("Optimizer: array has no storage");
-  ++array.version;
-  return {data, static_cast<size_t>(count)};
 }
 
 bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
@@ -1195,8 +1189,8 @@ bool detail::overlaps(std::span<const float> a, std::span<const float> b) {
 }
 
 struct TrainStep::Impl {
-  struct Array {
-    std::shared_ptr<const Tensor> tensor;
+  template <class T> struct Array {
+    std::shared_ptr<T> tensor;
     std::vector<int> shape;
   };
   using Spans = std::span<const std::span<float>>;
@@ -1205,7 +1199,7 @@ struct TrainStep::Impl {
   struct Function {
     CompiledFunction function;
     TensorPtr loss = zeros({});
-    float run(Spans, Spans) {
+    float run(Spans) {
       function.call_into({}, {loss});
       return loss->values()[0];
     }
@@ -1218,7 +1212,7 @@ struct TrainStep::Impl {
     std::vector<Kernel> updates;
     // Each new value, held until every update kernel has read the old state.
     std::vector<std::vector<float>> next;
-    float run(Spans, Spans destinations) {
+    float run(Spans destinations) {
       const float value = loss.run().at(0);
       for (auto &[buffer, kernel] : materialized)
         kernel.run_into(buffer->values());
@@ -1231,9 +1225,9 @@ struct TrainStep::Impl {
   };
   std::shared_ptr<detail::StepState> state;
   // Every ARRAY the step reads: the function's, or every kernel's.
-  std::vector<Array> reads;
+  std::vector<Array<const Tensor>> reads;
   // Every ARRAY it writes, in recipe order.
-  std::vector<Array> targets;
+  std::vector<Array<Tensor>> targets;
   std::variant<Function, Kernels> executor;
   std::vector<TensorPtr> resampled;
   // The captured IDs of the step's kernels or stages, for its profile row.
@@ -1253,27 +1247,32 @@ float TrainStep::operator()() {
   // Before PendingUpdate exists: a nested call from a hook must not roll back
   // the outer call's pending update.
   state->check();
-  auto storage = [](const auto &arrays) {
-    std::vector<std::span<float>> spans;
-    spans.reserve(arrays.size());
-    for (const auto &array : arrays)
-      spans.push_back(detail::host_storage(*array.tensor, array.shape));
-    return spans;
+  auto check = [&] {
+    for (const auto &array : reads)
+      detail::check_storage(*array.tensor, array.shape);
+    for (const auto &array : targets)
+      detail::check_storage(*array.tensor, array.shape);
   };
   // Checked before prepare(), so a step rejected for a changed array has not
   // run before_update(), and again after it, because a hook may change any.
-  storage(reads);
-  storage(targets);
+  check();
   PendingUpdate pending{*state};
   state->prepare();
   // After before_update() and before anything runs, so the whole call reads
   // one fresh draw, which the arrays keep afterwards.
   for (const auto &array : resampled)
     array->resample(array->values());
-  const auto inputs = storage(reads), destinations = storage(targets);
+  check();
+  // Optimizer state writes step inputs, such as Adam's bias corrections,
+  // through pointers kept from values(), so every read counts as changed.
+  for (const auto &array : reads)
+    ++array.tensor->version;
+  std::vector<std::span<float>> destinations;
+  for (const auto &array : targets)
+    destinations.push_back(array.tensor->values());
   const float loss = [&] {
     source_capture::Profile profile(source_capture::Kind::Step, first_id, last_id);
-    return std::visit([&](auto &compiled) { return compiled.run(inputs, destinations); }, executor);
+    return std::visit([&](auto &compiled) { return compiled.run(destinations); }, executor);
   }();
   state->commit();
   return loss;
@@ -1408,7 +1407,8 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
   // Programs run only C stages on the CPU and CUDA stages on a GPU.
   const bool program = cpu ? backend == Backend::C : backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
-  std::vector<Impl::Array> reads, targets;
+  std::vector<Impl::Array<const Tensor>> reads;
+  std::vector<Impl::Array<Tensor>> targets;
   std::unordered_set<const Tensor *> seen;
   auto compile = [&](const TensorPtr &output, const std::string &label) {
     viz::Scope scope(label);
@@ -1445,7 +1445,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
     }
     for (size_t i = 0; i < recipe.updates.size(); ++i) {
       kernels.updates.push_back(compile(recipe.updates[i].value, recipe.update_labels[i]));
-      kernels.next.emplace_back(recipe.updates[i].target->numel);
+      kernels.next.emplace_back(recipe.updates[i].target->numel());
     }
     return kernels;
   }();

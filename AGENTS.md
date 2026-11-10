@@ -1,6 +1,6 @@
 # Working on intellect
 
-intellect is a small C++20 tensor compiler with native execution, optional CUDA,
+intellect is a C++20 tensor compiler with native execution, optional CUDA,
 reverse-mode gradients, and C, LLVM IR, x86-64 assembly, and CUDA source generation.
 
 ## Engineering defaults
@@ -74,9 +74,23 @@ ctest --preset debug --parallel 4
 - Requirements: CMake 3.21+, a C++20 compiler, Python 3.9+, and GCC or clang
   for generated-code tests and native JIT execution. MSVC can build the library,
   but does not replace that runtime compiler. Clang 15+ enables LLVM tests.
-- While iterating, select the affected CTest labels, for example
-  `ctest --preset debug -L schedule --output-on-failure`. Use `-N` to list tests.
-  Broaden coverage for shared graph, numerical, codegen, or runtime changes.
+- While iterating, select the affected CTest labels and leave the GPU out, for
+  example `ctest --preset debug -L schedule -LE hardware --output-on-failure`.
+  Use `-N` to list tests. Broaden coverage for shared graph, numerical, codegen,
+  or runtime changes.
+- Run the full suite once per pull request, on its final head. Don't run it for
+  a baseline on main, for each commit, or again after a rebase or review fix
+  that the affected labels cover. In a stack, run it on the top branch only.
+- Run `hardware` tests only when the change touches a CUDA path, and in the
+  final full run. Run one GPU job at a time on a machine: the GPU lock holds
+  within one `ctest` run, so two worktrees running these tests at once slow
+  each other and can hit the test timeouts.
+- Benchmark only while nothing else is building, testing, or using the GPU on
+  the machine, and fix the number of rounds before starting. If the machine
+  stays busy, report the number as unmeasured instead of adding rounds.
+- Give every background test or benchmark command a `timeout`, and wait for it
+  to finish instead of polling its log in a `sleep` loop. A command that runs
+  well past its expected time is hung, so check it.
 - Register tests in their area's `CMakeLists.txt` using `cmake/Testing.cmake`
   helpers. Preserve fixtures, timeouts, suite labels, and per-configuration
   artifact directories. Follow the area's existing assertion conventions.

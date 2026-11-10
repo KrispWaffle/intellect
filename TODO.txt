@@ -1,8 +1,6 @@
-
-
-3. [ ] Create test suite and add perf comparisons
+3. [x] Create test suite and add perf comparisons (PyTorch comparisons merged in PR #20; adaptive repetitions and A/A diagnostics in PR #22)
     - [x] Validate expected CPU benchmark correctness coverage (implemented, tested and reviewed; PR #9, merged: https://github.com/KrispWaffle/intellect/pull/9)
-    - [ ] Fix example.function_jit.cuda test invocation when CUDA tests are required: the runner passes --require, which function_jit does not accept (PR #11 validation; direct example run and execution.cuda passed)
+    - [x] Fix example.function_jit.cuda test invocation when CUDA tests are required: function_jit now accepts --require (ba8fccc, merged in PR #14)
 4. [x] Add function-level JIT capture and replay, like JAX/tinygrad (implemented and merged; PR #11: https://github.com/KrispWaffle/intellect/pull/11)
     - [x] Wrap a function, capture its tensor operations/kernel sequence, and cache the compiled execution plan
     - [x] Replay with new input values without rebuilding the graph or recompiling; specialize/recompile when input shapes change
@@ -34,14 +32,14 @@
 9. [ ] Improve CUDA codegen quality
     - Default's strict full sum dominated the loss (1.646 of ~1.72 ms at N=512); the loss now sums rows first (item 8), so it adds N terms. Staged loads for other one-output strict sums: PR #68
     - [x] Mark input-only buffers const __restrict__ (keep aliased scratch unrestricted) (implemented, tested and reviewed; PR #10, merged: https://github.com/KrispWaffle/intellect/pull/10)
-    - Decide an FMA policy: strict __fmul_rn/__fadd_rn blocks contraction, while errors sit ~1000x under the 2e-4 tolerance
+    - Decide an FMA policy (PR #23 kept strict __fmul_rn/__fadd_rn and --fmad=false in every mode; any FMA must be a separate explicit opt-in): strict __fmul_rn/__fadd_rn blocks contraction, while errors sit ~1000x under the 2e-4 tolerance
         - JAX/XLA, torch.compile and tinygrad let fused kernels change rounding (FMA, reassociation, TF32/bf16 Tensor Cores); intellect forbids this outside Fast's tree sum/mean
         - Option: opt-in relaxed mode (e.g. extend Fast) allowing FMA first, then split-K/Tensor Cores; Baseline/Default stay bit-exact
         - Contract change: docs say no mode enables FMA or fast math (api.md, cuda.md, performance.md, resident-training.md); update docs and AGENTS.md together
         - Testing: FMA gives different (usually more accurate) bits, so relaxed paths need FMA-matched host references or tolerances
         - Measure the matmul-heavy gain (1024^3, transformer) before deciding; overhead-bound small workloads will not show it
     - [x] Matmul register blocking (several outputs per thread); done as item 20 (PR #86)
-    - Replace division by constants with multiplication where exact (e.g. powers of two in mean)
+    - [x] Replace division by constants with multiplication where exact: CUDA powers of two (merged in PR #23; tests in PR #24). C/LLVM paths still divide
 10. [x] Make kernel_analysis results trustworthy (implemented, tested and merged; PR #12: https://github.com/KrispWaffle/intellect/pull/12)
     - N=32 is launch-bound (~5 us/launch); identical Baseline/Default source differs by up to 45% in timing, so differences are noise
     - [x] Default to a larger size and more samples (N=256, 100 samples); warn below that
@@ -58,7 +56,7 @@
     - [x] Validate merged implementation: PR head ba8fccc and integration with main 5b20b2c each passed CPU 69/74 (5 expected CUDA-disabled skips) and selected CUDA 23/23; merge tree e0a11b8654d6e292ae871509d48424d64c3b6e1f exactly matches the tested integration. Fresh evidence: .enma/cpu-output-reuse/validation-ba8fccc/RESULTS.txt. Historical f260bac benchmarks and limitations: .enma/cpu-output-reuse/FULL-TODO11-RESULTS.txt; no new-head performance claim.
     - Support limits: fixed graphs/shapes and non-concurrent calls; explicit host upload/readback; resident custom optimizers, LLVM/assembly and CUDA autotuning are unsupported. Default/Fast support is implemented in the #7 follow-up branch; Baseline remains the default. Existing Optimizer::compile and Tensor::values behavior is preserved; see docs/resident-training.md.
 12. Add missing tensor ops
-    - detach/stop_gradient (log_softmax's max gradient is mathematically zero but still builds a tie mask, sum and divide in backward)
+    - [x] detach/stop_gradient; log_softmax no longer builds max-path gradients (merged in PR #18)
     - Indexing: gather/index_select (real embedding lookup instead of one-hot matmul), slice, concat/stack, split, pad, where, scatter
     - Math: pow, abs, tanh, sigmoid, sin/cos, clamp, softmax, logsumexp, argmax, cumsum
     - Constructors: ones, full, arange, eye, randn/normal
@@ -76,7 +74,7 @@
     - [x] nn::Reduction (Mean/Sum/None) on every loss; ignore_index on nll_loss and sparse_categorical_crossentropy (default none, not PyTorch's -100)
     - [x] A label that is not an integer in [0, C) makes its row NaN. A gather of a zero table checks each label: CUDA Default loss N=512 26.6 -> 29.0 us and one more launch; a per-row match count cost 31.7 us (RTX 3060 Ti)
 15. Expand optimizers
-    - Learning rate is baked in as a constant (tensor(lr)), so changing it recompiles; make it a runtime input like Adam's corrections
+    - [x] Make SGD and Adam learning rates runtime inputs (merged in PR #17; transfer-count test fix in PR #21)
     - LR schedulers: warmup, cosine, step
     - SGD momentum/Nesterov/weight decay, AdamW, RMSprop
     - Global-norm gradient clipping, gradient accumulation, per-parameter-group learning rates
@@ -93,30 +91,26 @@
     - GPUOcelot: https://github.com/tinygrad/gpuocelot
     - Resolve runtime integration: Intellect directly calls NVIDIA's driver API for contexts, memory, streams, and launches; tinygrad's Python mock cannot plug directly into our C++ runtime
     - Start with a standalone kernel-test harness; testing the full execution path requires more driver integration
-18. CUDA reduction launch layout by shape (Default mode); after #19 merges
-    - schedule.cpp:330 gives every reduction one layout; strict sum/mean with suffix-contiguous input and <=1024 outputs -> output_block=32, chunk=0
-    - 1024^2 suffix-sum 0.163 ms -> 0.040 ms GPU time; kernel source byte-identical so bitwise contract holds (performance.md:892-893)
-    - Needs a guard test at 257x513 where staging wins; share the layout decision with #19's fusion cost check
-19. CPU matmul output blocking in Default (design call first)
-    - CPU 1024^3 is 145x slower than PyTorch (PR #20) vs 6.1x on CUDA
-    - Sub-question: can the C path drop volatile given -ffp-contract=off (jit.cpp:813/903)?
+18. [x] CUDA reduction launch layout by shape (Default mode) (merged in PR #26; scalar32 for strict sum/mean up to 65,536 contiguous / 4,096 strided outputs)
+19. [x] CPU matmul output blocking in Default (merged in PR #25; per-backend C/LLVM block4/block8 thresholds, bias emitted separately when blocked)
+    - [ ] Open: can the C path drop volatile (src/render/cstyle.cpp:200, :355) given -ffp-contract=off (src/runtime/jit.cpp:816, :916)?
 20. [x] CUDA per-thread register tiles for matmul (implemented, tested and reviewed; PR #86: https://github.com/KrispWaffle/intellect/pull/86)
     - Bit-exact 64x64 tile with 4x4 outputs per thread, picked from 32 output tiles; RTX 5070 1024^3 0.81 -> 0.29 ms, 2048^3 6.38 -> 2.02 ms
 21. [x] Matmul epilogues beyond bias, e.g. relu(matmul+bias) (#20)
     - One legality rule (legal_epilogues) for selection and validation; the CUDA tile and C/LLVM blocks finish each output with the stage's scalar store steps. Attention's /sqrt(d) + mask now fuses into QK^T
-22. Unified intellect CLI and task runner (in order)
-    1. Replace src/main.cpp's flat flag parser with intellect run|emit|bench|list.
+22. Unified intellect CLI and task runner (steps 1-4 merged in PRs #27, #28, #29; step 5 remains)
+    1. [x] Replace src/main.cpp's flat flag parser with intellect run|emit|bench|list.
        intellect <target> dispatches existing files by extension, then subcommands,
        then built-in tasks; intellect flags before the target, remaining args passed through
-    2. intellect kernel.cpp compiles with build-generated intellect.toml (cxx, compiler
+    2. [x] intellect kernel.cpp compiles with build-generated intellect.toml (cxx, compiler
        id checked at startup, flags, include and link inputs via file(GENERATE), plus
        JIT cc/clang); cache by source+config+version hash with -MMD header deps, then
        run. GCC/Clang first
-    3. Files defining TensorPtr intellect_kernel() link a built-in driver so
+    3. [x] Files defining TensorPtr intellect_kernel() link a built-in driver so
        run/emit/bench --device work on user kernels; files with main run as programs
-    4. MSVC: cl.exe needs the Developer Prompt env (INCLUDE/LIB); compile through
+    4. [x] MSVC: cl.exe needs the Developer Prompt env (INCLUDE/LIB); compile through
        recorded vcvarsall.bat
-    5. Built-in tasks: compile example sources into the binary with
+    5. [ ] Built-in tasks: compile example sources into the binary with
        COMPILE_DEFINITIONS main=intellect_task_<name> and an explicit src/tasks.cpp
        table (no self-registering globals); handle non-static name clashes and
        per-file strict-FP/CUDA flags; merge benchmarks into intellect bench <name>;
@@ -137,6 +131,7 @@
     - Generated-code compilation dominates: C tests compile 1374 separate kernel files, and schedule.c repeats with 1306; Clang backend tests hit the 300-second timeout in the inspected run
     - Batch generated C kernels into fewer compilation units to reduce compiler startup and per-file overhead; evaluate LLVM and assembly compilation separately
     - Add compiler caching for library builds and generated-code compilation while continuing to execute numerical checks
+    - [ ] main is red (run 41515086811, 2026-11-02): tools.suite_policy rejects execution.list_devices (intellect_gpu lock without the hardware label; must skip with 77 when no GPU); c and schedule.c time out at 300 s on clang-18-release and ASan/UBSan
     - Evaluate sharding slow backend tests across jobs after accounting for repeated build/setup costs; the four test groups currently run sequentially within each compiler job
     - Measure before/after GitHub job and test-group times across GCC Debug, Clang Release and ASan/UBSan; preserve coverage and fix the bottleneck before increasing timeouts
     - Evidence: https://github.com/KrispWaffle/intellect/actions/runs/41508382853 (2026-11-02; failed run, including compilation timeouts)

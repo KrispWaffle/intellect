@@ -931,15 +931,23 @@ bool transposed_view(const IOpPtr &operand) {
 // with QK^T tiled over K in place than with a copy of K^T and a scalar QK^T.
 // Outputs with fewer rows or columns, and K beyond N, are unmeasured, so a
 // matmul reading a transposed view below this extent keeps the size threshold.
-constexpr int cuda_transposed_tile_min_extent = 32;
+constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 
 // On an RTX 5070 (48 SMs), the 64x64 register tile ran 0.82-0.89x the speed of
 // the 16x16 tile with 6-16 of its blocks, 1.24-1.36x with 24-25, 1.4-1.8x with
 // 32-49 and 2-3x with 100 or more. Fewer blocks leave SMs idle.
 constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
 
-StageSchedule cuda_tile(int m, int n, std::string &reason, const std::string &suffix) {
-  const std::uint64_t blocks = ((std::uint64_t(m) + 63) / 64) * ((std::uint64_t(n) + 63) / 64);
+// In a 283-shape RTX 5070 sweep, batched matmuls from batches * M * N * K =
+// 2^24 ran at least 5% faster tiled than scalar in every sample but one that
+// other GPU work disturbed, and attention at T >= 512 1.7-5x. Below it, a tile
+// could win in one run and lose in the next. Outputs of one row ran about 3x
+// slower on either tile, hence the 16-row and 16-column floor.
+constexpr std::uint64_t cuda_batched_tile_min_products = std::uint64_t(1) << 24;
+
+StageSchedule cuda_tile(std::uint64_t batches, std::uint64_t m, std::uint64_t n,
+                        std::string &reason, const std::string &suffix) {
+  const std::uint64_t blocks = batches * ((m + 63) / 64) * ((n + 63) / 64);
   if (blocks >= cuda_register_tile_min_blocks) {
     reason = "strict 64x64x16 register-tiled matmul" + suffix;
     return {ScheduleKind::CudaMatmul, 64, 64, 16};
@@ -990,11 +998,18 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "empty output or zero K";
     return {};
   }
+  const std::uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
   if (a.size() != 2 || b.size() != 2) {
-    reason = backend == genType::CUDA
-                 ? "batched matmul awaits measured tile crossover"
-                 : "CPU output blocks require ordinary 2D matmul";
-    return {};
+    if (backend != genType::CUDA) {
+      reason = "CPU output blocks require ordinary 2D matmul";
+      return {};
+    }
+    const std::uint64_t outputs = checked_numel(stage.compute->shape);
+    if (m < 16 || n < 16 || outputs * k < cuda_batched_tile_min_products) {
+      reason = "batched matmul below measured tile threshold";
+      return {};
+    }
+    return cuda_tile(outputs / (m * n), m, n, reason, "");
   }
   if (backend == genType::C || backend == genType::LLVM) {
     if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
@@ -1004,27 +1019,24 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend,
     reason = "matmul below CPU block thresholds";
     return {};
   }
-  if (transposed && a[0] >= cuda_transposed_tile_min_extent &&
-      b[1] >= cuda_transposed_tile_min_extent)
-    return cuda_tile(a[0], b[1], reason, " reads a transposed operand in place");
-  std::uint64_t products = std::uint64_t(a[a.size() - 2]) *
-                           std::uint64_t(b.back()) * std::uint64_t(a.back());
-  if (a[a.size() - 2] < 16 || b.back() < 16 || a.back() < 128 ||
-      products < (std::uint64_t(1) << 27)) {
+  if (transposed && m >= cuda_transposed_tile_min_extent && n >= cuda_transposed_tile_min_extent)
+    return cuda_tile(1, m, n, reason, " reads a transposed operand in place");
+  if (m < 16 || n < 16 || k < 128 || m * n * k < (std::uint64_t(1) << 27)) {
     reason = "matmul below measured conservative tile threshold";
     return {};
   }
-  return cuda_tile(a[0], b[1], reason, "");
+  return cuda_tile(1, m, n, reason, "");
 }
 
 // Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
 // loads a transposed operand coalesced, reads a transposed view in place. A
 // view stays in place only where select_schedule tiles its matmul: an ordinary
 // 2D CUDA matmul of at least cuda_transposed_tile_min_extent output rows and
-// columns, which saves the copy's launch, or one above the size threshold.
-// Batched matmuls and tiles over a copy are unmeasured below the size
-// threshold, so they keep it. An LLVM output-block matmul with a transposed
-// left operand measured 26-42% slower than copying it first at n=512-1024.
+// columns, which saves the copy's launch, or a 2D or batched matmul above its
+// size threshold. Batched in-place tiles and tiles over a copy are unmeasured
+// below that threshold, so they keep it. An LLVM output-block matmul with a
+// transposed left operand measured 26-42% slower than copying it first at
+// n=512-1024.
 // Baseline never tiles, so its plans stay the same on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);

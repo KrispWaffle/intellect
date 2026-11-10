@@ -20,7 +20,7 @@ bool leaf(const IOp &node) {
 
 // Ordinary input binding metadata, without allocating host array storage.
 // Only program executors may use these leaves: their bindings are redirected
-// to produced ValueIds rather than read through Tensor::data.
+// to produced ValueIds rather than read through Tensor::values().
 IOpPtr materialization(const std::vector<int> &shape) {
   auto placeholder = std::make_shared<Tensor>(Op::ARRAY, shape);
   auto array = std::make_shared<IOp>();
@@ -68,7 +68,28 @@ IOpPtr cut_stage(const IOpPtr &root,
   }
   return cloned.at(root.get());
 }
+
+std::string program_stage_name(const std::string &prefix, size_t k,
+                               const KernelPlan &local) {
+  if (local.stages.size() != 1)
+    throw std::logic_error("program partition did not produce one ordinary stage");
+  return stage_name(prefix, k) + '_' + stage_summary(local.stages[0]);
+}
 } // namespace
+
+std::string stage_summary(const StagePlan &stage) {
+  const IOp &node = stage.compute ? *stage.compute : *stage.value;
+  std::string what = node.op == Op::REDUCE ? "reduce_" + reduce_kind_to_str(node.reduction.kind)
+                     : node.op == Op::ARRAY ? "copy"
+                                            : op_to_str(node.op);
+  // std::tolower follows the C locale, which can map 'I' outside ASCII.
+  for (char &c : what)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  std::string shape;
+  for (int dim : stage.value->shape)
+    shape += (shape.empty() ? "" : "x") + std::to_string(dim);
+  return what + '_' + (shape.empty() ? "scalar" : shape);
+}
 
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options) {
@@ -113,10 +134,9 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   for (const auto &root : stages) {
     auto cut = cut_stage(root, materialized);
     auto local = plan_stages(cut, options.backend, options.schedule);
-    if (local.stages.size() != 1)
-      throw std::logic_error("program partition did not produce one ordinary stage");
     GenerateOptions stage_options = options;
-    stage_options.kernel_name = stage_name(options.kernel_name, result.stages.size());
+    stage_options.kernel_name =
+        program_stage_name(options.kernel_name, result.stages.size(), local);
     auto kernel = kernel_detail::render_plan(std::move(local), stage_options);
     const ValueId destination = result.values.size();
     result.values.push_back({root->shape, {}});
@@ -146,10 +166,9 @@ void validate_program(const ProgramPlan &plan) {
   std::unordered_set<const Tensor *> inputs;
   for (ValueId id = 0; id < plan.values.size(); ++id) {
     const auto &value = plan.values[id];
-    const auto numel = checked_numel(value.shape);
+    checked_numel(value.shape);
     if (value.input) {
-      if (value.input->op != Op::ARRAY || value.input->shape != value.shape ||
-          value.input->numel != numel)
+      if (value.input->op != Op::ARRAY || value.input->shape != value.shape)
         invalid("external value metadata does not match its ARRAY");
       if (!inputs.insert(value.input.get()).second)
         invalid("external ARRAY appears in more than one value");
@@ -189,8 +208,7 @@ void validate_program(const ProgramPlan &plan) {
         invalid("stage maps to an absent or incompatible global value");
       if (binding.role == BufferRole::Input) {
         if (!binding.input || binding.input != spec.source->tensor ||
-            binding.input->op != Op::ARRAY || binding.input->shape != binding.shape ||
-            binding.input->numel != static_cast<int>(binding.numel))
+            binding.input->op != Op::ARRAY || binding.input->shape != binding.shape)
           invalid("stage input lost its ordinary ARRAY binding");
         if (!available[id])
           invalid("stage reads a value before its producer");
@@ -233,9 +251,10 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   auto placeholder = materialization(plan.values[source].shape);
   if (plan.values[source].input)
     placeholder->tensor = plan.values[source].input;
-  GenerateOptions stage_options = options;
-  stage_options.kernel_name = stage_name(options.kernel_name, plan.stages.size());
   auto local = plan_stages(placeholder, options.backend, options.schedule);
+  GenerateOptions stage_options = options;
+  stage_options.kernel_name =
+      program_stage_name(options.kernel_name, plan.stages.size(), local);
   ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)

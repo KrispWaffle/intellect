@@ -111,10 +111,10 @@ static void semantics() {
   a.plan.root->reduction.axes.assign(100000,99);
   check(k.bytes == key(a).bytes,"transient ids and unused Args/reasons excluded");
   auto mutable_input = std::const_pointer_cast<Tensor>(a.bindings[0].input);
-  auto input_shape = mutable_input->shape; auto input_data = mutable_input->data;
-  mutable_input->shape = {-1}; mutable_input->data = static_cast<float *>(nullptr);
+  auto input_shape = mutable_input->shape;
+  mutable_input->shape = {-1};
   check(k.bytes == key(a).bytes,"frozen semantics never inspect mutable Tensor storage or shape");
-  mutable_input->shape = std::move(input_shape); mutable_input->data = input_data;
+  mutable_input->shape = std::move(input_shape);
   auto x = array(), y = array();
   auto ordered = fixture(binary(Op::MUL,binary(Op::ADD,x,y),binary(Op::SUB,x,y)));
   auto reversed = fixture(binary(Op::MUL,binary(Op::ADD,x,y),binary(Op::SUB,y,x)));
@@ -181,7 +181,7 @@ static void semantics() {
   auto window = [&](int start, int step) { return key(fixture(slice(grid,1,start,6,step))); };
   check(window(0,2).bytes != window(1,2).bytes,"slice start");
   check(window(0,2).bytes != key(fixture(slice(grid,1,0,5,3))).bytes,"slice step");
-  check(window(0,2).bytes == key(fixture(grid->slice(-1,-6,100,2))).bytes,"normalized slice bounds");
+  check(window(0,2).bytes == key(fixture(slice(grid,-1,-6,100,2))).bytes,"normalized slice bounds");
   auto filled = [&](float fill, int before) { return key(fixture(pad(grid,{{before,1-before},{0,0}},fill))); };
   check(filled(0.0f,0).bytes != filled(-0.0f,0).bytes,"pad fill bits");
   check(filled(0.0f,0).bytes != filled(0.0f,1).bytes,"pad starts");

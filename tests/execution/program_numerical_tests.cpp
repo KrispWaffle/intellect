@@ -51,8 +51,7 @@ void differential(const Tensors &roots, const std::function<void(int)> &update,
       const auto &plan = program.plan();
       for (ValueId id = 0; id < plan.values.size(); ++id) {
         if (const auto &input = plan.values[id].input)
-          program.upload(id, std::span<const float>(std::get<float *>(input->data),
-                                                   checked_numel(input->shape)));
+          program.upload(id, input->values());
       }
       program.run();
       for (size_t i = 0; i < roots.size(); ++i) {

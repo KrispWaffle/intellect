@@ -24,7 +24,7 @@ ValueId input_id(const ProgramPlan &plan, const std::shared_ptr<Tensor> &input) 
 void upload_inputs(ProgramExecutor &program) {
   for (ValueId id = 0; id < program.plan().values.size(); ++id)
     if (auto input = program.plan().values[id].input)
-      program.upload(id, {std::get<float *>(input->data), static_cast<size_t>(input->numel)});
+      program.upload(id, input->values());
 }
 std::vector<float> read(const ProgramExecutor &program, ValueId id) {
   std::vector<float> result(checked_numel(program.plan().values.at(id).shape));
@@ -138,6 +138,10 @@ void edges() {
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "CPU rejects CUDA controls");
   bad = options; bad.graph = GraphCompileOptions{}; bad.graph->schedule = static_cast<ScheduleMode>(-1);
   rejects<std::invalid_argument>([&] { generate_options(bad); }, "unsupported schedule");
+  bad = CompileOptions{Device::cuda()};
+  generate_options(bad);
+  bad.native.compile_cache_directory = options.native.work_root / "cache";
+  rejects<std::invalid_argument>([&] { generate_options(bad); }, "CUDA rejects the native compile cache");
   auto p = tensor({1}, {2});
   auto plan = plan_program({p + tensor(1.0f)}, generate_options(options));
   const auto id = input_id(plan, p), output = plan.results[0];
@@ -240,6 +244,49 @@ void borrowed_results() {
   same(total, {39}, "a run without results leaves the earlier total alone");
   same(read(program, results[0]), {-5, 24}, "a run without results keeps them in storage");
   same(read(program, results[1]), {19}, "and reads them from storage");
+}
+void stage_names() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto b = tensor({3, 4}, {1, 0, -1, 2, 0, 1, 1, -2, 3, -1, 0, 1});
+  auto x = tensor({2, 3}, {0.5f, -1, 2, 0, 1, -0.25f});
+  std::vector<std::shared_ptr<Tensor>> roots{matmul(a, b), sum(x, {1}, true), exp(x), sum(x)};
+  auto named = generate_options(options);
+  named.kernel_name = "step";
+  auto plan = plan_program(roots, named);
+  const auto copy = append_program_copy(plan, plan.results[2], named);
+  const std::vector<std::string> expected{
+      "step_stage_0_matmul_2x4", "step_stage_1_reduce_sum_2x1", "step_stage_2_exp_2x3",
+      "step_stage_3_reduce_sum_scalar", "step_stage_4_copy_2x3"};
+  check(plan.stages.size() == expected.size(), "one stage per root and the copy");
+  for (size_t k = 0; k < plan.stages.size(); ++k) {
+    const auto &kernel = plan.stages[k].kernel;
+    check(kernel.kernel_name == expected[k], "stage " + std::to_string(k) + " is named " +
+                                                 expected[k] + ", not " + kernel.kernel_name);
+    validate_kernel_name(kernel.kernel_name);
+    check(kernel.source.find("void " + kernel.kernel_name + "(") != std::string::npos,
+          kernel.kernel_name + " source defines its entry");
+  }
+  ProgramExecutor program(std::move(plan), options);
+  upload_inputs(program);
+  program.run();
+  for (size_t i = 0; i < roots.size(); ++i)
+    same(read(program, program.plan().results[i]), Kernel::compile(roots[i], options).run(),
+         expected[i]);
+  same(read(program, copy), Kernel::compile(roots[2], options).run(), expected[4]);
+
+  auto rows = named;
+  rows.kernel_name = "row";
+  rows.backend = genType::CUDA;
+  rows.schedule = ScheduleMode::Default;
+  auto y = tensor({2, 64}, pattern(128, 3));
+  for (const auto &[root, kind] : {std::pair{sum(y - mean(y, {1}, true), {1}, true), "sum"},
+                                   std::pair{(max)(y - mean(y, {1}, true), {1}, true), "max"}}) {
+    const auto row = plan_program({root}, rows);
+    const auto &last = row.stages.back().kernel;
+    check(is_row_kind(last.plan.stages[0].schedule.kind), std::string(kind) + " runs as a CUDA row stage");
+    const auto name = "row_stage_" + std::to_string(row.stages.size() - 1) + "_reduce_" + kind + "_2x1";
+    check(last.kernel_name == name, "a CUDA row stage is named " + name + ", not " + last.kernel_name);
+  }
 }
 void combined_module() {
   auto x = tensor({2}, {2, 3});
@@ -357,6 +404,36 @@ void combined_module() {
   same(read(input_only, input_only.plan().results[0]), {4, 3},
        "program with no stages needs no compiler");
 }
+void cached_module() {
+  auto cached = options;
+  const auto root = fs::absolute(options.native.work_root).parent_path();
+  cached.native.work_root = root / "program-cache-work";
+  cached.native.compile_cache_directory = root / "program-cache";
+  cached.native.keep_artifacts = true;
+  fs::remove_all(cached.native.work_root);
+  fs::remove_all(cached.native.compile_cache_directory);
+  auto x = tensor({2}, {2, 3});
+  auto plan = plan_program({sum(x * x), x * x + x}, generate_options(cached));
+  for (int build = 0; build < 2; ++build) {
+    ProgramExecutor program(plan, cached);
+    upload_inputs(program);
+    program.run();
+    same(read(program, plan.results[0]), {13}, "cached program reduction");
+    same(read(program, plan.results[1]), {6, 12}, "cached program elementwise stage");
+  }
+  size_t builds = 0, compiled = 0;
+  for (const auto &entry : fs::directory_iterator(cached.native.work_root)) {
+    ++builds;
+    compiled += fs::exists(entry.path() / "compiler.log");
+    check(fs::exists(entry.path() / "program.c"), "every build writes its program source");
+  }
+  check(builds == 2 && compiled == 1, "the second build of a program is a cache hit");
+  check(std::distance(fs::directory_iterator(cached.native.compile_cache_directory),
+                      fs::directory_iterator{}) == 1,
+        "one program stores one record");
+  fs::remove_all(cached.native.work_root);
+  fs::remove_all(cached.native.compile_cache_directory);
+}
 // Program stages split across threads like JitKernel stages, with the same bits.
 void parallel_stages() {
   auto x = tensor({128, 300}, pattern(128 * 300, 3));
@@ -408,8 +485,8 @@ int main(int argc, char **argv) {
     }
     check(!options.native.work_root.empty() && !options.native.compiler.empty(), "test arguments");
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); combined_module();
-    parallel_stages();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_results(); stage_names(); combined_module();
+    cached_module(); parallel_stages();
     check(fs::is_empty(options.native.work_root), "program JIT artifacts cleaned up");
     std::cout << "Program execution: " << checks << " checks passed\n";
     return 0;

@@ -1,5 +1,6 @@
 #include "cli/source_runner.hpp"
-#include "cli/hash.hpp"
+#include "support/cache_directory.hpp"
+#include "support/sha256.hpp"
 #include "support/json.hpp"
 #include "cli/list.hpp"
 #include "cli/object.hpp"
@@ -144,7 +145,7 @@ Manifest load_manifest(const fs::path &path) {
     throw std::runtime_error("unsupported intellect.toml schema; reconfigure Intellect");
   Manifest m;
   m.path = path;
-  m.digest = cli_hash::text(contents);
+  m.digest = sha256::text(contents);
   m.cxx = text("cxx");
   m.compiler_id = text("compiler_id");
   m.compiler_frontend = text("compiler_frontend");
@@ -345,7 +346,7 @@ std::optional<std::string> changed_input(const Record &r, std::map<std::string, 
     auto [it, inserted] = hashes.try_emplace(path);
     if (inserted) {
       try {
-        it->second = cli_hash::file(path);
+        it->second = sha256::file(path);
       } catch (const std::exception &) {
         it->second = "missing";
       }
@@ -505,7 +506,7 @@ Digests hash_files(const std::vector<std::string> &files) {
   Digests out;
   for (const auto &file : files) {
     const auto path = fs::weakly_canonical(fs::path(file)).string();
-    out[path] = cli_hash::file(path);
+    out[path] = sha256::file(path);
   }
   return out;
 }
@@ -610,12 +611,12 @@ struct Built {
 Built build(const fs::path &source, const Manifest &m, const fs::path &root, const Environment &run_env,
             bool verbose) {
   const auto limit = cache_limit();
-  const auto source_digest = cli_hash::file(source);
+  const auto source_digest = sha256::file(source);
   Digests inputs{{source.string(), source_digest}, {m.path.string(), m.digest}};
   Digests libraries;
   for (const auto &library : m.libraries) libraries[library] = library_stamp(library);
   std::string identity = std::string(cache_format) + "\n" + to_json(inputs) + to_json(libraries);
-  const auto key = cli_hash::text(identity);
+  const auto key = sha256::text(identity);
   fs::create_directories(root);
   const auto index = root / (key + ".json");
   std::string replaced; // the entry this key's index selects now
@@ -646,7 +647,7 @@ Built build(const fs::path &source, const Manifest &m, const fs::path &root, con
   const auto executable = executable_in(scratch.path);
   const auto after = hash_files(tools.build(source, obj, executable));
   const std::string kind = object_defines_main(obj) ? "program" : "kernel";
-  bool changed = cli_hash::file(source) != source_digest;
+  bool changed = sha256::file(source) != source_digest;
   for (const auto &[file, digest] : after) {
     const auto found = before.find(file);
     changed = changed || found == before.end() || found->second != digest;
@@ -875,18 +876,7 @@ fs::path config_path(const Settings &settings) {
 
 fs::path cache_path(const Settings &settings) {
   if (!settings.cache.empty()) return fs::weakly_canonical(fs::absolute(settings.cache)).make_preferred();
-#ifdef _WIN32
-  if (const auto local = environment("LOCALAPPDATA"); local && !local->empty())
-    return fs::path(*local) / "intellect" / "cache";
-#elif defined(__APPLE__)
-  if (const auto home = environment("HOME"); home && !home->empty())
-    return fs::path(*home) / "Library" / "Caches" / "intellect";
-#else
-  if (const auto xdg = environment("XDG_CACHE_HOME"); xdg && fs::path(*xdg).is_absolute())
-    return fs::path(*xdg) / "intellect";
-  if (const auto home = environment("HOME"); home && !home->empty())
-    return fs::path(*home) / ".cache" / "intellect";
-#endif
+  if (auto user = user_cache_directory(); !user.empty()) return user;
   return fs::temp_directory_path() / "intellect-cache";
 }
 
