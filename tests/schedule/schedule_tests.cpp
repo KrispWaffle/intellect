@@ -747,8 +747,9 @@ static void accepted_and_rejected(const KernelPlan &good, const KernelPlan &bad,
   rejects([&] { validate_plan(bad, backend); }, what);
   if (backend != genType::ASM) rejects([&] { render_plan(bad, backend); }, "renderer " + what);
 }
-// Default and Fast split C and LLVM sums and means of at least 32 terms, unless
-// their terms call the math library; everything else keeps sequential sums.
+// Default and Fast split C and LLVM sums and means of at least 32 terms over
+// trailing axes, unless their terms call the math library; everything else
+// keeps sequential sums.
 static void cpu_split_sum_policy() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
@@ -762,8 +763,10 @@ static void cpu_split_sum_policy() {
     {"sum of 32", sum(x, {1}), split},
     {"mean of 32", mean(x, {1}), split},
     {"sum of 31", sum(t({3, 31}), {1}), scalar},
-    {"prefix sum", sum(t({32, 3}), {0}), split},
-    {"nonadjacent sum", sum(t({4, 3, 8}), {0, 2}), split},
+    {"trailing run", sum(t({3, 4, 8}), {1, 2}), split},
+    {"before unit axes", sum(t({3, 32, 1, 1}), {1}), split},
+    {"prefix sum", sum(t({32, 3}), {0}), scalar},
+    {"nonadjacent sum", sum(t({4, 3, 8}), {0, 2}), scalar},
     {"sum to one output", sum(t({4, 8})), split},
     {"min", (min)(x, {1}), scalar},
     {"max", (max)(x, {1}), scalar},
@@ -1448,12 +1451,18 @@ static void reduction_launch_policy() {
         options.schedule = ScheduleMode::Default;
         int terms = 1;
         for (int axis : c.axes) terms *= c.shape[axis];
-        const bool split = outputs && terms >= 32;
+        bool trailing = true;
+        for (size_t q = 1; q < c.axes.size(); q++)
+          trailing = trailing && c.axes[q] == c.axes[q - 1] + 1;
+        for (size_t d = static_cast<size_t>(c.axes.back()) + 1; d < c.shape.size(); d++)
+          trailing = trailing && c.shape[d] == 1;
+        const bool split = outputs && terms >= 32 && trailing;
         for (auto backend : {genType::C, genType::LLVM, genType::ASM}) {
           options.backend = backend;
           check(generate(root, options).plan.stages[0].schedule.kind ==
                     (split && backend != genType::ASM ? ScheduleKind::CpuSplitSum : ScheduleKind::Scalar),
-                "CPU schedules ignore the CUDA launch and split long C and LLVM sums");
+                "CPU schedules ignore the CUDA launch and split long C and LLVM sums over "
+                "trailing axes");
         }
       }
   auto input = tensor({257, 513}, std::vector<float>(257 * 513, 1.0f));

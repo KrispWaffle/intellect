@@ -144,11 +144,11 @@ inline float host_max(float acc, float value) {
   return acc > value ? acc : value;
 }
 
-// Default and Fast add a C or LLVM sum or mean of at least 32 terms in 8
-// lanes, unless its terms call the math library, which the cases that call it
-// cover with their tolerance. Written out rather than read from the planner,
-// so tests compare two answers. host_reduce adds that way while a
-// HostSplitSums is alive.
+// Default and Fast add a C or LLVM sum or mean of at least 32 terms over
+// trailing axes in 8 lanes, unless its terms call the math library, which the
+// cases that call it cover with their tolerance. Written out rather than read
+// from the planner, so tests compare two answers. host_reduce adds that way
+// while a HostSplitSums is alive.
 inline bool host_split_sums = false;
 struct HostSplitSums {
   bool saved = host_split_sums;
@@ -173,7 +173,8 @@ inline float host_split_sum(const std::vector<float> &terms) {
 // axes must be sorted, unique and nonnegative. The reduced coordinates are
 // visited in row-major order; Sum starts from +0, Mean divides the final sum
 // by float(R), and Min/Max start from the first element. Under HostSplitSums,
-// a sum or mean of at least 32 terms adds them as host_split_sum does.
+// a sum or mean of at least 32 terms over a run of axes followed only by axes
+// of 1 adds them as host_split_sum does.
 inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
                               const std::vector<int> &axes, bool keepdims) {
   if (axes.empty())
@@ -197,7 +198,15 @@ inline HostTensor host_reduce(const HostTensor &a, ReduceKind kind,
   if (r == 0 && !out.values.empty() &&
       (kind == ReduceKind::Min || kind == ReduceKind::Max))
     throw std::invalid_argument("host reference: min/max of nothing");
-  const bool split = host_split_sums && r >= 32 &&
+  bool trailing = true;
+  for (size_t i = 0, seen = 0; i < a.shape.size(); i++) {
+    seen += reduced[i];
+    if (seen && seen < axes.size() && !reduced[i])
+      trailing = false;
+    if (seen == axes.size() && !reduced[i] && a.shape[i] != 1)
+      trailing = false;
+  }
+  const bool split = host_split_sums && r >= 32 && trailing &&
                      (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
   size_t next = 0;
   host_each(kept_shape, [&](const std::vector<int> &kept) {

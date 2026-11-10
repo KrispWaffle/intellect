@@ -104,7 +104,7 @@ auto train = nn::compile_resident(optimizer, loss, options);
 
 `Default` uses eligible fusion, tiled matmuls and exact CUDA tree min/max
 reductions, and on the CPU [splits sums](performance.md#cpu-split-sums) of 32
-or more terms. `Fast` additionally uses CUDA tree sum/mean reductions. Their
+or more terms over trailing axes. `Fast` additionally uses CUDA tree sum/mean reductions. Their
 reassociation can change losses, gradients, optimizer state and the training
 trajectory; it is an explicit choice. On CPU, `Fast` has the same behavior as
 `Default`. Requested outputs

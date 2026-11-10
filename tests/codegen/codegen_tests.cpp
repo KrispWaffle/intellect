@@ -1704,7 +1704,7 @@ static void test_numeric_ir() {
   }
   // Exact inventory over the case corpus, optimized and not: a case that
   // stops splitting its sums fails here. Update it when the corpus changes.
-  const size_t expected_split = test_schedule == ScheduleMode::Default ? 50 : 0;
+  const size_t expected_split = test_schedule == ScheduleMode::Default ? 32 : 0;
   check(split == expected_split, "IR: " + std::to_string(split) +
         " plans split a sum, expected " + std::to_string(expected_split));
 }

@@ -8,7 +8,8 @@ reductions. Everything except CUDA tree sum/mean and
 [CPU split sums](#cpu-split-sums) keeps the strict float32 contract described
 in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
-calibrated on one machine, and splits C and LLVM sums of 32 or more terms. Every schedule splits large C stages across
+calibrated on one machine, and splits C and LLVM sums of 32 or more terms over
+trailing axes. Every schedule splits large C stages across
 [CPU threads](#cpu-threads). CPU blocks run fused matmul epilogues.
 CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
@@ -53,7 +54,8 @@ modes are:
   such as a loss, uses one 256-thread block whose other threads stage the terms
   in shared memory while thread 0 adds them in order. Those with few outputs use
   32-thread blocks on any reduction axis. On C and LLVM it
-  [splits sums and means](#cpu-split-sums) of 32 or more terms, which round
+  [splits sums and means](#cpu-split-sums) of 32 or more terms over trailing
+  axes, which round
   differently from `Baseline`. Assembly stays scalar. Other results match
   `Baseline` bit for bit.
 - `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
@@ -148,7 +150,7 @@ why a stage is scalar:
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
-| `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms that call `exp`, `log` or another math function |
+| `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
 
@@ -646,7 +648,8 @@ thresholds and still undergo schedule validation.
 A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
 `Default` and `Fast` therefore give a C or LLVM sum or mean stage of 32 or more
-terms the `ScheduleKind::CpuSplitSum` schedule, which adds the terms into 8
+terms over a run of trailing axes, such as a row sum, the
+`ScheduleKind::CpuSplitSum` schedule, which adds the terms into 8
 partial sums and combines them in the fixed order given under
 [reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
 two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
@@ -659,6 +662,11 @@ Automatic selection never splits:
 - any sum under `Baseline` or on assembly, which stay sequential, or on CUDA
   and WebGPU, which keep their own reduction schedules;
 - min and max, sums of fewer than 32 terms, and empty outputs;
+- sums over other axes, such as a column sum or a convolution's sum over its
+  channels and kernel taps. Their terms are not neighbors in memory, so the
+  column sum ran no faster split, and a split convolution ran 1.5 to 4 times
+  slower: once term `r` goes to partial sum `r % 8`, its step no longer folds
+  into [loop indices](#cpu-loop-nests);
 - sums whose terms call `exp`, `log`, `tanh`, `erf`, `pow`, `sin` or `cos`,
   with the reason `sequential sum of math library calls`. Each call clobbers
   every vector register, so the partial sums would be spilled around it.
@@ -675,7 +683,9 @@ backends, on min, max and matmul stages, and on empty outputs or domains.
 
 ### Split sum measurements
 
-These ran on 2026-11-09 on the Intel Core i7-12700 described under
+These measured #91, which split every sum of 32 or more terms, so the column
+sum below was split; it now stays sequential. They ran on 2026-11-09 on the
+Intel Core i7-12700 described under
 [CPU threads](#measurements), pinned to one performance core with `taskset -c 2`
 so that `cpu_threads()` is 1, under Linux 6.8 with the `powersave` governor,
 GCC 13.3 for C, clang 18.1.3 for LLVM, and a Release build. A small program
@@ -699,6 +709,14 @@ absolute difference from a float64 reference.
 memory, not the chain of additions, sets its time. Split, the sum of `exp`
 terms measured 0.524 ms in C and 0.538 ms in LLVM, 19% and 3% slower, which is
 why such sums stay sequential.
+
+A convolution's sum over its channels, or over channels and kernel taps, ran
+slower split. On a Ryzen 7 7800X3D under Windows 11, with clang 23 compiling C
+and all 16 threads, three alternating runs at `x` [8,32,32,32], `w`
+[64,32,3,3] and padding 1 gave 11.4 to 13.8 ms split against 7.4 to 8.8 ms
+sequential for `nn::conv2d`, which sums 32 channels, and 40 to 53 ms against
+10.6 to 12.7 ms for one sum over a window view of the input. Split, that
+window sum divided its step by 3 and 9 for every term.
 
 `kernel_analysis --size 512` on the CPU, pinned the same way, with 300 samples,
 gave these `Default` times in ms, fastest sample / median, each the median of

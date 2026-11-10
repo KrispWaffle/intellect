@@ -110,7 +110,8 @@ first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
 Under the `Default` and `Fast` schedules, C and LLVM kernels split a sum or
-mean of 32 or more terms into 8 partial sums, which the native compiler can keep
+mean of 32 or more terms over a run of trailing axes, such as a row, into 8
+partial sums, which the native compiler can keep
 in vector registers. Numbering the terms in the row-major order above, term `r`
 adds into partial sum `s[r % 8]`, each partial sum adds its terms in ascending
 order from +0, and the partial sums then add as
@@ -149,8 +150,8 @@ each row, masked to `-0` past position `i`, which is exact because
 additions, and the masked copies, `n` times the input's element count, must fit
 in `INT_MAX` elements. `Baseline` stores those copies as scratch before summing
 them; `Default` sums them as it builds them. Like other sums, it splits on C
-and LLVM under `Default` and `Fast` once the axis has 32 or more elements, and
-reassociates on CUDA under `Fast`.
+and LLVM under `Default` and `Fast` once the axis has 32 or more elements and
+only axes of 1 follow it, and reassociates on CUDA under `Fast`.
 
 Each of the three builds `arange(n)` on the host, so its kernel takes the
 positions as one extra input binding.
@@ -345,7 +346,7 @@ assembly included, and their gradients come from those operations.
   of input and weight in row-major kernel order, starting from the first
   product, then sums those channel totals from +0 in channel order, or in the
   [split order](#reductions) on C and LLVM under `Default` and `Fast` when a
-  group has 32 or more input channels. Past
+  group has 32 or more input channels and the output has one position. Past
   `INT_MAX`, as in a ResNet layer of 512 channels at 28x28 and batch 64, it
   adds by matmul: for each kernel position, an output sums that position's
   products over the group's input channels from +0 in channel order, then adds

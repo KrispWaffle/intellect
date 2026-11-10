@@ -169,8 +169,8 @@ and softmax in one launch, gives min/max reductions parallel tree kernels, uses
 32-thread blocks for strict sums and means with few outputs on any axis, and sums
 a nonempty one-output strict sum or mean such as a loss in one block whose other
 threads load or compute the terms while thread 0 adds them in order.
-On C and LLVM, `Default` also splits sums and means of 32 or more terms into
-8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), which
+On C and LLVM, `Default` also splits sums and means of 32 or more terms over
+trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), which
 round differently from the default `ScheduleMode::Baseline`. Other results,
 and all CUDA `Default` results, are bit-identical to `Baseline`.
 `ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
