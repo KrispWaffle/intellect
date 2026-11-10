@@ -1135,6 +1135,7 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
                             return stage.schedule.kind == ScheduleKind::CudaMatmul ||
                                    stage.schedule.kind == ScheduleKind::CudaReduction ||
                                    stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
+                                   stage.schedule.kind == ScheduleKind::CudaScatter ||
                                    is_row_kind(stage.schedule.kind);
                           });
   bool wgsl = std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {

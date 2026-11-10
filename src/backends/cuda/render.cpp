@@ -741,6 +741,68 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
       << value << ";\n}\n";
 }
 
+// A scatter operand's element at index: its buffer's, or a broadcast constant.
+std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, const IOpPtr &node,
+                            const std::string &index) {
+  if (node->op == Op::CONST)
+    return literal(*node);
+  if (broadcast_constant(*node))
+    return literal(*node->src[0]);
+  return param_name(info, buffer_index(plan, node)) + "[" + index + "]";
+}
+
+// A CudaScatter stage: one warp per table row, eight to a block. The lanes
+// copy the row's columns, then the warp takes the ids 32 at a time. Each lane
+// compares one id with the row as the scalar stage does, and the warp applies
+// the matching positions in ascending order, each lane to its own columns:
+// acc + value for SCATTER_ADD, value for SCATTER. So each element gets the
+// scalar stage's updates in its order, and positions that name another row
+// cost one compare per 32.
+void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
+                   const KernelLaunch &launch, CudaText &out) {
+  const IOp &node = *stage.compute;
+  const IOpPtr &ids = node.src[0], &values = node.src[1], &table = node.src[2];
+  uint64_t outer = 1, width = 1;
+  for (int d = 0; d < node.axis; d++)
+    outer *= static_cast<uint64_t>(node.shape[d]);
+  for (size_t d = static_cast<size_t>(node.axis) + 1; d < node.shape.size(); d++)
+    width *= static_cast<uint64_t>(node.shape[d]);
+  const uint64_t rows = static_cast<uint64_t>(node.shape[node.axis]);
+  const uint64_t count = static_cast<uint64_t>(element_count(ids->shape));
+  const std::string r = std::to_string(outer * rows) + "ull", k = std::to_string(rows) + "ull",
+                    w = std::to_string(width) + "ull", n = std::to_string(count) + "ull";
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  parameters(info, out);
+  out << ") {\n"
+      << "  const unsigned lane = threadIdx.x % 32u;\n"
+      << "  const unsigned long long row = (unsigned long long)blockIdx.x * 8ull + threadIdx.x / 32u;\n"
+      << "  if (row >= " << r << ") return;\n"
+      << "  float *const element = " << param_name(info, stage.destination_buffer) << " + row * "
+      << w << ";\n"
+      << "  for (unsigned long long c = lane; c < " << w << "; c += 32ull)\n"
+      << "    element[c] = " << scatter_operand(plan, info, table, "row * " + w + " + c") << ";\n";
+  if (count) {
+    const std::string value =
+        scatter_operand(plan, info, values, "(position + q) * " + w + " + c");
+    out << "  const float k = __int2float_rn((int)(row % " << k << "));\n"
+        << "  const unsigned long long position = row / " << k << " * " << n << ";\n"
+        << "  for (unsigned long long first = 0; first < " << n << "; first += 32ull) {\n"
+        << "    const unsigned long long p = first + lane;\n"
+        << "    unsigned hits = __ballot_sync(0xffffffffu, p < " << n << " && "
+        << scatter_operand(plan, info, ids, "p") << " == k);\n"
+        << "    while (hits) {\n"
+        << "      const unsigned long long q = first + (unsigned)(__ffs(hits) - 1);\n"
+        << "      hits &= hits - 1u;\n"
+        << "      for (unsigned long long c = lane; c < " << w << "; c += 32ull)\n"
+        << "        element[c] = "
+        << (node.op == Op::SCATTER_ADD ? "__fadd_rn(element[c], " + value + ")" : value)
+        << ";\n"
+        << "    }\n"
+        << "  }\n";
+  }
+  out << "}\n";
+}
+
 // One block per row of group.shape. Each reduction, in dependency order,
 // stages its operand row in shared memory, then folds it with the scalar
 // stage's operations: CudaRow sums from +0 in index order with __fadd_rn on
@@ -1064,6 +1126,12 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported row schedule");
       grid = static_cast<uint64_t>(group->rows);
       launch.block_x = static_cast<uint32_t>(t);
+    } else if (s.kind == ScheduleKind::CudaScatter) {
+      const auto &scatter = *stage.compute;
+      const auto &shape = scatter.shape;
+      const uint64_t rows = static_cast<uint64_t>(element_count(
+          std::vector<int>(shape.begin(), shape.begin() + scatter.axis + 1)));
+      grid = (rows + 7) / 8;
     } else if (s.kind != ScheduleKind::Scalar) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
@@ -1076,6 +1144,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (layout && layout->kernel == CudaReductionKernel::Tile)
       reduction_stage(plan, info, stage, launch, text);
+    else if (s.kind == ScheduleKind::CudaScatter)
+      scatter_stage(plan, info, stage, launch, text);
     else
       scalar_stage(lin, info, scalar, launch.entry_name, text, s);
     code.launches.push_back(std::move(launch));

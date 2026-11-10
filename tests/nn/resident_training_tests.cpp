@@ -111,6 +111,36 @@ void parity(bool adam) {
   }
 }
 
+// An embedding's gradient is a scatter-add (#41), which CUDA runs one thread
+// per table row and the CPU by id position. Resident steps, replayed as a CUDA
+// graph with --graphs, match host steps bit for bit, repeated ids included.
+void embedding_training() {
+  std::vector<float> initial(20);
+  for (size_t i = 0; i < initial.size(); ++i)
+    initial[i] = i % 7 == 3 ? -0.0f : 0.25f * static_cast<float>(i) - 2.0f;
+  struct Embedding {
+    TensorPtr table, ids = tensor({6}, {3, 1, 3, 0, 3, 4}), target;
+    TensorPtr loss;
+    Embedding(const std::vector<float> &values)
+        : table(tensor({5, 4}, values)), target(tensor({6, 4}, std::vector<float>(24, 0.5f))) {
+      auto residual = gather(table, ids) - target;
+      loss = sum(residual * residual);
+    }
+  } a(initial), b(initial);
+  nn::SGD resident_optimizer({a.table}, 0.05f), host_optimizer({b.table}, 0.05f);
+  auto host = host_optimizer.compile(b.loss, options);
+  auto resident = nn::compile_resident(resident_optimizer, a.loss, options);
+  for (int step = 0; step < 4; ++step) {
+    a.target->values()[step] = b.target->values()[step] = 0.125f * static_cast<float>(step);
+    check(same(resident(), host()), "embedding loss parity");
+  }
+  resident.download_state();
+  compare(a.table->values(), b.table->values(), "embedding table parity");
+  check(copy(a.table) != initial, "embedding training moved the table");
+  if (cuda && options.cuda.graphs)
+    check(resident.cuda_graphs().replays == 4, "embedding program replayed four times");
+}
+
 void scheduled_training(ScheduleMode schedule, bool adam) {
   // Both the scalar loss and each broadcast parameter gradient reduce at least
   // 32 terms, so CUDA Fast exercises tree reductions in forward and backward
@@ -454,6 +484,7 @@ int main(int argc, char **argv) {
       scheduled_training(schedule, false);
       scheduled_training(schedule, true);
     }
+    embedding_training();
     dropout_masks();
     checkpoints_and_lease();
     lifetime_and_moves();

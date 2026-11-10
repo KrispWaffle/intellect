@@ -1040,7 +1040,9 @@ static void strict_legality() {
                   (mode != ScheduleMode::Baseline && stage.compute && stage.compute->op == Op::MATMUL &&
                    stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
                    strict_schedule_legal(stage, backend, stage.schedule, &plan)) ||
-                  (stage.schedule.kind == ScheduleKind::CpuScatter && backend != genType::CUDA &&
+                  ((stage.schedule.kind == ScheduleKind::CpuScatter) == (backend != genType::CUDA) &&
+                   (stage.schedule.kind == ScheduleKind::CpuScatter ||
+                    stage.schedule.kind == ScheduleKind::CudaScatter) &&
                    stage.compute == stage.value && checked_numel(stage.value->shape) > 0 &&
                    (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD)) ||
                   automatic_reduction_allowed(stage, backend, mode),

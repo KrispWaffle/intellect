@@ -1,0 +1,13 @@
+variant,threads,v,d,n,plan,calls,ms
+cuda-baseline,gpu,2000,64,256,cuda_scatter,1502,0.0054
+cuda-default,gpu,2000,64,256,cuda_scatter,1516,0.0054
+direct,1,2000,64,256,-,1836,0.0081
+cuda-baseline,gpu,8000,64,256,cuda_scatter,1148,0.0087
+cuda-default,gpu,8000,64,256,cuda_scatter,1220,0.0087
+direct,1,8000,64,256,-,275,0.0431
+cuda-baseline,gpu,8000,64,1024,cuda_scatter,444,0.0349
+cuda-default,gpu,8000,64,1024,cuda_scatter,454,0.0349
+direct,1,8000,64,1024,-,182,0.0499
+cuda-baseline,gpu,50257,768,1024,cuda_scatter,43,0.4464
+cuda-default,gpu,50257,768,1024,cuda_scatter,43,0.4464
+direct,1,50257,768,1024,-,1,11.2691

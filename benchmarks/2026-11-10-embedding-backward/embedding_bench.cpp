@@ -5,8 +5,10 @@
 // with different results, and the output is poisoned first, so a call that
 // skips the scatter or writes nothing fails. Ids include repeats and ids that
 // name no row (-1, 2.5, V). Compare two builds by running their CLIs in turn:
-//   intellect embedding_bench.cpp [--samples N] > run.csv
-// Rows are whole run_into milliseconds, medians of N batched samples.
+//   intellect embedding_bench.cpp [--set cpu|cuda] [--samples N] > run.csv
+// CPU rows are whole run_into milliseconds; CUDA rows are GPU-event
+// milliseconds per call of run_batched_into, both medians of N batched samples.
+// The CUDA set adds the GPT-2 shape, 50257x768 with 1024 ids.
 #include "intellect.hpp"
 #include <algorithm>
 #include <chrono>
@@ -65,12 +67,16 @@ double timed(Run run, std::vector<float> &out, const std::vector<float> &ref, si
 
 int main(int argc, char **argv) try {
   int samples = 7;
+  std::string set = "cpu";
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string o = argv[i];
     if (o == "--samples") samples = std::stoi(argv[i + 1]);
+    else if (o == "--set") set = argv[i + 1];
     else throw std::invalid_argument("unknown option " + o);
   }
-  const std::vector<Shape> shapes = {{2000, 64, 256}, {8000, 64, 256}, {8000, 64, 1024}};
+  if (set != "cpu" && set != "cuda") throw std::invalid_argument("--set is cpu or cuda");
+  std::vector<Shape> shapes = {{2000, 64, 256}, {8000, 64, 256}, {8000, 64, 1024}};
+  if (set == "cuda") shapes.push_back({50257, 768, 1024});
   std::cout << "variant,threads,v,d,n,plan,calls,ms\n";
   for (const auto &s : shapes) {
     std::mt19937 rng(41);
@@ -115,6 +121,45 @@ int main(int argc, char **argv) try {
                 << ',' << s.d << ',' << s.n << ',' << plan << ',' << reps << ',' << std::fixed
                 << std::setprecision(4) << median(times) << std::endl;
     };
+    auto bindings = [&](const Kernel &kernel, size_t &id_arg, size_t &scale_arg) {
+      id_arg = scale_arg = size_t(-1);
+      for (const auto &b : kernel.generated().bindings) {
+        if (b.role != BufferRole::Input) continue;
+        if (b.input == id_tensor[0]) id_arg = b.argument_index;
+        else if (b.input == scale_tensor[0]) scale_arg = b.argument_index;
+        else throw std::runtime_error("unexpected input binding");
+      }
+      if (id_arg == size_t(-1) || scale_arg == size_t(-1))
+        throw std::runtime_error("missing input binding");
+    };
+    if (set == "cuda") {
+      for (ScheduleMode mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        CompileOptions options(Device::cuda());
+        options.graph = GraphCompileOptions{};
+        options.graph->schedule = mode;
+        Kernel kernel = Kernel::compile(grad, options);
+        size_t id_arg, scale_arg;
+        bindings(kernel, id_arg, scale_arg);
+        // One batch of reps calls; the output of the last is checked.
+        auto batch = [&](int k, size_t reps) {
+          kernel.bind_input(id_arg, id_tensor[k]);
+          kernel.bind_input(scale_arg, scale_tensor[k]);
+          std::fill(out.begin(), out.end(), std::numeric_limits<float>::quiet_NaN());
+          kernel.cuda().run_batched_into(out, reps);
+          if (std::memcmp(out.data(), ref[k].data(), out.size() * sizeof(float)) != 0)
+            throw std::runtime_error("CUDA output differs from the direct loop");
+          return kernel.cuda().timings().execution_ms / double(reps);
+        };
+        const double first = batch(0, 1);
+        const size_t reps = std::clamp<size_t>(size_t(20.0 / std::max(first, 1e-4)), 1, 5000);
+        std::vector<double> times;
+        for (int i = 0; i < samples; ++i) times.push_back(batch((i + 1) % 2, reps));
+        std::cout << "cuda-" << (mode == ScheduleMode::Baseline ? "baseline" : "default") << ",gpu,"
+                  << s.v << ',' << s.d << ',' << s.n << ',' << plan_text(kernel.generated()) << ','
+                  << reps << ',' << std::fixed << std::setprecision(4) << median(times) << std::endl;
+      }
+    }
+    if (set == "cpu")
     for (genType backend : {genType::C, genType::LLVM})
       for (ScheduleMode mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         CompileOptions options(Device::cpu());
@@ -122,15 +167,8 @@ int main(int argc, char **argv) try {
         options.graph = GraphCompileOptions{};
         options.graph->schedule = mode;
         Kernel kernel = Kernel::compile(grad, options);
-        size_t id_arg = size_t(-1), scale_arg = size_t(-1);
-        for (const auto &b : kernel.generated().bindings) {
-          if (b.role != BufferRole::Input) continue;
-          if (b.input == id_tensor[0]) id_arg = b.argument_index;
-          else if (b.input == scale_tensor[0]) scale_arg = b.argument_index;
-          else throw std::runtime_error("unexpected input binding");
-        }
-        if (id_arg == size_t(-1) || scale_arg == size_t(-1))
-          throw std::runtime_error("missing input binding");
+        size_t id_arg, scale_arg;
+        bindings(kernel, id_arg, scale_arg);
         const std::string variant = std::string(backend == genType::C ? "c" : "llvm") + "-" +
                                     (mode == ScheduleMode::Baseline ? "baseline" : "default");
         for (unsigned threads : {1u, 0u})

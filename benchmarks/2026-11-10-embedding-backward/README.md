@@ -1,4 +1,4 @@
-# Embedding backward, before and after CPU scatters (#41)
+# Embedding backward, before and after CPU and CUDA scatters (#41)
 
 `embedding_bench.cpp` times the table gradient of
 `sum(gather(table, ids) * scale)` for a `[V, D]` table and N ids, against a
@@ -19,7 +19,9 @@ three ids that name no row.
 - Load: nothing else was building or testing. In run 1, a Steam client used
   about 0.6 of a CPU (`runs.log`).
 
-Run it with each build's CLI: `intellect embedding_bench.cpp --samples 7`.
+Run it with each build's CLI: `intellect embedding_bench.cpp --samples 7`
+(`--set cuda` for the GPU rows below). The CPU section's files are
+`before-*.csv`, `after-*.csv` and `runs.log`.
 
 Milliseconds per `run_into` call. "all" is `set_cpu_threads(0)`, 20 threads.
 Baseline and Default plans time the same, so only Baseline is shown; the CSVs
@@ -37,3 +39,32 @@ have both.
 The ratio column uses one thread. LLVM kernels run on the calling thread, so
 their "all" column matches one thread. An axis-0 scatter has one slice, so
 after the change C also runs it on one thread.
+
+## CUDA (`--set cuda`)
+
+The same gradient on an NVIDIA GeForce RTX 3060 Ti (driver 575.57.08, CUDA
+12.9 NVRTC), with the 50257x768 GPT-2 shape added. Before is `80a25ff`, which
+is `main` at `d539ec6` plus the CPU half of #41 and so has today's CUDA path.
+After is the per-row-warp CUDA scatter. Both are Release builds with
+`INTELLECT_ENABLE_CUDA=ON`. There are three processes per build, in the order
+before, after, after, before, before, after (`cuda-runs.log`), with 7 samples
+each.
+
+A sample is one `run_batched_into` batch of about 20 ms, divided by its
+calls. Its GPU-event time covers both of the gradient's launches: the
+`upstream * scale` product, and the scatter. The output of each batch is
+checked bit for bit against the host direct loop, so before, after and the
+CPU agree. Nothing else was building, testing or using the GPU. The table
+gives the median of the three process medians. Baseline and Default time the
+same.
+
+| Table [V, D], N ids | Before | After | Speedup | CPU direct loop, 1 thread |
+|---|---:|---:|---:|---:|
+| 2000x64, 256 | 0.0729 ms | 0.0054 ms | 13x | 0.0080 ms |
+| 8000x64, 256 | 0.2658 ms | 0.0087 ms | 31x | 0.0409 ms |
+| 8000x64, 1024 | 1.057 ms | 0.0349 ms | 30x | 0.0480 ms |
+| 50257x768, 1024 | 117.7 ms | 0.446 ms | 264x | 11.27 ms |
+
+At 50257x768, per-stage timing puts the scatter at 0.43 ms with 1024 ids and
+0.36 ms with one id. That is about the time today's per-element kernel takes
+to write the table, so the coalesced row copy bounds it.

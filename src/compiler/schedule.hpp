@@ -42,9 +42,13 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // along the axes before the scatter axis, then applies the ids to it in
 // ascending order. Every element sees the scalar schedule's sequence of
 // updates, so results match it bit for bit; see Linearizer::emit_scatter_stage.
+// CudaScatter is the CUDA form, rendered from the plan: one warp per table row,
+// which copies the row and adds (or writes) each position whose id names it,
+// in ascending order, skipping the rest. Its linearized stage stays the scalar
+// per-element program.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
                           CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
-                          CpuSplitSum, CpuOutputLanes, CpuScatter };
+                          CpuSplitSum, CpuOutputLanes, CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {

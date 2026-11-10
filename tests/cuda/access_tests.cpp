@@ -294,18 +294,28 @@ static void verification() {
   auto table = std::make_shared<Tensor>(std::vector<int>{300,3},std::vector<float>(900,1));
   auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
   auto upstream = std::make_shared<Tensor>(std::vector<int>{7,3},std::vector<float>(21,1));
+  // A gather runs one thread per element; a scatter, including the gather's
+  // table gradient, one warp per table row, eight to a block, which needs the
+  // plan to count rows.
   for (const auto &lookup : {gather(table,ids), gradients(sum(gather(table,ids)*upstream),{table})[0],
                              scatter(table,ids,upstream), scatter_add(table,ids,upstream)}) {
     auto k = generate(lookup,{genType::CUDA});
     const auto &last = k.launches.back();
+    const bool rows = last.schedule.kind == ScheduleKind::CudaScatter;
+    check(rows == (lookup->op != Op::GATHER), "scatters take one warp per table row");
     check(last.output_numel == static_cast<size_t>(lookup->numel()) &&
-          last.grid_x == (lookup->numel() + 255) / 256 && last.block_x == 256,
-          "gather and scatter launch one thread per element");
+          last.grid_x == (rows ? (300 + 7) / 8 : (lookup->numel() + 255) / 256) &&
+          last.block_x == 256,
+          "gather and scatter launch geometry");
     check(prepare_cuda_access(k,true)->verified_access(), "verified gather and scatter source");
-    for (int mutation = 0; mutation < 2; ++mutation) {
+    for (int mutation = 0; mutation < 3; ++mutation) {
       auto bad = k;
       if (mutation == 0) ++bad.launches.back().grid_x;
       if (mutation == 1) bad.launches.back().block_x = 128;
+      if (mutation == 2) {
+        if (!rows) continue;
+        bad.plan = {};
+      }
       rejects([&] { prepare_cuda_access(bad,true); },"gather and scatter launch geometry " +
               std::to_string(mutation));
     }

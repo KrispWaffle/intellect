@@ -1140,6 +1140,10 @@ bool is_cpu_scatter_stage(const StagePlan &stage, genType backend) {
          (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
          checked_numel(stage.value->shape) > 0;
 }
+// The same stage on CUDA, which renders it as one warp per table row.
+bool is_cuda_scatter_stage(const StagePlan &stage, genType backend) {
+  return backend == genType::CUDA && is_cpu_scatter_stage(stage, genType::C);
+}
 
 // `transposed` says the stage's matmul reads a transposed view in place.
 StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleMode mode,
@@ -1150,6 +1154,10 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
   if (is_cpu_scatter_stage(stage, backend)) {
     reason = "CPU scatter by id position";
     return {ScheduleKind::CpuScatter};
+  }
+  if (is_cuda_scatter_stage(stage, backend)) {
+    reason = "CUDA scatter by table row";
+    return {ScheduleKind::CudaScatter};
   }
   if (mode == ScheduleMode::Baseline) {
     reason = "baseline scalar schedule";
@@ -1278,6 +1286,17 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CPU scatter schedule must have zero tile, block and chunk fields");
     if (!is_cpu_scatter_stage(stage, backend))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
+    return;
+  }
+  if (stage.schedule.kind == ScheduleKind::CudaScatter) {
+    const auto &s = stage.schedule;
+    if (backend != genType::CUDA)
+      throw std::invalid_argument("CUDA scatter needs the CUDA backend");
+    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk ||
+        s.reduction_blocks)
+      throw std::invalid_argument("CUDA scatter schedule must have zero tile, block and chunk fields");
+    if (!is_cuda_scatter_stage(stage, backend))
+      throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
   }
   if (stage.schedule.kind == ScheduleKind::WgslTreeReduction) {
@@ -1976,6 +1995,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cpu_output_lanes";
   case ScheduleKind::CpuScatter:
     return "cpu_scatter";
+  case ScheduleKind::CudaScatter:
+    return "cuda_scatter";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
