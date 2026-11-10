@@ -15,6 +15,9 @@ enum class DriverCall {
 };
 enum class FaultPoint { Allocation, Launch, ExecutionSync, Free, Unload, ProgramDownload };
 enum class RetainedRelease { Succeed, Recoverable, Fatal };
+// While on, every device allocation starts filled with a value no check expects,
+// so a kernel that skips a store fails whatever memory the driver recycles.
+void poison_allocations(bool) noexcept;
 struct DriverCounters {
   std::array<uint64_t, static_cast<size_t>(DriverCall::Count)> calls{};
   uint64_t htod_bytes = 0, dtoh_bytes = 0, injected_failures = 0;

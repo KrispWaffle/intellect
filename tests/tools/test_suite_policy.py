@@ -13,6 +13,7 @@ import suite_policy as policy  # noqa: E402
 
 SUITES = ["codegen", "cuda", "tools"]
 SCRIPT = str(Path(__file__).resolve())
+GPU_1, GPU_2 = policy.GPU_REQUESTS
 
 
 def test(name, labels, command=None, **properties):
@@ -28,9 +29,11 @@ def sound():
         test("c", ["codegen", "backend", "c"], ["python", SCRIPT, "c", "--artifacts", artifacts],
              FIXTURES_REQUIRED=["kernels"], SKIP_RETURN_CODE=77),
         test("cuda.smoke", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
-             RESOURCE_LOCK=["intellect_gpu"], SKIP_RETURN_CODE=77, FIXTURES_SETUP=["cuda_driver"]),
+             RESOURCE_GROUPS=GPU_1, SKIP_RETURN_CODE=77, FIXTURES_SETUP=["cuda_driver"]),
         test("cuda.hardware", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
-             RESOURCE_LOCK=["intellect_gpu"], SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
+             RESOURCE_GROUPS=GPU_1, SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
+        test("cuda.tuning", ["cuda", "hardware"], ["python", SCRIPT, "--cache", "/build/cuda-cache/Debug"],
+             RESOURCE_GROUPS=GPU_2, SKIP_RETURN_CODE=77, FIXTURES_REQUIRED=["cuda_driver"]),
         test("jit", ["tools"], ["prog", "--work-root", "/build/jit-work/Debug"]),
         test("emit", ["tools"], ["cmake", "-DWORK_DIR=/build/emit/Debug/x", "-P", SCRIPT]),
     ]
@@ -63,10 +66,20 @@ class SuitePolicy(unittest.TestCase):
         self.assertCaught(self.broken("jit", TIMEOUT=0), "jit: no positive TIMEOUT")
         self.assertCaught(self.broken("jit", LABELS=["unit"]), "jit: no suite label")
 
-    def test_gpu_lock_hardware_label_and_skip_code_go_together(self):
-        self.assertCaught(self.broken("cuda.hardware", LABELS=["cuda"]), "lock and the hardware label")
-        self.assertCaught(self.broken("cuda.hardware", RESOURCE_LOCK=None), "lock and the hardware label")
+    def test_gpu_request_hardware_label_and_skip_code_go_together(self):
+        self.assertCaught(self.broken("cuda.hardware", LABELS=["cuda"]), "request and the hardware label")
+        self.assertCaught(self.broken("cuda.hardware", RESOURCE_GROUPS=None), "request and the hardware label")
         self.assertCaught(self.broken("cuda.hardware", SKIP_RETURN_CODE=None), "must skip with 77")
+
+    def test_gpu_request_is_one_or_both_slots(self):
+        def request(*requirements):
+            return [{"requirements": [{".type": t, "slots": n} for t, n in requirements]}]
+        self.assertCaught(self.broken("cuda.hardware", RESOURCE_GROUPS=request(("gpu", 3))),
+                          "cuda.hardware: RESOURCE_GROUPS")
+        self.assertCaught(self.broken("cuda.hardware", RESOURCE_GROUPS=GPU_1 + GPU_1),
+                          "is not gpu:1 or gpu:2")
+        self.assertCaught(self.broken("cuda.hardware", RESOURCE_GROUPS=request(("gpu", 1), ("cpu", 2))),
+                          "is not gpu:1 or gpu:2")
 
     def test_required_fixture_needs_a_setup(self):
         self.assertCaught(self.broken("unit", FIXTURES_SETUP=None), "c: requires fixture 'kernels'")

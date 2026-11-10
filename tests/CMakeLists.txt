@@ -44,7 +44,7 @@ set(INTELLECT_TEST_LABELS ${INTELLECT_TEST_SUITES}
     cli         # the intellect executable
     source      # CUDA and WGSL source and metadata checks that need no toolkit or Dawn
     compile     # NVRTC compilation without a GPU
-    hardware    # needs a CUDA device or WebGPU adapter; added by GPU
+    hardware    # needs a CUDA device or WebGPU adapter; added by GPU and GPU_EXCLUSIVE
     residency tuning)
 
 # Arguments shared by several areas.
@@ -84,7 +84,9 @@ function(intellect_add_kernel_tests prefix program fixture artifacts)
     endforeach()
 endfunction()
 
-# Hardware tests share a resource lock, so they still run one at a time.
+# CTest reads this spec from the build tree, so any `ctest` run, `check`
+# included, gives GPU tests two slots on one device (see intellect_add_test).
+set(CTEST_RESOURCE_SPEC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/gpu_resources.json")
 cmake_host_system_information(RESULT intellect_check_jobs QUERY NUMBER_OF_PHYSICAL_CORES)
 add_custom_target(check
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure --no-tests=error

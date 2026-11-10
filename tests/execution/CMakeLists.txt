@@ -85,7 +85,7 @@ if(INTELLECT_ENABLE_CUDA)
     if(INTELLECT_REQUIRE_CUDA_TESTS)
         list(APPEND cuda_required --require)
     endif()
-    intellect_add_test(execution.source_capture_cuda GPU TIMEOUT 600 LABELS execution cuda cli
+    intellect_add_test(execution.source_capture_cuda GPU_EXCLUSIVE TIMEOUT 600 LABELS execution cuda cli
         COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_source_capture_cuda.py"
             --cli "$<TARGET_FILE:intellect>" --config "$<TARGET_FILE_DIR:intellect>/intellect.toml"
             --scratch "${capture_cuda_work}" ${cuda_required}
@@ -100,7 +100,7 @@ if(INTELLECT_ENABLE_CUDA)
         TIMEOUT 600 LABELS execution cuda residency PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_execution_cuda_tests STRICT_FP CUDA_TEST_HOOKS
         SOURCES execution_cuda_tests.cpp)
-    intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests
+    intellect_add_cuda_test(execution.cuda intellect_execution_cuda_tests GPU_EXCLUSIVE
         TIMEOUT 600 LABELS execution cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_test_program(intellect_row_cuda_tests STRICT_FP SOURCES row_cuda_tests.cpp)
     intellect_add_cuda_test(execution.row_cuda intellect_row_cuda_tests
