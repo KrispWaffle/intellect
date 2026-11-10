@@ -16,8 +16,8 @@ of the top-level `CMakeLists.txt`. `doctor` prints it first.
 ## Run programs
 
 ```sh
-intellect examples/user_kernel.cpp
-intellect examples/basic.cpp
+intellect examples/basics/user_kernel.cpp
+intellect examples/basics/basic.cpp
 intellect run matmul
 ```
 
@@ -38,8 +38,8 @@ enables it. The last flag wins if repeated. `VIZ_PATH`, `VIZ_PORT`, and
 `VIZ_BROWSER` still apply.
 
 ```sh
-intellect examples/program_kernel.cpp --viz
-intellect profile examples/program_kernel.cpp --viz
+intellect examples/basics/program_kernel.cpp --viz
+intellect profile examples/basics/program_kernel.cpp --viz
 ```
 
 With `emit`, `bench`, `inspect`, or `profile`, `--viz` prints the command's output
@@ -48,7 +48,7 @@ trace to a file instead. Profiling opens the **Profiler** tab's **Timeline** vie
 See [finding slow kernels](#finding-slow-kernels) and
 [visualizing compilation](viz.md).
 
-The benchmark workers in `examples/` are separate programs; see
+The benchmark workers in `examples/benchmarks/` are separate programs; see
 [Benchmarks](benchmarks.md).
 
 ### Discover devices and saved runs
@@ -120,9 +120,9 @@ device and execution settings through the C++ API. Use `run` or the shorthand.
 `emit` and `bench` also accept ordinary programs with no exported kernel hook:
 
 ```sh
-intellect examples/program_kernel.cpp
-intellect emit --output kernel.c examples/program_kernel.cpp
-intellect bench --warmups 5 --samples 30 examples/program_kernel.cpp
+intellect examples/basics/program_kernel.cpp
+intellect emit --output kernel.c examples/basics/program_kernel.cpp
+intellect bench --warmups 5 --samples 30 examples/basics/program_kernel.cpp
 ```
 
 For a program with `main()`, both commands execute the program, including
@@ -242,7 +242,7 @@ These commands accept built-in graphs and C++ files.
 
 ```sh
 intellect profile train.cpp
-intellect profile --compiler clang examples/user_kernel.cpp
+intellect profile --compiler clang examples/basics/user_kernel.cpp
 ```
 
 `profile` measures the calls the program makes, including stateful Program

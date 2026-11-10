@@ -2,13 +2,13 @@
 """Capture a fresh finite CUDA benchmark and its build provenance.
 
 Run through the project's intellect-build mutex. Example:
-  python examples/capture_cuda_bench.py --build-dir build/cuda-msvc \
+  python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc \
     --output-dir .enma/perf-comparison/paired -- --require --verify-corpus --schedule all
 
 Without --schedule the benchmark measures only the baseline schedule.
 
 The native CPU schedule benchmark uses the same freshness checks:
-  python examples/capture_cuda_bench.py --target cpu_schedule_bench --build-dir build/cuda-msvc \
+  python examples/benchmarks/capture_cuda_bench.py --target cpu_schedule_bench --build-dir build/cuda-msvc \
     --output-dir .enma/perf-step5-benchmark/cpu-1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang CLANG
 
 Configuration-only edits can leave old archives after an incremental build.
@@ -29,7 +29,7 @@ import subprocess
 import sys
 import uuid
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def local(path):
@@ -114,8 +114,8 @@ def verify_capture_artifacts(directory, *, require_manifest=False):
 
 def source_paths():
     return sorted({ROOT / 'CMakeLists.txt', ROOT / 'examples/CMakeLists.txt',
-                   ROOT / 'examples/cuda_bench.cpp', ROOT / 'examples/aa_diagnostics.hpp',
-                   ROOT / 'examples/cpu_schedule_bench.cpp', Path(__file__),
+                   ROOT / 'examples/benchmarks/cuda_bench.cpp', ROOT / 'examples/benchmarks/aa_diagnostics.hpp',
+                   ROOT / 'examples/benchmarks/cpu_schedule_bench.cpp', Path(__file__),
                    ROOT / 'tests/examples/test_cuda_bench.py',
                    ROOT / 'tests/support/numeric_cases.cpp', ROOT / 'tests/support/numeric_cases.hpp',
                    ROOT / 'tests/support/reference.hpp',

@@ -89,18 +89,18 @@ an explicitly illegal schedule is an error, not a request for silent fallback.
 
 ## Run and time both schedules
 
-[`examples/schedule.cpp`](https://github.com/KrispWaffle/intellect/blob/main/examples/schedule.cpp) compares Baseline and Default
+[`examples/basics/schedule.cpp`](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule.cpp) compares Baseline and Default
 for `matmul(a, b) + bias`. Change `constexpr int n` to choose the square matrix
 size; the example currently uses 4096. It prints both CUDA plans, compiles and
 runs each schedule, and verifies every output against `2*n + 10`.
 
 ```powershell
-cmake --build build/cuda-msvc --config Release --target example_schedule
+intellect examples/basics/schedule.cpp
 ctest --test-dir build/cuda-msvc -C Release -R '^example\.schedule$' -V
 ```
 
-These commands use an existing CUDA-enabled Visual Studio build. CTest configures
-runtime library discovery. See [CUDA setup](cuda.md) to configure a build first.
+Both need a CUDA-enabled build: `intellect` from it, and for CTest the build
+directory. CTest configures runtime library discovery. See [CUDA setup](cuda.md) to configure a build first.
 Without CUDA support or a usable device, the example prints the plans and exits
 with 77; `--require` makes missing CUDA an error.
 
@@ -116,9 +116,8 @@ timings and measurements in rotating schedule order.
 
 `GeneratedKernel::plan` is the `KernelPlan` that produced the source. To see
 plans without generating code, call `plan_stages(root, backend, mode)` on a
-lowered graph, as [examples/ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/ir.cpp) does for both modes and
-for C and CUDA. Run `build/ninja-gcc/examples/ir.exe` or
-`build/cuda-msvc/examples/Release/ir.exe`; it needs no GPU.
+lowered graph, as [examples/codegen/ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/codegen/ir.cpp) does for both modes and
+for C and CUDA. Run `intellect examples/codegen/ir.cpp`; it needs no GPU.
 
 `pretty_print_plan` prints one line per stage. For a 1024x1024x1024 matmul
 plus bias on CUDA:
@@ -1194,7 +1193,7 @@ GFLOP/s from the efficiency cores. Hardware counters are not readable on this
 machine (`perf_event_paranoid` is 4), so which core resource two threads
 share was not measured.
 
-`examples/transformer` on the CPU, timed in the example's own progress output
+`examples/training/transformer.cpp` on the CPU, timed in the example's own progress output
 over 400 training steps, so compilation is excluded. Each entry is the median
 of three runs, alternating with the binary built before CPU threads:
 
@@ -1390,7 +1389,7 @@ An originally mixed requested plan remains an unmeasured fallback. This is not a
 search over tile sizes, fusion strategies or reassociated numerical modes.
 
 The [CUDA guide](cuda.md#optional-autotuning) has a complete executable snippet,
-state descriptions and the finite `example_cuda_tuning` command. That example
+state descriptions and the finite `cuda_tuning.cpp` command. That example
 uses a 5000 ms budget to make a bounded first attempt easier to observe. The API
 still defaults to disabled tuning with a 250 ms budget. The valid range is
 0 through 5000 ms even when tuning is disabled.
@@ -1619,7 +1618,7 @@ other GPU or build work active.
 uses 1 warmup and 3 samples. Use 3 warmups and 15 samples for a longer comparison:
 
 ```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda example_cuda_residency_bench --parallel 4
+cmake --build build/cuda-msvc --config Release --target example_cuda_residency_bench --parallel 4
 build/cuda-msvc/examples/Release/cuda_residency_bench.exe --self-test --smoke
 python tools/run_cuda_test.py --bin-dir .enma/cuda-prereqs/sdk/bin --cache build/residency-driver-cache --hardware --require -- build/cuda-msvc/examples/Release/cuda_residency_bench.exe --require --warmups 3 --samples 15 --output-dir build/residency-run1 --label RTX3060Ti-driver617.42-NVRTC12.8.93-MSVC-Release
 ```
@@ -1733,15 +1732,15 @@ scalar and step 5 tables below are unchanged.
 
 ## Captures, artifacts and freshness
 
-`examples/capture_cuda_bench.py` wraps a run with build provenance. It owns
+`examples/benchmarks/capture_cuda_bench.py` wraps a run with build provenance. It owns
 `--output-dir`, which must be inside the project and new or empty. It puts the
 CUDA build's `bin` directory on `PATH` and uses a fresh `CUDA_CACHE_PATH` inside
 the capture directory. `--target cpu_schedule_bench` captures the CPU benchmark
 instead and requires explicit paths for the selected JIT compilers:
 
 ```sh
-python examples/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule reductions
-python examples/capture_cuda_bench.py --build-dir build/cuda-msvc --target cpu_schedule_bench --output-dir build/captures/cpu1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --verify-corpus
+python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --output-dir build/captures/run1 -- --require --verify-corpus --schedule reductions
+python examples/benchmarks/capture_cuda_bench.py --build-dir build/cuda-msvc --target cpu_schedule_bench --output-dir build/captures/cpu1 -- --cc C:/msys64/ucrt64/bin/gcc.exe --clang C:/Users/ijwu3/AppData/Local/Programs/LLVM/bin/clang.exe --verify-corpus
 ```
 
 Before running, it refuses a stale build: the binary and core library must be
@@ -1792,7 +1791,7 @@ not just the names its own rows contain.
 
 `validate(directory, *, require_manifest=False)` and `validate_cpu` automatically
 enforce an existing parent `capture.json`. The shared
-`verify_capture_artifacts` in `examples/capture_cuda_bench.py` checks every
+`verify_capture_artifacts` in `examples/benchmarks/capture_cuda_bench.py` checks every
 results file's SHA256 and byte count, exact file coverage and contained,
 canonical, unique paths. Missing files, duplicate manifest keys, malformed
 records and aliased or escaping paths reject. An invalid existing manifest

@@ -16,7 +16,7 @@ import statistics
 
 
 class CudaNoiseAdvisory:
-    ROOT = Path(__file__).resolve().parents[1]
+    ROOT = Path(__file__).resolve().parents[2]
     NAME = "2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor"
     SOURCE = ROOT / "benchmarks/calibration" / (NAME + ".csv")
     OUTPUT = SOURCE.with_suffix(".json")
@@ -122,7 +122,7 @@ class CudaNoiseAdvisory:
                 "source_file": CudaNoiseAdvisory.NAME + ".csv",
                 "source_path": "C:\\junk\\intellect-perf\\" + CudaNoiseAdvisory.NAME + ".csv",
                 "source_script": "2026-10-29-aa-cffc13cc54-provisional-analysis-v1.py",
-                "repository_generator": "examples/cuda_noise_advisory.py",
+                "repository_generator": "examples/benchmarks/cuda_noise_advisory.py",
                 "supplied_csv_sha256_utf8_lf": digest,
                 "source_revision_a": "cffc13c",
                 "source_revision_b": "cffc13c",

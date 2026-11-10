@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-_capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / 'examples/capture_cuda_bench.py')
+_capture_spec = importlib.util.spec_from_file_location('capture_bench', ROOT / 'examples/benchmarks/capture_cuda_bench.py')
 _capture = importlib.util.module_from_spec(_capture_spec)
 _capture_spec.loader.exec_module(_capture)
 
@@ -1840,7 +1840,7 @@ class FreshnessTests(unittest.TestCase):
         self.files = {
             'CMakeLists.txt': 'project(intellect)\n',
             'examples/CMakeLists.txt': 'target_compile_options(example_cuda_bench PRIVATE /fp:strict)\n',
-            'examples/cuda_bench.cpp': 'int main() {}\n', 'examples/capture_cuda_bench.py': '',
+            'examples/benchmarks/cuda_bench.cpp': 'int main() {}\n', 'examples/benchmarks/capture_cuda_bench.py': '',
             'tests/examples/test_cuda_bench.py': '', 'src/core.cpp': '', 'src/core.hpp': '',
             'tests/support/numeric_cases.cpp': '', 'tests/support/numeric_cases.hpp': '', 'tests/support/reference.hpp': '',
             'cmake/CUDA.cmake': '', 'cmake/nested/Policy.cmake': '',
@@ -1850,7 +1850,7 @@ class FreshnessTests(unittest.TestCase):
                 f'set(CMAKE_CXX_COMPILER "{(self.project / "compiler").as_posix()}")\n'
                 'set(CMAKE_CXX_COMPILER_ID "GNU")\nset(CMAKE_CXX_COMPILER_VERSION "15.2.0")\n',
             'build/CMakeFiles/intellect_core.dir/core.cpp.obj': 'core object',
-            'build/examples/CMakeFiles/example_cuda_bench.dir/cuda_bench.cpp.obj': 'benchmark object'}
+            'build/examples/CMakeFiles/example_cuda_bench.dir/benchmarks/cuda_bench.cpp.obj': 'benchmark object'}
         cache = {'CMAKE_GENERATOR': 'Ninja', 'CMAKE_BUILD_TYPE': 'Release', 'INTELLECT_ENABLE_CUDA': 'ON',
             'CMAKE_HOME_DIRECTORY': self.project.as_posix(), 'CMAKE_CACHEFILE_DIR': self.build.as_posix(),
             'CMAKE_CACHE_MAJOR_VERSION': '1', 'CMAKE_CACHE_MINOR_VERSION': '2', 'CMAKE_CACHE_PATCH_VERSION': '3',
@@ -1862,11 +1862,11 @@ class FreshnessTests(unittest.TestCase):
             self.write(name, text, self.before)
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
         self.write(self.exe.relative_to(self.project), 'binary', self.before + 3000000000)
-        spec = importlib.util.spec_from_file_location('capture_bench_test', ROOT / 'examples/capture_cuda_bench.py')
+        spec = importlib.util.spec_from_file_location('capture_bench_test', ROOT / 'examples/benchmarks/capture_cuda_bench.py')
         self.capture = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.capture)
         self.capture.ROOT = self.project
-        self.capture.__file__ = str(self.project / 'examples/capture_cuda_bench.py')
+        self.capture.__file__ = str(self.project / 'examples/benchmarks/capture_cuda_bench.py')
 
     def write(self, name, text, timestamp):
         path = self.project / name
@@ -1986,7 +1986,7 @@ class FreshnessTests(unittest.TestCase):
             self.preflight()
         self.write(self.library.relative_to(self.project), 'library', self.before + 2000000000)
         for name in ('build/CMakeFiles/intellect_core.dir/core.cpp.obj',
-                     'build/examples/CMakeFiles/example_cuda_bench.dir/cuda_bench.cpp.obj'):
+                     'build/examples/CMakeFiles/example_cuda_bench.dir/benchmarks/cuda_bench.cpp.obj'):
             with self.subTest(input=name):
                 self.write(name, self.files[name], self.before + 4000000000)
                 with self.assertRaisesRegex(RuntimeError, 'object inputs'):
@@ -2013,7 +2013,7 @@ def run_cpu(args):
     """CLI controls and a finite smoke capture of cpu_schedule_bench."""
     exe = args.cpu_exe.resolve()
     root = ROOT
-    sources = [root / 'examples/cpu_schedule_bench.cpp', root / 'tests/support/numeric_cases.cpp',
+    sources = [root / 'examples/benchmarks/cpu_schedule_bench.cpp', root / 'tests/support/numeric_cases.cpp',
                *root.glob('src/**/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     assert invoke(exe, '--help').returncode == 0
@@ -2156,7 +2156,7 @@ def main():
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()
     root = ROOT
-    sources = [root / 'examples/cuda_bench.cpp', root / 'examples/aa_diagnostics.hpp', root / 'tests/support/numeric_cases.cpp',
+    sources = [root / 'examples/benchmarks/cuda_bench.cpp', root / 'examples/benchmarks/aa_diagnostics.hpp', root / 'tests/support/numeric_cases.cpp',
                *root.glob('src/**/*pp')]
     assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
     if args.cli_only:

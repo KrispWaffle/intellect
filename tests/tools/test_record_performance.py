@@ -30,7 +30,7 @@ class SourceCapture(unittest.TestCase):
     def setUp(self):
         self.root = SCRATCH / self.id().rsplit(".", 1)[-1]
         shutil.rmtree(self.root, ignore_errors=True)
-        for relative in ("CMakeLists.txt", "src/graph.cpp", "examples/cuda_bench.cpp",
+        for relative in ("CMakeLists.txt", "src/graph.cpp", "examples/benchmarks/cuda_bench.cpp",
                          "cmake/Testing.cmake", *BENCHMARK_DEPENDENCIES):
             path = self.root / relative
             path.parent.mkdir(parents=True, exist_ok=True)

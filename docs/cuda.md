@@ -109,10 +109,9 @@ auto kernel = CudaJitKernel::compile(rows, {genType::CUDA}, options);
 auto result = kernel.run(); // 80, 143
 ```
 
-[examples/cuda.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda.cpp)
+[examples/basics/cuda.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda.cpp)
 covers repeated runs, input rebinding, `run_into`, and chaining two kernels
-through device buffers. Build target `example_cuda` and run `examples/cuda` from
-the build directory (add the configuration directory and `.exe` for Visual Studio).
+through device buffers. Run it with `intellect examples/basics/cuda.cpp`.
 
 **Availability.** `availability(device)` returns a reason when prerequisites are
 missing. A bad device index or program is an error, not a skip. The CLI exits
@@ -377,7 +376,7 @@ flowchart TD
 Graphs remove per-launch CPU overhead, not the stages themselves or the host
 transfers of `run`/`run_into`. They help most for small multi-stage programs on
 resident buffers.
-[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp)
+[examples/basics/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/function_jit.cpp)
 compares both on a 10-stage layer norm and log-softmax.
 
 ## Per-stage timing
@@ -400,7 +399,7 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
   the next stage.
 - The events add a little per-launch overhead, so measure whole-call time with
   stage timing off, as
-  [examples/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/kernel_analysis.cpp)
+  [examples/benchmarks/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/benchmarks/kernel_analysis.cpp)
   does.
 - Stage timing needs direct launches: `Kernel::compile` rejects it together with
   `graphs`. Tuning trials record no stage times, and runs without launches leave
@@ -524,7 +523,7 @@ The budget of 5000 ms gives a first comparison time to finish; it does not chang
 the API default.
 
 The fuller
-[cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/cuda_tuning.cpp)
+[cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_tuning.cpp)
 prints the state and reason before and after execution, the selected plan,
 compile and validation counts, sample medians, time to commit and whether the
 budget overran, plus ordinary compile and whole-call timings. It checks a 65x129
@@ -534,12 +533,10 @@ graph to show `CacheHit` when the first decision was kept. It reports fallback
 honestly and requires neither a winner nor a cache hit.
 
 ```sh
-cmake --build build/cuda-msvc --config Release --target example_cuda_tuning --parallel 4
-build/cuda-msvc/examples/Release/cuda_tuning.exe --require
+intellect examples/basics/cuda_tuning.cpp --require
 ```
 
-Single-configuration builds omit `Release/`; non-Windows builds omit `.exe`. The
-only option is `--require`. It exits after four checked calls and returns 77 when
+The only option is `--require`. It exits after four checked calls and returns 77 when
 CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
 with the same required-or-skip policy as the other CUDA examples, and with the
 GPU to itself because tuning measures kernel time. It is a diagnostic, not a
@@ -766,7 +763,7 @@ event time alone to CPU end-to-end time.
 
 Run GPU benchmarks serially with no other GPU work, and record GPU, driver,
 toolkit, build configuration and sample counts.
-`examples/capture_cuda_bench.py` records these and refuses stale builds. The
+`examples/benchmarks/capture_cuda_bench.py` records these and refuses stale builds. The
 benchmark compares this library's modes and schedules, not peak throughput. The
 [performance guide](performance.md#representative-cuda-benchmark) covers
 schedules, artifacts, captures and results.

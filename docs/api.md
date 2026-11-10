@@ -115,7 +115,7 @@ and Tensor bindings retain their owners. Host execution reads the current values
 each call, including after borrowed storage changes. Shapes are fixed at compile
 time. `reset_inputs()` restores original inputs. Output spans must have the exact
 size and must not overlap active inputs. Do not run or rebind one kernel concurrently.
-See [examples/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/execution.cpp) for checked rebinding and
+See [examples/basics/execution.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/execution.cpp) for checked rebinding and
 output reuse through the common API.
 
 `kernel.device()`, `backend()`, and `generated()` describe the selected executor.
@@ -241,7 +241,7 @@ they throw `std::logic_error` for other functions. Inspection does not count as 
 call for eviction. `clear()` drops every plan. `f.compile(input_shapes)`
 traces and compiles the plan for those shapes without running it. Do not call
 one `CompiledFunction` concurrently.
-[examples/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/function_jit.cpp) runs a jitted layer on
+[examples/basics/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/function_jit.cpp) runs a jitted layer on
 the available device and, with `--cuda`, times graph replay.
 
 ### Updating captured tensors
@@ -387,7 +387,7 @@ auto first = compiled.run();  // {80, 143}
 auto again = compiled.run();  // Reuses the compiled module.
 ```
 
-The same calls on `Kernel` are shown in [examples/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/jit.cpp): replacing inputs with
+The same calls on `Kernel` are shown in [examples/basics/jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/jit.cpp): replacing inputs with
 spans or Tensors, running a kernel again, and using `run_into`.
 
 `bind_input(argument_index, span<const float>)` borrows without copying. Keep
@@ -1131,44 +1131,73 @@ session, load, then compile a new one.
 ## Examples
 
 The [examples](https://github.com/KrispWaffle/intellect/tree/main/examples) directory has complete programs that use the
-library:
+library. Run one with the [CLI](cli.md#run-programs), which compiles it against
+your build; arguments after the file go to the program:
 
+```sh
+intellect examples/basics/simple.cpp
+intellect examples/training/mnist.cpp DIR
+```
+
+`examples/basics/` builds, runs and inspects kernels:
+
+- `simple.cpp` and `basic_jit.cpp` compile and run small kernels.
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
   argument.
 - `jit.cpp` compiles matmul + broadcast bias + row reduction once and verifies
-  repeated execution and input rebinding. Run `build/debug/examples/jit
-  build/jit-work /path/to/gcc`; the work root and compiler apply on the CPU.
-- `linear_regression.cpp` fits a linear model with `nn::SGD`.
-- `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
-  on a synthetic three-armed spiral and prints each model's accuracy and its
-  decision regions as text. It needs no data.
-- `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
-  layers, with `nn::Adam`. Run `examples/mnist DIR` from the build directory
-  with the four uncompressed MNIST IDX files in `DIR` for one epoch and the
-  test accuracy (about 93%). Without `DIR` it trains 10 steps on one random
-  batch, which is what CTest runs.
+  repeated execution and input rebinding. Run
+  `intellect examples/basics/jit.cpp build/jit-work /path/to/gcc`; the work root
+  and compiler apply on the CPU.
+- `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `cuda_tuning.cpp`, `viz.cpp`
+  and `schedule.cpp` show [execution](#execution), traced functions, CUDA,
+  tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
+  Baseline and Default CUDA plans and compares average end-to-end times; see the
+  [schedule example](performance.md#run-and-time-both-schedules).
+- `user_kernel.cpp` and `program_kernel.cpp` are small kernels for the CLI's
+  `emit`, `bench`, `inspect` and `profile` commands.
+
+`examples/codegen/` prints generated code:
+
 - `backends.cpp` emits one expression as C, LLVM IR, both assembly ABIs, and CUDA,
   each with and without optimization.
 - `ir.cpp` prints the internal graph and linearized IR before and after
-  optimization for matmul + broadcast bias + row reduction. Build target
-  `example_ir` and run `examples/ir` in the build directory, or
-  `examples/Release/ir.exe` for a Visual Studio Release build. Its final section
+  optimization for matmul + broadcast bias + row reduction. Its final section
   prints explicit CPU/CUDA schedules and CUDA launch metadata; it requires no GPU.
-- `schedule.cpp` prints and runs Baseline and Default CUDA plans and compares
-  average end-to-end times. See the [schedule example](performance.md#run-and-time-both-schedules)
-  for build commands, timing details, and CUDA requirements.
 - `emit_program.cpp` writes a complete C program (the kernel plus a `main` that
   fills the inputs from `k.bindings`) that you can compile and run:
 
 ```sh
-build/debug/examples/emit_program build/program.c
+intellect examples/codegen/emit_program.cpp build/program.c
 gcc -std=c11 build/program.c -o build/program
 build/program    # -2 -2 10 4 10
 ```
 
-Examples build by default when intellect is the top-level project. Turn them
-off with `-DINTELLECT_BUILD_EXAMPLES=OFF`. CTest runs each one, and it also
-compiles and runs the `emit_program` output.
+`examples/training/` trains models:
+
+- `linear_regression.cpp` fits a linear model with `nn::SGD`.
+- `spiral.cpp` trains softmax regression (SGD) and an MLP with biases (Adam)
+  on a synthetic three-armed spiral and prints each model's accuracy and its
+  decision regions as text. It needs no data.
+- `emeans.cpp` implements e-means ([arXiv:2611.09501](https://arxiv.org/abs/2611.09501)),
+  mini-batch k-means whose cluster sums and counts are exponential moving
+  averages, and compares it with Lloyd's k-means on a synthetic Gaussian
+  mixture. One `jit()` step with `write_back` runs both. Pass `--points`,
+  `--dims`, `--clusters` and `--lloyd-epochs` to change the problem. It fails
+  unless e-means reaches Lloyd's final mse within 5 epochs.
+- `mnist.cpp` trains a two-layer MLP, an `nn::Sequential` of two `nn::Linear`
+  layers, with `nn::Adam`. Pass a directory holding the four uncompressed MNIST
+  IDX files for one epoch and the test accuracy (about 93%). Without it the
+  example trains 10 steps on one random batch, which is what CTest runs.
+- `transformer.cpp` trains a small character-level transformer; it needs no
+  dataset.
+
+`examples/webgpu/` runs GPT-2 and Stable Diffusion; see [WebGPU](webgpu.md).
+`examples/benchmarks/` holds the benchmark workers and their Python drivers;
+see [Benchmarks](benchmarks.md). The workers are the only examples CMake
+builds, by default when intellect is the top-level project. Turn them off with
+`-DINTELLECT_BUILD_EXAMPLES=OFF`, which also skips the example tests. CTest runs
+each example through the CLI, and it also compiles and runs the `emit_program`
+output.
 
 ## Source printing shortcut
 

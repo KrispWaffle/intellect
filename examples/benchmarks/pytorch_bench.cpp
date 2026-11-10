@@ -1,4 +1,4 @@
-// Persistent native worker for examples/compare_pytorch.py. PyTorch is optional
+// Persistent native worker for examples/benchmarks/compare_pytorch.py. PyTorch is optional
 // and lives only in the Python driver; this executable uses intellect alone.
 #include "intellect.hpp"
 #include <algorithm>
@@ -341,7 +341,7 @@ public:
       std::cout << "usage: pytorch_bench --list\n"
                 << "       pytorch_bench --case NAME --device cpu|cuda --work-dir DIRECTORY\n"
                 << "                     [--device-index N] [--compiler FILE]\n"
-                << "Persistent worker for examples/compare_pytorch.py; stdin: run [N], check, quit.\n"
+                << "Persistent worker for examples/benchmarks/compare_pytorch.py; stdin: run [N], check, quit.\n"
                 << "run times N back-to-back calls (default 1, maximum 100000) and reports their mean.\n"
                 << "All data is float32, CPU execution has one thread, CUDA uses resident buffers.\n";
       return 0;

@@ -26,7 +26,7 @@ Set `VIZ=1` when you run any program that uses intellect. When the program
 exits normally, it serves the viewer on a local port and opens your browser:
 
 ```sh
-VIZ=1 ./build/debug/examples/mnist
+VIZ=1 intellect examples/training/mnist.cpp
 # viz: serving 9 kernels and 100028 events at http://127.0.0.1:8000/ (Ctrl+C to stop)
 ```
 
@@ -74,7 +74,7 @@ on CUDA, the step is one [program](#stages-and-programs) instead. The timeline s
 `compile` event for the program inside `optimizer compile`. Inside
 `train step`, the CPU shows a `run` event per stage, named by its stage, and
 CUDA shows one `run` event per call, on `CUDA device N`, without per-stage
-runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/viz.cpp) records a few kernels
+runs. [viz.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/viz.cpp) records a few kernels
 and serves the page, or writes it with `viz FILE`.
 
 ## What the page shows
@@ -182,7 +182,7 @@ step, so reloading keeps your place.
   thread, so they include host transfers. Calling `JitKernel` or
   `CudaJitKernel` directly records their kernels but not their runs.
 - Lowering, optimization and planning called directly, as in
-  [ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/ir.cpp), are not recorded; only `generate()` is.
+  [ir.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/codegen/ir.cpp), are not recorded; only `generate()` is.
 - The exit-time server (or file) comes from a static destructor, so a program
   that crashes or calls `std::quick_exit` shows nothing. Call `viz::serve()` or
   `viz::save()` yourself to be sure.

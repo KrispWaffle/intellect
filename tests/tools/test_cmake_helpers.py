@@ -164,7 +164,7 @@ intellect_add_cuda_test(both prog COMPILE_ONLY GPU_EXCLUSIVE TIMEOUT 9 LABELS al
         command, _ = tests["hw"]
         separator = command.index("--")
         self.assertIn("--require", command[:separator])
-        self.assertEqual(command[separator + 2:], ["--require", "--flag"])
+        self.assertEqual(command[separator + 2:], ["--flag", "--require"])
         command, _ = tests["nvrtc"]
         self.assertNotIn("--require", command)
 

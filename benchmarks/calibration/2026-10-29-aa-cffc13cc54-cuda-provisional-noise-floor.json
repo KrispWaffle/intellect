@@ -12,7 +12,7 @@
     "source_file": "2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv",
     "source_path": "C:\\junk\\intellect-perf\\2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.csv",
     "source_script": "2026-10-29-aa-cffc13cc54-provisional-analysis-v1.py",
-    "repository_generator": "examples/cuda_noise_advisory.py",
+    "repository_generator": "examples/benchmarks/cuda_noise_advisory.py",
     "supplied_csv_sha256_utf8_lf": "666c100d25f399fb353e1c30785af528810070f1d25b9e62ca185d1df36866d9",
     "source_revision_a": "cffc13c",
     "source_revision_b": "cffc13c",

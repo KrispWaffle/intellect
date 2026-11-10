@@ -20,7 +20,7 @@ from benchmark_stopping import FixedCheckpointStopping, MedianInterval, Stopping
 
 
 class AdaptiveConfig:
-    ROOT = Path(__file__).resolve().parents[1]
+    ROOT = Path(__file__).resolve().parents[2]
     DEFAULT = ROOT / "benchmarks/adaptive-defaults.json"
     FIELDS = {"description", "stopping", "warmups", "samples", "case_time_cap_s",
               "process_timeout_s", "listing_timeout_s", "order_seed", "driver_cache_max_bytes", "smoke",
@@ -428,8 +428,8 @@ class AdaptiveRunner:
                                            if key.startswith("CUDA_")}},
                   "cache_directory": str(worker.cache), "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   "harness_sha256": {str(path.relative_to(AdaptiveConfig.ROOT)): Artifacts.digest(path)
-                                      for path in (Path(__file__), AdaptiveConfig.ROOT / "examples/benchmark_stopping.py",
-                                                   AdaptiveConfig.ROOT / "examples/benchmark_calibration.py",
+                                      for path in (Path(__file__), AdaptiveConfig.ROOT / "examples/benchmarks/benchmark_stopping.py",
+                                                   AdaptiveConfig.ROOT / "examples/benchmarks/benchmark_calibration.py",
                                                    AdaptiveConfig.ROOT / "tests/examples/test_cuda_bench.py")},
                   "results": []}
         Artifacts.write_report(args.output_dir, report)

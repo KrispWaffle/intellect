@@ -16,7 +16,7 @@ import subprocess
 import sys
 import warnings
 
-# Tighter than the mlp workload's bar in examples/compare_pytorch.py (rtol 2e-4,
+# Tighter than the mlp workload's bar in examples/benchmarks/compare_pytorch.py (rtol 2e-4,
 # atol 2e-6, loss atol 2e-4); see docs/resident-training.md.
 RTOL, ATOL, LOSS_ATOL = 1e-5, 5e-7, 5e-7
 

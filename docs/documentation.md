@@ -69,7 +69,7 @@ output over HTTP to check it, for example with
   `[Execution](api.md#execution)`. Keep headings stable when other pages link to
   them.
 - Link to source code or benchmark files with a full GitHub URL, such as
-  `https://github.com/KrispWaffle/intellect/blob/main/examples/simple.cpp`.
+  `https://github.com/KrispWaffle/intellect/blob/main/examples/basics/simple.cpp`.
   Paths outside `docs/` are not copied into the site.
 - Give fenced code blocks a language (`cpp`, `cmake`, `sh`, or `powershell`) for
   syntax highlighting and a copy button.

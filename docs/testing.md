@@ -27,7 +27,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
-| `tests/examples/` | The programs in `examples/`, and the benchmark artifact validator | `example.*` |
+| `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
 
 `cmake/Testing.cmake` has the registration helpers. `tests/CMakeLists.txt`
 finds the test compilers, lists the areas and labels, and defines the `check`
@@ -342,10 +342,14 @@ that the helpers reject bad registrations and set the documented properties.
   `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
   on a device. `cuda.compile` and `cuda.hardware` include the schedule cases.
 - `example.basic`, `example.backends`, `example.emit_program`: run the
-  examples. The last one compiles and runs the C program it writes.
+  examples. The examples outside `examples/benchmarks/` run as users run them,
+  through `intellect FILE.cpp`, with one program cache per build configuration.
+  `example.emit_program` also compiles and runs the C program it writes.
   `example.linear_regression`, `example.spiral` and `example.mnist` check that
   training converges; `example.mnist` uses its random-batch mode, which needs
-  no dataset. Examples that are not about CUDA use the GPU when it is available,
+  no dataset. `example.emeans` checks that Lloyd's k-means lowers the mse of
+  its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
+  Examples that are not about CUDA use the GPU when it is available,
   so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts.

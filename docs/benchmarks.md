@@ -14,7 +14,7 @@ reference.
 
 ## Adaptive CUDA comparisons
 
-`examples/adaptive_cuda_bench.py` compares a candidate with a baseline using
+`examples/benchmarks/adaptive_cuda_bench.py` compares a candidate with a baseline using
 fresh processes. The audit of `cffc13c` found that most noise was between
 processes. Increasing the number of samples inside one process cannot measure
 that variation. One repetition here launches a baseline process and a candidate
@@ -25,7 +25,7 @@ Build `example_cuda_bench` as described below. For a schedule comparison using
 one executable:
 
 ```sh
-python examples/adaptive_cuda_bench.py --exe build/comparison/examples/cuda_bench \
+python examples/benchmarks/adaptive_cuda_bench.py --exe build/comparison/examples/cuda_bench \
   --baseline-schedule baseline --schedule default \
   --config benchmarks/adaptive-defaults.json --output-dir build/adaptive-results
 ```
@@ -179,7 +179,7 @@ It contains 840 normal CUDA metric rows, 20 batched per-launch CUDA metric rows,
 rows. GPU-event and wall floors remain separate. Every row has `status: advisory`,
 `active: false`, and `gates_pass_fail: false`.
 
-[`examples/aa_noise_advisory.py`](../examples/aa_noise_advisory.py) generates the
+[`examples/benchmarks/aa_noise_advisory.py`](../examples/benchmarks/aa_noise_advisory.py) generates the
 file from the [supplied rounded values](../benchmarks/calibration/2026-10-29-aa2-ef53906c-supplied-floors.txt).
 It validates complete coverage and pins the input's UTF-8/LF SHA256. Loading also
 checks every floor and provenance field against that source, rejecting invented
@@ -187,8 +187,8 @@ medians or changed values under the historical identity. These commands only
 import/check data; they do not launch a benchmark:
 
 ```sh
-python examples/aa_noise_advisory.py
-python examples/aa_noise_advisory.py --check
+python examples/benchmarks/aa_noise_advisory.py
+python examples/benchmarks/aa_noise_advisory.py --check
 ```
 
 Each threshold is exactly the supplied `ci_frac`: the full width of the pooled
@@ -257,7 +257,7 @@ PyTorch floors remain placeholders: torch was not installed
 and [JSON](../benchmarks/calibration/2026-10-29-aa-cffc13cc54-cuda-provisional-noise-floor.json)
 are retained as historical evidence, explicitly superseded by this file.
 Their old tiny-case exclusions and possibly-too-loose thresholds are not current
-policy. `examples/cuda_noise_advisory.py --check` still reproduces that archive.
+policy. `examples/benchmarks/cuda_noise_advisory.py --check` still reproduces that archive.
 
 ### A/A sampling diagnostics
 
@@ -356,7 +356,7 @@ operator-declared source label; identical executable SHA256 hashes enforce A/A
 artifact identity. It does not substitute for matching build provenance.
 
 ```sh
-python examples/adaptive_cuda_bench.py --exe PATH/TO/cuda_bench \
+python examples/benchmarks/adaptive_cuda_bench.py --exe PATH/TO/cuda_bench \
   --schedule default --calibrate --calibration-source-revision cffc13c \
   --config benchmarks/adaptive-defaults.json \
   --output-dir build/lyrica-aa --write-config build/lyrica-aa-defaults.json
@@ -422,8 +422,8 @@ CUDA disabled, plus a CPU-only PTX cache test. No GPU timing is required for the
 
 ## Compare with PyTorch
 
-`examples/compare_pytorch.py` compares intellect with **eager PyTorch** on the
-same float32 inputs. Build its native worker with the existing examples:
+`examples/benchmarks/compare_pytorch.py` compares intellect with **eager PyTorch** on the
+same float32 inputs. Build its native worker:
 
 ```sh
 cmake -S . -B build/comparison -DCMAKE_BUILD_TYPE=Release -DINTELLECT_ENABLE_CUDA=ON
@@ -446,7 +446,7 @@ NVIDIA driver can be installed with:
 python -m venv build/pytorch-venv
 # Activate that environment, then:
 python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
-python examples/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
+python examples/benchmarks/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
   --devices cpu cuda --warmups 3 --samples 15 --batch-calls 10 --output build/pytorch-results
 ```
 
@@ -454,7 +454,7 @@ The C++ build and all CTest tests need no PyTorch installation. The driver's
 `--help` and `--list` also work without importing PyTorch. A CPU smoke selection:
 
 ```sh
-python examples/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
+python examples/benchmarks/compare_pytorch.py --exe build/comparison/examples/pytorch_bench \
   --devices cpu --case matmul-7x13x11 --case mlp-32x64x128x10 --samples 3
 ```
 
