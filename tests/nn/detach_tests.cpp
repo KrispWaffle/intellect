@@ -71,19 +71,19 @@ struct DetachTests {
     ComputationGraph graph;
     check(graph.lower(detached) == graph.lower(input), "detach lowers to the same IOp");
     equal_bits(run(detached, options), bits, "detach preserves every input bit");
-    equal_bits(run(tensor(-0.0f)->detach(), options), {-0.0f}, "scalar member detach");
+    equal_bits(run(detach(tensor(-0.0f)), options), {-0.0f}, "scalar detach");
     equal_bits(run(detach(zeros({0, 2})), options), {}, "empty detach");
 
     auto x = tensor({2, 2}, {1, -2, 3, -4});
     auto expression = transpose(x * tensor(2.0f));
-    auto kernel = Kernel::compile(expression->detach(), options);
+    auto kernel = Kernel::compile(detach(expression), options);
     equal_bits(kernel.run(), {2, 6, -4, -8}, "detach of a shape expression");
     x->values()[0] = 5;
     x->values()[3] = -7;
     equal_bits(kernel.run(), {10, 6, -4, -14}, "detach reads fresh source data");
 
     auto square = x * x;
-    auto leaf = square->detach();
+    auto leaf = detach(square);
     auto grads = gradients(sum(leaf * x), {x, square, leaf});
     equal_bits(run(grads[0], options), {25, 4, 9, 49}, "shared source retains its live branch");
     equal_bits(run(grads[1], options), {0, 0, 0, 0}, "detach blocks its expression source");
@@ -94,7 +94,7 @@ struct DetachTests {
                "source visited before its detach keeps only the live gradient");
     equal_bits(run(gradients(sum(detach(x) + x), {x})[0], options), {1, 1, 1, 1},
                "source visited after its detach keeps only the live gradient");
-    auto scalar = tensor(3.0f), scalar_leaf = scalar->detach();
+    auto scalar = tensor(3.0f), scalar_leaf = detach(scalar);
     auto scalar_grads = gradients(scalar_leaf, {scalar, scalar_leaf});
     equal_bits(run(scalar_grads[0], options), {0}, "scalar detach blocks source");
     equal_bits(run(scalar_grads[1], options), {1}, "detached output differentiates as a leaf");

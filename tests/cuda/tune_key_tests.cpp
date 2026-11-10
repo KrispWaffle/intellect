@@ -181,7 +181,7 @@ static void semantics() {
   auto window = [&](int start, int step) { return key(fixture(slice(grid,1,start,6,step))); };
   check(window(0,2).bytes != window(1,2).bytes,"slice start");
   check(window(0,2).bytes != key(fixture(slice(grid,1,0,5,3))).bytes,"slice step");
-  check(window(0,2).bytes == key(fixture(grid->slice(-1,-6,100,2))).bytes,"normalized slice bounds");
+  check(window(0,2).bytes == key(fixture(slice(grid,-1,-6,100,2))).bytes,"normalized slice bounds");
   auto filled = [&](float fill, int before) { return key(fixture(pad(grid,{{before,1-before},{0,0}},fill))); };
   check(filled(0.0f,0).bytes != filled(-0.0f,0).bytes,"pad fill bits");
   check(filled(0.0f,0).bytes != filled(0.0f,1).bytes,"pad starts");

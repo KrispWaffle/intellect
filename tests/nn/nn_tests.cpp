@@ -121,9 +121,9 @@ void ops(Backend be) {
          matmul(expand(tensor({1, 2}, {1, 1}), {3, 2}), tensor({2, 1}, {2, 3})), {5, 5, 5});
   expect("slice step", be, slice(c, 2, 1, 2) + slice(tensor({5}, {1, 2, 3, 4, 5}), 0, -1, 100),
          {6, 8, 10, 12, 14, 16});
-  expect("slice python bounds", be, tensor({5}, {1, 2, 3, 4, 5})->slice(0, -4, 100, 2), {2, 4});
+  expect("slice python bounds", be, slice(tensor({5}, {1, 2, 3, 4, 5}), 0, -4, 100, 2), {2, 4});
   expect("pad", be, pad(tensor({1, 2}, {1, 2}), {{1, 0}, {0, 1}}, 9.0f), {9, 9, 9, 1, 2, 9});
-  expect("pad expression", be, tensor({2}, {3, 4})->pad({{1, 1}}) * tensor(2.0f), {0, 6, 8, 0});
+  expect("pad expression", be, pad(tensor({2}, {3, 4}), {{1, 1}}) * tensor(2.0f), {0, 6, 8, 0});
   expect("concat", be, concat({a, tensor({2, 1}, {7, 8})}, -1), {1, -2, 3, 7, 0, 5, -6, 8});
   expect("stack", be, stack({tensor({2}, {1, 2}), tensor({2}, {3, 4})}, 1), {1, 3, 2, 4});
   auto halves = split(a, {1, 2}, 1);
@@ -517,10 +517,10 @@ void autograd() {
   auto rows = tensor({3}, {1, 0, 1});
   gradcheck("gather", {a, w}, sum(gather(a, rows) * gather(w, rows, 1)));
   gradcheck("slice", {a}, sum(slice(a, 1, 0, 3, 2) * slice(a, 1, 1, 3) * tensor({2}, {2, -3})));
-  gradcheck("slice step past the last read", {b}, sum(slice(b * b, 0, 0, 3, 2) * b->slice(0, 1, 3)));
+  gradcheck("slice step past the last read", {b}, sum(slice(b * b, 0, 0, 3, 2) * slice(b, 0, 1, 3)));
   gradcheck("pad", {a, b}, sum(pad(a * b, {{1, 0}, {0, 2}}, 4.0f) * pad(a, {{0, 1}, {2, 0}}, -1.0f)));
   gradcheck("concat/stack/split", {a, b, w},
-            sum(concat({a, transpose(w), reshape(b, {1, 3})}, 0) * concat({a, a, b->slice(0, 0, 1)->expand({1, 3})}, 0)) +
+            sum(concat({a, transpose(w), reshape(b, {1, 3})}, 0) * concat({a, a, expand(slice(b, 0, 0, 1), {1, 3})}, 0)) +
                 sum(stack({b, b * b}, -1) * w) + sum(split(a, 2, 1)[1]));
   check(run(gradients(sum(gather(a, rows)), {rows})[0]) == std::vector<float>(3, 0),
         "gather ids get a zero gradient");

@@ -111,7 +111,7 @@ void shared_forward() {
   auto x = tensor({2, 2}, {1, 2, 3, 4});
   auto w = tensor({2, 2}, {0.5f, -1, 2, 0.25f});
   auto b = tensor({2}, {0.5f, 1});
-  auto forward = x->matmul(w) + b;
+  auto forward = matmul(x, w) + b;
   TensorList outputs{sum(forward), forward + tensor(3.0f),
                      forward * tensor(3.0f), forward, x, forward};
   auto plan = plan_program(outputs);
@@ -209,7 +209,7 @@ void training_forest() {
   auto x = tensor({2, 2}, {1, -2, 3, 0.5f});
   auto w = tensor({2, 2}, {0.1f, 0.25f, -0.5f, 0.125f});
   auto b = tensor({2}, {0.25f, -0.125f});
-  auto forward = x->matmul(w) + b;
+  auto forward = matmul(x, w) + b;
   auto loss = sum(forward * forward);
   const auto grads = gradients(loss, {w, b});
   TensorList outputs{loss, grads[0], grads[1], w - tensor(0.01f) * grads[0],
@@ -245,7 +245,7 @@ void numerical_edges() {
     auto b = tensor({8}, {4097, 1, -1, 1, 1, 0, 1, 1});
     auto product = a * b;
     auto cancellation = product - tensor(16785408.0f);
-    compare({product, cancellation, sum(product), product->reshape({2, 4})->transpose()},
+    compare({product, cancellation, sum(product), transpose(reshape(product, {2, 4}))},
             options, "strict numeric materializations");
   }
   auto empty = zeros({0, 2});

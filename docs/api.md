@@ -494,7 +494,7 @@ differentiated. `pad` sends its operand the gradient of the copied elements and
 nothing to `value`. `concat`, `stack` and `split` differentiate through the
 pads, reshapes and slices they build.
 
-`detach(x)` (or `x->detach()`) is a forward identity that stops gradients at
+`detach(x)` is a forward identity that stops gradients at
 that node (`stop_gradient`). It retains the live expression, so later input
 updates are still read; it does not copy or freeze values. No gradient propagates
 through this node to its source; other paths still differentiate normally.
