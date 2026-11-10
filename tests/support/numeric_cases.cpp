@@ -1999,6 +1999,49 @@ static void window_cases(std::vector<NumericCase> &cases) {
             {{1, 1, 3, 3}, {1.5f, nan, 2.0f, -inf, 0.5f, -0.0f, 3.0f, inf, -2.0f}},
             {{2, 1, 1, 2}, {0.5f, -1.0f, inf, -0.0f}}, false);
 
+  // Builds windows as views of the padded input, as tinygrad's _pool does. The
+  // inf weight is a top-left tap, so it meets the top and left padding, where
+  // inf * +0 is NaN.
+  auto pool_view = [](const TensorPtr &x, const TensorPtr &w, int padding) {
+    const int n = x->shape[0], c = x->shape[1], oc = w->shape[0], k = w->shape[2];
+    const int oh = x->shape[2] + 2 * padding - k + 1, ow = x->shape[3] + 2 * padding - k + 1;
+    auto unfold = [k](TensorPtr t, int axis, int out) {
+      const int length = t->shape[axis];
+      std::vector<int> one = t->shape, wide = t->shape, flat = t->shape, rows = t->shape;
+      one.insert(one.begin() + axis, 1);
+      wide.insert(wide.begin() + axis, k + 1);
+      flat[axis] = (k + 1) * length;
+      t = slice(reshape(expand(reshape(t, one), wide), flat), axis, 0, k * (length + 1));
+      rows[axis] = length + 1;
+      rows.insert(rows.begin() + axis, k);
+      return slice(reshape(t, rows), axis + 1, 0, out);
+    };
+    auto padded = pad(x, {{0, 0}, {0, 0}, {padding, padding}, {padding, padding}});
+    auto win = unfold(unfold(padded, 2, oh), 4, ow);
+    auto columns = reshape(permute(win, {0, 1, 2, 4, 3, 5}), {n, 1, c * k * k, oh * ow});
+    auto y = sum(columns * reshape(w, {1, oc, c * k * k, 1}), {2});
+    return reshape(y, {n, oc, oh, ow});
+  };
+  HostTensor pool_weights = r({3, 2, 3, 3});
+  pool_weights.values[18] = inf;
+  add("conv2d_pool_view", {r({2, 2, 5, 6}), pool_weights},
+      [=](const Tensors &t) { return pool_view(t[0], t[1], 1); },
+      [](const Hosts &h) {
+        const HostTensor padded = host_pad(h[0], {{0, 0}, {0, 0}, {1, 1}, {1, 1}}, 0.0f);
+        const int n = h[0].shape[0], c = h[0].shape[1], oc = h[1].shape[0], k = h[1].shape[2];
+        const int oh = padded.shape[2] - k + 1, ow = padded.shape[3] - k + 1;
+        HostTensor columns{{n, 1, c * k * k, oh * ow}, {}};
+        host_each(columns.shape, [&](const std::vector<int> &at) {
+          const int tap = at[2], p = at[3];
+          columns.values.push_back(padded.values[host_offset(
+              {at[0], tap / (k * k), p / ow + tap / k % k, p % ow + tap % k}, padded.shape)]);
+        });
+        HostTensor weights{{1, oc, c * k * k, 1}, h[1].values};
+        HostTensor y = host_reduce(host_binary('*', columns, weights), ReduceKind::Sum, {2}, false);
+        y.shape = {n, oc, oh, ow};
+        return y;
+      });
+
   // A gradient reads only g and the other operand, so the array it
   // differentiates is an unread zeros().
   const Conv grad_conv{{2, 2, 1, 1}, {2, 1, 0, 2}, 2};

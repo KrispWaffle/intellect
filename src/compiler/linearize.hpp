@@ -40,9 +40,9 @@ public:
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
   // With loop_nests, a CPU scalar stage whose index math divides its flat
-  // output index runs one LOOP per stride it divides by instead, so those
-  // indices become sums of loop indices. CUDA and WGSL map the flat LOOP to
-  // threads.
+  // output index, or a sum's step, runs one LOOP per stride it divides by
+  // instead, so those indices become sums of loop indices. CUDA and WGSL map
+  // the flat LOOP to threads.
   void linearize(const KernelPlan &plan, bool loop_nests = false);
 
   std::string pretty_print() const;
@@ -50,16 +50,32 @@ public:
 private:
   friend std::vector<const StagePlan *> lowered_stages(const KernelPlan &,
                                                        const Linearizer &);
-  // (F / stride) % extent, where F is the stage's flat output index.
-  struct Piece {
-    int stride, extent;
+  // An integer in [0, cuts.back()): a loop variable, or an opaque value with
+  // cuts {1, bound}. nest[k] == (V / cuts[k]) % (cuts[k + 1] / cuts[k]),
+  // innermost first: a LOOP, or the value itself if opaque. Each cut divides
+  // the next.
+  struct Var {
+    std::vector<int> cuts;
+    std::vector<IOpPtr> nest;
+    int ordinal; // loop variables the stage opened before this one; -1 if opaque
   };
-  // An index value. When affine, it is the Horner combination of pieces,
-  // outermost first, and value caches its lowering; otherwise value is it.
+  // coef * ((vars[var] / stride) % extent); stride * extent divides the var's
+  // last cut.
+  struct Term {
+    long long coef;
+    int var, stride, extent;
+  };
+  // offset + the sum of terms, sorted by var, so the part of an index that a
+  // reduction step does not change lowers first.
   struct Index {
-    bool affine = false;
-    std::vector<Piece> pieces;
-    IOpPtr value;
+    std::vector<Term> terms;
+    long long offset = 0;
+  };
+  // Indexed by Var::ordinal.
+  using StageCuts = std::vector<std::vector<int>>;
+  struct VarProbe {
+    int extent;
+    std::vector<int> strides;
   };
   KernelPlan lowered_plan;
   std::vector<IOpPtr> lowered_iops;
@@ -75,17 +91,14 @@ private:
   std::vector<std::optional<Index>> coords;      // destination coordinates
   std::vector<int> dest_shape;
   Index flat; // the flat index into dest_shape
-  // The stage's loop nest: loop k runs over strides [cuts[k], cuts[k + 1])
-  // of F, innermost first.
-  std::vector<int> cuts;
-  std::vector<IOpPtr> nest;
-  // Probe pass: the strides each stage's pieces divide F by, by plan stage.
+  std::vector<Var> vars;
+  int next_ordinal = 0;
+  const StageCuts *stage_cuts = nullptr;
   bool probing = false;
-  std::vector<std::vector<int>> stage_strides;
+  std::vector<std::vector<VarProbe>> probes; // by plan stage, then ordinal
   // CONST INT values visible in each open lexical scope, outermost first.
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;
   std::vector<std::map<std::tuple<Op, int, int>, IOpPtr>> index_scopes;
-  bool simplify_indices = false;
   // The index context above, as saved while a remap or a reduction prologue
   // step indexes another shape. Outermost first.
   struct IndexContext {
@@ -97,10 +110,10 @@ private:
   };
   std::vector<IndexContext> outer_contexts;
 
-  void lower(const KernelPlan &plan, const std::vector<std::vector<int>> *nest_cuts);
+  void lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts);
   IOpPtr emit(Op op, Dtype dt, std::variant<float, std::string, int> arg = 0);
   IOpPtr emit_expr(IOpPtr node);
-  IOpPtr emit_expr_at(const IOpPtr &node, const IOpPtr &index);
+  IOpPtr emit_expr_at(const IOpPtr &node, const Index &index);
 
   int alloc_id() { return next_id++; }
 
@@ -110,21 +123,28 @@ private:
   IOpPtr scale(IOpPtr value, int factor);
   IOpPtr open_loop(int start, int end);
   void close_loop(const IOpPtr &loop);
-  static std::vector<Piece> normalize(const std::vector<Piece> &pieces);
-  static std::optional<std::vector<Piece>> split(std::vector<Piece> pieces,
-                                                 const std::vector<int> &shape, size_t dim);
-  IOpPtr lower_piece(Piece piece);
-  IOpPtr value(Index &index);
-  Index compose(std::vector<Index> coordinates, const std::vector<int> &shape);
-  Index &coordinate_index(size_t dim);
-  IOpPtr coordinate(size_t dim);
-  Index &broadcast_index(const std::vector<int> &shape);
+  static void canonicalize(Index &index);
+  static Index add(Index a, const Index &b);
+  static Index times(Index index, long long factor);
+  static Index digit(int var, int stride, int extent);
+  static long long max_value(const Index &index);
+  static std::pair<Index, Index> split(const Index &index, int divisor);
+  Index div(const Index &index, int divisor);
+  Index mod(const Index &index, int divisor);
+  Index opaque(IOpPtr value, int bound);
+  int open_nest(int extent, int first = 0);
+  void close_nest(int var);
+  IOpPtr lower_digit(const Term &term);
+  IOpPtr lower(const Index &index);
+  static Index compose(const std::vector<Index> &coordinates, const std::vector<int> &shape);
+  const Index &coordinate_index(size_t dim);
+  const Index &broadcast_index(const std::vector<int> &shape);
   IOpPtr index_of(const std::vector<int> &shape);
   IOpPtr read(const IOpPtr &node, const IOpPtr &index);
   IOpPtr define_acc(IOpPtr initial);
   IOpPtr read_acc(const IOpPtr &acc);
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
-  void emit_stage(const StagePlan &stage, const IOpPtr &global, std::vector<int> stage_cuts);
+  void emit_stage(const StagePlan &stage, const IOpPtr &global);
   IOpPtr emit_reduce(const IOpPtr &node, int lanes = 1);
   IOpPtr emit_matmul(const IOpPtr &node);
   IOpPtr emit_gather(const IOpPtr &node);
@@ -134,7 +154,7 @@ private:
   void enter(std::vector<int> shape, Index index);
   void leave();
   IOpPtr remap_source(IOpPtr node);
-  std::pair<IOpPtr, IOpPtr> pad_source(const IOp &node);
+  std::pair<Index, IOpPtr> pad_source(const IOp &node);
   IOpPtr pad_value(const IOp &node, IOpPtr valid, IOpPtr value);
 
 };

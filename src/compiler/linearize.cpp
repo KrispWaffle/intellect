@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -59,11 +60,6 @@ IOpPtr Linearizer::iconst(int value) {
 // Index arithmetic: operands are nonnegative and every result stays below the
 // element count of the buffer it indexes, so nothing overflows an int.
 IOpPtr Linearizer::ibinary(Op op, IOpPtr lhs, IOpPtr rhs) {
-  if (!simplify_indices) {
-    auto node = emit(op, Dtype::INT);
-    node->src = {std::move(lhs), std::move(rhs)};
-    return node;
-  }
   bool lc = lhs->op == Op::CONST, rc = rhs->op == Op::CONST;
   int a = lc ? std::get<int>(lhs->arg) : -1;
   int b = rc ? std::get<int>(rhs->arg) : -1;
@@ -123,145 +119,201 @@ void Linearizer::close_loop(const IOpPtr &loop) {
   end->src.push_back(loop);
 }
 
-// Drops extent-1 pieces and joins neighbours that are one run of F.
-std::vector<Linearizer::Piece> Linearizer::normalize(const std::vector<Piece> &pieces) {
-  std::vector<Piece> result;
-  for (Piece p : pieces) {
-    if (p.extent == 1)
+void Linearizer::canonicalize(Index &index) {
+  std::sort(index.terms.begin(), index.terms.end(), [](const Term &a, const Term &b) {
+    return std::tie(a.var, a.stride, a.extent) < std::tie(b.var, b.stride, b.extent);
+  });
+  std::vector<Term> merged;
+  for (const Term &t : index.terms) {
+    if (t.coef == 0 || t.extent == 1)
       continue;
-    if (!result.empty() && result.back().stride == p.stride * p.extent)
-      result.back() = {p.stride, result.back().extent * p.extent};
+    Term *b = !merged.empty() && merged.back().var == t.var ? &merged.back() : nullptr;
+    if (b && b->stride == t.stride && b->extent == t.extent)
+      b->coef += t.coef;
+    // (V / s) % e + e * ((V / (s * e)) % e2) == (V / s) % (e * e2)
+    else if (b && t.stride == b->stride * b->extent && t.coef == b->coef * b->extent)
+      b->extent *= t.extent;
     else
-      result.push_back(p);
+      merged.push_back(t);
   }
-  return result;
+  index.terms = std::move(merged);
 }
 
-// The pieces of coordinate dim when pieces, of total extent numel(shape), are
-// the flat index into shape; nullopt where a dim boundary falls inside a piece
-// at a stride that does not divide it.
-std::optional<std::vector<Linearizer::Piece>>
-Linearizer::split(std::vector<Piece> pieces, const std::vector<int> &shape, size_t dim) {
-  for (size_t d = shape.size(); d-- > dim;) {
-    std::vector<Piece> taken; // innermost first
-    for (int need = shape[d]; need > 1;) {
-      if (pieces.empty())
-        return std::nullopt;
-      Piece &p = pieces.back();
-      if (need % p.extent == 0) {
-        taken.push_back(p);
-        need /= p.extent;
-        pieces.pop_back();
-      } else if (p.extent % need == 0) {
-        taken.push_back({p.stride, need});
-        p = {p.stride * need, p.extent / need};
-        need = 1;
-      } else {
-        return std::nullopt;
-      }
+Linearizer::Index Linearizer::add(Index a, const Index &b) {
+  a.terms.insert(a.terms.end(), b.terms.begin(), b.terms.end());
+  a.offset += b.offset;
+  canonicalize(a);
+  return a;
+}
+
+Linearizer::Index Linearizer::times(Index index, long long factor) {
+  if (factor == 0)
+    return {};
+  for (Term &t : index.terms)
+    t.coef *= factor;
+  index.offset *= factor;
+  return index;
+}
+
+Linearizer::Index Linearizer::digit(int var, int stride, int extent) {
+  Index index;
+  if (extent != 1)
+    index.terms.push_back({1, var, stride, extent});
+  return index;
+}
+
+// Digits of one var are taken as independent, so this can exceed the true
+// maximum, never fall below it.
+long long Linearizer::max_value(const Index &index) {
+  long long max = index.offset;
+  for (const Term &t : index.terms)
+    max += t.coef * (t.extent - 1);
+  return max;
+}
+
+// index == q * divisor + rest, but rest can still reach divisor. A digit that
+// crosses a multiple of divisor is cut there, so its rest part stays below it.
+std::pair<Linearizer::Index, Linearizer::Index> Linearizer::split(const Index &index,
+                                                                   int divisor) {
+  Index q, rest;
+  q.offset = index.offset / divisor;
+  rest.offset = index.offset % divisor;
+  for (const Term &t : index.terms) {
+    const long long cut = divisor % t.coef == 0 ? divisor / t.coef : 0;
+    if (cut && cut < t.extent && t.extent % cut == 0) {
+      const int low = static_cast<int>(cut);
+      rest.terms.push_back({t.coef, t.var, t.stride, low});
+      q.terms.push_back({1, t.var, t.stride * low, t.extent / low});
+    } else {
+      q.terms.push_back({t.coef / divisor, t.var, t.stride, t.extent});
+      rest.terms.push_back({t.coef % divisor, t.var, t.stride, t.extent});
     }
-    if (d == dim)
-      return std::vector<Piece>(taken.rbegin(), taken.rend());
   }
-  return std::nullopt;
+  canonicalize(q);
+  canonicalize(rest);
+  return {std::move(q), std::move(rest)};
 }
 
-// (F / stride) % extent from the loop nest: the loops between the nearest
-// enclosing cuts, divided and reduced only where no cut bounds the piece.
-// Without a nest, cuts is {1, numel} and this is F / stride % extent.
-IOpPtr Linearizer::lower_piece(Piece p) {
-  const int top = p.stride * p.extent;
+Linearizer::Index Linearizer::div(const Index &index, int divisor) {
+  if (divisor == 1)
+    return index;
+  auto [q, rest] = split(index, divisor);
+  const long long top = max_value(rest);
+  if (top < divisor)
+    return q;
+  IOpPtr quotient = ibinary(Op::IDIV, lower(rest), iconst(divisor));
+  return add(q, opaque(quotient, static_cast<int>(top / divisor + 1)));
+}
+
+Linearizer::Index Linearizer::mod(const Index &index, int divisor) {
+  if (max_value(index) < divisor)
+    return index;
+  auto [q, rest] = split(index, divisor);
+  if (max_value(rest) < divisor)
+    return rest;
+  return opaque(ibinary(Op::IREM, lower(rest), iconst(divisor)), divisor);
+}
+
+Linearizer::Index Linearizer::opaque(IOpPtr value, int bound) {
+  vars.push_back({{1, bound}, {std::move(value)}, -1});
+  return digit(static_cast<int>(vars.size()) - 1, 1, bound);
+}
+
+// Every nest loop starts at first, so only a loop from 0 can split at the cuts.
+int Linearizer::open_nest(int extent, int first) {
+  Var var{{1, extent}, {}, next_ordinal++};
+  if (probing)
+    probes.back().push_back({extent, {}});
+  if (first == 0 && stage_cuts && static_cast<size_t>(var.ordinal) < stage_cuts->size())
+    var.cuts = (*stage_cuts)[static_cast<size_t>(var.ordinal)];
+  if (var.cuts.back() != extent)
+    throw std::logic_error("loop nest cuts were probed for another extent");
+  var.nest.resize(var.cuts.size() - 1);
+  for (size_t k = var.nest.size(); k-- > 0;)
+    var.nest[k] = open_loop(first, var.cuts[k + 1] / var.cuts[k]);
+  vars.push_back(std::move(var));
+  return static_cast<int>(vars.size()) - 1;
+}
+
+void Linearizer::close_nest(int var) {
+  for (const auto &loop : vars[static_cast<size_t>(var)].nest)
+    close_loop(loop);
+}
+
+IOpPtr Linearizer::lower_digit(const Term &t) {
+  const Var &var = vars[static_cast<size_t>(t.var)];
+  const auto &cuts = var.cuts;
+  const int top = t.stride * t.extent;
   size_t lo = 0, hi = cuts.size() - 1;
-  for (size_t k = 0; k < cuts.size() && cuts[k] <= p.stride; k++)
-    if (p.stride % cuts[k] == 0)
+  for (size_t k = 0; k < cuts.size() && cuts[k] <= t.stride; k++)
+    if (t.stride % cuts[k] == 0)
       lo = k;
   for (size_t k = lo + 1; k < cuts.size(); k++)
     if (cuts[k] % top == 0) {
       hi = k;
       break;
     }
-  if (probing) {
-    if (p.stride != 1)
-      stage_strides.back().push_back(p.stride);
+  if (probing && var.ordinal >= 0) {
+    auto &strides = probes.back()[static_cast<size_t>(var.ordinal)].strides;
+    if (t.stride != 1)
+      strides.push_back(t.stride);
     if (top != cuts[hi])
-      stage_strides.back().push_back(top);
+      strides.push_back(top);
   }
   IOpPtr x;
   for (size_t k = hi; k-- > lo;)
-    x = x ? add_term(scale(x, cuts[k + 1] / cuts[k]), nest[k]) : nest[k];
-  if (p.stride != cuts[lo])
-    x = ibinary(Op::IDIV, x, iconst(p.stride / cuts[lo]));
-  // F < numel, so a piece that reaches the last cut needs no reduction.
+    x = x ? add_term(scale(x, cuts[k + 1] / cuts[k]), var.nest[k]) : var.nest[k];
+  if (t.stride != cuts[lo])
+    x = ibinary(Op::IDIV, x, iconst(t.stride / cuts[lo]));
+  // The entries below cuts[hi] compose a value below it, so a digit that
+  // reaches a cut needs no reduction.
   if (top != cuts[hi])
-    x = ibinary(Op::IREM, x, iconst(p.extent));
+    x = ibinary(Op::IREM, x, iconst(t.extent));
   return x;
 }
 
-IOpPtr Linearizer::value(Index &index) {
-  if (index.value)
-    return index.value;
-  for (Piece p : normalize(index.pieces))
-    index.value = index.value ? add_term(scale(index.value, p.extent), lower_piece(p))
-                              : lower_piece(p);
-  if (!index.value)
-    index.value = iconst(0);
-  return index.value;
+// Terms and offset are nonnegative, so every coef and partial sum is at most
+// max_value.
+IOpPtr Linearizer::lower(const Index &index) {
+  if (max_value(index) > std::numeric_limits<int>::max())
+    throw std::logic_error("index reaches " + std::to_string(max_value(index)) +
+                           ", beyond the int index range");
+  IOpPtr sum;
+  for (const Term &t : index.terms)
+    sum = add_term(sum, scale(lower_digit(t), static_cast<int>(t.coef)));
+  if (index.offset || !sum)
+    sum = add_term(sum, iconst(static_cast<int>(index.offset)));
+  return sum;
 }
 
 // The flat index into shape at the given coordinates.
-Linearizer::Index Linearizer::compose(std::vector<Index> coordinates,
+Linearizer::Index Linearizer::compose(const std::vector<Index> &coordinates,
                                       const std::vector<int> &shape) {
-  Index result{true, {}, nullptr};
-  for (size_t d = 0; d < shape.size(); d++) {
-    int extent = 1;
-    for (Piece p : coordinates[d].pieces)
-      extent *= p.extent;
-    result.affine = result.affine && coordinates[d].affine && extent == shape[d];
-  }
-  if (result.affine) {
-    for (const auto &c : coordinates)
-      result.pieces.insert(result.pieces.end(), c.pieces.begin(), c.pieces.end());
-    result.pieces = normalize(result.pieces);
-    return result;
-  }
-  auto strides = contiguous_strides(shape);
+  const auto strides = contiguous_strides(shape);
+  Index index;
   for (size_t d = 0; d < shape.size(); d++)
-    if (shape[d] != 1)
-      result.value = add_term(result.value, scale(value(coordinates[d]), strides[d]));
-  if (!result.value)
-    result.value = iconst(0);
-  return result;
+    index = add(index, times(coordinates[d], strides[d]));
+  return index;
 }
 
 // Coordinate along dim of dest_shape at the current flat index.
-Linearizer::Index &Linearizer::coordinate_index(size_t dim) {
+const Linearizer::Index &Linearizer::coordinate_index(size_t dim) {
   if (coords.size() != dest_shape.size())
     coords.assign(dest_shape.size(), std::nullopt);
   auto &c = coords[dim];
   if (c)
     return *c;
   if (dest_shape[dim] == 1)
-    return c.emplace(Index{true, {}, nullptr});
-  if (flat.affine)
-    if (auto pieces = split(flat.pieces, dest_shape, dim))
-      return c.emplace(Index{true, std::move(*pieces), nullptr});
+    return c.emplace();
   int inner = 1;
   for (size_t d = dim + 1; d < dest_shape.size(); d++)
     inner *= dest_shape[d];
-  IOpPtr x = value(flat);
-  if (inner != 1)
-    x = ibinary(Op::IDIV, x, iconst(inner));
-  // The leading coordinate is already below its extent.
-  if (dim != 0)
-    x = ibinary(Op::IREM, x, iconst(dest_shape[dim]));
-  return c.emplace(Index{false, {}, x});
+  return c.emplace(mod(div(flat, inner), dest_shape[dim]));
 }
-
-IOpPtr Linearizer::coordinate(size_t dim) { return value(coordinate_index(dim)); }
 
 // Flat index into a buffer of the given shape that broadcasts (right-aligned)
 // to dest_shape, at the current flat index.
-Linearizer::Index &Linearizer::broadcast_index(const std::vector<int> &shape) {
+const Linearizer::Index &Linearizer::broadcast_index(const std::vector<int> &shape) {
   if (shape == dest_shape)
     return flat;
   if (auto it = index_cache.find(shape); it != index_cache.end())
@@ -270,41 +322,16 @@ Linearizer::Index &Linearizer::broadcast_index(const std::vector<int> &shape) {
     throw std::logic_error("shape " + shape_to_str(shape) +
                            " does not broadcast to " +
                            shape_to_str(dest_shape));
-  size_t lead = dest_shape.size() - shape.size();
-  if (flat.affine) {
-    std::vector<Index> coordinates;
-    for (size_t j = 0; j < shape.size(); j++)
-      coordinates.push_back(shape[j] == 1 ? Index{true, {}, nullptr}
-                                          : coordinate_index(lead + j));
-    return index_cache[shape] = compose(std::move(coordinates), shape);
-  }
-
-  // Without its leading 1s, a shape equal to the trailing destination dims is
-  // indexed by the flat index modulo its size.
-  size_t first = 0;
-  while (first < shape.size() && shape[first] == 1)
-    first++;
-  IOpPtr index;
-  if (std::equal(shape.begin() + first, shape.end(),
-                 dest_shape.begin() + lead + first)) {
-    int n = checked_numel(shape);
-    index = n == checked_numel(dest_shape) ? value(flat)
-            : n == 1 ? iconst(0)
-                     : ibinary(Op::IREM, value(flat), iconst(n));
-  } else {
-    auto strides = contiguous_strides(shape);
-    for (size_t j = first; j < shape.size(); j++) {
-      if (shape[j] != 1)
-        index = add_term(index, scale(coordinate(lead + j), strides[j]));
-    }
-    if (!index)
-      index = iconst(0);
-  }
-  return index_cache[shape] = Index{false, {}, index};
+  const size_t lead = dest_shape.size() - shape.size();
+  std::vector<Index> coordinates(shape.size());
+  for (size_t j = 0; j < shape.size(); j++)
+    if (shape[j] != 1)
+      coordinates[j] = coordinate_index(lead + j);
+  return index_cache[shape] = compose(coordinates, shape);
 }
 
 IOpPtr Linearizer::index_of(const std::vector<int> &shape) {
-  return value(broadcast_index(shape));
+  return lower(broadcast_index(shape));
 }
 
 // Element of a leaf, of an already computed stage buffer or of an unstored
@@ -383,16 +410,12 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
       index = compose(std::move(coordinates), x->shape);
     } else if (node->op == Op::SLICE) {
       auto strides = contiguous_strides(x->shape);
-      int offset = 0;
-      IOpPtr sum;
+      index = {};
       for (size_t d = 0; d < node->shape.size(); d++) {
-        offset += node->starts[d] * strides[d];
-        if (node->shape[d] > 1)
-          sum = add_term(sum, scale(coordinate(d), node->steps[d] * strides[d]));
+        index.offset += static_cast<long long>(node->starts[d]) * strides[d];
+        index = add(index, times(coordinate_index(d),
+                                 static_cast<long long>(node->steps[d]) * strides[d]));
       }
-      if (offset || !sum)
-        sum = add_term(sum, iconst(offset));
-      index = Index{false, {}, sum};
     }
     dest_shape = x->shape;
     flat = std::move(index);
@@ -410,25 +433,27 @@ IOpPtr Linearizer::remap_source(IOpPtr node) {
 // a float round trip: INDEX clamps c - start into the source, and the element
 // is real when the clamped index converts back to c - start. A padded axis is
 // at most 2^24 long, so every value involved is an exact float.
-std::pair<IOpPtr, IOpPtr> Linearizer::pad_source(const IOp &node) {
+std::pair<Linearizer::Index, IOpPtr> Linearizer::pad_source(const IOp &node) {
   const auto &shape = node.src[0]->shape;
   const auto strides = contiguous_strides(shape);
-  IOpPtr index, valid;
+  Index index;
+  IOpPtr valid;
   for (size_t d = 0; d < shape.size(); d++) {
-    IOpPtr c = coordinate(d);
+    Index c = coordinate_index(d);
     if (node.shape[d] != shape[d]) {
+      IOpPtr padded = lower(c);
       IOpPtr position = emit(Op::ITOF, Dtype::FLOAT);
-      position->src = {c};
+      position->src = {padded};
       if (node.starts[d]) {
         auto start = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(node.starts[d]));
         auto shifted = emit(Op::SUB, Dtype::FLOAT);
         shifted->src = {position, start};
         position = shifted;
       }
-      c = emit(Op::INDEX, Dtype::INT, shape[d]);
-      c->src = {position};
+      auto clamped = emit(Op::INDEX, Dtype::INT, shape[d]);
+      clamped->src = {position};
       auto back = emit(Op::ITOF, Dtype::FLOAT);
-      back->src = {c};
+      back->src = {clamped};
       auto inside = emit(Op::CMPEQ, Dtype::FLOAT);
       inside->src = {back, position};
       if (valid) {
@@ -437,11 +462,11 @@ std::pair<IOpPtr, IOpPtr> Linearizer::pad_source(const IOp &node) {
         inside = both;
       }
       valid = inside;
+      c = opaque(clamped, shape[d]);
     }
-    if (shape[d] != 1)
-      index = add_term(index, scale(c, strides[d]));
+    index = add(index, times(c, strides[d]));
   }
-  return {index ? index : iconst(0), valid};
+  return {index, valid};
 }
 
 // value where valid, else the PAD's fill, bit for bit either way.
@@ -484,7 +509,7 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
         frames.push_back({node.get(), 0, std::move(source)});
         return;
       }
-      result = read(source, value(flat));
+      result = read(source, lower(flat));
       leave();
     } else if (node->op == Op::PAD) {
       const IOpPtr &source = node->src[0];
@@ -495,11 +520,11 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
         auto [index, valid] = pad_source(*node);
         leave();
         if (!stored(source)) {
-          enter(source->shape, Index{false, {}, index});
+          enter(source->shape, index);
           frames.push_back({node.get(), 0, source, valid});
           return;
         }
-        result = pad_value(*node, valid, read(source, index));
+        result = pad_value(*node, valid, read(source, lower(index)));
       }
     } else if (is_binary_op(node->op) || is_unary_op(node->op) ||
                node->op == Op::WHERE || node->op == Op::RAND ||
@@ -582,10 +607,10 @@ IOpPtr Linearizer::emit_expr(IOpPtr root) {
 // Evaluate a reduction prologue step in its input shape. Each step (including a
 // min/max seed) has its own expression/index caches; the row epilogue retains
 // the outer context. Materialized operands keep the original load lowering.
-IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const IOpPtr &index) {
+IOpPtr Linearizer::emit_expr_at(const IOpPtr &node, const Index &index) {
   if (stored(node))
-    return read(node, index);
-  enter(node->shape, Index{false, {}, index});
+    return read(node, lower(index));
+  enter(node->shape, index);
   IOpPtr result = emit_expr(node);
   leave();
   return result;
@@ -608,13 +633,13 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
   std::vector<bool> reduced(shape.size(), false);
   for (int a : axes)
     reduced[a] = true;
-  IOpPtr base;
+  Index base; // the operand's index at step 0
   size_t out_dim = 0;
   for (size_t j = 0; j < shape.size(); j++) {
     if (reduced[j] && !node->reduction.keepdims)
       continue;
-    if (!reduced[j] && shape[j] != 1)
-      base = add_term(base, scale(coordinate(out_dim), strides[j]));
+    if (!reduced[j])
+      base = add(base, times(coordinate_index(out_dim), strides[j]));
     out_dim++;
   }
 
@@ -629,33 +654,17 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
                            " has an empty domain and no identity");
   }
 
-  bool contiguous = true;
-  for (size_t q = 1; q < axes.size(); q++)
-    contiguous = contiguous && axes[q] == axes[q - 1] + 1;
-  // Index of reduction step r (an INT value) within the operand.
-  auto index_at = [&](const IOpPtr &r) {
-    IOpPtr offset;
-    if (contiguous) {
-      // A run of adjacent axes is one contiguous block per output element.
-      offset = scale(r, strides[axes.back()]);
-    } else {
-      int inner = 1;
-      for (size_t q = axes.size(); q-- > 0;) {
-        int a = axes[q];
-        if (shape[a] != 1) {
-          IOpPtr c = r;
-          if (inner != 1)
-            c = ibinary(Op::IDIV, c, iconst(inner));
-          if (q != 0)
-            c = ibinary(Op::IREM, c, iconst(shape[a]));
-          offset = add_term(offset, scale(c, strides[a]));
-        }
-        inner *= shape[a];
-      }
-      if (!offset)
-        offset = iconst(0);
+  // Emitted before the step loop opens, so every step reuses this prefix of its
+  // index from the enclosing scope.
+  lower(base);
+  auto at = [&](const Index &step) {
+    Index index = base;
+    int inner = 1;
+    for (size_t q = axes.size(); q-- > 0;) {
+      index = add(index, times(mod(div(step, inner), shape[axes[q]]), strides[axes[q]]));
+      inner *= shape[axes[q]];
     }
-    return base ? ibinary(Op::IADD, base, offset) : offset;
+    return index;
   };
 
   IOpPtr value;
@@ -665,15 +674,14 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
       partial.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
     const int groups = count / lanes;
     if (groups > 0) {
-      auto g = open_loop(0, groups);
-      auto first = scale(g, lanes);
+      const int g = open_nest(groups);
+      const Index first = times(digit(g, 1, groups), lanes);
       for (int j = 0; j < lanes; j++)
-        accumulate(Op::ADD, partial[j],
-                   emit_expr_at(x, index_at(j ? ibinary(Op::IADD, first, iconst(j)) : first)));
-      close_loop(g);
+        accumulate(Op::ADD, partial[j], emit_expr_at(x, at(add(first, Index{{}, j}))));
+      close_nest(g);
     }
     for (int j = 0; j < count % lanes; j++)
-      accumulate(Op::ADD, partial[j], emit_expr_at(x, index_at(iconst(groups * lanes + j))));
+      accumulate(Op::ADD, partial[j], emit_expr_at(x, at(Index{{}, groups * lanes + j})));
     for (auto &acc : partial)
       acc = read_acc(acc);
     for (size_t half = partial.size() / 2; half > 0; half /= 2)
@@ -685,18 +693,18 @@ IOpPtr Linearizer::emit_reduce(const IOpPtr &node, int lanes) {
     value = partial[0];
   } else if (kind == ReduceKind::Sum || kind == ReduceKind::Mean) {
     auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
-    auto r = open_loop(0, count);
-    accumulate(Op::ADD, acc, emit_expr_at(x, index_at(r)));
-    close_loop(r);
+    const int r = open_nest(count);
+    accumulate(Op::ADD, acc, emit_expr_at(x, at(digit(r, 1, count))));
+    close_nest(r);
     value = read_acc(acc);
   } else {
     // Seeded with the first element, so NaN and ties follow MINIMUM/MAXIMUM.
-    auto acc = define_acc(emit_expr_at(x, base ? base : iconst(0)));
+    auto acc = define_acc(emit_expr_at(x, base));
     if (count > 1) {
-      auto r = open_loop(1, count);
+      const int r = open_nest(count, 1);
       accumulate(kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM, acc,
-                 emit_expr_at(x, index_at(r)));
-      close_loop(r);
+                 emit_expr_at(x, at(digit(r, 1, count))));
+      close_nest(r);
     }
     value = read_acc(acc);
   }
@@ -742,33 +750,32 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   auto batch_offset = [&](const std::vector<int> &dims,
                           const std::vector<int> &strides) {
     size_t lead = batch.size() - dims.size();
-    IOpPtr offset;
+    Index offset;
     for (size_t j = 0; j < dims.size(); j++) {
       if (dims[j] != 1)
-        offset = add_term(offset, scale(coordinate(lead + j), strides[j]));
+        offset = add(offset, times(coordinate_index(lead + j), strides[j]));
     }
     return offset;
   };
   const size_t ra = sa.size(), rb = sb.size();
-  IOpPtr base_a = batch_offset(batch_a, lhs.strides);
+  Index base_a = batch_offset(batch_a, lhs.strides);
   if (m != 1)
-    base_a = add_term(base_a, scale(coordinate(batch.size()), lhs.strides[ra - 2]));
-  IOpPtr base_b = batch_offset(batch_b, rhs.strides);
+    base_a = add(base_a, times(coordinate_index(batch.size()), lhs.strides[ra - 2]));
+  Index base_b = batch_offset(batch_b, rhs.strides);
   if (n != 1)
-    base_b = add_term(base_b, scale(coordinate(batch.size() + 1), rhs.strides[rb - 1]));
+    base_b = add(base_b, times(coordinate_index(batch.size() + 1), rhs.strides[rb - 1]));
+  lower(base_a);
+  lower(base_b);
 
   auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
-  auto r = open_loop(0, k);
-  IOpPtr step_a = scale(r, lhs.strides[ra - 1]);
-  IOpPtr index_a = base_a ? ibinary(Op::IADD, base_a, step_a) : step_a;
-  IOpPtr step_b = scale(r, rhs.strides[rb - 2]);
-  IOpPtr index_b = base_b ? ibinary(Op::IADD, base_b, step_b) : step_b;
-  IOpPtr x = read(lhs.source, index_a);
-  IOpPtr y = read(rhs.source, index_b);
+  const int r = open_nest(k);
+  const Index step = digit(r, 1, k);
+  IOpPtr x = read(lhs.source, lower(add(base_a, times(step, lhs.strides[ra - 1]))));
+  IOpPtr y = read(rhs.source, lower(add(base_b, times(step, rhs.strides[rb - 2]))));
   auto product = emit(Op::MUL, Dtype::FLOAT);
   product->src = {x, y};
   accumulate(Op::ADD, acc, product);
-  close_loop(r);
+  close_nest(r);
   return read_acc(acc);
 }
 
@@ -780,11 +787,10 @@ IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
   if (rows == 0)
     return emit(Op::CONST, Dtype::FLOAT, nan);
   auto id_strides = contiguous_strides(ids->shape);
-  IOpPtr position;
+  Index position;
   for (int j = 0; j < rank; j++)
-    if (ids->shape[j] != 1)
-      position = add_term(position, scale(coordinate(axis + j), id_strides[j]));
-  IOpPtr id = read(ids, position ? position : iconst(0));
+    position = add(position, times(coordinate_index(axis + j), id_strides[j]));
+  IOpPtr id = read(ids, lower(position));
   auto row = emit(Op::INDEX, Dtype::INT, rows);
   row->src = {id};
   auto round_trip = emit(Op::ITOF, Dtype::FLOAT);
@@ -792,14 +798,12 @@ IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
   auto valid = emit(Op::CMPEQ, Dtype::FLOAT);
   valid->src = {round_trip, id};
   auto strides = contiguous_strides(table->shape);
-  IOpPtr index;
-  for (int d = 0; d < static_cast<int>(table->shape.size()); d++) {
-    if (d == axis)
-      index = add_term(index, scale(row, strides[d]));
-    else if (table->shape[d] != 1)
-      index = add_term(index, scale(coordinate(gathered_dim(d, axis, rank)), strides[d]));
-  }
-  auto value = read(table, index);
+  Index index;
+  for (int d = 0; d < static_cast<int>(table->shape.size()); d++)
+    index = add(index, times(d == axis ? opaque(row, rows)
+                                       : coordinate_index(gathered_dim(d, axis, rank)),
+                             strides[d]));
+  auto value = read(table, lower(index));
   auto missing = emit(Op::CONST, Dtype::FLOAT, nan);
   auto result = emit(Op::WHERE, Dtype::FLOAT);
   result->src = {valid, value, missing};
@@ -816,24 +820,25 @@ IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   const int count = checked_numel(ids->shape);
   if (count == 0)
     return read(table, index_of(table->shape));
-  auto k = coordinate(axis);
+  IOpPtr k = lower(coordinate_index(axis));
   auto row = emit(Op::ITOF, Dtype::FLOAT);
   row->src = {k};
   auto strides = contiguous_strides(values->shape);
-  IOpPtr base;
+  Index base;
   for (int d = 0; d < static_cast<int>(node->shape.size()); d++)
-    if (d != axis && node->shape[d] != 1)
-      base = add_term(base, scale(coordinate(d), strides[gathered_dim(d, axis, rank)]));
+    if (d != axis)
+      base = add(base, times(coordinate_index(d), strides[gathered_dim(d, axis, rank)]));
   int inner = 1;
   for (int d = axis + rank; d < static_cast<int>(values->shape.size()); d++)
     inner *= values->shape[d];
   auto acc = define_acc(read(table, index_of(table->shape)));
-  auto p = open_loop(0, count);
-  auto id = read(ids, p);
+  lower(base);
+  const int p = open_nest(count);
+  const Index step = digit(p, 1, count);
+  auto id = read(ids, lower(step));
   auto match = emit(Op::CMPEQ, Dtype::FLOAT);
   match->src = {id, row};
-  IOpPtr step = scale(p, inner);
-  auto value = read(values, base ? ibinary(Op::IADD, base, step) : step);
+  auto value = read(values, lower(add(base, times(step, inner))));
   auto current = read_acc(acc);
   IOpPtr update = value;
   if (node->op == Op::SCATTER_ADD) {
@@ -844,41 +849,31 @@ IOpPtr Linearizer::emit_scatter(const IOpPtr &node) {
   next->src = {match, update, current};
   auto write = emit(Op::WRITE_ACC, Dtype::FLOAT);
   write->src = {acc, next};
-  close_loop(p);
+  close_nest(p);
   return read_acc(acc);
 }
 
 // Writes every element of node's result to global; nothing for empty results.
-// stage_cuts are the strides of its flat index, ascending, where the loop
-// nest splits; with none it is one LOOP over the flat index.
-void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
-                            std::vector<int> stage_cuts) {
+void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
   if (numel == 0)
     return;
-  simplify_indices = plan.compute != plan.value && plan.compute;
-  simplify_indices = simplify_indices ||
-                     plan.schedule.kind == ScheduleKind::CudaMatmul;
   expr_cache.clear();
   index_cache.clear();
   coords.clear();
   dest_shape = node->shape;
-  cuts = {1};
-  cuts.insert(cuts.end(), stage_cuts.begin(), stage_cuts.end());
-  cuts.push_back(numel);
-  nest.assign(cuts.size() - 1, nullptr);
-  std::vector<IOpPtr> loops;
-  size_t begin = 0;
-  for (size_t k = nest.size(); k-- > 0;) {
-    loops.push_back(nest[k] = open_loop(0, cuts[k + 1] / cuts[k]));
-    if (loops.size() == 1)
-      begin = iops.size() - 1;
-  }
+  vars.clear();
+  next_ordinal = 0;
+  size_t begin = iops.size();
+  const int f = open_nest(numel);
+  const std::vector<IOpPtr> loops(vars[f].nest.rbegin(), vars[f].nest.rend());
+  while (iops[begin] != loops[0])
+    begin++;
   IOpPtr position = loops[0];
   for (size_t k = 1; k < loops.size(); k++)
     position = add_term(scale(position, std::get<int>(loops[k]->src[0]->arg)), loops[k]);
-  flat = Index{true, {{1, numel}}, position};
+  flat = digit(f, 1, numel);
 
   row_reductions.clear();
   if (is_row_kind(plan.schedule.kind)) {
@@ -931,8 +926,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
   }
   auto store = emit(Op::STORE, Dtype::FLOAT);
   store->src = {global, position, result};
-  for (const auto &loop : nest)
-    close_loop(loop);
+  close_nest(f);
   StageDescriptor stage{loops, static_cast<size_t>(std::get<int>(global->arg)),
                         static_cast<size_t>(numel), begin, iops.size(), {}, {}};
   std::unordered_set<IOp *> dependencies;
@@ -951,8 +945,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global,
   stage.read_buffers.assign(reads.begin(), reads.end());
   std::sort(stage.read_buffers.begin(), stage.read_buffers.end());
   stage_specs.push_back(std::move(stage));
-  cuts.clear();
-  nest.clear();
+  vars.clear();
   flat = {};
 }
 
@@ -963,33 +956,34 @@ void Linearizer::linearize(IOpPtr root) {
 void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   if (!loop_nests)
     return lower(plan, nullptr);
-  // A flat probe finds the strides each stage divides its flat index by. Each
-  // becomes a loop boundary where they nest. Split sums render as scalar
-  // stages. CPU output blocks stay flat, as their renderers start the scalar
-  // tail at a flat index, unless the output is shorter than one block and so
-  // is all tail.
+  // The nested pass opens the same loop variables in the same order as this
+  // flat probe, because folding never reads cuts. Split sums render as scalar
+  // stages. CPU output blocks stay flat because their renderers start the
+  // scalar tail at a flat index, unless the whole output is tail.
   Linearizer probe;
   probe.probing = true;
   probe.lower(plan, nullptr);
-  std::vector<std::vector<int>> nest_cuts(plan.stages.size());
+  std::vector<StageCuts> cuts(plan.stages.size());
   for (size_t i = 0; i < plan.stages.size(); i++) {
     const auto &schedule = plan.stages[i].schedule;
     const int numel = checked_numel(plan.stages[i].value->shape);
     if (schedule.kind != ScheduleKind::Scalar && schedule.kind != ScheduleKind::CpuSplitSum &&
         !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
       continue;
-    auto strides = probe.stage_strides[i];
-    std::sort(strides.begin(), strides.end());
-    int last = 1;
-    for (int stride : strides)
-      if (stride > last && stride < numel && stride % last == 0 && numel % stride == 0)
-        nest_cuts[i].push_back(last = stride);
+    for (auto var : probe.probes[i]) {
+      std::sort(var.strides.begin(), var.strides.end());
+      std::vector<int> &nest = cuts[i].emplace_back(std::vector<int>{1});
+      for (int stride : var.strides)
+        if (stride > nest.back() && stride < var.extent && stride % nest.back() == 0 &&
+            var.extent % stride == 0)
+          nest.push_back(stride);
+      nest.push_back(var.extent);
+    }
   }
-  lower(plan, &nest_cuts);
+  lower(plan, &cuts);
 }
 
-void Linearizer::lower(const KernelPlan &plan,
-                       const std::vector<std::vector<int>> *nest_cuts) {
+void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
   // CPU output blocks are legal for C and LLVM alike, so C stands for both.
   bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
                           [](const StagePlan &stage) {
@@ -1016,11 +1010,11 @@ void Linearizer::lower(const KernelPlan &plan,
   coords.clear();
   dest_shape.clear();
   flat = {};
-  stage_strides.clear();
+  vars.clear();
+  probes.clear();
   int_scopes.assign(1, {});
   index_scopes.assign(1, {});
   outer_contexts.clear();
-  simplify_indices = false;
   next_id = 0;
 
   buffer_specs = plan.buffer_specs;
@@ -1038,10 +1032,11 @@ void Linearizer::lower(const KernelPlan &plan,
   }
 
   for (size_t i = 0; i < plan.stages.size(); i++) {
-    stage_strides.emplace_back();
-    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()),
-               nest_cuts ? (*nest_cuts)[i] : std::vector<int>{});
+    probes.emplace_back();
+    stage_cuts = cuts ? &(*cuts)[i] : nullptr;
+    emit_stage(plan.stages[i], stage_global.at(plan.stages[i].value.get()));
   }
+  stage_cuts = nullptr;
 
   // IOp fields are public and mutable; pointer identity alone cannot detect staleness.
   std::vector<IOpPtr> stack{plan.root};

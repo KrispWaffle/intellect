@@ -107,6 +107,7 @@ conv2d_matmul_padded_bias
 conv2d_matmul_specials
 conv2d_matmul_stride_dilation
 conv2d_padded_bias
+conv2d_pool_view
 conv2d_specials
 conv2d_stride_dilation
 cos_empty

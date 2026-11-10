@@ -1747,6 +1747,64 @@ static void test_loop_nests() {
     check(!contains(x86.source, "divq"), tag + ": assembly divides an index");
   }
 
+  // Default rather than test_schedule, which can be Baseline: only Default makes
+  // a sum read its prologue in place.
+  const auto numeric = numeric_cases();
+  auto build = [&](const std::string &name) {
+    const auto c = std::find_if(numeric.begin(), numeric.end(),
+                                [&](const NumericCase &n) { return n.name == name; });
+    if (c == numeric.end())
+      throw std::logic_error("no numeric case " + name);
+    Tensors inputs;
+    for (const auto &h : c->inputs)
+      inputs.push_back(array(h.shape, h.values));
+    return std::make_pair(c->build(inputs), c->ref(c->inputs));
+  };
+  auto fused = [&](const std::string &name, bool nests) {
+    const auto [out, expected] = build(name);
+    ComputationGraph cg;
+    auto root = cg.lower(out);
+    cg.optimize(root);
+    Linearizer lin;
+    lin.linearize(plan_stages(root, genType::C, ScheduleMode::Default), nests);
+    auto got = interpret(lin, expected.values.size());
+    for (size_t i = 0; i < got.size(); i++)
+      check(host_matches(got[i], expected.values[i], 0.0f),
+            "loop nests/" + name + (nests ? "" : "/flat") + ": value " + std::to_string(i));
+    return lin;
+  };
+  auto inner_loops = [](const Linearizer &lin, const StageDescriptor &stage) {
+    size_t loops = 0;
+    for (size_t i = stage.instruction_begin; i < stage.instruction_end; i++)
+      loops += lin.iops[i]->op == Op::LOOP;
+    return loops - stage.loops.size();
+  };
+
+  check(divisions(fused("movement_regrouped_transpose", true)) > 0,
+        "loop nests/regrouped: a cut that no loop serves divides");
+
+  // The flat lowering keeps a single step loop, which CUDA tree and staged
+  // reductions need.
+  auto pool = fused("conv2d_pool_view", true);
+  const auto &sum_stage = pool.stage_specs.at(0);
+  check(sum_stage.loops.size() == 4 && inner_loops(pool, sum_stage) == 3,
+        "loop nests/pool_view: one loop per output and per reduced coordinate");
+  check(divisions(pool) == 0, "loop nests/pool_view: nested index math divides");
+  auto pool_flat = fused("conv2d_pool_view", false);
+  check(inner_loops(pool_flat, pool_flat.stage_specs.at(0)) == 1,
+        "loop nests/pool_view: the flat lowering runs one step loop");
+  auto pool_out = build("conv2d_pool_view").first;
+  auto pool_options = [](genType backend) {
+    auto options = options_for(backend, "pool");
+    options.schedule = ScheduleMode::Default;
+    return options;
+  };
+  auto pool_llvm = generate(pool_out, pool_options(genType::LLVM));
+  check(!contains(pool_llvm.source, "udiv") && !contains(pool_llvm.source, "urem"),
+        "loop nests/pool_view: LLVM divides an index");
+  check(!contains(generate(pool_out, pool_options(genType::ASM)).source, "divq"),
+        "loop nests/pool_view: assembly divides an index");
+
   // The renderers trust the nest, so the validator pins it.
   auto lin = linearize_tensor(cases[0].out, true, true);
   auto &loops = lin.stage_specs[0].loops;
@@ -1851,7 +1909,7 @@ static void test_cpu_schedules() {
   // Exact inventory over the case corpus: a case that disappears or stops
   // blocking fails here. Update the counts when the corpus changes. Default
   // fuses some stages, leaving fewer to block.
-  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1124 : 1324;
+  const size_t expected_blocked = test_schedule == ScheduleMode::Default ? 1124 : 1332;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
 }
