@@ -2,6 +2,7 @@
 #include "viz/server.hpp"
 #include "compiler/graph.hpp"
 #include "compiler/linearize.hpp"
+#include "compiler/program_plan.hpp"
 #include "compiler/schedule.hpp"
 #include "viz_viewer.hpp" // generated from viewer.html by cmake/EmbedFile.cmake
 #include <algorithm>
@@ -60,6 +61,12 @@ struct Event {
 
 std::string float_text(float value) {
   char buf[32];
+  // to_chars writes every NaN as "nan", but generated code keeps NaN payloads.
+  if (const auto bits = std::bit_cast<std::uint32_t>(value);
+      std::isnan(value) && (bits & 0x7fffffffu) != 0x7fc00000u) {
+    std::snprintf(buf, sizeof buf, "nan(0x%08x)", static_cast<unsigned>(bits));
+    return buf;
+  }
   auto end = std::to_chars(buf, buf + sizeof buf, value).ptr;
   return std::string(buf, end);
 }
@@ -230,11 +237,13 @@ void describe(std::string &out, const IOp &n, int depth, int indent = 0) {
 
 struct KernelRecord {
   std::uint64_t id = 0;
-  std::string name, scope, backend, schedule, status = "ok", error, root_op;
+  std::string name, scope, schedule, status = "ok", error, root_op;
+  genType backend = genType::C;
   bool optimize = true;
   std::vector<int> shape;
   double start_us = 0, dur_us = 0;
   int rewrites = 0, stages = 0;
+  std::uint64_t parent = 0;
   std::vector<Node> nodes;
   std::unordered_map<std::string, int> index; // content key -> node
   std::vector<Step> steps;
@@ -390,6 +399,11 @@ struct KernelRecord {
     std::unordered_set<const IOp *> boundaries;
     for (const auto &s : plan.stages)
       boundaries.insert(s.value.get());
+    // The C, CUDA and WGSL renderers give each nonempty stage its own entry,
+    // numbered among the nonempty ones.
+    const bool entries = backend == genType::C || backend == genType::CUDA ||
+                         backend == genType::WGSL;
+    size_t emitted = 0;
     std::string &out = step.extra;
     put_key(out, "stages");
     out += '[';
@@ -443,6 +457,14 @@ struct KernelRecord {
       put_ints(out, s.read_buffers);
       put_key(out, "reason");
       put_string(out, s.reason);
+      if (s.value) {
+        put_key(out, "summary");
+        put_string(out, program_detail::stage_summary(s));
+        if (entries && checked_numel(s.value->shape)) {
+          put_key(out, "entry");
+          put_string(out, stage_name(name, emitted++));
+        }
+      }
       put_key(out, "nodes");
       put_ints(out, members);
       out += '}';
@@ -514,6 +536,57 @@ struct KernelRecord {
           node.src.push_back(it->second);
       int at = intern(std::move(node), "P|stage|" + std::to_string(i));
       writer[s.destination_buffer] = at;
+      step.nodes.push_back(at);
+      step.root = at;
+    }
+    steps.push_back(std::move(step));
+  }
+
+  void add_program_graph(const program_detail::ProgramPlan &plan) {
+    Step step{"graph", "program graph"};
+    std::unordered_map<program_detail::ValueId, int> producer;
+    for (size_t k = 0; k < plan.stages.size(); k++) {
+      const auto &stage = plan.stages[k];
+      const auto &kernel = stage.kernel;
+      Node node;
+      node.op = "STAGE";
+      node.arg = kernel.kernel_name;
+      node.id = static_cast<int>(k);
+      if (kernel.plan.root)
+        node.shape = kernel.plan.root->shape;
+      if (!kernel.plan.stages.empty()) {
+        const auto &s = kernel.plan.stages[0];
+        const IOpPtr &op = s.compute ? s.compute : s.value;
+        if (op)
+          node.tint = op_to_str(op->op);
+        node.detail = s.reason;
+      }
+      auto output = program_detail::no_value;
+      for (const auto &b : kernel.bindings) {
+        const auto value = stage.binding_values.at(b.argument_index);
+        if (b.role == BufferRole::Output)
+          output = value;
+        if (b.role != BufferRole::Input)
+          continue;
+        auto it = producer.find(value);
+        if (it == producer.end()) {
+          const auto &v = plan.values.at(value);
+          Node input;
+          input.op = "BUFFER";
+          input.arg = "value " + std::to_string(value);
+          input.shape = v.shape;
+          if (v.input) {
+            input.id = v.input->id;
+            input.detail = preview(v.input.get());
+          }
+          int at = intern(std::move(input), "G|value|" + std::to_string(value));
+          step.nodes.push_back(at);
+          it = producer.emplace(value, at).first;
+        }
+        node.src.push_back(it->second);
+      }
+      int at = intern(std::move(node), "G|stage|" + std::to_string(k));
+      producer[output] = at;
       step.nodes.push_back(at);
       step.root = at;
     }
@@ -638,7 +711,7 @@ struct KernelRecord {
     put_key(out, "scope");
     put_string(out, scope);
     put_key(out, "backend");
-    put_string(out, backend);
+    put_string(out, backend_text(backend));
     put_key(out, "schedule");
     put_string(out, schedule);
     put_key(out, "optimize");
@@ -661,6 +734,10 @@ struct KernelRecord {
     out += std::to_string(rewrites);
     put_key(out, "stages");
     out += std::to_string(stages);
+    if (parent) {
+      put_key(out, "parent");
+      out += std::to_string(parent);
+    }
     put_key(out, "compiled_ids");
     put_ints(out, compiled_ids);
     put_key(out, "compiled_sources");
@@ -1025,19 +1102,24 @@ template <class F> static void guarded(std::unique_ptr<KernelRecord> &r, F f) {
   }
 }
 
-KernelTrace::KernelTrace(const GenerateOptions &options) {
-  if (!enabled())
-    return;
-  record = std::make_unique<KernelRecord>();
+static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
+                                                std::string name) {
+  auto record = std::make_unique<KernelRecord>();
   record->id = state().next_kernel++;
   record->start_us = now_us();
-  record->name = options.kernel_name;
+  record->name = std::move(name);
   record->scope = scope_path();
-  record->backend = backend_text(options.backend);
+  record->backend = options.backend;
   record->schedule = options.schedule == ScheduleMode::Default ? "Default"
                      : options.schedule == ScheduleMode::Fast  ? "Fast"
                                                                : "Baseline";
   record->optimize = options.optimize;
+  return record;
+}
+
+KernelTrace::KernelTrace(const GenerateOptions &options) {
+  if (enabled())
+    record = new_record(options, options.kernel_name);
 }
 
 KernelTrace::~KernelTrace() {
@@ -1132,6 +1214,52 @@ void KernelTrace::finish(GeneratedKernel &kernel) {
   record.reset();
 }
 
+std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &options) {
+  if (!enabled() || plan.stages.empty())
+    return 0;
+  try {
+    auto parent = new_record(options, options.kernel_name);
+    parent->root_op = "program";
+    parent->stages = static_cast<int>(plan.stages.size());
+    guarded(parent, [&](KernelRecord &r) { r.add_program_graph(plan); });
+    std::vector<std::unique_ptr<KernelRecord>> children;
+    for (const auto &stage : plan.stages) {
+      const auto &kernel = stage.kernel;
+      auto child = new_record(options, kernel.kernel_name);
+      child->parent = parent->id;
+      child->backend = kernel.backend;
+      if (kernel.plan.root) {
+        child->root_op = op_to_str(kernel.plan.root->op);
+        child->shape = kernel.plan.root->shape;
+      }
+      guarded(child, [&](KernelRecord &r) { r.add_plan(kernel.plan); });
+      guarded(child, [&](KernelRecord &r) { r.add_linear(kernel.plan); });
+      guarded(child, [&](KernelRecord &r) { r.add_source(kernel); });
+      children.push_back(std::move(child));
+    }
+    // Past the limit, stages drop like any entry, but never outlive their program.
+    State &s = state();
+    std::lock_guard lock(s.mutex);
+    const bool kept = s.kernels.size() < max_kernels;
+    const std::uint64_t id = kept ? parent->id : 0;
+    if (kept)
+      s.kernels.push_back(std::move(parent));
+    else
+      s.dropped_kernels++;
+    for (size_t k = 0; k < children.size(); k++) {
+      const bool fits = kept && s.kernels.size() < max_kernels;
+      plan.stages[k].kernel.viz_id = children[k]->id;
+      if (fits)
+        s.kernels.push_back(std::move(children[k]));
+      else
+        s.dropped_kernels++;
+    }
+    return id;
+  } catch (...) {
+    return 0;
+  }
+}
+
 void compiled(const GeneratedKernel &kernel, std::uint64_t id,
               std::string_view source) {
   if (!enabled())
@@ -1152,7 +1280,7 @@ void compiled(const GeneratedKernel &kernel, std::uint64_t id,
     record->id = s.next_kernel++;
     record->name = kernel.kernel_name;
     record->scope = scope_path();
-    record->backend = backend_text(kernel.backend);
+    record->backend = kernel.backend;
     record->root_op = "untraced";
     if (!kernel.bindings.empty())
       record->shape = kernel.bindings.back().shape;

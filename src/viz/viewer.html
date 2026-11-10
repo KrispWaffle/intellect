@@ -119,6 +119,17 @@ main { min-height: 0; }
 .step.active { background: var(--surface-1); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 600; }
 .step .count { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; font-weight: 400; }
 .step.rewrite { padding-left: 18px; }
+.sg-list { padding: 2px 6px 8px calc(2.6em + 8px); }
+.sg-head { color: var(--text-3); font-size: 12px; padding: 4px 8px 2px; }
+.sg { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 2px 8px; border-radius: 5px; cursor: pointer; color: var(--text-2); }
+.sg:hover { background: var(--wash); color: var(--text-1); }
+.sg.active { background: var(--surface-1); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--border-strong); font-weight: 600; }
+.sg-line { display: flex; gap: 6px; align-items: baseline; }
+.sg-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); }
+.sg-n { font-variant-numeric: tabular-nums; }
+.sg-at { color: var(--text-3); font-size: 11px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sg-list .steps { padding: 0 0 4px 14px; }
+.sg-same { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 0 0 6px 22px; color: var(--text-3); font-size: 11px; }
 .empty-note { color: var(--text-2); padding: 14px; }
 
 /* center */
@@ -438,41 +449,47 @@ const catOf = op => CATEGORY[op] || 'other';
 // ---------------------------------------------------------------- trace
 let T = null;
 
+// Profile rows of these kinds span a whole program and overlap its stage rows.
+const SPANS_STAGES = new Set(['program', 'resident', 'function', 'step']);
+
 function prepare(trace) {
   trace.kernels = trace.kernels || [];
   trace.events = trace.events || [];
   trace.byId = new Map();
-  for (const [i, k] of trace.kernels.entries()) {
-    k.index = i;
-    const parts = k.scope ? k.scope.split('/') : [];
-    const untraced = k.root_op === 'untraced';
-    k.title = parts.length && !untraced ? parts[parts.length - 1]
-      : k.name && k.name !== 'kernel' ? k.name
-      : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
-    k.path = (untraced ? parts : parts.slice(0, -1)).join(' / ');
-    k.compiled_ids = k.compiled_ids || [];
-    k.compiled_sources = k.compiled_sources || [];
-    k.where = [...new Set(k.compiled_sources.filter(Boolean))].join(', ');
-    k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status, k.where,
-      ...k.compiled_ids.map(id => `kernel ${id}`)].join(' ').toLowerCase();
-    k.profile = []; k.profileTotal = null;
-    k.runs = []; k.compiles = []; k.codegens = [];
-    k.layouts = new Map();
-    trace.byId.set(k.id, k);
+  trace.recorded = trace.kernels.length;
+  trace.kernels.forEach((k, i) => { k.index = i; addEntry(trace, k); });
+  for (const k of trace.kernels) {
+    const p = k.parent != null && trace.byId.get(String(k.parent));
+    if (!p) continue;
+    k.parentEntry = p;
+    k.stage = (p.children = p.children || []).push(k) - 1;
+    const sched = k.steps.find(st => st.kind === 'schedule');
+    k.summary = sched && sched.stages.length === 1 ? sched.stages[0].summary : null;
+  }
+  trace.roots = trace.kernels.filter(k => !k.parentEntry);
+  for (const root of trace.roots) {
+    if (root.children) continue;
+    const derived = deriveStages(root);
+    if (derived.length) root.children = derived;
+    for (const c of derived) {
+      c.parentEntry = root;
+      c.index = trace.kernels.push(c) - 1;
+      addEntry(trace, c);
+    }
   }
   // Profile rows name compiled instances, so map them back to viewer entries.
   trace.profile = trace.profile || [];
   const byCompiled = new Map();
   for (const k of trace.kernels) for (const id of k.compiled_ids) byCompiled.set(id, k);
   for (const r of trace.profile) {
-    r.k = byCompiled.get(r.id) || null;
+    const k = byCompiled.get(r.id) || null;
+    r.k = k && k.parentEntry && SPANS_STAGES.has(r.kind) ? k.parentEntry : k;
     if (!r.k) continue;
     r.k.profile.push(r);
-    // Program, resident, function and step rows span several stages or kernels and overlap their rows.
-    if (r.calls && (r.kind === 'kernel' || r.kind === 'stage')) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
+    if (r.calls && !SPANS_STAGES.has(r.kind)) r.k.profileTotal = (r.k.profileTotal || 0) + r.total;
   }
   for (const e of trace.events) {
-    const k = trace.byId.get(e.kernel);
+    const k = trace.byId.get(String(e.kernel));
     e.name = e.cat === 'scope' ? (e.label || 'scope')
       : k ? `#${k.id} ${k.title}` : e.kernel ? `kernel #${e.kernel}` : e.cat;
     if (!k) continue;
@@ -493,7 +510,138 @@ function prepare(trace) {
     k.compileTotal = k.compiles.reduce((a, e) => a + e.dur, 0);
     k.gpuExec = hasGpu ? gpu : null;
   }
+  const timeOf = c => trace.profile.length ? c.profileTotal : c.runs.length ? c.runTotal : null;
+  for (const root of trace.roots) {
+    if (!root.children) continue;
+    root.groups = mergeStages(root.children);
+    for (const g of root.groups) g.total = sumOrNull(g.members.map(timeOf));
+    if (root.profileTotal == null) root.profileTotal = sumOrNull(root.children.map(c => c.profileTotal));
+  }
   return trace;
+}
+
+function addEntry(trace, k) {
+  const parts = k.scope ? k.scope.split('/') : [];
+  const named = k.root_op === 'untraced' || k.parent != null;
+  k.title = k.derived ? `S${k.stage} ${k.summary}`
+    : parts.length && !named ? parts[parts.length - 1]
+    : k.name && k.name !== 'kernel' ? k.name
+    : `${k.root_op || 'kernel'} ${shapeText(k.shape)}`;
+  k.path = (named ? parts : parts.slice(0, -1)).join(' / ');
+  k.steps = k.steps || [];
+  k.compiled_ids = k.compiled_ids || [];
+  k.compiled_sources = k.compiled_sources || [];
+  k.where = [...new Set(k.compiled_sources.filter(Boolean))].join(', ');
+  k.search = [k.id, k.title, k.scope, k.name, k.backend, k.root_op, shapeText(k.shape), k.status, k.where,
+    ...k.compiled_ids.map(id => `kernel ${id}`)].join(' ').toLowerCase();
+  k.profile = []; k.profileTotal = null;
+  k.runs = []; k.compiles = []; k.codegens = [];
+  k.layouts = new Map();
+  trace.byId.set(String(k.id), k);
+}
+
+const sumOrNull = values => values.some(v => v != null) ? values.reduce((a, v) => a + (v || 0), 0) : null;
+
+function postOrder(nodes, root, inside) {
+  const out = [], seen = new Set(), stack = [[root, false]];
+  while (stack.length) {
+    const [id, expanded] = stack.pop();
+    if (seen.has(id)) continue;
+    if (expanded || !inside(id)) { seen.add(id); out.push(id); continue; }
+    stack.push([id, true]);
+    const src = nodes[id].src || [];
+    for (let j = src.length - 1; j >= 0; j--) if (!seen.has(src[j])) stack.push([src[j], false]);
+  }
+  return out;
+}
+
+// Needs each schedule row's summary, which older traces lack.
+function deriveStages(k) {
+  const sched = k.steps.find(st => st.kind === 'schedule');
+  if (!sched || sched.stages.length < 2 || !sched.stages.every(row => row.summary)) return [];
+  const code = k.steps.find(st => st.kind === 'code');
+  const sources = code ? stageSources(code.source, sched.stages.map(row => row.entry).filter(Boolean)) : new Map();
+  const writer = new Map(sched.stages.map(row => [row.value, row]));
+  return sched.stages.map(row => {
+    const members = new Set(row.nodes);
+    const ids = k.nodes[row.value] ? postOrder(k.nodes, row.value, id => members.has(id)) : [];
+    const local = new Map(ids.map((id, i) => [id, i]));
+    const at = id => local.has(id) ? local.get(id) : -1;
+    const nodes = ids.map(id => {
+      const n = k.nodes[id];
+      if (members.has(id)) return { ...n, src: (n.src || []).map(at) };
+      const from = writer.get(id), input = sched.buffers.find(b => b.source === id);
+      const buffer = from ? from.buffer : input ? input.index : null;
+      return { op: 'BUFFER', arg: buffer != null ? 'buf' + buffer : '', shape: n.shape, id: n.id,
+        detail: from ? `written by S${from.index}` : n.detail, src: [] };
+    });
+    const used = new Set([...row.reads, row.buffer]);
+    const steps = [{ kind: 'schedule', name: 'schedule', root: ids.length ? at(row.value) : null, nodes: ids.map((_, i) => i),
+      stages: [{ ...row, value: at(row.value), compute: at(row.compute), nodes: row.nodes.map(at) }],
+      buffers: sched.buffers.filter(b => used.has(b.index)).map(b => ({ ...b, source: at(b.source) })) }];
+    const text = row.entry && sources.get(row.entry);
+    if (text) steps.push({ kind: 'code', name: `${code.name} excerpt`, excerpt: true, lang: code.lang, source: text,
+      bindings: code.bindings.filter(b => used.has(b.index)), launches: code.launches.filter(l => l.entry === row.entry) });
+    const value = k.nodes[row.value];
+    return { id: `${k.id}.${row.index}`, parent: k.id, derived: true, stage: row.index, summary: row.summary,
+      name: row.entry || k.name, scope: k.scope, backend: k.backend, schedule: k.schedule, optimize: k.optimize,
+      status: 'ok', root_op: value ? value.op : '', shape: value ? value.shape : [], stages: 1, rewrites: 0,
+      nodes, steps };
+  });
+}
+
+// The text that defines each entry: from its definition line, with any
+// attribute or binding lines right above it (WGSL), to the next line that is
+// exactly "}".
+function stageSources(source, entries) {
+  const wanted = new Set(entries), out = new Map();
+  const lines = source.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i] || /^\s/.test(lines[i])) continue;
+    const name = [...lines[i].matchAll(/([A-Za-z_]\w*)\s*\(/g)].map(m => m[1]).find(n => wanted.has(n));
+    if (!name || out.has(name)) continue;
+    let start = i, end = i;
+    while (start > 0 && /^(@|var<)/.test(lines[start - 1])) start--;
+    while (end + 1 < lines.length && lines[end] !== '}') end++;
+    out.set(name, lines.slice(start, end + 1).join('\n') + '\n');
+  }
+  return out;
+}
+
+// Equal keys mean the same code on other buffers. Built from structure, not
+// names or source text; each value read from outside is listed once and
+// referenced by position, so x*x and x*y differ.
+function stageKey(child) {
+  const sched = child.steps.find(st => st.kind === 'schedule');
+  const row = sched && sched.stages.length === 1 ? sched.stages[0] : null;
+  const value = row && child.nodes[row.value];
+  if (!value || !row.nodes || !row.nodes.length) return null;
+  const members = new Set(row.nodes);
+  const ids = postOrder(child.nodes, row.value, id => members.has(id));
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const graph = ids.map(id => {
+    const n = child.nodes[id];
+    return members.has(id) ? [n.op, n.arg || '', n.shape, (n.src || []).map(s => at.get(s))] : ['BUFFER', n.shape];
+  });
+  const code = child.steps.find(st => st.kind === 'code');
+  const launches = code ? code.launches.map(l => [l.grid, l.block, l.shared, l.schedule]) : [];
+  return JSON.stringify([[row.schedule, row.tile, row.block, row.chunk, row.split, row.reason], graph, value.shape, launches]);
+}
+
+function mergeStages(children) {
+  const groups = [], byKey = new Map();
+  for (const c of children) {
+    const key = stageKey(c);
+    let g = key != null && byKey.get(key);
+    if (!g) {
+      g = { key, label: c.summary || c.title, members: [] };
+      groups.push(g);
+      if (key != null) byKey.set(key, g);
+    }
+    g.members.push(c);
+    c.group = g;
+  }
+  return groups;
 }
 
 function parseTraceText(text) {
@@ -521,7 +669,7 @@ function readHash() {
   if (tab === 'kernels' || tab === 'profiler') S.tab = tab;
   else if (!tab && T.profile.length) S.tab = 'profiler';
   prof.view = p.get('view') === 'hotspots' && T.profile.length ? 'hotspots' : 'timeline';
-  const k = T.byId.get(Number(p.get('k')));
+  const k = T.byId.get(p.get('k'));
   if (k) {
     S.kernel = k.index;
     const st = Number(p.get('s'));
@@ -569,9 +717,26 @@ function moveKernel(delta) {
   const other = visible[at < 0 ? 0 : at + delta];
   if (other) selectKernel(other.index, 0);
 }
+const familyOf = k => k.parentEntry || k;
+const filterText = () => S.filter.trim().toLowerCase();
+function visibleRoots() {
+  const f = filterText();
+  return f ? T.roots.filter(r => r.search.includes(f) || (r.children || []).some(c => c.search.includes(f))) : T.roots;
+}
+function visibleGroups(root) {
+  const f = filterText(), groups = root.groups || [];
+  const matched = f ? groups.filter(g => g.members.some(c => c.search.includes(f))) : [];
+  return matched.length ? groups.filter(g => matched.includes(g) || g.members.includes(kernel())) : groups;
+}
+// What [ ] and the arrows walk: the roots in sidebar order, with the selected
+// family's groups after its root, each by its selected or first member.
 function visibleKernels() {
-  const f = S.filter.trim().toLowerCase();
-  return f ? T.kernels.filter(k => k.search.includes(f)) : T.kernels;
+  const active = kernel(), family = active && familyOf(active), out = [];
+  for (const r of visibleRoots()) {
+    out.push(r);
+    if (r === family) for (const g of visibleGroups(r)) out.push(g.members.includes(active) ? active : g.members[0]);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -589,15 +754,16 @@ function stepLabel(k, st, i) {
 function renderSidebar() {
   const list = $('#kernel-list');
   list.replaceChildren();
-  const visible = visibleKernels();
-  if (!visible.length) {
+  const roots = visibleRoots();
+  if (!roots.length) {
     list.append(h('div', { class: 'empty-note', text: T.kernels.length ? 'No kernel matches the filter.' : 'No kernels were generated while tracing.' }));
     return;
   }
-  for (const k of visible) {
-    const active = k.index === S.kernel;
-    const item = h('div', { class: 'kernel' + (active ? ' active' : '') });
-    const sub = [k.backend, `${k.root_op} ${shapeText(k.shape)}`];
+  const current = kernel(), family = current && familyOf(current);
+  for (const k of roots) {
+    const active = k === current;
+    const item = h('div', { class: 'kernel' + (k === family ? ' active' : '') });
+    const sub = [k.backend, k.root_op === 'program' ? 'program' : `${k.root_op} ${shapeText(k.shape)}`];
     if (k.stages) sub.push(plural(k.stages, 'stage'));
     if (k.rewrites) sub.push(plural(k.rewrites, 'rewrite'));
     if (k.compiled_ids.length) sub.push(`kernel ${k.compiled_ids.join(', ')}`);
@@ -610,19 +776,40 @@ function renderSidebar() {
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
       k.where ? h('div', { class: 'ksub mono', text: k.where }) : null,
       h('div', { class: 'ksub', text: sub.join(' · ') })));
-    if (active) {
-      const steps = h('div', { class: 'steps' });
-      k.steps.forEach((st, i) => {
-        const [label, count] = stepLabel(k, st, i);
-        steps.append(h('button', { class: 'step' + (st.kind === 'rewrite' ? ' rewrite' : '') + (i === S.step ? ' active' : ''), 'data-step': i, onclick: () => selectStep(i) },
-          h('span', { text: label }), h('span', { class: 'count', text: count })));
-      });
-      item.append(steps);
-    }
+    if (active) item.append(stepList(k));
+    if (k === family && k.groups) item.append(groupList(k, visibleGroups(k)));
     list.append(item);
   }
-  const active = $('.kernel.active', list);
-  if (active) active.scrollIntoView({ block: 'nearest' });
+  const at = $('.sg.active', list) || $('.kernel.active', list);
+  if (at) at.scrollIntoView({ block: 'nearest' });
+}
+function stepList(k) {
+  const steps = h('div', { class: 'steps' });
+  k.steps.forEach((st, i) => {
+    const [label, count] = stepLabel(k, st, i);
+    steps.append(h('button', { class: 'step' + (st.kind === 'rewrite' ? ' rewrite' : '') + (i === S.step ? ' active' : ''), 'data-step': i, onclick: () => selectStep(i) },
+      h('span', { text: label }), h('span', { class: 'count', text: count })));
+  });
+  return steps;
+}
+function groupList(root, groups) {
+  const current = kernel();
+  const box = h('div', { class: 'sg-list' },
+    h('div', { class: 'sg-head', text: `${plural(root.children.length, 'stage')}, ${root.groups.length.toLocaleString()} distinct` }));
+  for (const g of groups) {
+    const here = g.members.includes(current);
+    box.append(h('button', { class: 'sg' + (here ? ' active' : ''), title: g.members[0].title, onclick: () => selectKernel(here ? current.index : g.members[0].index, here ? S.step : 0) },
+      h('div', { class: 'sg-line' },
+        h('span', { class: 'sg-label', text: g.label }),
+        g.members.length > 1 ? h('span', { class: 'sg-n', text: '×' + g.members.length }) : null,
+        g.total != null ? h('span', { class: 'pill time', title: T.profile.length ? 'Profiled time' : 'Run time', text: fmtUs(g.total) }) : null),
+      h('div', { class: 'sg-at', text: stagesText(g, 12) })));
+    if (!here) continue;
+    box.append(stepList(current));
+    if (g.members.length > 1) box.append(h('div', { class: 'sg-same' }, 'Same code:',
+      g.members.filter(c => c !== current).map(c => h('button', { class: 'chip', title: c.title, text: 'S' + c.stage, onclick: () => selectKernel(c.index, S.step) }))));
+  }
+  return box;
 }
 function updateSidebarSteps() {
   for (const b of document.querySelectorAll('#kernel-list .step'))
@@ -901,7 +1088,8 @@ const graph = {
     if (readable && k < 0.85) {
       k = 0.85;
       const out = L.nodes.find(n => n.id === this.ctx.output) || L.nodes[L.nodes.length - 1];
-      const x = L.width * k <= w - 40 ? (w - L.width * k) / 2 : w - 30 - L.width * k;
+      // A program graph's output, its last stage, need not be the rightmost node.
+      const x = L.width * k <= w - 40 ? (w - L.width * k) / 2 : w - 30 - (out.x + out.w) * k;
       const y = L.height * k <= view ? (view - L.height * k) / 2 + 10 : view / 2 + 10 - (out.y + out.h / 2) * k;
       this.setTransform({ k, x, y });
       return;
@@ -930,8 +1118,8 @@ const graph = {
     for (const el of c.svg.querySelectorAll('.selected, .nbr, .in-focus, .hl')) el.classList.remove('selected', 'nbr', 'in-focus', 'hl');
     c.svg.classList.remove('emphasis');
     const st = c.step;
-    if (stageIndex != null && st.kind === 'schedule' && st.stages[stageIndex]) {
-      const stage = st.stages[stageIndex];
+    const stage = stageIndex != null && st.kind === 'schedule' && st.stages.find(x => x.index === stageIndex);
+    if (stage) {
       const members = new Set(stage.nodes);
       c.svg.classList.add('emphasis');
       for (const id of members) {
@@ -1371,7 +1559,7 @@ function kernelCard(k) {
   box.append(h('h2', {}, h('span', { text: `#${k.id} ${k.title}` }), k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null));
   if (k.scope) box.append(h('div', { class: 'sub-title', text: k.scope }));
   const pairs = [
-    ['Output', `${k.root_op} ${shapeText(k.shape)}`],
+    ['Output', k.root_op === 'program' ? null : `${k.root_op} ${shapeText(k.shape)}`],
     ['Backend', k.backend],
     ['Schedule', `${k.schedule}${k.optimize ? '' : ', unoptimized'}`],
     ['Kernel name', k.name],
@@ -1379,7 +1567,7 @@ function kernelCard(k) {
     ['Source', k.where],
     ['Stages', k.stages ? String(k.stages) : null],
     ['Rewrites', String(k.rewrites)],
-    ['Codegen', fmtUs(k.dur)],
+    ['Codegen', k.codegens.length ? fmtUs(k.dur) : null],
   ];
   if (k.compiles.length) pairs.push(['Compile', fmtUs(k.compileTotal)]);
   if (k.runs.length) {
@@ -1388,6 +1576,8 @@ function kernelCard(k) {
   }
   if (k.error) pairs.push(['Note', k.error]);
   box.append(kv(pairs));
+  if (k.parentEntry) box.append(siblingsCard(k));
+  if (k.groups) box.append(stageTable(k));
   if (k.profile.length) {
     box.append(h('h3', { text: 'Profile' }));
     box.append(table(['Rows', { label: 'Calls', num: true }, { label: 'Total', num: true }, { label: 'Mean', num: true }],
@@ -1398,6 +1588,38 @@ function kernelCard(k) {
   if (k.runs.length || k.compiles.length)
     box.append(h('p', {}, h('button', { class: 'link', text: 'Show its runs in the profiler', onclick: () => { prof.focusKernel = k.id; prof.view = 'timeline'; switchTab('profiler'); } })));
   return box;
+}
+
+const stagesText = (g, max) => g.members.slice(0, max).map(c => 'S' + c.stage).join(' ') +
+  (g.members.length > max ? ` +${g.members.length - max}` : '');
+
+function siblingsCard(k) {
+  const p = k.parentEntry, others = k.group ? k.group.members.filter(c => c !== k) : [];
+  const box = h('div', {}, h('p', { class: 'para' }, `Stage ${k.stage} of `,
+    h('button', { class: 'link', text: `#${p.id} ${p.title}`, onclick: () => selectKernel(p.index, 0) }),
+    others.length ? `. Same code as ${plural(others.length, 'other stage')}:` : '.'));
+  if (others.length) box.append(h('div', { class: 'chips' }, others.map(c =>
+    h('button', { class: 'chip', title: c.title, text: 'S' + c.stage, onclick: () => selectKernel(c.index, S.step) }))));
+  return box;
+}
+
+function stageTable(root) {
+  const timed = root.groups.some(g => g.total != null);
+  const time = g => g.total == null ? -1 : g.total;
+  const ranked = root.groups.slice().sort((a, b) => time(b) - time(a));
+  const headers = ['Stage', { label: 'Count', num: true }, 'Stages'];
+  if (timed) headers.push({ label: T.profile.length ? 'Profiled' : 'Run time', num: true });
+  return h('div', {}, h('h3', { text: 'Stages' }),
+    h('p', { class: 'para', text: `${plural(root.children.length, 'stage')}, ${root.groups.length.toLocaleString()} distinct. Click one to open it.` }),
+    table(headers, ranked.map(g => {
+      const tr = h('tr', { class: 'clickable', title: g.members[0].title },
+        h('td', { class: 'mono', text: g.label }),
+        h('td', { class: 'num', text: g.members.length.toLocaleString() }),
+        h('td', { class: 'mono', text: stagesText(g, 8) }),
+        timed ? h('td', { class: 'num', text: g.total != null ? fmtUs(g.total) : '–' }) : null);
+      tr.addEventListener('click', () => selectKernel(g.members[0].index, 0));
+      return tr;
+    })));
 }
 
 function nodeChip(k, id) {
@@ -1487,7 +1709,8 @@ function scheduleCard(k, st) {
     return tr;
   });
   box.append(table(['Stage', 'Value', 'Schedule', 'Buffers'], rows));
-  if (S.stage != null && st.stages[S.stage]) box.append(h('p', { class: 'para', text: `S${S.stage}: ${st.stages[S.stage].reason}` }));
+  const chosen = st.stages.find(x => x.index === S.stage);
+  if (chosen) box.append(h('p', { class: 'para', text: `S${S.stage}: ${chosen.reason}` }));
   box.append(h('h3', { text: 'Buffers' }));
   box.append(table(['Buffer', 'Role', 'Shape', { label: 'Bytes', num: true }], st.buffers.map(b =>
     h('tr', {}, h('td', { class: 'mono', text: 'buf' + b.index }), h('td', { text: b.role }), h('td', { class: 'mono', text: shapeText(b.shape) }), h('td', { class: 'num', text: fmtBytes(b.bytes) })))));
@@ -1520,6 +1743,7 @@ function codeCard(k, st) {
     catch { copy.textContent = 'Copy failed'; }
     setTimeout(() => copy.textContent = 'Copy source', 1500);
   });
+  if (st.excerpt) box.append(h('p', { class: 'para', text: `The part of #${k.parentEntry.id}'s source that defines ${k.name}.` }));
   box.append(kv([['Language', st.lang.toUpperCase()], ['Size', `${st.source.split('\n').length - 1} lines, ${fmtBytes(st.source.length)}`]]), h('p', {}, copy));
   box.append(h('h3', { text: 'Arguments' }));
   box.append(table(['Arg', 'Role', 'Shape', { label: 'Bytes', num: true }], st.bindings.map(b =>
@@ -1811,7 +2035,7 @@ function renderProfiler() {
   const runs = T.events.filter(e => e.cat === 'run');
   const sum = cat => T.events.filter(e => e.cat === cat).reduce((a, e) => a + e.dur, 0);
   const tile = (label, value) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }));
-  tiles.append(tile('Trace span', fmtUs(prof.max)), tile('Kernels', T.kernels.length.toLocaleString()),
+  tiles.append(tile('Trace span', fmtUs(prof.max)), tile('Kernels', T.recorded.toLocaleString()),
     tile('Runs', runs.length.toLocaleString()), tile('Run time', fmtUs(sum('run'))),
     tile('Compile time', fmtUs(sum('compile'))), tile('Codegen time', fmtUs(sum('codegen'))));
   if (T.dropped_events || T.dropped_kernels)
@@ -1883,7 +2107,7 @@ function renderProfDetails() {
   box.replaceChildren();
   const e = prof.selected;
   if (!e) {
-    const k = prof.focusKernel != null && T.byId.get(prof.focusKernel);
+    const k = prof.focusKernel != null && T.byId.get(String(prof.focusKernel));
     if (k) {
       box.append(h('h3', { text: 'Highlighted kernel' }), h('h2', { text: `#${k.id} ${k.title}` }));
       box.append(kv([['Runs', k.runs.length.toLocaleString()], ['Run total', fmtUs(k.runTotal)], ['Mean run', fmtUs(k.runMean)], ['Compile', fmtUs(k.compileTotal)]]));
@@ -1899,20 +2123,19 @@ function renderProfDetails() {
     box.append(h('h3', { text: e.cat === 'run' ? 'CUDA run breakdown' : 'Breakdown' }));
     box.append(table(['Phase', { label: 'Time', num: true }], Object.entries(e.details).map(([k, v]) => h('tr', {}, h('td', { text: k }), h('td', { class: 'num', text: fmtMs(v) })))));
   }
-  const k = T.byId.get(e.kernel);
+  const k = T.byId.get(String(e.kernel));
   if (k) box.append(h('p', {}, h('button', { class: 'link', text: `Open kernel #${k.id} ${k.title}`, onclick: () => openKernel(k) })));
 }
 
 function openKernel(k, kind = 'schedule') {
   switchTab('kernels');
-  if (S.filter && !k.search.includes(S.filter.toLowerCase())) { S.filter = ''; $('#filter').value = ''; }
+  if (S.filter && !visibleRoots().includes(familyOf(k))) { S.filter = ''; $('#filter').value = ''; }
   const at = k.steps.findIndex(x => x.kind === kind);
   selectKernel(k.index, at >= 0 ? at : 0);
 }
 
 // ---------------------------------------------------------------- hotspots
 const KIND_TITLES = { kernel: 'Kernels', stage: 'Native stages', program: 'Programs', resident: 'Resident steps', function: 'Functions', step: 'Training steps' };
-const SPANS_STAGES = new Set(['program', 'resident', 'function', 'step']);
 function profileLabel(r) {
   const what = { kernel: 'Kernel', stage: 'Stage', program: 'Program', resident: 'Resident step', function: 'Function', step: 'Training step' }[r.kind] || r.kind;
   return SPANS_STAGES.has(r.kind) ? `${what}, ${r.kernel}` : `${what} ${r.id}`;
@@ -1989,7 +2212,7 @@ function applyTheme() {
 media.addEventListener('change', applyTheme);
 
 function summaryText() {
-  const parts = [plural(T.kernels.length, 'kernel'), plural(T.events.length, 'event')];
+  const parts = [plural(T.recorded, 'kernel'), plural(T.events.length, 'event')];
   if (T.dropped_kernels) parts.push(`${T.dropped_kernels} kernels dropped`);
   if (T.dropped_events) parts.push(`${T.dropped_events} events dropped`);
   return parts.join(' · ');

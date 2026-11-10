@@ -73,7 +73,11 @@ std::string program_stage_name(const std::string &prefix, size_t k,
                                const KernelPlan &local) {
   if (local.stages.size() != 1)
     throw std::logic_error("program partition did not produce one ordinary stage");
-  const auto &stage = local.stages[0];
+  return stage_name(prefix, k) + '_' + stage_summary(local.stages[0]);
+}
+} // namespace
+
+std::string stage_summary(const StagePlan &stage) {
   const IOp &node = stage.compute ? *stage.compute : *stage.value;
   std::string what = node.op == Op::REDUCE ? "reduce_" + reduce_kind_to_str(node.reduction.kind)
                      : node.op == Op::ARRAY ? "copy"
@@ -84,9 +88,8 @@ std::string program_stage_name(const std::string &prefix, size_t k,
   std::string shape;
   for (int dim : stage.value->shape)
     shape += (shape.empty() ? "" : "x") + std::to_string(dim);
-  return stage_name(prefix, k) + '_' + what + '_' + (shape.empty() ? "scalar" : shape);
+  return what + '_' + (shape.empty() ? "scalar" : shape);
 }
-} // namespace
 
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options) {

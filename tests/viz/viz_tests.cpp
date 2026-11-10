@@ -3,6 +3,10 @@
 //        intellect_viz_tests --exit-serve   (run with VIZ=1)
 // With --cc it also compiles and runs a kernel, so the trace has run events.
 #include "intellect.hpp"
+#include "compiler/program_plan.hpp"
+#include "viz/trace.hpp"
+#include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -20,6 +24,13 @@ void check(bool ok, const std::string &what) {
     failures++;
     std::printf("FAIL %s\n", what.c_str());
   }
+}
+
+// Two softmaxes of one shape: the same stages twice, on other buffers.
+std::vector<std::shared_ptr<Tensor>> layers() {
+  auto a = tensor({2, 3}, {1, 2, 3, 4, 5, 6});
+  auto b = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
+  return {nn::softmax(a, 1), nn::softmax(b, 1)};
 }
 
 std::string read(const fs::path &path) {
@@ -114,6 +125,43 @@ int main(int argc, char **argv) {
       check(threw, "the broken tensor still fails to generate");
     }
     {
+      viz::Scope scope("layers");
+      auto both = layers();
+      generate(both[0] + both[1]);
+    }
+    {
+      viz::Scope scope("nan payloads");
+      auto x = tensor({2}, {1, 2});
+      generate(x * tensor(std::bit_cast<float>(0x7fc00001u)) +
+               x * tensor(std::bit_cast<float>(0x7fc00002u)));
+    }
+    {
+      // A program viz::program records without running it: CUDA source needs
+      // no GPU.
+      viz::Scope scope("program cuda");
+      GenerateOptions options;
+      options.backend = genType::CUDA;
+      auto plan = program_detail::plan_program(layers(), options);
+      check(viz::program(plan, options) != 0, "a traced program gets an entry");
+      std::vector<std::uint64_t> ids;
+      for (const auto &stage : plan.stages)
+        ids.push_back(stage.kernel.viz_id);
+      std::sort(ids.begin(), ids.end());
+      check(!ids.empty() && ids.front() != 0 &&
+                std::adjacent_find(ids.begin(), ids.end()) == ids.end(),
+            "each program stage gets its own viz id");
+    }
+    {
+      // Unoptimized, the [0,4] sum stays a stage of its own between others.
+      viz::Scope scope("empty stage");
+      auto a = tensor({2, 4}, {1, 2, 3, 4, 5, 6, 7, 8});
+      auto empty = sum(a, std::vector<int>{0}, true) + tensor({0, 4}, {});
+      GenerateOptions options;
+      options.optimize = false;
+      generate(sum(empty, std::vector<int>{0}, true) + sum(a, std::vector<int>{0}, true),
+               options);
+    }
+    {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
       auto x = tensor({4}, {1, 2, 3, 4});
@@ -136,6 +184,13 @@ int main(int argc, char **argv) {
       std::vector<float> into(expected.size(), std::numeric_limits<float>::quiet_NaN());
       kernel.run_into(into);
       check(into == expected, "traced run_into computes");
+      viz::Scope program("program");
+      auto f = jit([](const TensorList &in) -> TensorList {
+        return {nn::softmax(in.at(0), 1), nn::softmax(in.at(1), 1), sum(in.at(0))};
+      }, options);
+      auto out = f({tensor({2, 3}, {1, 2, 3, 4, 5, 6}), tensor({2, 3}, {6, 5, 4, 3, 2, 1})});
+      check(out.size() == 3 && out[2]->values().size() == 1 && out[2]->values()[0] == 21,
+            "the traced program computes");
     } else {
       std::puts("JIT checks skipped (no --cc)");
     }
@@ -154,6 +209,24 @@ int main(int argc, char **argv) {
     viz::save(out / "cleared.json");
     check(read(out / "cleared.json").find("\"kernels\":[]") != std::string::npos,
           "clear() drops recorded kernels");
+    {
+      // 2,000 entries are kept (docs/viz.md). Programs of 9 entries fill
+      // 1,998; the next keeps its entry and one stage, the one after nothing.
+      GenerateOptions options;
+      options.backend = genType::CUDA;
+      auto plan = program_detail::plan_program(layers(), options);
+      check(plan.stages.size() == 8, "the limit case has 8 stages");
+      for (int i = 0; i < 222; i++)
+        viz::program(plan, options);
+      check(viz::program(plan, options) != 0, "a program at the limit keeps its entry");
+      for (const auto &stage : plan.stages)
+        viz::compiled(stage.kernel, 1, "");
+      check(viz::program(plan, options) == 0, "a program past the limit records nothing");
+      for (const auto &stage : plan.stages)
+        viz::compiled(stage.kernel, 2, "");
+      viz::save(out / "limit.json");
+      viz::clear();
+    }
     bool rejected = false;
     try {
       viz::save(out / "missing-directory" / "trace.json");

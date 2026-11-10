@@ -22,7 +22,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
-| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout and profile ranking | `viz`, `viz.layout`, `viz.profile` |
+| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking and stage entries | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks, numeric cases under the default schedule | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
@@ -297,12 +297,16 @@ that the helpers reject bad registrations and set the documented properties.
 - `viz`: tracing is off by default and does not change generated source;
   traces escape names, record failed generations and stop rewrite snapshots at
   their budget. `tests/viz/test_viz.py` then validates the written JSON and
-  HTML: graph and stage structure, the rewrite sequence (the last snapshot must
-  equal the scheduled graph), compile and run events, and the `VIZ=1` exit-time
-  server over HTTP. `viz.layout` runs the viewer's layout code under Node.js
-  when it is installed, and `viz.profile` its mapping and ranking of profile
-  rows. `viz.download` checks downloaded trace round trips, script escaping and
-  the default profiler view. `example.viz` writes the viewer page.
+  HTML: graph and stage structure, each stage's function in the source, a
+  program's entry and one entry per stage, the rewrite sequence (the last
+  snapshot must equal the scheduled graph), compile and run events, the
+  2,000-entry limit, and the `VIZ=1` exit-time server over HTTP. `viz.layout`
+  runs the viewer's layout code under Node.js when it is installed, and
+  `viz.profile` its mapping and ranking of profile rows. `viz.download` checks
+  downloaded trace round trips, script escaping and the default profiler view.
+  `viz.stages` checks stage entries and their merging, with a rejection case
+  per rule, and that merged stages in the trace `viz` writes have the same
+  code. `example.viz` writes the viewer page.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks
   through the native JIT with input rebinding and source mutants.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
