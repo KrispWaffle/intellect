@@ -436,7 +436,8 @@ run to 600 seconds, and each JIT compilation has a 20-second timeout.
 `execution.function` replays `[8,64] * [64,N]` at N=7 and N=8 to cross the C
 scalar/block4 boundary and revisit both cached specializations.
 `execution.program_numerical` checks both a single matmul-plus-bias root and a
-shared matmul exported as a second root. Qualifying matmuls keep the add separate.
+shared matmul exported as a second root. Only the unshared matmul fuses its add,
+in the same automatic CPU block.
 
 `schedule.structure` checks explicit stage and scratch-byte budgets for
 elementwise chains, matmul+bias, shared matmul, shared reduction, and the table

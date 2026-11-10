@@ -1162,20 +1162,46 @@ static void view_tiles(bool reuse, int tile) {
   }
   check(cases == 10, "every view schedule case tiled");
 }
+static bool swap_arguments(std::string &source, const std::string &function) {
+  const auto open = source.find(function + "(");
+  if (open == std::string::npos) return false;
+  const auto first = open + function.size() + 1, comma = source.find(", ", first),
+             close = source.find(')', comma);
+  if (comma == std::string::npos || close == std::string::npos) return false;
+  const auto lhs = source.substr(first, comma - first), rhs = source.substr(comma + 2, close - comma - 2);
+  source.replace(first, close - first, rhs + ", " + lhs);
+  return true;
+}
 static void tile_negative_controls() {
   struct Mutant {
     const char *name;
-    const char *before;
-    const char *after;
+    std::function<bool(std::string &)> mutate;
   };
+  auto replace = [](std::string before, std::string after) {
+    return [=](std::string &source) {
+      const auto pos = source.find(before);
+      if (pos == std::string::npos) return false;
+      source.replace(pos, before.size(), after);
+      return true;
+    };
+  };
+  // The first five mutate the K loop; the rest mutate a store step of the
+  // fused epilogue, which must run in the tile rather than in a separate stage.
   const Mutant mutants[] = {
-    {"schedule_no_fma", "acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));",
-                        "acc[i][j] = __fmaf_rn(a[i], b[j], acc[i][j]);"},
-    {"schedule_cancellation", "for (int p = 0; p < valid; p++)",
-                              "for (int p = valid - 1; p >= 0; p--)"},
-    {"schedule_tile_17", "p < valid;", "p < valid - 1;"},
-    {"schedule_subnormal", "__fmul_rn(a[i], b[j])", "test_ftz(__fmul_rn(a[i], b[j]))"},
-    {"schedule_bias_1_right", "acc[i][j] = __fadd_rn(acc[i][j], buf", "acc[i][j] = __fsub_rn(acc[i][j], buf"},
+    {"schedule_no_fma", replace("acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));",
+                                "acc[i][j] = __fmaf_rn(a[i], b[j], acc[i][j]);")},
+    {"schedule_cancellation", replace("for (int p = 0; p < valid; p++)",
+                                      "for (int p = valid - 1; p >= 0; p--)")},
+    {"schedule_tile_17", replace("p < valid;", "p < valid - 1;")},
+    {"schedule_subnormal", replace("__fmul_rn(a[i], b[j])", "test_ftz(__fmul_rn(a[i], b[j]))")},
+    {"schedule_bias_1_right", replace("= __fadd_rn(acc[i][j], v", "= __fsub_rn(acc[i][j], v")},
+    {"schedule_signed_zero", replace("__fmul_rn(acc[i][j], __uint_as_float(0x80000000u))",
+                                     "__fmul_rn(acc[i][j], __uint_as_float(0u))")},
+    {"schedule_relu_signed_zero", replace(" > __uint_as_float(0x00000000u) || ",
+                                          " >= __uint_as_float(0x00000000u) || ")},
+    {"schedule_epilogue_order", [](std::string &source) { return swap_arguments(source, "__fsub_rn"); }},
+    {"schedule_leaky_relu", replace("? __uint_as_float(0x3f800000u) : __uint_as_float(0x3e000000u)",
+                                    "? __uint_as_float(0x3e000000u) : __uint_as_float(0x3f800000u)")},
   };
   for (int tile : {16, 64}) for (const auto &mutation : mutants) {
     bool found = false;
@@ -1186,9 +1212,8 @@ static void tile_negative_controls() {
         inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
       GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Default;
       auto generated = force_test_tiles(generate(c.numeric.build(inputs), options), tile);
-      auto pos = generated.source.find(mutation.before);
-      check(pos != std::string::npos, c.numeric.name + " mutant anchor");
-      generated.source.replace(pos, std::string(mutation.before).size(), mutation.after);
+      check(generated.launches.size() == 1, c.numeric.name + " mutant runs one tiled launch");
+      check(mutation.mutate(generated.source), c.numeric.name + " mutant anchor");
       if (c.numeric.name == "schedule_subnormal")
         generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
                            "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n" + generated.source;
@@ -1215,6 +1240,49 @@ static void unwritten_output_control() {
     auto wrong = CudaJitKernel::compile(silent, shared_options(reuse));
     fails_with([&] { equal_bits(wrong.run(), zeros, "unwritten output"); }, "unwritten output element");
   }
+}
+// The host math library cannot reproduce CUDA's erff, tanhf or expf, so a
+// math-library epilogue in a forced tile must match Baseline's separate scalar
+// stage on the same device, bit for bit, through specials and partial tiles.
+static void tiled_epilogue_oracle(bool reuse) {
+  HostRandom rng(41);
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::pair<const char *, std::function<TensorPtr(const TensorPtr &)>> activations[] = {
+    {"gelu", [](const TensorPtr &x) { return nn::gelu(x); }},
+    {"gelu_tanh", [](const TensorPtr &x) { return nn::gelu_tanh(x); }},
+    {"tanh", [](const TensorPtr &x) { return tanh(x); }},
+    {"silu", [](const TensorPtr &x) { return nn::silu(x); }},
+  };
+  size_t runs = 0;
+  for (const auto &lhs : {std::vector<int>{33, 40}, std::vector<int>{2, 33, 40}}) {
+    auto a = host_random(rng, lhs), b = host_random(rng, {40, 37}), bias = host_random(rng, {37});
+    a.values[0] = std::numeric_limits<float>::quiet_NaN();
+    a.values[40] = inf;
+    a.values[80] = -inf;
+    std::fill_n(a.values.begin() + 120, 40, -0.0f);
+    const float specials[] = {-0.0f, 0.0f, std::bit_cast<float>(0x00000001u), inf, -inf, 30.0f, -30.0f};
+    std::copy(std::begin(specials), std::end(specials), bias.values.begin());
+    Tensors inputs;
+    for (const auto *h : {&a, &b, &bias}) inputs.push_back(std::make_shared<Tensor>(h->shape, h->values));
+    for (const auto &[name, activation] : activations) {
+      auto output = activation(matmul(inputs[0], inputs[1]) + inputs[2]);
+      GenerateOptions baseline_options{genType::CUDA}; baseline_options.schedule = ScheduleMode::Baseline;
+      CudaJitOptions options; options.reuse_device_buffers = reuse;
+      auto expected = CudaJitKernel::compile(generate(output, baseline_options), options).run();
+      for (int tile : {16, 64}) {
+        const std::string tag = std::string(name) + " tiled epilogue " + std::to_string(lhs.size()) + "D tile" +
+                                std::to_string(tile);
+        GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+        auto generated = force_test_tiles(generate(output, go), tile);
+        check(generated.launches.size() == 1 &&
+              generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul, tag + " one tiled launch");
+        auto kernel = CudaJitKernel::compile(std::move(generated), options);
+        equal_bits(run_poisoned(kernel, tag), expected, tag);
+        ++runs;
+      }
+    }
+  }
+  check(runs == 16, "every activation, shape and tile ran");
 }
 static void tiled_metadata() {
   auto a = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
@@ -1289,6 +1357,7 @@ int main(int argc,char **argv) {
         ++runs;
       }
       automatic_tile(reuse);
+      tiled_epilogue_oracle(reuse);
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
       automatic_batched_tiles(reuse);

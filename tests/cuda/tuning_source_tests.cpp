@@ -91,13 +91,13 @@ static void verification() {
   check(!p->tuning_key(i), "oversized actual identity declines optional key");
   auto fused = kernel(sum(matmul(input({3,17}),input({17,5})) + input({3,5}),{1},true),true);
   check(fused.plan.stages.size() == 2 && fused.plan.stages[0].schedule.kind == ScheduleKind::Scalar &&
-        fused.plan.stages[0].reason.ends_with("; fused matmul bias"), "fused scalar diagnostic fixture");
+        fused.plan.stages[0].reason.ends_with("; fused matmul epilogue"), "fused scalar diagnostic fixture");
   const auto original = fused.plan.stages;
   auto q = prepare_cuda_access(fused, CudaAccessRequest{false,true});
   auto frozen_key = q->tuning_key(identity());
   auto tile = q->candidate(CudaTuneCandidate::Tile16,"tile",false);
   auto scalar = q->candidate(CudaTuneCandidate::Scalar,"scalar",false);
-  check(tile.generated.plan.stages[0].reason == "tuning candidate tile16; fused matmul bias",
+  check(tile.generated.plan.stages[0].reason == "tuning candidate tile16; fused matmul epilogue",
         "selected tile candidate states its tuning reason");
   check(scalar.matches_requested && scalar.generated.plan.stages[0].reason == original[0].reason,
         "requested fallback keeps its schedule-policy reason");
@@ -303,8 +303,8 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
     for (int j = 0; j < 1; j++) {
       const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;
       if (row >= 2ull || col >= 4ull) continue;
-      const unsigned long long index = (batch * 2ull + row) * 4ull + col;
-      output[index] = acc[i][j];
+      const int o = (int)((batch * 2ull + row) * 4ull + col);
+      output[o] = acc[i][j];
     }
 }
 )CUDA"};

@@ -461,7 +461,7 @@ std::string stage_schedules(const KernelPlan &plan) {
     else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
                 "x" + std::to_string(s.schedule.tile_k);
-    if (fused(s)) result += "+bias";
+    if (fused(s)) result += "+epilogue";
     if (!launched(s)) result += "(empty)";
   }
   return result;
@@ -492,7 +492,7 @@ size_t force_tile16(GeneratedKernel &g) {
       continue;
     }
     stage.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
-    stage.reason = fused(stage) ? "forced strict 16x16x16 tile; fused matmul bias"
+    stage.reason = fused(stage) ? "forced strict 16x16x16 tile; fused matmul epilogue"
                                 : "forced strict 16x16x16 tile";
     ++forced;
   }
@@ -1192,12 +1192,12 @@ int main(int argc, char **argv) {
         late_raw << "case,path,mode,sample,allocation_ms,upload_ms,gpu_ms,download_ms,wall_ms,order\n";
         batch_raw << "case,path,mode,position,sample,launch_repetitions,gpu_total_ms,wall_total_ms,gpu_per_launch_ms,wall_per_launch_ms,correctness\n";
       }
-      config << "{\"schema_version\":3,\"schedule\":" << json_string(joined(o.schedules, ""))
+      config << "{\"schema_version\":4,\"schedule\":" << json_string(joined(o.schedules, ""))
              << ",\"schedules\":[" << joined(o.schedules, "\"") << "],\"schedule_policies\":{"
                 "\"baseline\":\"ScheduleMode::Baseline; scalar stages, no fusion\","
                 "\"default\":\"ScheduleMode::Default; automatic tiles, one-output strict sum/mean staged in one "
                 "256-thread block, other shape-selected strict 32-thread sum/mean, "
-                "matmul bias and reduction fusion, exact min/max tree reductions\","
+                "matmul and reduction epilogue fusion, exact min/max tree reductions\","
                 "\"tile16\":\"Default plan with every legal matmul stage forced to strict cuda_matmul 16x16x16; "
                 "illegal matmuls stay scalar with a reason; non-matmul stages retain Default schedules\","
                 "\"scalar-reduction\":\"Default plan with every REDUCE stage forced to ordinary scalar: "

@@ -98,9 +98,23 @@ inline HostTensor host_binary(char op, const HostTensor &a, const HostTensor &b)
     case '-': r = x - y; break;
     case '*': r = x * y; break;
     case '/': r = x / y; break;
+    // MAXIMUM keeps x when it is greater or NaN and otherwise takes y.
+    case 'M': r = x > y || x != x ? x : y; break;
+    case '<': r = x < y ? 1.0f : 0.0f; break;
     default: throw std::invalid_argument("host reference: unknown op");
     }
     out.values[host_offset(coord, out.shape)] = r;
+  });
+  return out;
+}
+
+inline HostTensor host_where(const HostTensor &condition, const HostTensor &a, const HostTensor &b) {
+  HostTensor out{host_broadcast_shape(condition.shape, host_broadcast_shape(a.shape, b.shape)), {}};
+  out.values.resize(host_count(out.shape));
+  host_each(out.shape, [&](const std::vector<int> &coord) {
+    out.values[host_offset(coord, out.shape)] = host_at_broadcast(condition, coord) != 0.0f
+                                                    ? host_at_broadcast(a, coord)
+                                                    : host_at_broadcast(b, coord);
   });
   return out;
 }

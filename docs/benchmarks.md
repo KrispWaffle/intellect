@@ -920,8 +920,9 @@ block8 used a blocked matmul plus a separate add, including its scratch cost.
 
 The C policy selects block4 at `32x128x64`. Its repeated forced-block4 median
 with the separate add was 0.109589 ms [0.109513, 0.109817]. These measurements
-support giving eligible blocks priority over scalar bias fusion. They do not
-show that fusion is slower at every shape.
+supported giving eligible blocks priority over scalar bias fusion. They do not
+show that fusion is slower at every shape. `Default` now runs the bias add in
+each block lane instead, which these runs did not measure.
 
 Every variant passed exact host-reference and scalar-bit checks before timing,
 and the output was checked after every timed batch. The driver also asserted

@@ -139,6 +139,20 @@ private:
 
 };
 
+// The per-output work of a one-LOOP stage after its accumulation. acc is the
+// READ_ACC of the finished accumulator. steps are, in program order, every
+// instruction the STORE needs through neither acc, loop nor an external
+// dependency, ending with the STORE; they include index math the stage computed
+// before accumulating. A renderer that runs the accumulation itself binds loop
+// to its output index and acc to its accumulator, then emits steps with its
+// scalar emitter. Throws std::logic_error unless the stage has one LOOP and the
+// STORE reaches exactly one READ_ACC and nothing inside an inner loop.
+struct StoreSteps {
+  IOpPtr loop, acc;
+  std::vector<IOpPtr> steps;
+};
+StoreSteps store_steps(const Linearizer &lin, const StageDescriptor &stage);
+
 // Maps stages only for an unchanged plan and its construction-coupled scalar IR.
 // Source nodes, buffers and scalar instructions must still match the lowering;
 // input tensor values and diagnostic reasons may change. Throws std::logic_error.

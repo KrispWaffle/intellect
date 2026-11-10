@@ -145,11 +145,11 @@ bool selects(const KernelPlan &plan) {
            (s.compute->reduction.kind == ReduceKind::Min || s.compute->reduction.kind == ReduceKind::Max);
   });
 }
-// Contract shapes for CpuOutputBlock: ordinary 2D matmul or adjacent-axis
-// REDUCE, nonempty output and positive K or R.
+// Contract shapes for CpuOutputBlock: ordinary 2D matmul or unfused
+// adjacent-axis REDUCE, nonempty output and positive K or R.
 const char *block_illegal(const StagePlan &s) {
   const auto &m = s.compute;
-  if (fused(s)) return "fused epilogue";
+  if (fused(s) && m->op == Op::REDUCE) return "fused reduction epilogue";
   if (checked_numel(m->shape) == 0) return "empty output";
   if (m->op == Op::MATMUL) {
     const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
@@ -197,7 +197,7 @@ std::string stage_schedules(const KernelPlan &plan) {
   for (const auto &s : plan.stages) {
     result += (result.empty() ? "" : ";") + schedule_name(s.schedule.kind);
     if (s.schedule.kind == ScheduleKind::CpuOutputBlock) result += std::to_string(s.schedule.output_block);
-    if (fused(s)) result += "+bias";
+    if (fused(s)) result += "+epilogue";
     if (!nonempty(s)) result += "(empty)";
   }
   return result;

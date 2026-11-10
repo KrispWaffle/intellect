@@ -431,7 +431,7 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
       schedules_match = false;
       stage.reason = choice == CudaTuneCandidate::Scalar ? "tuning candidate scalar"
                                                          : "tuning candidate tile" + std::to_string(t);
-      if (stage.compute != stage.value) stage.reason += "; fused matmul bias";
+      if (stage.compute != stage.value) stage.reason += "; fused matmul epilogue";
     }
     stage.schedule = schedule;
   }

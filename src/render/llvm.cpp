@@ -133,7 +133,7 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
 void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
   std::string id = std::to_string(u.id);
-  std::string res = "%v" + id;
+  std::string res = "%v" + id + lane_suffix;
 
   switch (u.op) {
     case Op::DEFINE_GLOBAL:
@@ -205,7 +205,7 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::LOAD:
     case Op::STORE: {
-      std::string ptr = "%p" + id;
+      std::string ptr = "%p" + id + lane_suffix;
       emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
            ", i64 " + get_val(*u.src[1]));
       if (u.op == Op::LOAD) {
@@ -399,7 +399,6 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     a_strides = a_view.strides;
     b_strides = b_view.strides;
   }
-  const std::string dest = "%" + param_name(info, stage.destination_buffer);
   const std::string inner = std::to_string(layout.inner);
 
   emit("br label %" + tag + ".outer");
@@ -410,16 +409,28 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
   emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
   emit_label(tag + ".lanes");
   std::vector<std::string> outs, a, b, seeds;
+  // q is a multiple of width, so when width divides inner a block's lanes
+  // share lane 0's row and take consecutive columns. Stating that lets clang
+  // vectorize the lanes' loads whatever the store steps read after the loop:
+  // without it, a fused bias's per-lane index made block8 1.6x slower.
+  const bool one_row = layout.outer != 1 && layout.inner != 1 && layout.inner % width == 0;
+  std::string row0, col0;
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j);
     std::string o = j ? index(p + "t" + l, "add nuw nsw", p + "q", l) : p + "q";
     // Output o is (o / inner, o % inner) of the [outer, inner] result.
     std::string row = layout.outer == 1   ? "0"
                       : layout.inner == 1 ? o
+                      : one_row && j      ? row0
                                           : index(p + "row" + l, "udiv", o, inner);
     std::string col = layout.inner == 1   ? "0"
                       : layout.outer == 1 ? o
+                      : one_row && j      ? index(p + "col" + l, "add nuw nsw", col0, l)
                                           : index(p + "col" + l, "urem", o, inner);
+    if (!j) {
+      row0 = row;
+      col0 = col;
+    }
     outs.push_back(o);
     if (matmul) {
       a.push_back(mul(p + "a" + l, row, a_strides[0]));
@@ -477,17 +488,17 @@ void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     emit("br label %" + tag + ".done");
   }
   emit_label(tag + ".done");
+  // Each lane finishes as the scalar lowering does after its reduction loop,
+  // under its own value names.
+  const auto store = store_steps(lin, spec);
   for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j), value = results[j];
-    if (kind == ReduceKind::Mean) {
-      value = p + "m" + l;
-      emit(value + " = fdiv float " + results[j] + ", " +
-           float_constant(static_cast<float>(layout.extent)));
-    }
-    emit(p + "w" + l + " = getelementptr inbounds float, ptr " + dest +
-         ", i64 " + outs[j]);
-    emit("store float " + value + ", ptr " + p + "w" + l + ", align 4");
+    lane_suffix = ".l" + std::to_string(j);
+    val_map[store.loop->id] = outs[j];
+    val_map[store.acc->id] = results[j];
+    for (const auto &u : store.steps)
+      emit_op(info, *u, 0);
   }
+  lane_suffix.clear();
   emit(p + "q.next = add nuw nsw i64 " + p + "q, " + std::to_string(width));
   emit("br label %" + tag + ".outer");
   emit_label(tag + ".exit");

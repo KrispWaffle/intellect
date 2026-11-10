@@ -96,8 +96,8 @@
     - [ ] Open: can the C path drop volatile (src/render/cstyle.cpp:200, :355) given -ffp-contract=off (src/runtime/jit.cpp:816, :916)?
 20. [x] CUDA per-thread register tiles for matmul (implemented, tested and reviewed; PR #86: https://github.com/KrispWaffle/intellect/pull/86)
     - Bit-exact 64x64 tile with 4x4 outputs per thread, picked from 32 output tiles; RTX 5070 1024^3 0.81 -> 0.29 ms, 2048^3 6.38 -> 2.02 ms
-21. Matmul epilogues beyond bias, e.g. relu(matmul+bias) (schedule.cpp:229/255)
-    - Attention's /sqrt(d) + mask after QK^T would also fuse; it costs 0.0046 of ~0.26 ms GPU time at N=512 (RTX 5070), so relu(matmul+bias) in training is the likelier payoff (a guess)
+21. [x] Matmul epilogues beyond bias, e.g. relu(matmul+bias) (#20)
+    - One legality rule (legal_epilogues) for selection and validation; the CUDA tile and C/LLVM blocks finish each output with the stage's scalar store steps. Attention's /sqrt(d) + mask now fuses into QK^T
 22. Unified intellect CLI and task runner (steps 1-4 merged in PRs #27, #28, #29; step 5 remains)
     1. [x] Replace src/main.cpp's flat flag parser with intellect run|emit|bench|list.
        intellect <target> dispatches existing files by extension, then subcommands,

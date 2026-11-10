@@ -1,6 +1,6 @@
 # Performance schedules and benchmarks
 
-This guide covers stage plans, matmul bias and reduction fusion, strict
+This guide covers stage plans, matmul and reduction epilogue fusion, strict
 16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
@@ -9,7 +9,7 @@ reductions. Everything except CUDA tree sum/mean and
 in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` selects CPU matmul output blocks using separate C and LLVM shape rules
 calibrated on one machine, and splits C and LLVM sums of 32 or more terms. Every schedule splits large C stages across
-[CPU threads](#cpu-threads). Eligible CPU blocks take priority over bias fusion.
+[CPU threads](#cpu-threads). CPU blocks run fused matmul epilogues.
 CPU reduction blocks and the 32x32 tiled CUDA reduction remain explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
 for strict sum/mean with one output and small scalar blocks for other strict
@@ -41,11 +41,12 @@ modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
   scalar and nothing fused. This is the public default.
-- `Default`: fuses eligible direct matmul bias epilogues, single-consumer
-  elementwise reduction inputs, and same-shape reduction epilogues. On C and LLVM,
-  eligible 2D matmul output blocks take priority over bias fusion, leaving the
-  add separate. On CUDA, it runs [row groups](#cuda-row-groups) such as layer
-  normalization and softmax in one launch each, selects the strict tile for large
+- `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
+  `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
+  same-shape reduction epilogues. On C and LLVM, an eligible 2D matmul output
+  block runs the epilogue in each lane. On CUDA, it runs
+  [row groups](#cuda-row-groups) such as layer normalization and softmax in one
+  launch each, selects the strict tile for large
   ordinary 2D and batched matmuls and for 2D matmuls of at least 32 output rows
   and columns that read a transposed operand, and exact
   tree reductions for min/max. A nonempty strict sum or mean with one output,
@@ -120,7 +121,7 @@ Baseline:
 stage 0 -> buffer 3 MATMUL %6 [1024,1024] schedule=scalar reads=[0,1] baseline scalar schedule
 stage 1 -> buffer 4 ADD %7 [1024,1024] schedule=scalar reads=[2,3] baseline scalar schedule
 Default:
-stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=64x64x16 compute=%6 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul bias
+stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=64x64x16 compute=%6 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul epilogue
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
@@ -144,7 +145,6 @@ why a stage is scalar:
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `CPU output blocks require ordinary 2D matmul` | batched CPU matmul |
-| `fused CPU matmul uses scalar schedule` | CPU bias fusion is not blockable |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
@@ -152,7 +152,7 @@ why a stage is scalar:
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
 
-A `; fused matmul bias`, `; fused reduction epilogue`, or `; fused reduction prologue`
+A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
 
 Empty stages stay in the plan but emit no code or launch. CUDA launches match
@@ -162,28 +162,63 @@ T x T output tile, T = 16 or 64, with a physical block of `(256,1,1)` threads,
 `shared_bytes = 128 * T` and a grid of `batches * ceil(M/T) * ceil(N/T)` blocks,
 and name their operand buffers.
 
-## Direct bias fusion
+## Matmul epilogues
 
-`Default` fuses `ADD(matmul, bias)` or `ADD(bias, matmul)` only when all of the
-following hold:
+`Default` and `Fast` evaluate the elementwise operations after a matmul in the
+matmul's stage, so `relu(matmul(x, w) + b)`, GELU, a leaky relu, a backward
+relu mask such as `matmul(dy, transpose(w)) * less(0, h)` and attention's
+`matmul(q, transpose(k)) / s + mask` each take one stage. The stage ends at the
+latest node where all of the following hold:
 
-- the ADD has the matmul's output shape, so the bias broadcasts into it;
-- the matmul has no other consumer in the graph;
-- the bias is a leaf (input or scalar constant) or a value the `Baseline` plan
-  already materializes;
-- on C or LLVM, the matmul does not qualify for automatic
-  [CPU output blocking](#cpu-matmul-selection).
+- every node from the matmul to the endpoint is elementwise (unary math,
+  arithmetic, minimum/maximum, comparisons, `pow` or `where`, but not random
+  numbers) and has the matmul's exact output shape;
+- nothing outside the stage reads the matmul or any of those nodes but the
+  endpoint, and a returned program output counts as such a reader;
+- every other operand is a leaf, a value the `Baseline` plan already stores, or
+  an expression built from those that no other stage reads, which the stage
+  evaluates per output. Attention's mask `where(less(reshape(r, {n, 1}), c), -1e9, 0)`
+  over two index vectors is such an expression.
 
-Qualifying CPU matmuls keep a blocked matmul stage and a separate add. Smaller
-or ineligible matmuls retain fusion when the other conditions hold. CUDA and
-assembly bias fusion are unchanged. Explicit legal fused scalar plans remain
-accepted even at shapes where automatic selection prefers blocking.
+A `Baseline` boundary inside the chain can only end it. Anything that broadcasts
+the result to a larger shape, a reduction, a movement, a gather or a scatter also
+ends it. When a reduction epilogue would evaluate a node of a matmul epilogue,
+the matmul epilogue keeps it. Explicit plans may end the stage at any earlier
+node where the same conditions hold, and may fuse `m1 + m2` into either
+matmul's stage while storing the other matmul.
 
-The fused stage computes the complete matmul (seeded with +0, ascending K),
-then performs one rounded add in the original operand order. Chained matmul
-epilogues and bias expressions that would need recomputing are not fused.
-Non-leaf matmul operands remain materialized. A
-fused stage removes one launch and one scratch buffer.
+The fused stage computes the complete matmul (seeded with +0, ascending K) and
+then evaluates each output's epilogue with the same scalar instructions as
+`Baseline`'s separate stage: the same operations, operand order, separate
+rounding, and minimum/maximum NaN and tie rules. So every fused epilogue
+matches `Baseline` bit for bit. The CUDA tile and the C and LLVM output blocks
+apply it to each finished accumulator. Non-leaf matmul operands remain
+materialized. A fused stage removes one launch and one scratch buffer.
+
+Fusing replaced, on C and LLVM, a measured policy that left an eligible block's
+bias add in a separate stage. Against the build before this change, with the
+builds alternated five times and every output compared bit for bit with
+`Baseline`, medians on a Ryzen 7 7800X3D (clang 23, whole `run_into` calls) and
+an RTX 5070 (GPU events):
+
+| Backend | M x K x N | Epilogue | Before (ms) | Fused (ms) | Speedup |
+|---|---|---|---:|---:|---:|
+| C, block4 | 32x128x64 | `relu(m + b)` | 0.0297 | 0.0204 | 1.46x |
+| C, block4 | 256x256x256 | `relu(m + b)` | 0.759 | 0.663 | 1.15x |
+| C, block8 | 64x256x512 | `gelu(m + b)` | 0.437 | 0.409 | 1.07x |
+| LLVM, block8 | 32x128x64 | `relu(m + b)` | 0.0363 | 0.0304 | 1.19x |
+| LLVM, block8 | 256x256x256 | `relu(m + b)` | 2.35 | 1.90 | 1.24x |
+| LLVM, block8 | 64x256x512 | `gelu(m + b)` | 1.69 | 1.67 | 1.01x |
+| CUDA, scalar | 256x256x256 | `relu(m + b)` | 0.0270 | 0.0247 | 1.09x |
+| CUDA, 64x64 tile | 1024x1024x4096 | `relu(m + b)` | 1.163 | 1.107 | 1.05x |
+| CUDA, 64x64 tile | 1024x1024x1024 | `m + b`, unchanged plan | 0.308 | 0.312 | 0.99x |
+
+An LLVM block's lanes take consecutive columns of one row whenever the block
+width divides the row, and the renderer states that so clang vectorizes their
+loads. Without it, fusing made LLVM block8 stages 1.6x slower; with it, an
+unfused LLVM block8 matmul at 256x256x256 also went from 2.38 ms to 1.86 ms.
+The program and each run's results are in
+[benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
 
 ## Reduction prologues
 
@@ -226,10 +261,10 @@ tree schedule gives neighboring outputs to neighboring threads, so it copies a
 reduction's input directly. For example, Default copies the transpose in
 `sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If the input
 is a reduction epilogue, only its elementwise suffix moves into the consuming
-loop; the earlier reduction stays materialized. Eligible matmul bias fusion is
-retained. Prologues compose with reduction epilogues and CUDA tree/split schedules;
-explicit CPU output blocks and CUDA reduction-block schedules require materialized
-inputs. Baseline is unchanged. Default preserves the rounded operations and, apart
+loop; the earlier reduction stays materialized. A matmul epilogue that ends at
+the reduction's input keeps priority over the prologue. Prologues compose with
+reduction epilogues and CUDA tree/split schedules; explicit CPU output blocks
+and CUDA reduction-block schedules require materialized inputs. Baseline is unchanged. Default preserves the rounded operations and, apart
 from [CPU split sums](#cpu-split-sums), the strict sum order; min/max retain
 their NaN and tie selection. Arithmetic NaNs follow the
 existing [floating-point contract](operations.md#floating-point-behavior), which
@@ -524,11 +559,9 @@ falls through to block4 if its conditions hold, then scalar. This alignment
 rule controls selection only. Explicit block8 plans still support scalar tails.
 The `9x21x13` matmul stays scalar on both backends.
 
-Only nonempty ordinary 2D matmuls with positive K qualify. Fusion selection and
-stage selection use the same internal CPU policy. A qualifying matmul stays
-blocked when followed by a bias add, with the add in a separate stage. Smaller
-or ineligible matmuls remain eligible for [direct bias fusion](#direct-bias-fusion).
-Fused CPU matmul stages themselves stay scalar. Vector and batched matmuls
+Only nonempty ordinary 2D matmuls with positive K qualify. A qualifying matmul
+with a [matmul epilogue](#matmul-epilogues) stays blocked, and each lane
+evaluates the epilogue after its sum. Vector and batched matmuls
 retain their existing automatic scalar schedules, and CPU sums and means use
 [split sums](#cpu-split-sums). `Baseline`
 remains the public default and stays scalar. CUDA selection is unchanged.
@@ -539,25 +572,29 @@ generated backends.
 The sweep compared forced schedules on an earlier PR head. It did not time
 this automatic policy implementation or establish exact crossover boundaries
 on other machines. See the [CPU calibration evidence](benchmarks.md#cpu-matmul-calibration-on-lyrica)
-for the measured scope, bias comparisons, and noise limits.
+for the measured scope, bias comparisons, and noise limits. Those bias
+comparisons predate fused blocks; [matmul epilogues](#matmul-epilogues)
+measures fused blocks against a block and a separate stage.
 
 ## Explicit CPU output blocks
 
 `ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
 recurrences in C or LLVM. Set `output_block` to 4 or 8, with all tile fields
-and `reduction_chunk` zero. It accepts an unfused stage with a nonempty output
-and positive K or reduction count:
+and `reduction_chunk` zero. It accepts a stage with a nonempty output and
+positive K or reduction count:
 
-- ordinary 2D matmul, with neither vector promotion nor batch dimensions;
-- sum, mean, min or max over adjacent normalized axes. Prefix, middle and suffix
-  axis intervals are supported, including `keepdims`.
+- ordinary 2D matmul, with neither vector promotion nor batch dimensions, with
+  or without an epilogue;
+- unfused sum, mean, min or max over adjacent normalized axes. Prefix, middle
+  and suffix axis intervals are supported, including `keepdims`.
 
 For a reduction, view the contiguous input as `[outer, extent, inner]` and
 the output as `[outer, inner]`. For 2D matmul, those extents are M, K and N.
 Each output visits K or the reduced elements in the same
 ascending order as the scalar schedule. Only independent outputs interleave.
 Mean divides once after the sum, and min/max retain the same NaN and signed-zero
-selection. This is not a tree reduction or a reassociated dot product. The native
+selection. Each lane then runs the stage's scalar epilogue instructions on its
+own result. This is not a tree reduction or a reassociated dot product. The native
 compiler may vectorize independent outputs without changing those recurrences.
 
 Full blocks use the requested width; remaining outputs use the scalar tail.
@@ -565,10 +602,7 @@ In C, a stage function's blocks start at its range's `begin`, so a range of any
 length gives the same results. An output smaller than the block is legal and
 renders exactly the scalar source. Empty outputs, zero K and empty reduction domains stay `Scalar`, as do
 batched/vector matmuls and nonadjacent-axis reductions. ASM is unchanged and
-does not accept CPU blocks. Fused CPU blocks are unsupported. To force blocking
-for matmul plus bias, start from `Baseline`, which keeps the matmul and add
-separate even where `Default` would fuse them. Automatic `Default` already keeps
-these stages separate at shapes that qualify for CPU blocking.
+does not accept CPU blocks.
 
 This complete example requests block8 on a known legal C matmul:
 
@@ -1413,14 +1447,16 @@ The benchmark writes `results/` inside the capture directory with
   shared bytes). `summary.csv` appends `stage_schedules,tiled_stages,fused_stages`,
   `samples.csv` appends `order`, `corpus.csv` adds `schedule` and
   `tiled_stages`. The `path` column now names the schedule.
-- Version 3 is the current CUDA format. It adds reduction kind, input shape and
-  axes to stage records, `output_block` and `reduction_chunk` to stages and
-  launches, and `reduction_stages` counts to plans, summary and corpus rows.
-  It retains the existing tiling, fusion and pairing records. CPU results use
-  their separate schema version 1; the outer capture manifest also remains
-  version 1.
+- Version 3 adds reduction kind, input shape and axes to stage records,
+  `output_block` and `reduction_chunk` to stages and launches, and
+  `reduction_stages` counts to plans, summary and corpus rows. It retains the
+  existing tiling, fusion and pairing records.
+- Version 4 is the current CUDA format. A fused stage's `stage_schedules` suffix
+  is `+epilogue` instead of `+bias`, and a fused matmul stage's value may be any
+  [matmul epilogue](#matmul-epilogues) operation. CPU results use their
+  separate schema version 1; the outer capture manifest also remains version 1.
 
-`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2 and 3;
+`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1 to 4;
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the

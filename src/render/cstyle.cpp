@@ -187,7 +187,7 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
       spec.output_numel >= static_cast<size_t>(plan->schedule.output_block)) {
     const std::string width = std::to_string(plan->schedule.output_block);
     emit("int full = begin + (end - begin) / " + width + " * " + width + ";");
-    emit_blocks(lin, info, *plan);
+    emit_blocks(lin, info, *plan, spec);
     // The scalar lowering of the same stage finishes the tail.
     start = "full";
   }
@@ -244,7 +244,7 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
 // recurrence, seed and rounding; only independent outputs are interleaved.
 // Lanes cover [begin, full) of the stage function's range.
 void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                           const StagePlan &stage) {
+                           const StagePlan &stage, const StageDescriptor &spec) {
   const IOp &compute = *stage.compute;
   const auto layout = contiguous_layout(compute);
   const bool matmul = compute.op == Op::MATMUL;
@@ -275,7 +275,6 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     a_strides = a_view.strides;
     b_strides = b_view.strides;
   }
-  const std::string dest = param_name(info, stage.destination_buffer);
   const std::string inner = int_literal(layout.inner);
   const int width = stage.schedule.output_block;
 
@@ -332,13 +331,19 @@ void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
     indent_level--;
     emit("}");
   }
+  // Each lane finishes as the scalar lowering does after its reduction loop,
+  // in braces because index names repeat across lanes.
+  const auto store = store_steps(lin, spec);
   for (int j = 0; j < width; j++) {
     std::string l = std::to_string(j);
-    emit(dest + "[o" + l + "] = s" + l +
-         (kind == ReduceKind::Mean
-              ? " / " + float_literal(static_cast<float>(layout.extent))
-              : "") +
-         ";");
+    val_map[store.loop->id] = "o" + l;
+    val_map[store.acc->id] = "s" + l;
+    emit("{");
+    indent_level++;
+    for (const auto &u : store.steps)
+      emit_op(info, *u);
+    indent_level--;
+    emit("}");
   }
   indent_level--;
   emit("}");

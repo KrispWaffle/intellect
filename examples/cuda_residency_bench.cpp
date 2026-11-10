@@ -207,7 +207,7 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
     if (p.compute && p.compute != p.value) ++fused;
     if (policy == "tile16" && p.compute && p.compute->op == Op::MATMUL) {
       p.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
-      p.reason = "explicit strict tile16; fused matmul bias";
+      p.reason = "explicit strict tile16; fused matmul epilogue";
       ++tiled;
     } else if (policy == "staged32" && p.compute && p.compute->op == Op::REDUCE) {
       p.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
