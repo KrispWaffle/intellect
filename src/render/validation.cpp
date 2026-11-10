@@ -233,6 +233,10 @@ private:
   std::unordered_set<const IOp *> open;
   int stage_dest = -1;
   std::vector<const IOp *> stage_nest, stage_indices; // the LOOPs and indices of its STOREs
+  // Set once the stage's STORE nest has closed back to its outermost LOOP:
+  // this iteration has written its slice of the destination, which later
+  // accesses in the iteration may read and rewrite (a CPU scatter).
+  bool slice_written = false;
   size_t stages = 0;
   std::vector<bool> written, complete;
 
@@ -242,6 +246,8 @@ private:
   void check_loop(const IOp &u);
   void check_endloop(const IOp &u);
   void check_access(const IOp &u);
+  std::optional<std::pair<long long, Range>> split_outer(const IOp &index) const;
+  void check_in_slice(const IOp &u, int buffer);
   int buffer_of(const IOp &u);
   std::string describe(int buffer) const {
     return "buffer " + std::to_string(buffer) + " (" +
@@ -385,6 +391,7 @@ void Verifier::check_loop(const IOp &u) {
     stages++;
     stage_dest = -1;
     stage_indices.clear();
+    slice_written = false;
   }
   bool dead = false;
   for (const IOp *l : loops)
@@ -414,6 +421,9 @@ void Verifier::check_endloop(const IOp &u) {
            describe(stage_dest) + " once, at the lane positions of its loop nest");
     written[stage_dest] = true;
     complete[stage_dest] = true;
+  } else if (loops.size() == 2 && stage_nest.size() > 1 && loops.back() == stage_nest[1] &&
+             stage_indices.size() == 1) {
+    slice_written = true;
   }
   open.erase(loops.back());
   loops.pop_back();
@@ -424,6 +434,50 @@ int Verifier::buffer_of(const IOp &u) {
   if (buf.op != Op::DEFINE_GLOBAL)
     fail(where(u) + " buffer operand must be a DEFINE_GLOBAL");
   return std::get<int>(buf.arg);
+}
+
+// index as coef * the stage's outermost LOOP + a rest in a range, when it adds
+// that LOOP only as a multiple of a constant; nullopt otherwise.
+std::optional<std::pair<long long, Range>> Verifier::split_outer(const IOp &index) const {
+  if (&index == loops.front())
+    return std::pair<long long, Range>{1, {0, 0}};
+  if ((index.op == Op::IADD || index.op == Op::IMUL) && index.src.size() == 2) {
+    auto a = split_outer(*index.src[0]), b = split_outer(*index.src[1]);
+    if (!a || !b)
+      return std::nullopt;
+    if (index.op == Op::IADD)
+      return std::pair<long long, Range>{
+          a->first + b->first, {a->second.lo + b->second.lo, a->second.hi + b->second.hi}};
+    const IOp &lhs = *index.src[0], &rhs = *index.src[1];
+    if (rhs.op != Op::CONST && lhs.op != Op::CONST)
+      return a->first || b->first ? std::nullopt
+                                  : std::optional<std::pair<long long, Range>>{
+                                        {0, ranges.at(&index)}};
+    const auto &x = rhs.op == Op::CONST ? *a : *b;
+    const long long factor = std::get<int>((rhs.op == Op::CONST ? rhs : lhs).arg);
+    return std::pair<long long, Range>{x.first * factor,
+                                       {x.second.lo * factor, x.second.hi * factor}};
+  }
+  // Index arithmetic below here may still read the LOOP, but its range holds
+  // for every value of it.
+  if (index.op == Op::IDIV || index.op == Op::IREM || index.op == Op::INDEX ||
+      index.op == Op::LOOP || index.op == Op::CONST)
+    return std::pair<long long, Range>{0, ranges.at(&index)};
+  return std::nullopt;
+}
+
+// An access after the stage's iteration wrote its slice: slices of S =
+// capacity / bound elements, the outermost LOOP's iteration o owning [o * S,
+// (o + 1) * S). The access must stay in o's slice, so iterations stay
+// independent.
+void Verifier::check_in_slice(const IOp &u, int buffer) {
+  const long long bound = std::get<int>(loops.front()->src[0]->arg);
+  const long long slice = static_cast<long long>(info.capacity[buffer]) / bound;
+  const auto split = split_outer(*u.src[1]);
+  if (!split || (bound > 1 && split->first != slice) || split->second.lo < 0 ||
+      split->second.hi >= slice)
+    fail(where(u) + " accesses " + describe(buffer) + " outside the slice of " +
+         std::to_string(slice) + " elements its stage's iteration wrote");
 }
 
 void Verifier::check_access(const IOp &u) {
@@ -438,7 +492,11 @@ void Verifier::check_access(const IOp &u) {
   if (legacy && (loops.empty() || &index != loops.back()))
     fail(where(u) + " index must be the enclosing LOOP; loopless or "
          "constant indices are not supported without buffer_specs");
-  if (load) {
+  if (slice_written && b == stage_dest) {
+    if (!load)
+      expect_float(u, *u.src[2]);
+    check_in_slice(u, b);
+  } else if (load) {
     if (role == BufferRole::Output)
       fail(where(u) + " reads the output buffer");
     if (role == BufferRole::Scratch && info.capacity[b] > 0 && !complete[b])
@@ -685,9 +743,17 @@ KernelInfo validate_stages(const Linearizer &lin,
     std::vector<IOpPtr> dependencies;
     std::unordered_set<size_t> reads;
     size_t destination = info.num_globals;
-    std::vector<const IOp *> stores;
+    // The STOREs in the first STORE's nest write each element once; the
+    // verifier allowed any others only as rewrites of the slice an iteration
+    // of the outermost LOOP wrote.
+    std::vector<const IOp *> open_loops, store_nest, stores;
+    bool rewrites = false;
     for (size_t i = first; i < end; i++) {
       const auto &u = lin.iops[i];
+      if (u->op == Op::LOOP)
+        open_loops.push_back(u.get());
+      else if (u->op == Op::ENDLOOP)
+        open_loops.pop_back();
       for (const auto &s : u->src) {
         size_t p = positions.at(s.get());
         if (p >= first && p < end)
@@ -702,10 +768,21 @@ KernelInfo validate_stages(const Linearizer &lin,
         reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
       if (u->op == Op::STORE) {
         destination = static_cast<size_t>(std::get<int>(u->src[0]->arg));
-        stores.push_back(u->src[1].get());
+        if (stores.empty())
+          store_nest = open_loops;
+        if (open_loops == store_nest)
+          stores.push_back(u->src[1].get());
+        else
+          rewrites = true;
       }
     }
-    if (!lane_positions(stores, nest, stage.output_numel))
+    reads.erase(destination);
+    // The stage's iterations run that nest, or only its outermost LOOP, each
+    // iteration writing its own slice. Rewrites are inside a slice, so they
+    // need the latter.
+    if (((rewrites || store_nest != nest) &&
+         (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0])) ||
+        !lane_positions(stores, store_nest, stage.output_numel))
       fail("stage_specs loops are not the nest the STOREs index");
     std::sort(dependencies.begin(), dependencies.end(),
               [&](const IOpPtr &a, const IOpPtr &b) {

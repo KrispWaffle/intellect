@@ -192,6 +192,14 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != outputs * t ||
           (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs * split != l.grid_x)
         reject("invalid CUDA tree reduction schedule or grid");
+    } else if (s.kind == ScheduleKind::CudaScatter) {
+      // One warp per chunk of a table row, eight to a block.
+      if (!has_plan)
+        reject("CUDA scatter schedule requires its stage plan");
+      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
+          l.shared_bytes || l.block_x != 256 ||
+          (cuda_scatter_chunks(*planned[i]->compute).warps() + 7) / 8 != l.grid_x)
+        reject("invalid CUDA scatter schedule or grid");
     } else if (is_row_kind(s.kind)) {
       // The row count comes from the plan's row group.
       if (!has_plan)

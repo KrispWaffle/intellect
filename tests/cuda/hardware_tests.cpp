@@ -1227,6 +1227,75 @@ static void tile_negative_controls() {
 }
 // A kernel that stores nothing must fail where its expected output is zero, after
 // a correct run of the same kernel left zeros in memory the shared context reuses.
+// A CUDA scatter (#41) runs warps over table row chunks. Forced on every
+// scatter case, including gather's table gradients, and on rows that span
+// several chunks, it matches the per-element stage on the same device in raw
+// bits, NaN payloads included, whether or not the planner would select it.
+// Returns the kernels compared, so a case that stops being one changes the count.
+static size_t scatter_oracle(const std::vector<NumericCase> &cases, bool reuse) {
+  size_t compared = 0;
+  auto compare = [&](const TensorPtr &output, const HostTensor &want, float tolerance,
+                     const std::string &name, bool optimize) {
+    GenerateOptions go{genType::CUDA};
+    go.optimize = optimize;
+    go.kernel_name = "scatter_oracle";
+    auto rows = generate(output, go);
+    auto per_element = rows;
+    size_t forced = 0;
+    for (size_t i = 0; i < rows.plan.stages.size(); ++i) {
+      auto &stage = rows.plan.stages[i];
+      if (!stage.compute || stage.compute != stage.value || !checked_numel(stage.value->shape) ||
+          (stage.compute->op != Op::SCATTER && stage.compute->op != Op::SCATTER_ADD))
+        continue;
+      stage.schedule = {ScheduleKind::CudaScatter};
+      per_element.plan.stages[i].schedule = {};
+      ++forced;
+    }
+    if (!forced) return;
+    render_test_plan(rows);
+    render_test_plan(per_element);
+    const auto got = CudaJitKernel::compile(std::move(rows), shared_options(reuse)).run();
+    const auto expected = CudaJitKernel::compile(std::move(per_element), shared_options(reuse)).run();
+    check(got.size() == expected.size(), name + " scatter size");
+    for (size_t i = 0; i < got.size(); ++i)
+      check(std::bit_cast<uint32_t>(got[i]) == std::bit_cast<uint32_t>(expected[i]),
+            name + " CUDA scatter bits " + std::to_string(i));
+    matches(got, want.values, tolerance, name + " CUDA scatter");
+    ++compared;
+  };
+  for (const auto &c : cases)
+    for (bool optimize : {false, true}) {
+      Tensors inputs;
+      for (const auto &h : c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
+      compare(c.build(inputs), c.ref(c.inputs), c.tolerance(), c.name, optimize);
+    }
+  // Rows of 600 and 520 elements split into two chunks of 320 and 288
+  // columns, the second partial.
+  // Ids repeat heavily, and some name no row.
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  HostRandom rng(43);
+  struct Wide { std::vector<int> table, ids; int axis; };
+  for (const Wide &w : {Wide{{3, 600}, {40}, 0}, Wide{{2, 3, 2, 260}, {5, 7}, 1}})
+    for (bool accumulate : {false, true}) {
+      HostTensor table = host_random(rng, w.table), ids{w.ids, {}};
+      table.values[1] = -0.0f;
+      table.values[2] = nan;
+      for (size_t i = 0; i < host_count(w.ids); ++i)
+        ids.values.push_back(i % 9 == 4 ? -1.0f : i % 11 == 6 ? 2.5f : static_cast<float>(i % 2));
+      auto values_shape = w.table;
+      values_shape.erase(values_shape.begin() + w.axis);
+      values_shape.insert(values_shape.begin() + w.axis, w.ids.begin(), w.ids.end());
+      HostTensor values = host_random(rng, values_shape);
+      values.values[3] = nan;
+      auto t = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+      auto output = accumulate ? scatter_add(t(table), t(ids), t(values), w.axis)
+                               : scatter(t(table), t(ids), t(values), w.axis);
+      compare(output, host_scatter(table, ids, values, w.axis, accumulate), 0.0f,
+              std::string(accumulate ? "scatter_add" : "scatter") + " wide rows", true);
+    }
+  return compared;
+}
+
 static void unwritten_output_control() {
   auto x = std::make_shared<Tensor>(std::vector<int>{4096}, std::vector<float>(4096, 1.0f));
   auto good = generate(x * tensor(0.0f), {genType::CUDA});
@@ -1355,6 +1424,13 @@ int main(int argc,char **argv) {
         matches(k.run(),expected.values,c.tolerance(),c.name);
         matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
         ++runs;
+      }
+      if (!schedule_only) {
+        // Every nonempty scatter case and gather table gradient, optimized or
+        // not, and four wide-row scatters.
+        const size_t scattered = scatter_oracle(cases, reuse);
+        check(scattered == 48, "CUDA scatter kernels: " + std::to_string(scattered));
+        runs += scattered;
       }
       automatic_tile(reuse);
       tiled_epilogue_oracle(reuse);

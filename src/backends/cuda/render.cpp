@@ -741,6 +741,75 @@ void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
       << value << ";\n}\n";
 }
 
+// A scatter operand's element at index: its buffer's, or a broadcast constant.
+std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, const IOpPtr &node,
+                            const std::string &index) {
+  if (node->op == Op::CONST)
+    return literal(*node);
+  if (broadcast_constant(*node))
+    return literal(*node->src[0]);
+  return param_name(info, buffer_index(plan, node)) + "[" + index + "]";
+}
+
+// A CudaScatter stage: one warp per chunk of a table row (CudaScatterChunks),
+// eight to a block. Lane l keeps the chunk's columns l, l + 32, ... in
+// registers, starting from the table. The warp takes the ids 32 at a time:
+// each lane compares one id with the row as the scalar stage does, and the
+// warp applies the matching positions in ascending order, each lane to its own
+// columns: acc + value for SCATTER_ADD, value for SCATTER. So each element gets
+// the scalar stage's updates in its order, and positions that name another row
+// cost one compare per 32. Each chunk of a wide row scans the ids on its own.
+void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
+                   const KernelLaunch &launch, CudaText &out) {
+  const IOp &node = *stage.compute;
+  const IOpPtr &ids = node.src[0], &values = node.src[1], &table = node.src[2];
+  const auto split = cuda_scatter_chunks(node);
+  const uint64_t count = static_cast<uint64_t>(element_count(ids->shape));
+  const std::string k = std::to_string(node.shape[node.axis]) + "ull",
+                    w = std::to_string(split.width) + "ull", n = std::to_string(count) + "ull",
+                    j = std::to_string(split.per_lane);
+  // Column j of this lane, and whether it lies in the row.
+  const std::string at = "column + 32ull * j", inside = "if (" + at + " < " + w + ")";
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  parameters(info, out);
+  out << ") {\n"
+      << "  const unsigned long long warp = (unsigned long long)blockIdx.x * 8ull + threadIdx.x / 32u;\n"
+      << "  if (warp >= " << split.warps() << "ull) return;\n"
+      << "  const unsigned long long row = warp / " << split.chunks << "ull;\n"
+      << "  const unsigned long long column = warp % " << split.chunks << "ull * "
+      << split.per_lane * 32 << "ull + threadIdx.x % 32u;\n"
+      << "  float acc[" << j << "];\n"
+      << "#pragma unroll\n"
+      << "  for (int j = 0; j < " << j << "; j++)\n"
+      << "    " << inside << "\n"
+      << "      acc[j] = " << scatter_operand(plan, info, table, "row * " + w + " + " + at) << ";\n";
+  if (count) {
+    const std::string value = scatter_operand(plan, info, values, "(position + q) * " + w + " + " + at);
+    out << "  const float k = __int2float_rn((int)(row % " << k << "));\n"
+        << "  const unsigned long long position = row / " << k << " * " << n << ";\n"
+        << "  for (unsigned long long first = 0; first < " << n << "; first += 32ull) {\n"
+        << "    const unsigned long long p = first + threadIdx.x % 32u;\n"
+        << "    unsigned hits = __ballot_sync(0xffffffffu, p < " << n << " && "
+        << scatter_operand(plan, info, ids, "p") << " == k);\n"
+        << "    while (hits) {\n"
+        << "      const unsigned long long q = first + (unsigned)(__ffs(hits) - 1);\n"
+        << "      hits &= hits - 1u;\n"
+        << "#pragma unroll\n"
+        << "      for (int j = 0; j < " << j << "; j++)\n"
+        << "        " << inside << "\n"
+        << "          acc[j] = "
+        << (node.op == Op::SCATTER_ADD ? "__fadd_rn(acc[j], " + value + ")" : value) << ";\n"
+        << "    }\n"
+        << "  }\n";
+  }
+  out << "#pragma unroll\n"
+      << "  for (int j = 0; j < " << j << "; j++)\n"
+      << "    " << inside << "\n"
+      << "      " << param_name(info, stage.destination_buffer) << "[row * " << w << " + " << at
+      << "] = acc[j];\n"
+      << "}\n";
+}
+
 // One block per row of group.shape. Each reduction, in dependency order,
 // stages its operand row in shared memory, then folds it with the scalar
 // stage's operations: CudaRow sums from +0 in index order with __fadd_rn on
@@ -975,10 +1044,11 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
 std::string CodegenCUDA::generate(const Linearizer &lin,
                                   const std::string &kernel_name) {
   auto info = validate_stages(lin, kernel_name);
+  // A CPU scatter's LOOP runs slices, not elements.
   for (const auto &stage : lin.stage_specs)
-    if (stage.loops.size() != 1)
+    if (stage.loops.size() != 1 || stage.iterations != stage.output_numel)
       throw std::invalid_argument("CUDA: each thread runs one element of a flat stage "
-                                  "LOOP; linearize without loop nests");
+                                  "LOOP; linearize without loop nests or CPU scatters");
   reset();
   CudaText text(std::numeric_limits<size_t>::max());
   for (size_t i = 0; i < lin.stage_specs.size(); i++)
@@ -1063,6 +1133,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         throw std::invalid_argument("CUDA: unsupported row schedule");
       grid = static_cast<uint64_t>(group->rows);
       launch.block_x = static_cast<uint32_t>(t);
+    } else if (s.kind == ScheduleKind::CudaScatter) {
+      grid = (cuda_scatter_chunks(*stage.compute).warps() + 7) / 8;
     } else if (s.kind != ScheduleKind::Scalar) {
       throw std::invalid_argument("CUDA: unsupported stage schedule");
     }
@@ -1075,6 +1147,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (layout && layout->kernel == CudaReductionKernel::Tile)
       reduction_stage(plan, info, stage, launch, text);
+    else if (s.kind == ScheduleKind::CudaScatter)
+      scatter_stage(plan, info, stage, launch, text);
     else
       scalar_stage(lin, info, scalar, launch.entry_name, text, s);
     code.launches.push_back(std::move(launch));

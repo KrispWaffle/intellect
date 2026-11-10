@@ -42,7 +42,9 @@ plan. `reuse_scratch` separately permits verified lifetime sharing. The schedule
 modes are:
 
 - `Baseline`: one stage per matmul, axis reduction and the output, every stage
-  scalar. Its only fusion is the [reduction prologue](#reduction-prologues): a
+  scalar except [CPU](#cpu-scatters) and most [CUDA](#cuda-scatters) scatters,
+  whose results match the scalar form bit for bit. Its only fusion is the
+  [reduction prologue](#reduction-prologues): a
   reduction evaluates its single-consumer elementwise input in its own loop.
   This is the public default.
 - `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
@@ -140,7 +142,10 @@ why a stage is scalar:
 |---|---|
 | `baseline scalar schedule` | `Baseline` mode |
 | `scalar elementwise or reduction stage` | not a matmul stage |
-| `scalar gather or scatter stage` | a gather, a scatter or a gather's table gradient |
+| `scalar gather or scatter stage` | a gather, or a WebGPU scatter or gather's table gradient |
+| `CPU scatter by id position` | a C, LLVM or assembly [scatter](#cpu-scatters) or gather's table gradient, in every mode |
+| `CUDA scatter by table row` | a CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
+| `scalar scatter: rows below the CUDA scatter threshold` | a CUDA scatter with rows of 1, or of 2 to 7 with width x ids below 256 |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -1067,11 +1072,107 @@ The stage's C function still runs any `[begin, end)` of its iterations: each
 loop runs only the blocks of its parent's block that meet the range. Index math
 is integer only, so results keep their bits.
 
+## CPU scatters
+
+In every mode, an unfused, nonempty `scatter` or `scatter_add` stage on C,
+LLVM or assembly, including the table gradient of `gather`, gets the
+`CpuScatter` schedule (`cpu_scatter`). The scalar form computes each table
+element on its own and compares every id with that element's row, so an
+embedding gradient with V rows of width D and N ids costs V * D * N steps.
+`CpuScatter` iterates over the table's slices along the axes before the
+scatter axis, so an axis-0 scatter has one slice and one iteration. Each
+iteration copies its slice of the table, then visits the id positions in
+ascending order. Each position checks its id as `gather` does, then rewrites
+every element of the named row with `element + value` (or `value` for
+`scatter`). An id that names no row writes row 0's own bits back. Every
+element therefore starts from the table's bits and gets the same updates in
+the same order as in the scalar form, so the results match bit for bit, NaN
+payloads and `-0` included. The work is V * D + N * D.
+
+On an Intel Core i7-12700 with GCC 13.3 for C and clang 18.1 for LLVM, the
+gradient of `sum(gather(table, ids) * scale)` for an `[8000, 64]` table and
+1024 ids went from 224 ms to 0.088 ms on C and from 248 ms to 0.064 ms on
+LLVM, on one thread. A loop that zeroes the table and adds each row takes 0.050
+ms. With 20 threads the scalar C form took 23.8 ms. Other shapes and the
+method are in
+[`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+
+An iteration reads and rewrites only its own slice of the stage's output. The
+IR verifier checks this: such an access must follow the loop that copied the
+slice, and its index must be the slice's start plus an offset that stays
+inside the slice. The C runtime can therefore split iterations across
+[threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
+it has one slice. A scatter of a few rows into a large table copies the table
+on one thread, where the scalar form split its work across threads. CUDA
+runs a [CUDA scatter](#cuda-scatters) instead. WebGPU keeps the scalar form,
+one thread per table element. Both reject `CpuScatter`. Forcing `Scalar` on a
+C, LLVM or assembly plan gives the per-element form back.
+
+## CUDA scatters
+
+`CudaScatter` (`cuda_scatter`) is rendered from the stage plan, like a tiled
+matmul, and its linearized stage stays the scalar per-element program.
+
+**Layout.** A table row is an index of the axes up to and including the
+scatter axis; its width is the product of the axes after it. Each row splits
+into chunks of at most 512 columns, as evenly as 32 lanes allow. A row of 64
+takes one warp holding 2 columns a lane, and a row of 768 takes two warps
+holding 12. One warp runs each chunk, eight warps to a 256-thread block.
+
+**Each warp:**
+1. Lane `l` loads the chunk's columns `l`, `l + 32`, ... from the table into
+   registers, so neighboring lanes read and write neighboring addresses.
+2. The warp takes the ids 32 at a time. Each lane compares one id with the
+   row, as the scalar form does, and `__ballot_sync` gathers the matches.
+3. It applies the matching positions in ascending order. Each lane updates
+   its own columns with `__fadd_rn(element, value)` (or `value` for
+   `scatter`).
+4. It stores the chunk.
+
+Each element therefore gets the scalar form's updates in its order, and the
+results match it, and the CPU scatters, bit for bit. A position that names
+another row never changed the element anyway.
+
+**Cost.** For V rows of width D, N ids and C chunks a row, the warps make
+V * C * N / 32 compare steps and read and write V * D + N * D elements. The
+scalar form made V * D * N compares, one thread per element.
+
+**Selection rule.** In every mode, an unfused, nonempty CUDA `scatter` or
+`scatter_add` stage, including the table gradient of `gather`, takes
+`CudaScatter` when its rows are at least 8 wide, or 2 to 7 wide with width x
+ids of at least 256. Other scatters keep the scalar stage, with the reason
+`scalar scatter: rows below the CUDA scatter threshold`. On a row of one
+element, a warp compares as many ids as the per-element threads, and its copy
+is less coalesced.
+
+**Checks.** The runtime's launch check counts the warps from the plan, so a
+CUDA scatter launch needs its plan. CPU backends and WebGPU reject
+`CudaScatter`; WebGPU keeps the scalar form. An explicit plan may force
+`CudaScatter` on any scatter.
+
+**Measurements.** On an RTX 3060 Ti (CUDA 12.9):
+
+- **Embedding gradients.** For `sum(gather(table, ids) * scale)` with a
+  `[50257, 768]` table and 1024 ids, GPU time went from 118.3 ms to 0.419 ms;
+  with `[8000, 64]` and 1024 ids, from 1.057 ms to 0.030 ms. Both include the
+  product's own launch.
+- **Single id.** With one id, the 50257-row scatter stage takes 0.36 ms,
+  about the time the per-element form takes to write the table.
+- **Sweep.** Over 2^20-element tables with widths 1 to 262144 and 16 to 1024
+  heavily repeated ids, every selected shape ran in 0.77x the scalar stage's
+  time or less. The shapes left scalar would have run up to 5.6x slower.
+  Four rows of 262144, with every id naming row 0, take 2.56 ms with 1024 ids,
+  against 10.1 ms for the scalar stage.
+
+The method and every row are in
+[`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+
 ## CPU threads
 
 A C kernel runs its stages in order, and a stage with enough work splits its
 iterations across threads ([API](api.md#cpu-threads)). An iteration writes one
-output, or one per lane of a stage in [output lanes](#cpu-output-lanes). Each range calls the
+output, one per lane of a stage in [output lanes](#cpu-output-lanes), or one
+slice of a [CPU scatter](#cpu-scatters). Each range calls the
 stage's generated function with its own `begin` and `end`. Plans, schedules
 and each output's arithmetic do not change, so every schedule keeps its bits.
 LLVM and assembly kernels run whole on the calling thread.
