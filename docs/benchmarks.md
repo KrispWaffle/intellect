@@ -985,8 +985,9 @@ cmake --build build/cuda-msvc --config Release --target example_cuda_bench --par
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/cuda-reduction-results
 ```
 
-Explicit tile16 still covers legal batched and broadcast matmul; only automatic
-`Default` batch tiling remains deferred. CPU reduction blocks and the 32x32
+Explicit tile16 covers legal batched and broadcast matmuls of any size;
+`Default` tiles them above the
+[batched threshold](performance.md#batched-matmuls). CPU reduction blocks and the 32x32
 shared tile remain explicit plan choices. `Default` selects staged4096 for a
 strict sum/mean with one output, such as `mse-4194304-all`, and
 scalar32 for other materialized strict sum/mean using layout, output count and
