@@ -69,7 +69,7 @@ above disable tests and examples. `BUILD_TESTING` applies to the whole project.
 ## Run your first kernel
 
 This example compiles and runs a tensor expression on the CPU. Save it as
-`main.cpp` next to the `CMakeLists.txt` above:
+`first_kernel.cpp`:
 
 ```cpp
 #include "intellect.hpp"
@@ -88,17 +88,12 @@ int main() {
 }
 ```
 
-Build and run from your project directory:
+Run it with the [CLI](#run-a-c-program):
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel
-./build/my_app
+intellect first_kernel.cpp
 # Output: 3 5 7
 ```
-
-For Visual Studio builds, run `./build/Release/my_app.exe` instead.
-For other Windows builds, use `./build/my_app.exe`.
 
 C kernels, the CPU default, split large stages across the CPUs the process may
 use. Results match a single-threaded run bit for bit, apart from NaN payload
