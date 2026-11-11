@@ -737,9 +737,10 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
   return values;
 }
 
-// One output element of a MATMUL, inside the outer loop over its result:
-// +0, then acc + a*b for k ascending, with separate multiply and add.
-IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
+// Output elements of a MATMUL, one per lane context, inside the outer loop
+// over its result. One K loop serves them all: each starts from +0 and adds
+// a*b for k ascending, with separate multiply and add.
+std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes) {
   auto lhs = matmul_operand(buffer_specs, node->src[0]);
   auto rhs = matmul_operand(buffer_specs, node->src[1]);
   // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1]. The added axis
@@ -758,14 +759,7 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
   std::vector<int> batch_b(sb.begin(), sb.end() - 2);
   std::vector<int> batch = broadcast_shape(batch_a, batch_b);
   if (k == 0)
-    return emit(Op::CONST, Dtype::FLOAT, 0.0f);
-
-  // The dropped dimensions have extent 1, so the flat output index is the
-  // same over the unsqueezed [batch..., M, N] shape.
-  dest_shape = batch;
-  dest_shape.push_back(m);
-  dest_shape.push_back(n);
-  coords.clear();
+    return {lanes.size(), emit(Op::CONST, Dtype::FLOAT, 0.0f)};
 
   auto batch_offset = [&](const std::vector<int> &dims,
                           const std::vector<std::int64_t> &strides) {
@@ -778,25 +772,44 @@ IOpPtr Linearizer::emit_matmul(const IOpPtr &node) {
     return offset;
   };
   const size_t ra = sa.size(), rb = sb.size();
-  Index base_a = batch_offset(batch_a, lhs.strides);
-  if (m != 1)
-    base_a = add(base_a, times(coordinate_index(batch.size()), lhs.strides[ra - 2]));
-  Index base_b = batch_offset(batch_b, rhs.strides);
-  if (n != 1)
-    base_b = add(base_b, times(coordinate_index(batch.size() + 1), rhs.strides[rb - 1]));
-  lower(base_a);
-  lower(base_b);
+  std::vector<Index> bases_a, bases_b;
+  for (auto &lane : lanes) {
+    swap_context(lane);
+    // The dropped dimensions have extent 1, so the flat output index is the
+    // same over the unsqueezed [batch..., M, N] shape.
+    dest_shape = batch;
+    dest_shape.push_back(m);
+    dest_shape.push_back(n);
+    coords.clear();
+    Index base_a = batch_offset(batch_a, lhs.strides);
+    if (m != 1)
+      base_a = add(base_a, times(coordinate_index(batch.size()), lhs.strides[ra - 2]));
+    Index base_b = batch_offset(batch_b, rhs.strides);
+    if (n != 1)
+      base_b = add(base_b, times(coordinate_index(batch.size() + 1), rhs.strides[rb - 1]));
+    lower(base_a);
+    lower(base_b);
+    bases_a.push_back(std::move(base_a));
+    bases_b.push_back(std::move(base_b));
+    swap_context(lane);
+  }
 
-  auto acc = define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f));
+  std::vector<IOpPtr> accs;
+  for (size_t l = 0; l < lanes.size(); l++)
+    accs.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
   const int r = open_nest(k);
   const Index step = digit(r, 1, k);
-  IOpPtr x = read(lhs.source, lower(add(base_a, times(step, lhs.strides[ra - 1]))));
-  IOpPtr y = read(rhs.source, lower(add(base_b, times(step, rhs.strides[rb - 2]))));
-  auto product = emit(Op::MUL, Dtype::FLOAT);
-  product->src = {x, y};
-  accumulate(Op::ADD, acc, product);
+  for (size_t l = 0; l < lanes.size(); l++) {
+    IOpPtr x = read(lhs.source, lower(add(bases_a[l], times(step, lhs.strides[ra - 1]))));
+    IOpPtr y = read(rhs.source, lower(add(bases_b[l], times(step, rhs.strides[rb - 2]))));
+    auto product = emit(Op::MUL, Dtype::FLOAT);
+    product->src = {x, y};
+    accumulate(Op::ADD, accs[l], product);
+  }
   close_nest(r);
-  return read_acc(acc);
+  for (auto &acc : accs)
+    acc = read_acc(acc);
+  return accs;
 }
 
 IOpPtr Linearizer::emit_gather(const IOpPtr &node) {
@@ -938,10 +951,10 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
 }
 
 // Writes every element of node's result to global; nothing for empty results.
-// With lanes (CpuOutputLanes), the stage runs numel / lanes iterations, each
-// writing lanes outputs a lane-axis stride apart. Each output has a context of
-// its own, because an index that divides by the lane axis's stride is the
-// lane's own.
+// With lanes (CpuOutputLanes, WgslOutputBlock), an iteration writes one output
+// per lane: the lanes of each lane axis a stride of that axis apart. Each
+// output has a context of its own, because an index that divides by a lane
+// axis's stride is the lane's own.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
@@ -952,16 +965,39 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &schedule = plan.schedule;
   if (schedule.kind == ScheduleKind::CpuScatter)
     return emit_scatter_stage(plan, global);
-  const int lanes = schedule.kind == ScheduleKind::CpuOutputLanes ? schedule.output_block : 1;
-  int stride = 1;
-  if (lanes > 1)
-    for (size_t d = static_cast<size_t>(schedule.lane_axis) + 1; d < node->shape.size(); d++)
+  // The lane axes, outermost first: how many lanes each has and its stride.
+  struct Level {
+    int lanes, stride;
+  };
+  std::vector<Level> levels;
+  auto level = [&](int count, int axis) {
+    int stride = 1;
+    for (size_t d = static_cast<size_t>(axis) + 1; d < node->shape.size(); d++)
       stride *= node->shape[d];
-  const int outer = numel / lanes / stride;
+    if (count > 1)
+      levels.push_back({count, stride});
+  };
+  if (schedule.kind == ScheduleKind::CpuOutputLanes)
+    level(schedule.output_block, schedule.lane_axis);
+  if (schedule.kind == ScheduleKind::WgslOutputBlock) {
+    level(schedule.tile_m, schedule.lane_axis);
+    level(schedule.tile_n, schedule.lane_axis_n);
+  }
+  int lanes = 1;
+  for (const Level &l : levels)
+    lanes *= l.lanes;
+  // The loop variables: one above each lane axis, over the positions between
+  // it and the lane axis before, and one below the last. With W lanes a
+  // stride S apart, the variable above them counts groups of W * S elements,
+  // so every position is a sum of loop indices and lane offsets.
+  std::vector<int> extents;
+  int span = numel;
+  for (const Level &l : levels) {
+    extents.push_back(span / (l.lanes * l.stride));
+    span = l.stride;
+  }
+  extents.push_back(span);
   size_t begin = iops.size();
-  // Iteration outside * stride + inside writes lane l at
-  // (outside * lanes + l) * stride + inside, so the two are loop variables of
-  // their own and every position is a sum of loop indices.
   std::vector<IOpPtr> loops;
   Index first_lane;
   auto open = [&](int extent, int coef) {
@@ -975,20 +1011,35 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
     return x;
   };
-  const int outside = outer > 1 || stride == 1 ? open(outer, stride * lanes) : -1;
-  const IOpPtr outside_position = outside < 0 ? nullptr : position(nullptr, outside);
-  const int inside = stride > 1 ? open(stride, 1) : -1;
+  // A variable of one position opens only when no other would.
+  const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
+  // The positions so far, one per combination of the lanes above.
+  std::vector<IOpPtr> positions{nullptr};
+  std::vector<int> opened;
+  for (size_t q = 0; q < extents.size(); q++) {
+    const int coef = q < levels.size() ? levels[q].lanes * levels[q].stride : 1;
+    const int v = extents[q] > 1 || (trivial && q == 0) ? open(extents[q], coef) : -1;
+    if (v >= 0)
+      opened.push_back(v);
+    std::vector<IOpPtr> next;
+    for (const IOpPtr &above : positions)
+      for (int l = 0; l < (q ? levels[q - 1].lanes : 1); l++) {
+        IOpPtr x = above;
+        if (q)
+          x = x ? add_term(scale(x, levels[q - 1].lanes), iconst(l)) : iconst(l);
+        next.push_back(v < 0 ? x : position(x, v));
+      }
+    positions = std::move(next);
+  }
   while (iops[begin] != loops[0])
     begin++;
-  std::vector<IOpPtr> positions;
   std::vector<IndexContext> outputs;
   for (int l = 0; l < lanes; l++) {
-    IOpPtr x = outside_position;
-    if (lanes > 1)
-      x = x ? add_term(scale(x, lanes), iconst(l)) : iconst(l);
-    positions.push_back(inside < 0 ? x : position(x, inside));
-    outputs.push_back({node->shape, add(first_lane, Index{{}, static_cast<long long>(l) * stride}),
-                       {}, {}, {}});
+    long long offset = 0;
+    int rest = l;
+    for (size_t q = levels.size(); q-- > 0; rest /= levels[q].lanes)
+      offset += static_cast<long long>(rest % levels[q].lanes) * levels[q].stride;
+    outputs.push_back({node->shape, add(first_lane, Index{{}, offset}), {}, {}, {}});
   }
   auto in_lane = [&](int l, const auto &work) {
     swap_context(outputs[static_cast<size_t>(l)]);
@@ -1019,7 +1070,6 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       return;
     switch (plan.compute->op) {
     case Op::MATMUL:
-      results[0] = emit_matmul(plan.compute);
       break;
     case Op::GATHER:
       results[0] = emit_gather(plan.compute);
@@ -1035,6 +1085,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
                              std::to_string(plan.compute->id) + " is not a compute node");
     }
   });
+  if (plan.compute && plan.compute->op == Op::MATMUL)
+    results = emit_matmul(plan.compute, outputs);
   if (plan.compute && plan.compute->op == Op::REDUCE) {
     std::vector<Index> bases(static_cast<size_t>(lanes));
     for (int l = 0; l < lanes; l++)
@@ -1058,10 +1110,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       auto store = emit(Op::STORE, Dtype::FLOAT);
       store->src = {global, positions[static_cast<size_t>(l)], result};
     });
-  if (inside >= 0)
-    close_nest(inside);
-  if (outside >= 0)
-    close_nest(outside);
+  for (auto v = opened.rbegin(); v != opened.rend(); ++v)
+    close_nest(*v);
   finish_stage(std::move(loops), global, numel, numel / lanes, begin);
 }
 
@@ -1113,6 +1163,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
     const int numel = checked_numel(plan.stages[i].value->shape);
     if (schedule.kind != ScheduleKind::Scalar && schedule.kind != ScheduleKind::CpuSplitSum &&
         schedule.kind != ScheduleKind::CpuOutputLanes &&
+        schedule.kind != ScheduleKind::WgslOutputBlock &&
         !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
       continue;
     for (auto var : probe.probes[i]) {
@@ -1139,7 +1190,8 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
                                    is_row_kind(stage.schedule.kind);
                           });
   bool wgsl = std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
-    return stage.schedule.kind == ScheduleKind::WgslTreeReduction;
+    return stage.schedule.kind == ScheduleKind::WgslTreeReduction ||
+           stage.schedule.kind == ScheduleKind::WgslOutputBlock;
   });
   validate_plan(plan, wgsl ? genType::WGSL : cuda ? genType::CUDA : genType::C);
   lowered_plan = {};
@@ -1280,7 +1332,8 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
         stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
         s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
         s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk ||
-        s.reduction_blocks != e.reduction_blocks || s.lane_axis != e.lane_axis)
+        s.reduction_blocks != e.reduction_blocks || s.lane_axis != e.lane_axis ||
+        s.lane_axis_n != e.lane_axis_n)
       throw std::logic_error("scalar lowering has a different stage source or schedule");
     auto count = static_cast<size_t>(checked_numel(stage.value->shape));
     if (!count)

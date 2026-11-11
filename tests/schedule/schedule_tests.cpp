@@ -375,6 +375,9 @@ static void lowering_helpers() {
   auto moved = bad;
   moved.stages[0].schedule.lane_axis = 1;
   rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "lane axis changed after lowering");
+  moved = bad;
+  moved.stages[0].schedule.lane_axis_n = 1;
+  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "second lane axis changed after lowering");
   auto changed = lin;
   changed.buffers[0] = std::make_shared<IOp>(*changed.buffers[0]);
   rejects_as<std::logic_error>([&] { lowered_stages(plan, changed); }, "changed lowered input source");

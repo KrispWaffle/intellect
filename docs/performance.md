@@ -159,6 +159,7 @@ why a stage is scalar:
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes) |
+| `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks) |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
@@ -283,6 +284,12 @@ alike. On x86 assembly and WebGPU it is unmeasured. A pad read once per element
 stays fused: storing the two pads of `sum(concat({a * b, a - b}, 1), {1})`, `a`
 and `b` [4096,1024], made it 7.5 to 10.7 times slower with C and 1.5 to 2.8
 times slower with LLVM.
+
+WebGPU plans also store the first elementwise value or permute that a
+reduction reads more than once per element, as a convolution without padding
+reads its input; see [output blocks](webgpu.md#output-blocks). C and CUDA plans
+keep the rules above, and an explicit plan on any backend may store such a
+value.
 
 Every CUDA mode keeps a producer that draws random numbers, such as
 `stateless_uniform` or `nn::dropout`, materialized: NVRTC 13.3 for compute_100
@@ -913,8 +920,9 @@ fast as none or up to 2.9 times as fast on both, which the rule does not model.
 
 Sums over trailing axes take [split sums](#cpu-split-sums) or stay
 sequential: lanes along the rows of `sum(x * v, {1})`, `x` `[65536,16]`, ran
-6% to 19% slower than one sum. `Baseline`, assembly, CUDA and WebGPU never take
-lanes, nor do min and max, sums with no broadcast part, and axes that neither 4
+6% to 19% slower than one sum. `Baseline`, assembly and CUDA never take
+lanes, and WebGPU takes [output blocks](webgpu.md#output-blocks) of its own.
+Nor do min and max, sums with no broadcast part, and axes that neither 4
 nor 8 divides. Lanes along an axis that shares nothing, such as the batch of
 `sum(a * b, {2})` of `[8,64,64,1]` and `[8,1,64,64]`, ran 1.4 to 1.7 times
 slower than one sum. Sums of fewer than 4 terms keep one sum: on one thread,
@@ -945,7 +953,7 @@ a nonempty sum, mean, min or max, with or without a fused prologue or epilogue.
 fields, `reduction_chunk` and `reduction_blocks` must be zero. Min and max seed
 each lane with its first term, as the scalar schedule does. Validation rejects
 lanes on other backends and stages, and a nonzero `lane_axis` on any other
-schedule.
+schedule but a WebGPU [output block](webgpu.md#output-blocks).
 
 ### Output lane measurements
 
@@ -1064,9 +1072,11 @@ A min or max starts from its first element and runs its other steps as one
 loop from 1, so any coordinate of its step still divides. CPU output blocks
 keep a flat loop. A stage in [output lanes](#cpu-output-lanes) loops over its
 iterations as two loop variables, the part outside the lane axis and the part
-inside it, so every lane's position is a sum of loop indices. CUDA and WebGPU
-map the flat loop to threads and run each reduction's step as one loop, so
-coordinates of the step still divide there.
+inside it, so every lane's position is a sum of loop indices. CUDA maps the
+flat loop to threads and runs each reduction's step as one loop, so
+coordinates of the step still divide there. WebGPU nests its loops as the CPU
+backends do: an invocation runs one iteration of the stage's nest, with its
+loop indices the digits of the invocation's index.
 
 The stage's C function still runs any `[begin, end)` of its iterations: each
 loop runs only the blocks of its parent's block that meet the range. Index math

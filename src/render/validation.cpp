@@ -157,7 +157,9 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
 // element of a capacity-element buffer exactly once. With p the row-major
 // position in loops, one STORE must write p; with W of them, lane l writes
 // (p / S) * S * W + l * S + p % S, where S, lane 1's index at p = 0, is a
-// product of trailing loop bounds.
+// product of trailing loop bounds. The lanes may again be groups of lanes
+// further apart: with V groups a stride T apart, lane g * W + l writes that
+// position for (p / T) * T * V + g * T + p % T.
 static bool lane_positions(const std::vector<const IOp *> &indices,
                            const std::vector<const IOp *> &loops, size_t capacity) {
   std::vector<std::vector<long long>> forms;
@@ -167,33 +169,51 @@ static bool lane_positions(const std::vector<const IOp *> &indices,
       return false;
     forms.push_back(std::move(*form));
   }
-  const long long lanes = static_cast<long long>(forms.size());
-  const long long stride = lanes > 1 ? forms[1].back() : 0;
-  for (long long l = 0; l < lanes; l++) {
-    const auto &form = forms[static_cast<size_t>(l)];
-    if (form.back() != l * stride)
+  const size_t lanes = forms.size();
+  if (lanes == 0)
+    return false;
+  // The lane digits, innermost first: how many lanes, a stride apart.
+  std::vector<std::pair<long long, size_t>> digits;
+  for (size_t block = 1; block < lanes;) {
+    const long long stride = forms[block].back();
+    size_t count = 1;
+    while (block * count < lanes &&
+           forms[block * count].back() == static_cast<long long>(count) * stride)
+      count++;
+    if (stride <= 0 || count < 2 || lanes % (block * count))
       return false;
-    long long radix = 1;
-    bool placed = lanes == 1;
-    for (size_t k = loops.size(); k-- > 0;) {
-      const int bound = std::get<int>(loops[k]->src[0]->arg);
-      // A loop of one trip is always 0, whatever its coefficient.
-      if (bound == 1)
-        continue;
-      if (!placed && radix == stride) {
-        radix *= lanes;
-        placed = true;
-      }
-      if (form[k] != radix || radix > static_cast<long long>(capacity))
-        return false;
-      radix *= bound;
+    digits.push_back({stride, count});
+    block *= count;
+  }
+  for (size_t l = 0; l < lanes; l++) {
+    long long offset = 0;
+    size_t rest = l;
+    for (const auto &[stride, count] : digits) {
+      offset += static_cast<long long>(rest % count) * stride;
+      rest /= count;
     }
-    if (!placed && radix != stride)
-      return false;
-    if ((placed ? radix : radix * lanes) != static_cast<long long>(capacity))
+    if (forms[l].back() != offset ||
+        !std::equal(forms[l].begin(), forms[l].end() - 1, forms[0].begin()))
       return false;
   }
-  return lanes > 0;
+  long long radix = 1;
+  size_t placed = 0;
+  auto place = [&] {
+    while (placed < digits.size() && radix == digits[placed].first)
+      radix *= static_cast<long long>(digits[placed++].second);
+  };
+  for (size_t k = loops.size(); k-- > 0;) {
+    const int bound = std::get<int>(loops[k]->src[0]->arg);
+    // A loop of one trip is always 0, whatever its coefficient.
+    if (bound == 1)
+      continue;
+    place();
+    if (forms[0][k] != radix || radix > static_cast<long long>(capacity))
+      return false;
+    radix *= bound;
+  }
+  place();
+  return placed == digits.size() && radix == static_cast<long long>(capacity);
 }
 
 namespace {

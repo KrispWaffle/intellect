@@ -1,5 +1,6 @@
 #include "backends/webgpu/render.hpp"
 #include "render/codegen.hpp"
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -112,7 +113,7 @@ public:
     } else {
       emit("let tid = (wid.y * nwg.x + wid.x) * ", launch.block_x, "u + lid;");
     }
-    emit("if (tid >= ", spec.output_numel, "u) { return; }");
+    emit("if (tid >= ", spec.iterations, "u) { return; }");
     for (const auto &u : lin.iops)
       if (u->op == Op::DEFINE_GLOBAL) {
         const auto global = static_cast<size_t>(std::get<int>(u->arg));
@@ -142,6 +143,7 @@ private:
   Op tree_op = Op::ADD;
 
   std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
+  static int bound(const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); }
 
   void find_reduction() {
     for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
@@ -294,8 +296,17 @@ private:
     case Op::LOOP: {
       const std::string i = "idx" + std::to_string(u->id);
       val_map[u->id] = i;
-      if (u == spec.loops.front()) {
-        emit("let ", i, " = i32(tid);");
+      if (const auto own = std::find(spec.loops.begin(), spec.loops.end(), u);
+          own != spec.loops.end()) {
+        // An invocation runs one iteration of the stage's loop nest: the
+        // digits of its index, the outermost loop's first.
+        size_t inner = 1;
+        for (auto loop = own + 1; loop != spec.loops.end(); ++loop)
+          inner *= static_cast<size_t>(bound(*loop));
+        std::string digit = inner == 1 ? "tid" : "tid / " + std::to_string(inner) + "u";
+        if (own != spec.loops.begin())
+          digit = (inner == 1 ? digit : "(" + digit + ")") + " % " + std::to_string(bound(u)) + "u";
+        emit("let ", i, " = i32(", digit, ");");
       } else if (u == tree_loop) {
         emit("for (var ", i, ": i32 = ", int_literal(std::get<int>(u->arg)), " + i32(lid); ", i, " < ",
              val(u->src[0]), "; ", i, " += ", launch.block_x, ") {");
@@ -308,7 +319,7 @@ private:
       break;
     }
     case Op::ENDLOOP:
-      if (pos + 1 != spec.instruction_end) {
+      if (std::find(spec.loops.begin(), spec.loops.end(), u->src[0]) == spec.loops.end()) {
         indent--;
         emit("}");
       }
@@ -416,7 +427,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     throw std::runtime_error("codegen: kernel name '_' cannot name a WGSL entry point");
   validate_plan(plan, genType::WGSL);
   Linearizer lin;
-  lin.linearize(plan);
+  lin.linearize(plan, true);
   const auto info = validate_stages(lin, kernel_name);
   const auto stages = lowered_stages(plan, lin);
   WgslCode code;
@@ -433,12 +444,13 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
     const bool tree = stage.schedule.kind == ScheduleKind::WgslTreeReduction;
-    if (!tree && stage.schedule.kind != ScheduleKind::Scalar)
+    if (!tree && stage.schedule.kind != ScheduleKind::Scalar &&
+        stage.schedule.kind != ScheduleKind::WgslOutputBlock)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
     const std::uint32_t size = tree ? static_cast<std::uint32_t>(stage.schedule.reduction_chunk)
                                     : wgsl_workgroup_size;
-    const uint64_t groups = tree ? spec.output_numel : (static_cast<uint64_t>(spec.output_numel) + size - 1) / size;
+    const uint64_t groups = tree ? spec.iterations : (static_cast<uint64_t>(spec.iterations) + size - 1) / size;
     if (groups > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("WGSL stage workgroup count exceeds uint32 range");
     KernelLaunch launch{stage_name(kernel_name, k), static_cast<uint32_t>(groups), size,

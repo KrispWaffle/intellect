@@ -17,10 +17,12 @@ struct StageDescriptor {
   // body holds one STORE per lane, output_numel / iterations of them: at the
   // row-major position p in the nest when there is one lane, else lane l at
   // (p / stride) * stride * lanes + l * stride + p % stride, where stride is
-  // the CpuOutputLanes lane axis's stride. Only CPU stages have more than one
-  // loop. A CpuScatter stage instead has one LOOP whose iteration o stores
-  // its slice [o * S, (o + 1) * S), S = output_numel / iterations, from an
-  // inner loop nest, then reads and rewrites elements of that slice.
+  // the CpuOutputLanes lane axis's stride. A WgslOutputBlock's tile_m lanes
+  // are groups of tile_n lanes placed the same way along lane_axis_n. CUDA
+  // stages have one loop. A CpuScatter stage instead has one LOOP whose
+  // iteration o stores its slice [o * S, (o + 1) * S), S = output_numel /
+  // iterations, from an inner loop nest, then reads and rewrites elements of
+  // that slice.
   std::vector<IOpPtr> loops;
   size_t destination_buffer;
   size_t output_numel;
@@ -45,10 +47,10 @@ public:
   // scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
-  // With loop_nests, a CPU scalar stage whose index math divides its flat
-  // output index, or a sum's step, runs one LOOP per stride it divides by
-  // instead, so those indices become sums of loop indices. CUDA and WGSL map
-  // the flat LOOP to threads.
+  // With loop_nests, a CPU or WGSL scalar stage whose index math divides its
+  // flat output index, or a sum's step, runs one LOOP per stride it divides by
+  // instead, so those indices become sums of loop indices. A WGSL invocation
+  // runs one iteration of the stage's nest. CUDA maps the flat LOOP to threads.
   void linearize(const KernelPlan &plan, bool loop_nests = false);
 
   std::string pretty_print() const;
@@ -157,7 +159,7 @@ private:
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);
-  IOpPtr emit_matmul(const IOpPtr &node);
+  std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes);
   IOpPtr emit_gather(const IOpPtr &node);
   IOpPtr emit_scatter(const IOpPtr &node);
   bool stored(const IOpPtr &node) const;

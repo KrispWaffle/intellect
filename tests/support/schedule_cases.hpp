@@ -677,6 +677,10 @@ inline constexpr StageSchedule cpu_block_schedule(int width) {
 inline constexpr StageSchedule cpu_lanes_schedule(int width, int axis) {
   return {ScheduleKind::CpuOutputLanes, 0, 0, 0, width, 0, 0, axis};
 }
+// m lanes along output axis axis_m times n along axis_n; an axis without lanes is 0.
+inline constexpr StageSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
+  return {ScheduleKind::WgslOutputBlock, m, n, 0, 0, 0, 0, axis_m, axis_n};
+}
 inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
   return {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
 }
