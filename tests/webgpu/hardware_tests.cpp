@@ -54,7 +54,14 @@ static const std::map<std::string, Difference> documented_differences{
     {"cos_grad", Difference::TrigRange},
     {"composed_batched_attention_like", Difference::Cancelling},
     {"conv2d_groups", Difference::Cancelling},
+    {"conv2d_lanes_8", Difference::Cancelling},
+    {"conv2d_lanes_4_groups", Difference::Cancelling},
+    {"conv2d_lanes_6_columns", Difference::Cancelling},
+    {"conv2d_pool_view", Difference::Cancelling},
     {"softmax_single", Difference::AssumesFinite},
+    {"loop_const_7f800000", Difference::AssumesFinite},
+    {"leaky_relu_zero_slope_specials", Difference::AssumesFinite},
+    {"pow_half", Difference::AssumesFinite},
 };
 
 static std::string documented_mismatch(const NumericCase &c, Difference difference,
@@ -135,8 +142,11 @@ static void computed_constants() {
   for (size_t i = 0; i < std::size(cases); ++i) {
     std::string error;
     try {
-      error = mismatch(run_poisoned(Kernel::compile(cases[i].second, Device::webgpu()), cases[i].first),
-                       {want[i], want[i]}, 0.0f);
+      const auto got = run_poisoned(Kernel::compile(cases[i].second, Device::webgpu()), cases[i].first);
+      error = mismatch(got, {want[i], want[i]}, 0.0f);
+      // A driver may evaluate exp(100) while compiling the shader and replace
+      // the infinity it computes with 0 (docs/webgpu.md#numerical-behavior).
+      if (!error.empty() && want[i] == inf && mismatch(got, {0.0f, 0.0f}, 0.0f).empty()) error.clear();
     } catch (const std::exception &e) {
       error = std::string("threw: ") + e.what();
     }
