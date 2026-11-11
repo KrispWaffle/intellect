@@ -1963,6 +1963,136 @@ static void test_output_lanes() {
                "lanes: C rejects stage_specs that count outputs as iterations");
 }
 
+// A WGSL output block (#90) runs output_numel / (m * n) iterations, each
+// storing m x n outputs: lanes along two output axes. Every output still adds
+// its terms in the scalar order, so the blocked stage computes the scalar
+// plan's bits, here through the interpreter, which poisons unwritten outputs.
+static void test_wgsl_output_blocks() {
+  HostRandom rng(90);
+  auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto input = [](const HostTensor &h) { return array(h.shape, h.values); };
+  struct Case {
+    const char *name;
+    TensorPtr out;
+    HostTensor expected;
+    Op compute;
+    StageSchedule block;
+  };
+  std::vector<Case> cases;
+  {
+    auto a = host({8, 5}), b = host({5, 12});
+    cases.push_back({"matmul 4x4", matmul(input(a), input(b)), host_matmul(a, b), Op::MATMUL,
+                     wgsl_block_schedule(4, 4, 0, 1)});
+    cases.push_back({"matmul rows only", matmul(input(a), input(b)), host_matmul(a, b), Op::MATMUL,
+                     wgsl_block_schedule(8, 1, 0, 0)});
+    cases.push_back({"matmul columns only", matmul(input(a), input(b)), host_matmul(a, b),
+                     Op::MATMUL, wgsl_block_schedule(1, 2, 0, 1)});
+  }
+  {
+    // Broadcast batches, a transposed right operand and a fused bias.
+    auto a = host({2, 1, 4, 3}), b = host({3, 6, 3}), bias = host({6});
+    cases.push_back({"batched matmul with an epilogue",
+                     matmul(input(a), permute(input(b), {0, 2, 1})) + input(bias),
+                     host_binary('+', host_matmul(a, host_permute(b, {0, 2, 1})), bias), Op::MATMUL,
+                     wgsl_block_schedule(2, 2, 2, 3)});
+  }
+  {
+    auto x = host({2, 6, 5, 8}), w = host({4, 6, 3, 3}), bias = host({4});
+    cases.push_back({"conv2d channels by columns",
+                     nn::conv2d(input(x), input(w), input(bias), 1, 1),
+                     host_conv2d(x, w, &bias, {3, 1, 1}, {3, 1, 1}, 1), Op::REDUCE,
+                     wgsl_block_schedule(4, 8, 1, 3)});
+    cases.push_back({"conv2d batches by rows", nn::conv2d(input(x), input(w), nullptr, 1, 1),
+                     host_conv2d(x, w, nullptr, {3, 1, 1}, {3, 1, 1}, 1), Op::REDUCE,
+                     wgsl_block_schedule(2, 1, 0, 0)});
+  }
+  {
+    auto x = host({1, 4, 9, 8}), w = host({6, 2, 3, 3});
+    // The sum of a grouped convolution is [N, groups, out / groups, OH, OW].
+    cases.push_back({"strided grouped conv2d", nn::conv2d(input(x), input(w), nullptr, 2, 1, 1, 2),
+                     host_conv2d(x, w, nullptr, {3, 2, 1}, {3, 2, 1}, 2), Op::REDUCE,
+                     wgsl_block_schedule(2, 4, 1, 4)});
+  }
+  {
+    auto x = host({4, 7, 6}), w = host({1, 7, 6}), bias = host({4, 1});
+    cases.push_back({"mean of a product with an epilogue",
+                     mean(input(x) * input(w), {1}) + input(bias),
+                     host_binary('+', host_reduce(host_binary('*', x, w), ReduceKind::Mean, {1}, false), bias),
+                     Op::REDUCE, wgsl_block_schedule(4, 2, 0, 1)});
+    cases.push_back({"max", (max)(input(x), {1}), host_reduce(x, ReduceKind::Max, {1}, false),
+                     Op::REDUCE, wgsl_block_schedule(2, 2, 0, 1)});
+  }
+  for (const auto &c : cases) {
+    const std::string tag = std::string("output block ") + c.name + ": ";
+    ComputationGraph cg;
+    auto root = cg.lower(c.out);
+    cg.optimize(root);
+    auto plan = plan_stages(root, genType::WGSL, ScheduleMode::Baseline);
+    size_t stage = plan.stages.size();
+    for (size_t i = 0; i < plan.stages.size(); i++)
+      if (plan.stages[i].compute && plan.stages[i].compute->op == c.compute)
+        stage = i;
+    check(stage < plan.stages.size(), tag + "has its compute stage");
+    const int lanes = c.block.tile_m * c.block.tile_n;
+    const size_t numel = host_count(plan.stages[stage].value->shape);
+    for (bool nests : {false, true}) {
+      Linearizer scalar;
+      scalar.linearize(plan, nests);
+      auto blocked = plan;
+      blocked.stages[stage].schedule = c.block;
+      Linearizer lin;
+      lin.linearize(blocked, nests);
+      validate_stages(lin, "k");
+      size_t at = 0; // the stage's descriptor: empty stages have none
+      for (size_t i = 0; i < stage; i++)
+        at += host_count(plan.stages[i].value->shape) != 0;
+      const auto &spec = lin.stage_specs.at(at);
+      check(spec.output_numel == numel && spec.iterations == numel / lanes,
+            tag + "one iteration per block");
+      auto count = [&](Op op) {
+        return std::count_if(lin.iops.begin() + spec.instruction_begin, lin.iops.begin() + spec.instruction_end,
+                             [&](const IOpPtr &u) { return u->op == op; });
+      };
+      check(count(Op::STORE) == lanes && count(Op::DEFINE_ACC) == lanes,
+            tag + "one accumulator and one store per lane");
+      const auto got = interpret(lin, c.expected.values.size());
+      for (size_t i = 0; i < got.size(); i++)
+        check(host_matches(got[i], c.expected.values[i], 0.0f), tag + "value " + std::to_string(i));
+      check(got == interpret(scalar, c.expected.values.size()), tag + "the scalar stage's values");
+    }
+  }
+
+  // Lane g * 4 + l of iteration p stores ((p / 2) * 4 + g) * 8 + (p % 2) * 4 + l
+  // in a [2, 8, 8] result: any other position leaves an output unwritten or
+  // writes one twice.
+  auto a = host({2, 8, 3}), b = host({2, 3, 8});
+  ComputationGraph cg;
+  auto root = cg.lower(matmul(input(a), input(b)));
+  cg.optimize(root);
+  auto plan = plan_stages(root, genType::WGSL, ScheduleMode::Baseline);
+  plan.stages[0].schedule = wgsl_block_schedule(4, 4, 1, 2);
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a missing lane store", [](Linearizer &l) {
+       l.iops.erase(std::find(l.iops.begin(), l.iops.end(), find_op(l, Op::STORE, 15)));
+     }},
+    {"two lanes at one position", [](Linearizer &l) { find_op(l, Op::STORE, 9)->src[1] = find_op(l, Op::STORE, 5)->src[1]; }},
+    {"rows out of order", [](Linearizer &l) {
+       std::swap(find_op(l, Op::STORE, 0)->src[1], find_op(l, Op::STORE, 4)->src[1]);
+     }},
+    {"columns out of order", [](Linearizer &l) {
+       std::swap(find_op(l, Op::STORE, 5)->src[1], find_op(l, Op::STORE, 6)->src[1]);
+     }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    Linearizer bad;
+    bad.linearize(plan, true);
+    validate_kernel(bad, "k");
+    mutate(bad);
+    expect_throw([&] { validate_kernel(bad, "k"); }, std::string("output block: verifier rejects ") + name);
+  }
+}
+
 // A CPU scatter stage (#41) runs one iteration per slice before the scatter
 // axis: it copies the slice, then rewrites the rows its ids name. The verifier
 // lets it read and rewrite its destination only inside the slice the
@@ -2555,6 +2685,7 @@ int main(int argc, char **argv) {
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
+      {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"cpu_scatter", test_cpu_scatter},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},

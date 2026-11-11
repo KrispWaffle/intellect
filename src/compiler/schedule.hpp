@@ -29,7 +29,12 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // on one thread in index order; CudaTreeRow sums across the block, as
 // CudaTreeReduction does. WgslTreeReduction gives each output one workgroup
 // of reduction_chunk invocations that stride its terms and combine them in a
-// tree, reassociating sums. CpuSplitSum adds a C or LLVM sum or mean into
+// tree, reassociating sums. WgslOutputBlock gives each invocation tile_m x
+// tile_n outputs of a sum, mean or matmul: tile_m neighbors along output axis
+// lane_axis times tile_n along the later axis lane_axis_n, each in its own
+// accumulator in the scalar order, so one load of a factor serves every lane
+// along an axis the factor does not vary over. Either count may be 1, with
+// its axis 0. CpuSplitSum adds a C or LLVM sum or mean into
 // cpu_split_sum_lanes partial sums, so the native compiler can keep them in
 // vector registers; see Linearizer::emit_reduce for the order.
 // CpuOutputLanes computes output_block (4 or 8) outputs of a C or LLVM
@@ -49,7 +54,8 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // program.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
                           CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
-                          CpuSplitSum, CpuOutputLanes, CpuScatter, CudaScatter };
+                          CpuSplitSum, CpuOutputLanes, CpuScatter, CudaScatter,
+                          WgslOutputBlock };
 inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {
@@ -64,7 +70,8 @@ struct StageSchedule {
   int output_block = 0;
   int reduction_chunk = 0;  // row kinds: threads per block
   int reduction_blocks = 0; // CudaTreeReduction only
-  int lane_axis = 0;        // CpuOutputLanes only
+  int lane_axis = 0;        // CpuOutputLanes and WgslOutputBlock only
+  int lane_axis_n = 0;      // WgslOutputBlock only
 };
 
 // The edge of a CudaMatmul output tile: 16, or 64 with each thread keeping

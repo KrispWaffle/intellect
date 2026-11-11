@@ -1,4 +1,6 @@
 #include "intellect.hpp"
+#include "backends/webgpu/jit.hpp"
+#include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/poison.hpp"
@@ -91,23 +93,64 @@ static std::string documented_mismatch(const NumericCase &c, Difference differen
   return mismatch(kept, want, tolerance);
 }
 
+// Puts an output block of two lanes an axis on every matmul and reduction
+// stage that has an even output axis: its outermost and innermost even axes,
+// or the one. Returns how many stages it blocked.
+static size_t force_blocks(GeneratedKernel &g) {
+  size_t forced = 0;
+  for (auto &stage : g.plan.stages) {
+    const IOp *c = stage.compute.get();
+    if (!c || (c->op != Op::MATMUL && c->op != Op::REDUCE)) continue;
+    const auto &shape = stage.value->shape;
+    const int terms = c->op == Op::MATMUL ? c->src[0]->shape.back()
+                                          : reduction_size(c->src[0]->shape, c->reduction.axes);
+    std::vector<int> even;
+    for (int axis = 0; axis < static_cast<int>(shape.size()); ++axis)
+      if (shape[axis] % 2 == 0) even.push_back(axis);
+    if (even.empty() || terms == 0 || checked_numel(shape) == 0) continue;
+    stage.schedule = even.size() == 1
+                         ? StageSchedule{ScheduleKind::WgslOutputBlock, 2, 1, 0, 0, 0, 0, even[0], 0}
+                         : StageSchedule{ScheduleKind::WgslOutputBlock, 2, 2, 0, 0, 0, 0, even.front(), even.back()};
+    ++forced;
+  }
+  if (forced) {
+    auto code = generate_wgsl(g.plan, g.kernel_name);
+    g.source = std::move(code.source);
+    g.launches = std::move(code.launches);
+  }
+  return forced;
+}
+
+// Each case under Baseline, Default, and Default with an output block forced
+// onto every stage that can take one: the corpus is too small for Default to
+// choose blocks itself.
 static void numeric_corpus(bool report_only) {
-  size_t failures = 0, runs = 0, documented = 0;
+  size_t failures = 0, runs = 0, documented = 0, blocked = 0;
   for (const auto &c : numeric_cases()) {
     Tensors inputs;
     for (const auto &h : c.inputs)
       inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
     const auto expected = c.ref(c.inputs).values;
     const auto difference = documented_differences.find(c.name);
-    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
-      CompileOptions options{Device::webgpu()};
-      options.graph = GraphCompileOptions{};
-      options.graph->schedule = mode;
-      const std::string name = c.name + (mode == ScheduleMode::Baseline ? " baseline" : " default");
+    for (const char *variant : {"baseline", "default", "blocks"}) {
+      const std::string name = c.name + " " + variant;
+      const bool blocks = std::strcmp(variant, "blocks") == 0;
       std::string error;
       try {
-        auto kernel = Kernel::compile(c.build(inputs), options);
-        const auto got = run_poisoned(kernel, name);
+        std::vector<float> got;
+        if (blocks) {
+          GenerateOptions options{genType::WGSL};
+          options.schedule = ScheduleMode::Default;
+          auto generated = generate(c.build(inputs), options);
+          if (!force_blocks(generated)) continue;
+          ++blocked;
+          got = run_poisoned(WebGpuKernel::compile(std::move(generated)), name);
+        } else {
+          CompileOptions options{Device::webgpu()};
+          options.graph = GraphCompileOptions{};
+          options.graph->schedule = variant[0] == 'b' ? ScheduleMode::Baseline : ScheduleMode::Default;
+          got = run_poisoned(Kernel::compile(c.build(inputs), options), name);
+        }
         if (difference == documented_differences.end()) {
           error = mismatch(got, expected, c.calls_math_library ? 1e-4f : 1e-5f);
         } else {
@@ -124,8 +167,104 @@ static void numeric_corpus(bool report_only) {
     }
   }
   std::cerr << "webgpu numeric corpus: " << runs - failures << " of " << runs << " runs pass, "
-            << documented << " of them documented differences\n";
+            << documented << " of them documented differences, " << blocked << " with forced blocks\n";
   if (!report_only) check(failures == 0, "every numeric case matches its host reference");
+  // 108 cases had a stage to block when this was written.
+  check(blocked >= 100, "the corpus forces output blocks on its matmuls and reductions");
+}
+
+// Shapes large enough for Default to choose output blocks itself: 8 by 4
+// lanes, the fewer lanes of a small stage, stored re-read inputs, and fused
+// epilogues. Every output keeps the scalar order, so results are within the
+// rounding of a fused multiply-add of the host's: n ulp of the sum of |terms|.
+static void output_blocks() {
+  HostRandom rng(90);
+  auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto input = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+  auto magnitude = [](HostTensor h) {
+    for (float &v : h.values) v = std::fabs(v);
+    return h;
+  };
+  struct Case {
+    std::string name;
+    TensorPtr out;
+    HostTensor want, bound; // bound: the same expression over |inputs|
+    double terms;
+    int lanes_m, lanes_n;
+  };
+  std::vector<Case> cases;
+  {
+    auto a = host({512, 24}), b = host({24, 1024}), bias = host({1024});
+    cases.push_back({"matmul with a bias", matmul(input(a), input(b)) + input(bias),
+                     host_binary('+', host_matmul(a, b), bias),
+                     host_binary('+', host_matmul(magnitude(a), magnitude(b)), magnitude(bias)), 25, 8, 4});
+  }
+  {
+    auto q = host({2, 4, 128, 16}), k = host({2, 4, 128, 16});
+    cases.push_back({"attention scores over a transposed operand",
+                     matmul(input(q), permute(input(k), {0, 1, 3, 2})),
+                     host_matmul(q, host_permute(k, {0, 1, 3, 2})),
+                     host_matmul(magnitude(q), host_permute(magnitude(k), {0, 1, 3, 2})), 16, 2, 4});
+  }
+  {
+    auto x = host({2, 4, 128, 128}), w = host({16, 4, 3, 3}), bias = host({16});
+    cases.push_back({"3x3 convolution", nn::conv2d(input(x), input(w), input(bias), 1, 1),
+                     host_conv2d(x, w, &bias, {3, 1, 1}, {3, 1, 1}, 1),
+                     host_conv2d(magnitude(x), magnitude(w), nullptr, {3, 1, 1}, {3, 1, 1}, 1), 37, 8, 4});
+  }
+  {
+    auto x = host({2, 8, 64, 64}), w = host({16, 8, 3, 3});
+    cases.push_back({"strided convolution", nn::conv2d(input(x), input(w), nullptr, 2, 1),
+                     host_conv2d(x, w, nullptr, {3, 2, 1}, {3, 2, 1}, 1),
+                     host_conv2d(magnitude(x), magnitude(w), nullptr, {3, 2, 1}, {3, 2, 1}, 1), 72, 1, 2});
+  }
+  {
+    // The convolution reads a stored sum, then a stored permute of one.
+    auto x = host({2, 8, 64, 64}), y = host({2, 8, 64, 64}), w = host({16, 8, 1, 1});
+    const auto sum_xy = host_binary('+', x, y), sum_abs = host_binary('+', magnitude(x), magnitude(y));
+    cases.push_back({"1x1 convolution of a sum", nn::conv2d(input(x) + input(y), input(w)),
+                     host_conv2d(sum_xy, w, nullptr, {1}, {1}, 1),
+                     host_conv2d(sum_abs, magnitude(w), nullptr, {1}, {1}, 1), 16, 2, 4});
+    auto t = host({2, 4096, 8}), u = host({2, 4096, 8});
+    auto channels_first = [](const HostTensor &h) {
+      auto p = host_permute(h, {0, 2, 1});
+      p.shape = {2, 8, 64, 64};
+      return p;
+    };
+    cases.push_back({"1x1 convolution of a permuted sum",
+                     nn::conv2d(reshape(permute(input(t) + input(u), {0, 2, 1}), {2, 8, 64, 64}), input(w)),
+                     host_conv2d(channels_first(host_binary('+', t, u)), w, nullptr, {1}, {1}, 1),
+                     host_conv2d(channels_first(host_binary('+', magnitude(t), magnitude(u))), magnitude(w),
+                                 nullptr, {1}, {1}, 1),
+                     16, 2, 4});
+  }
+  for (const auto &c : cases) {
+    CompileOptions options{Device::webgpu()};
+    options.graph = GraphCompileOptions{};
+    options.graph->schedule = ScheduleMode::Default;
+    auto kernel = Kernel::compile(c.out, options);
+    size_t found = 0;
+    for (const auto &launch : kernel.generated().launches)
+      if (launch.schedule.kind == ScheduleKind::WgslOutputBlock) {
+        ++found;
+        check(launch.schedule.tile_m == c.lanes_m && launch.schedule.tile_n == c.lanes_n,
+              c.name + " takes " + std::to_string(c.lanes_m) + " by " + std::to_string(c.lanes_n) +
+                  " lanes, not " + std::to_string(launch.schedule.tile_m) + " by " +
+                  std::to_string(launch.schedule.tile_n));
+      }
+    check(found == 1, c.name + " has one output block stage");
+    const auto got = run_poisoned(kernel, c.name);
+    check(got.size() == c.want.values.size(), c.name + " output size");
+    size_t nonzero = 0;
+    for (size_t i = 0; i < got.size(); ++i) {
+      const double w = c.want.values[i];
+      nonzero += w != 0;
+      check(std::fabs(got[i] - w) <= 1e-6 * c.terms * c.bound.values[i] + 1e-6,
+            c.name + " output " + std::to_string(i) + ": " + std::to_string(got[i]) + " vs " + std::to_string(w));
+    }
+    // An unwritten output would read as the buffer's zero.
+    check(nonzero * 10 > got.size() * 9, c.name + " reference is nonzero where a zero would pass");
+  }
 }
 
 // WGSL rejects a shader whose constant expression computes an infinity or
@@ -293,6 +432,7 @@ int main(int argc, char **argv) {
     computed_constants();
     trig_range();
     tree_reductions();
+    output_blocks();
     input_updates();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

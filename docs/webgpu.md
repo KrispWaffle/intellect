@@ -96,7 +96,7 @@ device. A WebGPU `jit()` function compiles a `Kernel` per output.
 Compiling creates one compute pipeline per stage, each from a module that
 holds only that stage, and allocates every buffer once. Scratch buffers whose
 lifetimes do not overlap share storage: each buffer takes the smallest free
-slot that already fits it. Stable Diffusion's denoising step needs 2.4 GB of
+slot that already fits it. Stable Diffusion's denoising step needs 3.5 GB of
 scratch this way, beside 3.4 GB of weights. The device requests the adapter's
 largest limits, because some kernels bind more than WebGPU's 128 MiB default:
 GPT-2's 154 MB token embedding table, for example.
@@ -121,17 +121,112 @@ the buffers it reads, in argument order, then the one it writes.
 `source`, a module with only that stage's entry point and the helper functions
 it calls.
 
-Most stages use 256 invocations per workgroup, one per output. With
-`ScheduleMode::Default`, a reduction of 64 or more contiguous terms instead
-gets one workgroup of 64, 128, or 256 invocations per output
-(`ScheduleKind::WgslTreeReduction`). The invocations read neighboring terms
-and add their partial results in a tree, so a sum rounds differently from the
-sequential loop. `ScheduleMode::Baseline` keeps every stage a scalar loop.
+Most stages use 256 invocations per workgroup, one per output.
+`ScheduleMode::Default` gives two kinds of stage another shape:
+
+- A matmul, or a sum or mean of a product over axes other than the trailing
+  ones, as `nn::conv2d` is, takes an [output block](#output-blocks): each
+  invocation computes up to 8 by 4 outputs (`ScheduleKind::WgslOutputBlock`).
+  Every output still adds its terms in the sequential order.
+- A reduction of 64 or more contiguous terms gets one workgroup of 64, 128, or
+  256 invocations per output (`ScheduleKind::WgslTreeReduction`). The
+  invocations read neighboring terms and add their partial results in a tree,
+  so a sum rounds differently from the sequential loop.
+
+`ScheduleMode::Baseline` keeps every stage at one invocation per output.
 
 ```sh
 intellect --emit wgsl emit matmul
 intellect --emit wgsl run matmul
 ```
+
+### Output blocks
+
+One invocation per output loads both operands of every product itself, so a
+matmul or convolution spends most of its time loading. An output block gives
+each invocation `tile_m` x `tile_n` outputs instead: `tile_m` neighbors along
+output axis `lane_axis` times `tile_n` along the later axis `lane_axis_n`.
+Each output has its own accumulator and adds its terms in the scalar order,
+and one load of a factor serves every output along an axis the factor does
+not vary over. The invocation reads the storage buffers directly and uses no
+workgroup memory.
+
+- A matmul blocks its output rows by its columns. The rows share each load of
+  the right operand, and the columns each load of the left.
+- A sum or mean of a product `f * g` blocks the innermost output axis that
+  only `g` varies over by the innermost that only `f` varies over. For
+  `nn::conv2d` these are the output channels, which share the input window,
+  and the output columns, which share the weights. A sum with one such axis
+  takes lanes along it alone.
+
+`Default` takes 8 lanes along the outer axis and 4 along the inner. It halves
+a count until it divides its axis, then halves the larger count while the
+stage would run fewer than 2^14 invocations. A stage left with one lane, such
+as a matmul under 2^15 outputs or one whose output rows and columns are both
+odd, keeps one invocation per output, as do min and max.
+
+Measured on an RTX 5070 with Dawn on Vulkan (Linux, driver 595), one stage at
+a time, the median of 12 runs after 2 warm-ups:
+
+| Stage | One per output | 8 x 4 block | Speedup |
+| --- | ---: | ---: | ---: |
+| matmul, 8192 x 320 x 320 | 0.95 ms | 0.25 ms | 3.9x |
+| matmul, 2048 x 1280 x 1280 | 3.82 ms | 0.80 ms | 4.8x |
+| matmul, [16, 4096, 40] by [16, 40, 4096] | 10.77 ms | 2.89 ms | 3.7x |
+| matmul, [16, 4096, 4096] by [16, 4096, 40] | 11.13 ms | 3.96 ms | 2.8x |
+| 3x3 convolution, `x` [2, 320, 64, 64] to 320 channels | 7.08 ms | 1.54 ms | 4.6x |
+| 3x3 convolution, `x` [2, 1280, 16, 16] to 1280 channels | 7.60 ms | 1.89 ms | 4.0x |
+| 1x1 convolution, `x` [2, 320, 64, 64] to 320 channels | 0.99 ms | 0.24 ms | 4.1x |
+| 3x3 convolution, `x` [1, 256, 256, 256] to 256 channels | 36.5 ms | 7.16 ms | 5.1x |
+
+Blocks of 4 x 8 ran the 3x3 convolutions of 16x16 to 64x64 outputs 10 to 14%
+faster than 8 x 4, but 1x1 convolutions and matmuls half as fast, and 8 x 8
+and 4 x 4 ran no faster than 8 x 4. A tile of both operands in workgroup
+memory, as the [CUDA matmul](performance.md#strict-tiled-matmul) uses, ran
+matmuls 12 to 17% faster than 4 x 4 blocks, slower than 8 x 4, and
+convolutions 1.4 to 1.9 times slower. With few invocations the GPU idles: a
+3x3 convolution to [2, 1280, 8, 8] took 1.48 ms in 5,120 invocations of 8 x 4
+and 0.87 ms in 20,480 of 2 x 4.
+
+Two more rules serve these stages, in every mode:
+
+- A reduction's steps run as nested loops, one for each axis the sum's index
+  divides by, so a convolution's terms need no division. In flat loops the
+  3x3 convolutions above ran 1.3 to 1.5 times slower.
+- A WGSL plan stores a value that a reduction reads more than once per
+  element: the first elementwise value or permute under a factor that is
+  broadcast over the outputs. A convolution without padding reads each input
+  element once per output channel and kernel tap, so a producer fused into it
+  runs that often. A 1x1 convolution of 320 channels over a group norm's
+  result, [2, 320, 64, 64], took 13.7 ms with the norm's division in every
+  term. Read through a permute, neighboring invocations load addresses a
+  stride apart: the same convolution over a [2, 4096, 320] value permuted to
+  channels first took 4.0 ms in blocks, against 0.62 ms with the permute
+  stored, its copy included. Padded inputs were stored already
+  ([reduction prologues](performance.md#reduction-prologues)).
+
+An explicit plan may put a block on any WGSL stage whose compute is a nonempty
+matmul, sum, mean, min or max. `tile_m` and `tile_n` are each 1, 2, 4 or 8 and
+not both 1, each count divides its axis, an axis without lanes is 0, and
+`lane_axis` is less than `lane_axis_n` when both have lanes. Every other
+schedule field is zero. Edit the plan, then regenerate the source and launches
+together with `generate_wgsl`:
+
+```cpp
+#include "intellect.hpp"
+#include "backends/webgpu/render.hpp" // not included by intellect.hpp
+#include <utility>
+
+GeneratedKernel k = generate(matmul(a, b), {genType::WGSL}); // [512, 64] by [64, 256]
+k.plan.stages[0].schedule = {ScheduleKind::WgslOutputBlock, 4, 4, 0, 0, 0, 0, 0, 1};
+WgslCode code = generate_wgsl(k.plan, k.kernel_name);
+k.source = std::move(code.source);
+k.launches = std::move(code.launches);
+auto kernel = WebGpuKernel::compile(std::move(k));
+```
+
+A blocked launch dispatches enough workgroups for `outputs / (tile_m * tile_n)`
+invocations.
 
 ## Export for the browser
 
@@ -204,8 +299,11 @@ to the next latent `[1, 4, 64, 64]`), and the VAE decoder (latent to
 GEGLU, nearest 2x upsampling, and attention are composed from intellect's
 operations in the example. Everything runs in float32.
 
-On an RTX 5070 with D3D12, compiling the three kernels takes about 21 s, each
-of the 20 default steps about 1.3 s, and decoding about 6 s.
+On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 16 s:
+compiling the three kernels 3 s (7 s before the driver has cached their
+shaders), each step 0.30 s after a first of 1.1 s, decoding 0.37 s, and the
+rest loading weights. Before [output blocks](#output-blocks) a step took
+1.31 s, decoding 2.0 s, and the image 39 s.
 
 To run it in a browser instead, export it and serve the folder:
 
@@ -222,9 +320,9 @@ the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
 share one GPU device and one pool of scratch memory (`createScratch()`), so
 the page needs about 6.9 GB of GPU memory. With less free, it reports the
 error instead of drawing. Its noise generator differs from the C++ example's, so
-one seed gives different images in the two. In headless Chrome on the same GPU
-the page loads in about 17 s from a local server and generates a 20-step image
-in about 33 s.
+one seed gives different images in the two. In headless Chrome on an RTX 5070
+the page loaded in about 17 s from a local server and generated a 20-step
+image in about 33 s before output blocks; it has not been timed since.
 
 ## Numerical behavior
 
@@ -260,8 +358,11 @@ reason, and still runs it to check that every output is written.
 
 ## Limits
 
-- Matmuls and the reductions that stay scalar run their inner loop
-  sequentially in each invocation.
+- An invocation adds the terms of its outputs sequentially; only a tree
+  reduction splits a sum across invocations. Attention stores its scores:
+  Stable Diffusion's self-attention at 64x64 writes [2, 8, 4096, 4096].
+- An output block needs lane counts that divide its axes, so a matmul or
+  convolution whose blocked axes are odd keeps one invocation per output.
 - A stage may bind at most the adapter's `maxStorageBuffersPerShaderStage`
   buffers, and each buffer may hold at most its `maxStorageBufferBindingSize`
   bytes. Compiling checks both.

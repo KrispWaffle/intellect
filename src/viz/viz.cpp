@@ -642,6 +642,7 @@ struct KernelRecord {
                                 return s.schedule.kind == ScheduleKind::Scalar ||
                                        s.schedule.kind == ScheduleKind::CpuSplitSum ||
                                        s.schedule.kind == ScheduleKind::CpuOutputLanes ||
+                                       s.schedule.kind == ScheduleKind::WgslOutputBlock ||
                                        s.schedule.kind == ScheduleKind::CpuScatter;
                               });
     if (!scalar) {

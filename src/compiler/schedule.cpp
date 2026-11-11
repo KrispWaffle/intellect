@@ -278,31 +278,33 @@ constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 // Reshapes, permutes, slices and broadcasts of a leaf, a compute result or a
-// pad that partition stores: a shared one or one of `pads`. Reading such a
+// value that partition stores: a shared pad or one of `reread`. Reading such a
 // view costs index math and one load, so every consumer reads it in place. A
 // pad also tests each padded coordinate, so a shared pad is stored once
 // instead.
 bool view_of_stored(const IOp &node,
                     const std::unordered_map<const IOp *, size_t> &consumers,
-                    const std::unordered_set<const IOp *> &pads) {
+                    const std::unordered_set<const IOp *> &reread) {
   const IOp *source = &node;
   while (is_movement(*source) || source->op == Op::SLICE || source->op == Op::EXPAND)
     source = source->src[0].get();
   // find, not at: MSVC 14.44 crashes (C1001) compiling consumers.at here. A
   // source below node is an operand, so it has a count.
   return is_leaf(*source) || needs_stage(*source) ||
-         (source != &node && source->op == Op::PAD &&
-          (consumers.find(source)->second > 1 || pads.count(source)));
+         (source != &node && (reread.count(source) ||
+                              (source->op == Op::PAD && consumers.find(source)->second > 1)));
 }
 
-// `pads` are pads stored in addition to what partition stores itself.
+// `reread` are values stored in addition to what partition stores itself: the
+// pads, elementwise values and permutes a reduction reads more than once per
+// element.
 std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
                              const std::vector<IOpPtr> &order,
                              const Fusions &fusions,
                              const Prologues &prologues = {},
                              const Views &views = {},
                              const RowReductions &rows = {},
-                             const std::unordered_set<const IOp *> &pads = {}) {
+                             const std::unordered_set<const IOp *> &reread = {}) {
   // A fused remap reads its source at another index, so a value below it with
   // another consumer would be evaluated once per path, exponentially often in
   // chains. Store such a value instead, unless it is a view of stored data.
@@ -312,7 +314,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
       ++consumers[source.get()];
   for (const auto &root : roots)
     ++consumers[root.get()];
-  std::unordered_set<const IOp *> stored = pads, seen;
+  std::unordered_set<const IOp *> stored = reread, seen;
   std::vector<const IOp *> pending;
   for (const auto &node : order)
     if (is_remap(*node))
@@ -322,7 +324,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
     pending.pop_back();
     if (is_leaf(*node) || needs_stage(*node) || !seen.insert(node).second)
       continue;
-    if (consumers[node] > 1 && !view_of_stored(*node, consumers, pads)) {
+    if (consumers[node] > 1 && !view_of_stored(*node, consumers, reread)) {
       stored.insert(node);
       continue;
     }
@@ -385,7 +387,7 @@ std::vector<IOpPtr> partition(std::span<const IOpPtr> roots,
       const bool separate = stores && !inline_operand(*node, *s);
       auto [entry, fresh] = owner.try_emplace(s.get(), separate ? s.get() : stage);
       if (!fresh && (separate || (entry->second != stage &&
-                                  !view_of_stored(*s, consumers, pads))))
+                                  !view_of_stored(*s, consumers, reread))))
         entry->second = s.get();
     }
   }
@@ -652,29 +654,6 @@ bool contiguous_reduction(const IOp &reduce) {
   return true;
 }
 
-// One invocation per output reads a contiguous row with a stride between
-// neighbors, which defeats coalescing; a workgroup per output reads the row's
-// terms side by side. Strided reductions keep scalar loops, whose neighboring
-// outputs already read neighboring addresses.
-StageSchedule select_wgsl_reduction(const StagePlan &stage, std::string &reason) {
-  const auto &reduce = *stage.compute;
-  const std::uint64_t count = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
-  if (!checked_numel(stage.value->shape) || count < 64) {
-    reason = "reduction below WGSL tree threshold";
-    return {};
-  }
-  if (!contiguous_reduction(reduce)) {
-    reason = "strided reduction keeps coalesced scalar loads";
-    return {};
-  }
-  // At least 16 terms per invocation.
-  int threads = 64;
-  while (threads < 256 && std::uint64_t(threads) * 32 <= count)
-    threads *= 2;
-  reason = "WGSL workgroup tree reduction";
-  return {ScheduleKind::WgslTreeReduction, 0, 0, 0, 1, threads, 0};
-}
-
 StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
                                 std::string &reason) {
   const auto &reduce = *stage.compute;
@@ -831,6 +810,115 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim,
       pending.push_back({source.get(), below_view || view});
   }
   return !shares ? LaneFit::None : math ? LaneFit::MathCalls : LaneFit::Plain;
+}
+
+// The widest of 8, 4 and 2 lanes, at most `most`, that divides extent; 1 when
+// none does.
+int wgsl_lanes(int extent, int most) {
+  for (int lanes = most; lanes > 1; lanes /= 2)
+    if (extent % lanes == 0)
+      return lanes;
+  return 1;
+}
+
+// On an RTX 5070 (Dawn on Vulkan), against one invocation per output, 8 lanes
+// along the outer axis by 4 along the inner ran matmuls 2.8 to 4.8 times as
+// fast (2048x1280x1280: 3.82 to 0.80 ms) and convolutions 3.3 to 5.1 times
+// (3x3 over 320 channels at 64x64: 7.08 to 1.54 ms). 4 by 8 ran the 3x3
+// convolutions of 16x16 to 64x64 outputs 10 to 14% faster than that, but 1x1
+// convolutions and matmuls half as fast; 8 by 8 and 4 by 4 ran no faster. A
+// workgroup-memory tile like CUDA's 64x64 ran matmuls 12 to 17% faster than 4
+// by 4 lanes, slower than 8 by 4, and convolutions 1.4 to 1.9 times slower.
+// With fewer invocations than 2^14 the GPU idles: a 3x3 convolution to
+// [2,1280,8,8] took 1.48 ms in 5,120 invocations of 8 by 4 and 0.87 ms in
+// 20,480 of 2 by 4, and a 128x1280x1280 matmul 0.19 ms against 0.13 ms.
+constexpr int wgsl_block_outer_lanes = 8;
+constexpr int wgsl_block_inner_lanes = 4;
+constexpr std::uint64_t wgsl_block_min_invocations = 1 << 14;
+
+// The block of `shape` along output axes outer < inner; an axis of -1 takes no
+// lanes. Empty when no lanes are left.
+std::optional<StageSchedule> wgsl_block(const std::vector<int> &shape, int outer, int inner) {
+  int m = outer < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(outer)], wgsl_block_outer_lanes);
+  int n = inner < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(inner)], wgsl_block_inner_lanes);
+  const std::uint64_t outputs = checked_numel(shape);
+  while (m * n > 1 && outputs / static_cast<std::uint64_t>(m * n) < wgsl_block_min_invocations)
+    (m >= n ? m : n) /= 2;
+  if (m * n == 1)
+    return std::nullopt;
+  return StageSchedule{ScheduleKind::WgslOutputBlock, m, n, 0, 0, 0, 0, m > 1 ? outer : 0,
+                       n > 1 ? inner : 0};
+}
+
+// An output block for a sum of a product f * g: lanes along the innermost
+// output axis only g varies over, which share each load of f, times lanes
+// along the innermost axis only f varies over, which share each load of g. A
+// convolution's window varies over output positions and its taps over output
+// channels, so its block is output channels by output columns. lane_fit rules
+// out an axis whose lanes would each test a fused pad.
+std::optional<StageSchedule> wgsl_reduction_block(
+    const StagePlan &stage, const std::unordered_set<const IOp *> &materialized) {
+  const auto &reduce = *stage.compute;
+  const auto kind = reduce.reduction.kind;
+  const auto &operand = reduce.src[0];
+  const auto &out = stage.value->shape;
+  if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) || checked_numel(out) == 0 ||
+      operand->op != Op::MUL)
+    return std::nullopt;
+  const size_t rank = operand->shape.size();
+  auto varies = [&](const IOpPtr &factor, size_t dim) {
+    const size_t lead = rank - factor->shape.size();
+    return dim >= lead && factor->shape[dim - lead] != 1;
+  };
+  std::vector<bool> reduced(rank, false);
+  for (int a : reduce.reduction.axes)
+    reduced[static_cast<size_t>(a)] = true;
+  // The innermost output axis whose lanes share f, and the one for g; -1 if none.
+  int shares[2] = {-1, -1};
+  int axis = 0;
+  for (size_t dim = 0; dim < rank; dim++) {
+    if (reduced[dim]) {
+      axis += reduce.reduction.keepdims;
+      continue;
+    }
+    const bool f = varies(operand->src[0], dim), g = varies(operand->src[1], dim);
+    if (f != g && out[static_cast<size_t>(axis)] % 2 == 0 &&
+        lane_fit(operand, dim, materialized) != LaneFit::None)
+      shares[f] = axis;
+    axis++;
+  }
+  if (shares[0] < 0 || shares[1] < 0)
+    return wgsl_block(out, std::max(shares[0], shares[1]), -1);
+  return wgsl_block(out, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
+}
+
+// One invocation per output reads a contiguous row with a stride between
+// neighbors, which defeats coalescing; a workgroup per output reads the row's
+// terms side by side. Strided reductions keep one invocation per block of
+// outputs or per output, whose neighbors already read neighboring addresses.
+StageSchedule select_wgsl_reduction(const StagePlan &stage,
+                                    const std::unordered_set<const IOp *> &materialized,
+                                    std::string &reason) {
+  const auto &reduce = *stage.compute;
+  const std::uint64_t count = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
+  if (!contiguous_reduction(reduce) && count) {
+    if (auto block = wgsl_reduction_block(stage, materialized)) {
+      reason = "WGSL output block";
+      return *block;
+    }
+    reason = "strided reduction keeps coalesced scalar loads";
+    return {};
+  }
+  if (!checked_numel(stage.value->shape) || count < 64) {
+    reason = "reduction below WGSL tree threshold";
+    return {};
+  }
+  // At least 16 terms per invocation.
+  int threads = 64;
+  while (threads < 256 && std::uint64_t(threads) * 32 <= count)
+    threads *= 2;
+  reason = "WGSL workgroup tree reduction";
+  return {ScheduleKind::WgslTreeReduction, 0, 0, 0, 1, threads, 0};
 }
 
 // On an AMD Ryzen 7 7800X3D with clang 23 and the library's 16 threads, lanes
@@ -1189,7 +1277,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
     return select_reduction(stage, mode, reason);
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::WGSL)
-    return select_wgsl_reduction(stage, reason);
+    return select_wgsl_reduction(stage, materialized, reason);
   if (stage.compute && has_axis(stage.compute->op)) {
     reason = "scalar gather or scatter stage";
     return {};
@@ -1206,6 +1294,16 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
       return *lanes;
     }
   if (backend == genType::WGSL) {
+    if (stage.compute && stage.compute->op == Op::MATMUL &&
+        stage.compute->src[0]->shape.size() >= 2 && stage.compute->src[1]->shape.size() >= 2 &&
+        checked_numel(stage.value->shape) && stage.compute->src[0]->shape.back()) {
+      // Rows share each load of the right operand and columns each of the left.
+      const int rank = static_cast<int>(stage.value->shape.size());
+      if (auto block = wgsl_block(stage.value->shape, rank - 2, rank - 1)) {
+        reason = "WGSL output block";
+        return *block;
+      }
+    }
     reason = "WGSL renders other stages as scalar loops";
     return {};
   }
@@ -1298,8 +1396,10 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
 }
 
 void validate_schedule(const StagePlan &stage, genType backend) {
-  if (stage.schedule.lane_axis && stage.schedule.kind != ScheduleKind::CpuOutputLanes)
-    throw std::invalid_argument("only CPU output lanes have a lane axis");
+  if ((stage.schedule.lane_axis && stage.schedule.kind != ScheduleKind::CpuOutputLanes &&
+       stage.schedule.kind != ScheduleKind::WgslOutputBlock) ||
+      (stage.schedule.lane_axis_n && stage.schedule.kind != ScheduleKind::WgslOutputBlock))
+    throw std::invalid_argument("only CPU output lanes and WGSL output blocks have a lane axis");
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
@@ -1332,6 +1432,32 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     validate_blocked(stage, "WGSL tree reduction", true);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("WGSL tree reduction schedule needs a reduction stage");
+    return;
+  }
+  if (stage.schedule.kind == ScheduleKind::WgslOutputBlock) {
+    const auto &s = stage.schedule;
+    if (backend != genType::WGSL)
+      throw std::invalid_argument("WGSL output block needs the WGSL backend");
+    auto lanes = [](int t) { return t == 1 || t == 2 || t == 4 || t == 8; };
+    if (!lanes(s.tile_m) || !lanes(s.tile_n) || s.tile_m * s.tile_n == 1 || s.tile_k ||
+        s.output_block || s.reduction_chunk || s.reduction_blocks)
+      throw std::invalid_argument("unsupported WGSL output block");
+    const auto *compute = stage.compute.get();
+    if (!compute || (compute->op != Op::MATMUL && compute->op != Op::REDUCE))
+      throw std::invalid_argument("WGSL output block needs a matmul or reduction stage");
+    const int count = compute->op == Op::MATMUL
+                          ? compute->src[0]->shape.back()
+                          : reduction_size(compute->src[0]->shape, compute->reduction.axes);
+    if (checked_numel(stage.value->shape) == 0 || count == 0)
+      throw std::invalid_argument("WGSL output block needs a nonempty output and domain");
+    // An axis without lanes is 0, so each block has one spelling.
+    const auto &shape = stage.value->shape;
+    auto axis = [&](int t, int a) {
+      return t == 1 ? a == 0 : a >= 0 && a < static_cast<int>(shape.size()) && shape[a] % t == 0;
+    };
+    if (!axis(s.tile_m, s.lane_axis) || !axis(s.tile_n, s.lane_axis_n) ||
+        (s.tile_m > 1 && s.tile_n > 1 && s.lane_axis >= s.lane_axis_n))
+      throw std::invalid_argument("WGSL output block needs output axes, in order, that its lanes divide");
     return;
   }
   const auto &s = stage.schedule;
@@ -1505,6 +1631,45 @@ std::unordered_set<const IOp *> reread_pads(const GraphInfo &graph) {
   return pads;
 }
 
+// The values a reduction evaluates more than once per element: on each path
+// from a reduction's operand through values that are neither leaves, computes
+// nor pads, the first elementwise value or permute with fewer elements than
+// the operand. A convolution without padding reads each input element once per
+// output channel and kernel tap, so a fused producer runs that often: a 1x1
+// convolution of 320 channels over a group norm's result, [2,320,64,64], took
+// 13.7 ms with the norm's division in every term and 0.98 ms over a stored
+// input, one invocation per output. Read through a permute, neighboring
+// invocations load addresses a stride apart: the same convolution over a
+// stored [2,4096,320] permuted to channels first took 4.0 ms in output blocks
+// against 0.62 ms with the permute stored, its copy included (WGSL, RTX 5070).
+// WGSL plans store these values. C and CUDA plans keep their measured prologue
+// rules, and any plan may store one.
+std::unordered_set<const IOp *> reread_values(const GraphInfo &graph) {
+  std::unordered_set<const IOp *> values;
+  for (const auto &reduce : graph.order) {
+    if (reduce->op != Op::REDUCE || !needs_stage(*reduce))
+      continue;
+    const auto reads = element_count(reduce->src[0]->shape);
+    std::unordered_set<const IOp *> seen;
+    std::vector<const IOp *> pending{reduce->src[0].get()};
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (is_leaf(*node) || needs_stage(*node) || node->op == Op::PAD ||
+          !seen.insert(node).second)
+        continue;
+      if ((is_elementwise(*node) || node->op == Op::PERMUTE) &&
+          reads > element_count(node->shape)) {
+        values.insert(node);
+        continue;
+      }
+      for (const auto &source : node->src)
+        pending.push_back(source.get());
+    }
+  }
+  return values;
+}
+
 struct Partition {
   std::vector<IOpPtr> stages;
   Fusions epilogues;
@@ -1523,9 +1688,11 @@ struct Partition {
 Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph,
                            genType backend, ScheduleMode mode) {
   const auto views = automatic_views(graph, backend, mode);
-  const auto pads = reread_pads(graph);
+  auto reread = reread_pads(graph);
+  if (backend == genType::WGSL)
+    reread.merge(reread_values(graph));
   Partition result{partition(roots, graph.order, {}, {}, views), {}, {}, {}, views};
-  const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, pads);
+  const auto fusions = ReductionPrologue::select(graph, result.stages, backend, mode, reread);
   auto prologues = fusions.prologues;
   std::unordered_map<const IOp *, size_t> position; // a row reduction's graph order
   if (backend == genType::CUDA && mode != ScheduleMode::Baseline)
@@ -1547,7 +1714,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     std::erase_if(result.prologues,
                   [&](const IOp *reduce) { return result.rows.count(reduce) != 0; });
     result.stages = partition(roots, graph.order, result.epilogues, result.prologues,
-                              views, result.rows, pads);
+                              views, result.rows, reread);
     std::unordered_set<const IOp *> materialized;
     for (const auto &value : result.stages)
       materialized.insert(value.get());
@@ -1933,13 +2100,15 @@ void validate_plan(const KernelPlan &plan, genType backend) {
   auto prologues = ReductionPrologue::infer(graph, plan.stages);
   std::erase_if(prologues, [&](const IOp *reduce) { return rows.count(reduce) != 0; });
   const auto views = select_views(graph, plan.stages);
-  // Any pad may be stored, as plans store those a reduction re-reads.
-  std::unordered_set<const IOp *> pads;
+  // Any pad may be stored, as plans store those a reduction re-reads, and any
+  // other value a reduction re-reads.
+  const auto values = reread_values(graph);
+  std::unordered_set<const IOp *> reread;
   for (const auto &stage : plan.stages)
-    if (stage.value->op == Op::PAD)
-      pads.insert(stage.value.get());
+    if (stage.value->op == Op::PAD || values.count(stage.value.get()))
+      reread.insert(stage.value.get());
   auto expected_stages =
-      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, pads);
+      partition({&plan.root, 1}, graph.order, fusions, prologues, views, rows, reread);
   if (plan.stages.size() != expected_stages.size() ||
       plan.buffer_specs.size() != graph.inputs.size() + expected_stages.size() ||
       plan.buffer_specs.size() > size_t(std::numeric_limits<int>::max()))
@@ -1979,6 +2148,7 @@ void validate_plan(const KernelPlan &plan, genType backend) {
           stage.schedule.kind != ScheduleKind::CpuOutputLanes &&
           stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
           stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
+          stage.schedule.kind != ScheduleKind::WgslOutputBlock &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
         throw std::invalid_argument("reduction prologue needs a scalar, split, laned, staged or CUDA tree schedule");
     }
@@ -2036,6 +2206,8 @@ std::string schedule_name(ScheduleKind kind) {
     return "cpu_scatter";
   case ScheduleKind::CudaScatter:
     return "cuda_scatter";
+  case ScheduleKind::WgslOutputBlock:
+    return "wgsl_output_block";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
@@ -2061,6 +2233,9 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << " split=" << stage.schedule.reduction_blocks;
     if (stage.schedule.kind == ScheduleKind::CpuOutputLanes)
       out << " axis=" << stage.schedule.lane_axis;
+    if (stage.schedule.kind == ScheduleKind::WgslOutputBlock)
+      out << " block=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n << " axes="
+          << stage.schedule.lane_axis << "," << stage.schedule.lane_axis_n;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";
