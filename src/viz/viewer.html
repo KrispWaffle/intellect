@@ -1490,11 +1490,14 @@ function globalName(b) {
 const KEYWORDS = {
   c: 'void float int unsigned long char const static extern return for while do if else break continue sizeof struct typedef restrict __restrict__ __restrict __global__ __device__ __shared__ __syncthreads __forceinline__ inline signed size_t uint32_t uint64_t int32_t int64_t blockIdx threadIdx blockDim gridDim',
   llvm: 'define declare ret br label float double half i1 i8 i16 i32 i64 ptr void align getelementptr inbounds load store fadd fsub fmul fdiv frem fneg fcmp icmp add sub mul sdiv srem udiv urem shl lshr ashr and or xor phi select call tail to nsw nuw exact olt ole ogt oge oeq one ord uno ult ule ugt uge ueq une slt sle sgt sge eq ne true false zeroinitializer noalias nocapture readonly writeonly local_unnamed_addr dso_local nounwind attributes sitofp fptosi zext sext trunc bitcast',
+  wgsl: 'fn let var const for loop while if else break continue return switch case default struct array ptr storage uniform workgroup function private read read_write bool i32 u32 f32 f16 vec2 vec3 vec4 select bitcast workgroupBarrier',
 };
-const KW = { c: new Set(KEYWORDS.c.split(' ')), cuda: new Set(KEYWORDS.c.split(' ')), llvm: new Set(KEYWORDS.llvm.split(' ')) };
+const KW = { c: new Set(KEYWORDS.c.split(' ')), cuda: new Set(KEYWORDS.c.split(' ')), llvm: new Set(KEYWORDS.llvm.split(' ')),
+             wgsl: new Set(KEYWORDS.wgsl.split(' ')) };
 const TOKEN = {
   c: /(\/\/.*$)|(\/\*.*?(?:\*\/|$))|("(?:[^"\\]|\\.)*")|(0[xX][0-9a-fA-F.pP+-]+[fFuUlL]*|\d+\.?\d*(?:[eE][+-]?\d+)?[fFuUlL]*)|(#\s*\w+)|([A-Za-z_]\w*)/g,
   llvm: /(;.*$)|("(?:[^"\\]|\\.)*")|(0x[0-9a-fA-F]+|-?\d+\.?\d*(?:[eE][+-]?\d+)?)|([%@][\w.$-]+)|(![\w.]+|#\d+)|([A-Za-z_][\w.]*)/g,
+  wgsl: /(\/\/.*$)|(\/\*.*?(?:\*\/|$))|("(?:[^"\\]|\\.)*")|(0[xX][0-9a-fA-F.pP+-]+[fhiu]?|\d+\.?\d*(?:[eE][+-]?\d+)?[fhiu]?)|(@\w+)|([A-Za-z_]\w*)/g,
   asm: /(#.*$)|("(?:[^"\\]|\\.)*")|(\$?-?(?:0x[0-9a-fA-F]+|\d+))|(%[a-z0-9]+)|(^\s*\.?[\w.$]+:|\.[a-z_]+\b)|([A-Za-z_][\w.]*)/g,
 };
 function highlightLine(line, lang, state) {

@@ -17,6 +17,10 @@ from pathlib import Path
 failures = 0
 
 
+# The viewer's source language for each backend.
+LANGUAGES = {"C": "c", "LLVM": "llvm", "ASM": "asm", "CUDA": "cuda", "WGSL": "wgsl"}
+
+
 def check_exit_server(exe):
     """VIZ=1 serves the page at exit; fetch it over HTTP, then stop it."""
     env = dict(os.environ, VIZ="1", VIZ_PORT="0", VIZ_BROWSER="0")
@@ -103,6 +107,8 @@ def validate_kernel(k):
                 ids.add(line["id"])
         if st["kind"] == "code":
             check(st["source"] and st["bindings"], f"{where}: source and bindings")
+            check(st["lang"] == LANGUAGES[k["backend"]],
+                  f"{where}: {k['backend']} source is labeled {st['lang']}")
 
 
 def check_programs(kernels, events, backends):
@@ -201,6 +207,9 @@ def main():
                   for s in sched["stages"]), "the CUDA plan has a tiled matmul stage")
         code = next(s for s in cuda[0]["steps"] if s["kind"] == "code")
         check(code["lang"] == "cuda" and code["launches"], "CUDA source has launches")
+
+    wgsl = by_scope.get("wgsl", [])
+    check(len(wgsl) == 1 and wgsl[0]["backend"] == "WGSL", "one WGSL kernel")
 
     empty = by_scope.get("empty stage", [])
     check(len(empty) == 1, "one kernel with an empty stage")
