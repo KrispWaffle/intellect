@@ -176,6 +176,23 @@ std::string backend_text(genType backend) {
   return "unknown";
 }
 
+// The viewer's name for a backend's source language.
+const char *lang_text(genType backend) {
+  switch (backend) {
+  case genType::C:
+    return "c";
+  case genType::LLVM:
+    return "llvm";
+  case genType::ASM:
+    return "asm";
+  case genType::CUDA:
+    return "cuda";
+  case genType::WGSL:
+    return "wgsl";
+  }
+  return "unknown";
+}
+
 std::string role_text(BufferRole role) {
   switch (role) {
   case BufferRole::Input:
@@ -657,10 +674,7 @@ struct KernelRecord {
     Step step{"code", backend_text(kernel.backend) + " source"};
     std::string &out = step.extra;
     put_key(out, "lang");
-    put_string(out, kernel.backend == genType::C      ? "c"
-                    : kernel.backend == genType::LLVM ? "llvm"
-                    : kernel.backend == genType::ASM  ? "asm"
-                                                      : "cuda");
+    put_string(out, lang_text(kernel.backend));
     put_key(out, "source");
     put_string(out, kernel.source);
     put_key(out, "bindings");

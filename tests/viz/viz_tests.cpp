@@ -112,6 +112,13 @@ int main(int argc, char **argv) {
                options);
     }
     {
+      // WGSL source needs no Dawn or GPU.
+      viz::Scope scope("wgsl");
+      GenerateOptions options;
+      options.backend = genType::WGSL;
+      generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
+    }
+    {
       // A Tensor whose metadata no longer matches its data fails to lower.
       viz::Scope scope("failing");
       auto broken = tensor({2}, {1, 2});
