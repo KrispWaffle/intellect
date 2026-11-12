@@ -728,6 +728,80 @@ static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, boo
   if (forced) render_test_plan(generated);
   return forced;
 }
+// Update when the corpus changes: a case that stops taking lanes fails here.
+static constexpr size_t expected_laned_stages = 107;
+// Lanes on CUDA give each thread several outputs. Forced on every matmul and
+// reduction of the corpus with an output axis the width divides, they must
+// equal the scalar reference bit for bit, call after call.
+static size_t lanes_exact(bool reuse) {
+  auto cases = numeric_cases();
+  for (const auto &c : schedule_cases()) cases.push_back(c.numeric);
+  for (const auto &c : strict_schedule_cases()) cases.push_back(c.numeric);
+  for (const auto &c : lane_cases()) cases.push_back(c.numeric);
+  size_t forced = 0;
+  for (const auto &c : cases) for (int width : {4, 8}) {
+    auto inputs = host_inputs(c);
+    auto generated = generate(c.build(inputs), scalar_cuda);
+    const auto scalar_source = generated.source;
+    size_t n = force_test_lanes(generated, width);
+    if (!n) continue;
+    forced += n;
+    const std::string name = c.name + " " + std::to_string(width) + " lanes";
+    check(generated.source != scalar_source, name + " change the source");
+    for (size_t k = 0, launch = 0; k < generated.plan.stages.size(); ++k) {
+      const auto &stage = generated.plan.stages[k];
+      const size_t numel = static_cast<size_t>(checked_numel(stage.value->shape));
+      if (!numel) continue;
+      const size_t lanes = static_cast<size_t>(loop_nest(stage).lanes());
+      if (lanes > 1)
+        check(generated.launches.at(launch).grid_x == (numel / lanes + 255) / 256,
+              name + " launch one thread per group of lanes");
+      ++launch;
+    }
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    auto expected = c.ref(c.inputs).values;
+    for (int call = 0; call < 2; ++call)
+      matches(kernel.run(), expected, c.tolerance(), name + " call " + std::to_string(call));
+  }
+  return forced;
+}
+// The output blocks Default picks for sums of products run on the device and
+// match Baseline, whose stages run one thread per output, bit for bit.
+static void automatic_output_blocks(bool reuse) {
+  HostRandom rng(93);
+  auto input = [&](std::vector<int> shape) {
+    const auto h = host_random(rng, std::move(shape));
+    return std::make_shared<Tensor>(h.shape, h.values);
+  };
+  const std::pair<const char *, TensorPtr> cases[] = {
+    {"3x3 convolution", nn::conv2d(input({2, 8, 128, 128}), input({16, 8, 3, 3}), input({16}), 1, 1)},
+    {"strided grouped convolution", nn::conv2d(input({1, 16, 96, 96}), input({32, 8, 3, 3}), nullptr, 2, 1, 1, 2)},
+    {"batched products", sum(input({4, 128, 256, 1}) * input({4, 1, 256, 128}), {2})},
+  };
+  for (const auto &[name, out] : cases) {
+    GenerateOptions selected{genType::CUDA}, reference{genType::CUDA};
+    reference.schedule = ScheduleMode::Baseline;
+    auto generated = generate(out, selected);
+    size_t blocks = 0;
+    for (const auto &stage : generated.plan.stages) blocks += !stage.schedule.transforms.empty();
+    check(blocks == 1, std::string(name) + " takes one output block");
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    auto baseline = CudaJitKernel::compile(generate(out, reference), shared_options(reuse));
+    const auto expected = baseline.run();
+    for (int call = 0; call < 2; ++call)
+      equal_bits(kernel.run(), expected, std::string(name) + " output block call " + std::to_string(call));
+  }
+  // The same sums over no terms have nothing to share and stay scalar.
+  const std::pair<const char *, TensorPtr> empty[] = {
+    {"sum over no terms", sum(input({4, 128, 0, 1}) * input({4, 1, 0, 128}), {2})},
+    {"mean over no terms", mean(input({4, 128, 0, 1}) * input({4, 1, 0, 128}), {2})},
+  };
+  for (const auto &[name, out] : empty) {
+    auto kernel = CudaJitKernel::compile(generate(out, {genType::CUDA}), shared_options(reuse));
+    const float fill = name[0] == 's' ? 0.0f : std::numeric_limits<float>::quiet_NaN();
+    equal_bits(kernel.run(), std::vector<float>(4 * 128 * 128, fill), name);
+  }
+}
 // Min/max trees on the corpus and the special rows (NaN at chunk edges, signed-zero ties won by
 // the last value) must equal the sequential reference bit for bit, call after call.
 static size_t tree_exact(bool reuse) {
@@ -1490,6 +1564,13 @@ int main(int argc,char **argv) {
       check(automatic_staged == std::set<std::string>{"strict_sum_all", "strict_mean_all_keepdims"},
             "Default stages exactly the one-output strict sums and means");
       trees += tree_exact(reuse) + tree_sums(reuse);
+      // Stages of the corpus with a matmul or reduction and an output axis
+      // that 4 or 8 divides, counted per width.
+      const size_t laned = lanes_exact(reuse);
+      check(laned == expected_laned_stages, "lanes forced on " + std::to_string(laned) +
+                                                " stages of the corpus, expected " +
+                                                std::to_string(expected_laned_stages));
+      automatic_output_blocks(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }

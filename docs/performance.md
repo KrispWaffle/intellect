@@ -55,7 +55,9 @@ modes are:
   [row groups](#cuda-row-groups) such as layer normalization and softmax in one
   launch each, selects the strict tile for large
   ordinary 2D and batched matmuls and for 2D matmuls of at least 32 output rows
-  and columns that read a transposed operand, and exact
+  and columns that read a transposed operand, gives large sums of products
+  over other axes than the trailing ones, such as convolutions,
+  [output blocks](#cuda-output-blocks), and selects exact
   tree reductions for min/max. A nonempty strict sum or mean with one output,
   such as a loss, uses one 256-thread block whose other threads stage the terms
   in shared memory while thread 0 adds them in order. Those with few outputs use
@@ -171,6 +173,7 @@ why a stage is scalar:
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
+| `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
@@ -196,7 +199,7 @@ kind:
 
 | Axis | Runs |
 |---|---|
-| `Loop` | output positions, one iteration each: CPU loops, or one WebGPU invocation each |
+| `Loop` | output positions, one iteration each: CPU loops, or one CUDA thread or WebGPU invocation each |
 | `Unroll` | output positions side by side in one iteration (lanes), each in its own accumulator, which adds its terms in the scalar order |
 | `Reduce` | steps in order, each output in one accumulator |
 | `Group` | steps dealt across partial sums: step `r` adds into partial `r % extent`, and the partials fold after the loop |
@@ -214,7 +217,8 @@ axes an earlier one added:
 | `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partial sums, a power of two from 2 to 64. |
 
 These are the schedules the linearizer lowers from the nest, so the renderers
-need nothing new for them, and one schedule can hold several:
+need nothing new for them: a GPU renderer only maps the nest's loops to the
+digits of its thread or invocation index. One schedule can hold several:
 `{Split, 0, 64}, {Unroll, 0, 8}, {Unroll, 2, 4}` on a `[N, 8, 64]` output is 8
 lanes along its second axis by 4 along its third. Three helpers write the
 common cases:
@@ -235,13 +239,15 @@ auto code = generate_c(generated.plan, generated.kernel_name);
 
 `validate_plan` rejects a transformation its nest does not allow, and:
 
-- any transformation on CUDA or assembly, or on a stage whose schedule is one
+- any transformation on assembly, or on a stage whose schedule is one
   of the handwritten kinds (the CUDA kinds, `WgslTreeReduction` and
-  `CpuScatter`); C, LLVM and WebGPU lower them on `Scalar` stages;
+  `CpuScatter`); C, LLVM, CUDA and WebGPU lower them on `Scalar` stages;
 - lanes or partial sums on a stage without a matmul or reduction, or with an
   empty output or domain;
-- partial sums on WebGPU, on a matmul, min or max, or together with lanes;
-- a tail on WebGPU, where every invocation runs the same iteration.
+- partial sums on CUDA or WebGPU, on a matmul, min or max, or together with
+  lanes;
+- a tail on CUDA or WebGPU, where every thread or invocation runs the same
+  iteration.
 
 Lanes never change a result: each output still adds its own terms in the scalar
 order. A `Group` adds a sum's terms in another order, as CUDA and WebGPU tree
@@ -562,6 +568,89 @@ and other fields stay zero.
 `validate_plan` rejects a row schedule on any other backend, on a stage that is
 not a legal group or holds no unstored reduction, and the reverse: an unstored
 reduction inside a stage without a row schedule.
+
+## CUDA output blocks
+
+A CUDA stage normally gives each output a thread, which loads both factors of
+every product itself. For a convolution, a sum of products over input channels
+and kernel taps, that is most of its time. `Default` and `Fast` therefore give
+a CUDA sum or mean of a product over axes other than the trailing ones the
+[output block](webgpu.md#output-blocks) WebGPU takes, built from the same
+[transformations](#loop-transformations): each thread computes a block of
+neighboring outputs in registers, lanes along the innermost output axis each
+factor is broadcast along, so one load of a factor serves every lane along
+that axis. For `nn::conv2d` these are the output channels by the output
+columns. Each output adds its terms in the scalar order, so results match
+`Baseline` bit for bit, and the stage's reason is `CUDA output block`.
+
+The block is 8 lanes along the outer axis by 4 along the inner, each halved
+until it divides its axis, then the larger halved while the stage would run
+fewer than 2^14 threads. A CUDA stage takes it from 4 lanes in all, and only
+where it would otherwise keep one thread per output: contiguous sums keep
+their [reduction layouts](#cuda-reduction-launch-selection) and trees, and
+min and max stay scalar. A fused `pad` in the lanes rules a block out, as on
+the CPU; `nn::conv2d` stores its padded input first.
+
+Measured on an RTX 5070 (CUDA 12.8), GPU events, medians of 7 samples with the
+variant order rotating, the output of every call compared bit for bit with the
+scalar stage's. Two passes agree within 1%, the last row within 4%; times are
+ms.
+
+| Sum | Scalar stage | Output block | Lanes | Block / scalar |
+|---|---:|---:|---|---:|
+| `conv2d` 3x3, `[2,320,64,64]` to 320 channels | 16.57 | 2.134 | 8 x 4 | 0.13 |
+| `conv2d` 3x3, `[4,512,28,28]` to 512 | 16.25 | 2.509 | 8 x 4 | 0.15 |
+| `conv2d` 1x1, `[2,320,64,64]` to 320 | 0.939 | 0.226 | 8 x 4 | 0.24 |
+| `conv2d` 3x3, `[8,32,32,32]` to 64 | 0.1509 | 0.0703 | 8 x 4 | 0.47 |
+| `conv2d` 3x3, `[2,8,128,128]` to 16 | 0.0397 | 0.0213 | 8 x 4 | 0.54 |
+| `conv2d` 3x3, 2 groups, `[1,64,64,64]` to 64 | 0.0802 | 0.0465 | 4 x 4 | 0.58 |
+| `conv2d` 3x3, stride 2, `[2,64,64,64]` to 128 | 0.1566 | 0.0944 | 4 x 4 | 0.60 |
+| `sum(a * b, {2})`, `[4,128,256,1]` by `[4,1,256,128]` | 0.0187 | 0.0139 | 2 x 2 | 0.74 |
+| `conv2d` 3x3, `[2,8,64,64]` to 16 | 0.0114 | 0.0085 | 2 x 4 | 0.75 |
+| `conv2d` 3x3, `[1,64,56,56]` to 64 | 0.1194 | 0.0915 | 2 x 4 | 0.77 |
+| `conv2d` 1x1, `[2,64,32,32]` to 64 | 0.0094 | 0.0087 | 2 x 4 | 0.93 |
+| `sum(a * b, {2})`, `[8,64,64,1]` by `[8,1,64,64]` | 0.0032 | 0.0035 | 2 | 1.09 to 1.13 |
+
+The last row is why a block needs 4 lanes: the 2 lanes the rule leaves that
+sum ran slower than a thread per output, so it stays scalar. Smaller sums,
+such as a 3x3 convolution of `[1,3,32,32]`, would run fewer than 2^14 threads
+and stay scalar too. The programs and both passes are in
+[benchmarks/2026-11-12-cuda-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-lanes).
+
+An explicit plan may unroll lanes on any CUDA stage whose compute is a
+nonempty matmul, sum, mean, min or max, with `unroll_axis` as on
+[the CPU](#cpu-output-lanes); the lanes must divide their axes, since a CUDA
+thread runs no tail.
+
+### Register blocks against the matmul tiles
+
+The same sweep directory holds the measurement that keeps the handwritten
+[matmul tiles](#strict-tiled-matmul). A recipe that unrolls rows by columns
+gives each thread a block of matmul outputs in registers, as the 64x64 tile's
+threads have, but loads its operands from global memory where the tile stages
+them in shared memory. Over 291 shapes, 283 of rank 3 and 8 of rank 2, two
+passes, with 8x2, 16x2, 4x4, 8x4 and 16x4 blocks, as the ratio of the best
+block's time to the time of what `Default` picks:
+
+| `Default` picks | Shapes with a legal block | Median | Range | Best block more than 5% faster |
+|---|---:|---:|---|---:|
+| 64x64x16 register tile | 132 | 1.37 | 0.94 to 3.94 | 1 |
+| 16x16x16 tile | 4 | 2.35 | 2.14 to 3.83 | 0 |
+| scalar | 105 | 3.18 | 0.24 to 6.02 | 7 |
+
+At 1024x1024x1024 the tile takes 0.276 ms and the best block, 8x4, 0.323; at
+2048x2048x2048 1.960 against 2.205; for attention's 12x512x64x512 0.0475
+against 0.0551, and for its 12x512x512x64 0.0507 against 0.0784. Blocks are
+closest where N is large and K small, and lose most where K is long and N
+short. Below the tile thresholds a block mostly leaves the GPU fewer threads
+than it can run. On the 7 shapes where a block beat the scalar stage `Default`
+picks by more than 5%, the 64x64 tile was faster than the block: a 2D
+4096x64x4096 matmul took 1.123 ms scalar, 0.272 with 16x4 blocks and 0.247
+tiled, and the other six, batches of 128x32x128, 128x64x128, 256x32x256 and
+300x17x300, take 0.0030 to 0.0062 ms tiled. Those are tile thresholds to move,
+not cases for a block. So no mode gives a matmul a register block, the tiles
+stay, and reproducing them needs a transformation that stages operands in
+shared memory, which does not exist yet.
 
 ## Strict tiled matmul
 

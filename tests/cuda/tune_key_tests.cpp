@@ -197,6 +197,16 @@ static void semantics() {
   check(key(chunk0).bytes != key(chunk32).bytes,"fixed reduction chunk schedule");
   check(key(staged).bytes != key(chunk0).bytes && key(staged).bytes != key(chunk32).bytes &&
         key(staged).bytes != key(scalar256).bytes,"staged reduction key differs from the other layouts");
+  // A schedule's transformations are part of the key, in order.
+  const auto eight = fixture(sum(tensor({8,3},std::vector<float>(24,1.0f)),{1}));
+  auto lanes2 = eight, lanes4 = eight, split = eight, split_lanes = eight;
+  lanes2.plan.stages[0].schedule.transforms = {{TransformKind::Unroll,0,2}};
+  lanes4.plan.stages[0].schedule.transforms = {{TransformKind::Unroll,0,4}};
+  split.plan.stages[0].schedule.transforms = {{TransformKind::Split,0,2}};
+  split_lanes.plan.stages[0].schedule.transforms = {{TransformKind::Split,0,2},{TransformKind::Unroll,0,2}};
+  check(key(lanes2).bytes != key(eight).bytes && key(lanes2).bytes != key(lanes4).bytes &&
+        key(lanes2).bytes != key(split).bytes && key(split).bytes != key(split_lanes).bytes,
+        "a schedule's transformations change the key");
   auto empty = fixture(tensor({0},{}));
   check(!key(empty).bytes.empty(),"zero output semantics");
   auto ka = key(baseline);

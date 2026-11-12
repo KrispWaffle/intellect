@@ -427,7 +427,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     emit("unsigned long long tid = blockIdx.x;");
   }
   // All lanes of an output return together, so shuffles and barriers stay uniform.
-  emit("if (tid >= ", stage.output_numel, "ull) return;");
+  emit("if (tid >= ", stage.iterations, "ull) return;");
   if (staged && r.loopless())
     emit("if (threadIdx.x != 0u) return;");
   Names val_map = bind_externals(lin, info, stage);
@@ -441,8 +441,18 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::LOOP: {
       std::string index = "i" + id;
       val_map[u->id] = index;
-      if (u == stage.loops.front()) {
-        emit("int ", index, " = (int)tid;");
+      if (const auto own = std::find(stage.loops.begin(), stage.loops.end(), u);
+          own != stage.loops.end()) {
+        // A thread runs one iteration of the stage's nest: its loop indices
+        // are the digits of the thread's index, the outermost loop's first.
+        uint64_t inner = 1;
+        for (auto loop = own + 1; loop != stage.loops.end(); ++loop)
+          inner *= static_cast<uint64_t>(std::get<int>((*loop)->src[0]->arg));
+        std::string digit = inner == 1 ? "tid" : "tid / " + std::to_string(inner) + "ull";
+        if (own != stage.loops.begin())
+          digit = (inner == 1 ? digit : "(" + digit + ")") + " % " +
+                  std::to_string(std::get<int>(u->src[0]->arg)) + "ull";
+        emit("int ", index, " = (int)", inner == 1 && own == stage.loops.begin() ? digit : "(" + digit + ")", ";");
       } else if (staged && u == r.loop) {
         staged_open(*chunks, index, emit, indent_level);
       } else if (tree && u == r.loop) {
@@ -469,7 +479,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                      indent_level);
         break;
       }
-      if (pos + 1 != stage.instruction_end) {
+      if (std::find(stage.loops.begin(), stage.loops.end(), u->src[0]) == stage.loops.end()) {
         indent_level--;
         emit("}");
       }
@@ -1077,7 +1087,8 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     const auto &stage = *stages[emitted];
     const auto &scalar = lin.stage_specs[emitted];
     size_t count = scalar.output_numel;
-    uint64_t grid = (static_cast<uint64_t>(count) + 255) / 256;
+    // One thread per iteration: an output each, or one per lane.
+    uint64_t grid = (static_cast<uint64_t>(scalar.iterations) + 255) / 256;
     KernelLaunch launch{stage_name(kernel_name, emitted), 0, 256, count,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;

@@ -895,10 +895,15 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
     return false;
   if (lanes) {
     const bool matmul = c->op == Op::MATMUL && in.back() > 0;
-    if ((backend != genType::C && backend != genType::LLVM) || (!reduction && !matmul))
+    const bool cpu = backend == genType::C || backend == genType::LLVM;
+    if ((!cpu && backend != genType::CUDA) || (!reduction && !matmul))
       return false;
-    // A block needs one whole group; a tail takes what is left over.
-    return block ? s.transforms[0].amount <= checked_numel(stage.value->shape) : choice.fits(stage);
+    if (!block)
+      return choice.fits(stage);
+    // A block needs one whole group. On C and LLVM a tail takes what is left
+    // over; a CUDA thread runs whole groups only.
+    const int outputs = checked_numel(stage.value->shape), width = s.transforms[0].amount;
+    return width <= outputs && (cpu || outputs % width == 0);
   }
   // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
   // partials in module memory bounded at 65536 slots.

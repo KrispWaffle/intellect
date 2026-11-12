@@ -105,7 +105,6 @@ uint8_t reduction_tag(ReduceKind kind) {
   }
 }
 void schedule(Writer &out, const StageSchedule &s) {
-  if (!s.transforms.empty()) reject("loop transformations on a CUDA stage");
   switch (s.kind) {
   case ScheduleKind::Scalar: out.u8(1); break;
   case ScheduleKind::CudaMatmul: out.u8(2); break;
@@ -126,6 +125,14 @@ void schedule(Writer &out, const StageSchedule &s) {
     out.u32(static_cast<uint32_t>(s.reduction_blocks));
   } else if (s.reduction_blocks) {
     reject("unexpected reduction block split");
+  }
+  // Only a transformed schedule encodes its transformations, so the others
+  // keep their bytes.
+  for (const Transform &t : s.transforms) {
+    if (t.axis < 0 || t.amount < 0) reject("negative transformation field");
+    out.u8(static_cast<uint8_t>(0x80 + static_cast<int>(t.kind)));
+    out.u32(static_cast<uint32_t>(t.axis));
+    out.u32(static_cast<uint32_t>(t.amount));
   }
 }
 void identity(Writer &out, const CudaTuneIdentity &i) {

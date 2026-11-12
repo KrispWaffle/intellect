@@ -838,7 +838,7 @@ LaneFit lane_fit(const IOpPtr &operand, size_t dim,
 
 // The widest of 8, 4 and 2 lanes, at most `most`, that divides extent; 1 when
 // none does.
-int wgsl_lanes(int extent, int most) {
+int gpu_lanes(int extent, int most) {
   for (int lanes = most; lanes > 1; lanes /= 2)
     if (extent % lanes == 0)
       return lanes;
@@ -856,18 +856,19 @@ int wgsl_lanes(int extent, int most) {
 // With fewer invocations than 2^14 the GPU idles: a 3x3 convolution to
 // [2,1280,8,8] took 1.48 ms in 5,120 invocations of 8 by 4 and 0.87 ms in
 // 20,480 of 2 by 4, and a 128x1280x1280 matmul 0.19 ms against 0.13 ms.
-constexpr int wgsl_block_outer_lanes = 8;
-constexpr int wgsl_block_inner_lanes = 4;
-constexpr std::uint64_t wgsl_block_min_invocations = 1 << 14;
+// CUDA takes the same block for sums of products; see cuda_block_min_lanes.
+constexpr int gpu_block_outer_lanes = 8;
+constexpr int gpu_block_inner_lanes = 4;
+constexpr std::uint64_t gpu_block_min_invocations = 1 << 14;
 
 // The block of stage's output along its axes outer < inner: lanes along each;
 // an axis of -1 takes none. Empty when no lanes are left.
-std::optional<StageSchedule> wgsl_block(StagePlan stage, int outer, int inner) {
+std::optional<StageSchedule> gpu_block(StagePlan stage, int outer, int inner) {
   const auto &shape = stage.value->shape;
-  int m = outer < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(outer)], wgsl_block_outer_lanes);
-  int n = inner < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(inner)], wgsl_block_inner_lanes);
+  int m = outer < 0 ? 1 : gpu_lanes(shape[static_cast<size_t>(outer)], gpu_block_outer_lanes);
+  int n = inner < 0 ? 1 : gpu_lanes(shape[static_cast<size_t>(inner)], gpu_block_inner_lanes);
   const std::uint64_t outputs = checked_numel(shape);
-  while (m * n > 1 && outputs / static_cast<std::uint64_t>(m * n) < wgsl_block_min_invocations)
+  while (m * n > 1 && outputs / static_cast<std::uint64_t>(m * n) < gpu_block_min_invocations)
     (m >= n ? m : n) /= 2;
   if (m * n == 1)
     return std::nullopt;
@@ -884,14 +885,14 @@ std::optional<StageSchedule> wgsl_block(StagePlan stage, int outer, int inner) {
 // convolution's window varies over output positions and its taps over output
 // channels, so its block is output channels by output columns. lane_fit rules
 // out an axis whose lanes would each test a fused pad.
-std::optional<StageSchedule> wgsl_reduction_block(
+std::optional<StageSchedule> gpu_reduction_block(
     const StagePlan &stage, const std::unordered_set<const IOp *> &materialized) {
   const auto &reduce = *stage.compute;
   const auto kind = reduce.reduction.kind;
   const auto &operand = reduce.src[0];
   const auto &out = stage.value->shape;
   if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) || checked_numel(out) == 0 ||
-      operand->op != Op::MUL)
+      reduction_size(operand->shape, reduce.reduction.axes) == 0 || operand->op != Op::MUL)
     return std::nullopt;
   const size_t rank = operand->shape.size();
   auto varies = [&](const IOpPtr &factor, size_t dim) {
@@ -916,9 +917,20 @@ std::optional<StageSchedule> wgsl_reduction_block(
     axis++;
   }
   if (shares[0] < 0 || shares[1] < 0)
-    return wgsl_block(stage, std::max(shares[0], shares[1]), -1);
-  return wgsl_block(stage, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
+    return gpu_block(stage, std::max(shares[0], shares[1]), -1);
+  return gpu_block(stage, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
 }
+
+// A CUDA sum of a product that would keep one thread per output takes the
+// output block WebGPU does, from this many lanes. On an RTX 5070, against the
+// scalar stage and with the output of every call compared bit for bit
+// (benchmarks/2026-11-12-cuda-lanes, two passes that agree within 1%), the
+// block ran eleven convolutions and batched sums of 4 to 32 lanes in 0.13 to
+// 0.93 of the time: 3x3 over 320 channels at 64x64 in 2.13 ms against 16.57,
+// its 1x1 in 0.226 against 0.939, and 3x3 over 8 channels at 64x64 in 0.0085
+// against 0.0114. The one block of 2 lanes, sum(a * b, {2}) of [8,64,64,1] and
+// [8,1,64,64], ran 9% to 13% slower, 0.0035 ms against 0.0031 to 0.0032.
+constexpr int cuda_block_min_lanes = 4;
 
 // One invocation per output reads a contiguous row with a stride between
 // neighbors, which defeats coalescing; a workgroup per output reads the row's
@@ -930,7 +942,7 @@ StageSchedule select_wgsl_reduction(const StagePlan &stage,
   const auto &reduce = *stage.compute;
   const std::uint64_t count = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
   if (!contiguous_reduction(reduce) && count) {
-    if (auto block = wgsl_reduction_block(stage, materialized)) {
+    if (auto block = gpu_reduction_block(stage, materialized)) {
       reason = "WGSL output block";
       return *block;
     }
@@ -1301,8 +1313,19 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     reason = "baseline scalar schedule";
     return {};
   }
-  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA)
-    return select_reduction(stage, mode, reason);
+  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA) {
+    StageSchedule chosen = select_reduction(stage, mode, reason);
+    if (chosen == StageSchedule{} && !contiguous_reduction(*stage.compute))
+      if (auto block = gpu_reduction_block(stage, materialized)) {
+        StagePlan blocked = stage;
+        blocked.schedule = *block;
+        if (loop_nest(blocked).lanes() >= cuda_block_min_lanes) {
+          reason = "CUDA output block";
+          return *block;
+        }
+      }
+    return chosen;
+  }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::WGSL)
     return select_wgsl_reduction(stage, materialized, reason);
   if (stage.compute && has_axis(stage.compute->op)) {
@@ -1331,7 +1354,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
         checked_numel(stage.value->shape) && stage.compute->src[0]->shape.back()) {
       // Rows share each load of the right operand and columns each of the left.
       const int rank = static_cast<int>(stage.value->shape.size());
-      if (auto block = wgsl_block(stage, rank - 2, rank - 1)) {
+      if (auto block = gpu_block(stage, rank - 2, rank - 1)) {
         reason = "WGSL output block";
         return *block;
       }
@@ -1432,13 +1455,13 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if (stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("only a scalar schedule takes loop transformations");
     const bool cpu = backend == genType::C || backend == genType::LLVM;
-    if (!cpu && backend != genType::WGSL)
-      throw std::invalid_argument("loop transformations need the C, LLVM or WGSL backend");
+    if (backend == genType::ASM)
+      throw std::invalid_argument("loop transformations need the C, LLVM, CUDA or WGSL backend");
     const LoopNest nest = loop_nest(stage);
-    // WGSL sums across a workgroup instead (WgslTreeReduction).
+    // CUDA and WGSL sum across threads instead (their tree reductions).
     if (nest.partials() > 1 && !cpu)
       throw std::invalid_argument("partial sums need the C or LLVM backend");
-    // Every WGSL invocation runs the same iteration of one nest.
+    // Every GPU thread or invocation runs the same iteration of one nest.
     if (nest.tail && !cpu)
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
   }

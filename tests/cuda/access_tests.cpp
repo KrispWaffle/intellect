@@ -168,6 +168,11 @@ static void verification() {
   fallback = prepare_cuda_access(manual,true);
   check(!fallback->verified_access() && fallback->physical_bytes() == 48,
         "planless scalar remains supported without sharing");
+  // Without a plan to validate them, a launch's lanes are bounded before they size its grid.
+  for (int amount : {4, 0, -4}) {
+    manual.launches[0].schedule.transforms.assign(32, {TransformKind::Unroll, 0, amount});
+    rejects([&] { prepare_cuda_access(manual,true); }, "planless lanes of " + std::to_string(amount));
+  }
   auto zero = generate(tensor({0},{}),{genType::CUDA});
   auto z = prepare_cuda_access(zero,true);
   check(z->verified_access() && z->logical_bytes() == 0 && z->physical_bytes() == 0 &&

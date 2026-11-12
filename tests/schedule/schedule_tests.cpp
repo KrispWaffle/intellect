@@ -965,6 +965,59 @@ static void cpu_output_lanes_policy() {
                 tag + " lanes " + transforms_text(lanes[0]->schedule.transforms));
       }
 }
+// Default and Fast give a CUDA sum of a product over non-trailing axes the
+// output block WebGPU takes, where the stage would otherwise run one thread
+// per output: lanes along the innermost output axis each factor is broadcast
+// along, 8 by 4, halved until they divide their axes and leave 2^14 threads,
+// and from 4 lanes in all. Matmuls keep their tiles.
+static void cuda_output_block_policy() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  // lanes along axis_m by lanes along axis_n; 0 lanes for a scalar stage.
+  struct Case { const char *name; TensorPtr output; int m = 0, n = 1, axis_m = 0, axis_n = 0; };
+  const Case cases[] = {
+    {"3x3 convolution", nn::conv2d(t({2, 8, 128, 128}), t({16, 8, 3, 3}), nullptr, 1, 1), 8, 4, 1, 3},
+    {"small 3x3 convolution", nn::conv2d(t({2, 8, 64, 64}), t({16, 8, 3, 3}), nullptr, 1, 1), 2, 4, 1, 3},
+    {"1x1 convolution", nn::conv2d(t({2, 64, 32, 32}), t({64, 64, 1, 1})), 2, 4, 1, 3},
+    {"batched products", sum(t({4, 128, 256, 1}) * t({4, 1, 256, 128}), {2}), 2, 2, 1, 2},
+    {"convolution under 2^15 outputs", nn::conv2d(t({1, 3, 32, 32}), t({16, 3, 3, 3}), nullptr, 1, 1)},
+    {"batched products with 2 lanes left", sum(t({8, 64, 64, 1}) * t({8, 1, 64, 64}), {2})},
+    {"products sharing nothing", sum(t({64, 512, 8}) * t({64, 512, 8}), {0})},
+    {"maximum of products", (max)(t({4, 128, 256, 1}) * t({4, 1, 256, 128}), {2})},
+    {"row sums", sum(t({1024, 64}) * t({1024, 64}), {1})},
+    {"sum over no terms", sum(t({4, 128, 0, 1}) * t({4, 1, 0, 128}), {2})},
+    {"mean over no terms", mean(t({4, 128, 0, 1}) * t({4, 1, 0, 128}), {2})},
+  };
+  for (const auto &c : cases)
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      GenerateOptions options{genType::CUDA};
+      options.schedule = mode;
+      const auto generated = generate(c.output, options);
+      const std::string tag = std::string("CUDA ") + c.name + " mode " + std::to_string(static_cast<int>(mode));
+      size_t blocks = 0;
+      for (size_t k = 0, launch = 0; k < generated.plan.stages.size(); ++k) {
+        const auto &stage = generated.plan.stages[k];
+        const size_t numel = static_cast<size_t>(checked_numel(stage.value->shape));
+        if (!stage.schedule.transforms.empty()) {
+          ++blocks;
+          check(stage.schedule == wgsl_block_schedule(c.m, c.n, c.axis_m, c.axis_n).of(stage) &&
+                    stage.reason.starts_with("CUDA output block") && !reassociates(stage),
+                tag + " takes " + transforms_text(stage.schedule.transforms));
+          check(generated.launches.at(launch).grid_x == (numel / (c.m * c.n) + 255) / 256 &&
+                    generated.launches[launch].block_x == 256,
+                tag + " launches one thread per block");
+        }
+        launch += numel != 0;
+      }
+      check(blocks == size_t(c.m != 0 && mode != ScheduleMode::Baseline), tag + " block selection");
+      validate_plan(generated.plan, genType::CUDA, sum_order(mode, genType::CUDA));
+    }
+  // A matmul keeps its tile: a register block a thread lost to it.
+  GenerateOptions options{genType::CUDA};
+  const auto matmul_plan = generate(matmul(t({1024, 1024}), t({1024, 1024})), options).plan;
+  check(matmul_plan.stages.at(0).schedule.kind == ScheduleKind::CudaMatmul, "a CUDA matmul keeps its tile");
+}
 // On every backend and in every mode, a pad that a reduction reads more than
 // once per element is stored. A pad a reduction reads once, one in an
 // elementwise stage and one in a stored operand that two reductions share stay
@@ -1018,6 +1071,14 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
     if (i != j) {
       check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x && l.block_x == old.block_x &&
             l.shared_bytes == old.shared_bytes, what + " neighbouring launch unchanged");
+      continue;
+    }
+    if (!st.schedule.transforms.empty()) {
+      // One thread per iteration, in blocks of 256, each writing a lane's output.
+      const size_t lanes = static_cast<size_t>(loop_nest(st).lanes());
+      check(l.schedule == st.schedule && l.block_x == 256 && !l.shared_bytes && !l.lhs_buffer &&
+                !l.rhs_buffer && l.grid_x == (numel / lanes + 255) / 256,
+            what + " launch runs one thread per group of lanes");
       continue;
     }
     const auto geometry = expected_reduction_geometry(s, numel);
@@ -1378,10 +1439,9 @@ static void strict_tampering() {
     {"staged reduction on matmul", Op::MATMUL, tile, staged},
     {"reduction on elementwise", Op::ADD, scalar, cuda0},
     {"staged reduction on elementwise", Op::ADD, scalar, staged},
-    {"CPU block on CUDA", Op::REDUCE, cuda0, cpu4},
-    {"CPU lanes on CUDA", Op::REDUCE, cuda0, lanes4},
     {"CUDA reduction with a transformation", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, 0, {{T::Unroll, 0, 4}}}},
-    {"CPU block on CUDA matmul", Op::MATMUL, tile, cpu_block_schedule(8)},
+    {"a tail on CUDA", Op::MATMUL, matmul_lanes4, cpu_block_schedule(8)},
+    {"partial sums on CUDA", Op::REDUCE, lanes4, transformed({{T::Group, 1, 8}})},
   }});
   size_t count = 0;
   for (const auto &[backend, tampers] : sets)
@@ -2821,6 +2881,7 @@ int main(int argc, char **argv) {
       cpu_output_lanes_policy();
       stored_pads();
       loop_nests();
+      cuda_output_block_policy();
       invalid_plans();
       layout_helpers();
       lowering_helpers();
