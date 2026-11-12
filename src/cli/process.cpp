@@ -406,6 +406,9 @@ Result run(const std::vector<std::string> &args, Output output, const Environmen
         if (installed[i]) sigaction(caught[i], &old[i], nullptr);
     }
   } signal_guard;
+  // An ignored SIGCHLD survives exec from our parent and would discard the
+  // child's exit status. The CLI owns its signals, so take the default back.
+  signal(SIGCHLD, SIG_DFL);
 
   pid_t pid = 0;
   const int rc = posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(),

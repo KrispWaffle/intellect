@@ -76,7 +76,7 @@ private:
 
 class CompiledFunction;
 // For training steps built on jit(): the cached C, CUDA or WebGPU program for these
-// input shapes, or null.
+// input shapes, or null. The pointer lives as long as CompiledFunction::kernels() says.
 struct FunctionAccess {
   static const program_detail::ProgramPlan *plan(const CompiledFunction &,
                                                  const std::vector<std::vector<int>> &shapes);
