@@ -411,6 +411,10 @@ void per_output_kernels() {
   check(reads((*plan)[0].generated(), traced.at(0)) && reads((*plan)[1].generated(), traced.at(0)),
         "the ASM sum recomputes the product from the input");
   check(!assembly.kernels({{4}}), "no ASM plan for unseen shapes");
+  // A new signature adds a plan; the pointer held for the first one stays valid.
+  assembly({tensor({4}, {1, 2, 3, 4})});
+  check(plan->size() == 2 && plan == assembly.kernels({{3}}),
+        "a new signature keeps earlier kernels() pointers");
 #endif
 }
 
