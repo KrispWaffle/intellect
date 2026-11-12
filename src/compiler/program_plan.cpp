@@ -103,7 +103,7 @@ ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
   if (!program_backend(options.backend))
     invalid("only C, CUDA and WGSL backends are supported");
   if (options.schedule != ScheduleMode::Baseline &&
-      options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
+      options.schedule != ScheduleMode::Default)
     invalid("unsupported schedule");
   if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
     invalid("unsupported x86 ABI");
@@ -248,7 +248,7 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   if (!program_backend(options.backend))
     invalid("copy requires a C, CUDA or WGSL backend");
   if (options.schedule != ScheduleMode::Baseline &&
-      options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
+      options.schedule != ScheduleMode::Default)
     invalid("unsupported schedule");
   if (options.x86_abi != X86ABI::SystemV && options.x86_abi != X86ABI::Windows)
     invalid("unsupported x86 ABI");

@@ -230,7 +230,7 @@ GenerateOptions generate_options(const CompileOptions &options) {
   }
   const auto graph = options.graph.value_or(GraphCompileOptions{});
   if (graph.schedule != ScheduleMode::Baseline &&
-      graph.schedule != ScheduleMode::Default && graph.schedule != ScheduleMode::Fast)
+      graph.schedule != ScheduleMode::Default)
     reject("unsupported schedule");
   return {backend, graph.kernel_name, graph.optimize, graph.x86_abi, graph.schedule};
 }

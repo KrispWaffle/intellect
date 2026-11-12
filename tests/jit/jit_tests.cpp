@@ -188,14 +188,14 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
   const auto log = root / "stage-log.txt";
   const unsigned default_threads = cpu_threads();
   const auto cases = parallel_cases();
-  // References for plans that split long sums, as Default and Fast do.
+  // References for plans that split long sums, as Default does.
   const auto split_cases = [] {
     HostSplitSums split;
     return parallel_cases();
   }();
   for (size_t n = 0; n < cases.size(); ++n) {
     const auto &c = cases[n];
-    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
       GenerateOptions go;
       go.schedule = mode;
       const auto g = generate(c.graph, go);

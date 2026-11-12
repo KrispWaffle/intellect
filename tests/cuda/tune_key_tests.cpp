@@ -188,15 +188,15 @@ static void semantics() {
   auto seed = std::make_shared<Tensor>(std::vector<int>{},std::vector<float>{1});
   auto stream = [&](uint32_t s) { return key(fixture(stateless_uniform(seed,{4},s))).bytes; };
   check(stream(1) != stream(2) && stream(0x80000000U) != stream(0),"random stream");
-  auto scalar256 = neg, chunk0 = neg, chunk32 = neg, staged = neg;
+  // The reduction's two outputs on the scalar path, in a block of their own
+  // threads, and in the 32x32 tile.
+  auto scalar256 = neg, blocks = neg, tile = neg;
   scalar256.plan.stages[0].schedule = {};
-  chunk0.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0};
-  chunk32.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32};
-  staged.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,1,4096};
-  check(key(scalar256).bytes != key(chunk0).bytes,"scalar256 and scalar32 reduction launch keys differ");
-  check(key(chunk0).bytes != key(chunk32).bytes,"fixed reduction chunk schedule");
-  check(key(staged).bytes != key(chunk0).bytes && key(staged).bytes != key(chunk32).bytes &&
-        key(staged).bytes != key(scalar256).bytes,"staged reduction key differs from the other layouts");
+  blocks.plan.stages[0].schedule.transforms = {{TransformKind::Local,0,2}};
+  tile.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32};
+  check(key(scalar256).bytes != key(blocks).bytes,"scalar reduction keys differ by their thread blocks");
+  check(key(tile).bytes != key(scalar256).bytes && key(tile).bytes != key(blocks).bytes,
+        "tiled reduction key differs from the scalar path's");
   // A schedule's transformations are part of the key, in order.
   const auto eight = fixture(sum(tensor({8,3},std::vector<float>(24,1.0f)),{1}));
   auto lanes2 = eight, lanes4 = eight, split = eight, split_lanes = eight;

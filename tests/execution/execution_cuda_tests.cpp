@@ -239,7 +239,7 @@ static void artifacts(bool reuse) {
     auto inputs = host_inputs(c.numeric);
     auto generated = generate(c.numeric.build(inputs), {genType::CUDA});
     auto baseline = generated.source;
-    check(force_test_schedule(generated, cuda_reduction_schedule(32)) == 1 && generated.source != baseline,
+    check(force_test_schedule(generated, cuda_reduction_schedule()) == 1 && generated.source != baseline,
           "forced reduction fixture");
     auto k = Kernel::compile(generated, on_gpu(reuse));
     same_generated(k.generated(), generated, "forced reduction preserved");

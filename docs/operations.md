@@ -123,7 +123,7 @@ an empty domain. Empty axes remain identity operations. Min/max start with the
 first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
-Under `Default`, the default schedule, and `Fast`, C and LLVM kernels split a sum or
+Under `Default`, the default schedule, C and LLVM kernels split a sum or
 mean of 32 or more terms over a run of trailing axes, such as a row, into 8
 partial sums, which the native compiler can keep
 in vector registers. Numbering the terms in the row-major order above, term `r`
@@ -136,10 +136,17 @@ the partial sums. An explicit plan may ask for another power of two `n` of
 partial sums ([loop transformations](performance.md#loop-transformations)):
 term `r` adds into `s[r % n]`, and `s[j + h]` then adds into `s[j]` for
 `h = n/2, n/4, ..., 1`. Split sums round differently from `Baseline` but give the same
-bits on every call, and a sum of `-0` terms is still +0. On CUDA only `Fast`
-reassociates sums, in [tree reductions](cuda.md#tree-reductions); assembly
-keeps the sequential order. [CPU split sums](performance.md#cpu-split-sums) has
-the selection rules and measurements.
+bits on every call, and a sum of `-0` terms is still +0. On CUDA `Default`
+reassociates sums and means in [tree reductions](cuda.md#tree-reductions) and
+[row groups](performance.md#cuda-row-groups), and on WebGPU in
+[workgroup reductions](webgpu.md#generate-wgsl); assembly
+keeps the sequential order. So under `Default` a sum or mean may round
+differently from `Baseline` on every backend but assembly, while min, max and
+every other operation keep `Baseline`'s bits; `Baseline` is the mode that
+keeps the sequential order everywhere. The
+[mode contract](performance.md#graph-optimization-versus-schedules) bounds the
+difference. [CPU split sums](performance.md#cpu-split-sums) has
+the CPU selection rules and measurements.
 
 ## Argmax, argmin and cumsum
 
@@ -168,8 +175,9 @@ additions. Every schedule sums the masked copies, `n` times the input's element
 count, as it builds them, except where the CUDA
 [prologue cost rules](performance.md#reduction-prologues) store them first, and
 stored copies must fit in `INT_MAX` elements. Like other sums,
-it splits on C and LLVM under `Default` and `Fast` once the axis has 32 or more
-elements and only axes of 1 follow it, and reassociates on CUDA under `Fast`.
+it splits on C and LLVM under `Default` once the axis has 32 or more
+elements and only axes of 1 follow it, and reassociates on CUDA under
+`Default` where it is a [tree](cuda.md#tree-reductions).
 
 Each of the three builds `arange(n)` on the host, so its kernel takes the
 positions as one extra input binding.
@@ -368,8 +376,8 @@ operations, and `conv2d`'s from a rule of its own.
   the group's input channels, kernel rows, kernel columns. The bias comes
   last. Padding takes part in the products, so an infinite or NaN weight that
   meets padding gives NaN, as an explicit zero `pad` before `conv2d` would.
-  Every backend and schedule adds in this order, except that CUDA `Fast` may
-  sum an output of 32 or more products as a
+  Every backend and schedule adds in this order, except that CUDA `Default`
+  may sum an output of 32 or more products as a
   [tree](performance.md#cuda-tree-reductions) when there are at most 1,024
   outputs. PyTorch adds in another order, so results differ from it by
   rounding.
@@ -383,7 +391,7 @@ operations, and `conv2d`'s from a rule of its own.
   neighbors and zeros past each edge, and a tap that falls on such a zero
   multiplies the weight by +0. That is exact for finite weights; an infinite
   or NaN weight makes the input gradient NaN wherever it meets such a zero,
-  where PyTorch adds only the products that exist. CUDA `Fast` may sum these
+  where PyTorch adds only the products that exist. CUDA `Default` may sum these
   as trees too, under the same condition. The bias's gradient is that of an
   `add`.
 - `max_pool2d` keeps each window's first maximum in row-major order, and a NaN
@@ -494,7 +502,7 @@ A matmul reads a contiguous `reshape` of an input or of a matmul or reduction
 result in place on every schedule. Only a CUDA tile also reads a transposed
 operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
 it first, because their strided reads measured slower than the copy. CUDA
-`Default` and `Fast` tile an ordinary 2D matmul with at least 32 output rows
+`Default` tiles an ordinary 2D matmul with at least 32 output rows
 and columns, and a batched matmul above its
 [size threshold](performance.md#batched-matmuls), to read such an operand in
 place. A

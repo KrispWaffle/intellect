@@ -126,11 +126,10 @@ int main(int argc, char **argv) {
       generate(matmul(nn::rand({520, 500}), nn::rand({500, 517})), options);
     }
     {
-      // Fast gives a CUDA row sum a tree: groups whose fold only the renderer writes.
+      // A CUDA row sum is a tree: groups whose fold only the renderer writes.
       viz::Scope scope("cuda tree");
       GenerateOptions options;
       options.backend = genType::CUDA;
-      options.schedule = ScheduleMode::Fast;
       generate(sum(nn::rand({4, 2048}), {1}), options);
     }
     {

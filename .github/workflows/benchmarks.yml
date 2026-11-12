@@ -89,7 +89,7 @@ jobs:
             --build-dir build/benchmark --config Release `
             --output-dir build/benchmark-results/cuda -- --require `
             --suite "$env:BENCH_SUITE" --samples "$env:BENCH_SAMPLES" --warmups 3 --seed 20261023 `
-            --mode both --schedule 'baseline,default,tile16,scalar32-reduction,staged32-reduction'
+            --mode both --schedule 'baseline,default,tile16,scalar-reduction,staged32-reduction'
 
       - name: Download optional baseline
         if: ${{ !cancelled() && steps.cpu.outcome == 'success' && steps.cuda.outcome == 'success' && inputs.baseline_run_id != '' }}

@@ -283,7 +283,7 @@ void stage_names() {
                                    std::pair{(max)(y - mean(y, {1}, true), {1}, true), "max"}}) {
     const auto row = plan_program({root}, rows);
     const auto &last = row.stages.back().kernel;
-    check(is_row_kind(last.plan.stages[0].schedule.kind), std::string(kind) + " runs as a CUDA row stage");
+    check(last.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeRow, std::string(kind) + " runs as a CUDA row stage");
     const auto name = "row_stage_" + std::to_string(row.stages.size() - 1) + "_reduce_" + kind + "_2x1";
     check(last.kernel_name == name, "a CUDA row stage is named " + name + ", not " + last.kernel_name);
   }

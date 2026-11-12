@@ -1,5 +1,6 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/strict_sums.hpp"
 #include "support/cuda_poison.hpp"
 #include "frontend/autograd.hpp"
 #include "runtime/jit.hpp"
@@ -60,6 +61,10 @@ class PrologueTests {
                        [&](const auto &buffer) { return buffer.source == value; });
   }
 
+  // exact = false admits a sum added in another order. The cases compared
+  // that way add at most 65 terms of magnitude up to 2, which two orders
+  // round within 2 n u = 7.7e-6 of the magnitudes' sum apart; 3e-5 leaves a
+  // factor of 4 for the norms and softmaxes that divide by such a sum.
   static void same(const std::vector<float> &actual, const std::vector<float> &expected,
                    const std::string &name, bool exact = true, bool nan_bits = false) {
     check(actual.size() == expected.size(), name + " size");
@@ -181,7 +186,7 @@ public:
         for (const auto &root : roots) {
           auto stored = unfused(plan(root, backend, ScheduleMode::Baseline, optimize), backend);
           check(stored.stages.size() == 2, "the unfused plan stores the producer");
-          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
             auto fused = plan(root, backend, mode, optimize);
             check(fused.stages.size() == 1, "prologue removes one stage");
             const auto &stage = fused.stages.front();
@@ -196,13 +201,13 @@ public:
         }
         for (const auto &c : workloads(false)) {
           auto stored = unfused(plan(c.root, backend, ScheduleMode::Baseline, optimize), backend);
-          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+          for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
             auto fused = plan(c.root, backend, mode, optimize);
             check(fused.stages.size() < stored.stages.size(), c.name + " stage budget");
             check(scratch_bytes(fused) < scratch_bytes(stored), c.name + " scratch budget");
             // On CUDA a row group also evaluates its reductions' producers in place.
           check(std::any_of(fused.stages.begin(), fused.stages.end(), [&](const auto &stage) {
-                    return is_row_kind(stage.schedule.kind) ||
+                    return stage.schedule.kind == ScheduleKind::CudaTreeRow ||
                            (stage.compute && stage.compute->op == Op::REDUCE &&
                             !materialized(fused, stage.compute->src[0]));
                   }), c.name + " short reduction prologue policy");
@@ -210,13 +215,12 @@ public:
         }
       }
 
-    // The buffer-based CUDA reduction kernels do not support expression
-    // inputs. staged4096's loaders evaluate the fused producer per term
-    // instead, as the lanes of a C or LLVM output block do.
+    // The tiled CUDA reduction loads its operand from a buffer, so it takes
+    // no fused producer. The lanes of a C or LLVM output block evaluate one
+    // per term.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
-          ? std::vector<StageSchedule>{std::begin(cuda_reduction_layouts_under_test),
-                                       std::end(cuda_reduction_layouts_under_test)}
+          ? std::vector<StageSchedule>{cuda_reduction_schedule()}
           : std::vector<StageSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
@@ -226,63 +230,52 @@ public:
           render_test_plan(generated);
           continue;
         }
-        if (schedule.output_block == 1) {
-          validate_plan(generated.plan, backend);
-          render_test_plan(generated);
-          check(generated.source.find("staged_terms") != std::string::npos,
-                "staged prologue renders the staged block");
-          continue;
-        }
         rejects([&] { validate_plan(generated.plan, backend); }, "blocked prologue validation");
         rejects([&] { render_test_plan(generated); }, "blocked prologue rendering");
       }
     }
 
-    for (auto backend : {genType::C, genType::CUDA})
-      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-        ComputationGraph graph;
-        auto producer = x * x;
-        // A flat sum: a keepdims row sum and its consumer would form a CUDA
-        // row group, which evaluates the producer in place.
-        auto shared = graph.lower(reshape(sum(producer, {1}), {1025, 1}) + producer);
-        auto plan = plan_stages(shared, backend, mode);
-        check(materialized(plan, graph.lower(producer)), "multiple-consumer producer stays materialized");
+    for (auto backend : {genType::C, genType::CUDA}) {
+      ComputationGraph graph;
+      auto producer = x * x;
+      // A flat sum: a keepdims row sum and its consumer would form a CUDA
+      // row group, which evaluates the producer in place.
+      auto shared = graph.lower(reshape(sum(producer, {1}), {1025, 1}) + producer);
+      auto plan = plan_stages(shared, backend, ScheduleMode::Default);
+      check(materialized(plan, graph.lower(producer)), "multiple-consumer producer stays materialized");
 
-        auto nested = graph.lower(sum(sqrt(sum(x, {1}) + tensor(0.25f))));
-        auto inner = nested->src[0]->src[0]->src[0];
-        auto nested_plan = plan_stages(nested, backend, mode);
-        const bool outer_prologue = backend != genType::CUDA || mode == ScheduleMode::Fast;
-        check(nested_plan.stages.size() == 2 &&
-              materialized(nested_plan, inner) == outer_prologue &&
-              materialized(nested_plan, nested->src[0]) != outer_prologue,
-              "nested epilogue moves only when the outer reduction has an eligible schedule");
+      auto nested = graph.lower(sum(sqrt(sum(x, {1}) + tensor(0.25f))));
+      auto inner = nested->src[0]->src[0]->src[0];
+      auto nested_plan = plan_stages(nested, backend, ScheduleMode::Default);
+      check(nested_plan.stages.size() == 2 && materialized(nested_plan, inner) &&
+            !materialized(nested_plan, nested->src[0]),
+            "the outer reduction takes the nested epilogue as its prologue");
 
-        auto mat = graph.lower(sum(matmul(input({3, 4}), input({4, 65})), {1}));
-        check(materialized(plan_stages(mat, backend, mode), mat->src[0]), "matmul boundary preserved");
-        auto biased = matmul(input({1025, 4}), input({4, 65})) + bias;
-        for (const auto &operand : {biased, exp(biased)}) {
-          auto retained = plan_stages(graph.lower(sum(operand, {1})), backend, mode);
-          check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(operand) &&
-                retained.stages[0].compute->op == Op::MATMUL,
-                "a matmul epilogue keeps the reduction's operand instead of a prologue");
-        }
-        for (const auto &root : {sum(reshape(x * x, {65, 1025}), {1}), sum(transpose(x * x), {1})}) {
-          auto remapped = graph.lower(root);
-          auto remap_plan = plan_stages(remapped, backend, mode);
-          check(remap_plan.stages.size() == (outer_prologue ? 1u : 2u) &&
-                materialized(remap_plan, remapped->src[0]) != outer_prologue &&
-                !materialized(remap_plan, remapped->src[0]->src[0]),
-                "index remap reads its producer without a copy");
-        }
-
-        auto forest = program_detail::plan_program({sum(producer, {1}), producer, producer}, options(backend, mode));
-        program_detail::validate_program(forest);
-        check(forest.stages.size() == 2 && forest.results[0] != forest.results[1] &&
-              forest.results[1] == forest.results[2], "requested producer remains a shared forest result");
-        check(forest.stages[1].kernel.bindings[0].role == BufferRole::Input &&
-              forest.stages[1].binding_values[0] == forest.results[1],
-              "forest reduction reads the exposed producer");
+      auto mat = graph.lower(sum(matmul(input({3, 4}), input({4, 65})), {1}));
+      check(materialized(plan_stages(mat, backend, ScheduleMode::Default), mat->src[0]), "matmul boundary preserved");
+      auto biased = matmul(input({1025, 4}), input({4, 65})) + bias;
+      for (const auto &operand : {biased, exp(biased)}) {
+        auto retained = plan_stages(graph.lower(sum(operand, {1})), backend, ScheduleMode::Default);
+        check(retained.stages.size() == 2 && retained.stages[0].value == graph.lower(operand) &&
+              retained.stages[0].compute->op == Op::MATMUL,
+              "a matmul epilogue keeps the reduction's operand instead of a prologue");
       }
+      for (const auto &root : {sum(reshape(x * x, {65, 1025}), {1}), sum(transpose(x * x), {1})}) {
+        auto remapped = graph.lower(root);
+        auto remap_plan = plan_stages(remapped, backend, ScheduleMode::Default);
+        check(remap_plan.stages.size() == 1 && !materialized(remap_plan, remapped->src[0]) &&
+              !materialized(remap_plan, remapped->src[0]->src[0]),
+              "index remap reads its producer without a copy");
+      }
+
+      auto forest = program_detail::plan_program({sum(producer, {1}), producer, producer}, options(backend, ScheduleMode::Default));
+      program_detail::validate_program(forest);
+      check(forest.stages.size() == 2 && forest.results[0] != forest.results[1] &&
+            forest.results[1] == forest.results[2], "requested producer remains a shared forest result");
+      check(forest.stages[1].kernel.bindings[0].role == BufferRole::Input &&
+            forest.stages[1].binding_values[0] == forest.results[1],
+            "forest reduction reads the exposed producer");
+    }
     cost_policy();
     permute_policy();
     nested_ownership();
@@ -354,16 +347,17 @@ public:
   }
 
   static void permute_policy() {
-    auto spread = input({256, 16384}), adjacent = input({512, 16384});
-    auto columns = sum(transpose(spread * spread), {0});
-    auto rows = sum(transpose(adjacent * adjacent), {1});
-    auto copied = generate(columns, options(genType::CUDA, ScheduleMode::Default));
-    check(copied.plan.stages.size() == 2 &&
+    // 2,048 sums over the leading axis, and sums of 16 terms, keep the scalar path.
+    auto spread = input({2048, 64}), adjacent = input({16, 2048});
+    auto copied = generate(sum(transpose(spread * spread), {0}), options(genType::CUDA, ScheduleMode::Default));
+    check(copied.plan.stages.size() == 2 && !groups_steps(copied.plan.stages.back().schedule) &&
           materialized(copied.plan, copied.plan.stages.back().compute->src[0]),
           "untiled CUDA reduction copies a permute that spreads neighboring outputs");
-    auto fused = generate(rows, options(genType::CUDA, ScheduleMode::Default));
-    check(fused.plan.stages.size() == 1,
+    auto fused = generate(sum(transpose(adjacent * adjacent), {1}), options(genType::CUDA, ScheduleMode::Default));
+    check(fused.plan.stages.size() == 1 && !groups_steps(fused.plan.stages[0].schedule),
           "untiled CUDA reduction fuses a permute that keeps neighboring outputs adjacent");
+    auto narrow = input({256, 16384});
+    auto columns = sum(transpose(narrow * narrow), {0});
     // Baseline stores long producers anyway, so 64 terms isolate its permute rule.
     auto tall = input({8192, 64}), wide = input({64, 8192});
     auto baseline = options(genType::CUDA, ScheduleMode::Baseline);
@@ -371,7 +365,7 @@ public:
           "Baseline copies a permute that spreads neighboring outputs");
     check(generate(sum(transpose(wide * wide), {1}), baseline).plan.stages.size() == 1,
           "Baseline fuses a permute that keeps neighboring outputs adjacent");
-    auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Fast));
+    auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Default));
     check(tree.plan.stages.size() == 1 &&
           groups_steps(tree.plan.stages[0].schedule),
           "CUDA tree reduction fuses a spreading permute");
@@ -383,54 +377,30 @@ public:
     auto p = input({64, 65536}), target = input({64, 65536});
     auto difference = p - target;
     // Both inputs contain 4M elements, but only one or 64 CUDA threads would
-    // evaluate their producers in Default's strict sequential reductions.
-    auto entries = [](const std::string &source) {
-      std::vector<std::string> result;
-      for (size_t at = source.find("extern \"C\""); at != std::string::npos;) {
-        const size_t next = source.find("extern \"C\"", at + 1);
-        result.push_back(source.substr(at, next == std::string::npos ? std::string::npos : next - at));
-        at = next;
-      }
-      return result;
-    };
-    for (const auto &root : {mean(difference * difference), sum(p * target, {1})}) {
-      const bool one = checked_numel(root->shape) == 1;
+    // evaluate their producers in Baseline's sequential reductions. A tree's
+    // lanes evaluate them in parallel.
+    for (const auto &root : {mean(difference * difference), sum(p * target, {1})})
       for (bool optimize : {false, true}) {
         auto baseline = generate(root, options(genType::CUDA, ScheduleMode::Baseline, optimize));
+        check(baseline.plan.stages.size() == 2 &&
+              materialized(baseline.plan, baseline.plan.stages.back().compute->src[0]),
+              "large few-output Baseline reduction retains its producer stage");
         auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, optimize));
-        check(baseline.plan.stages.size() == 2 && selected.plan.stages.size() == 2,
-              "large few-output Default reduction retains its producer stage");
-        const auto &stage = selected.plan.stages.back();
-        check(stage.schedule.kind == ScheduleKind::CudaReduction &&
-              stage.schedule.output_block == (one ? 1 : 32) &&
-              stage.schedule.reduction_chunk == (one ? 4096 : 0) &&
-              selected.launches.back().block_x == (one ? 256u : 32u) &&
-              materialized(selected.plan, stage.compute->src[0]),
-              "large few-output Default reduction reads the parallel producer");
-        const auto chosen = entries(selected.source), scalar = entries(baseline.source);
-        check(chosen.size() == 2 && scalar.size() == 2 && chosen[0] == scalar[0] &&
-              (chosen[1] == scalar[1]) == !one,
-              "large few-output Default generates the Baseline CUDA source but for a one-output stage");
-        auto fast = generate(root, options(genType::CUDA, ScheduleMode::Fast, optimize));
-        check(fast.plan.stages.size() == 1 &&
-              groups_steps(fast.plan.stages.front().schedule) &&
-              !materialized(fast.plan, fast.plan.stages.front().compute->src[0]),
-              "Fast still fuses large few-output tree reductions");
+        check(selected.plan.stages.size() == 1 &&
+              groups_steps(selected.plan.stages.front().schedule) &&
+              !materialized(selected.plan, selected.plan.stages.front().compute->src[0]),
+              "Default fuses large few-output tree reductions");
       }
-    }
-    // One-output producers that Default fuses (short, or over nonadjacent axes)
-    // stage their terms on the loaders instead of one scalar256 thread.
+    // One-output producers, short or over nonadjacent axes, fuse into a tree too.
     auto nonadjacent = input({3, 1, 4099});
     for (const auto &root : {mean((input({100}) - input({100})) * input({100})),
                              sum(nonadjacent * nonadjacent, {0, 2}, true)}) {
       auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default));
       const auto &stage = selected.plan.stages.back();
       check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
-            stage.schedule.output_block == 1 && stage.schedule.reduction_chunk == 4096 &&
-            selected.launches.back().block_x == 256,
-            "Default stages a fused one-output producer");
-      selected.plan.stages.back().schedule = cuda_reduction_schedule(0);
-      rejects([&] { validate_plan(selected.plan, genType::CUDA); }, "scalar32 rejects a fused producer");
+            groups_steps(stage.schedule), "Default fuses a one-output producer into its tree");
+      selected.plan.stages.back().schedule = cuda_reduction_schedule();
+      rejects([&] { validate_plan(selected.plan, genType::CUDA); }, "the tile rejects a fused producer");
     }
     auto columns = generate(sum(p * target, {0}), options(genType::CUDA, ScheduleMode::Default));
     check(columns.plan.stages.size() == 1 && columns.plan.stages[0].schedule.kind == ScheduleKind::Scalar,
@@ -447,17 +417,15 @@ public:
         auto value = input(shape);
         auto root = sqrt(reduce(value * value, kind, std::vector<int>{axis}, true) + tensor(0.25f));
         auto selected = generate(root, options(genType::CUDA, ScheduleMode::Default, false));
-        const bool keep = axis == 1 && terms >= 256 && outputs <= 4096;
         const auto &stage = selected.plan.stages.back();
-        check(selected.plan.stages.size() == (keep ? 2u : 1u) &&
-              materialized(selected.plan, stage.compute->src[0]) == keep && stage.compute != stage.value,
-              "Default materializes only long suffix producers through 4096 outputs, retaining the epilogue");
-        check(stage.schedule.kind == (keep ? ScheduleKind::CudaReduction : ScheduleKind::Scalar) &&
-              selected.launches.back().block_x == (keep ? 32u : 256u) &&
-              selected.launches.back().shared_bytes == 0,
-              "materialized producers use scalar32 and fused producers use scalar256");
-        check(scratch_bytes(selected.plan) == (keep ? checked_numel(shape) * sizeof(float) : 0),
-              "fusion policy removes exactly the producer scratch buffer");
+        check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
+              stage.compute != stage.value,
+              "Default fuses every sum's producer, retaining the epilogue");
+        // Over the leading axis these sums have more outputs than a tree takes.
+        check(stage.schedule == (axis == 1 ? tree_reduction_schedule(32) : StageSchedule{}) &&
+              selected.launches.back().block_x == 256,
+              "trailing sums are trees and a fused scalar sum keeps 256-thread blocks");
+        check(scratch_bytes(selected.plan) == 0, "fusion removes the producer scratch buffer");
       }
     for (int axis : {0, 1}) for (int terms : {255, 256})
       for (int outputs : {4096, 4097}) for (auto kind : {ReduceKind::Sum, ReduceKind::Max}) {
@@ -474,7 +442,7 @@ public:
     auto rows = input({6, 39});
     for (const auto &draw : {stateless_uniform(tensor({1}, {3.0f}), {6, 39}, 5), nn::dropout(rows, 0.5f)})
       for (auto kind : {ReduceKind::Sum, ReduceKind::Min})
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto root = reduce(draw, kind, std::vector<int>{1});
           check(generate(root, options(genType::CUDA, mode)).plan.stages.size() == 2,
                 "CUDA stores a random draw before reducing it");
@@ -499,31 +467,30 @@ public:
     auto shared = exp(x);
     auto deep_shared = sum((shared + tensor(0.25f)) * (shared - tensor(0.5f)), {1}, true) +
                        sum(shared, {1}, true);
-    for (auto backend : {genType::C, genType::LLVM, genType::CUDA})
-      for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-        ComputationGraph graph;
-        for (const auto &root : {deep_epilogue, main_style, deep_shared}) {
-          auto lowered = graph.lower(root);
-          auto selected = plan_stages(lowered, backend, mode);
-          validate_plan(selected, backend);
-          Linearizer lin;
-          lin.linearize(selected, backend);
-          validate_stages(lin, "nested_prologue");
-          check(std::count_if(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
-                  return stage.compute && stage.compute->op == Op::REDUCE;
-                }) == 2, "nested expressions retain two separate reduction stages");
-          if (root == deep_shared) {
-            auto lowered_shared = graph.lower(shared);
-            check(materialized(selected, lowered_shared), "shared node deep in a prologue stays materialized");
-            check(std::count_if(selected.stages.begin(), selected.stages.end(), [&](const auto &stage) {
-                    return stage.value == lowered_shared;
-                  }) == 1, "shared prologue dependency is computed once");
-          }
-          if (backend == genType::CUDA) generate_cuda(selected, "nested_prologue");
-          auto forest = program_detail::plan_program({root}, options(backend == genType::LLVM ? genType::C : backend, mode));
-          program_detail::validate_program(forest);
+    for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
+      ComputationGraph graph;
+      for (const auto &root : {deep_epilogue, main_style, deep_shared}) {
+        auto lowered = graph.lower(root);
+        auto selected = plan_stages(lowered, backend, ScheduleMode::Default);
+        validate_plan(selected, backend);
+        Linearizer lin;
+        lin.linearize(selected, backend);
+        validate_stages(lin, "nested_prologue");
+        check(std::count_if(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
+                return stage.compute && stage.compute->op == Op::REDUCE;
+              }) == 2, "nested expressions retain two separate reduction stages");
+        if (root == deep_shared) {
+          auto lowered_shared = graph.lower(shared);
+          check(materialized(selected, lowered_shared), "shared node deep in a prologue stays materialized");
+          check(std::count_if(selected.stages.begin(), selected.stages.end(), [&](const auto &stage) {
+                  return stage.value == lowered_shared;
+                }) == 1, "shared prologue dependency is computed once");
         }
+        if (backend == genType::CUDA) generate_cuda(selected, "nested_prologue");
+        auto forest = program_detail::plan_program({root}, options(backend == genType::LLVM ? genType::C : backend, ScheduleMode::Default));
+        program_detail::validate_program(forest);
       }
+    }
   }
 
   static void native(const JitOptions &cc, const JitOptions &clang) {
@@ -539,10 +506,10 @@ public:
         auto reference = run_poisoned(
             JitKernel::compile(unfused_kernel(c.root, backend, optimize), compiler),
             c.name + " native unfused");
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto kernel = JitKernel::compile(c.root, options(backend, mode, optimize), compiler);
           const auto &stages = kernel.generated().plan.stages;
-          // Split sums reassociate, as CUDA Fast sums do.
+          // Split sums reassociate, as CUDA tree sums do.
           const bool split = std::any_of(stages.begin(), stages.end(), [](const auto &stage) {
             return loop_nest(stage).partials() > 1;
           });
@@ -554,7 +521,7 @@ public:
       }
     }
     // Exact inventory: a case that stops splitting its sums fails here.
-    check(splits == backends * 56, "native kernels with split sums: " + std::to_string(splits));
+    check(splits == backends * 28, "native kernels with split sums: " + std::to_string(splits));
     unstored_product_runs(cc, clang);
   }
 
@@ -581,16 +548,42 @@ public:
                                   host_scalar(0.25f));
       const auto name = "fusion boundary " + std::to_string(c.outputs) + "/" +
                         std::to_string(c.terms) + "/axis" + std::to_string(c.axis);
-      auto baseline = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline)).run();
+      // Baseline stores the producer of a sum over trailing axes of at least
+      // 256 terms and at most 4,096 outputs and fuses it elsewhere; the
+      // reduction and its epilogue are a stage each.
+      auto strict = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Baseline));
+      check(strict.generated().plan.stages.size() == (c.keep ? 3u : 2u),
+            name + " Baseline producer and reduction launches");
+      auto baseline = strict.run();
       same(baseline, expected.values, name + " Baseline host reference");
+      // Default fuses every producer: over the trailing axis into a 32-lane
+      // tree, and over the leading one, past 1,024 outputs, into the scalar
+      // path, which keeps Baseline's order.
       auto kernel = CudaJitKernel::compile(root, options(genType::CUDA, ScheduleMode::Default));
-      const auto &generated = kernel.generated();
-      check(generated.plan.stages.size() == (c.keep ? 2u : 1u) &&
-            generated.launches.back().block_x == (c.keep ? 32u : 256u),
-            name + " actual producer and reduction launches");
+      const bool tree = c.axis == 1;
+      check(kernel.generated().plan.stages.size() == 1 &&
+                kernel.generated().plan.stages[0].schedule ==
+                    (tree ? tree_reduction_schedule(32) : StageSchedule{}),
+            name + " Default fuses the producer");
       auto first = kernel.run();
-      same(first, baseline, name + " Default baseline bits");
-      same(first, expected.values, name + " Default host reference");
+      if (tree) {
+        // Two orders of n terms x + x round within 2 n u of the sum of their
+        // magnitudes apart, u = 2^-24; a mean divides that by n. 4 ulp cover
+        // the division and the + 0.25 on the moved sum.
+        auto magnitude = host_binary('+', values, values);
+        for (float &v : magnitude.values) v = std::fabs(v);
+        const auto total = host_reduce(magnitude, ReduceKind::Sum, axes, true);
+        const double scale = 2.0 * 0x1p-24 * (kind == ReduceKind::Mean ? 1.0 : double(c.terms));
+        check(first.size() == baseline.size() && total.values.size() == baseline.size(), name + " size");
+        for (size_t i = 0; i < first.size(); ++i)
+          check(std::fabs(double(first[i]) - baseline[i]) <=
+                    scale * total.values[i] + 4 * 0x1p-24 * std::fabs(double(baseline[i])),
+                name + " Default within its reordering bound of Baseline at " + std::to_string(i));
+        same(CudaJitKernel::compile(strict_sums(kernel.generated())).run(), baseline,
+             name + " Default with strict sums");
+      } else {
+        same(first, baseline, name + " Default against Baseline");
+      }
       same(kernel.run(), first, name + " Default repeat bits");
     }
     auto cases = edge_cases();
@@ -600,7 +593,7 @@ public:
       const auto reference = run_cuda_poisoned(
           CudaJitKernel::compile(unfused_kernel(c.root, genType::CUDA, optimize)),
           c.name + " CUDA unfused");
-      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
         if (mode != ScheduleMode::Baseline && (c.name == "min_specials" || c.name == "max_specials"))
           check(kernel.generated().plan.stages.size() == 1 &&
@@ -609,7 +602,15 @@ public:
         const auto name = c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
                           (optimize ? " optimized" : " unoptimized");
         same(run_cuda_poisoned(kernel, name), reference, name,
-             mode != ScheduleMode::Fast || c.exact_fast, c.nan_bits);
+             mode == ScheduleMode::Baseline || c.exact_fast, c.nan_bits);
+        // Without a row group, a plan's sums go back on the scalar schedule
+        // and it keeps the unfused kernel's bits.
+        const auto &stages = kernel.generated().plan.stages;
+        if (std::none_of(stages.begin(), stages.end(), [](const StagePlan &stage) {
+              return stage.schedule.kind == ScheduleKind::CudaTreeRow;
+            }))
+          same(run_cuda_poisoned(CudaJitKernel::compile(strict_sums(kernel.generated())), name + " strict sums"),
+               reference, name + " strict sums", true, c.nan_bits);
       }
     }
     // Exercise the prologue inside one-warp, multi-warp and split tree loops.
@@ -622,7 +623,7 @@ public:
           options(genType::CUDA, ScheduleMode::Baseline)), c.name + " CUDA Baseline");
       for (const auto &schedule : {tree_reduction_schedule(32), tree_reduction_schedule(64),
                                    tree_reduction_schedule(128, 4)}) {
-        auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Fast));
+        auto generated = generate(c.root, options(genType::CUDA, ScheduleMode::Default));
         const bool forced = force_test_schedule(generated, schedule) != 0;
         check(forced != unforced.count(c.name), c.name + " forced CUDA tree");
         if (!forced) continue;
@@ -636,7 +637,7 @@ public:
     auto large = input({4, 65536});
     // Squared dyadic values keep this long sum exact under either association.
     auto large_sum = sum(large * large, {1});
-    auto generated = generate(large_sum, options(genType::CUDA, ScheduleMode::Fast));
+    auto generated = generate(large_sum, options(genType::CUDA, ScheduleMode::Default));
     check(generated.plan.stages.size() == 1 && cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
           "automatic split keeps the prologue in its single stage");
     auto baseline = CudaJitKernel::compile(large_sum,

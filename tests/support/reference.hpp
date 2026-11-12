@@ -144,7 +144,7 @@ inline float host_max(float acc, float value) {
   return acc > value ? acc : value;
 }
 
-// Default and Fast add a C or LLVM sum or mean of at least 32 terms over
+// Default adds a C or LLVM sum or mean of at least 32 terms over
 // trailing axes in 8 lanes, unless its terms call the math library, which the
 // cases that call it cover with their tolerance. Written out rather than read
 // from the planner, so tests compare two answers. host_reduce adds that way

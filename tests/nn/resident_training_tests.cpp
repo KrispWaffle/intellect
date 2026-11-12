@@ -143,9 +143,9 @@ void embedding_training() {
 
 void scheduled_training(ScheduleMode schedule, bool adam) {
   // Both the scalar loss and each broadcast parameter gradient reduce at least
-  // 32 terms, so CUDA Fast exercises tree reductions in forward and backward
-  // work. CPU Default and Fast split the loss's sum; the gradients sum over
-  // rows, not trailing axes, so they stay sequential.
+  // 32 terms, so CUDA Default exercises tree reductions in forward and backward
+  // work. CPU Default splits the loss's sum; the gradients sum over rows, not
+  // trailing axes, so they stay sequential.
   constexpr int rows = 33, columns = 65;
   auto x = zeros({rows, columns}), target = zeros({rows, columns});
   auto p = zeros({columns}), q = zeros({columns});
@@ -170,19 +170,27 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   selected.graph.emplace();
   selected.graph->schedule = schedule;
   auto baseline = options;
-  baseline.graph.reset();
+  baseline.graph.emplace();
+  baseline.graph->schedule = ScheduleMode::Baseline;
   auto expected = reference->compile(reference_loss, baseline);
   auto actual = nn::compile_resident(*optimizer, loss, selected);
-  const bool reassociates = cuda ? schedule == ScheduleMode::Fast : schedule != ScheduleMode::Baseline;
-  const float tolerance = reassociates ? 2e-5f : 0;
+  // The loss is a mean of 2,145 squares and stays below 0.105, so two orders
+  // of its sum differ by at most 2 n u of it, 2.7e-5 (u = 2^-24).
+  const float loss_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-5f;
+  // Each gradient sums 33 terms of both signs and stays above 1.5e-3 through
+  // the five steps here, so another order moves it by a fraction r of at
+  // most 1.2e-5 (2 n u of the sum of magnitudes). An Adam step then moves a
+  // parameter by about 2 r lr, 1.2e-6 over the five steps, and an SGD step
+  // by far less; 3e-6 leaves room for the parameters' own drift.
+  const float state_tolerance = schedule == ScheduleMode::Baseline ? 0 : 3e-6f;
   const auto initial = copy(p);
   for (int step = 0; step < 4; ++step) {
     x->values()[0] = 0.125f * static_cast<float>(step + 1);
-    check(same(actual(), expected(), tolerance), "scheduled training loss matches Baseline");
+    check(same(actual(), expected(), loss_tolerance), "scheduled training loss matches Baseline");
     compare(p->values(), initial, "scheduled state remains resident");
   }
   actual.download_state();
-  compare(p->values(), q->values(), "scheduled optimizer updates match Baseline", tolerance);
+  compare(p->values(), q->values(), "scheduled optimizer updates match Baseline", state_tolerance);
   if (adam)
     check(static_cast<nn::Adam &>(*optimizer).steps() == 4, "scheduled Adam advances four steps");
   if (cuda && options.cuda.graphs) {
@@ -193,9 +201,9 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
   // moments when a previously compiled program is reused.
   p->values()[0] = q->values()[0] = -0.25f;
   actual.upload_state();
-  check(same(actual(), expected(), tolerance), "scheduled training resumes checkpoint");
+  check(same(actual(), expected(), loss_tolerance), "scheduled training resumes checkpoint");
   actual.download_state();
-  compare(p->values(), q->values(), "scheduled checkpoint update parity", tolerance);
+  compare(p->values(), q->values(), "scheduled checkpoint update parity", state_tolerance);
 }
 
 // Each step call draws a new dropout mask that its loss and gradient share,
@@ -204,7 +212,7 @@ void scheduled_training(ScheduleMode schedule, bool adam) {
 void dropout_masks() {
   constexpr int count = 64 * 64;
   std::vector<std::vector<float>> first;
-  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool resident : {false, true}) {
       const std::string what = std::string(resident ? "resident" : "host") + " dropout, schedule " +
                                std::to_string(static_cast<int>(schedule));
@@ -482,10 +490,8 @@ int main(int argc, char **argv) {
     }
     parity(false);
     parity(true);
-    for (auto schedule : {ScheduleMode::Default, ScheduleMode::Fast}) {
-      scheduled_training(schedule, false);
-      scheduled_training(schedule, true);
-    }
+    scheduled_training(ScheduleMode::Default, false);
+    scheduled_training(ScheduleMode::Default, true);
     embedding_training();
     dropout_masks();
     checkpoints_and_lease();

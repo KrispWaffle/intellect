@@ -159,7 +159,7 @@ void scheduled_forests() {
   auto rows = mean(x, {1}, true);
   auto denominator = sqrt(rows + tensor(0.25f));
   TensorList roots{rows, denominator, x / denominator, denominator};
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     GenerateOptions selected;
     selected.schedule = mode;
     auto plan = plan_program(roots, selected);
@@ -183,26 +183,24 @@ void scheduled_forests() {
     for (const auto &stage : device.stages)
       for (const auto &local : stage.kernel.plan.stages)
         trees += groups_steps(local.schedule);
-    check(trees == (mode == ScheduleMode::Fast ? 1u : 0u),
-          "shared CUDA program selects tree sums only in Fast");
+    check(trees == (mode == ScheduleMode::Default ? 1u : 0u),
+          "shared CUDA program selects tree sums only in Default");
     check(count_op(device, Op::REDUCE) == 1, "scheduled CUDA shared reduction is not duplicated");
   }
 
   // A returned matmul cannot disappear into a separately requested epilogue.
   auto w = tensor({65, 1}, std::vector<float>(65, 0.5f));
   auto product = matmul(x, w), shifted = product + tensor(0.25f);
-  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-    GenerateOptions selected;
-    selected.schedule = mode;
-    auto pinned = plan_program({product, shifted, shifted}, selected);
-    check(count_op(pinned, Op::MATMUL) == 1, "requested matmul remains shared");
-    compare({product, shifted, shifted}, selected, "requested matmul and epilogue");
-    auto fused = plan_program({shifted}, selected);
-    check(fused.stages.size() == 1 &&
-              fused.stages[0].kernel.plan.stages[0].compute->op == Op::MATMUL,
-          "unshared matmul bias uses selected fusion policy");
-    compare({shifted}, selected, "fused program matmul bias");
-  }
+  GenerateOptions selected;
+  selected.schedule = ScheduleMode::Default;
+  auto pinned = plan_program({product, shifted, shifted}, selected);
+  check(count_op(pinned, Op::MATMUL) == 1, "requested matmul remains shared");
+  compare({product, shifted, shifted}, selected, "requested matmul and epilogue");
+  auto fused = plan_program({shifted}, selected);
+  check(fused.stages.size() == 1 &&
+            fused.stages[0].kernel.plan.stages[0].compute->op == Op::MATMUL,
+        "unshared matmul bias uses selected fusion policy");
+  compare({shifted}, selected, "fused program matmul bias");
 }
 
 void training_forest() {

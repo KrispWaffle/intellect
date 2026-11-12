@@ -3,20 +3,20 @@
 This guide covers stage plans, matmul and reduction epilogue fusion, strict
 16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, the
 [loop transformations](#loop-transformations) behind the CPU schedules, and the explicit CUDA reduction
-schedules added in roadmap step 5, device residency and verified scratch
+schedule added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
-reductions. Everything except CUDA tree sum/mean and
-[CPU split sums](#cpu-split-sums) keeps the strict float32 contract described
-in [CUDA execution](cuda.md#stages-and-numerical-behavior).
+reductions. Everything except the sums and means that `Default`
+[reorders](#graph-optimization-versus-schedules) keeps the strict float32
+contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 `Default` gives C and LLVM matmuls [output blocks](#cpu-matmul-selection) of
 4 to 32 lanes, by shape rules calibrated on one machine, splits C and LLVM sums of 32 or more terms over
 trailing axes, and computes neighboring outputs of other C and LLVM sums of a
 broadcast product in [output lanes](#cpu-output-lanes). Every schedule splits
 large C stages across [CPU threads](#cpu-threads). The lanes of a CPU block run
 fused matmul epilogues. The 32x32 tiled CUDA reduction remains explicit only.
-On CUDA, `Default` also selects exact min/max tree reductions, a staging block
-for strict sum/mean with one output and small scalar blocks for other strict
-sum/mean; only the opt-in `Fast` mode selects reassociated tree sums.
+On CUDA, `Default` also selects [tree reductions](#cuda-tree-reductions),
+exact for min/max and reassociating for sum and mean, and 32-thread blocks for
+the sums and means that keep the scalar path.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls upload the inputs whose bytes changed and
@@ -25,7 +25,7 @@ not change that host behavior.
 
 FMA, Tensor Cores and matmul tile sizes other than 16x16x16 and 64x64x16 are
 outside this work. Reassociated reductions exist only as CUDA tree sum/mean stages, the sums
-of `Fast` row groups and CPU split sums.
+of CUDA row groups, CPU split sums and WebGPU workgroup sums.
 
 ## Graph optimization versus schedules
 
@@ -47,7 +47,7 @@ modes are:
   whose results match the scalar form bit for bit. Its only fusion is the
   [reduction prologue](#reduction-prologues): a
   reduction evaluates its single-consumer elementwise input in its own loop.
-  It is the reference the other modes are compared with.
+  It is the reference `Default` is compared with.
 - `Default`, the default: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
   same-shape reduction epilogues. On C and LLVM, an eligible matmul output
@@ -57,29 +57,47 @@ modes are:
   ordinary 2D and batched matmuls and for 2D matmuls of at least 32 output rows
   and columns that read a transposed operand, gives large sums of products
   over other axes than the trailing ones, such as convolutions,
-  [output blocks](#cuda-output-blocks), and selects exact
-  tree reductions for min/max. A nonempty strict sum or mean with one output,
-  such as a loss, uses one 256-thread block whose other threads stage the terms
-  in shared memory while thread 0 adds them in order. Those with few outputs use
-  32-thread blocks on any reduction axis. On C and LLVM it
+  [output blocks](#cuda-output-blocks), reduces most reductions of 32 or more
+  terms as a [tree](#cuda-tree-reductions), and runs a sum or mean of few
+  outputs that keeps the scalar path in 32-thread blocks
+  ([launch selection](#cuda-reduction-launch-selection)). On C and LLVM it
   [splits sums and means](#cpu-split-sums) of 32 or more terms over trailing
-  axes, which round
-  differently from `Baseline`, and computes other sums and means with a part
+  axes, and computes other sums and means with a part
   of their operand broadcast along an output axis in
   [output lanes](#cpu-output-lanes), which keep `Baseline`'s order. Assembly
-  stays scalar. Other results match `Baseline` bit for bit.
-- `Fast`: `Default` plus CUDA tree sum/mean reductions, which also sum inside
-  [row groups](#cuda-row-groups). These reassociate
-  additions, so sums round differently from `Baseline`; the fold order is fixed,
-  so repeated calls agree bit for bit. Below 32 reduction terms, Fast keeps the
-  256-thread scalar path, including a `[64,16]` axis-1 sum and a one-output sum;
-  it does not inherit Default's scalar32 or staged launch for those shapes. On C,
-  LLVM and assembly it equals `Default`.
+  stays scalar.
 
-`sum_order(mode, backend)` states the one difference in results: whether the
-mode may combine a sum's terms in another order than the scalar loop on that
-backend. It is `SumOrder::Strict` under `Baseline` everywhere, under `Default`
-on CUDA, and always on assembly, and `SumOrder::Reordered` otherwise. A plan
+The two modes differ in results in one way, on every backend but assembly:
+`Default` may add the terms of a sum or mean in another order than the scalar
+loop, so those results may round differently from `Baseline`'s. A CUDA tree, a
+CUDA row group, a C or LLVM split sum and a WebGPU workgroup sum do. No other
+operation changes: min, max, matmuls, elementwise operations, random draws,
+gathers and scatters compute the bits `Baseline` computes from the same
+operands. Each reordered sum has one fixed order, so repeated calls agree bit
+for bit. `Baseline` is the only mode that keeps the scalar loop's bits
+everywhere.
+
+While no partial sum overflows, two orders of a float32 sum of n terms differ
+by at most `2 n u sum|x|`, with u = 2^-24 and `sum|x|` the sum of the terms'
+magnitudes. That is small against the magnitudes, but it can be many ulps of
+the result when terms cancel or n is large. In the
+[measurements](#cuda-reduction-launch-selection) below, a tree and
+`Baseline`'s sum differed by at most 0.205 of that bound, and a sum of
+1,048,575 terms by 1,423 ulps of its result. The measurements compared the two
+orders with each other, not with an exact sum.
+
+Neither order is the more accurate one for every input, and an order can
+overflow where the other does not. Over 32 terms that start
+`FLT_MAX, FLT_MAX, -FLT_MAX` and are otherwise 0, `Baseline` gives infinity and
+a C split sum `FLT_MAX`; over terms that start `2^24, -2^24, 1`, `Baseline`
+gives 1 and the split sum 0. The sequential order has the larger worst-case
+bound, `(n - 1) u sum|x|` against about `(n / P + log2 P) u sum|x|` for P
+partials.
+
+`sum_order(mode, backend)` states the rule: whether the mode may combine a
+sum's terms in another order than the scalar loop on that backend. It is
+`SumOrder::Strict` under `Baseline` and always on assembly, and
+`SumOrder::Reordered` under `Default` on C, LLVM, CUDA and WebGPU. A plan
 from `plan_stages` reorders a sum only where it is `Reordered`; see
 [loop transformations](#loop-transformations).
 
@@ -149,7 +167,7 @@ row group, which evaluates its reductions itself), the destination buffer, the e
 sorted buffers it reads, its `StageSchedule` and a `reason`. A stage whose
 schedule has [loop transformations](#loop-transformations) prints them as its
 schedule, as in `schedule=split(0,64)+unroll(0,8)`. The reason says
-why a stage is scalar:
+why a stage has its schedule:
 
 | Reason | Meaning |
 |---|---|
@@ -175,8 +193,12 @@ why a stage is scalar:
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `CUDA output block` | a CUDA sum of a product in an [output block](#cuda-output-blocks): one or two `unroll`s |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
-| `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
-| `row group with tree sums` | a `Fast` CUDA row group |
+| `reassociated tree sum`, `exact tree min/max` | a CUDA [tree reduction](#cuda-tree-reductions): one to three `group`s |
+| `reduction below tree threshold` | a CUDA reduction of fewer than 32 terms, or with an empty output |
+| `strided reduction keeps coalesced scalar loads` | a CUDA reduction over other than trailing axes with more than 1,024 outputs, or such a WebGPU reduction |
+| `..., in 32-thread blocks` | either of the two above as a sum or mean in [32-thread blocks](#cuda-reduction-launch-selection): `local(0,32)` |
+| `scalar reduction of a fused producer` | a CUDA sum or mean that would take 32-thread blocks but evaluates a fused producer |
+| `row group with tree sums` | a [CUDA row group](#cuda-row-groups) |
 
 A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -261,16 +283,36 @@ auto code = generate_c(generated.plan, generated.kernel_name);
   iteration.
 
 Lanes never change a result: each output still adds its own terms in the scalar
-order. A `Group` adds a sum's or mean's terms in another order, as `Fast` row
+order. A `Group` adds a sum's or mean's terms in another order, as CUDA row
 groups do, and `reassociates(stage)` is true for exactly these schedules; a
 grouped min or max keeps the scalar result. That is the one rule on sum order:
 `validate_plan(plan, backend, SumOrder::Strict)` rejects a plan with such a
-stage, and `plan_stages` validates its plan under `sum_order(mode, backend)`.
+stage, and `plan_stages` validates its plan under `sum_order(mode, backend)`,
+which is `Strict` under `Baseline`.
 The default, `SumOrder::Reordered`, lets an explicit plan reorder any sum.
 
-`ScheduleKind` names the kernels that are still written by hand, in a renderer
-or the linearizer: the CUDA tiles, reduction layouts, row groups and scatters,
-and CPU scatters. A stage of one of those kinds takes no transformations.
+On CUDA these are transformations of a `Scalar` stage: output lanes
+(`Unroll`), tree reductions (`Group`), the matmul tiles whose edge divides M
+and N (`Local` and `Share`), and the 32-thread blocks of a sum or mean, which
+are `{Local, 0, 32}` on a reduction's nest: the scalar reduction with 32
+neighboring outputs to a block instead of 256
+([launch selection](#cuda-reduction-launch-selection)).
+
+`ScheduleKind` names what is not a transformation, and a stage of one of those
+kinds takes none:
+
+- `CudaMatmul`, the handwritten [matmul tile](#strict-tiled-matmul), which
+  runs the shapes whose M or N the tile does not divide, and `CudaReduction`,
+  the [32x32 reduction tile](#explicit-cuda-reduction-schedules). Both are
+  templates in the CUDA renderer.
+- `CudaTreeRow`, a [row group](#cuda-row-groups). It records a fusion
+  decision, which reductions and consumers share one stage, not a template for
+  one operation: the renderer writes the block for whatever the group holds,
+  and its sums fold as a `Group` of the block's threads does.
+- `CpuScatter` and `CudaScatter`, the [CPU](#cpu-scatters) and
+  [CUDA](#cuda-scatters) scatters. They stay separate lowerings by decision. A
+  scatter iterates over id positions by table slices, not over a loop nest of
+  its outputs, so the loop model is not extended to express it.
 
 ### Groups
 
@@ -336,8 +378,8 @@ auto code = generate_cuda(generated.plan, generated.kernel_name);
 
 M and N must be multiples of 16 times the lanes, and each block's tiles must
 fit 48 KiB of shared memory. A block need not be a tile: any run of the output
-that its operands' axes divide will do, such as two whole rows. `Default` and
-`Fast` write a matmul's tile this way where the tile divides M and N, and keep
+that its operands' axes divide will do, such as two whole rows. `Default`
+writes a matmul's tile this way where the tile divides M and N, and keeps
 the [handwritten tile](#strict-tiled-matmul) elsewhere.
 
 Where a thread's share of a tile is a whole number of elements, the copy is
@@ -433,7 +475,7 @@ columns past the edge. The programs and all passes are in
 
 ## Matmul epilogues
 
-`Default` and `Fast` evaluate the elementwise operations after a matmul in the
+`Default` evaluates the elementwise operations after a matmul in the
 matmul's stage, so `relu(matmul(x, w) + b)`, GELU, a leaky relu, a backward
 relu mask such as `matmul(dy, transpose(w)) * less(0, h)` and attention's
 `matmul(q, transpose(k)) / s + mask` each take one stage. The stage ends at the
@@ -497,23 +539,16 @@ indexing. For example, eligible `mean(centered * centered, {-1}, true)` and
 Each removes one launch and one full-size scratch buffer. Shared producers and
 returned program outputs stay materialized.
 
-On CUDA, `Default` keeps strict sum/mean producers materialized when the reduction
-is a contiguous suffix with at least 256 terms and at most 4,096 outputs.
-Eligible producers fuse above 4,096 outputs, for shorter reductions and for
-strided reductions. The named constants `cuda_scalar_prologue_min_terms` and
-`cuda_scalar_prologue_output_cutoff` keep this decision separate from launch
-selection. The rule adopts the sweep's broad regions; tiny-output fusion wins
-and the unmeasured lengths between sampled shapes do not establish exact
-crossovers for arbitrary producer expressions.
-
-Materialized strict reductions can use scalar32. Fused strict prologues use the
-measured scalar256 path because scalar32 and the 32x32 tile require a
-materialized input. Raising scalar32's output limit therefore does not prevent
-profitable fusion. A reduction with one output uses staged4096 either way: its
-loader threads evaluate a fused producer per term. Exact min/max retains its previous tree and scalar fusion
-policy, including the separate 1,024-output scalar cutoff.
-CPU backends fuse without a cost guard, and `Fast` skips it except for the
-permute rule below.
+On CUDA, `Default` fuses every eligible producer of a sum or mean, apart from
+the permute and random-draw rules below. A long sum over trailing axes is a
+[tree](#cuda-tree-reductions), whose lanes evaluate the producer in parallel.
+A sum or mean that [launch selection](#cuda-reduction-launch-selection) would
+run in 32-thread blocks keeps 256-thread blocks when it evaluates a fused
+producer, because the 32-thread blocks were measured on stored operands only;
+its reason is `scalar reduction of a fused producer`. A min or max fuses its
+producer when it is a tree, and on the scalar path above 1,024 outputs
+(`cuda_minmax_scalar_prologue_output_cutoff`). CPU backends fuse without a
+cost guard.
 
 Every backend stores a `pad` that a reduction reads more than once per
 element, because the reduction's operand has more elements than the pad, in a
@@ -554,10 +589,14 @@ and compute_120 compiles a scalar loop over such a draw, at trip counts such as
 
 `Baseline` gives every CUDA reduction one thread per output, fused or not, so
 fusion moves the producer's work from a parallel stage into those threads'
-loops. Like `Default`'s sums, it keeps a producer of 256 or more terms per
+loops. It keeps a producer of 256 or more terms per
 output materialized when the reduction is a contiguous suffix with at most
-4,096 outputs; a sum over other axes fuses at any output count, so no schedule
-stores a convolution's products. Each sample below compares the Baseline plan with and without the
+4,096 outputs (`cuda_scalar_prologue_min_terms`,
+`cuda_scalar_prologue_output_cutoff`); a reduction over other axes fuses at
+any output count, so no schedule stores a convolution's products. The rule
+adopts the broad regions of a sweep; the unmeasured lengths between sampled
+shapes do not establish exact crossovers for arbitrary producer expressions.
+Each sample below compares the Baseline plan with and without the
 stored producer on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release):
 
 | Reduction | Fused ms | Stored ms |
@@ -585,22 +624,26 @@ Reduction and matmul boundaries remain separate. A `reshape` or `permute` of the
 producer joins the prologue as an index remap. On CUDA, a reduction without a
 tree schedule gives neighboring outputs to neighboring threads, so it copies a
 `permute` that would spread their loads further apart than reading the
-reduction's input directly. For example, `Baseline` and `Default` copy the
-transpose in `sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`. If
+reduction's input directly. For example, `Baseline` copies the
+transpose in `sum(transpose(d * d), {0})` with `d` of shape `[256,16384]`,
+which `Default` fuses into a tree of 256 outputs, and `Default` copies it with
+`d` of shape `[16384,256]`, whose 16,384 outputs keep the scalar path. If
 the input is a reduction epilogue, only its elementwise suffix moves into the
 consuming loop; the earlier reduction stays materialized. A matmul epilogue that
 ends at the reduction's input keeps priority over the prologue. Prologues
 compose with reduction epilogues, CPU output lanes and CUDA tree/split
-schedules; CUDA reduction-block schedules require materialized inputs.
+schedules; the [32x32 CUDA reduction tile](#explicit-cuda-reduction-schedules)
+requires a materialized input.
 Every schedule preserves the rounded operations, and min/max retain their NaN
-and tie selection. `Baseline` and `Default` also keep the strict sum order,
-apart from [CPU split sums](#cpu-split-sums). Arithmetic NaNs follow the
+and tie selection. `Baseline` also keeps the strict sum order, and `Default`
+reorders sums and means as its
+[contract](#graph-optimization-versus-schedules) says. Arithmetic NaNs follow the
 existing [floating-point contract](operations.md#floating-point-behavior), which
 does not specify their payload bits.
 
 ## Reduction epilogues
 
-`Default` and `Fast` fuse a single-consumer chain of elementwise operations
+`Default` fuses a single-consumer chain of elementwise operations
 above a reduction while each operation retains the reduction's exact shape.
 Unary math and binary arithmetic/comparisons are supported; a binary side
 input must be a leaf or an existing materialized boundary. Fusion stops before
@@ -619,25 +662,26 @@ broadcast consumer, launch count stays the same and repeated row work is removed
 On CUDA a broadcast consumer such as `x / sqrt(mean(x, {-1}, true) + eps)` joins
 the reduction in a [row group](#cuda-row-groups) instead, when the row is 32 to
 4096 elements long.
-Scalar reductions, including the CUDA scalar32 and staged4096 layouts, and CUDA
+Scalar reductions, including CUDA's 32-thread blocks, and CUDA
 tree reductions support these epilogues. In a tree, only the final result lane
-evaluates the epilogue after all partials are combined; in staged4096, thread 0
-evaluates it after the last chunk. CPU output lanes evaluate it for each lane.
+evaluates the epilogue after all partials are combined. CPU output lanes
+evaluate it for each lane.
 The 32x32 tiled CUDA reduction remains unfused.
 
-Training can opt into these schedules through `CompileOptions::graph->schedule`
+Training selects a schedule through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
-`Default`; Fast explicitly permits reassociated CUDA sums/means in the loss,
-gradients and updates. See [resident training](resident-training.md) for an example.
+`Default`, whose reordered sums and means reach the loss, gradients and
+updates; `Baseline` keeps the scalar order. See
+[resident training](resident-training.md) for an example.
 
 ## CUDA row groups
 
-On CUDA, `Default` and `Fast` run a row computation such as layer
+On CUDA, `Default` runs a row computation such as layer
 normalization, softmax, log-softmax, `logsumexp` or the row part of a
 cross-entropy loss in one launch. A row group is a stage that evaluates its
-per-row reductions itself instead of reading them from buffers:
-`ScheduleKind::CudaRow` under `Default`, and `ScheduleKind::CudaTreeRow`, which
-reassociates its sums, under `Fast`. `row_group` in `compiler/schedule.hpp` decides
+per-row reductions itself instead of reading them from buffers. Its schedule
+kind is `ScheduleKind::CudaTreeRow`, whose sums and means fold across the
+row's block. `row_group` in `compiler/schedule.hpp` decides
 legality for selection, validation and rendering alike:
 
 - Every reduction in the group reduces the last axis of one operand shape
@@ -677,29 +721,50 @@ whose backward pass reuses the forward mean.
 A row stage launches one block per row with `reduction_chunk` threads, the next
 power of two at or above C from 32 to 256, and no dynamic shared memory. For
 each reduction in dependency order, all threads write its operand row to a
-static shared buffer. In a `CudaRow` stage, thread 0 then sums the row in index
-order with the scalar schedule's operations: sums and means start at +0 and add
-with `__fadd_rn`, and means divide by the count as a constant division. In a
-`CudaTreeRow` stage, each thread sums its strided columns from +0 and the block
+static shared buffer. For a sum or mean, each thread then adds its strided
+columns from +0 with `__fadd_rn`, and the block
 adds the partials in the [tree reduction](cuda.md#tree-reductions)'s fixed
 order, so sums and means round differently from `Baseline` and repeat bit for
-bit. In both kinds, min/max fold across the block as a tree reduction does:
+bit; a mean divides by the count as a constant division. Min/max fold across
+the block as a tree reduction does:
 every thread seeds with the first term, folds its strided columns while
 tracking the column of its selection, and the block combines the partials with
 the tree's exact rule, so the first NaN and the later of tied terms, signed
 zeros included, win as in the sequential fold. Per-row values are
 computed once per pass, before the column loop; each pass evaluates its
 operand again from the stage's inputs rather than keeping it in shared memory.
-`Default` results match `Baseline` bit for bit.
+A group's min and max match `Baseline` bit for bit.
 
 `kernel_analysis --cuda --size 256` reports these launch counts:
 
-| Case | Baseline | Default | Fast |
+| Case | Baseline | Default |
+|---|---:|---:|
+| norm | 5 | 1 |
+| attention | 8 | 3 |
+| attention_exp_log_softmax | 9 | 3 |
+| loss | 10 | 3 |
+
+Folding sums across the block is measured against a row group whose thread 0
+adds each row in index order, the strict row kind this one replaced. On an
+RTX 5070 (CUDA 12.8, Release, GPU events, medians of 7 samples, means of two
+passes that agree within 0.3%), with only the row groups of each `Default`
+plan switched between the two kinds, times in microseconds:
+
+| Case | Strict rows | Tree rows | Tree / strict |
 |---|---:|---:|---:|
-| norm | 5 | 1 | 1 |
-| attention | 8 | 3 | 3 |
-| attention_exp_log_softmax | 9 | 3 | 3 |
-| loss | 10 | 3 | 3 |
+| norm N=256 | 3.00 | 2.92 | 0.97 |
+| norm N=512 | 7.99 | 5.55 | 0.70 |
+| attention N=256 | 38.97 | 38.93 | 1.00 |
+| attention N=512 | 94.38 | 93.32 | 0.99 |
+| attention N=512, 8 heads | 129.78 | 121.43 | 0.94 |
+| loss N=256 | 6.86 | 6.75 | 0.98 |
+| loss N=512 | 13.41 | 10.99 | 0.82 |
+
+No graph ran slower with tree rows, and no output element moved further from
+`Baseline`'s than 3.9e-07 of the output's largest magnitude. The attention
+times are mostly its matmuls. The program and both passes are in
+[benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums)
+(`row_groups.cpp`).
 
 The cross-entropy loss sums each row's selected log-probability first, so its
 row group writes `[N,1]` and the batch sum that follows adds N terms, not N x C.
@@ -711,13 +776,10 @@ on an RTX 3060 Ti (CUDA 12.9, GCC Release) with
 `kernel_analysis --cuda --case loss --size 512`, three alternating runs of 100
 samples, device-resident GPU medians in ms:
 
-| Loss, N=512 | Baseline | Default | Fast |
-|---|---:|---:|---:|
-| one sum over N x C terms | 2.024 | 1.903 | 0.017 |
-| row sums, then N terms | 0.266 | 0.028 | 0.020 |
-
-Fast is 0.003 ms slower because its row stage now evaluates three reductions
-per row instead of two.
+| Loss, N=512 | Baseline |
+|---|---:|
+| one sum over N x C terms | 2.024 |
+| row sums, then N terms | 0.266 |
 
 Each row also adds a check that is +0, or NaN when its label names no class.
 A gather of a zero table computes it in one more launch. A per-row count of
@@ -725,15 +787,14 @@ matching classes took no launch but a second pass over the N x C terms in the
 row group, and cost more. Same setup, three alternating runs against the loss
 without a check:
 
-| Loss, N=512 | Baseline | Default | Fast |
-|---|---:|---:|---:|
-| no label check | 0.266 | 0.0266 | 0.0197 |
-| gather label check | 0.269 | 0.0290 | 0.0224 |
-| per-row match count (two runs) | 0.355 | 0.0317 | 0.0234 |
+| Loss, N=512 | Baseline |
+|---|---:|
+| no label check | 0.266 |
+| gather label check | 0.269 |
+| per-row match count (two runs) | 0.355 |
 
-An explicit plan may give a legal row group either row kind and set its
-`reduction_chunk` to any power of two from 32 to 256; its `compute` stays empty
-and other fields stay zero.
+An explicit plan may set a legal row group's `reduction_chunk` to any power of
+two from 32 to 256; its `compute` stays empty and other fields stay zero.
 `validate_plan` rejects a row schedule on any other backend, on a stage that is
 not a legal group or holds no unstored reduction, and the reverse: an unstored
 reduction inside a stage without a row schedule.
@@ -742,7 +803,7 @@ reduction inside a stage without a row schedule.
 
 A CUDA stage normally gives each output a thread, which loads both factors of
 every product itself. For a convolution, a sum of products over input channels
-and kernel taps, that is most of its time. `Default` and `Fast` therefore give
+and kernel taps, that is most of its time. `Default` therefore gives
 a CUDA sum or mean of a product over axes other than the trailing ones the
 [output block](webgpu.md#output-blocks) WebGPU takes, built from the same
 [transformations](#loop-transformations): each thread computes a block of
@@ -755,9 +816,10 @@ columns. Each output adds its terms in the scalar order, so results match
 The block is 8 lanes along the outer axis by 4 along the inner, each halved
 until it divides its axis, then the larger halved while the stage would run
 fewer than 2^14 threads. A CUDA stage takes it from 4 lanes in all, and only
-where it would otherwise keep one thread per output: contiguous sums keep
-their [reduction layouts](#cuda-reduction-launch-selection) and trees, and
-min and max stay scalar. A fused `pad` in the lanes rules a block out, as on
+where [launch selection](#cuda-reduction-launch-selection) would otherwise
+keep one thread per output in 256-thread blocks: sums over trailing axes,
+trees and 32-thread blocks keep their schedules, and min and max take no
+block. A fused `pad` in the lanes rules a block out, as on
 the CPU; `nn::conv2d` stores its padded input first.
 
 Measured on an RTX 5070 (CUDA 12.8), GPU events, medians of 7 samples with the
@@ -951,7 +1013,7 @@ builds and is now the slowest stage.
 
 ## CPU matmul selection
 
-`Default` and `Fast` give a C or LLVM matmul an output block: the
+`Default` gives a C or LLVM matmul an output block: the
 [transformation](#loop-transformations) `{Unroll, 0, lanes}`, which
 `unroll_flat(lanes)` builds. It computes `lanes` neighbors of the flat output
 side by side, each in its own accumulator, adding its products in ascending K
@@ -1194,7 +1256,7 @@ thresholds and still undergo schedule validation.
 
 A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
-`Default` and `Fast` therefore give a C or LLVM sum or mean stage of 32 or more
+`Default` therefore gives a C or LLVM sum or mean stage of 32 or more
 terms over a run of trailing axes, such as a row sum, the
 [transformation](#loop-transformations) `{TransformKind::Group, 1, 8}`, which
 adds the terms into 8 partial sums and combines them in the fixed order given
@@ -1302,7 +1364,7 @@ with it here.
 A sum of products often has a factor that is the same for every output along
 one axis. A convolution's window of the input is the same for every output
 channel, and in `sum(a * b, {2})` of `[B,M,K,1]` and `[B,1,K,N]`, `a` is the
-same for every column. `Default` and `Fast` give such a C or LLVM sum or mean
+same for every column. `Default` gives such a C or LLVM sum or mean
 an [`Unroll`](#loop-transformations) along one output axis: one step loop
 computes 8 neighboring outputs, or lanes, along that axis where 8 divides it,
 and else 4. Each lane keeps its own accumulator, starts from
@@ -1750,94 +1812,170 @@ median moved by 2x between sessions, so they show no measurable difference.
 
 ## CUDA reduction launch selection
 
-CUDA `Default` selects a `CudaReduction` layout for strict sum and mean with
-nonempty outputs and nonempty reduction domains. A reduction with one output,
-such as a loss, gets staged4096 (`output_block = 1`, `reduction_chunk = 4096`)
-at every term count and axis layout, with a materialized or fused producer.
-Others with materialized inputs get 32-thread scalar blocks up to an output
-limit that depends on the reduction's layout and term count.
+Under `Default`, `select_reduction` in `src/compiler/schedule.cpp` gives each
+CUDA reduction one of three launches. `Baseline` keeps one thread per output
+in 256-thread blocks.
 
-| Reduction | Maximum outputs for scalar32 |
-|---|---:|
-| Contiguous suffix, at least 64 terms | 65,536 |
-| Strided, at least 64 terms | 4,096 |
-| Fewer than 64 terms, any axis layout | 1,024 |
+| Reduction | Launch |
+|---|---|
+| A nonempty output and 32 or more terms, over trailing axes or with at most 1,024 outputs | a [tree](#cuda-tree-reductions): `reassociated tree sum` for a sum or mean, `exact tree min/max` for a min or max |
+| Any other sum or mean with a nonempty output and domain, at most 4,096 outputs, and an output count that 32 divides | the scalar path in 32-thread blocks, `local(0,32)` |
+| Everything else | the scalar path in 256-thread blocks |
 
-Contiguous reductions have adjacent reduction axes and only singleton dimensions
-after the last axis. Prefix, middle and nonadjacent axes use the strided rule
-otherwise. Larger outputs retain 256-thread scalar blocks. Empty outputs emit
-no launch, and empty domains retain scalar constant lowering.
+"Over trailing axes" means adjacent reduction axes followed only by
+dimensions of 1. Empty outputs emit no launch, and empty domains keep the
+scalar constant lowering.
 
-The named constants in `src/compiler/schedule.cpp` come from perf scout's 2026-10-29
-sweep on lyrica at `d6b268b`. The contiguous limit of 65,536 is a **LOWER BOUND**
-on the crossover, the edge of the tested range, not a measured crossover.
-32-thread blocks still won there. The 1,024 short-reduction limit remains
-conservative. `cuda_strided_tree_output_limit` also stays at 1,024; strided
-min-tree results became mixed beyond that, and Fast sum/mean trees were not
-measured. The 32x32 shared tile remains an explicit candidate.
+A tree starts with 32 lanes per output. The lanes double while
+`outputs * lanes * 2 <= 65536` and `lanes * 16 <= terms`, up to 1024; at 1024
+lanes, the blocks double up to 32 under the same two limits with
+`lanes * blocks` in place of `lanes`. A tree over other than trailing axes
+with 256 or more outputs keeps 32 lanes. The sizes aim for about 64K threads
+in flight with at least 8 terms per lane.
 
-The 32-thread variant changes launch geometry only. It uses the same scalar
-source, accumulation order and mean division, including fused reduction
-epilogues. Producer fusion is selected separately as described under
-[Reduction prologues](#reduction-prologues). `Baseline`, CPU schedules and the
-min/max and `Fast` tree selection policies keep their previous behavior.
+The 32-thread blocks are the [transformation](#loop-transformations)
+`{Local, 0, 32}` on the stage's nest: the same scalar code, accumulation order
+and mean division as the scalar path, fused epilogue included, with 32
+neighboring outputs to a block. They keep `Baseline`'s bits. `Local` needs
+whole blocks, hence the output count that 32 divides. A sum or mean that
+evaluates a [fused producer](#reduction-prologues) keeps 256-thread blocks,
+and so do min and max on the scalar path.
 
-The staged4096 variant changes the source, not the arithmetic. Warps 1 to 7
-load each chunk of 4,096 terms into one of two shared buffers while thread 0
-adds the previous chunk with `__fadd_rn`, from the same `+0` accumulator and in
-index order. Thread 0 then runs the same mean division and fused epilogue, so
-results equal `Baseline` bit for bit.
+A sum of a product that stays on the scalar path over other than trailing
+axes may take an [output block](#cuda-output-blocks) instead.
 
-Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC 19.44 Release) with
-`kernel_analysis --cuda --require --case loss --size N`, built at `main` `cb493f5`
-(before) and with staged4096 (after), 5 alternating processes per side and 100
-samples per process (200 below N=256). Values are device-resident GPU medians of
-the whole loss in ms, with the run range in parentheses:
+### Measurements behind the selection
 
-| Loss size (terms) | Before | staged4096 |
-|---|---:|---:|
-| N=512 (262,144) | 1.658 (1.654–1.659) | 0.621 (0.619–0.621) |
-| N=256 (65,536) | 0.423 (0.422–0.424) | 0.166 (0.165–0.167) |
-| N=128 (16,384) | 0.115 (0.115–0.116) | 0.053 (0.053–0.053) |
-| N=64 (4,096) | 0.038 (0.038–0.056) | 0.024 (0.023–0.026) |
-| N=32 (1,024) | 0.019 (0.019–0.020) | 0.015 (0.015–0.015) |
-| N=16 (256) | 0.026 (0.026–0.040) | 0.025 (0.024–0.026) |
-| N=8 (64) | 0.020 (0.020–0.021) | 0.020 (0.020–0.021) |
-| N=4 (16) | 0.020 (0.020–0.023) | 0.020 (0.020–0.020) |
-| N=2 (4) | 0.020 (0.020–0.025) | 0.020 (0.020–0.025) |
+Each rule replaced a strict layout that `Default` selected for sums and means:
+a 32-thread scalar block (scalar32 below), a one-output block whose thread 0
+added chunks of 4,096 staged terms in order (staged4096), and for other shapes
+the 256-thread scalar path. The measurements compare those layouts with the
+launches above on an RTX 5070 (CUDA 12.8, Release): GPU events, medians of 7
+samples after one warm-up with the variant order rotating, two passes of each
+program with the rounds fixed beforehand. Times are microseconds, the means of
+the two passes, which agree within 3.3% for the layouts and 5.8% for the lane
+counts. A strict layout had to match the 256-thread scalar path bit for bit; a
+tree had to repeat its own result bit for bit and stay within `2 n u sum|x|`
+of it. The programs, CSVs and `analyze.py`, which prints every row, are in
+[benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums).
+They need the deleted layouts, so they compile only at `d0403cb`.
 
-Before used scalar32 from 256 terms and a fused scalar256 thread below that.
-staged4096 was no slower beyond run-to-run spread at any measured size, so
-`Default` uses it at every term count; sums of 1 to 3 terms were not measured.
-The other `kernel_analysis` workloads have no one-output sum, and their times
-did not change. Thread 0's dependent `__fadd_rn` chain sets a floor: a separate
-add-chain microbenchmark measured about 4 cycles per add, about 0.40 ms for
-262,144 terms. The staged sum stage takes 0.607 ms at N=512; the remaining
-0.2 ms has not been profiled.
+**Trees against the strict layouts.** "Tree" is the tree the lane rule above
+selects; the 32x32 tile is the [explicit schedule](#explicit-cuda-reduction-schedules).
+
+| Sum | Outputs | Terms | 256-thread scalar | scalar32 | 32x32 tile | staged4096 | Tree |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `[1024,1024]`, axis 1 | 1,024 | 1,024 | 93.70 | 17.29 | 21.25 | 25.58 | 2.47 |
+| `[64,8192]`, axis 1 | 64 | 8,192 | 203.56 | 132.37 | 164.53 | 22.05 | 2.66 |
+| `[4096,256]`, axis 1 | 4,096 | 256 | 24.12 | 9.66 | 6.06 | 31.10 | 2.71 |
+| `[257,513]`, axis 1 | 257 | 513 | 15.23 | 5.22 | 11.54 | 4.13 | 1.60 |
+| `[1024,32]`, axis 1 | 1,024 | 32 | 3.72 | 1.22 | 1.26 | 3.86 | 1.21 |
+| `[4096,32]`, axis 1 | 4,096 | 32 | 3.73 | 1.91 | 1.33 | 13.05 | 1.38 |
+| `[16384,256]`, axis 1 | 16,384 | 256 | 47.24 | 32.87 | 11.98 | 121.80 | 8.12 |
+| `[65536,64]`, axis 1 | 65,536 | 64 | 36.09 | 34.71 | 12.04 | 233.00 | 15.46 |
+| `[131072,64]`, axis 1 | 131,072 | 64 | 65.67 | 64.62 | 22.70 | 468.20 | 30.05 |
+| `[8,8]`, all axes | 1 | 64 | 1.25 | 1.25 | 1.23 | 1.25 | 1.24 |
+| `[32,32]`, all axes | 1 | 1,024 | 7.08 | 7.06 | 10.36 | 3.65 | 1.28 |
+| `[512,512]`, all axes | 1 | 262,144 | 1,633.74 | 1,633.67 | 2,471.16 | 617.41 | 2.15 |
+| `[1023,1025]`, all axes | 1 | 1,048,575 | 6,984.37 | 6,763.40 | 13,877.95 | 2,521.26 | 3.15 |
+
+On one-output sums a tree ran level with staged4096 at 64 terms and then
+pulled away, to 3.15 against 2,521 at 1,048,575 terms. Below 32 terms, where
+no tree is selected, staged4096 and the 256-thread path ran within 2% of each
+other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
+0.74 of the time of the layout it replaced from 64 terms up, and ran within 3%
+of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
+the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
+terms and on the 64-term one-output sum, and lost elsewhere. So it stays an
+explicit schedule and a [search candidate](#schedule-search), and no mode
+selects it.
+
+The largest difference between a tree and the strict sum was 0.205 of the
+bound `2 n u sum|x|`. The 1,048,575-term sum differed by 1,423 ulps of its
+result, less than 0.001 of its bound: see the
+[mode contract](#graph-optimization-versus-schedules).
+
+**32-thread blocks against 256-thread blocks.** These are the sums that keep
+the scalar path. `Local(0, 32)` has scalar32's launch geometry and bits. One
+pass of `thread_blocks.cpp` measured the three side by side:
+
+| Sum | Outputs | Terms | 256-thread scalar | scalar32 | `Local(0, 32)` |
+|---|---:|---:|---:|---:|---:|
+| `[32,8]`, axis 1 | 32 | 8 | 1.21 | 1.22 | 1.21 |
+| `[1024,16]`, axis 1 | 1,024 | 16 | 1.54 | 1.23 | 1.23 |
+| `[1024,31]`, axis 1 | 1,024 | 31 | 1.63 | 1.22 | 1.22 |
+| `[4096,16]`, axis 1 | 4,096 | 16 | 1.54 | 1.24 | 1.23 |
+| `[4096,31]`, axis 1 | 4,096 | 31 | 1.62 | 1.21 | 1.21 |
+| `[256,2048]`, axis 0 | 2,048 | 256 | 4.46 | 3.76 | 3.82 |
+| `[64,4096]`, axis 0 | 4,096 | 64 | 1.71 | 1.36 | 1.25 |
+| `[256,4096]`, axis 0 | 4,096 | 256 | 4.57 | 4.09 | 4.17 |
+| `[1024,4096]`, axis 0 | 4,096 | 1,024 | 14.77 | 14.17 | 14.54 |
+| `[64,256,64]`, axis 1 | 4,096 | 256 | 4.21 | 3.11 | 3.01 |
+| `[256,8192]`, axis 0 | 8,192 | 256 | 4.92 | 4.65 | 4.74 |
+| `[65536,4]`, axis 1 | 65,536 | 4 | 1.21 | 1.80 | 1.77 |
+
+`Local(0, 32)` ran within 3% of scalar32, and 8% faster on `[64,4096]`. From
+1,024 to 4,096 outputs it took 0.71 to 0.98 of the 256-thread blocks' time,
+and in the two-pass sweep no sum of that size or smaller ran more than 1%
+slower in scalar32 than in 256-thread blocks. At 8,192 outputs the 32-thread
+blocks were 4% ahead, and at 65,536 outputs they lost on sums of 4 terms, so
+the limit is 4,096 outputs (`cuda_sum_block_output_limit`). Min and max were
+not measured in 32-thread blocks, nor were sums that evaluate a fused
+producer.
+
+**Trees over other than trailing axes.** There a tree's lanes read addresses
+a row apart, and the scalar path's threads read neighbors.
+
+| Sum over axis 0 | Outputs | Terms | 256-thread scalar | scalar32 | 32 lanes | 64 lanes | 256 lanes | Lane rule's tree |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `[1024,128]` | 128 | 1,024 | 14.26 | 12.31 | 3.79 | 3.34 | 3.28 | 3.28 |
+| `[4096,128]` | 128 | 4,096 | 53.14 | 47.25 | 12.66 | 10.21 | 10.17 | 10.13 |
+| `[1024,256]` | 256 | 1,024 | 14.40 | 12.34 | 3.81 | 5.94 | 5.82 | 5.85 |
+| `[4096,256]` | 256 | 4,096 | 54.58 | 47.29 | 12.71 | 21.62 | 20.84 | 20.84 |
+| `[1024,512]` | 512 | 1,024 | 14.44 | 12.36 | 6.77 | 10.62 | 10.95 | 11.09 |
+| `[1024,1024]` | 1,024 | 1,024 | 14.52 | 12.45 | 9.81 | 20.07 | 18.38 | 20.12 |
+| `[4096,1024]` | 1,024 | 4,096 | 54.92 | 48.07 | 36.70 | 80.98 | 76.22 | 82.04 |
+| `[256,4096]` | 4,096 | 256 | 4.58 | 4.09 | 9.99 | 16.82 | 18.87 | |
+
+"Lane rule's tree" is the tree the doubling rule alone selects. From 256
+outputs a 32-lane tree, whose block of 256 threads holds 8 outputs so that its
+warps read neighboring addresses, took 0.45 to 0.65 of that tree's time on
+sums of 1,024 and 4,096 terms; at 128 outputs and below the wider tree was
+level or ahead. So such a tree keeps 32 lanes from 256 outputs
+(`cuda_strided_narrow_tree_outputs`). At 1,024 outputs of 1,024 and 4,096
+terms the wider tree lost to scalar32 and the 32-lane tree won. Maxima behaved
+alike: 37.67 against 82.08 for 1,024 maxima of 4,096 terms. Past 1,024 outputs
+(`cuda_strided_tree_output_limit`) the scalar path won, as in the last row,
+and such a reduction keeps it. The sweep covered sums and maxima of 32 to
+4,096 terms at 32 to 1,024 outputs, over the trailing and the leading axis.
+
+Two of the 70 sums measured against the strict layouts are more than 5% slower
+under this selection than under the layout it replaced: 1,024 sums of 63 and
+of 64 terms over the leading axis take 1.45 as 32-lane trees, against 1.26 and
+1.25 in scalar32 and 1.69 and 1.70 in 256-thread blocks. From 128 terms the
+tree wins there, 1.99 against 2.15.
 
 ## Explicit CUDA reduction schedules
 
-The three layouts use `ScheduleKind::CudaReduction` with zero tile fields. They
-require a nonempty output and a positive reduction count. Chunk0 and chunk32
-require a materialized reduction input; staged4096 also accepts a fused
-producer. All four reduction kinds are supported. Chunk0 and staged4096 support
-same-shape reduction epilogues; chunk32 requires an unfused REDUCE stage.
+`ScheduleKind::CudaReduction` has one layout, the 32x32 tile:
+`output_block = 32`, `reduction_chunk = 32` and zero tile fields. No mode
+selects it; it is an explicit choice and a
+[search candidate](#schedule-search). It takes an unfused REDUCE stage of any
+of the four kinds with a nonempty output, a positive reduction count, a
+materialized input, and adjacent reduction axes followed only by dimensions of
+1. Prefix or middle reductions with a larger trailing product are not legal.
 
-| `output_block` | `reduction_chunk` | Legal input layout | Physical threads per block | Dynamic shared bytes | Execution |
-|---:|---:|---|---:|---:|---|
-| `32` | `0` | Any nonempty reduction, including nonadjacent axes | 32 | 0 | The same generated scalar code as `Scalar`, with a smaller CUDA thread block |
-| `32` | `32` | Adjacent reduction axes with trailing dimension product 1 | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
-| `1` | `4096` | Any nonempty reduction, including nonadjacent axes | 256 | 32768 | One block per output. Warps 1 to 7 load chunk c+1 into one of two 4,096-float buffers while thread 0 adds chunk c in index order, with one barrier per chunk |
+| `output_block` | `reduction_chunk` | Physical threads per block | Dynamic shared bytes | Execution |
+|---:|---:|---:|---:|---|
+| `32` | `32` | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
 
-The chunk32 condition includes suffix reductions and axis intervals followed
-only by size-1 dimensions. Prefix or middle reductions with a trailing product
-larger than 1 are not legal for chunk32. Each layout launches
-`ceil(output_numel / output_block)` blocks. For chunk32, all 256 physical threads
+It launches `ceil(output_numel / 32)` blocks. All 256 physical threads
 cooperate in loading; at most 32 owner threads perform the arithmetic. Each owner
 consumes valid terms in ascending order across chunks. Padding is never
-accumulated, and all threads reach both barriers. For staged4096, every thread
-reaches every chunk's barrier and only thread 0 adds. There is no parallel
-reduction tree, shuffle sum or cross-thread accumulation.
+accumulated, and all threads reach both barriers. There is no parallel
+reduction tree, shuffle sum or cross-thread accumulation, so the tile keeps
+`Baseline`'s bits. The [measurements](#measurements-behind-the-selection)
+compare it with trees.
 
 For a known suffix reduction, generate source and launch metadata together:
 
@@ -1862,10 +2000,11 @@ int main() {
 }
 ```
 
-Use `reduction_chunk = 0` for the smaller-block scalar variant, or
-`output_block = 1` with `reduction_chunk = 4096` for the staged variant. Do not edit
-`launches` by hand. `generate_cuda` rejects illegal layouts and noncanonical
-fields. To execute, pass the regenerated `GeneratedKernel` to
+Do not edit `launches` by hand. `generate_cuda` rejects illegal layouts,
+other block and chunk values, and noncanonical fields. For the scalar path in
+32-thread blocks, set the stage's `transforms` to
+`{{TransformKind::Local, 0, 32}}` instead, on any reduction whose output count
+32 divides. To execute, pass the regenerated `GeneratedKernel` to
 `CudaJitKernel::compile`; the runtime requires its plan for `CudaReduction` and
 checks launch geometry against it. Empty-domain sums/means retain their scalar
 constant lowering. An empty min/max reduction domain remains an error.
@@ -1875,9 +2014,10 @@ constant lowering. An empty min/max reduction domain remains an error.
 A CUDA reduction whose nest has [`Group` axes](#groups) is a tree: it spreads
 each output's terms over 32 to 1024 lanes, folds them with warp shuffles, and
 can split a wide output across up to 32 blocks. The
-[CUDA guide](cuda.md#tree-reductions) has the groups, launch geometry, numerics
-and automatic policy. `Default` selects it for min/max, whose
-result stays bit-identical; `Fast` also selects it for sum and mean. Request it
+[CUDA guide](cuda.md#tree-reductions) has the groups, launch geometry and
+numerics, and [launch selection](#cuda-reduction-launch-selection) the
+automatic policy and its measurements. `Default` selects it for every kind: a
+min or max keeps `Baseline`'s bits, and a sum or mean reassociates. Request it
 explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
@@ -1889,27 +2029,6 @@ auto code = generate_cuda(generated.plan, generated.kernel_name);
 generated.source = std::move(code.source);
 generated.launches = std::move(code.launches);
 ```
-
-`kernel_analysis --cuda` reports a `fast` variant next to `baseline`, `default`
-and `default-reuse`; see [kernel analysis](kernel-analysis.md).
-
-Measured on an RTX 5070 (driver 610.88, CUDA 13.3, MSVC Release) with
-`kernel_analysis --cuda --size 512`, 100 interleaved samples, before
-[row groups](#cuda-row-groups) replaced these Default and Fast plans. Values are
-device-resident GPU execution medians in ms:
-
-| Case | Baseline | Default | Fast |
-|---|---:|---:|---:|
-| loss | 1.766 | 1.723 | 0.057 |
-| norm | 0.115 | 0.115 | 0.027 |
-| attention_exp_log_softmax | 0.431 | 0.297 | 0.252 |
-
-Per stage, the loss's full sum over 512x512 terms fell from 1.640 ms on one
-thread to 0.008 ms as a 32-block split of 1024 lanes. Row max over 512 terms fell
-from 0.050 to 0.004 ms in Default, and row sums and means from about 0.050 to
-0.007–0.010 ms in Fast. At N=256 the loss went from 0.483 to 0.058 ms. The
-short tree stages have p95 times near 0.03–0.04 ms, so compare medians.
-Attention's Default gain over Baseline also includes its existing matmul tiles.
 
 ## Bounded opt-in tuning
 
@@ -2064,8 +2183,13 @@ diagnostics, not as a representative benchmark capture.
 
 `search_schedule` measures a kernel's plan against other schedules for its
 stages and returns the fastest one it found. It runs on the CPU (C and LLVM)
-and on CUDA, takes a time budget, and stores what it selects on disk. Results
-do not change: every plan it tries computes the requested kernel's bits.
+and on CUDA, takes a time budget, and stores what it selects on disk. What a
+selected plan may compute follows the mode the kernel was planned under,
+which `GeneratedKernel::schedule` records: a `Baseline` kernel keeps every
+bit, and a `Default` kernel may come back with its sums and means added in
+another order, within the [bound below](#search-checks-and-timing). `generate`
+sets the field; a `GeneratedKernel` built by hand has `Baseline` there until
+it is set.
 
 ```cpp
 GenerateOptions options{Backend::C};
@@ -2092,29 +2216,35 @@ intellect examples/basics/schedule_search.cpp
 
 The search starts from the plan it is given. It keeps that plan's stages, the
 fusion among them and the buffers, and changes only each stage's
-`StageSchedule`. To search from fused stages, generate with
-`ScheduleMode::Default`; to give the search the most room, generate with
-`ScheduleMode::Baseline`, where every stage is scalar.
+`StageSchedule`. To search from fused stages and let sums and means reorder,
+generate with `ScheduleMode::Default`; to keep every bit, generate with
+`ScheduleMode::Baseline`, where every stage starts scalar.
 
 ### Candidates
 
-`schedule_candidates(plan, stage, backend)` lists the schedules one stage may
-take while the others keep theirs: the stage's own schedule first, then every
-entry of the table below that `validate_plan` accepts in that plan. It needs no
-compiler or device.
+`schedule_candidates(plan, stage, backend, sums)` lists the schedules one
+stage may take while the others keep theirs: the stage's own schedule first,
+then every entry of the table below that `validate_plan` accepts in that plan.
+It needs no compiler or device. `sums` is a `SumOrder`, `Strict` when omitted;
+the search passes `sum_order` of the requested kernel's mode and backend.
 
 | Stage | C and LLVM | CUDA |
 |---|---|---|
 | Matmul | scalar, output block of 4, 8, 16 or 32 lanes | scalar, 16x16x16 tile, 64x64x16 tile |
-| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides | scalar, the scalar32, tile32 and staged4096 layouts, and for min and max trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
+| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides, a [split sum](#cpu-split-sums) of 8 partials | scalar, the [32x32 tile](#explicit-cuda-reduction-schedules), 32-thread blocks (`Local(0, 32)`), and trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
 | Scatter | scalar, by id position | scalar, by table row |
 | Row group | | 32, 64, 128 or 256 threads per block |
 
-No candidate reassociates. A stage whose own schedule does, namely a
-[CPU split sum](#cpu-split-sums), a CUDA tree sum or mean, or a tree row
-group, has no other candidate and keeps its schedule; `reassociates(stage)`
-tells. Assembly stages have only the scatter candidates, and WGSL stages none,
-so a WGSL kernel comes back unchanged.
+Under `SumOrder::Strict`, which a `Baseline` kernel gets, no candidate
+reassociates: the split sum and the trees of a sum or mean are left out, and a
+stage whose own schedule reassociates has no other candidate;
+`reassociates(stage)` tells which those are. Trees stay candidates of a min or
+max, whose result they keep. Under `SumOrder::Reordered`, which a `Default`
+kernel gets on C, LLVM and CUDA, the list holds every row: a strict sum may
+become a tree or a split sum, a tree may take another size, a row group
+another thread count, and a stage whose own schedule reassociates may go back
+to a strict one. Assembly stages have only the scatter candidates, and WGSL
+stages none, so a WGSL kernel comes back unchanged.
 
 ### Search, checks and timing
 
@@ -2128,12 +2258,26 @@ were slower so far, at the cost of more trials per stage.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
-different value each time. A plan is rejected when any output element differs
-from the requested kernel's in any bit (two NaNs compare equal), which also
-catches an element it did not write. A plan that fails to render or compile is
-rejected too. Rejected plans are counted in `ScheduleSearch::rejected` and never
-selected. The requested kernel must pass the same two runs, or the search
-throws.
+different value each time. What it must compute depends on whether it adds a
+sum in another order than the requested plan:
+
+- A plan that keeps every sum's order is rejected when any output element
+  differs from the requested kernel's in any bit (two NaNs compare equal).
+  Every candidate of a `Baseline` kernel is such a plan.
+- A plan with a stage whose schedule differs from the requested one, where
+  either schedule reassociates, is accepted when every element is within
+  `2 n u` of the requested kernel's, relative to the larger of that element's
+  magnitude and the largest finite magnitude in the requested output. n is the
+  most terms such a stage adds (`reordered_terms`: a reduction's count, or a
+  row group's columns) and u is 2^-24. That is the rounding bound of two
+  orders of a sum of terms of one sign. A plan whose sums cancel can round
+  further apart and is then rejected, which keeps the requested schedule.
+
+Either way the two runs must give the same bits, which catches an element the
+plan did not write: it holds another fill value in the second run. A plan that
+fails to render or compile is rejected too. Rejected plans are counted in
+`ScheduleSearch::rejected` and never selected. The requested kernel must pass
+the same two runs, or the search throws.
 
 A batch is timed in three rounds, each visiting the plans in rotated order. A
 sample repeats a run until the fastest plan's sample lasts about 2 ms, and a
@@ -2162,7 +2306,7 @@ search for the same workload on the same device applies the record without
 compiling or running anything and reports `cache_hit`. The key covers:
 
 - the requested kernel's source, which holds every shape, constant, stage and
-  requested schedule, and its backend
+  requested schedule, its backend, and the sum order of its mode
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
   the architecture), the thread count and the JIT compiler's path, size and
   modification time
@@ -2203,7 +2347,9 @@ Where `Default` already picks the schedule the search finds (C and LLVM matmul
 returned the requested kernel. The two LLVM `Default` rows are shapes where
 the fixed [block table](#cpu-matmul-selection) picks a block that is slower
 than another schedule on this machine. A search of one matmul stage took 0.02
-to 1.8 s, most of it running the scalar candidate.
+to 1.8 s, most of it running the scalar candidate. No row's search had a
+reordering candidate: the `Default` rows are matmuls, and a `Baseline` kernel
+has none.
 
 ### Limits
 
@@ -2211,8 +2357,12 @@ to 1.8 s, most of it running the scalar candidate.
   resident training steps are not searched.
 - Partition and fusion are fixed by the requested plan; the search does not
   compare `Baseline` stages with `Default` stages.
-- Candidates that reassociate are never tried, so the search does not choose
-  between a strict and a split or tree sum.
+- A `Baseline` kernel's search never tries a candidate that reassociates, so
+  it does not choose between a strict and a split or tree sum. Generate with
+  `Default` for that.
+- The tolerance of a reordering candidate assumes sums that do not cancel. A
+  kernel whose sums cancel on the search's input values keeps its requested
+  schedules for those stages.
 - Times come from the input values present at the search. A kernel whose cost
   depends on its values, such as a scatter, may be measured on unrepresentative
   ones.
@@ -2277,22 +2427,25 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --outpu
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
 ```
 
-- `--schedule baseline|default|tile16|scalar-reduction|scalar32-reduction|staged32-reduction|all|reductions|LIST`
+- `--schedule baseline|default|tile16|scalar-reduction|staged32-reduction|all|reductions|LIST`
   defaults to `baseline`, so an unqualified run measures the scalar schedule.
   `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
-  `all` still means only `baseline,default,tile16`; use `reductions` for
-  `default,scalar-reduction,scalar32-reduction,staged32-reduction`.
+  `all` means `baseline,default,tile16`; use `reductions` for
+  `default,scalar-reduction,staged32-reduction`.
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false`; `reuse` is the API default.
 - `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
   plan and forces 16x16x16 on every legal matmul stage. Illegal stages stay
   scalar and their reason gains `; tile16 not legal: ...`.
-- `scalar-reduction`, `scalar32-reduction` and `staged32-reduction` start from
-  `Default`, leaving partitioning and matmul choices unchanged. They force
-  scalar256, chunk0 or chunk32 respectively. Scalar256 also supports fused
-  prologues and empty domains. When chunk32 is unsupported, it retains an existing
-  `Default` min/max tree. Other unsupported chunk0/chunk32 stages use scalar256.
-  Each fallback records a `<policy> not legal: ...` reason. An unexpected renderer
+- `scalar-reduction` and `staged32-reduction` start from
+  `Default`, leaving partitioning and matmul choices unchanged.
+  `scalar-reduction` forces every REDUCE stage to the 256-thread scalar path,
+  which supports every shape, fused prologues and empty domains.
+  `staged32-reduction` forces every legal REDUCE stage to the
+  [32x32 tile](#explicit-cuda-reduction-schedules): an unfused reduction over
+  trailing axes with a nonempty output and domain. Any other stage keeps its
+  `Default` schedule, and its reason gains `; staged32-reduction not legal: ...`.
+  An unexpected renderer
   rejection fails the benchmark instead of silently relabelling a fallback.
 - The representative suite has 40 workloads: the earlier 33 elementwise,
   broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
@@ -2304,15 +2457,19 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
   `--suite smoke` runs the first 8 workloads and `--case NAME` selects one.
 - Each schedule compiles and takes one checked first call. Warmups and samples
   then rotate, so sample i runs schedule (i+p) mod S at position p. Outputs are
-  NaN-poisoned before every call and checked bitwise outside timing.
+  NaN-poisoned before every call and checked outside timing against the strict
+  host reference: bit for bit, or, for a variant whose plan reorders a sum,
+  within `2 n u` of the larger of the element and the output's largest
+  magnitude, with n the most terms of a reordered sum and u = 2^-24.
 - Every variant asserts that each nonempty stage maps to a launch with the same
   destination, reads, kind and tile, so a tile label cannot hide a scalar
   fallback.
 - Timed rows keep graph optimization on. `--verify-corpus` adds untimed checks
   of every numeric test case for each schedule, both optimize settings and
   both modes.
-- `--self-test` needs no GPU. It checks the matmul reference bitwise and the
-  selection, legality and canonical geometry of all five policies.
+- `--self-test` needs no GPU. It checks the matmul reference bitwise, the
+  reordered-sum check with cases it must reject, and the selection, legality
+  and canonical geometry of all five policies.
 
 Without CUDA the benchmark exits 77, or 1 with `--require`. Run it with no
 other GPU or build work active.
@@ -2476,12 +2633,18 @@ The benchmark writes `results/` inside the capture directory with
   `output_block` and `reduction_chunk` to stages and launches, and
   `reduction_stages` counts to plans, summary and corpus rows. It retains the
   existing tiling, fusion and pairing records.
-- Version 4 is the current CUDA format. A fused stage's `stage_schedules` suffix
-  is `+epilogue` instead of `+bias`, and a fused matmul stage's value may be any
-  [matmul epilogue](#matmul-epilogues) operation. CPU results use their
+- Version 4 has `+epilogue` instead of `+bias` as a fused stage's
+  `stage_schedules` suffix, and a fused matmul stage's value may be any
+  [matmul epilogue](#matmul-epilogues) operation.
+- Version 5 is the current CUDA format. Its policies are `baseline`, `default`,
+  `tile16`, `scalar-reduction` and `staged32-reduction`, a `Default` plan may
+  hold tree sums and 32-thread blocks, and `comparison` records the tolerance
+  of a variant that reorders a sum. CPU results use their
   separate schema version 1; the outer capture manifest also remains version 1.
 
-`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1 to 4;
+`validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2
+and 5. Versions 3 and 4 recorded the strict `Default` reduction layouts, which
+no longer exist, so their captures are rejected.
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
@@ -2615,70 +2778,32 @@ estimator; neither supports a robust win for that case.
 ### CUDA reduction observations
 
 These rows use allocation reuse. Times are forward-order median GPU-event
-milliseconds. The ratio columns are medians of paired Scalar32/staged32 ratios
-from forward and reversed kernel-creation order separately. In these historical
-captures, `Default` was the scalar256 reduction control. Current `Default`
-selects scalar32 for strict sums and means with few outputs; use
-`scalar-reduction` to force the old launch geometry in new captures. This policy
-also replaces Default's min/max trees with sequential scalar256 reductions.
+milliseconds from the 2026-10-18 captures, for the two reduction policies of
+those captures that still exist: the 256-thread scalar path, which
+`scalar-reduction` forces, and the
+[32x32 tile](#explicit-cuda-reduction-schedules), which `staged32-reduction`
+forces. `Default` selects neither for these shapes; the
+[RTX 5070 measurements](#measurements-behind-the-selection) compare both with
+the trees it selects.
 
-| Reduction | Default / Scalar32 / staged32 GPU ms | Paired Scalar32/staged32, forward | Paired Scalar32/staged32, reverse |
-|---|---:|---:|---:|
-| sum [1024,1024], axis 1 | 0.162816 / 0.039936 / 0.040960 | 0.975x | 1.000x |
-| mean [1024,1024], axis 1 | 0.162816 / 0.039936 / 0.039936 | 1.000x | 1.051x |
-| max [1024,1024], axis 1 | 0.165888 / 0.046080 / 0.037888 | 1.216x | 1.297x |
-| sum [64,8192], axis 1 | 0.351232 / 0.262144 / 0.204800 | 1.279x | 1.269x |
-| sum [4096,256], axis 1 | 0.045056 / 0.025600 / 0.016384 | 1.500x | 1.562x |
-| sum [257,513], axis 1 | 0.027648 / 0.014336 / 0.018432 | 0.778x | 0.778x |
-| sum [1023,1025], all axes | 14.910464 / 14.726144 / 22.094849 | 0.669x | 0.666x |
-
-The 2026-10-29 sweep on lyrica at `d6b268b` reproduced the direction of the
-historical `[4096,256]` axis-1 sum result, not its absolute timings. Across seven
-fresh processes, warm single-launch GPU-event medians were **0.02646 ms** for
-scalar256 and **0.01213 ms** for scalar32. Their 95% bootstrap intervals were
-[0.026432, 0.026592] ms and [0.012128, 0.012224] ms. The historical row above is
-retained as an observation from its original run.
-
-The sweep covered 684 CUDA cases with five warmups and 35 rotating-variant
-samples per broad case. Broad event times amortized 2 to 100 repeated launch
-sequences; those values are distinct from the single-launch reproduction.
-Outputs were checked against strict host references. Warm public-call medians
-for the single-launch control were 0.3321 ms and 0.3178 ms, so the GPU-event
-gain is not an application speedup. Host work and transfers dominate that call.
-Hardware limiters were not isolated for every shape, and identical-code controls
-showed residual timing effects. These cutoffs are measured policy candidates,
-not exact crossovers or a fresh benchmark of the updated policy.
-
-Most of the 1024-square reduction gain comes from the smaller 32-thread block,
-not shared staging: paired `Default`/Scalar32 event ratios are about 3.4-4.1x.
-All 40 Default/Scalar32 source pairs are byte-identical; launch geometry changes.
-Production staging adds little or nothing to square sum/mean, helps max and the
-long-row/many-output sums, and loses on the odd count 513 and single-output
-cases. These rows measured the 32x32 tile; `Default` now stages one-output
-sums and means with staged4096 instead.
-In these historical captures, non-suffix staged-policy rows used scalar256.
-Current staged32 retains an existing `Default` min/max tree on fallback. Do not
-interpret them as shared-staging measurements or infer a general sum/mean-only
-staging rule.
+| Reduction | 256-thread scalar | 32x32 tile |
+|---|---:|---:|
+| sum [1024,1024], axis 1 | 0.162816 | 0.040960 |
+| mean [1024,1024], axis 1 | 0.162816 | 0.039936 |
+| max [1024,1024], axis 1 | 0.165888 | 0.037888 |
+| sum [64,8192], axis 1 | 0.351232 | 0.204800 |
+| sum [4096,256], axis 1 | 0.045056 | 0.016384 |
+| sum [257,513], axis 1 | 0.027648 | 0.018432 |
+| sum [1023,1025], all axes | 14.910464 | 22.094849 |
 
 Whole-call gains are smaller and noisier. For the 1024-square sum, forward wall
-medians are 0.8778 / 0.7624 / 0.7453 ms, versus the GPU-event row above. Reversing
-creation order changes wall medians to 0.6083 / 0.4952 / 0.4994 ms. Each public
+medians are 0.8778 and 0.7453 ms, versus the GPU-event row above. Reversing
+creation order changes wall medians to 0.6083 and 0.4994 ms. Each public
 kernel owns a separate context. Creation slot, copies, runtime work and clocks
 therefore affect wall comparisons. Keep both order controls rather than
 reporting an event ratio as an end-to-end speedup. Microsecond event
 quantization and large tiny-case outliers also prevent a small-kernel policy
 conclusion.
-
-An earlier design prototype suggested different staging advice, but its
-generated kernel was different. A controlled experiment compiled the exact
-saved prototype and production sources into one context/module, then ran both
-resident and per-call-copy cadences with the same inputs and strict flags.
-The sum/mean versus max reversal persisted under both cadences. It therefore
-cannot be explained by residency alone. Production loop/base/column arithmetic
-and max seeding differ from the prototype. This experiment does not isolate
-the cost of an individual source statement or reproduce separate public-runtime
-contexts; policy advice here follows the production captures.
 
 ### Compile and first-call costs
 

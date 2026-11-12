@@ -29,7 +29,7 @@ struct ScheduleSearch {
   // Medians of the last measured batch, per run. 0 when nothing was measured.
   double requested_ms = 0, selected_ms = 0;
   size_t measured = 0; // plans compiled, checked and timed
-  size_t rejected = 0; // plans that did not compile or whose output differed
+  size_t rejected = 0; // plans that did not compile or whose output was not accepted
   bool cache_hit = false;
   // False when the budget ran out before every stage was tried. Only a
   // complete search is cached.
@@ -39,10 +39,24 @@ struct ScheduleSearch {
 // Searches the schedules of requested's stages for the fastest plan on the
 // device options selects: a beam search over schedule_candidates(), one stage
 // at a time, stages with the most work first. Each candidate plan is compiled,
-// run on the values requested's input tensors hold, and timed. A plan whose
-// output differs from the requested kernel's in any bit (NaNs compare equal)
-// is rejected, as is one that leaves an element unwritten. Partition, fusion
-// and results do not change.
+// run on the values requested's input tensors hold, and timed. Partition and
+// fusion do not change.
+//
+// What a candidate may compute follows the mode requested was planned under
+// (GeneratedKernel::schedule):
+//  - Baseline: no candidate adds a sum in another order, and a plan whose
+//    output differs from the requested kernel's in any bit (NaNs compare
+//    equal) is rejected.
+//  - Default: candidates may also add sums and means in another order (CUDA
+//    trees, C and LLVM split sums). A plan that changes such an order is kept
+//    when every element is within 2 n u of the requested kernel's, relative
+//    to the larger of that element's magnitude and the largest magnitude in
+//    the output; n is the most terms a reordered sum adds and u is 2^-24.
+//    That is the rounding bound of two orders of a sum of terms of one sign,
+//    so a plan whose sums cancel may be rejected, which keeps the requested
+//    schedule. Any other plan must still match in every bit.
+// In both, a plan that leaves an element unwritten or gives two results in two
+// runs is rejected.
 //
 // CPU plans are timed by the clock around run_into, CUDA plans by the GPU time
 // of their launches. A WGSL kernel comes back unchanged, having no candidates.

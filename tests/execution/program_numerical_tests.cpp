@@ -32,7 +32,7 @@ void same(const std::vector<float> &actual, const std::vector<float> &expected,
 void differential(const Tensors &roots, const std::function<void(int)> &update,
                   const std::string &name,
                   const std::function<void(const ProgramPlan &, ScheduleMode)> &inspect = {}) {
-  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+  for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default})
   for (bool optimize : {false, true}) {
     update(0);
     auto selected = options;

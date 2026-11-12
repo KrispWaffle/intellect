@@ -1859,8 +1859,8 @@ static void test_loop_nests() {
   check(divisions(fused("movement_regrouped_transpose", true)) > 0,
         "loop nests/regrouped: a cut that no loop serves divides");
 
-  // The flat lowering keeps a single step loop, which CUDA tree and staged
-  // reductions need.
+  // The flat lowering keeps a single step loop, which CUDA tree reductions
+  // need.
   // C stores the padded input first, so the sum is the second stage.
   auto pool = fused("conv2d_pool_view", true);
   const auto &sum_stage = pool.stage_specs.at(1);

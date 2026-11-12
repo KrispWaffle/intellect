@@ -267,13 +267,23 @@ using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
 // Matmul operand read in place -> the matmul that reads it.
 using Views = std::unordered_map<const IOp *, IOpPtr>;
-// LOWER BOUND, not a measured crossover: 32-thread blocks still won at 64K
-// outputs, the largest size tested by the 2026-10-29 sweep on lyrica.
-constexpr std::uint64_t cuda_scalar32_contiguous_output_limit = 65536;
-constexpr std::uint64_t cuda_scalar32_strided_output_limit = 4096;
-constexpr std::uint64_t cuda_scalar32_short_output_limit = 1024;
-constexpr std::uint64_t cuda_scalar32_min_terms = 64;
+// Measured on an RTX 5070 (benchmarks/2026-11-12-cuda-strict-sums). A tree
+// needs 32 terms; below that every layout runs at the cost of one launch.
+constexpr std::uint64_t cuda_tree_min_terms = 32;
+// Over other than trailing axes a tree's lanes read addresses a row apart.
+// Past 1,024 outputs the scalar path, whose threads read neighbours, won:
+// 4.6 against 10.0 us for 4,096 sums of 256 terms.
 constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
+// A 32-lane tree holds 8 outputs in a block, whose warps read neighbouring
+// addresses. From 256 outputs it took 0.45 to 0.65 of a wider tree's time
+// over other than trailing axes; at 128 outputs the wider tree won.
+constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
+// A sum the scalar path keeps runs in blocks of 32 threads up to this many
+// outputs: 1.23 against 1.54 us for 1,024 and 4,096 sums of 16 terms, and
+// 3.8 against 4.5 us for 2,048 sums of 256 terms over the leading axis. At
+// 65,536 sums of 4 terms the 256-thread blocks won, 1.23 against 1.77 us.
+constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
+constexpr int cuda_sum_block_threads = 32;
 constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
 constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
@@ -664,8 +674,16 @@ bool contiguous_reduction(const IOp &reduce) {
   return true;
 }
 
-StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
-                                std::string &reason) {
+// The scalar path with `threads` neighbouring outputs to a block.
+StageSchedule thread_blocks(int threads) {
+  StageSchedule schedule;
+  schedule.transforms.push_back({TransformKind::Local, 0, threads});
+  return schedule;
+}
+
+// A CUDA reduction outside Baseline: a tree where its lanes pay, else the
+// scalar path, in 32-thread blocks for a small enough sum or mean.
+StageSchedule select_reduction(const StagePlan &stage, std::string &reason) {
   const auto &reduce = *stage.compute;
   ReduceKind kind = reduce.reduction.kind;
   bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
@@ -674,33 +692,21 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   std::uint64_t outputs = checked_numel(stage.value->shape);
   std::uint64_t count = reduction_size(shape, axes);
   const bool contiguous = contiguous_reduction(reduce);
-  if (!exact && sum_order(mode, genType::CUDA) == SumOrder::Strict) {
-    if (outputs == 1 && count) {
-      reason = "strict sequential sum staged by one 256-thread block";
-      return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
-    }
-    const auto limit = count < cuda_scalar32_min_terms ? cuda_scalar32_short_output_limit
-                     : contiguous ? cuda_scalar32_contiguous_output_limit
-                                  : cuda_scalar32_strided_output_limit;
-    if (outputs && count && outputs <= limit) {
-      reason = "strict sequential sum with 32-thread blocks";
-      return {ScheduleKind::CudaReduction, 0, 0, 0, 32, 0};
-    }
-    reason = "strict sequential sum";
-    return {};
-  }
-  if (!outputs || count < 32) {
-    reason = "reduction below tree threshold";
-    return {};
-  }
-  // Non-suffix trees stride lanes across rows, losing scalar coalescing.
-  if (!contiguous && outputs > cuda_strided_tree_output_limit) {
-    reason = "strided reduction keeps coalesced scalar loads";
-    return {};
+  const bool strided = !contiguous && outputs > cuda_strided_tree_output_limit;
+  if (!outputs || count < cuda_tree_min_terms || strided) {
+    reason = strided ? "strided reduction keeps coalesced scalar loads"
+                     : "reduction below tree threshold";
+    // Local needs whole blocks.
+    if (exact || !outputs || !count || outputs > cuda_sum_block_output_limit ||
+        outputs % cuda_sum_block_threads)
+      return {};
+    reason += ", in 32-thread blocks";
+    return thread_blocks(cuda_sum_block_threads);
   }
   // Aim for about 64K threads in flight, with at least 8 terms per thread.
   int threads = 32, blocks = 1;
-  while (threads < 1024 && outputs * threads * 2 <= 65536 &&
+  const bool narrow = !contiguous && outputs >= cuda_strided_narrow_tree_outputs;
+  while (!narrow && threads < 1024 && outputs * threads * 2 <= 65536 &&
          std::uint64_t(threads) * 16 <= count)
     threads *= 2;
   while (threads == 1024 && blocks < 32 && outputs * threads * blocks * 2 <= 65536 &&
@@ -1138,32 +1144,31 @@ class ReductionPrologue {
     stage.value = stage.compute = node;
     std::string reason;
     const auto layout =
-        mode == ScheduleMode::Baseline ? StageSchedule{} : select_reduction(stage, mode, reason);
+        mode == ScheduleMode::Baseline ? StageSchedule{} : select_reduction(stage, reason);
     // Measured on an RTX 5070: a fused sum(transpose(d*d),{0}), d=[256,16384],
     // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
     // axis instead: fused permuted trees measured up to 13x faster than
     // copying, and no slower beyond run-to-run noise.
     if (!groups_steps(layout) && permute_spreads_loads(*node, pads))
       return false;
-    if (mode == ScheduleMode::Fast)
-      return true;
     const auto outputs = checked_numel(node->shape);
     const bool long_terms = reduction_size(node->src[0]->shape, node->reduction.axes) >=
                             cuda_scalar_prologue_min_terms;
     // Baseline gives each output one thread that adds all its terms, fused or
     // not, so fusion moves the producer from a parallel stage into those
-    // loops. It stores the same producers as Default's sums: on an RTX 5070,
-    // mean((p-t)^2) over 4M elements took 57 ms fused against 29 ms stored.
-    // A sum of 4,096 or fewer outputs over other axes also lost fused, as
-    // sum(a*b,{0}) over [4096,64] took 0.094 against 0.060 ms, but storing it
-    // would store a convolution's products, which no schedule may.
+    // loops: on an RTX 5070, mean((p-t)^2) over 4M elements took 57 ms fused
+    // against 29 ms stored. A sum of 4,096 or fewer outputs over other axes
+    // also lost fused, as sum(a*b,{0}) over [4096,64] took 0.094 against
+    // 0.060 ms, but storing it would store a convolution's products, which no
+    // schedule may.
     if (mode == ScheduleMode::Baseline)
       return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
+    // A long sum over trailing axes is a tree, whose lanes evaluate the
+    // producer in parallel.
     if (node->reduction.kind == ReduceKind::Sum || node->reduction.kind == ReduceKind::Mean)
-      return !contiguous_reduction(*node) || !long_terms ||
-             outputs > cuda_scalar_prologue_output_cutoff;
-    // The fusion sweep covered strict sums. Preserve the existing min/max policy.
+      return true;
+    // The fusion sweep covered sums. Preserve the existing min/max policy.
     return groups_steps(layout) ||
            (layout.kind == ScheduleKind::Scalar &&
             outputs > cuda_minmax_scalar_prologue_output_cutoff);
@@ -1339,7 +1344,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     return {};
   }
   if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA) {
-    StageSchedule chosen = select_reduction(stage, mode, reason);
+    StageSchedule chosen = select_reduction(stage, reason);
     if (chosen == StageSchedule{} && !contiguous_reduction(*stage.compute))
       if (auto block = gpu_reduction_block(stage, materialized)) {
         StagePlan blocked = stage;
@@ -1553,15 +1558,14 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto *layout = cuda_reduction_layout(s);
     if (!layout)
       throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    const bool tile = layout->kernel == CudaReductionKernel::Tile;
-    validate_blocked(stage, "CUDA reduction", !tile);
+    validate_blocked(stage, "CUDA reduction", false);
     if (stage.compute->op != Op::REDUCE)
       throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
-    if (tile && contiguous_layout(*stage.compute).inner != 1)
+    if (contiguous_layout(*stage.compute).inner != 1)
       throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
     return;
   }
-  if (is_row_kind(s.kind)) {
+  if (s.kind == ScheduleKind::CudaTreeRow) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
     const int t = s.reduction_chunk;
@@ -1797,24 +1801,19 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
-// Fast reassociates row sums as it does tree sums; Default keeps them strict.
-StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) {
+StageSchedule row_schedule(int columns, std::string &reason) {
   int threads = 32;
   while (threads < 256 && threads < columns)
     threads *= 2;
-  const bool tree = sum_order(mode, genType::CUDA) == SumOrder::Reordered;
-  reason = tree ? "row group with tree sums" : "strict row group";
-  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads};
+  reason = "row group with tree sums";
+  return {ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads};
 }
 } // namespace
 
 SumOrder sum_order(ScheduleMode mode, genType backend) {
-  const bool reorders =
-      mode == ScheduleMode::Fast
-          ? backend != genType::ASM
-          : mode == ScheduleMode::Default &&
-                (backend == genType::C || backend == genType::LLVM || backend == genType::WGSL);
-  return reorders ? SumOrder::Reordered : SumOrder::Strict;
+  // No assembly schedule reorders a sum.
+  return mode == ScheduleMode::Default && backend != genType::ASM ? SumOrder::Reordered
+                                                                 : SumOrder::Strict;
 }
 
 LoopNest loop_nest(const StagePlan &stage) {
@@ -2108,8 +2107,7 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
     std::span<const IOpPtr> roots, const std::vector<IOpPtr> &order,
     genType backend, ScheduleMode mode) {
   check_backend(backend);
-  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
-      mode != ScheduleMode::Fast)
+  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph;
   graph.order = order;
@@ -2127,8 +2125,7 @@ std::vector<IOpPtr> schedule_detail::partition_forest(
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   check_backend(backend);
-  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default &&
-      mode != ScheduleMode::Fast)
+  if (mode != ScheduleMode::Baseline && mode != ScheduleMode::Default)
     throw std::invalid_argument("unknown schedule mode");
   GraphInfo graph = validate_graph({&root, 1});
   const auto selected = select_partition({&root, 1}, graph, backend, mode);
@@ -2152,7 +2149,7 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                                : BufferRole::Scratch,
                                  value->shape, value});
     if (!selected.rows.empty() && !reached(value, materialized, selected.rows).empty()) {
-      stage.schedule = row_schedule(row_group(value, materialized)->columns, mode, stage.reason);
+      stage.schedule = row_schedule(row_group(value, materialized)->columns, stage.reason);
       plan.stages.push_back(std::move(stage));
       continue;
     }
@@ -2165,13 +2162,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
     stage.schedule = select_schedule(stage, backend, mode, transposed, materialized, stage.reason);
-    const auto *layout = cuda_reduction_layout(stage.schedule);
-    if (selected.prologues.count(stage.compute.get()) && layout &&
-        layout->kernel != CudaReductionKernel::Staged) {
-      // scalar32 and the tile kernel take only a materialized operand;
-      // staged4096's loaders evaluate the fused producer per term.
+    if (selected.prologues.count(stage.compute.get()) && backend == genType::CUDA &&
+        block_local(stage.schedule)) {
+      // The 32-thread blocks were measured on stored operands only.
       stage.schedule = {};
-      stage.reason = "strict sequential sum";
+      stage.reason = "scalar reduction of a fused producer";
     }
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
@@ -2210,7 +2205,7 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   for (const auto &stage : plan.stages) {
     if (!stage.value || !members.count(stage.value.get()))
       throw std::invalid_argument("stage value is not in the root graph");
-    if (is_row_kind(stage.schedule.kind)) {
+    if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
       const auto group = row_group(stage.value, materialized);
       if (!group)
         throw std::invalid_argument("CUDA row stage is not a legal row group");
@@ -2308,11 +2303,8 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
             !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
-      const auto *layout = cuda_reduction_layout(stage.schedule);
-      if (prologues.count(stage.compute.get()) &&
-          stage.schedule.kind != ScheduleKind::Scalar &&
-          !(layout && layout->kernel == CudaReductionKernel::Staged))
-        throw std::invalid_argument("reduction prologue needs a scalar or staged schedule");
+      if (prologues.count(stage.compute.get()) && stage.schedule.kind != ScheduleKind::Scalar)
+        throw std::invalid_argument("reduction prologue needs a scalar schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -2344,21 +2336,41 @@ bool reassociates(const StagePlan &stage) {
           stage.compute->reduction.kind == ReduceKind::Mean);
 }
 
+std::uint64_t reordered_terms(const KernelPlan &plan, size_t index) {
+  const StagePlan &stage = plan.stages.at(index);
+  if (!reassociates(stage))
+    return 0;
+  if (stage.compute && stage.compute->op == Op::REDUCE)
+    return reduction_size(stage.compute->src[0]->shape, stage.compute->reduction.axes);
+  std::unordered_set<const IOp *> materialized;
+  for (const auto &other : plan.stages)
+    materialized.insert(other.value.get());
+  const auto rows = row_group(stage.value, materialized);
+  // A row group of only minima and maxima folds nothing in another order.
+  const bool sums = rows && std::any_of(rows->reductions.begin(), rows->reductions.end(),
+                                        [](const IOpPtr &r) {
+                                          return r->reduction.kind == ReduceKind::Sum ||
+                                                 r->reduction.kind == ReduceKind::Mean;
+                                        });
+  return sums ? static_cast<std::uint64_t>(rows->columns) : 0;
+}
+
 std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t index,
-                                               genType backend) {
+                                               genType backend, SumOrder sums) {
   check_backend(backend);
   if (index >= plan.stages.size())
     throw std::out_of_range("schedule candidates: the plan has no stage " + std::to_string(index));
   const StagePlan &stage = plan.stages[index];
   std::vector<StageSchedule> result{stage.schedule};
-  if (reassociates(stage) || backend == genType::WGSL)
+  const bool strict = sums == SumOrder::Strict;
+  if ((strict && reassociates(stage)) || backend == genType::WGSL)
     return result;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool cuda = backend == genType::CUDA;
   std::vector<StageSchedule> menu;
-  if (is_row_kind(stage.schedule.kind)) {
+  if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
     for (int threads : {32, 64, 128, 256})
-      menu.push_back({ScheduleKind::CudaRow, 0, 0, 0, 0, threads});
+      menu.push_back({ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads});
   } else if (stage.compute && stage.compute->op == Op::MATMUL) {
     menu.push_back({});
     if (cpu)
@@ -2379,11 +2391,13 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
           } catch (const std::invalid_argument &) {
           }
         }
+      menu.push_back(grouped({cpu_split_sum_lanes}));
     }
     if (cuda) {
       for (const auto &layout : cuda_reduction_layouts)
         menu.push_back({ScheduleKind::CudaReduction, 0, 0, 0, layout.output_block,
                         layout.reduction_chunk});
+      menu.push_back(thread_blocks(cuda_sum_block_threads));
       for (auto [threads, blocks] : {std::pair{32, 1}, {256, 1}, {1024, 1}, {1024, 8}, {1024, 32}})
         menu.push_back(tree_reduction_schedule(threads, blocks));
     }
@@ -2401,7 +2415,7 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
     trial.stages[index].schedule = schedule;
     // Only the candidate has to keep its sums' order: another stage of the
     // plan may reassociate and keeps its schedule.
-    if (reassociates(trial.stages[index]))
+    if (strict && reassociates(trial.stages[index]))
       continue;
     try {
       validate_plan(trial, backend);
@@ -2437,8 +2451,6 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_matmul";
   case ScheduleKind::CudaReduction:
     return "cuda_reduction";
-  case ScheduleKind::CudaRow:
-    return "cuda_row";
   case ScheduleKind::CudaTreeRow:
     return "cuda_tree_row";
   case ScheduleKind::CpuScatter:

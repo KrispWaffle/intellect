@@ -55,7 +55,8 @@ std::string encode(const KernelPlan &plan) {
 // The plan a cache record selects, or nullopt unless every line is a
 // candidate of its stage with the lines before it applied. A record therefore
 // cannot select a schedule the search would not have measured.
-std::optional<KernelPlan> decode(const std::string &record, KernelPlan plan, Backend backend) {
+std::optional<KernelPlan> decode(const std::string &record, KernelPlan plan, Backend backend,
+                                 SumOrder sums) {
   std::istringstream lines(record);
   std::string line;
   for (size_t stage = 0; stage < plan.stages.size(); ++stage) {
@@ -63,7 +64,7 @@ std::optional<KernelPlan> decode(const std::string &record, KernelPlan plan, Bac
       return std::nullopt;
     if (line == encode(plan.stages[stage].schedule))
       continue;
-    const auto candidates = schedule_candidates(plan, stage, backend);
+    const auto candidates = schedule_candidates(plan, stage, backend, sums);
     const auto selected = std::find_if(candidates.begin(), candidates.end(),
                                        [&](const StageSchedule &s) { return encode(s) == line; });
     if (selected == candidates.end())
@@ -137,6 +138,8 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
     text("intellect-schedule-search-1");
     text(INTELLECT_VERSION);
     text(std::to_string(static_cast<int>(requested.backend)));
+    // The sum order decides which plans the search may select.
+    text(std::to_string(static_cast<int>(sum_order(requested.schedule, requested.backend))));
     text(requested.source);
     if (device.kind() == Device::Kind::CUDA) {
       text("cuda");
@@ -191,6 +194,16 @@ bool same_value(float a, float b) {
          (std::isnan(a) && std::isnan(b));
 }
 
+// 0 when plan adds every sum in the order requested does. Else 2 n u, for
+// the most terms n that a stage adds in another order (see reordered_terms).
+double reorder_tolerance(const KernelPlan &requested, const KernelPlan &plan) {
+  std::uint64_t terms = 0;
+  for (size_t i = 0; i < plan.stages.size(); ++i)
+    if (!(requested.stages[i].schedule == plan.stages[i].schedule))
+      terms = std::max({terms, reordered_terms(requested, i), reordered_terms(plan, i)});
+  return 2.0 * double(terms) * 0x1p-24;
+}
+
 double median(std::vector<double> samples) {
   std::sort(samples.begin(), samples.end());
   return samples[samples.size() / 2];
@@ -212,7 +225,7 @@ fs::path default_schedule_cache_directory() {
 
 namespace schedule_search_detail {
 Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
-                      const Measure &measure, const std::function<bool()> &expired) {
+                      const Measure &measure, const std::function<bool()> &expired, SumOrder sums) {
   std::vector<size_t> order(requested.stages.size());
   std::iota(order.begin(), order.end(), size_t{0});
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
@@ -228,7 +241,7 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
     std::vector<KernelPlan> batch{requested};
     bool expanded = false;
     for (const auto &plan : kept)
-      for (const auto &schedule : schedule_candidates(plan, stage, backend)) {
+      for (const auto &schedule : schedule_candidates(plan, stage, backend, sums)) {
         KernelPlan next = plan;
         if (!(schedule == plan.stages[stage].schedule)) {
           next.stages[stage].schedule = schedule;
@@ -279,6 +292,8 @@ struct Bench::Impl {
   // rejected one.
   std::vector<std::pair<std::string, std::optional<Kernel>>> trials;
   std::vector<float> reference, output;
+  // The largest finite magnitude in reference.
+  double scale = 0;
   size_t measured = 0, rejected = 0;
   std::vector<CudaDeviceBuffer> device_inputs;
   std::vector<CudaDeviceInput> bound;
@@ -332,20 +347,45 @@ struct Bench::Impl {
       if (!same_value(output[i], reference[i]))
         throw std::runtime_error("schedule search: the requested kernel left output " +
                                  std::to_string(i) + " unwritten or changed it between runs");
+    for (float value : reference)
+      if (std::isfinite(value))
+        scale = std::max(scale, std::abs(double(value)));
     trials.emplace_back(key, std::move(kernel));
     ++measured;
     prepared = true;
+  }
+
+  // Whether a candidate's element agrees with the reference: in every bit, or,
+  // for a plan that reorders a sum, within tolerance of the larger of the
+  // reference element and the output's largest magnitude. A sum whose terms
+  // cancel can round further apart than that; such a candidate is rejected.
+  bool agrees(float value, float want, double tolerance) const {
+    if (same_value(value, want))
+      return true;
+    return tolerance > 0 && std::isfinite(value) && std::isfinite(want) &&
+           std::abs(double(value) - double(want)) <=
+               tolerance * std::max(std::abs(double(want)), scale);
   }
 
   std::optional<Kernel> compile(const KernelPlan &plan,
                                 const std::function<GeneratedKernel(KernelPlan)> &render) {
     try {
       Kernel kernel = Kernel::compile(render(plan), options);
+      const double tolerance = reorder_tolerance(requested.plan, plan);
+      std::vector<float> first;
       for (std::uint32_t fill : poison) {
         run_poisoned(kernel, fill);
         for (size_t i = 0; i < output.size(); ++i)
-          if (!same_value(output[i], reference[i]))
+          if (!agrees(output[i], reference[i], tolerance))
             throw std::runtime_error("output differs");
+        // Within a tolerance an unwritten element could pass one run, but it
+        // holds another poison in the next.
+        if (first.empty())
+          first = output;
+        else
+          for (size_t i = 0; i < output.size(); ++i)
+            if (!same_value(output[i], first[i]))
+              throw std::runtime_error("output changes between runs");
       }
       ++measured;
       return kernel;
@@ -363,6 +403,7 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
   generate.backend = requested.backend;
   generate.kernel_name = requested.kernel_name;
   generate.x86_abi = requested.x86_abi;
+  generate.schedule = requested.schedule;
   render = [generate](KernelPlan plan) {
     return kernel_detail::render_plan(std::move(plan), generate);
   };
@@ -453,6 +494,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
       : backend == Backend::WGSL ? Device::webgpu(0)
                                  : Device::cpu());
   options.device = device;
+  const SumOrder sums = sum_order(requested.schedule, backend);
   ScheduleSearch result;
   // Without a plan there is nothing to search, and an empty output has no
   // element to check a candidate against.
@@ -479,7 +521,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   if (key)
     if (const auto record = module_cache::load(search.cache_directory, *key))
       try {
-        if (const auto plan = decode(*record, requested.plan, backend)) {
+        if (const auto plan = decode(*record, requested.plan, backend, sums)) {
           result.kernel = selected(*plan);
           result.cache_hit = true;
           return result;
@@ -490,7 +532,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
 
   const auto selection = beam_search(
       requested.plan, backend, search.beam,
-      [&](const std::vector<KernelPlan> &plans) { return bench.measure(plans); }, expired);
+      [&](const std::vector<KernelPlan> &plans) { return bench.measure(plans); }, expired, sums);
   result.kernel = selected(selection.plan);
   result.requested_ms = selection.requested_ms;
   result.selected_ms = selection.selected_ms;

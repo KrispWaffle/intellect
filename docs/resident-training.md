@@ -91,23 +91,25 @@ shape.
 ## Supported configurations
 
 Resident training supports exact built-in `nn::SGD`, `nn::Adam`, `nn::AdamW` and
-`nn::RMSprop` instances, CPU/C and CUDA, and all three schedule modes.
+`nn::RMSprop` instances, CPU/C and CUDA, and both schedule modes.
 `Default` is the default. Set the schedule explicitly on either `Optimizer::compile` or
 `nn::compile_resident`:
 
 ```cpp
 CompileOptions options = Device::cuda();
 options.graph.emplace();
-options.graph->schedule = ScheduleMode::Fast;
+options.graph->schedule = ScheduleMode::Baseline;
 auto train = nn::compile_resident(optimizer, loss, options);
 ```
 
-`Default` uses eligible fusion, tiled matmuls and exact CUDA tree min/max
-reductions, and on the CPU [splits sums](performance.md#cpu-split-sums) of 32
-or more terms over trailing axes. `Fast` additionally uses CUDA tree sum/mean reductions. Their
-reassociation can change losses, gradients, optimizer state and the training
-trajectory; use `Baseline` for the unreassociated order. On CPU, `Fast` has the same behavior as
-`Default`. Requested outputs
+`Default` uses eligible fusion, tiled matmuls and CUDA
+[tree reductions](cuda.md#tree-reductions) and
+[row groups](performance.md#cuda-row-groups), and on the CPU
+[splits sums](performance.md#cpu-split-sums) of 32
+or more terms over trailing axes. The trees, row groups and split sums add
+sums and means in another order than `Baseline`, which can change losses,
+gradients, optimizer state and the training trajectory; repeated runs agree
+bit for bit. Use `Baseline` for the unreassociated order. Requested outputs
 and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.
 
@@ -154,9 +156,9 @@ external input and a host comparison on each call. Explicit `upload_state()`
 always refreshes all state targets together, including after a buffer swap.
 
 Floating-point operation and reduction order remain part of the selected
-schedule's correctness contract. Only CPU split sums under `Default` and `Fast`
-and CUDA sum/mean reductions under `Fast` reassociate; no mode enables fast
-math or FMA contraction. Performance
+schedule's correctness contract. Only sums and means under `Default`
+reassociate, as CPU split sums, CUDA trees and CUDA row groups; no mode
+enables fast math or FMA contraction. Performance
 depends on the amount of shared work and transfer overhead. Measure warmed
 complete calls in the target environment, and include explicit checkpoint
 costs when the application needs a checkpoint every step.
