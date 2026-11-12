@@ -19,9 +19,16 @@ enum class AxisKind {
   Unroll,
   // Steps in order, each output in one accumulator.
   Reduce,
-  // Steps dealt across partial sums: step r adds into partial r % extent, and
-  // the partials fold after the loop (see Linearizer::emit_reduce), so the
-  // sum's terms combine in another order than the scalar loop's.
+  // Steps dealt across partials: with P the product of the nest's Group
+  // extents, step r of a sum adds into partial r % P, each from +0 in
+  // ascending r. The partials then fold along one Group axis after another,
+  // the innermost first: along an axis of n partials, partial j + half adds
+  // into partial j for half = n / 2, n / 4, ..., 1. So the sum's terms combine
+  // in another order than the scalar loop's. A min or max folds to the scalar
+  // loop's result. C and LLVM keep the partials in accumulators of one
+  // iteration; CUDA and WGSL give each to a thread of a block, which is why a
+  // nest may group more than once: a CUDA block folds within each warp, then
+  // across its warps, then across blocks.
   Group,
 };
 
@@ -43,8 +50,9 @@ enum class TransformKind {
   // the outputs then run in groups of `amount` lanes and one last group of
   // the outputs left over, the nest's tail.
   Unroll,
-  // Deals the steps of the Reduce axis across `amount` partial sums: the
-  // axis becomes groups of `amount` steps and a Group axis.
+  // Deals the steps of the Reduce axis across `amount` partials: the axis
+  // becomes groups of `amount` steps and a Group axis. Applied again, it deals
+  // those groups in turn, adding a Group axis outside the ones before it.
   Group,
 };
 
@@ -56,11 +64,13 @@ struct Transform {
 
 // Every lane repeats the stage's body in its source.
 inline constexpr int max_unrolled_lanes = 64;
-inline constexpr int max_partial_sums = 64;
+// The partials of one Group axis: a CUDA block has at most 1024 threads.
+inline constexpr int max_group = 1024;
+inline constexpr int max_group_axes = 3;
 
 // Outermost first: the output axes by falling stride, then the step axes.
 // outputs and steps count the values of each index; steps is 0 when the stage
-// has no matmul or reduction loop. The Reduce axis above a Group axis runs
+// has no matmul or reduction loop. The Reduce axis above the Group axes runs
 // ceil(steps / partials) groups, the last of them short when the partials do
 // not divide steps.
 // With a tail, the first axis counts only the whole groups of the Unroll axis
@@ -72,8 +82,10 @@ struct LoopNest {
   int tail = 0;
   // Outputs per iteration: the product of the Unroll extents.
   int lanes() const;
-  // Partial sums per output: the Group extent, or 1.
+  // Partials per output: the product of the Group extents.
   int partials() const;
+  // The Group extents, outermost first.
+  std::vector<int> groups() const;
 };
 
 // The nest of one Loop axis over outputs and, when steps is not 0, one Reduce
@@ -85,8 +97,8 @@ struct LoopNest {
 //    first axis may leave a tail if its amount is below the axis; a nest
 //    with a tail takes no further Split or Unroll of its first axis;
 //  - more than max_unrolled_lanes lanes;
-//  - a Group amount that is no power of two from 2 to max_partial_sums, and a
-//    second Group.
+//  - a Group amount that is no power of two from 2 to max_group, and more
+//    than max_group_axes Groups.
 LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms);
 
 // "split(0,64)+unroll(0,8)"; empty for no transformations.

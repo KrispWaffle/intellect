@@ -26,7 +26,7 @@ public:
           arithmetic(generated.source, divisor.multiply, divisor.name);
           // The low-level emitter must use the same rule as plan-aware generation.
           Linearizer lin;
-          lin.linearize(generated.plan);
+          lin.linearize(generated.plan, genType::CUDA);
           arithmetic(CodegenCUDA().generate(lin), divisor.multiply,
                      std::string(divisor.name) + " legacy");
         }

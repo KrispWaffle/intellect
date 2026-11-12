@@ -127,14 +127,38 @@ bool validate_metadata(const GeneratedKernel &k) {
     }
     if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
       reject("only a tiled matmul launch has operand shapes");
-    if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
+    if (s.kind != ScheduleKind::CudaReduction &&
         (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       reject("unexpected reduction schedule fields");
-    if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
-      reject("unexpected reduction block split");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
-    if (s.kind == ScheduleKind::Scalar) {
+    if (s.kind == ScheduleKind::Scalar && groups_steps(s)) {
+      // Each thread's steps follow the plan's REDUCE loop, so the plan is required.
+      if (!has_plan)
+        reject("a grouped reduction requires its stage plan");
+      // A warp's 32 lanes, then up to 32 warps, then up to 32 blocks: bounded
+      // before they size the block and the grid. A split changes neither, and
+      // a grouped stage has no lanes.
+      size_t groups = 0;
+      bool legal = true;
+      for (const Transform &t : s.transforms) {
+        if (t.kind == TransformKind::Split)
+          continue;
+        legal = legal && t.kind == TransformKind::Group &&
+                (groups == 0 ? t.amount == 32
+                             : t.amount >= 2 && t.amount <= 32 && !(t.amount & (t.amount - 1)));
+        ++groups;
+      }
+      if (!legal || groups > 3)
+        reject("invalid grouped reduction");
+      const CudaTree tree = *cuda_tree(s);
+      const uint64_t outputs = static_cast<uint64_t>(tree.outputs_per_block());
+      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer || l.shared_bytes ||
+          l.block_x != outputs * static_cast<uint64_t>(tree.threads) ||
+          (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs *
+                  static_cast<uint64_t>(tree.blocks) != l.grid_x)
+        reject("invalid grouped reduction schedule or grid");
+    } else if (s.kind == ScheduleKind::Scalar) {
       // One thread per iteration, each writing an output per lane.
       uint64_t lanes = 1;
       for (const Transform &t : s.transforms)
@@ -181,17 +205,6 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.block_x != layout->threads || l.shared_bytes != layout->shared_bytes ||
           layout->blocks(l.output_numel) != l.grid_x)
         reject("invalid CUDA reduction schedule or grid");
-    } else if (s.kind == ScheduleKind::CudaTreeReduction) {
-      // Lane strides follow the plan's REDUCE loop, so the plan is required too.
-      if (!has_plan)
-        reject("CUDA tree reduction schedule requires its stage plan");
-      uint64_t t = s.reduction_chunk, outputs = s.output_block, split = s.reduction_blocks;
-      if (s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 1024 || (t & (t - 1)) ||
-          outputs != uint64_t(tree_reduction_schedule(int(t)).output_block) ||
-          split < 1 || split > 32 || (split & (split - 1)) || (split > 1 && outputs != 1) ||
-          l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != outputs * t ||
-          (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs * split != l.grid_x)
-        reject("invalid CUDA tree reduction schedule or grid");
     } else if (s.kind == ScheduleKind::CudaScatter) {
       // One warp per chunk of a table row, eight to a block.
       if (!has_plan)

@@ -92,8 +92,8 @@ static void structure() {
         }
         Linearizer legacy, planned, fused;
         legacy.linearize(root);
-        planned.linearize(baseline);
-        fused.linearize(selected);
+        planned.linearize(baseline, backend);
+        fused.linearize(selected, backend);
         check(legacy.pretty_print() == planned.pretty_print(), name + " legacy Baseline lowering");
         validate_stages(fused, "test");
         size_t nonempty = 0;
@@ -329,7 +329,7 @@ static void lowering_helpers() {
   validate_plan(plan, genType::C);
   validate_plan(other, genType::C);
   Linearizer lin;
-  lin.linearize(plan);
+  lin.linearize(plan, genType::C);
   auto matches = [&](const KernelPlan &p, const Linearizer &l) {
     auto stages = lowered_stages(p, l);
     check(stages.size() == 1 && stages[0] == &p.stages[0], "matching lowering source");
@@ -369,7 +369,7 @@ static void lowering_helpers() {
   bad.stages[0].schedule = cpu_lanes_schedule(4, 0).of(bad.stages[0]);
   rejects_as<std::logic_error>([&] { lowered_stages(bad, lin); }, "schedule changed after lowering");
   Linearizer blocked;
-  blocked.linearize(bad);
+  blocked.linearize(bad, genType::C);
   matches(bad, blocked);
   auto moved = bad;
   moved.stages[0].schedule = cpu_lanes_schedule(2, 0).of(bad.stages[0]);
@@ -401,31 +401,31 @@ static void lowering_helpers() {
   plan.root->reduction.kind = ReduceKind::Max;
   validate_plan(plan, genType::C);
   rejects_as<std::logic_error>([&] { lowered_stages(plan, lin); }, "in-place lowered reduction mutation");
-  lin.linearize(plan);
+  lin.linearize(plan, genType::C);
   matches(plan, lin);
 
   auto expr = plan_stages(graph.lower(a - a * tensor(2.0f)), genType::C);
-  lin.linearize(expr);
+  lin.linearize(expr, genType::C);
   matches(expr, lin);
   auto constant = expr.root->src[1]->src[1];
   constant->arg = -0.0f;
   validate_plan(expr, genType::C);
   rejects_as<std::logic_error>([&] { lowered_stages(expr, lin); }, "in-place lowered constant mutation");
-  lin.linearize(expr);
+  lin.linearize(expr, genType::C);
   matches(expr, lin);
   std::swap(expr.root->src[0], expr.root->src[1]);
   validate_plan(expr, genType::C);
   rejects_as<std::logic_error>([&] { lowered_stages(expr, lin); }, "in-place lowered edge mutation");
-  lin.linearize(expr);
+  lin.linearize(expr, genType::C);
   matches(expr, lin);
 
   auto empty = plan_stages(graph.lower(sum(tensor({0, 3}, {}), {1})), genType::C);
-  lin.linearize(empty);
+  lin.linearize(empty, genType::C);
   check(lowered_stages(empty, lin).empty() && lin.buffer_specs.size() == 2, "empty lowering retains buffers");
   empty.root->reduction.kind = ReduceKind::Max;
   validate_plan(empty, genType::C);
   rejects_as<std::logic_error>([&] { lowered_stages(empty, lin); }, "in-place empty lowering mutation");
-  lin.linearize(empty);
+  lin.linearize(empty, genType::C);
   check(lowered_stages(empty, lin).empty(), "empty lowering reconstructed");
 }
 
@@ -441,7 +441,7 @@ static void store_step_slices() {
   };
   auto steps_of = [](const KernelPlan &plan) {
     Linearizer lin;
-    lin.linearize(plan);
+    lin.linearize(plan, genType::C);
     return store_steps(lin, lin.stage_specs.back());
   };
   auto ops = [](const StoreSteps &s) {
@@ -480,11 +480,11 @@ static void store_step_slices() {
   auto split = plan_of(sum(t({3, 37}), {1}), genType::C, ScheduleMode::Baseline);
   split.stages[0].schedule = group_sum(split.stages[0]);
   Linearizer lanes;
-  lanes.linearize(split);
+  lanes.linearize(split, genType::C);
   rejects_as<std::logic_error>([&] { store_steps(lanes, lanes.stage_specs[0]); },
                                "a split sum has more than one accumulator");
   Linearizer elementwise;
-  elementwise.linearize(plan_of(t({6, 7}) * tensor(2.0f), genType::C, ScheduleMode::Default));
+  elementwise.linearize(plan_of(t({6, 7}) * tensor(2.0f), genType::C, ScheduleMode::Default), genType::C);
   rejects_as<std::logic_error>([&] { store_steps(elementwise, elementwise.stage_specs[0]); },
                                "an elementwise stage has no accumulator");
 }
@@ -663,7 +663,7 @@ static void cpu_matmul_policy() {
           int width = mode == ScheduleMode::Baseline ? 0 :
                       backend == genType::C ? s.c_width : backend == genType::LLVM ? s.llvm_width : 0;
           check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}) && !stage.schedule.tile_m && !stage.schedule.tile_n &&
-                !stage.schedule.tile_k && !stage.schedule.reduction_chunk && !stage.schedule.reduction_blocks,
+                !stage.schedule.tile_k && !stage.schedule.reduction_chunk,
                 tag + " threshold selection");
           check(!stage.reason.empty(), tag + " selection reason");
           if (backend == genType::C || backend == genType::LLVM)
@@ -846,13 +846,15 @@ static void cpu_split_sum_policy() {
           const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
                            mode != ScheduleMode::Baseline;
           // The split, written out: the reduce axis follows the one output axis.
-          const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0,
+          const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, 0, 0, 0,
                                         {{TransformKind::Group, 1, 8}}};
           const auto splits = std::count_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
             return s.schedule == split_sum;
           });
+          // CUDA and WGSL group sums too, into the threads of a block.
+          const bool registers = backend == genType::C || backend == genType::LLVM;
           check(std::all_of(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
-                  return (s.schedule == split_sum) == (loop_nest(s).partials() > 1) &&
+                  return (!registers || (s.schedule == split_sum) == (loop_nest(s).partials() > 1)) &&
                          (s.schedule != split_sum || reassociates(s));
                 }), tag + " exactly the split sums have partial sums, which reassociate");
           check(splits == (cpu && c.reason.starts_with(split)), tag + " split selection");
@@ -884,7 +886,6 @@ static void cpu_split_sum_policy() {
     {"block", [](auto &s) { s.output_block = 8; }},
     {"chunk", [](auto &s) { s.reduction_chunk = 8; }},
     {"tile", [](auto &s) { s.tile_m = 16; }},
-    {"blocks", [](auto &s) { s.reduction_blocks = 2; }},
   };
   for (const auto &[name, mutate] : fields) {
     auto bad = good;
@@ -999,7 +1000,8 @@ static void cuda_output_block_policy() {
       for (size_t k = 0, launch = 0; k < generated.plan.stages.size(); ++k) {
         const auto &stage = generated.plan.stages[k];
         const size_t numel = static_cast<size_t>(checked_numel(stage.value->shape));
-        if (!stage.schedule.transforms.empty()) {
+        // Fast gives the contiguous row sums a tree, which is no block.
+        if (!stage.schedule.transforms.empty() && !groups_steps(stage.schedule)) {
           ++blocks;
           check(stage.schedule == wgsl_block_schedule(c.m, c.n, c.axis_m, c.axis_n).of(stage) &&
                     stage.reason.starts_with("CUDA output block") && !reassociates(stage),
@@ -1135,6 +1137,22 @@ static void loop_nests() {
   check(nest(1, std::numeric_limits<int>::max(), {{T::Group, 1, 8}}).axes[1] ==
             Axis{A::Reduce, 8, std::numeric_limits<int>::max() / 8 + 1},
         "the group count of the longest sum stays in range");
+  // A CUDA tree of 4 warps over 2 blocks: each group deals the groups before it.
+  const auto tree = nest(96, 1000, {{T::Group, 1, 32}, {T::Group, 1, 4}, {T::Group, 1, 2}});
+  check(tree.axes == Axes{{A::Loop, 1, 96}, {A::Reduce, 256, 4}, {A::Group, 128, 2}, {A::Group, 32, 4},
+                          {A::Group, 1, 32}} &&
+            tree.partials() == 256 && tree.groups() == std::vector<int>{2, 4, 32} && tree.lanes() == 1 &&
+            nest(96, 13, {}).groups().empty(),
+        "groups nest, the first innermost");
+  check(nest(96, 1000, {{T::Group, 1, max_group}}).partials() == max_group, "the widest group");
+  for (const auto &bad : std::vector<std::vector<Transform>>{
+           {{T::Group, 1, 2 * max_group}},
+           {{T::Group, 1, 48}},
+           {{T::Group, 1, 1}},
+           {{T::Group, 1, 2}, {T::Group, 1, 2}, {T::Group, 1, 2}, {T::Group, 1, 2}},
+           {{T::Group, 1, 8}, {T::Group, 2, 8}},
+           {{T::Group, 0, 8}}})
+    rejects([&] { nest(96, 1000, bad); }, "the nest takes " + transforms_text(bad));
   check(transforms_text({}) .empty() &&
             transforms_text({{T::Split, 0, 8}, {T::Unroll, 0, 4}, {T::Group, 3, 8}}) ==
                 "split(0,8)+unroll(0,4)+group(3,8)",
@@ -1343,7 +1361,7 @@ static void strict_tampering() {
   const auto cpu4 = cpu_block_schedule(4), cuda0 = cuda_reduction_schedule(0), cuda32 = cuda_reduction_schedule(32);
   using T = TransformKind;
   auto transformed = [](std::vector<Transform> transforms) {
-    return StageSchedule{SK::Scalar, 0, 0, 0, 0, 0, 0, std::move(transforms)};
+    return StageSchedule{SK::Scalar, 0, 0, 0, 0, 0, std::move(transforms)};
   };
   // The reduction writes [12] outputs from 13 terms each, the matmul [12, 13] from 33.
   const auto lanes4 = transformed({{T::Unroll, 0, 4}});
@@ -1356,10 +1374,9 @@ static void strict_tampering() {
     {"scalar elementwise output block", Op::ADD, scalar, {SK::Scalar, 0, 0, 0, 8, 0}},
     {"block wider than the output", Op::MATMUL, cpu4, transformed({{T::Unroll, 0, 157}})},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"lanes tile fields", Op::REDUCE, lanes4, {SK::Scalar, 16, 0, 0, 0, 0, 0, {{T::Unroll, 0, 4}}}},
-    {"lanes output block", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 4}}}},
-    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 0, 32, 0, {{T::Unroll, 0, 4}}}},
-    {"lanes split", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 0, 0, 2, {{T::Unroll, 0, 4}}}},
+    {"lanes tile fields", Op::REDUCE, lanes4, {SK::Scalar, 16, 0, 0, 0, 0, {{T::Unroll, 0, 4}}}},
+    {"lanes output block", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 4, 0, {{T::Unroll, 0, 4}}}},
+    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 0, 32, {{T::Unroll, 0, 4}}}},
     {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
     {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
     {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
@@ -1433,15 +1450,14 @@ static void strict_tampering() {
     {"staged chunk 8192", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 8192}},
     {"staged chunk negative", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, -4096}},
     {"staged tile m", Op::REDUCE, staged, {SK::CudaReduction, 16, 0, 0, 1, 4096}},
-    {"staged split", Op::REDUCE, staged, {SK::CudaReduction, 0, 0, 0, 1, 4096, 2}},
     {"reduction on matmul", Op::MATMUL, tile, cuda0},
     {"tiled reduction on matmul", Op::MATMUL, scalar, cuda32},
     {"staged reduction on matmul", Op::MATMUL, tile, staged},
     {"reduction on elementwise", Op::ADD, scalar, cuda0},
     {"staged reduction on elementwise", Op::ADD, scalar, staged},
-    {"CUDA reduction with a transformation", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, 0, {{T::Unroll, 0, 4}}}},
+    {"CUDA reduction with a transformation", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, {{T::Unroll, 0, 4}}}},
     {"a tail on CUDA", Op::MATMUL, matmul_lanes4, cpu_block_schedule(8)},
-    {"partial sums on CUDA", Op::REDUCE, lanes4, transformed({{T::Group, 1, 8}})},
+    {"8 partials on CUDA", Op::REDUCE, transformed({{T::Group, 1, 32}}), transformed({{T::Group, 1, 8}})},
   }});
   size_t count = 0;
   for (const auto &[backend, tampers] : sets)
@@ -1961,7 +1977,7 @@ static void native_transformations(const JitOptions &cc, const JitOptions &clang
       const std::string name = std::string(c.name) + " in " + std::to_string(c.lanes) + " lanes and a tail";
       check(generated.plan.stages.size() == 1, name + " is one stage");
       StagePlan &stage = generated.plan.stages[0];
-      stage.schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, c.lanes}}};
+      stage.schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, c.lanes}}};
       const size_t outputs = c.want.values.size();
       check(loop_nest(stage).tail == static_cast<int>(outputs % c.lanes) && outputs % c.lanes != 0 &&
                 !reassociates(stage),
@@ -2049,7 +2065,7 @@ static void reduction_launch_policy() {
         check(schedule.kind == (c.layout != Scalar256 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar),
               "strict launch selected by output count on every axis");
         check(schedule.output_block == (c.layout == Staged ? 1 : c.layout == Scalar32 ? 32 : 0) &&
-              schedule.reduction_chunk == (c.layout == Staged ? 4096 : 0) && schedule.reduction_blocks == 0,
+              schedule.reduction_chunk == (c.layout == Staged ? 4096 : 0) && schedule.transforms.empty(),
               "shape-selected strict reduction stages only one output and never reassociates");
         check((c.layout == Staged) == (stage.reason == "strict sequential sum staged by one 256-thread block"),
               "staged reduction reason");
@@ -2174,11 +2190,10 @@ static void tree_policy() {
   using M = ScheduleMode;
   for (auto mode : {M::Default, M::Fast}) {
     const auto &s = only(plan((max)(rows, {1}), genType::CUDA, mode));
-    check(s.schedule.kind == ScheduleKind::CudaTreeReduction && s.schedule.reduction_chunk == 64 &&
-          s.schedule.output_block == 1 && s.schedule.reduction_blocks == 1 &&
-          s.reason == "exact tree min/max", "max rows select an exact 64-lane tree");
+    check(s.schedule == tree_reduction_schedule(64) && s.reason == "exact tree min/max",
+          "max rows select an exact 64-lane tree");
   }
-  check(only(plan((min)(rows, {1}), genType::CUDA, M::Default)).schedule.kind == ScheduleKind::CudaTreeReduction,
+  check(groups_steps(only(plan((min)(rows, {1}), genType::CUDA, M::Default)).schedule),
         "Default min tree");
   const std::function<TensorPtr(const TensorPtr &)> sums[] = {
     [](const TensorPtr &x) { return sum(x, {1}); }, [](const TensorPtr &x) { return mean(x, {1}); }};
@@ -2187,7 +2202,7 @@ static void tree_policy() {
     check(strict.schedule.kind == ScheduleKind::CudaReduction && strict.schedule.reduction_chunk == 0 &&
           strict.schedule.output_block == 32, "Default keeps sums sequential with 32-thread blocks");
     const auto &fast = only(plan(reduction(rows), genType::CUDA, M::Fast));
-    check(fast.schedule.kind == ScheduleKind::CudaTreeReduction && fast.reason == "reassociated tree sum",
+    check(groups_steps(fast.schedule) && fast.reason == "reassociated tree sum",
           "Fast reassociates sums");
   }
   for (auto backend : {genType::C, genType::LLVM, genType::ASM})
@@ -2219,15 +2234,16 @@ static void tree_policy() {
   const auto &strided = only(plan(sum(t({64, 2048}), {0}), genType::CUDA, M::Fast));
   check(strided.schedule.kind == ScheduleKind::Scalar &&
         strided.reason == "strided reduction keeps coalesced scalar loads", "wide prefix sum stays scalar");
-  check(only(plan(sum(t({64, 1024}), {0}), genType::CUDA, M::Fast)).schedule.kind ==
-        ScheduleKind::CudaTreeReduction, "narrow prefix sum uses a tree");
-  check(only(plan(sum(t({4096, 64}), {1}), genType::CUDA, M::Fast)).schedule.reduction_chunk == 32,
+  check(groups_steps(only(plan(sum(t({64, 1024}), {0}), genType::CUDA, M::Fast)).schedule),
+        "narrow prefix sum uses a tree");
+  check(only(plan(sum(t({4096, 64}), {1}), genType::CUDA, M::Fast)).schedule == tree_reduction_schedule(32),
         "many short rows get one warp each");
   auto full = plan(sum(t({512, 512})), genType::CUDA, M::Fast);
   const auto s = only(full).schedule;
-  check(s.reduction_chunk == 1024 && s.output_block == 1 && s.reduction_blocks == 32,
+  check(s == tree_reduction_schedule(1024, 32) && cuda_tree(s)->threads == 1024 &&
+            cuda_tree(s)->blocks == 32 && cuda_tree(s)->outputs_per_block() == 1,
         "full sum splits across 32 blocks of 1024 lanes");
-  check(pretty_print_plan(full).find("schedule=cuda_tree_reduction block=1 chunk=1024 split=32") !=
+  check(pretty_print_plan(full).find("schedule=group(1,32)+group(1,32)+group(1,32)") !=
         std::string::npos, "printed tree schedule");
   auto launch = generate_cuda(full, "tree").launches.at(0);
   check(launch.grid_x == 32 && launch.block_x == 1024 && !launch.shared_bytes, "split launch geometry");
@@ -2262,7 +2278,7 @@ static void reduction_epilogues() {
               stage.compute->shape == stage.value->shape && stage.compute != stage.value,
               "reduction epilogue retains the reduction and row shape");
         validate_plan(plan, backend);
-        Linearizer lin; lin.linearize(plan);
+        Linearizer lin; lin.linearize(plan, backend);
         validate_stages(lin, "reduction_epilogue");
         check(lin.stage_specs.size() == (checked_numel(root->shape) ? 1u : 0u),
               "empty reduction epilogue has no writes");
@@ -2279,7 +2295,7 @@ static void reduction_epilogues() {
     check(expanded.stages.size() == 2 && expanded.stages[0].value->shape == std::vector<int>({3, 1}) &&
           expanded.stages[0].compute->op == Op::REDUCE && !expanded.stages[1].compute,
           "epilogue stops before broadcasting to elements");
-    Linearizer lin; lin.linearize(expanded);
+    Linearizer lin; lin.linearize(expanded, genType::CUDA);
     check(lin.stage_specs[0].output_numel == 3 && lin.stage_specs[1].output_numel == 93,
           "sqrt is computed once per row before elementwise division");
     size_t row_sqrts = 0, element_sqrts = 0;
@@ -2544,7 +2560,6 @@ static void row_fusion() {
       {"48 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 48; }},
       {"512 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 512; }},
       {"output block", [](auto &p) { p.stages[0].schedule.output_block = 1; }},
-      {"block split", [](auto &p) { p.stages[0].schedule.reduction_blocks = 1; }},
       {"tile field", [](auto &p) { p.stages[0].schedule.tile_k = 16; }},
       {"reduction compute", [&](auto &p) { p.stages[0].compute = reduction; }},
       {"scalar inline reductions", [](auto &p) { p.stages[0].schedule = {}; }},
@@ -2560,12 +2575,12 @@ static void row_fusion() {
     for (size_t i = 0; i < narrow.stages.size(); ++i) {
       auto bad = narrow;
       bad.stages[i].compute.reset();
-      bad.stages[i].schedule = {kind, 0, 0, 0, 0, 32, 0};
+      bad.stages[i].schedule = {kind, 0, 0, 0, 0, 32};
       rejects([&] { validate_plan(bad, genType::CUDA); }, k + " schedule without inline reductions");
     }
   }
 }
-// Each field away from a legal tree schedule, and tree fields on other kinds.
+// Each group or field away from a legal CUDA tree, and groups on other kinds.
 static void tree_tampering() {
   HostRandom rng(13);
   auto t = [&](std::vector<int> shape) {
@@ -2584,23 +2599,48 @@ static void tree_tampering() {
     else reduce = i;
   }
   using SK = ScheduleKind;
+  // Group transformations on the reduce axis, written out rather than built
+  // by tree_reduction_schedule.
+  auto groups = [](std::initializer_list<int> amounts) {
+    StageSchedule s;
+    for (int amount : amounts) s.transforms.push_back({TransformKind::Group, 1, amount});
+    return s;
+  };
+  check(tree_reduction_schedule(32) == groups({32}) && tree_reduction_schedule(64) == groups({32, 2}) &&
+            tree_reduction_schedule(1024) == groups({32, 32}) &&
+            tree_reduction_schedule(128, 4) == groups({32, 4, 4}),
+        "a tree groups a warp's lanes, then warps, then blocks");
+  rejects([] { tree_reduction_schedule(32, 2); }, "one-warp tree split across blocks");
+  for (auto [threads, blocks] : {std::pair{16, 1}, {48, 1}, {65, 1}, {2048, 1}, {0, 1}, {-64, 1},
+                                 {64, 0}, {64, -1}, {64, 3}, {64, 64}})
+    rejects([=] { tree_reduction_schedule(threads, blocks); },
+            "a tree of " + std::to_string(threads) + " threads in " + std::to_string(blocks) + " blocks");
+  auto fielded = [&](StageSchedule s, int StageSchedule::*field, int value) {
+    s.*field = value;
+    return s;
+  };
   struct Tamper { const char *name; size_t stage; StageSchedule s; };
   const Tamper bad[] = {
-    {"16 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 8, 16, 1}},
-    {"48 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 48, 1}},
-    {"2048 lanes", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 2048, 1}},
-    {"one-warp output block 1", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 32, 1}},
-    {"64-lane output block 4", reduce, {SK::CudaTreeReduction, 0, 0, 0, 4, 64, 1}},
-    {"zero blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 0}},
-    {"3 blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 3}},
-    {"64 blocks", reduce, {SK::CudaTreeReduction, 0, 0, 0, 1, 64, 64}},
-    {"one-warp split", reduce, {SK::CudaTreeReduction, 0, 0, 0, 8, 32, 2}},
-    {"tile field", reduce, {SK::CudaTreeReduction, 0, 0, 16, 1, 64, 1}},
+    {"16 lanes", reduce, groups({16})},
+    {"48 lanes", reduce, groups({48})},
+    {"64 lanes in one group", reduce, groups({64})},
+    {"2048 lanes", reduce, groups({32, 64})},
+    {"3 warps", reduce, groups({32, 3})},
+    {"one warp of warps", reduce, groups({32, 1})},
+    {"3 blocks", reduce, groups({32, 2, 3})},
+    {"64 blocks", reduce, groups({32, 2, 64})},
+    {"a fourth group", reduce, groups({32, 2, 2, 2})},
+    {"groups of the output axis", reduce, {SK::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Group, 0, 32}}}},
+    {"groups with lanes", reduce,
+     {SK::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, 3}, {TransformKind::Group, 2, 32}}}},
+    {"tile field", reduce, fielded(groups({32, 2}), &StageSchedule::tile_k, 16)},
+    {"output block field", reduce, fielded(groups({32}), &StageSchedule::output_block, 8)},
+    {"chunk field", reduce, fielded(groups({32, 2}), &StageSchedule::reduction_chunk, 64)},
     {"split over 65536 slots", wide, tree_reduction_schedule(1024, 32)},
     {"tree matmul", matmul_stage, tree_reduction_schedule(64)},
-    {"scalar split", reduce, {SK::Scalar, 0, 0, 0, 0, 0, 1}},
-    {"staged split", reduce, {SK::CudaReduction, 0, 0, 0, 32, 32, 1}},
-    {"tile split", matmul_stage, {SK::CudaMatmul, 16, 16, 16, 0, 0, 1}},
+    {"staged reduction with a group", reduce,
+     {SK::CudaReduction, 0, 0, 0, 32, 32, {{TransformKind::Group, 1, 32}}}},
+    {"tile with a group", matmul_stage, {SK::CudaMatmul, 16, 16, 16, 0, 0, {{TransformKind::Group, 1, 32}}}},
   };
   for (const auto &b : bad) {
     auto good = base, forced = base;

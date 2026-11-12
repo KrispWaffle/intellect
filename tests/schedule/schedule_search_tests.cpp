@@ -143,7 +143,7 @@ void candidates() {
   // Tree sums reassociate; tree minima and maxima do not.
   auto has_tree = [](const std::vector<StageSchedule> &list) {
     return std::any_of(list.begin(), list.end(), [](const StageSchedule &s) {
-      return s.kind == ScheduleKind::CudaTreeReduction;
+      return groups_steps(s);
     });
   };
   const auto cuda_sum = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Baseline));
@@ -455,10 +455,10 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   // A record is applied only if each line is a candidate of its stage.
   const auto record = records(cache).at(0);
   const auto key = record.filename().string();
-  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0 0\n";
+  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0\n";
   const std::pair<const char *, std::string> unusable[] = {
-      {"a record with a schedule that is no candidate", "scalar 0 0 0 0 0 0 group(1,8)\n"},
-      {"a record with an unknown schedule", "warp_drive 0 0 0 0 0 0\n"},
+      {"a record with a schedule that is no candidate", "scalar 0 0 0 0 0 group(1,8)\n"},
+      {"a record with an unknown schedule", "warp_drive 0 0 0 0 0\n"},
       {"a record with too many stages", own + own},
       {"a record with no stage", "\n"},
   };

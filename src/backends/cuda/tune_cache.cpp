@@ -28,7 +28,7 @@ bool valid_decision(const CudaTuneDecision &d) {
       s.kind == (scalar ? ScheduleKind::Scalar : ScheduleKind::CudaMatmul) &&
       s.tile_m == (scalar ? 0 : 16) && s.tile_n == (scalar ? 0 : 16) &&
       s.tile_k == (scalar ? 0 : 16) && !s.output_block && !s.reduction_chunk &&
-      !s.reduction_blocks;
+      s.transforms.empty();
 }
 }
 struct CudaTuneLease::Impl {

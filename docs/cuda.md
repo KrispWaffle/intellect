@@ -679,9 +679,11 @@ same GPU, with optimization on and off under all three schedule modes.
 
 ## Tree reductions
 
-`ScheduleKind::CudaTreeReduction` reduces each output with `reduction_chunk`
-lanes, a power of two from 32 to 1024. Any nonempty reduction layout is legal,
-including nonadjacent axes.
+A reduction whose schedule has
+[`Group` transformations](performance.md#groups) reduces each output with one
+thread per partial, its lanes: 32, or 64 to 1024 as a second group of 2 to 32
+warps. `tree_reduction_schedule(threads, blocks)` writes the groups. Any
+nonempty reduction layout is legal, including nonadjacent axes.
 
 ```mermaid
 flowchart LR
@@ -694,24 +696,25 @@ flowchart LR
     F --> O
 ```
 
-| Lanes per output | `output_block` | Threads per block |
-|---|---|---|
-| 32 (one warp) | 8 | 256 |
-| 64 to 1024 | 1 | `reduction_chunk` |
+| Lanes per output | Groups | Outputs per block | Threads per block |
+|---|---|---|---|
+| 32 (one warp) | `group(1,32)` | 8 | 256 |
+| 64 to 1024 | `group(1,32)+group(1,W)`, W warps | 1 | 32 W |
 
 The shared-memory step only runs when an output spans more than one warp. The
 epilogue (the mean's division and any fused elementwise chain) runs only after
 all shuffles, barriers and split-block partials have completed.
 
-**Split reductions.** A wide output can split its terms across `reduction_blocks`
-blocks, a power of two up to 32. The last block to finish, found with
+**Split reductions.** A third group, `group(1,B)`, splits a wide output's terms
+across B blocks, a power of two up to 32. The last block to finish, found with
 `__threadfence` and `atomicAdd`, folds the partials and rearms the completion
-count. Splits need `output_block = 1` and at most 65536 partial slots
-(`output_numel * reduction_blocks`). Calls on one kernel are serialized, so counts
-never interleave. Other schedules keep `reduction_blocks = 0`.
+count. Splits need an output that owns its block (64 lanes or more) and at most
+65536 partial slots (`output_numel * B`). Calls on one kernel are serialized,
+so counts never interleave.
 
-**Rounding.** The fold order is fixed by the schedule, so results are deterministic
-from call to call. Sums start each lane at positive zero and add with `__fadd_rn`,
+**Rounding.** The fold order is fixed by the groups, innermost first: within
+each warp, then across the block's warps, then across blocks. So results are
+deterministic from call to call. Sums start each lane at positive zero and add with `__fadd_rn`,
 which rounds differently from sequential order.
 
 **Min/max stay exact.** Each lane also tracks the step index of its selection. A
@@ -729,9 +732,9 @@ Automatic selection, used by `Default` for min/max and by `Fast` for every kind:
 | otherwise | tree; lanes double from 32 while that keeps at most 64K threads and at least 8 terms per lane |
 | 1024 lanes reached | blocks double up to 32 under the same rule |
 
-The runtime requires the plan and checks its geometry:
-`ceil(output_numel / output_block) * reduction_blocks` blocks of
-`output_block * reduction_chunk` threads, with no dynamic shared memory.
+The runtime requires the plan and checks its geometry: with P outputs per
+block, `ceil(output_numel / P) * B` blocks of `P * lanes` threads, with no
+dynamic shared memory.
 
 ## Timings and finite benchmark
 

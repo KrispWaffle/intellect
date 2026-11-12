@@ -96,10 +96,10 @@ public:
     options.optimize = optimize;
     options.schedule = epilogue && !reference ? ScheduleMode::Default : ScheduleMode::Baseline;
     auto generated = generate(result, options);
-    if (!reference && schedule.kind != ScheduleKind::Scalar) {
+    if (!reference && schedule != StageSchedule{}) {
       if (epilogue) {
         // force_test_schedule intentionally accepts only unfused reductions.
-        check(schedule.kind == ScheduleKind::CudaTreeReduction &&
+        check(groups_steps(schedule) &&
               generated.plan.stages.size() == 1 &&
               generated.plan.stages[0].compute->op == Op::REDUCE &&
               generated.plan.stages[0].value != generated.plan.stages[0].compute,
@@ -108,8 +108,11 @@ public:
         render_test_plan(generated);
       } else {
         check(force_test_schedule(generated, schedule) == 1,
-              "constant mean " + std::to_string(columns) + " forced " + schedule_name(schedule.kind));
+              "constant mean " + std::to_string(columns) + " forced " + schedule_text(schedule));
       }
+      check(std::count_if(generated.plan.stages.begin(), generated.plan.stages.end(),
+                          [&](const StagePlan &stage) { return stage.schedule == schedule; }) == 1,
+            "constant mean " + std::to_string(columns) + " runs " + schedule_text(schedule));
     }
     return generated;
   }

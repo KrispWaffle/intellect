@@ -644,6 +644,15 @@ std::vector<size_t> stage_reads(const StagePlan &stage,
   return result;
 }
 
+// Group transformations on the reduce axis of an untransformed nest: axis 1,
+// after the loop over outputs. Each later one groups the groups before it.
+StageSchedule grouped(std::initializer_list<int> amounts) {
+  StageSchedule schedule;
+  for (int amount : amounts)
+    schedule.transforms.push_back({TransformKind::Group, 1, amount});
+  return schedule;
+}
+
 bool contiguous_reduction(const IOp &reduce) {
   const auto &shape = reduce.src[0]->shape;
   const auto &axes = reduce.reduction.axes;
@@ -958,7 +967,7 @@ StageSchedule select_wgsl_reduction(const StagePlan &stage,
   while (threads < 256 && std::uint64_t(threads) * 32 <= count)
     threads *= 2;
   reason = "WGSL workgroup tree reduction";
-  return {ScheduleKind::WgslTreeReduction, 0, 0, 0, 1, threads, 0};
+  return grouped({threads});
 }
 
 // On an AMD Ryzen 7 7800X3D with clang 23 and the library's 16 threads, lanes
@@ -1134,7 +1143,7 @@ class ReductionPrologue {
     // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
     // axis instead: fused permuted trees measured up to 13x faster than
     // copying, and no slower beyond run-to-run noise.
-    if (layout.kind != ScheduleKind::CudaTreeReduction && permute_spreads_loads(*node, pads))
+    if (!groups_steps(layout) && permute_spreads_loads(*node, pads))
       return false;
     if (mode == ScheduleMode::Fast)
       return true;
@@ -1155,7 +1164,7 @@ class ReductionPrologue {
       return !contiguous_reduction(*node) || !long_terms ||
              outputs > cuda_scalar_prologue_output_cutoff;
     // The fusion sweep covered strict sums. Preserve the existing min/max policy.
-    return layout.kind == ScheduleKind::CudaTreeReduction ||
+    return groups_steps(layout) ||
            (layout.kind == ScheduleKind::Scalar &&
             outputs > cuda_minmax_scalar_prologue_output_cutoff);
   }
@@ -1450,6 +1459,35 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
     throw std::invalid_argument(what + " schedule needs a nonempty output and domain");
 }
 
+// Where a backend keeps a reduction's partials decides the groups it takes.
+void validate_groups(const StagePlan &stage, const LoopNest &nest, genType backend) {
+  const std::vector<int> groups = nest.groups();
+  if (backend == genType::C || backend == genType::LLVM) {
+    const auto kind = stage.compute->reduction.kind;
+    if (groups.size() != 1 || groups[0] > max_cpu_partial_sums ||
+        (kind != ReduceKind::Sum && kind != ReduceKind::Mean))
+      throw std::invalid_argument("C and LLVM take one group of up to " +
+                                  std::to_string(max_cpu_partial_sums) +
+                                  " partial sums of a sum or mean");
+    return;
+  }
+  if (backend == genType::WGSL) {
+    // The invocations of one workgroup.
+    if (groups.size() != 1 || groups[0] < 64 || groups[0] > 256)
+      throw std::invalid_argument("WGSL takes one group of 64 to 256 partials");
+    return;
+  }
+  // The lanes of a warp, inside a block's warps, inside the blocks.
+  const size_t n = groups.size();
+  const int blocks = n > 2 ? groups[0] : 1;
+  if (groups[n - 1] != 32 || (n > 1 && groups[n - 2] > 32) || blocks > 32)
+    throw std::invalid_argument(
+        "CUDA groups 32 partials, then up to 32 of those, then up to 32 of those");
+  // Split partials live in module memory sized by the output count.
+  if (blocks > 1 && nest.outputs > 65536 / blocks)
+    throw std::invalid_argument("CUDA reduction split across blocks has too many outputs");
+}
+
 void validate_schedule(const StagePlan &stage, genType backend) {
   if (!stage.schedule.transforms.empty()) {
     if (stage.schedule.kind != ScheduleKind::Scalar)
@@ -1458,19 +1496,17 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if (backend == genType::ASM)
       throw std::invalid_argument("loop transformations need the C, LLVM, CUDA or WGSL backend");
     const LoopNest nest = loop_nest(stage);
-    // CUDA and WGSL sum across threads instead (their tree reductions).
-    if (nest.partials() > 1 && !cpu)
-      throw std::invalid_argument("partial sums need the C or LLVM backend");
     // Every GPU thread or invocation runs the same iteration of one nest.
     if (nest.tail && !cpu)
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
+    if (nest.partials() > 1)
+      validate_groups(stage, nest, backend);
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk ||
-        s.reduction_blocks)
+    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk)
       throw std::invalid_argument("CPU scatter schedule must have zero tile, block and chunk fields");
     if (!is_cpu_scatter_stage(stage, backend))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
@@ -1480,28 +1516,13 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk ||
-        s.reduction_blocks)
+    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk)
       throw std::invalid_argument("CUDA scatter schedule must have zero tile, block and chunk fields");
     if (!is_cuda_scatter_stage(stage, backend))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
   }
-  if (stage.schedule.kind == ScheduleKind::WgslTreeReduction) {
-    const auto &s = stage.schedule;
-    if (backend != genType::WGSL)
-      throw std::invalid_argument("WGSL tree reduction needs the WGSL backend");
-    if (s.reduction_chunk < 64 || s.reduction_chunk > 256 || (s.reduction_chunk & (s.reduction_chunk - 1)) ||
-        s.output_block != 1 || s.reduction_blocks)
-      throw std::invalid_argument("unsupported WGSL tree reduction workgroup");
-    validate_blocked(stage, "WGSL tree reduction", true);
-    if (stage.compute->op != Op::REDUCE)
-      throw std::invalid_argument("WGSL tree reduction schedule needs a reduction stage");
-    return;
-  }
   const auto &s = stage.schedule;
-  if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
-    throw std::invalid_argument("only CUDA tree reductions split across blocks");
   if (s.kind == ScheduleKind::CudaReduction) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
@@ -1516,23 +1537,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
     return;
   }
-  if (s.kind == ScheduleKind::CudaTreeReduction) {
-    if (backend != genType::CUDA)
-      throw std::invalid_argument("CUDA tree reduction needs the CUDA backend");
-    int t = s.reduction_chunk, b = s.reduction_blocks;
-    if (t < 32 || t > 1024 || (t & (t - 1)) ||
-        s.output_block != tree_reduction_schedule(t).output_block)
-      throw std::invalid_argument("unsupported CUDA tree reduction threads or block");
-    if (b < 1 || b > 32 || (b & (b - 1)) || (b > 1 && s.output_block != 1))
-      throw std::invalid_argument("unsupported CUDA tree reduction block split");
-    validate_blocked(stage, "CUDA tree reduction", true);
-    // Split partials live in module memory sized by the output count.
-    if (b > 1 && checked_numel(stage.value->shape) > 65536 / b)
-      throw std::invalid_argument("CUDA tree reduction split has too many outputs");
-    if (stage.compute->op != Op::REDUCE)
-      throw std::invalid_argument("CUDA tree reduction schedule needs a reduction stage");
-    return;
-  }
   if (is_row_kind(s.kind)) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
@@ -1544,7 +1548,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA row stage evaluates its reductions without a compute");
     return;
   }
-  if (s.output_block || s.reduction_chunk || s.reduction_blocks)
+  if (s.output_block || s.reduction_chunk)
     throw std::invalid_argument("schedule must have zero block and chunk fields");
   if (s.kind == ScheduleKind::Scalar) {
     if (s.tile_m || s.tile_n || s.tile_k)
@@ -1776,7 +1780,7 @@ StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) 
     threads *= 2;
   const bool tree = sum_order(mode, genType::CUDA) == SumOrder::Reordered;
   reason = tree ? "row group with tree sums" : "strict row group";
-  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
+  return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads};
 }
 } // namespace
 
@@ -1803,10 +1807,8 @@ LoopNest loop_nest(const StagePlan &stage) {
   if (!nest.outputs || !nest.steps)
     throw std::invalid_argument(
         "lanes and partial sums need a matmul or reduction with a nonempty output and domain");
-  if (partials > 1 && (!reduce || nest.lanes() > 1 ||
-                       (compute->reduction.kind != ReduceKind::Sum &&
-                        compute->reduction.kind != ReduceKind::Mean)))
-    throw std::invalid_argument("partial sums need a sum or mean stage without lanes");
+  if (partials > 1 && (!reduce || nest.lanes() > 1))
+    throw std::invalid_argument("partials need a reduction stage without lanes");
   return nest;
 }
 
@@ -1859,8 +1861,27 @@ StageSchedule unroll_flat(int width) {
   return schedule;
 }
 
+std::optional<CudaTree> cuda_tree(const StageSchedule &schedule) {
+  std::vector<int> amounts;
+  for (const Transform &t : schedule.transforms)
+    if (t.kind == TransformKind::Group)
+      amounts.push_back(t.amount);
+  if (amounts.empty())
+    return std::nullopt;
+  return CudaTree{amounts[0] * (amounts.size() > 1 ? amounts[1] : 1),
+                  amounts.size() > 2 ? amounts[2] : 1};
+}
+
 StageSchedule tree_reduction_schedule(int threads, int blocks) {
-  return {ScheduleKind::CudaTreeReduction, 0, 0, 0, threads == 32 ? 8 : 1, threads, blocks};
+  auto power_of_two = [](int n, int low, int high) { return n >= low && n <= high && !(n & (n - 1)); };
+  if (!power_of_two(threads, 32, 1024) || !power_of_two(blocks, 1, 32))
+    throw std::invalid_argument(
+        "a CUDA tree has a power of two from 32 to 1024 threads and from 1 to 32 blocks");
+  if (threads == 32 && blocks > 1)
+    throw std::invalid_argument("a CUDA tree of one warp does not split across blocks");
+  if (threads == 32)
+    return grouped({32});
+  return blocks > 1 ? grouped({32, threads / 32, blocks}) : grouped({32, threads / 32});
 }
 
 ContiguousLayout contiguous_layout(const IOp &compute) {
@@ -2223,10 +2244,8 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
       const auto *layout = cuda_reduction_layout(stage.schedule);
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
-          stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
-          stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
-        throw std::invalid_argument("reduction prologue needs a scalar, staged or tree schedule");
+        throw std::invalid_argument("reduction prologue needs a scalar or staged schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -2240,16 +2259,17 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   }
 }
 
+bool groups_steps(const StageSchedule &schedule) {
+  return std::any_of(schedule.transforms.begin(), schedule.transforms.end(),
+                     [](const Transform &t) { return t.kind == TransformKind::Group; });
+}
+
 bool reassociates(const StagePlan &stage) {
-  const ScheduleKind kind = stage.schedule.kind;
-  if (kind == ScheduleKind::CudaTreeRow ||
-      std::any_of(stage.schedule.transforms.begin(), stage.schedule.transforms.end(),
-                  [](const Transform &t) { return t.kind == TransformKind::Group; }))
+  if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
     return true;
-  if (kind != ScheduleKind::CudaTreeReduction && kind != ScheduleKind::WgslTreeReduction)
-    return false;
-  return stage.compute && (stage.compute->reduction.kind == ReduceKind::Sum ||
-                           stage.compute->reduction.kind == ReduceKind::Mean);
+  return groups_steps(stage.schedule) && stage.compute &&
+         (stage.compute->reduction.kind == ReduceKind::Sum ||
+          stage.compute->reduction.kind == ReduceKind::Mean);
 }
 
 std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t index,
@@ -2345,14 +2365,10 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_matmul";
   case ScheduleKind::CudaReduction:
     return "cuda_reduction";
-  case ScheduleKind::CudaTreeReduction:
-    return "cuda_tree_reduction";
   case ScheduleKind::CudaRow:
     return "cuda_row";
   case ScheduleKind::CudaTreeRow:
     return "cuda_tree_row";
-  case ScheduleKind::WgslTreeReduction:
-    return "wgsl_tree_reduction";
   case ScheduleKind::CpuScatter:
     return "cpu_scatter";
   case ScheduleKind::CudaScatter:
@@ -2383,8 +2399,6 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << " block=" << stage.schedule.output_block;
     if (stage.schedule.reduction_chunk)
       out << " chunk=" << stage.schedule.reduction_chunk;
-    if (stage.schedule.reduction_blocks > 1)
-      out << " split=" << stage.schedule.reduction_blocks;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

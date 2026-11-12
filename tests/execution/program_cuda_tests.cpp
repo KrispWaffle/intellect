@@ -394,8 +394,8 @@ void scheduled_reductions(bool graphs) {
     size_t trees = 0, split = 0;
     for (const auto &stage : plan.stages)
       for (const auto &launch : stage.kernel.launches) {
-        trees += launch.schedule.kind == ScheduleKind::CudaTreeReduction;
-        split += launch.schedule.reduction_blocks > 1;
+        trees += groups_steps(launch.schedule);
+        split += cuda_tree(launch.schedule).value_or(CudaTree{}).blocks > 1;
       }
     check(trees > 0, "scheduled program selects CUDA tree reductions");
     check(split == (schedule == ScheduleMode::Fast ? 1u : 0u),

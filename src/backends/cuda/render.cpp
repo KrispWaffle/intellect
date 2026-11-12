@@ -279,37 +279,6 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
   emit("if (lane == 0u) ", entry, "_done[tid] = 0u;");
 }
 
-struct ReductionLoop {
-  IOpPtr loop, acc, update;
-  // Only a min/max over one term has no loop: the linearizer seeds it with the
-  // term. A one-term sum still has a one-step loop.
-  bool loopless() const { return !loop; }
-};
-ReductionLoop reduction_loop(const Linearizer &lin, const StageDescriptor &stage) {
-  ReductionLoop r;
-  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
-    const auto &u = lin.iops[pos];
-    if (u->op == Op::LOOP && u != stage.loops.front()) {
-      if (r.loop)
-        throw std::invalid_argument("CUDA: a tree or staged reduction needs one inner loop");
-      r.loop = u;
-    } else if (u->op == Op::DEFINE_ACC) {
-      if (r.acc)
-        throw std::invalid_argument("CUDA: a tree or staged reduction needs one accumulator");
-      r.acc = u;
-    } else if (u->op == Op::WRITE_ACC) {
-      r.update = u->src[1];
-    }
-  }
-  const bool fold = r.update &&
-                    (r.update->op == Op::ADD || r.update->op == Op::MINIMUM ||
-                     r.update->op == Op::MAXIMUM) &&
-                    r.update->src[0]->op == Op::READ_ACC && r.update->src[0]->src[0] == r.acc;
-  if (!r.acc || (!r.loopless() && !fold))
-    throw std::invalid_argument("CUDA: a tree or staged reduction needs a sum, min or max accumulator");
-  return r;
-}
-
 struct StagedLoop {
   int first, end, size;
   int chunks() const {
@@ -363,9 +332,10 @@ void staged_close(const StagedLoop &s, const std::string &acc, const std::string
   emit("if (threadIdx.x != 0u) return;");
 }
 
-// Scalar stages give each output one thread. With a tree schedule, each output
-// gets reduction_chunk lanes that stride through the reduction loop, then
-// combine their partials with warp shuffles and, past one warp, shared memory.
+// Scalar stages give each iteration one thread. When the stage's nest has
+// Group axes (see cuda_tree), each output gets a thread per partial: the
+// threads deal the reduction's steps among themselves, then fold their
+// partials with warp shuffles and, past one warp, shared memory.
 // Min/max lanes also track the last index of their selection, so the combine
 // reproduces the sequential result, NaN and signed-zero ties included. With the
 // staged4096 layout each output gets a block: warps 1 and up load chunks of
@@ -383,17 +353,21 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     out << "\n";
   };
 
-  const bool tree = schedule.kind == ScheduleKind::CudaTreeReduction;
+  const std::optional<CudaTree> shape = cuda_tree(schedule);
+  const bool tree = shape.has_value();
   const auto *layout = cuda_reduction_layout(schedule);
   const bool staged = layout && layout->kernel == CudaReductionKernel::Staged;
-  const ReductionLoop r = tree || staged ? reduction_loop(lin, stage) : ReductionLoop{};
+  if ((tree || staged) && !stage.reduction)
+    throw std::invalid_argument(
+        "CUDA: a grouped or staged reduction needs one step loop that updates one accumulator");
+  const StageReduction r = tree || staged ? *stage.reduction : StageReduction{};
   const Op tree_op = r.update ? r.update->op : Op::ADD;
   std::optional<StagedLoop> chunks;
-  if (staged && !r.loopless())
+  if (staged && r.loop)
     chunks = StagedLoop{std::get<int>(r.loop->arg), std::get<int>(r.loop->src[0]->arg),
                         layout->reduction_chunk};
-  const int lanes = tree ? schedule.reduction_chunk : 1;
-  const int split = tree ? schedule.reduction_blocks : 1;
+  const int lanes = tree ? shape->threads : 1;
+  const int split = tree ? shape->blocks : 1;
   std::string at; // step index of a min/max accumulator's current selection
 
   if (split > 1) {
@@ -414,9 +388,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     emit("unsigned long long tid = blockIdx.x;");
   } else if (!tree) {
     emit("unsigned long long tid = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;");
-  } else if (schedule.output_block > 1) {
+  } else if (shape->outputs_per_block() > 1) {
     emit("const unsigned lane = threadIdx.x % ", lanes, "u;");
-    emit("unsigned long long tid = (unsigned long long)blockIdx.x * ", schedule.output_block,
+    emit("unsigned long long tid = (unsigned long long)blockIdx.x * ", shape->outputs_per_block(),
          "ull + threadIdx.x / ", lanes, "u;");
   } else if (split > 1) {
     emit("const unsigned lane = threadIdx.x;");
@@ -428,7 +402,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   }
   // All lanes of an output return together, so shuffles and barriers stay uniform.
   emit("if (tid >= ", stage.iterations, "ull) return;");
-  if (staged && r.loopless())
+  if (staged && !r.loop)
     emit("if (threadIdx.x != 0u) return;");
   Names val_map = bind_externals(lin, info, stage);
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
@@ -1075,7 +1049,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::CUDA);
   Linearizer lin;
-  lin.linearize(plan);
+  lin.linearize(plan, genType::CUDA);
   auto info = validate_stages(lin, kernel_name);
   CudaCode code;
   auto stages = lowered_stages(plan, lin);
@@ -1094,7 +1068,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
     const auto *layout = cuda_reduction_layout(s);
-    if (s.kind != ScheduleKind::CudaReduction && s.kind != ScheduleKind::CudaTreeReduction &&
+    if (s.kind != ScheduleKind::CudaReduction &&
         (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
@@ -1124,18 +1098,13 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       grid = layout->blocks(count);
       launch.block_x = layout->threads;
       launch.shared_bytes = layout->shared_bytes;
-    } else if (s.kind == ScheduleKind::CudaTreeReduction) {
-      const auto &reduce = stage.compute;
-      int t = s.reduction_chunk;
-      if (!reduce || reduce->op != Op::REDUCE || stage.value->shape != reduce->shape ||
-          s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 1024 || (t & (t - 1)) ||
-          s.output_block != tree_reduction_schedule(t).output_block)
-        throw std::invalid_argument("CUDA: unsupported tree reduction schedule");
-      int b = s.reduction_blocks;
-      if (b < 1 || b > 32 || (b & (b - 1)) || (b > 1 && s.output_block != 1))
-        throw std::invalid_argument("CUDA: unsupported tree reduction split");
-      grid = (static_cast<uint64_t>(count) + s.output_block - 1) / s.output_block * b;
-      launch.block_x = static_cast<uint32_t>(s.output_block * t);
+    } else if (const auto tree = cuda_tree(s)) {
+      // A block holds the threads of 8 one-warp outputs, or of one wider one.
+      if (stage.value->shape != stage.compute->shape)
+        throw std::invalid_argument("CUDA: a grouped reduction's epilogue keeps its shape");
+      const uint64_t outputs = static_cast<uint64_t>(tree->outputs_per_block());
+      grid = (static_cast<uint64_t>(count) + outputs - 1) / outputs * tree->blocks;
+      launch.block_x = static_cast<uint32_t>(outputs * tree->threads);
     } else if (is_row_kind(s.kind)) {
       group = row_group(stage.value, materialized);
       const int t = s.reduction_chunk;

@@ -373,7 +373,7 @@ public:
           "Baseline fuses a permute that keeps neighboring outputs adjacent");
     auto tree = generate(columns, options(genType::CUDA, ScheduleMode::Fast));
     check(tree.plan.stages.size() == 1 &&
-          tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+          groups_steps(tree.plan.stages[0].schedule),
           "CUDA tree reduction fuses a spreading permute");
     check(generate(columns, options(genType::C, ScheduleMode::Default)).plan.stages.size() == 1,
           "CPU reductions fuse permutes");
@@ -413,7 +413,7 @@ public:
               "large few-output Default generates the Baseline CUDA source but for a one-output stage");
         auto fast = generate(root, options(genType::CUDA, ScheduleMode::Fast, optimize));
         check(fast.plan.stages.size() == 1 &&
-              fast.plan.stages.front().schedule.kind == ScheduleKind::CudaTreeReduction &&
+              groups_steps(fast.plan.stages.front().schedule) &&
               !materialized(fast.plan, fast.plan.stages.front().compute->src[0]),
               "Fast still fuses large few-output tree reductions");
       }
@@ -437,7 +437,7 @@ public:
           "Default keeps coalesced column prologues with many outputs");
     for (const auto &root : {(min)(p * target, {1}), (max)(p * target, {1})}) {
       auto tree = generate(root, options(genType::CUDA, ScheduleMode::Default));
-      check(tree.plan.stages.size() == 1 && tree.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+      check(tree.plan.stages.size() == 1 && groups_steps(tree.plan.stages[0].schedule),
             "Default keeps exact min/max tree prologues with few outputs");
     }
     for (int axis : {0, 1}) for (int terms : {64, 255, 256, 257})
@@ -507,7 +507,7 @@ public:
           auto selected = plan_stages(lowered, backend, mode);
           validate_plan(selected, backend);
           Linearizer lin;
-          lin.linearize(selected);
+          lin.linearize(selected, backend);
           validate_stages(lin, "nested_prologue");
           check(std::count_if(selected.stages.begin(), selected.stages.end(), [](const auto &stage) {
                   return stage.compute && stage.compute->op == Op::REDUCE;
@@ -604,7 +604,7 @@ public:
         auto kernel = CudaJitKernel::compile(c.root, options(genType::CUDA, mode, optimize));
         if (mode != ScheduleMode::Baseline && (c.name == "min_specials" || c.name == "max_specials"))
           check(kernel.generated().plan.stages.size() == 1 &&
-                kernel.generated().plan.stages[0].schedule.kind == ScheduleKind::CudaTreeReduction,
+                groups_steps(kernel.generated().plan.stages[0].schedule),
                 c.name + " automatically selects a tree with its prologue");
         const auto name = c.name + " CUDA mode=" + std::to_string(static_cast<int>(mode)) +
                           (optimize ? " optimized" : " unoptimized");
@@ -637,7 +637,7 @@ public:
     // Squared dyadic values keep this long sum exact under either association.
     auto large_sum = sum(large * large, {1});
     auto generated = generate(large_sum, options(genType::CUDA, ScheduleMode::Fast));
-    check(generated.plan.stages.size() == 1 && generated.plan.stages[0].schedule.reduction_blocks > 1,
+    check(generated.plan.stages.size() == 1 && cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
           "automatic split keeps the prologue in its single stage");
     auto baseline = CudaJitKernel::compile(large_sum,
         options(genType::CUDA, ScheduleMode::Baseline)).run();

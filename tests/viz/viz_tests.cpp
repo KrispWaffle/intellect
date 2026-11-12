@@ -119,6 +119,14 @@ int main(int argc, char **argv) {
       generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
     }
     {
+      // Fast gives a CUDA row sum a tree: groups whose fold only the renderer writes.
+      viz::Scope scope("cuda tree");
+      GenerateOptions options;
+      options.backend = genType::CUDA;
+      options.schedule = ScheduleMode::Fast;
+      generate(sum(nn::rand({4, 2048}), {1}), options);
+    }
+    {
       // A Tensor whose metadata no longer matches its data fails to lower.
       viz::Scope scope("failing");
       auto broken = tensor({2}, {1, 2});

@@ -12,14 +12,26 @@
 #include <vector>
 #include "compiler/schedule.hpp"
 
+// The one reduction of a stage that keeps a single accumulator: its step
+// loop, the accumulator, and the ADD, MINIMUM or MAXIMUM of the accumulator
+// and a term that updates it. loop and update are null for a min or max over
+// one term, which the accumulator's initial value already holds. On CUDA and
+// WGSL, a stage whose nest has Group axes deals this loop's steps among the
+// threads of a block, a partial each, and folds the partials after it; a
+// staged CUDA sum loads the loop's terms with one set of threads and folds
+// them with another.
+struct StageReduction {
+  IOpPtr loop, acc, update;
+};
+
 struct StageDescriptor {
   // The stage's LOOP nest, outermost first, over iterations: the Loop axes
   // of its loop nest. Its innermost body holds one STORE per lane,
   // output_numel / iterations of them: at the row-major position p in the
   // nest when there is one lane, else lane l of an Unroll axis of stride S at
   // (p / S) * S * lanes + l * S + p % S. The lanes of an outer Unroll axis
-  // are groups of an inner one's lanes placed the same way. CUDA stages have
-  // one loop. A CpuScatter stage instead has one LOOP whose iteration o
+  // are groups of an inner one's lanes placed the same way. A CpuScatter
+  // stage instead has one LOOP whose iteration o
   // stores its slice [o * S, (o + 1) * S), S = output_numel / iterations,
   // from an inner loop nest, then reads and rewrites elements of that slice.
   std::vector<IOpPtr> loops;
@@ -35,6 +47,9 @@ struct StageDescriptor {
   size_t instruction_end;
   std::vector<IOpPtr> external_dependencies;
   std::vector<size_t> read_buffers;
+  // Absent when the stage has no accumulator, several, or other loops inside
+  // its nest than the one that updates it.
+  std::optional<StageReduction> reduction;
 };
 
 class Linearizer {
@@ -51,11 +66,16 @@ public:
   // scratch buffers. Empty stages emit no code.
   // Throws on graphs outside the supported float32 subset.
   void linearize(IOpPtr root);
-  // With loop_nests, a CPU or WGSL scalar stage whose index math divides its
-  // flat output index, or a sum's step, runs one LOOP per stride it divides by
-  // instead, so those indices become sums of loop indices. A WGSL invocation
-  // runs one iteration of the stage's nest. CUDA maps the flat LOOP to threads.
-  void linearize(const KernelPlan &plan, bool loop_nests = false);
+  // Lowers a plan made for backend. The backend decides where a nest's Group
+  // partials live: C and LLVM keep them in accumulators of one iteration, so
+  // the stage's reduction is unrolled across them; CUDA and WGSL keep one in
+  // each thread of a block, so the stage is the scalar reduction, which the
+  // renderer deals among the threads (see StageReduction).
+  // With loop_nests, a scalar stage whose index math divides its flat output
+  // index, or a sum's step, runs one LOOP per stride it divides by instead, so
+  // those indices become sums of loop indices. A stage that deals its steps
+  // among threads keeps its one step loop.
+  void linearize(const KernelPlan &plan, genType backend, bool loop_nests = false);
 
   std::string pretty_print() const;
 
@@ -107,6 +127,12 @@ private:
   int next_ordinal = 0;
   const StageCuts *stage_cuts = nullptr;
   bool probing = false;
+  genType backend = genType::C;
+  // Whether the stage's Group partials are threads, not accumulators.
+  bool deals_steps(const StagePlan &stage) const {
+    return (backend == genType::CUDA || backend == genType::WGSL) &&
+           groups_steps(stage.schedule);
+  }
   std::vector<std::vector<VarProbe>> probes; // by plan stage, then ordinal
   // CONST INT values visible in each open lexical scope, outermost first.
   std::vector<std::unordered_map<int, IOpPtr>> int_scopes;

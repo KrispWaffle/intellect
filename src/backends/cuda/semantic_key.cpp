@@ -109,7 +109,6 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::Scalar: out.u8(1); break;
   case ScheduleKind::CudaMatmul: out.u8(2); break;
   case ScheduleKind::CudaReduction: out.u8(4); break;
-  case ScheduleKind::CudaTreeReduction: out.u8(5); break;
   case ScheduleKind::CudaRow: out.u8(6); break;
   case ScheduleKind::CudaTreeRow: out.u8(7); break;
   case ScheduleKind::CudaScatter: out.u8(8); break;
@@ -118,13 +117,6 @@ void schedule(Writer &out, const StageSchedule &s) {
   for (int n : {s.tile_m, s.tile_n, s.tile_k, s.output_block, s.reduction_chunk}) {
     if (n < 0) reject("negative schedule field");
     out.u32(static_cast<uint32_t>(n));
-  }
-  // Only tree reductions encode a split, so other schedules keep their bytes.
-  if (s.kind == ScheduleKind::CudaTreeReduction) {
-    if (s.reduction_blocks < 0) reject("negative schedule field");
-    out.u32(static_cast<uint32_t>(s.reduction_blocks));
-  } else if (s.reduction_blocks) {
-    reject("unexpected reduction block split");
   }
   // Only a transformed schedule encodes its transformations, so the others
   // keep their bytes.

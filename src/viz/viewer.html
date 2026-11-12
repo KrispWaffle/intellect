@@ -625,7 +625,7 @@ function stageKey(child) {
   });
   const code = child.steps.find(st => st.kind === 'code');
   const launches = code ? code.launches.map(l => [l.grid, l.block, l.shared, l.schedule]) : [];
-  return JSON.stringify([[row.schedule, row.tile, row.block, row.chunk, row.split, row.reason], graph, value.shape, launches]);
+  return JSON.stringify([[row.schedule, row.tile, row.block, row.chunk, row.reason], graph, value.shape, launches]);
 }
 
 function mergeStages(children) {
