@@ -21,6 +21,13 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#ifndef _WIN32
+#include <atomic>
+#include <cerrno>
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 namespace {
@@ -62,6 +69,16 @@ void backend(genType type, const JitOptions &opts) {
       host_binary('+', {{2,3},{1,2,3,4,5,6}}, host_scalar(1)),
       {{3,2},{2,1,3,2,4,3}}), ReduceKind::Sum, {1}, false), host_scalar(2));
   equal(mixed.run(), ref.values);
+  // Runs reuse scratch, so each result must come from its own input, not a
+  // previous run's intermediates.
+  std::vector<float> other{-3, 0.5f, 8, 2, -7, 1};
+  auto other_ref = host_binary('+', host_reduce(host_matmul(
+      host_binary('+', {{2,3},other}, host_scalar(1)),
+      {{3,2},{2,1,3,2,4,3}}), ReduceKind::Sum, {1}, false), host_scalar(2));
+  mixed.bind_input(input_index(mixed.generated(), x), std::span<const float>(other));
+  equal(run_poisoned(mixed, "mixed with other input"), other_ref.values);
+  mixed.reset_inputs();
+  equal(run_poisoned(mixed, "mixed after reset"), ref.values);
   for (const auto &binding : mixed.generated().bindings)
     if (binding.role==BufferRole::Scratch) {
       std::vector<float> replacement(binding.numel);
@@ -291,6 +308,81 @@ fs::path only_directory(const fs::path &root) {
   return fs::directory_iterator(root)->path();
 }
 
+#ifndef _WIN32
+std::atomic<int> reaped{0};
+void reap_children(int) {
+  const int saved = errno;
+  while (waitpid(-1, nullptr, WNOHANG) > 0) ++reaped;
+  errno = saved;
+}
+
+// A host that ignores SIGCHLD, or reaps every child in a handler, takes the
+// compiler's exit status before the JIT asks for it. Compiling must still
+// work, and a failed compile must still say why.
+void reaped_compiler(const JitOptions &opts, const fs::path &clang) {
+  auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+  auto bad = plus;
+  bad.source = "this is not valid C !!!";
+  bad.cpu_stages.clear();
+  struct sigaction ignore{}, reap{}, old{};
+  ignore.sa_handler = SIG_IGN;
+  sigemptyset(&ignore.sa_mask);
+  reap.sa_handler = reap_children;
+  sigemptyset(&reap.sa_mask);
+  reap.sa_flags = SA_RESTART;
+  check(sigaction(SIGCHLD, &ignore, &old) == 0, "ignore SIGCHLD");
+  struct Restore {
+    struct sigaction old;
+    ~Restore() { sigaction(SIGCHLD, &old, nullptr); }
+  } restore{old};
+  equal(run_poisoned(JitKernel::compile(plus, opts), "compiled with SIGCHLD ignored"), {3, 4, 5});
+  auto message = rejects([&] { JitKernel::compile(bad, opts); }, "bad source with SIGCHLD ignored");
+  check(message.find("error") != std::string::npos, "compiler diagnostic with SIGCHLD ignored: " + message);
+  // clang waits for its own subprograms, which an inherited SIG_IGN prevents.
+  if (!clang.empty()) {
+    auto with_clang = opts;
+    with_clang.compiler = clang;
+    equal(run_poisoned(JitKernel::compile(plus, with_clang), "clang with SIGCHLD ignored"), {3, 4, 5});
+  }
+
+  check(sigaction(SIGCHLD, &reap, nullptr) == 0, "reap children in a SIGCHLD handler");
+  // The handler usually wins the race for the exit status; retry until it has.
+  reaped = 0;
+  for (int attempt = 0; attempt < 5 && reaped == 0; ++attempt)
+    equal(run_poisoned(JitKernel::compile(plus, opts), "compiled beside a reaping handler"), {3, 4, 5});
+  check(reaped > 0, "the handler reaped a compiler");
+  reaped = 0;
+  message = rejects([&] { JitKernel::compile(bad, opts); }, "bad source beside a reaping handler");
+  check(message.find("error") != std::string::npos, "compiler diagnostic beside a reaping handler: " + message);
+}
+#endif
+
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+// Only the standard descriptors reach the compiler, so a pipe the host left
+// inheritable does not stay open for as long as the compiler runs.
+void inherited_descriptors(JitOptions opts, const fs::path &root) {
+  struct Pipe {
+    int fds[2]{-1, -1};
+    ~Pipe() {
+      for (int fd : fds)
+        if (fd >= 0) close(fd);
+    }
+  } inheritable;
+  check(pipe(inheritable.fds) == 0, "an inheritable pipe");
+  const auto probe = root / "descriptor probe cc";
+  std::ofstream(probe) << "#!/bin/sh\nif [ -e /proc/self/fd/" << inheritable.fds[1]
+                       << " ]; then echo inherited descriptor >&2; exit 1; fi\nexec '"
+                       << fs::absolute(opts.compiler).string() << "' \"$@\"\n";
+  fs::permissions(probe, fs::perms::owner_all);
+  check(std::system(("'" + probe.string() + "' --version >/dev/null 2>&1").c_str()) != 0,
+        "the probe sees a descriptor that a shell inherits");
+  opts.compiler = probe;
+  auto plus = generate(tensor({3}, {1, 2, 3}) + tensor(2.0f));
+  equal(run_poisoned(JitKernel::compile(plus, opts), "compiled without inherited descriptors"), {3, 4, 5});
+  fs::remove(probe);
+}
+#endif
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 void default_cache_directory() {
   auto saved = [](const char *name) -> std::optional<std::string> {
@@ -489,6 +581,12 @@ int main(int argc, char **argv) {
     backend(genType::C, opts);
     backend(genType::ASM, opts);
     parallel_kernels(opts, root);
+#ifndef _WIN32
+    reaped_compiler(opts, clang);
+#endif
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+    inherited_descriptors(opts, root);
+#endif
     if (!clang.empty()) { auto llvm=opts; llvm.compiler=clang; backend(genType::LLVM,llvm); }
     else check(!required, "required LLVM compiler absent");
     {

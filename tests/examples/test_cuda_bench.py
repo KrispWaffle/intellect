@@ -483,6 +483,11 @@ def expected_cpu_checks(backends, suite, corpus=False):
                       'random_3_composed_max', 'random_7_composed_sum', 'random_11_composed_mean',
                       'random_15_composed_sum', 'random_19_composed_min', 'random_23_composed_max',
                       'random_27_composed_max', 'random_31_composed_sum'))
+        # Movement into or out of a 2D matmul: K is 3 for reshape, transpose and
+        # concat, 4 for slice and pad.
+        names.update(('movement_reshape_matmul_result', 'movement_transpose_matmul_operand',
+                      'slice_matmul_operand', 'slice_matmul_result', 'pad_matmul_operand',
+                      'concat_matmul_operand'))
     else:
         names = {'matmul-specials-37x37x37', 'matmul-no-fma-1x2x8'}
         scalar_only = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
@@ -595,6 +600,14 @@ def validate_cpu(directory, *, require_manifest=False):
     else:
         assert config['corpus_configurations'] == 0 and not (directory / 'corpus.csv').exists()
     return len(summary), len(raw)
+
+
+def validate_cpu_corpus(directory):
+    """validate_cpu for a --verify-corpus capture, which must have written its corpus."""
+    validate_cpu(directory)
+    config = json.loads((directory / 'config.json').read_text())
+    assert config['verify_corpus'] is True, 'capture skipped the corpus'
+    return config['corpus_configurations']
 
 
 def cpu_plan(name, backend, schedule, spec):
@@ -785,7 +798,7 @@ class CpuArtifactTests(unittest.TestCase):
         for suite, count in (('smoke', 15), ('representative', 46)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 132)):
+                    for corpus, per_backend in ((False, count), (True, 168)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -844,6 +857,29 @@ class CpuArtifactTests(unittest.TestCase):
         self.corpus = [r for r in self.corpus if r['case'] != 'matmul_mat_mat']
         self.config['corpus_configurations'] = len(self.corpus)
         self.rejects('corpus configuration coverage', lambda *args: None)
+
+    def test_corpus_capture(self):
+        """validate_cpu_corpus, which the example.cpu_schedule_bench.corpus ctest runs on a real capture."""
+        def capture(corpus):
+            self.corpus = corpus
+            self.config.update(verify_corpus=True, corpus_configurations=len(corpus))
+            self.check()
+            return validate_cpu_corpus(self.directory)
+        rows = cpu_check_rows(['c', 'llvm'], 'smoke', True)
+        self.assertEqual(capture(rows), 2 * 168)
+        missing = [r for r in rows if (r['case'], r['optimize']) != ('slice_matmul_result', '0')]
+        with self.assertRaisesRegex(AssertionError, r'missing=\[.*slice_matmul_result.*\(6 total\)'):
+            capture(missing)
+        scalar = dict(rows[0], case='gather_grad', schedule='scalar', optimize='1', blocked_stages='0')
+        unexpected = rows + [scalar, dict(scalar, schedule='block4', blocked_stages='1')]
+        with self.assertRaisesRegex(AssertionError, r'unexpected=\[.*gather_grad.*\(2 total\)'):
+            capture(unexpected)
+        # A bench that ignores --verify-corpus writes a valid capture without one.
+        self.config.update(verify_corpus=False, corpus_configurations=0)
+        (self.directory / 'corpus.csv').unlink()
+        self.check()
+        with self.assertRaisesRegex(AssertionError, 'skipped the corpus'):
+            validate_cpu_corpus(self.directory)
 
 
 class ArtifactTests(unittest.TestCase):
@@ -2009,13 +2045,36 @@ class FreshnessTests(unittest.TestCase):
             self.preflight()
 
 
+def fresh_cpu_exe(args):
+    exe = args.cpu_exe.resolve()
+    sources = [ROOT / 'examples/benchmarks/cpu_schedule_bench.cpp', ROOT / 'tests/support/numeric_cases.cpp',
+               *ROOT.glob('src/**/*pp')]
+    assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
+    return exe
+
+
+def cpu_smoke_command(args, temporary, directory):
+    command = ['--suite', 'smoke', '--warmups', '0', '--samples', '2', '--batch-ms', '1',
+               '--work-root', str(Path(temporary) / 'jit'), '--output-dir', str(directory), '--cc', str(args.cc)]
+    return command + (['--clang', str(args.clang)] if args.clang else ['--backend', 'c'])
+
+
+def run_cpu_corpus(args):
+    """A smoke capture with --verify-corpus, checked against expected_cpu_checks()."""
+    exe = fresh_cpu_exe(args)
+    args.work_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='cpu-corpus-', dir=args.work_dir) as temporary:
+        directory = Path(temporary) / 'results'
+        command = cpu_smoke_command(args, temporary, directory) + ['--verify-corpus']
+        result = subprocess.run([str(exe), *command], text=True, capture_output=True, timeout=500)
+        assert result.returncode == 0, result.stderr
+        print(f'CPU schedule benchmark corpus passed: {validate_cpu_corpus(directory)} configurations')
+    return 0
+
+
 def run_cpu(args):
     """CLI controls and a finite smoke capture of cpu_schedule_bench."""
-    exe = args.cpu_exe.resolve()
-    root = ROOT
-    sources = [root / 'examples/benchmarks/cpu_schedule_bench.cpp', root / 'tests/support/numeric_cases.cpp',
-               *root.glob('src/**/*pp')]
-    assert all(exe.stat().st_mtime_ns > p.stat().st_mtime_ns for p in sources), 'stale benchmark binary'
+    exe = fresh_cpu_exe(args)
     assert invoke(exe, '--help').returncode == 0
     result = invoke(exe, '--self-test')
     assert result.returncode == 0 and 'schedule self-test passed' in result.stdout, result.stderr
@@ -2038,9 +2097,7 @@ def run_cpu(args):
     args.work_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='cpu-run-', dir=args.work_dir) as temporary:
         directory = Path(temporary) / 'results'
-        command = ['--suite', 'smoke', '--warmups', '0', '--samples', '2', '--batch-ms', '1',
-                   '--work-root', str(Path(temporary) / 'jit'), '--output-dir', str(directory), '--cc', str(args.cc)]
-        command += ['--clang', str(args.clang)] if args.clang else ['--backend', 'c']
+        command = cpu_smoke_command(args, temporary, directory)
         result = subprocess.run([str(exe), *command], text=True, capture_output=True, timeout=500)
         assert result.returncode == 0, result.stderr
         rows, samples = validate_cpu(directory)
@@ -2126,6 +2183,8 @@ def main():
     parser.add_argument('--cpu-exe', type=Path, help='run cpu_schedule_bench CLI controls and smoke')
     parser.add_argument('--cc', type=Path, help='C compiler for --cpu-exe')
     parser.add_argument('--clang', type=Path, help='clang for --cpu-exe LLVM schedules; omitted runs C only')
+    parser.add_argument('--verify-corpus', action='store_true',
+                        help='with --cpu-exe, run only a --verify-corpus smoke capture and check its inventory')
     parser.add_argument('--unit-tests', action='store_true', help='run artifact/freshness controls without an executable or GPU')
     parser.add_argument('--work-dir', type=Path, help='scratch root; --unit-tests puts every temporary directory here')
     parser.add_argument('--cli-only', action='store_true')
@@ -2151,7 +2210,7 @@ def main():
     if args.cpu_exe:
         if args.work_dir is None or args.cc is None:
             parser.error('--cpu-exe needs --work-dir and --cc')
-        return run_cpu(args)
+        return run_cpu_corpus(args) if args.verify_corpus else run_cpu(args)
     if args.exe is None:
         parser.error('--exe is required unless --unit-tests is selected')
     exe = args.exe.resolve()

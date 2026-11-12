@@ -108,15 +108,15 @@ std::string jit_detail::random_hex() {
 
 static const float *tensor_storage(const BufferBinding &b,
                                    const std::shared_ptr<const Tensor> &t,
-                                   const std::string &what) {
-  std::string name = what + " for " + binding_name(b);
+                                   const char *what) {
+  auto name = [&] { return what + (" for " + binding_name(b)); };
   if (!t)
-    reject(name + " is null");
+    reject(name() + " is null");
   if (t->shape != b.shape)
-    reject(name + " has shape " + shape_to_str(t->shape) + ", expected " +
+    reject(name() + " has shape " + shape_to_str(t->shape) + ", expected " +
            shape_to_str(b.shape));
   if (!t->has_storage())
-    reject(name + " has no storage");
+    reject(name() + " has no storage");
   return t->values().data();
 }
 
@@ -676,10 +676,20 @@ static ProcessResult run_process(const fs::path &program,
   posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
   posix_spawn_file_actions_adddup2(&actions, fd, 1);
   posix_spawn_file_actions_adddup2(&actions, fd, 2);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+  // Only the standard descriptors reach the compiler, as on Windows.
+  posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#endif
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);
   // Its own process group, so a timeout can kill the whole compiler tree.
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+  // SIGCHLD at its default, because an ignored SIGCHLD survives exec and
+  // clang then cannot wait for its own subprograms.
+  sigset_t defaults;
+  sigemptyset(&defaults);
+  sigaddset(&defaults, SIGCHLD);
+  posix_spawnattr_setsigdefault(&attr, &defaults);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
   posix_spawnattr_setpgroup(&attr, 0);
   pid_t pid = 0;
   int rc = posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(),
@@ -694,10 +704,17 @@ static ProcessResult run_process(const fs::path &program,
   auto started = std::chrono::steady_clock::now();
   ProcessResult result;
   int status = 0;
+  bool reaped = false;
   for (;;) {
     pid_t done = waitpid(pid, &status, WNOHANG);
     if (done == pid)
       break;
+    // The host ignores SIGCHLD or reaped the compiler itself, so it has
+    // exited with a status we cannot read; the caller checks the module.
+    if (done < 0 && errno == ECHILD) {
+      reaped = true;
+      break;
+    }
     if (done < 0 && errno != EINTR) {
       kill(-pid, SIGKILL);
       fail("lost track of the compiler process");
@@ -716,7 +733,9 @@ static ProcessResult run_process(const fs::path &program,
   }
   // Ends anything the compiler left behind in its group.
   kill(-pid, SIGKILL);
-  if (!result.timed_out) {
+  if (reaped) {
+    result.success = true;
+  } else if (!result.timed_out) {
     if (WIFEXITED(status)) {
       result.success = WEXITSTATUS(status) == 0;
       result.status = "exited with code " + std::to_string(WEXITSTATUS(status));
@@ -1054,6 +1073,10 @@ struct JitKernel::Impl {
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
+  // Kept across runs, which never overlap: scratch needs no initialization.
+  // Scratch entries of arguments point into scratch; each run sets the rest.
+  mutable std::vector<std::vector<float>> scratch;
+  mutable std::vector<float *> arguments;
 
   const float *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
@@ -1117,6 +1140,14 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
+  impl->scratch.resize(kernel.bindings.size());
+  impl->arguments.resize(kernel.bindings.size());
+  for (const auto &b : kernel.bindings)
+    if (b.role == BufferRole::Scratch && b.numel) {
+      auto &buffer = impl->scratch[b.argument_index];
+      buffer.resize(b.numel);
+      impl->arguments[b.argument_index] = buffer.data();
+    }
   impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);
   return JitKernel(std::move(impl));
@@ -1181,20 +1212,15 @@ void JitKernel::run_into(std::span<float> output) const {
   if (!output.data() && out.numel)
     reject("output span has no storage");
 
-  std::vector<float *> args(bindings.size(), nullptr);
-  std::vector<std::vector<float>> scratch;
-  scratch.reserve(bindings.size());
+  auto &args = k.arguments;
   for (size_t i = 0; i + 1 < bindings.size(); i++) {
     const BufferBinding &b = bindings[i];
-    if (b.role == BufferRole::Input) {
-      const float *data = k.input_data(i);
-      if (overlaps(data, b.byte_size, output.data(), out.byte_size))
-        reject("output span overlaps " + binding_name(b));
-      args[i] = b.numel ? const_cast<float *>(data) : nullptr;
-    } else {
-      scratch.emplace_back(b.numel);
-      args[i] = b.numel ? scratch.back().data() : nullptr;
-    }
+    if (b.role != BufferRole::Input)
+      continue;
+    const float *data = k.input_data(i);
+    if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+      reject("output span overlaps " + binding_name(b));
+    args[i] = b.numel ? const_cast<float *>(data) : nullptr;
   }
   args.back() = out.numel ? output.data() : nullptr;
   for (const auto &stage : k.stages)

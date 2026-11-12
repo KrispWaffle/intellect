@@ -243,9 +243,11 @@ kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
 they throw `std::logic_error` for other functions. Inspection does not count as a
-call for eviction. `clear()` drops every plan. `f.compile(input_shapes)`
-traces and compiles the plan for those shapes without running it. Do not call
-one `CompiledFunction` concurrently.
+call for eviction. A returned pointer stays valid while its plan is cached:
+calls that add plans keep it, and evicting that plan, `clear()` or destroying the
+function ends it. Moving a function moves its plans. `clear()` drops every plan.
+`f.compile(input_shapes)` traces and compiles the plan for those shapes without
+running it. Do not call one `CompiledFunction` concurrently.
 [examples/basics/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/function_jit.cpp) runs a jitted layer on
 the available device and, with `--cuda`, times graph replay.
 
@@ -417,9 +419,10 @@ count. Tensor replacements also need the exact compiled shape and storage.
 must still have the compiled shape and its storage.
 
 `run()` allocates output; `run_into(span<float>)` requires exact-size output
-that does not overlap active inputs, including borrowed spans. Both allocate
-fresh scratch per call. Do not concurrently execute, mutate inputs or rebind
-the same kernel. Separate kernels may run concurrently. `JitKernel` can be moved but not copied.
+that does not overlap active inputs, including borrowed spans. Both reuse the
+scratch that `compile` allocates, which the kernel holds until it is destroyed.
+Do not concurrently execute, mutate inputs or rebind the same kernel. Separate
+kernels may run concurrently. `JitKernel` can be moved but not copied.
 Its destructor unloads the module before removing its work directory.
 
 ### CPU threads
@@ -580,7 +583,14 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   `xavier_normal(shape, gain = 1)` create ARRAY tensors. Each takes an
   `nn::Generator &` last, by default `default_generator()`, which
   `manual_seed(seed)` reseeds. A `Generator(seed)` is its own mt19937_64
-  stream, reseeded by its `manual_seed(seed)`. Each call holds the
+  stream, reseeded by its `manual_seed(seed)`. `generator.state_dict()` holds
+  its seed and the number of draws since, `{"seed": [4], "offset": [4]}`, each
+  as four 16-bit limbs, least significant first. `load_state_dict(dict)`
+  reseeds and skips that many draws, in time linear in the offset, so the
+  generator continues as the saved one would (see
+  [optimizer state](#optimizer-state)). Other keys or shapes, or a limb that is
+  not an integer from 0 to 65535, throw `std::invalid_argument` and leave the
+  generator unchanged. Each call holds the
   generator's lock for all its draws, so threads may share one, but give each
   thread its own generator when the order of their draws must repeat. The
   sequence for a seed is the same on every platform, except that `normal`
@@ -604,7 +614,14 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   next `B` rows; an epoch is `size()` calls, `rows / B` rounded down, and the
   following call starts the next epoch. With `shuffle`, each epoch visits the
   rows in a new order drawn from `generator`, which must outlive the
-  `Batches`; without it, rows go in order.
+  `Batches`; without it, rows go in order. `batches.state_dict()` holds the
+  current epoch's order and how many of its batches `next()` has filled,
+  `{"order": [rows], "position": []}`, and `load_state_dict(dict)` restores
+  them. Each epoch shuffles the previous epoch's order, so save it with the
+  generator's dict. `state_dict()` throws `std::length_error` past 2^24 rows,
+  which float32 cannot count. An order that is not a permutation of the rows,
+  a position outside `[0, size()]`, or other keys or shapes throw
+  `std::invalid_argument` and leave the `Batches` unchanged.
 - `gradcheck(loss, inputs, options = {}, step = 0.01, tolerance = 0.02)`
   compares `gradients(loss, inputs)` with central differences
   `(f(x + step) - f(x - step)) / (2 step)` of the one-element `loss`, compiled
@@ -626,16 +643,19 @@ Kernel::compile(dw, Device::cpu()).run(); // 2 * w * x^2 = {1, 4}
   NaN and infinities.
 - `dropout(x, p = 0.5, training = true)` is `torch.nn.functional.dropout`. In
   training with `0 < p < 1` it returns `x * mask`, where `mask` is 0 where
-  [`stateless_uniform(seed, x's shape, stream)`](operations.md#random-numbers)
+  [`stateless_uniform(seed, x's shape)`](operations.md#random-numbers)
   is below `p` and `1 / (1 - p)` elsewhere. The kernel computes the mask, so it
-  costs no host work or transfer. Each call takes its `stream` from the
-  `default_generator()` and makes `seed` a new one-element ARRAY starting at
-  0. The scale is PyTorch's float32 `1 / float(1 - p)`, but the masks come from
-  intellect's hash, not PyTorch's generator. The seed's `resample` adds 1,
-  wrapping to 0 at 2^24, so every optimizer step call masks anew (see below)
-  and a resident session uploads that one value, while a kernel from
-  `Kernel::compile` or a `jit` replay never advances the seed, so its runs
-  repeat one mask. As in PyTorch, `p = 1` gives `x * 0`, so NaN and infinities
+  costs no host work or transfer. Each call makes `seed` a new one-element
+  ARRAY that takes a draw from `default_generator()`, and the seed's
+  `resample` takes another, so every optimizer step call masks anew (see
+  below) and a resident session uploads that one value, while a kernel from
+  `Kernel::compile` or a `jit` replay never resamples the seed, so its runs
+  repeat one mask. The seed's bits are the draw's index, shifted by a hash of
+  the generator's seed, as a positive normal float, so no two calls or steps
+  share a mask within 2^31 - 2^24 draws, and the generator's `state_dict()`
+  holds the masks to come. The scale is PyTorch's float32 `1 / float(1 - p)`,
+  but the masks come from intellect's hash, not PyTorch's generator. As in
+  PyTorch, `p = 1` gives `x * 0`, so NaN and infinities
   become NaN, and `p = 0` or `training = false` returns `x` itself. `p` outside
   `[0, 1]` throws `std::invalid_argument`.
 - `conv2d(x, weight, bias = nullptr, stride = 1, padding = 0, dilation = 1, groups = 1)`,
@@ -1022,19 +1042,37 @@ parameter's position in the optimizer's list:
 an optimizer that loads it continues from the rounded count. RMSprop's updates
 do not read the count; Adam's bias corrections do.
 
-A checkpoint is the model's dict and the optimizer's dict:
+A checkpoint is the model's dict and the optimizer's dict, plus the default
+generator's, which holds the dropout masks to come, and a `Batches`' dict when
+training shuffles:
 
 ```cpp
 nn::save(model.state_dict(), "model.safetensors");
 nn::save(optim.state_dict(), "optim.safetensors");
-// Later, with the same model and optimizer settings:
+nn::save(nn::default_generator().state_dict(), "generator.safetensors");
+nn::save(batches.state_dict(), "batches.safetensors");
+// Later, with the same model and optimizer settings, after building the
+// model and its loss, which draw weights and dropout seeds:
 model.load_state_dict(nn::load("model.safetensors"));
 optim.load_state_dict(nn::load("optim.safetensors"));
+nn::default_generator().load_state_dict(nn::load("generator.safetensors"));
+batches.load_state_dict(nn::load("batches.safetensors"));
 ```
 
 Training resumed from it continues bit for bit like a run that never stopped,
 with `Optimizer::compile` or `compile_resident`, and steps compiled before the
-load train from the loaded values. `nn.module` checks this for every optimizer.
+load train from the loaded values and draw the loaded generator's masks.
+Load the generator after everything that draws from it, as PyTorch restores
+its RNG state last: constructing a module draws its weights, and each
+`nn::dropout` in a graph built after the load would take a draw for its
+first seed and shift every later mask and shuffle. Compiling draws nothing.
+`nn.module` checks this for every optimizer, and for a model with `Dropout`
+trained on shuffled batches and saved mid-epoch. A checkpoint without the
+generator's and the batches' dicts, as saved before they had one, still loads,
+because the model's and optimizer's dicts are unchanged. Its masks and
+shuffles then continue from the generator's state at the load, so a run seeded
+and built as the saved one was repeats the masks and shuffle order of its
+first steps.
 Where intellect differs from PyTorch:
 
 - `state_dict()` always returns the full state: before the first update the
