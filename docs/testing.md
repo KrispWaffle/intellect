@@ -23,7 +23,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
 | `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking and stage entries | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
-| `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule | `schedule.*` |
+| `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
@@ -320,6 +320,17 @@ that the helpers reject bad registrations and set the documented properties.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, and that merged stages in the trace `viz` writes have the same
   code. `example.viz` writes the viewer page.
+- `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
+  [schedule search](performance.md#schedule-search). Without a compiler, every
+  candidate of every stage of the schedule corpus validates and renders, none
+  reassociates, and the beam search runs against scripted costs: coupled
+  stages, rejected plans, the 2% margin and an exhausted budget. The native and
+  CUDA runs compile each candidate and compare its poisoned output bit for bit
+  with the requested plan's. The bench must reject a candidate that writes
+  nothing, computes another result or does not compile, and a requested kernel
+  that writes nothing. They then search a matmul end to end and exercise the
+  cache: a hit, records that name no candidate, a damaged record, another
+  thread count and another shape.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
   output lanes through the native JIT with input rebinding and source mutants. A
   laned C stage must hold one accumulator and one store per lane, and the

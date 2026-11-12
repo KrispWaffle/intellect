@@ -146,6 +146,11 @@ backend must match exactly. Any engaged `options.graph`, even default-valued
 wrapper forwards the supplied source, bindings, ABI, and launch metadata without
 regeneration. Opt-in CUDA tuning may still select another verified implementation.
 
+`search_schedule(generated, options)` measures other schedules for a generated
+kernel's stages on the selected device and returns the fastest plan it found as
+another `GeneratedKernel`, with the same results bit for bit; see
+[schedule search](performance.md#schedule-search).
+
 `JitKernel` and `CudaJitKernel` remain available for compatibility and low-level
 code. New code can replace their expression overloads with `Kernel::compile`, put
 graph controls in `options.graph.emplace()`, move `JitOptions` fields to
@@ -1153,6 +1158,9 @@ intellect examples/training/mnist.cpp DIR
   tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
   Baseline and Default CUDA plans and compares average end-to-end times; see the
   [schedule example](performance.md#run-and-time-both-schedules).
+- `schedule_search.cpp` searches a C kernel's schedules on the CPU and checks
+  that the selected plan keeps every output; see
+  [schedule search](performance.md#schedule-search).
 - `user_kernel.cpp` and `program_kernel.cpp` are small kernels for the CLI's
   `emit`, `bench`, `inspect` and `profile` commands.
 

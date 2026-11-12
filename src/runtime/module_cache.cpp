@@ -109,15 +109,20 @@ std::optional<std::string> load(const fs::path &directory, std::string_view key)
 
 void store(const fs::path &directory, std::string_view key, const fs::path &module) noexcept {
   try {
-    const auto bytes = read_file(module);
-    if (!bytes)
-      return;
-    const auto digest = sha256::text(*bytes);
+    if (const auto bytes = read_file(module))
+      store_bytes(directory, key, *bytes);
+  } catch (...) {
+  }
+}
+
+void store_bytes(const fs::path &directory, std::string_view key, std::string_view bytes) noexcept {
+  try {
+    const auto digest = sha256::text(bytes);
     std::error_code ec;
     fs::create_directories(directory, ec);
     const auto temp = directory / (std::string(temp_prefix) + jit_detail::random_hex());
     std::ofstream out(temp, std::ios::binary);
-    out << magic << digest << '\n' << *bytes;
+    out << magic << digest << '\n' << bytes;
     out.close();
     if (out)
       fs::rename(temp, directory / key, ec);

@@ -72,6 +72,7 @@ struct StageSchedule {
   int reduction_blocks = 0; // CudaTreeReduction only
   int lane_axis = 0;        // CpuOutputLanes and WgslOutputBlock only
   int lane_axis_n = 0;      // WgslOutputBlock only
+  bool operator==(const StageSchedule &) const = default;
 };
 
 // The edge of a CudaMatmul output tile: 16, or 64 with each thread keeping
@@ -211,5 +212,17 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend,
 void validate_plan(const KernelPlan &plan, genType backend);
 std::string schedule_name(ScheduleKind kind);
 std::string pretty_print_plan(const KernelPlan &plan);
+
+// Whether the stage's schedule may add terms in another order than the scalar
+// schedule: a CPU split sum, a tree sum or mean, and any tree row group.
+bool reassociates(const StagePlan &stage);
+// The schedules plan.stages[stage] may take while every other stage keeps its
+// own: the stage's schedule first, then each other one from a fixed list per
+// backend and operation that validate_plan accepts and that does not
+// reassociate, so every candidate computes the same bits. Partition and fusion
+// do not change. A stage whose own schedule reassociates has no other
+// candidate, and neither has any WGSL stage.
+std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t stage,
+                                               genType backend);
 
 #endif

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace {
 bool is_leaf(const IOp &node) {
@@ -2162,6 +2163,76 @@ void validate_plan(const KernelPlan &plan, genType backend) {
     }
     produced.insert(stage.value.get());
   }
+}
+
+bool reassociates(const StagePlan &stage) {
+  const ScheduleKind kind = stage.schedule.kind;
+  if (kind == ScheduleKind::CpuSplitSum || kind == ScheduleKind::CudaTreeRow)
+    return true;
+  if (kind != ScheduleKind::CudaTreeReduction && kind != ScheduleKind::WgslTreeReduction)
+    return false;
+  return stage.compute && (stage.compute->reduction.kind == ReduceKind::Sum ||
+                           stage.compute->reduction.kind == ReduceKind::Mean);
+}
+
+std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t index,
+                                               genType backend) {
+  check_backend(backend);
+  if (index >= plan.stages.size())
+    throw std::out_of_range("schedule candidates: the plan has no stage " + std::to_string(index));
+  const StagePlan &stage = plan.stages[index];
+  std::vector<StageSchedule> result{stage.schedule};
+  if (reassociates(stage) || backend == genType::WGSL)
+    return result;
+  const bool cpu = backend == genType::C || backend == genType::LLVM;
+  const bool cuda = backend == genType::CUDA;
+  std::vector<StageSchedule> menu;
+  if (is_row_kind(stage.schedule.kind)) {
+    for (int threads : {32, 64, 128, 256})
+      menu.push_back({ScheduleKind::CudaRow, 0, 0, 0, 0, threads});
+  } else if (stage.compute && stage.compute->op == Op::MATMUL) {
+    menu.push_back({});
+    if (cpu)
+      for (int width : {4, 8})
+        menu.push_back({ScheduleKind::CpuOutputBlock, 0, 0, 0, width});
+    if (cuda)
+      for (int tile : {16, 64})
+        menu.push_back({ScheduleKind::CudaMatmul, tile, tile, 16});
+  } else if (stage.compute && stage.compute->op == Op::REDUCE) {
+    menu.push_back({});
+    if (cpu)
+      for (int axis = 0; axis < static_cast<int>(stage.value->shape.size()); axis++)
+        for (int lanes : {4, 8})
+          menu.push_back({ScheduleKind::CpuOutputLanes, 0, 0, 0, lanes, 0, 0, axis});
+    if (cuda) {
+      for (const auto &layout : cuda_reduction_layouts)
+        menu.push_back({ScheduleKind::CudaReduction, 0, 0, 0, layout.output_block,
+                        layout.reduction_chunk});
+      for (auto [threads, blocks] : {std::pair{32, 1}, {256, 1}, {1024, 1}, {1024, 8}, {1024, 32}})
+        menu.push_back(tree_reduction_schedule(threads, blocks));
+    }
+  } else if (stage.compute && (stage.compute->op == Op::SCATTER ||
+                               stage.compute->op == Op::SCATTER_ADD)) {
+    menu.push_back({});
+    menu.push_back({cuda ? ScheduleKind::CudaScatter : ScheduleKind::CpuScatter});
+  }
+  if (menu.empty())
+    return result;
+  KernelPlan trial = plan;
+  for (const auto &schedule : menu) {
+    if (schedule == stage.schedule)
+      continue;
+    trial.stages[index].schedule = schedule;
+    if (reassociates(trial.stages[index]))
+      continue;
+    try {
+      validate_plan(trial, backend);
+    } catch (const std::invalid_argument &) {
+      continue;
+    }
+    result.push_back(schedule);
+  }
+  return result;
 }
 
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter) {

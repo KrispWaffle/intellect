@@ -1628,6 +1628,166 @@ This section specifies behavior and limits, not new measured speedups. The
 historical benchmark tables below remain unchanged. Use the finite example for
 diagnostics, not as a representative benchmark capture.
 
+## Schedule search
+
+`search_schedule` measures a kernel's plan against other schedules for its
+stages and returns the fastest one it found. It runs on the CPU (C and LLVM)
+and on CUDA, takes a time budget, and stores what it selects on disk. Results
+do not change: every plan it tries computes the requested kernel's bits.
+
+```cpp
+GenerateOptions options{Backend::C};
+options.schedule = ScheduleMode::Baseline;
+GeneratedKernel requested = generate(matmul(a, b) + bias, options);
+
+ScheduleSearchOptions search;
+search.budget = std::chrono::seconds(20);
+ScheduleSearch found = search_schedule(requested, Device::cpu(), search);
+
+std::cout << pretty_print_plan(found.kernel.plan);
+Kernel kernel = Kernel::compile(found.kernel);
+```
+
+The second argument is a `CompileOptions`: its device, native compiler and
+CUDA context are the ones the trials use, so pass what the final
+`Kernel::compile` gets. `options.graph` and `options.cuda.tune.enabled` are
+rejected. [examples/basics/schedule_search.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule_search.cpp)
+runs a search on the CPU and needs no GPU:
+
+```sh
+intellect examples/basics/schedule_search.cpp
+```
+
+The search starts from the plan it is given. It keeps that plan's stages, the
+fusion among them and the buffers, and changes only each stage's
+`StageSchedule`. To search from fused stages, generate with
+`ScheduleMode::Default`; to give the search the most room, generate with
+`ScheduleMode::Baseline`, where every stage is scalar.
+
+### Candidates
+
+`schedule_candidates(plan, stage, backend)` lists the schedules one stage may
+take while the others keep theirs: the stage's own schedule first, then every
+entry of the table below that `validate_plan` accepts in that plan. It needs no
+compiler or device.
+
+| Stage | C and LLVM | CUDA |
+|---|---|---|
+| Matmul | scalar, output block of 4 or 8 | scalar, 16x16x16 tile, 64x64x16 tile |
+| Reduction | scalar, 4 or 8 output lanes along each output axis | scalar, the scalar32, tile32 and staged4096 layouts, and for min and max trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
+| Scatter | scalar, by id position | scalar, by table row |
+| Row group | | 32, 64, 128 or 256 threads per block |
+
+No candidate reassociates. A stage whose own schedule does, namely a
+[CPU split sum](#cpu-split-sums), a CUDA tree sum or mean, or a tree row
+group, has no other candidate and keeps its schedule; `reassociates(stage)`
+tells. Assembly stages have only the scatter candidates, and WGSL stages none,
+so a WGSL kernel comes back unchanged.
+
+### Search, checks and timing
+
+The search is a beam search over the stages, in order of decreasing work
+(outputs times matmul K or reduction terms). For each stage it builds one batch:
+the requested plan, and every plan it kept so far under each candidate of that
+stage. It measures the batch together, keeps the `beam` fastest plans (2 by
+default) and moves to the next stage. A beam of 1 fixes each stage's fastest
+schedule before looking at the next. A wider beam also follows plans that
+were slower so far, at the cost of more trials per stage.
+
+Each new plan is rendered and compiled like any other kernel, then run twice
+on the values the kernel's input tensors hold, into an output filled with a
+different value each time. A plan is rejected when any output element differs
+from the requested kernel's in any bit (two NaNs compare equal), which also
+catches an element it did not write. A plan that fails to render or compile is
+rejected too. Rejected plans are counted in `ScheduleSearch::rejected` and never
+selected. The requested kernel must pass the same two runs, or the search
+throws.
+
+A batch is timed in three rounds, each visiting the plans in rotated order. A
+sample repeats a run until the fastest plan's sample lasts about 2 ms, and a
+plan's time is the median of its three samples. CPU plans are timed by the
+clock around `Kernel::run_into`, on the current
+[CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
+on device buffers (`CudaTimings::execution_ms`), without transfers. The
+selection is the fastest plan of the last batch if it took at most 98% of the
+requested plan's time in that same batch, and the requested kernel otherwise.
+`requested_ms` and `selected_ms` report those two times.
+
+`budget` (10 s by default) bounds the time spent compiling and measuring. It
+is checked before each compile and each timing round, so a search overruns it
+by at most one of those. When it runs out, the unfinished batch is dropped, the
+selection so far stands, and `complete` is false. A budget of 0 returns the
+requested kernel without compiling anything.
+
+Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel
+compiled from the selection is captured as usual.
+
+### Cached selections
+
+A complete search stores its selection in `cache_directory`, by default
+`schedules` beside the [JIT module cache](api.md#module-cache). The next
+search for the same workload on the same device applies the record without
+compiling or running anything and reports `cache_hit`. The key covers:
+
+- the requested kernel's source, which holds every shape, constant, stage and
+  requested schedule, and its backend
+- on the CPU, the processor's model (its brand string on x86; elsewhere only
+  the architecture), the thread count and the JIT compiler's path, size and
+  modification time
+- on CUDA, the device's name
+- the intellect version
+
+Input values are not part of the key. A record is applied only if every
+schedule in it is one of its stage's candidates, so a damaged or outdated record
+can never select a schedule the search would not have measured; such a record
+is searched again and replaced. An unfinished search stores nothing. An empty
+`cache_directory` disables the cache, and cache errors never fail a search.
+
+### Measured selections
+
+What the search selected on one machine, from
+[benchmarks/2026-11-12-schedule-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-schedule-search):
+Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02, CUDA 12.8), a Release build with
+GCC 15.2.0 compiling C kernels and clang 21.1.8 compiling LLVM kernels, cache
+off, nothing else running. Times are the search's own medians in ms per run,
+from the first of two runs. The second selected the same schedule in every
+row, and every time in this table differs by at most 3% between the runs.
+
+| Requested plan | Requested | Selected | Requested ms | Selected ms |
+|---|---|---|---:|---:|
+| C `Baseline` matmul 512^3, 1 thread | scalar | block of 8 | 208.9 | 39.83 |
+| C `Baseline` matmul 512^3, 16 threads | scalar | block of 8 | 11.85 | 4.832 |
+| LLVM `Baseline` matmul 512^3 | scalar | block of 8 | 220.3 | 18.15 |
+| LLVM `Default` matmul 300x17x300 | block of 4 | scalar | 0.1308 | 0.0841 |
+| LLVM `Default` matmul 24^3 | block of 4 | block of 8 | 0.00137 | 0.00102 |
+| C `Baseline` conv2d [8,16,32,32], 3x3 to 32 channels, 1 thread | scalar | 8 output lanes | 14.66 | 4.653 |
+| CUDA `Baseline` matmul 1024^3 | scalar | 64x64x16 tile | 1.197 | 0.2764 |
+| CUDA `Default` matmul 256^3 | scalar | 16x16x16 tile | 0.0213 | 0.0173 |
+| CUDA `Baseline` max over rows of [4096, 1024] | scalar | tree of 32 threads | 0.0954 | 0.0108 |
+| CUDA `Baseline` matmul [12,256,64] x [12,64,256] | scalar | 64x64x16 tile | 0.0501 | 0.0152 |
+
+Where `Default` already picks the schedule the search finds (C and LLVM matmul
+512^3, CUDA matmul 1024^3, the CUDA max and the batched matmul), the search
+returned the requested kernel. The two LLVM `Default` rows are shapes where
+the fixed [block table](#cpu-matmul-selection) picks a block that is slower
+than another schedule on this machine. A search of one matmul stage took 0.02
+to 1.8 s, most of it running the scalar candidate.
+
+### Limits
+
+- The search covers one `GeneratedKernel`. Programs, `jit()` functions and
+  resident training steps are not searched.
+- Partition and fusion are fixed by the requested plan; the search does not
+  compare `Baseline` stages with `Default` stages.
+- Candidates that reassociate are never tried, so the search does not choose
+  between a strict and a split or tree sum.
+- Times come from the input values present at the search. A kernel whose cost
+  depends on its values, such as a scatter, may be measured on unrepresentative
+  ones.
+- The older [bounded opt-in tuning](#bounded-opt-in-tuning) is separate: it
+  compares two matmul schedules inside a CUDA kernel's first run and keeps its
+  decisions in memory.
+
 ## CPU schedule benchmark
 
 `example_cpu_schedule_bench` builds a finite public-API latency benchmark. It

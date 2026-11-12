@@ -5,11 +5,12 @@
     - [x] Wrap a function, capture its tensor operations/kernel sequence, and cache the compiled execution plan
     - [x] Replay with new input values without rebuilding the graph or recompiling; specialize/recompile when input shapes change
     - [x] Support CUDA Graph capture/replay to reduce repeated kernel launch overhead
-5. Extend lowering passes, scheduling, and kernel autotuning
-    - Build on the existing graph lowering, optimization, stage planning, and code generation with explicit, composable passes
-    - Expand schedule choices for tiling, loop ordering, unrolling, vectorization, fusion, and memory placement
-    - Add budgeted beam search over legal kernel schedules, with correctness checks and measured performance
-    - Cache winning schedules by workload and target device; extend beyond the current scalar-versus-tiled CUDA matmul tuner
+5. [x] Extend lowering passes, scheduling, and kernel autotuning (board #3)
+    - Passes and schedule choices landed piecemeal under other items: stage plans and fusion, CPU output blocks, lanes and split sums, CUDA tiles, reduction layouts, trees and row groups (docs/performance.md)
+    - [x] schedule_candidates lists the legal schedules of one stage that keep its bits: block widths, lanes, tiles, reduction layouts, exact trees, scatters, row-group threads
+    - [x] search_schedule: budgeted beam search over those candidates on C, LLVM and CUDA. Every trial is compiled, checked bit for bit against the requested kernel on poisoned outputs, and timed
+    - [x] Selections are cached on disk by requested source, backend and device (CPU model, threads and JIT compiler, or CUDA device name)
+    - Not done: searching programs and jit() functions, partition and fusion as search choices, reassociating candidates, and replacing the first-run CUDA matmul tuner with the search
 6. [x] Reduce CUDA kernel launches and intermediate memory traffic (board #4 holds the full history; PRs #53 and #54)
     - Done earlier: producer fusion into reductions (PR #19), RESHAPE as a view (PR #30), matmul tiles reading reshaped and transposed operands in place (PR #33, which took attention N=512 from 9 to 8 launches; main has 7 after later fusion)
     - [x] Row groups (PR #53): last-axis reductions and their elementwise consumers run in one block per row. Default sums fold in index order on one thread and stay bitwise equal to Baseline; Fast sums and every min/max fold across the block, min/max exactly

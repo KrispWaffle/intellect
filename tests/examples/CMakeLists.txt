@@ -54,6 +54,11 @@ endif()
 intellect_add_test(example.simple TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/basics/simple.cpp"
     EXPECT_OUTPUT "11 22 33" PROPERTIES ${cpu_only})
+intellect_test_work_dir(schedule_search_dir examples/schedule-search-test)
+intellect_add_test(example.schedule_search TIMEOUT 120 LABELS examples jit schedule
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND ${run_example} "${examples}/basics/schedule_search.cpp" "${schedule_search_dir}"
+    EXPECT_OUTPUT "Schedule search kept all 256 outputs")
 intellect_add_test(example.basic_jit TIMEOUT 90 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND ${run_example} "${examples}/basics/basic_jit.cpp"
     EXPECT_OUTPUT "10 40 90" PROPERTIES ${cpu_only})
