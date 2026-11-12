@@ -1,7 +1,9 @@
-// Runs a kernel that intellect's export_webgpu() wrote, in a browser with
-// WebGPU. <name>.json lists the kernel's buffers, its stages with each stage's
-// WGSL module, and its named inputs; <name>.safetensors holds the other
-// inputs' values, float16 where that kept them exact enough.
+// Runs a kernel or program that intellect's export_webgpu() wrote, in a
+// browser with WebGPU. <name>.json lists the buffers, the stages with each
+// stage's WGSL module, the named inputs and any state; <name>.safetensors
+// holds the other inputs' values, float16 where that kept them exact enough.
+// A program's state stays on the GPU: each run copies the state's new values
+// over it after computing the output.
 //
 //   import { loadKernel } from './intellect-webgpu.js';
 //   const kernel = await loadKernel('gpt2');
@@ -134,8 +136,10 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
 
   device.pushErrorScope('validation');
   device.pushErrorScope('out-of-memory');
-  const usage = { input: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, scratch: GPUBufferUsage.STORAGE,
-                  output: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC };
+  // A program's output may be an input or a state's new value, so every
+  // buffer but scratch can be copied both ways.
+  const copied = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+  const usage = { input: copied, output: copied, state: copied, scratch: GPUBufferUsage.STORAGE };
   const shared = scratch?.layouts.get(meta.kernel);
   // A binding is a whole buffer, or a range of a shared scratch buffer.
   const bindings = meta.buffers.map((b, i) => {
@@ -189,7 +193,10 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
     device,
     inputs: meta.inputs,
     output,
+    // A program's state: each has a buffer, its new value's buffer and a shape.
+    state: meta.state ?? [],
     // values: input name -> Float32Array of that input's element count.
+    // Resolves to the output; a program's state then holds its new values.
     async run(values) {
       // A GPU short of memory can fail mid-run; report it instead of
       // returning whatever the output buffer held.
@@ -210,6 +217,8 @@ export async function loadKernel(name, { device, meta, scratch, base = location.
       }
       pass.end();
       encoder.copyBufferToBuffer(buffers[output.buffer], 0, readback, 0, readback.size);
+      for (const state of meta.state ?? [])
+        encoder.copyBufferToBuffer(buffers[state.next], 0, buffers[state.buffer], 0, meta.buffers[state.buffer].bytes);
       device.queue.submit([encoder.finish()]);
       const errors = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
       const error = errors.find(Boolean);

@@ -243,8 +243,20 @@ into a folder:
 
 `runtime_inputs` names the inputs a page sets on each run, such as token ids.
 Every other input is stored as float16 unless a finite value would overflow
-float16 or an integer value would change; those inputs stay float32. The
-runtime widens float16 back to float32 when it loads.
+float16 or an integer value would change; those inputs stay float32. An input
+whose values are all +0 is not stored, since a new WebGPU buffer starts
+zeroed. The runtime widens float16 back to float32 when it loads.
+
+`export_webgpu(name, output, state, dir, runtime_inputs)` writes a program
+with state instead, in the same files. `state` pairs each ARRAY tensor the
+page keeps on the GPU with its new value, as a
+[resident](api.md#updating-captured-tensors) `jit()` function's `write_back`
+does. The output and the new values compile together into one program of
+WGSL stages, and each run computes them all from the old state, reads the
+output back, then copies each new value over its state on the GPU. A state
+starts with its tensor's current values. `NAME.json` lists each state's
+buffer, its new value's buffer and its shape under `state`, and the loaded
+object's `state` repeats that list.
 
 `intellect export` runs a program with an export folder:
 
@@ -304,7 +316,7 @@ The terminal program and the page in
 [smollm_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/smollm_chat)
 share `gpt2_chat`'s tokenizer.
 
-The terminal program keeps each layer's keys and values for a fixed context,
+The terminal program and the page keep each layer's keys and values for a fixed context,
 512 tokens by default, in a [resident](api.md#updating-captured-tensors)
 `jit()` function: one call runs one token at its position, writes that
 position's keys and values into the caches with `scatter`, and attends over
@@ -318,7 +330,9 @@ weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
 every weight on every token.
 
 `--no-cache` instead compiles one forward pass over the whole context and runs
-it again for every token, as `gpt2_chat` and the page do.
+it again for every token, as `gpt2_chat` does. `intellect export` writes the
+cached step with `export_webgpu`'s state, and the page's worker runs the
+tokens its caches lack, as the terminal program does.
 `webgpu.smollm_cache` runs both on a small random model and compares their
 logits at every position, including after a dropped turn and at a full
 context.
@@ -332,8 +346,12 @@ ways. Each later reply, its prompt included, ran at:
 | SmolLM2-360M-Instruct | 11.6 to 12.3 tokens/s | 58 to 117 tokens/s | 6.0 ms | 1.7 / 1.7 GB |
 | SmolLM2-1.7B-Instruct | 3.1 to 3.3 tokens/s | 24 to 50 tokens/s | 14.9 ms | 7.2 / 7.0 GB |
 
-The first reply also uploads the weights. The page in headless Chrome streams
-SmolLM2-360M at about 11 tokens/s and downloads 724 MB of float16 weights.
+The first reply also uploads the weights. The page in headless Chromium 141
+gave the same four replies for SmolLM2-360M, with the temperature set to
+nearly 0 in its worker, at 22 to 103 tokens/s against 10.9 to 12.3 for the
+page that runs the whole context. It downloads 724 MB of float16 weights. The
+page cannot load SmolLM2-1.7B: its 3.4 GB of weights do not fit in one
+`ArrayBuffer`.
 With `--temperature 0`, an 80-token reply matched a float32 NumPy port of
 Hugging Face's Llama token for token.
 

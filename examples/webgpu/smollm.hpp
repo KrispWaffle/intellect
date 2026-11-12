@@ -109,10 +109,20 @@ namespace smollm
       return output(gather(norm(h, "model.norm.weight"), last));
     }
 
-    // One token [1] at `position` [1]. keys and values hold each layer's
-    // cache, [kv_heads, context, head_dim]. Returns the logits [1, vocab],
-    // then each layer's keys and values with this position's written in.
-    TensorList step(const T &token, const T &position, const TensorList &keys, const TensorList &values) const
+    // Zeroed caches: each layer's keys, then each layer's values, each
+    // [kv_heads, context, head_dim].
+    TensorList caches() const
+    {
+      TensorList result;
+      for (int i = 0; i < 2 * c.layers; ++i)
+        result.push_back(zeros({c.kv_heads, context, c.head_dim}));
+      return result;
+    }
+
+    // One token [1] at `position` [1], given caches(). Returns the logits
+    // [1, vocab], then the caches with this position's keys and values
+    // written in, in the same order.
+    TensorList step(const T &token, const T &position, const TensorList &caches) const
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
       auto cos = gather(rope_cos, position), sin = gather(rope_sin, position);
@@ -123,9 +133,10 @@ namespace smollm
         const std::string p = prefix(layer);
         auto x = norm(h, p + "input_layernorm.weight");
         auto q = reshape(rotate(row(x, p + "self_attn.q_proj.weight"), c.heads, cos, sin), {c.kv_heads, group, d});
-        auto k = scatter(keys[layer], position,
+        auto k = scatter(caches[layer], position,
                          rotate(row(x, p + "self_attn.k_proj.weight"), c.kv_heads, cos, sin), 1);
-        auto v = scatter(values[layer], position, heads(row(x, p + "self_attn.v_proj.weight"), c.kv_heads), 1);
+        auto v = scatter(caches[c.layers + layer], position,
+                         heads(row(x, p + "self_attn.v_proj.weight"), c.kv_heads), 1);
         // Positions after this one are masked, so the cache past it is never read.
         auto scores = matmul(q, transpose(k)) * scale + gather(causal, position);
         auto o = reshape(matmul(nn::softmax(scores), v), {1, c.heads * d});
@@ -135,7 +146,6 @@ namespace smollm
       }
       result[0] = row(norm(h, "model.norm.weight"), "model.embed_tokens.weight");
       result.insert(result.end(), written_values.begin(), written_values.end());
-      // Keys of every layer, then values, as Cached lists its write_back tensors.
       return result;
     }
 
@@ -218,7 +228,7 @@ namespace smollm
   {
   public:
     Cached(const Model &model, int context, const CompileOptions &options)
-        : context(context), step(make_step(model, context, options)), logits(zeros({1, model.vocab()}))
+        : context(context), step(make_step(model, options)), logits(zeros({1, model.vocab()}))
     {
       step.compile({{1}, {1}});
     }
@@ -258,21 +268,13 @@ namespace smollm
     T logits;
     std::vector<int> cached; // the ids at positions 0, 1, ... of the cache
 
-    CompiledFunction make_step(const Model &model, int context, const CompileOptions &options)
+    CompiledFunction make_step(const Model &model, const CompileOptions &options)
     {
-      const Config &c = model.config();
-      TensorList keys, values;
-      for (int layer = 0; layer < c.layers; ++layer)
-      {
-        keys.push_back(zeros({c.kv_heads, context, c.head_dim}));
-        values.push_back(zeros({c.kv_heads, context, c.head_dim}));
-      }
-      caches = keys;
-      caches.insert(caches.end(), values.begin(), values.end());
+      caches = model.caches();
       FunctionOptions function = options;
       function.write_back = caches;
       function.resident = true;
-      return jit([&model, keys, values](const TensorList &in) { return model.step(in[0], in[1], keys, values); },
+      return jit([&model, caches = caches](const TensorList &in) { return model.step(in[0], in[1], caches); },
                  function);
     }
   };
