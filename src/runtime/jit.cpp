@@ -781,9 +781,10 @@ static std::vector<StageCall> stage_calls(const GeneratedKernel &k) {
     if (!(std::isfinite(stage.work) && stage.work >= 0))
       reject("CPU stage " + std::to_string(s) + " has work " + std::to_string(stage.work) +
              ", not a finite nonnegative estimate");
-    if (!stage.iterations || outputs[s] % stage.iterations)
+    // Each iteration writes at least one output of its own.
+    if (!stage.iterations || stage.iterations > outputs[s])
       reject("CPU stage " + std::to_string(s) + " runs " + std::to_string(stage.iterations) +
-             " iterations, which do not divide its " + std::to_string(outputs[s]) + " outputs");
+             " iterations for its " + std::to_string(outputs[s]) + " outputs");
     iterations.push_back(stage.iterations);
     calls.push_back({stage_name(k.kernel_name, s), true, stage.iterations, stage.work});
   }

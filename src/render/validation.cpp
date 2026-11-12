@@ -154,19 +154,21 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
 }
 
 // Whether STOREs at indices, all inside loops (outermost first), write each
-// element of a capacity-element buffer exactly once. With p the row-major
-// position in loops, one STORE must write p; with W of them, lane l writes
-// (p / S) * S * W + l * S + p % S, where S, lane 1's index at p = 0, is a
-// product of trailing loop bounds. The lanes may again be groups of lanes
-// further apart: with V groups a stride T apart, lane g * W + l writes that
-// position for (p / T) * T * V + g * T + p % T.
+// of the capacity elements from base on exactly once. With p the row-major
+// position in loops, one STORE must write base + p; with W of them, lane l
+// writes base + (p / S) * S * W + l * S + p % S, where S, lane 1's index at
+// p = 0, is a product of trailing loop bounds. The lanes may again be groups
+// of lanes further apart: with V groups a stride T apart, lane g * W + l
+// writes that position for (p / T) * T * V + g * T + p % T.
 static bool lane_positions(const std::vector<const IOp *> &indices,
-                           const std::vector<const IOp *> &loops, size_t capacity) {
+                           const std::vector<const IOp *> &loops, size_t capacity,
+                           size_t base = 0) {
   std::vector<std::vector<long long>> forms;
   for (const IOp *index : indices) {
     auto form = affine(*index, loops);
     if (!form)
       return false;
+    form->back() -= static_cast<long long>(base);
     forms.push_back(std::move(*form));
   }
   const size_t lanes = forms.size();
@@ -258,7 +260,12 @@ private:
   // accesses in the iteration may read and rewrite (a CPU scatter).
   bool slice_written = false;
   size_t stages = 0;
-  std::vector<bool> written, complete;
+  // Elements of each buffer that finished top-level LOOPs wrote: a stage
+  // writes its destination from 0 on, in one LOOP or in two (its nest, then
+  // its tail). pending is the destination a LOOP left unfinished, or -1.
+  std::vector<size_t> covered;
+  int pending = -1;
+  std::vector<bool> complete;
 
   void finish_globals();
   void check_operands(const IOp &u);
@@ -287,7 +294,7 @@ void Verifier::finish_globals() {
   info.roles.assign(n, BufferRole::Input);
   info.roles.back() = BufferRole::Output;
   info.capacity.assign(n, 0); // legacy capacities come from the loop
-  written.assign(n, false);
+  covered.assign(n, 0);
   complete.assign(n, false);
   if (legacy)
     return;
@@ -436,14 +443,26 @@ void Verifier::check_endloop(const IOp &u) {
   if (loops.size() == 1) {
     if (stage_indices.empty())
       fail(where(*loops.back()) + " stage has no STORE");
-    if (!lane_positions(stage_indices, stage_nest, info.capacity[stage_dest]))
+    // What this LOOP writes: one element per STORE and iteration of its nest.
+    size_t count = stage_indices.size();
+    for (const IOp *loop : stage_nest)
+      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+    const size_t capacity = info.capacity[stage_dest], from = covered[stage_dest];
+    if (count > capacity - from || !lane_positions(stage_indices, stage_nest, count, from))
       fail(where(*loops.back()) + " stage's STOREs do not write each element of " +
            describe(stage_dest) + " once, at the lane positions of its loop nest");
-    written[stage_dest] = true;
-    complete[stage_dest] = true;
+    covered[stage_dest] = from + count;
+    complete[stage_dest] = from + count == capacity;
+    pending = complete[stage_dest] ? -1 : stage_dest;
   } else if (loops.size() == 2 && stage_nest.size() > 1 && loops.back() == stage_nest[1] &&
              stage_indices.size() == 1) {
-    slice_written = true;
+    // check_in_slice divides the whole buffer into the outer LOOP's slices,
+    // so the nest must write all of it: a nest that a tail completes may not
+    // read or rewrite its destination.
+    size_t count = 1;
+    for (const IOp *loop : stage_nest)
+      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+    slice_written = covered[stage_dest] == 0 && count == info.capacity[stage_dest];
   }
   open.erase(loops.back());
   loops.pop_back();
@@ -528,9 +547,12 @@ void Verifier::check_access(const IOp &u) {
            describe(b));
     expect_float(u, *u.src[2]);
     if (stage_indices.empty()) {
-      if (written[b])
+      if (complete[b] || (covered[b] && b != pending))
         fail(where(u) + " writes " + describe(b) +
              ", which an earlier stage already wrote");
+      if (pending >= 0 && b != pending)
+        fail(where(u) + " writes " + describe(b) + " before the stage that writes " +
+             describe(pending) + " has finished");
       stage_dest = b;
       stage_nest = loops;
     } else if (b != stage_dest || loops != stage_nest) {
@@ -708,9 +730,9 @@ KernelInfo Verifier::run() {
   if (!loops.empty())
     fail(where(*loops.back()) + " is never closed by ENDLOOP");
   for (size_t b = 0; b < info.num_globals; b++)
-    if (info.roles[b] != BufferRole::Input && info.capacity[b] > 0 &&
-        !written[b])
-      fail(describe(static_cast<int>(b)) + " is never written");
+    if (info.roles[b] != BufferRole::Input && info.capacity[b] > 0 && !complete[b])
+      fail(describe(static_cast<int>(b)) +
+           (covered[b] ? " is only partly written" : " is never written"));
   return info;
 }
 
@@ -740,24 +762,38 @@ KernelInfo validate_stages(const Linearizer &lin,
       intervals.push_back({begin, i + 1});
     }
   }
-  if (intervals.size() != lin.stage_specs.size())
-    fail("stage_specs does not cover every outer LOOP");
   std::vector<bool> produced(info.num_globals, false);
-  for (size_t k = 0; k < intervals.size(); k++) {
+  size_t next_interval = 0;
+  for (size_t k = 0; k < lin.stage_specs.size(); k++) {
     const auto &stage = lin.stage_specs[k];
-    auto [first, end] = intervals[k];
+    // A stage is one outer LOOP, or two when its nest has a tail.
+    const size_t outer = stage.tail.empty() ? 1 : 2;
+    if (next_interval + outer > intervals.size())
+      fail("stage_specs does not cover every outer LOOP");
+    const size_t first = intervals[next_interval].first;
+    const size_t tail_first = intervals[next_interval + outer - 1].first;
+    const size_t end = intervals[next_interval + outer - 1].second;
+    next_interval += outer;
     if (stage.instruction_begin != first || stage.instruction_end != end ||
-        stage.loops.empty() || stage.loops[0] != lin.iops[first])
+        stage.loops.empty() || stage.loops[0] != lin.iops[first] ||
+        (!stage.tail.empty() && stage.tail[0] != lin.iops[tail_first]))
       fail("stage_specs has incorrect LOOP boundaries or identity");
-    size_t count = 1;
-    std::vector<const IOp *> nest;
-    for (const auto &loop : stage.loops) {
-      if (!loop || loop->op != Op::LOOP || !positions.count(loop.get()))
-        fail("stage_specs loops are not LOOPs of the kernel");
-      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
-      nest.push_back(loop.get());
-    }
-    if (count == 0 || stage.iterations != count)
+    auto nest_of = [&](const std::vector<IOpPtr> &loops, size_t &count) {
+      std::vector<const IOp *> nest;
+      count = 1;
+      for (const auto &loop : loops) {
+        if (!loop || loop->op != Op::LOOP || !positions.count(loop.get()))
+          fail("stage_specs loops are not LOOPs of the kernel");
+        count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+        nest.push_back(loop.get());
+      }
+      return nest;
+    };
+    size_t count = 0, tail_count = 0;
+    const auto nest = nest_of(stage.loops, count);
+    const auto tail_nest = stage.tail.empty() ? std::vector<const IOp *>{}
+                                              : nest_of(stage.tail, tail_count);
+    if (count == 0 || stage.iterations != count + tail_count)
       fail("stage_specs has incorrect or empty iteration count");
     std::unordered_set<const IOp *> seen;
     std::vector<IOpPtr> dependencies;
@@ -765,8 +801,8 @@ KernelInfo validate_stages(const Linearizer &lin,
     size_t destination = info.num_globals;
     // The STOREs in the first STORE's nest write each element once; the
     // verifier allowed any others only as rewrites of the slice an iteration
-    // of the outermost LOOP wrote.
-    std::vector<const IOp *> open_loops, store_nest, stores;
+    // of the outermost LOOP wrote. A tail's STOREs are those of its own nest.
+    std::vector<const IOp *> open_loops, store_nest, stores, tail_stores;
     bool rewrites = false;
     for (size_t i = first; i < end; i++) {
       const auto &u = lin.iops[i];
@@ -787,7 +823,16 @@ KernelInfo validate_stages(const Linearizer &lin,
       if (u->op == Op::LOAD)
         reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
       if (u->op == Op::STORE) {
+        if (destination != info.num_globals &&
+            destination != static_cast<size_t>(std::get<int>(u->src[0]->arg)))
+          fail("stage_specs stage writes two buffers");
         destination = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+        if (i >= tail_first && !stage.tail.empty()) {
+          if (open_loops != tail_nest)
+            fail("stage_specs tail is not the nest its STOREs index");
+          tail_stores.push_back(u->src[1].get());
+          continue;
+        }
         if (stores.empty())
           store_nest = open_loops;
         if (open_loops == store_nest)
@@ -799,10 +844,14 @@ KernelInfo validate_stages(const Linearizer &lin,
     reads.erase(destination);
     // The stage's iterations run that nest, or only its outermost LOOP, each
     // iteration writing its own slice. Rewrites are inside a slice, so they
-    // need the latter.
+    // need the latter. A tail writes the elements after its nest's.
+    const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
     if (((rewrites || store_nest != nest) &&
          (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0])) ||
-        !lane_positions(stores, store_nest, stage.output_numel))
+        tail_stores.size() * tail_count > stage.output_numel ||
+        !lane_positions(stores, store_nest, whole) ||
+        (!stage.tail.empty() &&
+         !lane_positions(tail_stores, tail_nest, tail_stores.size() * tail_count, whole)))
       fail("stage_specs loops are not the nest the STOREs index");
     std::sort(dependencies.begin(), dependencies.end(),
               [&](const IOpPtr &a, const IOpPtr &b) {
@@ -823,5 +872,7 @@ KernelInfo validate_stages(const Linearizer &lin,
         fail("stage_specs reads scratch without a preceding producer");
     produced[destination] = true;
   }
+  if (next_interval != intervals.size())
+    fail("stage_specs does not cover every outer LOOP");
   return info;
 }

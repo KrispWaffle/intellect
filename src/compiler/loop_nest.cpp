@@ -33,11 +33,19 @@ void apply(LoopNest &nest, const Transform &t) {
     const bool unroll = t.kind == TransformKind::Unroll;
     if (axis.kind != AxisKind::Loop)
       reject("needs a loop axis over output positions");
-    if (t.amount < 2 || axis.extent % t.amount)
+    if (t.axis == 0 && nest.tail)
+      reject("the first axis of a nest with a tail holds whole groups only");
+    // Only the stage's whole output can end in a short group: its last one.
+    const bool whole = t.axis == 0 && axis.stride == 1 && axis.extent == nest.outputs;
+    const bool divides = t.amount >= 2 && axis.extent % t.amount == 0;
+    const bool ragged = unroll && whole && t.amount >= 2 && t.amount < axis.extent && !divides;
+    if (!divides && !ragged)
       reject("needs an amount of 2 or more that divides the axis's " +
              std::to_string(axis.extent) + " positions");
     if (unroll && nest.lanes() > max_unrolled_lanes / t.amount)
       reject("leaves more than " + std::to_string(max_unrolled_lanes) + " lanes");
+    if (ragged)
+      nest.tail = axis.extent % t.amount;
     const Axis inner{unroll ? AxisKind::Unroll : AxisKind::Loop, axis.stride, t.amount};
     if (t.amount == axis.extent) {
       if (!unroll)

@@ -39,6 +39,9 @@ enum class TransformKind {
   // nor how it loops; it gives a later transformation its axis.
   Split,
   // Turns the inner `amount` positions of a Loop axis into an Unroll axis.
+  // `amount` need not divide the untransformed axis over the whole output:
+  // the outputs then run in groups of `amount` lanes and one last group of
+  // the outputs left over, the nest's tail.
   Unroll,
   // Deals the steps of the Reduce axis across `amount` partial sums: the
   // axis becomes groups of `amount` steps and a Group axis.
@@ -60,9 +63,13 @@ inline constexpr int max_partial_sums = 64;
 // has no matmul or reduction loop. The Reduce axis above a Group axis runs
 // ceil(steps / partials) groups, the last of them short when the partials do
 // not divide steps.
+// With a tail, the first axis counts only the whole groups of the Unroll axis
+// after it, so the axes cover outputs - tail positions, and one more
+// iteration computes the last `tail` outputs as lanes.
 struct LoopNest {
   std::vector<Axis> axes;
   int outputs = 0, steps = 0;
+  int tail = 0;
   // Outputs per iteration: the product of the Unroll extents.
   int lanes() const;
   // Partial sums per output: the Group extent, or 1.
@@ -74,7 +81,9 @@ struct LoopNest {
 // a transformation its nest does not allow:
 //  - an axis outside the nest, or of the wrong kind;
 //  - a Split or Unroll amount below 2 or that does not divide its axis, and a
-//    Split amount that is the whole axis;
+//    Split amount that is the whole axis. An Unroll of the untransformed
+//    first axis may leave a tail if its amount is below the axis; a nest
+//    with a tail takes no further Split or Unroll of its first axis;
 //  - more than max_unrolled_lanes lanes;
 //  - a Group amount that is no power of two from 2 to max_partial_sums, and a
 //    second Group.
