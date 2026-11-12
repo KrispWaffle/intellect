@@ -108,15 +108,15 @@ std::string jit_detail::random_hex() {
 
 static const float *tensor_storage(const BufferBinding &b,
                                    const std::shared_ptr<const Tensor> &t,
-                                   const std::string &what) {
-  std::string name = what + " for " + binding_name(b);
+                                   const char *what) {
+  auto name = [&] { return what + (" for " + binding_name(b)); };
   if (!t)
-    reject(name + " is null");
+    reject(name() + " is null");
   if (t->shape != b.shape)
-    reject(name + " has shape " + shape_to_str(t->shape) + ", expected " +
+    reject(name() + " has shape " + shape_to_str(t->shape) + ", expected " +
            shape_to_str(b.shape));
   if (!t->has_storage())
-    reject(name + " has no storage");
+    reject(name() + " has no storage");
   return t->values().data();
 }
 
@@ -1054,6 +1054,10 @@ struct JitKernel::Impl {
   using Replacement =
       std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
+  // Kept across runs, which never overlap: scratch needs no initialization.
+  // Scratch entries of arguments point into scratch; each run sets the rest.
+  mutable std::vector<std::vector<float>> scratch;
+  mutable std::vector<float *> arguments;
 
   const float *input_data(size_t i) const {
     const BufferBinding &b = kernel.bindings[i];
@@ -1117,6 +1121,14 @@ JitKernel JitKernel::compile(GeneratedKernel kernel, const JitOptions &options,
   for (size_t s = 0; s < calls.size(); s++)
     impl->stages.push_back({impl->module.symbol(entries[s]), calls[s].iterations, calls[s].work});
   impl->replacements.resize(kernel.bindings.size());
+  impl->scratch.resize(kernel.bindings.size());
+  impl->arguments.resize(kernel.bindings.size());
+  for (const auto &b : kernel.bindings)
+    if (b.role == BufferRole::Scratch && b.numel) {
+      auto &buffer = impl->scratch[b.argument_index];
+      buffer.resize(b.numel);
+      impl->arguments[b.argument_index] = buffer.data();
+    }
   impl->capture.id = source_capture::compiled(kernel);
   impl->kernel = std::move(kernel);
   return JitKernel(std::move(impl));
@@ -1181,20 +1193,15 @@ void JitKernel::run_into(std::span<float> output) const {
   if (!output.data() && out.numel)
     reject("output span has no storage");
 
-  std::vector<float *> args(bindings.size(), nullptr);
-  std::vector<std::vector<float>> scratch;
-  scratch.reserve(bindings.size());
+  auto &args = k.arguments;
   for (size_t i = 0; i + 1 < bindings.size(); i++) {
     const BufferBinding &b = bindings[i];
-    if (b.role == BufferRole::Input) {
-      const float *data = k.input_data(i);
-      if (overlaps(data, b.byte_size, output.data(), out.byte_size))
-        reject("output span overlaps " + binding_name(b));
-      args[i] = b.numel ? const_cast<float *>(data) : nullptr;
-    } else {
-      scratch.emplace_back(b.numel);
-      args[i] = b.numel ? scratch.back().data() : nullptr;
-    }
+    if (b.role != BufferRole::Input)
+      continue;
+    const float *data = k.input_data(i);
+    if (overlaps(data, b.byte_size, output.data(), out.byte_size))
+      reject("output span overlaps " + binding_name(b));
+    args[i] = b.numel ? const_cast<float *>(data) : nullptr;
   }
   args.back() = out.numel ? output.data() : nullptr;
   for (const auto &stage : k.stages)

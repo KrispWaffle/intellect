@@ -46,7 +46,8 @@ struct JitOptions {
 //
 // Input indices are binding argument_index values. Tensor inputs are retained;
 // borrowed spans must remain valid until reset/rebind or the last run.
-// Each run allocates scratch. Do not run or rebind one kernel concurrently.
+// Compiling allocates the kernel's scratch, which every run reuses and the
+// kernel holds until destroyed. Do not run or rebind one kernel concurrently.
 class JitKernel {
 public:
   // where names the caller in `intellect inspect`, `profile`, and `bench`.
