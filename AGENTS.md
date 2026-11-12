@@ -45,7 +45,8 @@ developer's explicit instructions and preferences take precedence over them.
 - `src/frontend/`: tensor operations, gradients (`autograd`), and training
   helpers (`nn`, `resident_training`).
 - `src/compiler/`: graph lowering (`graph`), optimization and stage planning
-  (`schedule`, `program_plan`), linearization, and source generation (`kernel`).
+  (`schedule`, `program_plan`), a stage's loop nest and its transformations
+  (`loop_nest`), linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
   CUDA rendering, runtime, device memory, and tuning.
 - `src/runtime/`: native JIT, device-first execution, traced function replay,

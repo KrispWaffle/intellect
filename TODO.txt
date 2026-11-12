@@ -6,7 +6,8 @@
     - [x] Replay with new input values without rebuilding the graph or recompiling; specialize/recompile when input shapes change
     - [x] Support CUDA Graph capture/replay to reduce repeated kernel launch overhead
 5. Extend lowering passes, scheduling, and kernel autotuning (board #3; the rewrite to composable loop transformations is board #93)
-    - Not done: explicit, composable passes. The fast paths are fixed schedule kinds, each with its own renderer or linearizer code, added under other items (docs/performance.md)
+    - [x] A stage has a loop nest of typed axes, and its schedule records the transformations applied to it (split, unroll, group). CPU output lanes, WGSL output blocks and CPU split sums are such transformations, lowered by the linearizer; one rule, driven by the schedule mode, says where a sum may be reordered (board #93 step 1, docs/performance.md#loop-transformations)
+    - Not done: the other fast paths are still schedule kinds with handwritten code in a renderer: CPU output blocks, the CUDA tiles, reduction layouts, trees, row groups and scatters, and WGSL tree reductions (board #93 steps 2 to 4)
     - [x] schedule_candidates lists the legal schedules of one stage that keep its bits: block widths, lanes, tiles, reduction layouts, exact trees, scatters, row-group threads (PR #122)
     - [x] search_schedule: budgeted beam search over those candidates on C, LLVM and CUDA. Every trial is compiled, checked bit for bit against the requested kernel on poisoned outputs, and timed (PR #122)
     - [x] Selections are cached on disk by requested source, backend and device (CPU model, threads and JIT compiler, or CUDA device name) (PR #122)

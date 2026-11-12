@@ -124,7 +124,7 @@ The kernel list shows only top-level entries. Select a kernel or program with
 stages to list them below it, one row per group of identical stages: what they
 compute (`matmul_16x32`), `×n` for a group of several, their stage numbers,
 and their summed profiled time, or run time without a profile. Stages are
-identical when their schedule (kind, tile, block, chunk, split and reason),
+identical when their schedule (kind or transformations, tile, block, chunk, split and reason),
 subgraph, output shape and CUDA launches match, whatever buffers they read
 and write, so repeated layers appear once. Click a row to open its first
 stage; the row then lists that stage's steps and links to the others with the

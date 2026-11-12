@@ -538,7 +538,7 @@ public:
           const auto &stages = kernel.generated().plan.stages;
           // Split sums reassociate, as CUDA Fast sums do.
           const bool split = std::any_of(stages.begin(), stages.end(), [](const auto &stage) {
-            return stage.schedule.kind == ScheduleKind::CpuSplitSum;
+            return loop_nest(stage).partials() > 1;
           });
           splits += split;
           const auto name = c.name + " native backend=" + std::to_string(static_cast<int>(backend)) +

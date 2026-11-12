@@ -54,19 +54,19 @@ static void structure() {
       for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA}) {
         auto baseline = plan_stages(root, backend, ScheduleMode::Baseline);
         auto selected = plan_stages(root, backend, ScheduleMode::Default);
-        validate_plan(baseline, backend);
-        validate_plan(selected, backend);
+        validate_plan(baseline, backend, SumOrder::Strict);
+        validate_plan(selected, backend, sum_order(ScheduleMode::Default, backend));
         const auto &name = c.numeric.name;
         check(baseline.root == root && selected.root == root, name + " root identity");
         check(!pretty_print_plan(selected).empty(), name + " printable plan");
         for (const auto &stage : baseline.stages)
-          check(stage.schedule.kind == ScheduleKind::Scalar && (!stage.compute || stage.compute == stage.value),
+          check(stage.schedule == StageSchedule{} && (!stage.compute || stage.compute == stage.value),
                 name + " Baseline scalar materialization");
         size_t in_place = 0;
         for (const auto &stage : selected.stages) {
           const size_t transposed = transposed_reads(selected, stage);
           in_place += transposed;
-          check(stage.schedule.kind == ScheduleKind::Scalar ||
+          check(stage.schedule == StageSchedule{} ||
                 (backend == genType::LLVM && stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
                  stage.schedule.output_block == 4) ||
                 automatic_reduction_allowed(stage, backend, ScheduleMode::Default) || transposed,
@@ -167,7 +167,7 @@ static void structure() {
     check(plan.stages[0].schedule.kind == ScheduleKind::CpuOutputBlock &&
           plan.stages[0].schedule.output_block == 8, "large CPU matmul selects block8");
   }
-  check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule.kind == ScheduleKind::Scalar,
+  check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule == StageSchedule{},
         "ASM policy stays scalar");
   check(plan_stages(root, genType::CUDA, ScheduleMode::Baseline).stages[0].schedule.kind == ScheduleKind::Scalar,
         "Baseline ignores tiled auto policy");
@@ -367,17 +367,19 @@ static void lowering_helpers() {
   bad.stages[0].compute.reset();
   rejects_as<std::logic_error>([&] { lowered_stages(bad, lin); }, "changed lowered compute");
   bad = plan;
-  bad.stages[0].schedule = cpu_lanes_schedule(4, 0);
+  bad.stages[0].schedule = cpu_lanes_schedule(4, 0).of(bad.stages[0]);
   rejects_as<std::logic_error>([&] { lowered_stages(bad, lin); }, "schedule changed after lowering");
   Linearizer blocked;
   blocked.linearize(bad);
   matches(bad, blocked);
   auto moved = bad;
-  moved.stages[0].schedule.lane_axis = 1;
-  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "lane axis changed after lowering");
+  moved.stages[0].schedule = cpu_lanes_schedule(2, 0).of(bad.stages[0]);
+  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "lanes changed after lowering");
   moved = bad;
-  moved.stages[0].schedule.lane_axis_n = 1;
-  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); }, "second lane axis changed after lowering");
+  moved.stages[0].schedule.transforms.insert(moved.stages[0].schedule.transforms.begin(),
+                                             {TransformKind::Split, 0, 2});
+  rejects_as<std::logic_error>([&] { lowered_stages(moved, blocked); },
+                               "a transformation added after lowering");
   auto changed = lin;
   changed.buffers[0] = std::make_shared<IOp>(*changed.buffers[0]);
   rejects_as<std::logic_error>([&] { lowered_stages(plan, changed); }, "changed lowered input source");
@@ -477,7 +479,7 @@ static void store_step_slices() {
         ops(root_steps) == std::vector<Op>{Op::CONST, Op::DIV, Op::CONST, Op::ADD, Op::SQRT, Op::STORE},
         "a reduction epilogue follows its mean in operand order");
   auto split = plan_of(sum(t({3, 37}), {1}), genType::C, ScheduleMode::Baseline);
-  split.stages[0].schedule = {ScheduleKind::CpuSplitSum};
+  split.stages[0].schedule = group_sum(split.stages[0]);
   Linearizer lanes;
   lanes.linearize(split);
   rejects_as<std::logic_error>([&] { store_steps(lanes, lanes.stage_specs[0]); },
@@ -580,14 +582,17 @@ static void legal_epilogue_rejections() {
            "fused stage reads a value no stage stores");
 }
 
-static const StageSchedule strict_candidates[] = {
+static const TestSchedule strict_candidates[] = {
   cpu_block_schedule(4), cpu_block_schedule(8), cpu_lanes_schedule(4, 0), cpu_lanes_schedule(8, 0),
   cpu_lanes_schedule(4, 1), cpu_lanes_schedule(8, 1), cuda_reduction_schedule(0),
   cuda_reduction_schedule(32), cuda_staged_schedule()};
-static std::string schedule_label(const StageSchedule &s) {
+static std::string schedule_label(const TestSchedule &choice) {
+  const StageSchedule &s = choice.fixed;
+  if (choice.unrolls())
+    return "lanes{" + std::to_string(choice.lanes[0]) + "," + std::to_string(choice.axes[0]) + "}";
   return schedule_name(s.kind) + "{" + std::to_string(s.tile_m) + "," + std::to_string(s.tile_n) + "," +
          std::to_string(s.tile_k) + "," + std::to_string(s.output_block) + "," +
-         std::to_string(s.reduction_chunk) + "," + std::to_string(s.lane_axis) + "}";
+         std::to_string(s.reduction_chunk) + "}";
 }
 static const char *backend_label(genType backend) {
   switch (backend) {
@@ -694,7 +699,7 @@ static void cpu_matmul_policy() {
           auto generated = generate(c.output, options);
           check(generated.plan.stages.size() == 1, std::string(c.name) + " scalar stage count");
           const auto &stage = generated.plan.stages[0];
-          check(stage.schedule.kind == ScheduleKind::Scalar && stage.reason == c.reason,
+          check(stage.schedule == StageSchedule{} && stage.reason == c.reason,
                 std::string(c.name) + " CPU scalar exclusion");
         }
 }
@@ -759,7 +764,7 @@ static void cpu_matmul_epilogue_policy() {
                               "reduction " + backend_label(backend);
       rejects_exactly<std::invalid_argument>(
           [&] { validate_plan(*plan, backend); }, tag,
-          "CPU output blocks need a matmul; a reduction takes CPU output lanes");
+          "CPU output blocks need a matmul; a reduction takes unrolled lanes");
       rejects([&] { render_plan(*plan, backend); }, "renderer " + tag);
     }
 }
@@ -841,9 +846,16 @@ static void cpu_split_sum_policy() {
                                   std::to_string(static_cast<int>(mode));
           const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
                            mode != ScheduleMode::Baseline;
-          const auto splits = std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
-            return s.schedule.kind == ScheduleKind::CpuSplitSum;
+          // The split, written out: the reduce axis follows the one output axis.
+          const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0,
+                                        {{TransformKind::Group, 1, 8}}};
+          const auto splits = std::count_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
+            return s.schedule == split_sum;
           });
+          check(std::all_of(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
+                  return (s.schedule == split_sum) == (loop_nest(s).partials() > 1) &&
+                         (s.schedule != split_sum || reassociates(s));
+                }), tag + " exactly the split sums have partial sums, which reassociate");
           check(splits == (cpu && c.reason.starts_with(split)), tag + " split selection");
           if (!cpu) continue;
           const auto reduce = std::find_if(plan.stages.begin(), plan.stages.end(), [](const auto &s) {
@@ -851,17 +863,19 @@ static void cpu_split_sum_policy() {
           });
           check(reduce != plan.stages.end() && reduce->reason == c.reason,
                 tag + " reason: " + (reduce == plan.stages.end() ? "none" : reduce->reason));
-          check(reduce->schedule.output_block == 0 && reduce->schedule.reduction_chunk == 0 &&
-                reduce->schedule.reduction_blocks == 0 && !reduce->schedule.tile_m, tag + " fields");
         }
 
   // Explicit plans may split any nonempty C or LLVM sum or mean, however short.
   auto short_sum = generate(sum(t({3, 2}), {1}), {genType::C});
   auto good = short_sum.plan;
-  good.stages[0].schedule = {ScheduleKind::CpuSplitSum};
+  good.stages[0].schedule = group_sum(good.stages[0]);
+  check(good.stages[0].schedule.transforms == std::vector<Transform>{{TransformKind::Group, 1, 8}},
+        "group_sum groups the reduce axis into 8 partial sums");
   for (auto backend : {genType::C, genType::LLVM}) {
     validate_plan(good, backend);
     render_plan(good, backend);
+    // The one rule on sum order: a strict plan takes no partial sums.
+    rejects([&] { validate_plan(good, backend, SumOrder::Strict); }, "split sum under the strict sum order");
   }
   for (auto backend : {genType::ASM, genType::CUDA, genType::WGSL})
     rejects([&] { validate_plan(good, backend); },
@@ -881,7 +895,7 @@ static void cpu_split_sum_policy() {
   auto rejected = [&](const TensorPtr &output, const std::string &what) {
     auto plan = generate(output, {genType::C}).plan;
     for (auto &stage : plan.stages)
-      if (stage.compute) stage.schedule = {ScheduleKind::CpuSplitSum};
+      if (stage.compute) stage.schedule.transforms = {{TransformKind::Group, 1, 8}};
     rejects([&] { validate_plan(plan, genType::C); }, what);
     rejects([&] { render_plan(plan, genType::C); }, "renderer " + what);
   };
@@ -939,18 +953,17 @@ static void cpu_output_lanes_policy() {
                                 std::to_string(static_cast<int>(mode));
         const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
                          mode != ScheduleMode::Baseline;
-        std::vector<StageSchedule> lanes;
+        std::vector<const StagePlan *> lanes;
         for (const auto &stage : plan.stages)
-          if (stage.schedule.kind == ScheduleKind::CpuOutputLanes) {
-            lanes.push_back(stage.schedule);
+          if (loop_nest(stage).lanes() > 1) {
+            lanes.push_back(&stage);
             check(stage.reason.starts_with("CPU output lanes"), tag + " reason");
+            check(!reassociates(stage), tag + " lanes keep the sum order");
           }
         check(lanes.size() == size_t(cpu && c.width), tag + " lane selection");
         if (!lanes.empty())
-          check(lanes[0].output_block == c.width && lanes[0].lane_axis == c.axis &&
-                    !lanes[0].reduction_chunk && !lanes[0].reduction_blocks && !lanes[0].tile_m,
-                tag + " lanes " + std::to_string(lanes[0].output_block) + " along axis " +
-                    std::to_string(lanes[0].lane_axis));
+          check(lanes[0]->schedule == cpu_lanes_schedule(c.width, c.axis).of(*lanes[0]),
+                tag + " lanes " + transforms_text(lanes[0]->schedule.transforms));
       }
 }
 // On every backend and in every mode, a pad that a reduction reads more than
@@ -1025,6 +1038,120 @@ static std::vector<NumericCase> matrix_cases() {
   for (auto &c : lane_cases()) cases.push_back(std::move(c.numeric));
   return cases;
 }
+// A stage's loop nest is one Loop axis over its outputs and one Reduce axis
+// over its steps; each transformation changes the axes it names.
+static void loop_nests() {
+  using A = AxisKind;
+  using T = TransformKind;
+  using Axes = std::vector<Axis>;
+  auto nest = [](int outputs, int steps, std::vector<Transform> transforms) {
+    return loop_nest(outputs, steps, transforms);
+  };
+  check(nest(96, 13, {}).axes == Axes{{A::Loop, 1, 96}, {A::Reduce, 1, 13}} &&
+            nest(96, 13, {}).lanes() == 1 && nest(96, 13, {}).partials() == 1,
+        "an untransformed nest loops over its outputs, then its steps");
+  check(nest(96, 0, {}).axes == Axes{{A::Loop, 1, 96}}, "a stage without steps has no reduce axis");
+  check(nest(96, 13, {{T::Split, 0, 8}}).axes ==
+            Axes{{A::Loop, 8, 12}, {A::Loop, 1, 8}, {A::Reduce, 1, 13}},
+        "a split cuts the inner positions off a loop axis");
+  const auto lanes = nest(96, 13, {{T::Split, 0, 8}, {T::Unroll, 0, 4}});
+  check(lanes.axes == Axes{{A::Loop, 32, 3}, {A::Unroll, 8, 4}, {A::Loop, 1, 8}, {A::Reduce, 1, 13}} &&
+            lanes.lanes() == 4,
+        "an unroll turns the inner positions of a loop axis into lanes");
+  const auto block = nest(96, 13, {{T::Split, 0, 8}, {T::Unroll, 0, 4}, {T::Unroll, 2, 8}});
+  check(block.axes == Axes{{A::Loop, 32, 3}, {A::Unroll, 8, 4}, {A::Unroll, 1, 8}, {A::Reduce, 1, 13}} &&
+            block.lanes() == 32,
+        "an unroll of a whole axis leaves no loop over it");
+  const auto grouped = nest(96, 13, {{T::Group, 1, 8}});
+  check(grouped.axes == Axes{{A::Loop, 1, 96}, {A::Reduce, 8, 2}, {A::Group, 1, 8}} &&
+            grouped.partials() == 8 && grouped.lanes() == 1,
+        "a group deals the steps across partial sums, in groups that may end short");
+  check(nest(96, 5, {{T::Group, 1, 8}}).axes == Axes{{A::Loop, 1, 96}, {A::Reduce, 8, 1}, {A::Group, 1, 8}},
+        "fewer steps than partial sums make one short group");
+  check(nest(1, std::numeric_limits<int>::max(), {{T::Group, 1, 8}}).axes[1] ==
+            Axis{A::Reduce, 8, std::numeric_limits<int>::max() / 8 + 1},
+        "the group count of the longest sum stays in range");
+  check(transforms_text({}) .empty() &&
+            transforms_text({{T::Split, 0, 8}, {T::Unroll, 0, 4}, {T::Group, 3, 8}}) ==
+                "split(0,8)+unroll(0,4)+group(3,8)",
+        "transformations print in order");
+
+  // unroll_axis and group_sum build the transformations the tests write out.
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan = plan_stages(graph.lower(matmul(t({3, 12, 5}), t({5, 8}))), genType::C, ScheduleMode::Baseline);
+  StagePlan &stage = plan.stages.at(0);
+  using S = std::vector<Transform>;
+  check(unroll_axis(stage, 2, 4).transforms == S{{T::Unroll, 0, 4}} &&
+            unroll_axis(stage, 2, 8).transforms == S{{T::Unroll, 0, 8}} &&
+            unroll_axis(stage, 1, 6).transforms == S{{T::Split, 0, 8}, {T::Unroll, 0, 6}} &&
+            unroll_axis(stage, 0, 3).transforms == S{{T::Split, 0, 96}, {T::Unroll, 0, 3}},
+        "unroll_axis splits off the axes inside the lanes, then unrolls");
+  for (int axis = 0; axis < 3; axis++)
+    for (int width : {2, 3, 4})
+      if (stage.value->shape[axis] % width == 0)
+        check(unroll_axis(stage, axis, width) == cpu_lanes_schedule(width, axis).of(stage),
+              "unroll_axis along axis " + std::to_string(axis));
+  StagePlan rows = stage;
+  rows.schedule = unroll_axis(stage, 1, 4);
+  check(unroll_axis(rows, 2, 2).transforms == S{{T::Split, 0, 8}, {T::Unroll, 0, 4}, {T::Unroll, 2, 2}} &&
+            unroll_axis(rows, 2, 2) == wgsl_block_schedule(4, 2, 1, 2).of(stage) &&
+            unroll_axis(rows, 0, 3).transforms ==
+                S{{T::Split, 0, 8}, {T::Unroll, 0, 4}, {T::Split, 0, 3}, {T::Unroll, 0, 3}},
+        "unroll_axis counts the axes earlier lanes added");
+  check(loop_nest(rows).axes == Axes{{A::Loop, 32, 9}, {A::Unroll, 8, 4}, {A::Loop, 1, 8}, {A::Reduce, 1, 5}},
+        "a stage's nest counts its outputs and its matmul's K");
+  rejects([&] { unroll_axis(rows, 1, 3); }, "unroll_axis along an axis that already has lanes");
+  stage.schedule = group_sum(stage);
+  rejects([&] { validate_plan(plan, genType::C); }, "partial sums of a matmul");
+  stage.schedule = {};
+  // A split alone gives a later transformation its axis and changes no source.
+  const auto scalar_c = generate_c(plan, "k").source, scalar_llvm = generate_llvm(plan, "k");
+  stage.schedule.transforms = {{T::Split, 0, 8}, {T::Split, 0, 12}};
+  check(generate_c(plan, "k").source == scalar_c && generate_llvm(plan, "k") == scalar_llvm,
+        "splits alone leave the scalar source");
+  stage.schedule = {};
+
+  // The order a mode plans sums in, per backend.
+  using M = ScheduleMode;
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL}) {
+    const bool cpu = backend == genType::C || backend == genType::LLVM;
+    check(sum_order(M::Baseline, backend) == SumOrder::Strict, "Baseline keeps every sum's order");
+    check((sum_order(M::Default, backend) == SumOrder::Reordered) == (cpu || backend == genType::WGSL),
+          "Default reorders C, LLVM and WGSL sums");
+    check((sum_order(M::Fast, backend) == SumOrder::Reordered) == (backend != genType::ASM),
+          "Fast reorders sums on every backend but assembly");
+  }
+  // Under the strict order a plan takes no schedule that reorders a sum,
+  // whichever kernel runs it; a tree minimum or maximum selects one term.
+  auto rows_of = t({16, 2048});
+  struct Reordering { const char *name; TensorPtr out; genType backend; ScheduleMode mode; bool reorders; };
+  const Reordering reorderings[] = {
+    {"a C split sum", sum(rows_of, {1}), genType::C, M::Default, true},
+    {"an LLVM split mean", mean(rows_of, {1}), genType::LLVM, M::Default, true},
+    {"a C sum in lanes", sum(t({16, 8}) * t({16, 1}), {0}), genType::C, M::Default, false},
+    {"a WGSL tree sum", sum(rows_of, {1}), genType::WGSL, M::Default, true},
+    {"a CUDA tree sum", sum(rows_of, {1}), genType::CUDA, M::Fast, true},
+    {"a CUDA strict sum", sum(rows_of, {1}), genType::CUDA, M::Default, false},
+    {"a CUDA tree maximum", (max)(rows_of, {1}), genType::CUDA, M::Default, false},
+    {"a CUDA tree row group", rows_of - mean(rows_of, {1}, true), genType::CUDA, M::Fast, true},
+    {"a CUDA strict row group", rows_of - mean(rows_of, {1}, true), genType::CUDA, M::Default, false},
+  };
+  for (const auto &r : reorderings) {
+    ComputationGraph g;
+    const auto planned = plan_stages(g.lower(r.out), r.backend, r.mode);
+    const bool any = std::any_of(planned.stages.begin(), planned.stages.end(), reassociates);
+    check(any == r.reorders, std::string(r.name) + (r.reorders ? " reorders" : " keeps the scalar order"));
+    validate_plan(planned, r.backend);
+    if (r.reorders)
+      rejects([&] { validate_plan(planned, r.backend, SumOrder::Strict); },
+              std::string(r.name) + " under the strict sum order");
+    else
+      validate_plan(planned, r.backend, SumOrder::Strict);
+  }
+}
 // Every stage, backend and canonical step-5 schedule: accepted exactly where the contract allows.
 static void strict_legality() {
   size_t accepted = 0, rejected = 0;
@@ -1039,7 +1166,7 @@ static void strict_legality() {
           auto plan = plan_stages(root, backend, mode);
           std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt");
           for (const auto &stage : plan.stages)
-            check(stage.schedule.kind == ScheduleKind::Scalar || stage.schedule.kind == ScheduleKind::CudaMatmul ||
+            check(stage.schedule == StageSchedule{} || stage.schedule.kind == ScheduleKind::CudaMatmul ||
                   (mode != ScheduleMode::Baseline && stage.compute && stage.compute->op == Op::MATMUL &&
                    stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
                    strict_schedule_legal(stage, backend, stage.schedule, &plan)) ||
@@ -1053,12 +1180,18 @@ static void strict_legality() {
           for (size_t i = 0; i < plan.stages.size(); ++i)
             for (const auto &s : strict_candidates) {
               auto forced = plan;
-              forced.stages[i].schedule = s;
               std::string what = tag + " stage " + std::to_string(i) + " " + schedule_label(s);
+              // Lanes that do not divide their axis have no transformations to force.
+              if (!s.fits(plan.stages[i])) {
+                rejects([&] { unroll_axis(plan.stages[i], s.axes[0], s.lanes[0]); }, "unroll_axis " + what);
+                ++rejected;
+                continue;
+              }
+              forced.stages[i].schedule = s.of(plan.stages[i]);
               if (strict_schedule_legal(plan.stages[i], backend, s, &plan)) {
                 validate_plan(forced, backend);
                 render_plan(forced, backend);
-                if (backend == genType::CUDA) forced_launch(plan, forced, i, s, what);
+                if (backend == genType::CUDA) forced_launch(plan, forced, i, s.fixed, what);
                 ++accepted;
               } else {
                 rejects([&] { validate_plan(forced, backend); }, what);
@@ -1075,7 +1208,7 @@ static void strict_legality() {
       ComputationGraph graph;
       auto root = graph.lower(c.numeric.build(inputs));
       if (optimize) graph.optimize(root);
-      auto count = [&](genType backend, const StageSchedule &s) {
+      auto count = [&](genType backend, const TestSchedule &s) {
         size_t n = 0;
         for (const auto &stage : plan_stages(root, backend, ScheduleMode::Baseline).stages)
           n += strict_schedule_legal(stage, backend, s);
@@ -1135,7 +1268,13 @@ static void strict_tampering() {
   using SK = ScheduleKind;
   const StageSchedule scalar{}, tile{SK::CudaMatmul, 16, 16, 16};
   const auto cpu4 = cpu_block_schedule(4), cuda0 = cuda_reduction_schedule(0), cuda32 = cuda_reduction_schedule(32);
-  const auto lanes4 = cpu_lanes_schedule(4, 0);
+  using T = TransformKind;
+  auto transformed = [](std::vector<Transform> transforms) {
+    return StageSchedule{SK::Scalar, 0, 0, 0, 0, 0, 0, std::move(transforms)};
+  };
+  // The reduction writes [12] outputs from 13 terms each, the matmul [12, 13] from 33.
+  const auto lanes4 = transformed({{T::Unroll, 0, 4}});
+  const auto matmul_lanes4 = transformed({{T::Split, 0, 13}, {T::Unroll, 0, 4}});
   const auto staged = cuda_staged_schedule();
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
@@ -1152,22 +1291,33 @@ static void strict_tampering() {
     {"block width 16", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 16, 0}},
     {"block width 32", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 32, 0}},
     {"block width negative", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
-    {"block lane axis", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 0, 0, 1}},
+    {"block with a transformation", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 4}}}},
     {"block on a reduction", Op::REDUCE, lanes4, cpu4},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"lanes tile fields", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 16, 0, 0, 4, 0, 0, 0}},
-    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 4, 32, 0, 0}},
-    {"lanes split", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 4, 0, 2, 0}},
-    {"lanes width 0", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 0, 0, 0, 0}},
-    {"lanes width 2", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 2, 0, 0, 0}},
-    {"lanes width 16", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, 16, 0, 0, 0}},
-    {"lanes width negative", Op::REDUCE, lanes4, {SK::CpuOutputLanes, 0, 0, 0, -4, 0, 0, 0}},
-    {"lanes not dividing the axis", Op::REDUCE, lanes4, cpu_lanes_schedule(8, 0)},
-    {"lanes past the last axis", Op::REDUCE, lanes4, cpu_lanes_schedule(4, 1)},
-    {"lanes negative axis", Op::REDUCE, lanes4, cpu_lanes_schedule(4, -1)},
-    {"lanes on a matmul", Op::MATMUL, cpu4, lanes4},
+    {"lanes tile fields", Op::REDUCE, lanes4, {SK::Scalar, 16, 0, 0, 0, 0, 0, {{T::Unroll, 0, 4}}}},
+    {"lanes output block", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 4}}}},
+    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 0, 32, 0, {{T::Unroll, 0, 4}}}},
+    {"lanes split", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 0, 0, 2, {{T::Unroll, 0, 4}}}},
+    {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
+    {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
+    {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
+    {"lanes not dividing the axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 8}})},
+    {"lanes along the reduce axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 1, 13}})},
+    {"lanes along an unrolled axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 4}, {T::Unroll, 1, 2}})},
+    {"lanes past the nest", Op::REDUCE, lanes4, transformed({{T::Unroll, 2, 4}})},
+    {"lanes negative axis", Op::REDUCE, lanes4, transformed({{T::Unroll, -1, 4}})},
+    {"more than 64 lanes", Op::MATMUL, matmul_lanes4, transformed({{T::Unroll, 0, 78}})},
     {"lanes elementwise stage", Op::ADD, scalar, lanes4},
-    {"scalar lane axis", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 0, 0, 0, 1}},
+    {"split of the whole axis", Op::REDUCE, transformed({{T::Split, 0, 4}}), transformed({{T::Split, 0, 12}})},
+    {"split not dividing the axis", Op::REDUCE, lanes4, transformed({{T::Split, 0, 5}})},
+    {"split of the reduce axis", Op::REDUCE, lanes4, transformed({{T::Split, 1, 13}})},
+    {"partial sums of the output axis", Op::REDUCE, transformed({{T::Group, 1, 8}}), transformed({{T::Group, 0, 4}})},
+    {"3 partial sums", Op::REDUCE, transformed({{T::Group, 1, 2}}), transformed({{T::Group, 1, 3}})},
+    {"128 partial sums", Op::REDUCE, transformed({{T::Group, 1, 64}}), transformed({{T::Group, 1, 128}})},
+    {"partial sums twice", Op::REDUCE, lanes4, transformed({{T::Group, 1, 8}, {T::Group, 1, 8}})},
+    {"partial sums of partial sums", Op::REDUCE, lanes4, transformed({{T::Group, 1, 8}, {T::Group, 2, 8}})},
+    {"partial sums with lanes", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 4}, {T::Group, 2, 8}})},
+    {"partial sums of a matmul", Op::MATMUL, matmul_lanes4, transformed({{T::Group, 1, 8}})},
     {"CUDA reduction on CPU", Op::REDUCE, lanes4, cuda0},
     {"CUDA tiled reduction on CPU", Op::REDUCE, lanes4, cuda32},
     {"CUDA staged reduction on CPU", Op::REDUCE, lanes4, staged},
@@ -1221,7 +1371,7 @@ static void strict_tampering() {
     {"staged reduction on elementwise", Op::ADD, scalar, staged},
     {"CPU block on CUDA", Op::REDUCE, cuda0, cpu4},
     {"CPU lanes on CUDA", Op::REDUCE, cuda0, lanes4},
-    {"CUDA reduction lane axis", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, 0, 1}},
+    {"CUDA reduction with a transformation", Op::REDUCE, cuda0, {SK::CudaReduction, 0, 0, 0, 32, 0, 0, {{T::Unroll, 0, 4}}}},
     {"CPU block on CUDA matmul", Op::MATMUL, tile, cpu_block_schedule(8)},
   }});
   size_t count = 0;
@@ -1593,7 +1743,7 @@ static void native_lanes(const JitOptions &cc, const JitOptions &clang) {
       const bool product = c.numeric.name.find("product") != std::string::npos;
       const bool laned = std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(),
                                      [](const auto &stage) {
-                                       return stage.schedule.kind == ScheduleKind::CpuOutputLanes;
+                                       return loop_nest(stage).lanes() > 1;
                                      });
       check(laned == (product && c.lanes4), c.numeric.name + " Default lanes");
       auto kernel = JitKernel::compile(std::move(generated), options);
@@ -1626,6 +1776,122 @@ static void native_lanes(const JitOptions &cc, const JitOptions &clang) {
   }
   check(runs > 0 || (cc.compiler.empty() && clang.compiler.empty()), "native lanes ran");
   std::cout << "Native lanes: " << runs << " forced kernels\n";
+}
+
+// Transformations the planner does not pick yet, forced and run: partial sums
+// of other counts than 8 against the host reference of their order, and lanes
+// on matmuls and along two axes against Baseline, bit for bit.
+static void native_transformations(const JitOptions &cc, const JitOptions &clang) {
+  HostRandom rng(93);
+  auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  auto input = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+  size_t runs = 0;
+  for (auto backend : {genType::C, genType::LLVM}) {
+    const auto &options = backend == genType::C ? cc : clang;
+    if (options.compiler.empty()) continue;
+    auto run = [&](GeneratedKernel generated, const std::string &what) {
+      render_test_plan(generated);
+      auto kernel = JitKernel::compile(std::move(generated), options);
+      ++runs;
+      return run_poisoned(kernel, what);
+    };
+    GenerateOptions baseline{backend};
+    baseline.schedule = ScheduleMode::Baseline;
+
+    // Rows of 5, 37 and 64 terms: fewer than the partial sums, a short last
+    // group, and whole groups only.
+    for (int terms : {5, 37, 64})
+      for (bool is_mean : {false, true})
+        for (int partials : {2, 4, 8, 16, 64}) {
+          const auto x = host({3, terms});
+          auto generated = generate(is_mean ? mean(input(x), {1}) : sum(input(x), {1}), baseline);
+          StagePlan &stage = generated.plan.stages.at(0);
+          stage.schedule = group_sum(stage, partials);
+          check(loop_nest(stage).partials() == partials && reassociates(stage), "forced partial sums");
+          std::vector<float> want;
+          for (int row = 0; row < 3; row++) {
+            const std::vector<float> row_terms(x.values.begin() + row * terms,
+                                               x.values.begin() + (row + 1) * terms);
+            float value = host_split_sum(row_terms, static_cast<size_t>(partials));
+            if (is_mean) {
+              volatile float count = static_cast<float>(terms);
+              value = value / count;
+            }
+            want.push_back(value);
+          }
+          equal_bits(run(generated, "partial sums"), want,
+                     std::to_string(partials) + " partial sums of " + std::to_string(terms) + " terms");
+        }
+    // A column sum's terms are a row apart; its partial sums fold the same way.
+    {
+      const auto x = host({37, 3});
+      auto generated = generate(sum(input(x), {0}), baseline);
+      generated.plan.stages.at(0).schedule = group_sum(generated.plan.stages.at(0), 4);
+      std::vector<float> want;
+      for (int column = 0; column < 3; column++) {
+        std::vector<float> terms;
+        for (int row = 0; row < 37; row++) terms.push_back(x.values[row * 3 + column]);
+        want.push_back(host_split_sum(terms, 4));
+      }
+      equal_bits(run(generated, "column partial sums"), want, "4 partial sums of a column");
+    }
+
+    struct Lanes { const char *name; TensorPtr out; HostTensor want; Op compute; TestSchedule lanes; };
+    std::vector<Lanes> cases;
+    {
+      const auto a = host({8, 5}), b = host({5, 12});
+      const auto out = matmul(input(a), input(b));
+      const auto want = host_matmul(a, b);
+      cases.push_back({"matmul rows", out, want, Op::MATMUL, cpu_lanes_schedule(4, 0)});
+      cases.push_back({"matmul columns", out, want, Op::MATMUL, cpu_lanes_schedule(4, 1)});
+      cases.push_back({"matmul 3 columns", out, want, Op::MATMUL, cpu_lanes_schedule(3, 1)});
+      cases.push_back({"matmul rows by columns", out, want, Op::MATMUL, wgsl_block_schedule(4, 4, 0, 1)});
+      cases.push_back({"matmul whole output", out, want, Op::MATMUL, wgsl_block_schedule(8, 4, 0, 1)});
+    }
+    {
+      // Broadcast batches, a transposed right operand and a fused bias.
+      const auto a = host({2, 1, 4, 3}), b = host({3, 6, 3}), bias = host({6});
+      cases.push_back({"batched matmul with an epilogue",
+                       matmul(input(a), permute(input(b), {0, 2, 1})) + input(bias),
+                       host_binary('+', host_matmul(a, host_permute(b, {0, 2, 1})), bias), Op::MATMUL,
+                       wgsl_block_schedule(2, 2, 2, 3)});
+    }
+    {
+      const auto x = host({8, 6, 1}), w = host({1, 6, 4});
+      cases.push_back({"sum of a product along two axes", sum(input(x) * input(w), {1}),
+                       host_reduce(host_binary('*', x, w), ReduceKind::Sum, {1}, false), Op::REDUCE,
+                       wgsl_block_schedule(4, 2, 0, 1)});
+      cases.push_back({"max along two axes", (max)(input(x) * input(w), {1}),
+                       host_reduce(host_binary('*', x, w), ReduceKind::Max, {1}, false), Op::REDUCE,
+                       wgsl_block_schedule(2, 4, 0, 1)});
+    }
+    for (const auto &c : cases) {
+      auto generated = generate(c.out, baseline);
+      const auto scalar_source = generated.source;
+      const auto scalar = run(generated, c.name);
+      // Every stage of these plans is nonempty, so stage k is CPU stage k.
+      size_t forced = generated.plan.stages.size();
+      for (size_t k = 0; k < generated.plan.stages.size(); k++) {
+        StagePlan &stage = generated.plan.stages[k];
+        if (!stage.compute || stage.compute->op != c.compute) continue;
+        check(forced == generated.plan.stages.size(), std::string(c.name) + " has one compute stage");
+        stage.schedule = c.lanes.of(stage);
+        check(!reassociates(stage), std::string(c.name) + " lanes keep the scalar order");
+        forced = k;
+      }
+      const int lanes = c.lanes.lanes[0] * c.lanes.lanes[1];
+      render_test_plan(generated);
+      check(generated.source != scalar_source, std::string(c.name) + " lanes change the source");
+      if (backend == genType::C)
+        check(generated.cpu_stages.at(forced).iterations * static_cast<size_t>(lanes) ==
+                  static_cast<size_t>(checked_numel(generated.plan.stages.at(forced).value->shape)),
+              std::string(c.name) + " one iteration per group of lanes");
+      const auto got = run(generated, c.name);
+      equal_bits(got, scalar, std::string(c.name) + " matches Baseline");
+      equal_bits(got, c.want.values, std::string(c.name) + " matches the host reference");
+    }
+  }
+  std::cout << "Native transformations: " << runs << " kernels\n";
 }
 
 static void reduction_launch_policy() {
@@ -1699,8 +1965,10 @@ static void reduction_launch_policy() {
         const bool split = outputs && terms >= 32 && trailing;
         for (auto backend : {genType::C, genType::LLVM, genType::ASM}) {
           options.backend = backend;
-          check(generate(root, options).plan.stages[0].schedule.kind ==
-                    (split && backend != genType::ASM ? ScheduleKind::CpuSplitSum : ScheduleKind::Scalar),
+          const StagePlan stage = generate(root, options).plan.stages[0];
+          StagePlan scalar = stage;
+          scalar.schedule = {};
+          check(stage.schedule == (split && backend != genType::ASM ? group_sum(scalar) : StageSchedule{}),
                 "CPU schedules ignore the CUDA launch and split long C and LLVM sums over "
                 "trailing axes");
         }
@@ -2486,6 +2754,7 @@ int main(int argc, char **argv) {
       std::filesystem::create_directories(cc.work_root);
       native(cc, clang);
       native_lanes(cc, clang);
+      native_transformations(cc, clang);
       native_cpu_matmul(cc, clang);
       native_cpu_matmul_epilogue(cc, clang);
       native_epilogues(cc, clang);
@@ -2497,6 +2766,7 @@ int main(int argc, char **argv) {
       cpu_split_sum_policy();
       cpu_output_lanes_policy();
       stored_pads();
+      loop_nests();
       invalid_plans();
       layout_helpers();
       lowering_helpers();

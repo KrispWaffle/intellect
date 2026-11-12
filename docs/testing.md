@@ -334,7 +334,12 @@ that the helpers reject bad registrations and set the documented properties.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
   output lanes through the native JIT with input rebinding and source mutants. A
   laned C stage must hold one accumulator and one store per lane, and the
-  poisoned output must catch a lane whose store was removed.
+  poisoned output must catch a lane whose store was removed. They also check
+  the [loop transformations](performance.md#loop-transformations): the nest
+  each one leaves, the plans validation rejects, the strict sum order, and
+  forced partial sums and lanes on matmuls and along two axes, run and
+  compared bit for bit with a host reference of the same order or with
+  `Baseline`.
   `schedule.unit` and the `schedule.*` backend groups repeat the numeric cases
   under the default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against

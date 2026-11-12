@@ -13,16 +13,15 @@
 #include "compiler/schedule.hpp"
 
 struct StageDescriptor {
-  // The stage's LOOP nest, outermost first, over iterations. Its innermost
-  // body holds one STORE per lane, output_numel / iterations of them: at the
-  // row-major position p in the nest when there is one lane, else lane l at
-  // (p / stride) * stride * lanes + l * stride + p % stride, where stride is
-  // the CpuOutputLanes lane axis's stride. A WgslOutputBlock's tile_m lanes
-  // are groups of tile_n lanes placed the same way along lane_axis_n. CUDA
-  // stages have one loop. A CpuScatter stage instead has one LOOP whose
-  // iteration o stores its slice [o * S, (o + 1) * S), S = output_numel /
-  // iterations, from an inner loop nest, then reads and rewrites elements of
-  // that slice.
+  // The stage's LOOP nest, outermost first, over iterations: the Loop axes
+  // of its loop nest. Its innermost body holds one STORE per lane,
+  // output_numel / iterations of them: at the row-major position p in the
+  // nest when there is one lane, else lane l of an Unroll axis of stride S at
+  // (p / S) * S * lanes + l * S + p % S. The lanes of an outer Unroll axis
+  // are groups of an inner one's lanes placed the same way. CUDA stages have
+  // one loop. A CpuScatter stage instead has one LOOP whose iteration o
+  // stores its slice [o * S, (o + 1) * S), S = output_numel / iterations,
+  // from an inner loop nest, then reads and rewrites elements of that slice.
   std::vector<IOpPtr> loops;
   size_t destination_buffer;
   size_t output_numel;

@@ -449,7 +449,6 @@ void artifacts() {
   check(fixtures.size() == 2, "forced schedule fixtures found");
   for (const auto &c : fixtures) {
     const bool lanes = c.name.starts_with("lanes_");
-    const auto kind = lanes ? ScheduleKind::CpuOutputLanes : ScheduleKind::CpuOutputBlock;
     for (auto backend : blocked) {
       auto inputs = host_inputs(c);
       auto generated = generate(c.build(inputs), gen(backend));
@@ -462,7 +461,8 @@ void artifacts() {
       same_generated(k.generated(), generated, c.name + " forced schedule preserved");
       size_t forced = 0;
       for (const auto &stage : k.generated().plan.stages)
-        forced += stage.schedule.kind == kind;
+        forced += lanes ? loop_nest(stage).lanes() == 4
+                        : stage.schedule.kind == ScheduleKind::CpuOutputBlock;
       check(forced == 1, c.name + " executed forced schedule");
       exercise_inputs(k, c, inputs, equal_bits, check);
     }

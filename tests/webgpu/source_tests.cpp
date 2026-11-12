@@ -39,9 +39,10 @@ static void check_bindings(const GeneratedKernel &g, const std::string &name) {
       check(launch.grid_x == launch.output_numel, stage + " one workgroup per output");
       check(launch.source.find("workgroupBarrier();") != std::string::npos, stage + " combines in a tree");
     } else {
-      // An output block's invocation writes one output per lane.
-      const bool block = launch.schedule.kind == ScheduleKind::WgslOutputBlock;
-      const size_t lanes = block ? size_t(launch.schedule.tile_m) * launch.schedule.tile_n : 1;
+      // An invocation writes one output per lane.
+      size_t lanes = 1;
+      for (const Transform &t : launch.schedule.transforms)
+        if (t.kind == TransformKind::Unroll) lanes *= static_cast<size_t>(t.amount);
       check(launch.block_x == wgsl_workgroup_size, stage + " workgroup size");
       check(launch.output_numel % lanes == 0 &&
                 launch.grid_x == (launch.output_numel / lanes + wgsl_workgroup_size - 1) / wgsl_workgroup_size,
@@ -84,10 +85,19 @@ static void tree_schedules() {
   const auto tree = kind(sum(rows, {1}), ScheduleMode::Default);
   check(tree.kind == ScheduleKind::WgslTreeReduction && tree.reduction_chunk == 128,
         "2048-term rows sum in a 128-invocation tree");
-  check(kind(sum(rows, {1}), ScheduleMode::Baseline).kind == ScheduleKind::Scalar, "Baseline stays scalar");
-  check(kind(sum(zeros({4, 63}), {1}), ScheduleMode::Default).kind == ScheduleKind::Scalar, "short rows stay scalar");
-  check(kind(sum(rows, {0}), ScheduleMode::Default).kind == ScheduleKind::Scalar, "strided sums stay scalar");
+  check(kind(sum(rows, {1}), ScheduleMode::Baseline) == StageSchedule{}, "Baseline stays scalar");
+  check(kind(sum(zeros({4, 63}), {1}), ScheduleMode::Default) == StageSchedule{}, "short rows stay scalar");
+  check(kind(sum(rows, {0}), ScheduleMode::Default) == StageSchedule{}, "strided sums stay scalar");
   check(kind(max(zeros({2, 100000}), {1}), ScheduleMode::Default).reduction_chunk == 256, "very long rows use 256");
+}
+
+// stage's schedule with m lanes along output axis axis_m and n along axis_n
+// instead; 1 for no lanes along an axis.
+static StageSchedule block(StagePlan stage, int m, int n, int axis_m, int axis_n) {
+  stage.schedule = {};
+  if (m != 1) stage.schedule = unroll_axis(stage, axis_m, m);
+  if (n != 1) stage.schedule = unroll_axis(stage, axis_n, n);
+  return stage.schedule;
 }
 
 static TensorPtr filled(std::vector<int> shape) {
@@ -109,14 +119,14 @@ static void block_schedules() {
   };
   auto compute = [](const GeneratedKernel &g, Op op) {
     for (size_t k = 0; k < g.plan.stages.size(); ++k)
-      if (g.plan.stages[k].compute && g.plan.stages[k].compute->op == op) return g.plan.stages[k].schedule;
+      if (g.plan.stages[k].compute && g.plan.stages[k].compute->op == op) return g.plan.stages[k];
     throw std::runtime_error("plan has no " + op_to_str(op) + " stage");
   };
-  auto is = [](const StageSchedule &s, int m, int n, int axis_m, int axis_n) {
-    return s.kind == ScheduleKind::WgslOutputBlock && s.tile_m == m && s.tile_n == n &&
-           s.lane_axis == axis_m && s.lane_axis_n == axis_n && !s.tile_k && !s.output_block &&
-           !s.reduction_chunk && !s.reduction_blocks;
+  // m lanes along output axis axis_m times n along axis_n; 1 for no lanes.
+  auto is = [](const StagePlan &stage, int m, int n, int axis_m, int axis_n) {
+    return stage.schedule == block(stage, m, n, axis_m, axis_n);
   };
+  auto scalar = [](const StagePlan &stage) { return stage.schedule == StageSchedule{}; };
   auto mm = [&](std::vector<int> a, std::vector<int> b, ScheduleMode mode = ScheduleMode::Default) {
     return compute(plan(matmul(filled(a), filled(b)), mode), Op::MATMUL);
   };
@@ -124,28 +134,25 @@ static void block_schedules() {
   check(is(mm({3, 512, 8}, {8, 512}), 8, 4, 1, 2), "a batched matmul blocks its last two axes");
   check(is(mm({1022, 8}, {8, 1026}), 2, 2, 0, 1), "lanes halve until they divide each axis");
   check(is(mm({1023, 8}, {8, 1024}), 1, 4, 0, 1), "an odd axis takes no lanes");
-  check(mm({1023, 8}, {8, 1025}).kind == ScheduleKind::Scalar, "two odd axes stay scalar");
+  check(scalar(mm({1023, 8}, {8, 1025})), "two odd axes stay scalar");
   // 2^17 outputs: 8x4 would leave 2^12 invocations, 2x4 leaves 2^14.
   check(is(mm({512, 8}, {8, 256}), 2, 4, 0, 1), "a small matmul takes fewer lanes");
-  check(mm({64, 8}, {8, 64}).kind == ScheduleKind::Scalar, "a matmul under 2^15 outputs stays scalar");
-  check(mm({1024}, {1024, 1024}).kind == ScheduleKind::Scalar, "a vector matmul stays scalar");
-  check(mm({1024, 8}, {8, 1024}, ScheduleMode::Baseline).kind == ScheduleKind::Scalar,
-        "Baseline keeps a scalar matmul");
+  check(scalar(mm({64, 8}, {8, 64})), "a matmul under 2^15 outputs stays scalar");
+  check(scalar(mm({1024}, {1024, 1024})), "a vector matmul stays scalar");
+  check(scalar(mm({1024, 8}, {8, 1024}, ScheduleMode::Baseline)), "Baseline keeps a scalar matmul");
 
   auto x = filled({2, 8, 128, 128}), w = filled({16, 8, 3, 3});
   const auto conv = plan(nn::conv2d(x, w, nullptr, 1, 1));
   check(is(compute(conv, Op::REDUCE), 8, 4, 1, 3), "a convolution blocks output channels by columns");
   check(is(compute(plan(nn::conv2d(filled({2, 8, 64, 64}), w, nullptr, 1, 1)), Op::REDUCE), 2, 4, 1, 3),
         "a small convolution takes fewer lanes");
-  check(compute(plan(nn::conv2d(x, w, nullptr, 1, 1), ScheduleMode::Baseline), Op::REDUCE).kind ==
-            ScheduleKind::Scalar,
+  check(scalar(compute(plan(nn::conv2d(x, w, nullptr, 1, 1), ScheduleMode::Baseline), Op::REDUCE)),
         "Baseline keeps a scalar convolution");
   // Rows of 2048 terms are contiguous, so they keep the workgroup tree.
-  check(compute(plan(sum(filled({64, 2048}) * filled({64, 2048}), {1})), Op::REDUCE).kind ==
+  check(compute(plan(sum(filled({64, 2048}) * filled({64, 2048}), {1})), Op::REDUCE).schedule.kind ==
             ScheduleKind::WgslTreeReduction,
         "a contiguous sum of a product keeps its tree");
-  check(compute(plan((max)(filled({512, 4, 512}) * filled({1, 4, 512}), {1})), Op::REDUCE).kind ==
-            ScheduleKind::Scalar,
+  check(scalar(compute(plan((max)(filled({512, 4, 512}) * filled({1, 4, 512}), {1})), Op::REDUCE)),
         "a maximum of a product stays scalar");
   check(is(compute(plan(sum(filled({512, 4, 512}) * filled({1, 4, 1}), {1})), Op::REDUCE), 8, 1, 1, 0),
         "a sum sharing one factor takes lanes along one axis");
@@ -176,49 +183,61 @@ static void reread_values() {
   check(stored(sum(x * x, {1}), genType::WGSL).empty(), "a product read once stays fused");
 }
 
-// An explicit plan may put any legal block on a matmul or reduction stage;
-// every other use is rejected, by validate_plan and by the renderer.
+// An explicit plan may unroll lanes on a matmul or reduction stage; every
+// other use is rejected, by validate_plan and by the renderer.
 static void block_plans() {
   GenerateOptions options{genType::WGSL};
+  // One stage of [3, 12, 8] outputs.
   auto fixture = [&] { return generate(matmul(filled({3, 12, 5}), filled({5, 8})) + filled({8}), options); };
-  using SK = ScheduleKind;
   auto with = [&](const StageSchedule &schedule) {
     auto g = fixture();
     g.plan.stages.at(0).schedule = schedule;
     return g;
   };
-  const StageSchedule good[] = {
-      {SK::WgslOutputBlock, 4, 8, 0, 0, 0, 0, 1, 2}, {SK::WgslOutputBlock, 1, 2, 0, 0, 0, 0, 0, 2},
-      {SK::WgslOutputBlock, 2, 1, 0, 0, 0, 0, 1, 0}, {SK::WgslOutputBlock, 1, 4, 0, 0, 0, 0, 0, 1},
-      {SK::WgslOutputBlock, 2, 2, 0, 0, 0, 0, 1, 2},
+  const StagePlan stage = fixture().plan.stages.at(0);
+  struct Good {
+    StageSchedule schedule;
+    int lanes;
   };
-  for (const auto &schedule : good) {
+  using T = TransformKind;
+  const Good good[] = {
+      {block(stage, 4, 8, 1, 2), 32}, {block(stage, 1, 2, 0, 2), 2},  {block(stage, 2, 1, 1, 0), 2},
+      {block(stage, 1, 4, 0, 1), 4},  {block(stage, 2, 2, 1, 2), 4},  {block(stage, 3, 8, 0, 2), 24},
+      // 6 lanes across the batch and row axes, and a split no lanes use.
+      {{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Split, 0, 48}, {T::Unroll, 0, 6}}}, 6},
+      {{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Split, 0, 8}}}, 1},
+  };
+  for (const auto &[schedule, lanes] : good) {
     auto g = with(schedule);
     validate_plan(g.plan, genType::WGSL);
     const auto code = generate_wgsl(g.plan, g.kernel_name);
     g.source = code.source;
     g.launches = code.launches;
     check_bindings(g, "explicit block");
-    check(g.launches.at(0).grid_x == (3 * 12 * 8 / (schedule.tile_m * schedule.tile_n) + 255) / 256,
-          "an explicit block's workgroups");
+    check(g.launches.at(0).grid_x == (3 * 12 * 8 / lanes + 255) / 256, "an explicit block's workgroups");
   }
+  StageSchedule tree{ScheduleKind::WgslTreeReduction, 0, 0, 0, 1, 64};
+  tree.transforms = {{T::Unroll, 0, 2}};
   const std::pair<const char *, StageSchedule> bad[] = {
-      {"a tile depth", {SK::WgslOutputBlock, 4, 8, 16, 0, 0, 0, 1, 2}},
-      {"an output block", {SK::WgslOutputBlock, 4, 8, 0, 4, 0, 0, 1, 2}},
-      {"a reduction chunk", {SK::WgslOutputBlock, 4, 8, 0, 0, 64, 0, 1, 2}},
-      {"a block split", {SK::WgslOutputBlock, 4, 8, 0, 0, 0, 2, 1, 2}},
-      {"one lane", {SK::WgslOutputBlock, 1, 1, 0, 0, 0, 0, 0, 0}},
-      {"3 lanes", {SK::WgslOutputBlock, 3, 8, 0, 0, 0, 0, 1, 2}},
-      {"16 lanes", {SK::WgslOutputBlock, 4, 16, 0, 0, 0, 0, 1, 2}},
-      {"negative lanes", {SK::WgslOutputBlock, -4, 8, 0, 0, 0, 0, 1, 2}},
-      {"lanes that do not divide the axis", {SK::WgslOutputBlock, 8, 8, 0, 0, 0, 0, 1, 2}},
-      {"an axis past the rank", {SK::WgslOutputBlock, 4, 8, 0, 0, 0, 0, 1, 3}},
-      {"a negative axis", {SK::WgslOutputBlock, 4, 8, 0, 0, 0, 0, -1, 2}},
-      {"axes out of order", {SK::WgslOutputBlock, 8, 4, 0, 0, 0, 0, 2, 1}},
-      {"one axis twice", {SK::WgslOutputBlock, 2, 4, 0, 0, 0, 0, 2, 2}},
-      {"an axis for no lanes", {SK::WgslOutputBlock, 1, 8, 0, 0, 0, 0, 1, 2}},
-      {"a second axis for no lanes", {SK::WgslOutputBlock, 4, 1, 0, 0, 0, 0, 1, 2}},
-      {"a scalar stage with a second lane axis", {SK::Scalar, 0, 0, 0, 0, 0, 0, 0, 1}},
+      {"a tile depth", {ScheduleKind::Scalar, 0, 0, 16, 0, 0, 0, {{T::Unroll, 0, 8}}}},
+      {"an output block", {ScheduleKind::Scalar, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 8}}}},
+      {"a reduction chunk", {ScheduleKind::Scalar, 0, 0, 0, 0, 64, 0, {{T::Unroll, 0, 8}}}},
+      {"a block split", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 2, {{T::Unroll, 0, 8}}}},
+      {"one lane", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, 1}}}},
+      {"negative lanes", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, -4}}}},
+      {"lanes that do not divide the axis", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, 5}}}},
+      {"more than 64 lanes", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, 96}}}},
+      {"more than 64 lanes on two axes",
+       {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, 8}, {T::Unroll, 0, 12}}}},
+      {"an axis past the nest", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 2, 8}}}},
+      {"a negative axis", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, -1, 8}}}},
+      {"lanes along an unrolled axis",
+       {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 0, 8}, {T::Unroll, 1, 2}}}},
+      {"lanes along the reduce axis", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Unroll, 1, 5}}}},
+      {"a split of the whole axis", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Split, 0, 288}}}},
+      {"a split that does not divide the axis", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Split, 0, 7}}}},
+      {"partial sums", {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{T::Group, 1, 8}}}},
+      {"a tree reduction's kind", tree},
   };
   for (const auto &[name, schedule] : bad) {
     const auto g = with(schedule);
@@ -226,18 +245,23 @@ static void block_plans() {
     rejects<std::invalid_argument>([&] { generate_wgsl(g.plan, g.kernel_name); },
                                    std::string("the renderer on a block with ") + name);
   }
+  for (const auto &[name, axis, lanes] : {std::tuple{"lanes that do not divide the axis", 1, 8},
+                                         std::tuple{"an axis past the rank", 3, 2},
+                                         std::tuple{"a negative axis", -1, 2},
+                                         std::tuple{"one lane", 1, 1}})
+    rejects<std::invalid_argument>([&] { unroll_axis(stage, axis, lanes); }, std::string("unroll_axis with ") + name);
+  // An axis holds one set of lanes.
+  StagePlan unrolled = stage;
+  unrolled.schedule = unroll_axis(stage, 2, 4);
+  rejects<std::invalid_argument>([&] { unroll_axis(unrolled, 2, 2); }, "unroll_axis on an unrolled axis");
   // Only a matmul or a reduction has an accumulation for lanes to share.
   auto ids = tensor({4}, {0, 1, 2, 3});
   for (const auto &out : {filled({8, 8}) * filled({8, 8}), gather(filled({8, 8}), ids, 0)}) {
     auto g = generate(out, options);
-    g.plan.stages.at(0).schedule = {SK::WgslOutputBlock, 2, 2, 0, 0, 0, 0, 0, 1};
+    g.plan.stages.at(0).schedule.transforms = {{T::Unroll, 0, 2}};
     rejects<std::invalid_argument>([&] { validate_plan(g.plan, genType::WGSL); },
-                                   "a block on a stage without a matmul or reduction");
+                                   "lanes on a stage without a matmul or reduction");
   }
-  GenerateOptions c{genType::C};
-  auto on_c = generate(matmul(filled({8, 5}), filled({5, 8})), c);
-  on_c.plan.stages.at(0).schedule = {SK::WgslOutputBlock, 4, 4, 0, 0, 0, 0, 0, 1};
-  rejects<std::invalid_argument>([&] { validate_plan(on_c.plan, genType::C); }, "a WGSL block on C");
 }
 
 static void constants() {

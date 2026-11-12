@@ -2,6 +2,7 @@
 #define SCHEDULE_HPP
 
 #include "compiler/graph.hpp"
+#include "compiler/loop_nest.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -21,27 +22,28 @@ struct BufferDescriptor {
 };
 
 // Baseline keeps the scalar evaluation order bit for bit. Default also keeps
-// it, except that C and LLVM split long sums (CpuSplitSum). Fast is Default
-// plus CUDA tree sum/mean reductions, inside row groups too, which
-// reassociate additions.
+// it, except where sum_order lets it reorder sums: C and LLVM split sums and
+// WGSL tree sums. Fast is Default plus CUDA tree sum/mean reductions, inside
+// row groups too.
 enum class ScheduleMode { Baseline, Default, Fast };
+
+// Whether a stage may combine a sum's terms in another order than its scalar
+// loop: Strict keeps that order and so the scalar bits; Reordered lets a
+// schedule group, split or tree the sum's steps. Min and max select one term,
+// so their schedules keep the scalar result under either setting.
+enum class SumOrder { Strict, Reordered };
+// The order `mode` plans sums in on `backend`. plan_stages validates its plan
+// under it, so no schedule it picks reorders a sum where this is Strict.
+SumOrder sum_order(ScheduleMode mode, genType backend);
+
+// Scalar is the stage's loop nest as the linearizer lowers it, after the
+// schedule's transformations (see loop_nest.hpp). Every other kind is a
+// handwritten kernel and takes no transformations.
 // CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
 // on one thread in index order; CudaTreeRow sums across the block, as
 // CudaTreeReduction does. WgslTreeReduction gives each output one workgroup
 // of reduction_chunk invocations that stride its terms and combine them in a
-// tree, reassociating sums. WgslOutputBlock gives each invocation tile_m x
-// tile_n outputs of a sum, mean or matmul: tile_m neighbors along output axis
-// lane_axis times tile_n along the later axis lane_axis_n, each in its own
-// accumulator in the scalar order, so one load of a factor serves every lane
-// along an axis the factor does not vary over. Either count may be 1, with
-// its axis 0. CpuSplitSum adds a C or LLVM sum or mean into
-// cpu_split_sum_lanes partial sums, so the native compiler can keep them in
-// vector registers; see Linearizer::emit_reduce for the order.
-// CpuOutputLanes computes output_block (4 or 8) outputs of a C or LLVM
-// reduction in one step loop: neighbors along output axis lane_axis, each in
-// its own accumulator in the scalar order, so they share every read that does
-// not depend on that axis. Its stage runs numel / output_block iterations;
-// see StageDescriptor.
+// tree, reassociating sums.
 // CpuScatter runs a C, LLVM or assembly SCATTER or SCATTER_ADD by id position
 // instead of by output element: each iteration copies one slice of the table
 // along the axes before the scatter axis, then applies the ids to it in
@@ -54,8 +56,7 @@ enum class ScheduleMode { Baseline, Default, Fast };
 // program.
 enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
                           CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
-                          CpuSplitSum, CpuOutputLanes, CpuScatter, CudaScatter,
-                          WgslOutputBlock };
+                          CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {
@@ -70,8 +71,8 @@ struct StageSchedule {
   int output_block = 0;
   int reduction_chunk = 0;  // row kinds: threads per block
   int reduction_blocks = 0; // CudaTreeReduction only
-  int lane_axis = 0;        // CpuOutputLanes and WgslOutputBlock only
-  int lane_axis_n = 0;      // WgslOutputBlock only
+  // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
+  std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;
 };
 
@@ -209,19 +210,46 @@ CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
                        ScheduleMode mode = ScheduleMode::Default);
-void validate_plan(const KernelPlan &plan, genType backend);
+// Throws std::invalid_argument for a plan the backend cannot run, or that
+// reorders a sum (see reassociates) under SumOrder::Strict. An explicit plan
+// may reorder any sum, so that is the default.
+void validate_plan(const KernelPlan &plan, genType backend,
+                   SumOrder order = SumOrder::Reordered);
 std::string schedule_name(ScheduleKind kind);
+// A schedule's name in a printed plan: its transformations when it has any
+// ("split(0,8)+unroll(0,4)"), else schedule_name of its kind.
+std::string schedule_text(const StageSchedule &schedule);
 std::string pretty_print_plan(const KernelPlan &plan);
 
-// Whether the stage's schedule may add terms in another order than the scalar
-// schedule: a CPU split sum, a tree sum or mean, and any tree row group.
+// The stage's loop nest after its schedule's transformations: one Loop axis
+// over its output and, for a matmul or reduction with a nonempty domain, one
+// Reduce axis over K or the reduced elements, transformed in order. Throws
+// std::invalid_argument for a transformation the nest does not allow (see
+// loop_nest.hpp) or the stage cannot run:
+//  - lanes or partial sums on a stage without a matmul or reduction, or with
+//    an empty output or domain, which keep the scalar constant lowering;
+//  - partial sums on anything but a sum or mean, or together with lanes.
+LoopNest loop_nest(const StagePlan &stage);
+// stage's schedule plus the transformations that compute `lanes` neighbors
+// along output axis `axis` side by side, each in the scalar order. Throws
+// std::invalid_argument when the stage's nest has no loop axis that holds
+// them, as when lanes does not divide the axis.
+StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
+// stage's schedule plus the transformation that adds its sum's terms into
+// `partials` partial sums.
+StageSchedule group_sum(const StagePlan &stage, int partials = cpu_split_sum_lanes);
+
+// Whether the stage's schedule may add a sum's terms in another order than
+// the scalar schedule: a sum or mean in partial sums or a tree, and any tree
+// row group. SumOrder::Strict forbids exactly these.
 bool reassociates(const StagePlan &stage);
 // The schedules plan.stages[stage] may take while every other stage keeps its
 // own: the stage's schedule first, then each other one from a fixed list per
 // backend and operation that validate_plan accepts and that does not
 // reassociate, so every candidate computes the same bits. Partition and fusion
-// do not change. A stage whose own schedule reassociates has no other
-// candidate, and neither has any WGSL stage.
+// do not change.
+// A stage whose own schedule reassociates has no other candidate, and neither
+// has any WGSL stage.
 std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t stage,
                                                genType backend);
 

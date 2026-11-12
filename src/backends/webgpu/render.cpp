@@ -444,8 +444,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
     const bool tree = stage.schedule.kind == ScheduleKind::WgslTreeReduction;
-    if (!tree && stage.schedule.kind != ScheduleKind::Scalar &&
-        stage.schedule.kind != ScheduleKind::WgslOutputBlock)
+    if (!tree && stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
     const std::uint32_t size = tree ? static_cast<std::uint32_t>(stage.schedule.reduction_chunk)

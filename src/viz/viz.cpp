@@ -452,7 +452,7 @@ struct KernelRecord {
       put_key(out, "compute");
       out += std::to_string(s.compute ? node_of(s.compute) : -1);
       put_key(out, "schedule");
-      put_string(out, schedule_name(s.schedule.kind));
+      put_string(out, schedule_text(s.schedule));
       if (s.schedule.tile_m || s.schedule.tile_n || s.schedule.tile_k) {
         put_key(out, "tile");
         put_ints(out, std::vector<int>{s.schedule.tile_m, s.schedule.tile_n,
@@ -533,7 +533,7 @@ struct KernelRecord {
       const auto &s = plan.stages[i];
       Node node;
       node.op = "STAGE";
-      node.arg = "S" + std::to_string(i) + " " + schedule_name(s.schedule.kind);
+      node.arg = "S" + std::to_string(i) + " " + schedule_text(s.schedule);
       if (s.schedule.kind == ScheduleKind::CudaMatmul)
         node.arg += " " + std::to_string(s.schedule.tile_m) + "x" +
                     std::to_string(s.schedule.tile_n) + "x" +
@@ -657,9 +657,6 @@ struct KernelRecord {
     bool scalar = std::all_of(plan.stages.begin(), plan.stages.end(),
                               [](const StagePlan &s) {
                                 return s.schedule.kind == ScheduleKind::Scalar ||
-                                       s.schedule.kind == ScheduleKind::CpuSplitSum ||
-                                       s.schedule.kind == ScheduleKind::CpuOutputLanes ||
-                                       s.schedule.kind == ScheduleKind::WgslOutputBlock ||
                                        s.schedule.kind == ScheduleKind::CpuScatter;
                               });
     if (!scalar) {
@@ -714,7 +711,7 @@ struct KernelRecord {
       put_key(out, "reads");
       put_ints(out, l.read_buffers);
       put_key(out, "schedule");
-      put_string(out, schedule_name(l.schedule.kind));
+      put_string(out, schedule_text(l.schedule));
       out += '}';
     }
     out += ']';

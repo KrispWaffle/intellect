@@ -59,7 +59,7 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
 //                                   int begin, int end)
 // which runs iterations [begin, end) of the stage, for
 // 0 <= begin <= end <= iterations. Each iteration writes its own
-// n / iterations outputs: one, or a CpuOutputLanes stage's lanes. Calls on
+// n / iterations outputs: one, or one per lane of its Unroll axes. Calls on
 // disjoint ranges of one stage may run concurrently. A stage reads earlier
 // stages' scratch, so every range of stage k must finish before stage k + 1
 // starts.

@@ -665,7 +665,7 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   std::uint64_t outputs = checked_numel(stage.value->shape);
   std::uint64_t count = reduction_size(shape, axes);
   const bool contiguous = contiguous_reduction(reduce);
-  if (!exact && mode != ScheduleMode::Fast) {
+  if (!exact && sum_order(mode, genType::CUDA) == SumOrder::Strict) {
     if (outputs == 1 && count) {
       reason = "strict sequential sum staged by one 256-thread block";
       return {ScheduleKind::CudaReduction, 0, 0, 0, 1, 4096};
@@ -837,9 +837,10 @@ constexpr int wgsl_block_outer_lanes = 8;
 constexpr int wgsl_block_inner_lanes = 4;
 constexpr std::uint64_t wgsl_block_min_invocations = 1 << 14;
 
-// The block of `shape` along output axes outer < inner; an axis of -1 takes no
-// lanes. Empty when no lanes are left.
-std::optional<StageSchedule> wgsl_block(const std::vector<int> &shape, int outer, int inner) {
+// The block of stage's output along its axes outer < inner: lanes along each;
+// an axis of -1 takes none. Empty when no lanes are left.
+std::optional<StageSchedule> wgsl_block(StagePlan stage, int outer, int inner) {
+  const auto &shape = stage.value->shape;
   int m = outer < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(outer)], wgsl_block_outer_lanes);
   int n = inner < 0 ? 1 : wgsl_lanes(shape[static_cast<size_t>(inner)], wgsl_block_inner_lanes);
   const std::uint64_t outputs = checked_numel(shape);
@@ -847,8 +848,11 @@ std::optional<StageSchedule> wgsl_block(const std::vector<int> &shape, int outer
     (m >= n ? m : n) /= 2;
   if (m * n == 1)
     return std::nullopt;
-  return StageSchedule{ScheduleKind::WgslOutputBlock, m, n, 0, 0, 0, 0, m > 1 ? outer : 0,
-                       n > 1 ? inner : 0};
+  if (m > 1)
+    stage.schedule = unroll_axis(stage, outer, m);
+  if (n > 1)
+    stage.schedule = unroll_axis(stage, inner, n);
+  return stage.schedule;
 }
 
 // An output block for a sum of a product f * g: lanes along the innermost
@@ -889,8 +893,8 @@ std::optional<StageSchedule> wgsl_reduction_block(
     axis++;
   }
   if (shares[0] < 0 || shares[1] < 0)
-    return wgsl_block(out, std::max(shares[0], shares[1]), -1);
-  return wgsl_block(out, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
+    return wgsl_block(stage, std::max(shares[0], shares[1]), -1);
+  return wgsl_block(stage, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
 }
 
 // One invocation per output reads a contiguous row with a stride between
@@ -959,8 +963,7 @@ std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage,
     const int width = out[axis] % 8 == 0 ? 8 : out[axis] % 4 == 0 ? 4 : 0;
     const LaneFit fit = width ? lane_fit(operand, dim, materialized) : LaneFit::None;
     if (fit != LaneFit::None && fit >= best_fit) {
-      best = StageSchedule{ScheduleKind::CpuOutputLanes, 0, 0, 0, width, 0, 0,
-                           static_cast<int>(axis)};
+      best = unroll_axis(stage, static_cast<int>(axis), width);
       best_fit = fit;
     }
     axis++;
@@ -1284,9 +1287,14 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
     return {};
   }
   if (stage.compute && stage.compute->op == Op::REDUCE &&
-      (backend == genType::C || backend == genType::LLVM) && cpu_split_sum(stage)) {
+      (backend == genType::C || backend == genType::LLVM) &&
+      sum_order(mode, backend) == SumOrder::Reordered && cpu_split_sum(stage)) {
+    if (calls_math_library(stage.compute->src[0], materialized)) {
+      reason = "sequential sum of math library calls";
+      return {};
+    }
     reason = "split CPU sum";
-    return {ScheduleKind::CpuSplitSum};
+    return group_sum(stage);
   }
   if (stage.compute && stage.compute->op == Op::REDUCE &&
       (backend == genType::C || backend == genType::LLVM))
@@ -1300,7 +1308,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
         checked_numel(stage.value->shape) && stage.compute->src[0]->shape.back()) {
       // Rows share each load of the right operand and columns each of the left.
       const int rank = static_cast<int>(stage.value->shape.size());
-      if (auto block = wgsl_block(stage.value->shape, rank - 2, rank - 1)) {
+      if (auto block = wgsl_block(stage, rank - 2, rank - 1)) {
         reason = "WGSL output block";
         return *block;
       }
@@ -1397,10 +1405,16 @@ void validate_blocked(const StagePlan &stage, const std::string &what,
 }
 
 void validate_schedule(const StagePlan &stage, genType backend) {
-  if ((stage.schedule.lane_axis && stage.schedule.kind != ScheduleKind::CpuOutputLanes &&
-       stage.schedule.kind != ScheduleKind::WgslOutputBlock) ||
-      (stage.schedule.lane_axis_n && stage.schedule.kind != ScheduleKind::WgslOutputBlock))
-    throw std::invalid_argument("only CPU output lanes and WGSL output blocks have a lane axis");
+  if (!stage.schedule.transforms.empty()) {
+    if (stage.schedule.kind != ScheduleKind::Scalar)
+      throw std::invalid_argument("only a scalar schedule takes loop transformations");
+    const bool cpu = backend == genType::C || backend == genType::LLVM;
+    if (!cpu && backend != genType::WGSL)
+      throw std::invalid_argument("loop transformations need the C, LLVM or WGSL backend");
+    // WGSL sums across a workgroup instead (WgslTreeReduction).
+    if (loop_nest(stage).partials() > 1 && !cpu)
+      throw std::invalid_argument("partial sums need the C or LLVM backend");
+  }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
@@ -1435,32 +1449,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("WGSL tree reduction schedule needs a reduction stage");
     return;
   }
-  if (stage.schedule.kind == ScheduleKind::WgslOutputBlock) {
-    const auto &s = stage.schedule;
-    if (backend != genType::WGSL)
-      throw std::invalid_argument("WGSL output block needs the WGSL backend");
-    auto lanes = [](int t) { return t == 1 || t == 2 || t == 4 || t == 8; };
-    if (!lanes(s.tile_m) || !lanes(s.tile_n) || s.tile_m * s.tile_n == 1 || s.tile_k ||
-        s.output_block || s.reduction_chunk || s.reduction_blocks)
-      throw std::invalid_argument("unsupported WGSL output block");
-    const auto *compute = stage.compute.get();
-    if (!compute || (compute->op != Op::MATMUL && compute->op != Op::REDUCE))
-      throw std::invalid_argument("WGSL output block needs a matmul or reduction stage");
-    const int count = compute->op == Op::MATMUL
-                          ? compute->src[0]->shape.back()
-                          : reduction_size(compute->src[0]->shape, compute->reduction.axes);
-    if (checked_numel(stage.value->shape) == 0 || count == 0)
-      throw std::invalid_argument("WGSL output block needs a nonempty output and domain");
-    // An axis without lanes is 0, so each block has one spelling.
-    const auto &shape = stage.value->shape;
-    auto axis = [&](int t, int a) {
-      return t == 1 ? a == 0 : a >= 0 && a < static_cast<int>(shape.size()) && shape[a] % t == 0;
-    };
-    if (!axis(s.tile_m, s.lane_axis) || !axis(s.tile_n, s.lane_axis_n) ||
-        (s.tile_m > 1 && s.tile_n > 1 && s.lane_axis >= s.lane_axis_n))
-      throw std::invalid_argument("WGSL output block needs output axes, in order, that its lanes divide");
-    return;
-  }
   const auto &s = stage.schedule;
   if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
     throw std::invalid_argument("only CUDA tree reductions split across blocks");
@@ -1470,35 +1458,9 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
       throw std::invalid_argument("unsupported CPU output block");
     if (stage.compute && stage.compute->op != Op::MATMUL)
-      throw std::invalid_argument("CPU output blocks need a matmul; a reduction takes CPU output lanes");
+      throw std::invalid_argument("CPU output blocks need a matmul; a reduction takes unrolled lanes");
     validate_blocked(stage, "CPU output block", true);
     contiguous_layout(*stage.compute);
-    return;
-  }
-  if (s.kind == ScheduleKind::CpuOutputLanes) {
-    if (backend != genType::C && backend != genType::LLVM)
-      throw std::invalid_argument("CPU output lanes need the C or LLVM backend");
-    if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
-      throw std::invalid_argument("unsupported CPU output lanes");
-    validate_blocked(stage, "CPU output lanes", true);
-    if (stage.compute->op != Op::REDUCE)
-      throw std::invalid_argument("CPU output lanes need a reduction stage");
-    const auto &shape = stage.value->shape;
-    if (s.lane_axis < 0 || s.lane_axis >= static_cast<int>(shape.size()) ||
-        shape[s.lane_axis] % s.output_block)
-      throw std::invalid_argument("CPU output lanes need an output axis that their count divides");
-    return;
-  }
-  if (s.kind == ScheduleKind::CpuSplitSum) {
-    if (backend != genType::C && backend != genType::LLVM)
-      throw std::invalid_argument("CPU split sums need the C or LLVM backend");
-    if (s.output_block || s.reduction_chunk)
-      throw std::invalid_argument("CPU split sum schedule must have zero block and chunk fields");
-    validate_blocked(stage, "CPU split sum", true);
-    const auto &compute = *stage.compute;
-    if (compute.op != Op::REDUCE || (compute.reduction.kind != ReduceKind::Sum &&
-                                     compute.reduction.kind != ReduceKind::Mean))
-      throw std::invalid_argument("CPU split sum schedule needs a sum or mean stage");
     return;
   }
   if (s.kind == ScheduleKind::CudaReduction) {
@@ -1773,11 +1735,84 @@ StageSchedule row_schedule(int columns, ScheduleMode mode, std::string &reason) 
   int threads = 32;
   while (threads < 256 && threads < columns)
     threads *= 2;
-  const bool tree = mode == ScheduleMode::Fast;
+  const bool tree = sum_order(mode, genType::CUDA) == SumOrder::Reordered;
   reason = tree ? "row group with tree sums" : "strict row group";
   return {tree ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow, 0, 0, 0, 0, threads, 0};
 }
 } // namespace
+
+SumOrder sum_order(ScheduleMode mode, genType backend) {
+  const bool reorders =
+      mode == ScheduleMode::Fast
+          ? backend != genType::ASM
+          : mode == ScheduleMode::Default &&
+                (backend == genType::C || backend == genType::LLVM || backend == genType::WGSL);
+  return reorders ? SumOrder::Reordered : SumOrder::Strict;
+}
+
+LoopNest loop_nest(const StagePlan &stage) {
+  const IOp *compute = stage.compute.get();
+  const bool matmul = compute && compute->op == Op::MATMUL;
+  const bool reduce = compute && compute->op == Op::REDUCE;
+  const int steps = matmul   ? compute->src[0]->shape.back()
+                    : reduce ? reduction_size(compute->src[0]->shape, compute->reduction.axes)
+                             : 0;
+  LoopNest nest = loop_nest(checked_numel(stage.value->shape), steps, stage.schedule.transforms);
+  const int partials = nest.partials();
+  if (nest.lanes() == 1 && partials == 1)
+    return nest;
+  if (!nest.outputs || !nest.steps)
+    throw std::invalid_argument(
+        "lanes and partial sums need a matmul or reduction with a nonempty output and domain");
+  if (partials > 1 && (!reduce || nest.lanes() > 1 ||
+                       (compute->reduction.kind != ReduceKind::Sum &&
+                        compute->reduction.kind != ReduceKind::Mean)))
+    throw std::invalid_argument("partial sums need a sum or mean stage without lanes");
+  return nest;
+}
+
+StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes) {
+  const auto &shape = stage.value->shape;
+  if (axis < 0 || static_cast<size_t>(axis) >= shape.size())
+    throw std::invalid_argument("unroll: the stage has no output axis " + std::to_string(axis));
+  if (checked_numel(shape) == 0)
+    throw std::invalid_argument("unroll: an empty output has no lanes");
+  // A digit of the flat index may span two axes; lanes along one must not.
+  if (lanes < 2 || shape[static_cast<size_t>(axis)] % lanes)
+    throw std::invalid_argument("unroll: " + std::to_string(lanes) + " lanes do not divide output axis " +
+                                std::to_string(axis));
+  // The lanes are digit (index / stride) % lanes of the flat output index.
+  long long stride = 1;
+  for (size_t d = static_cast<size_t>(axis) + 1; d < shape.size(); d++)
+    stride *= shape[d];
+  StageSchedule schedule = stage.schedule;
+  const LoopNest nest = loop_nest(stage);
+  for (size_t a = 0; a < nest.axes.size(); a++) {
+    const Axis &loop = nest.axes[a];
+    const long long end = static_cast<long long>(loop.stride) * loop.extent;
+    if (loop.kind != AxisKind::Loop || stride < loop.stride || stride % loop.stride ||
+        end % (stride * lanes))
+      continue;
+    if (stride > loop.stride)
+      schedule.transforms.push_back(
+          {TransformKind::Split, static_cast<int>(a), static_cast<int>(stride / loop.stride)});
+    schedule.transforms.push_back({TransformKind::Unroll, static_cast<int>(a), lanes});
+    return schedule;
+  }
+  throw std::invalid_argument("unroll: no loop axis holds " + std::to_string(lanes) +
+                              " neighbors along output axis " + std::to_string(axis));
+}
+
+StageSchedule group_sum(const StagePlan &stage, int partials) {
+  StageSchedule schedule = stage.schedule;
+  const LoopNest nest = loop_nest(stage);
+  for (size_t a = 0; a < nest.axes.size(); a++)
+    if (nest.axes[a].kind == AxisKind::Reduce) {
+      schedule.transforms.push_back({TransformKind::Group, static_cast<int>(a), partials});
+      return schedule;
+    }
+  throw std::invalid_argument("group: the stage has no reduce axis");
+}
 
 StageSchedule tree_reduction_schedule(int threads, int blocks) {
   return {ScheduleKind::CudaTreeReduction, 0, 0, 0, threads == 32 ? 8 : 1, threads, blocks};
@@ -1997,11 +2032,6 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
                                        return selected.views.count(s.get()) && transposed_view(s);
                                      });
     stage.schedule = select_schedule(stage, backend, mode, transposed, materialized, stage.reason);
-    if (stage.schedule.kind == ScheduleKind::CpuSplitSum &&
-        calls_math_library(stage.compute->src[0], materialized)) {
-      stage.schedule = {};
-      stage.reason = "sequential sum of math library calls";
-    }
     const auto *layout = cuda_reduction_layout(stage.schedule);
     if (selected.prologues.count(stage.compute.get()) && layout &&
         layout->kernel != CudaReductionKernel::Staged) {
@@ -2020,11 +2050,11 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
   auto bindings = buffer_map(plan);
   for (auto &stage : plan.stages)
     stage.read_buffers = stage_reads(stage, bindings);
-  validate_plan(plan, backend);
+  validate_plan(plan, backend, sum_order(mode, backend));
   return plan;
 }
 
-void validate_plan(const KernelPlan &plan, genType backend) {
+void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
   check_backend(backend);
   GraphInfo graph = validate_graph({&plan.root, 1});
   std::unordered_set<const IOp *> members;
@@ -2131,6 +2161,9 @@ void validate_plan(const KernelPlan &plan, genType backend) {
         buffer.source != stage.value || buffer.shape != stage.value->shape)
       throw std::invalid_argument("plan stage destination, order or buffer is incorrect");
     validate_schedule(stage, backend);
+    if (order == SumOrder::Strict && reassociates(stage))
+      throw std::invalid_argument("stage " + std::to_string(i) +
+                                  " reorders a sum, which the strict sum order forbids");
   }
   auto bindings = buffer_map(plan);
   std::unordered_set<const IOp *> produced;
@@ -2145,13 +2178,10 @@ void validate_plan(const KernelPlan &plan, genType backend) {
       const auto *layout = cuda_reduction_layout(stage.schedule);
       if (prologues.count(stage.compute.get()) &&
           stage.schedule.kind != ScheduleKind::Scalar &&
-          stage.schedule.kind != ScheduleKind::CpuSplitSum &&
-          stage.schedule.kind != ScheduleKind::CpuOutputLanes &&
           stage.schedule.kind != ScheduleKind::CudaTreeReduction &&
           stage.schedule.kind != ScheduleKind::WgslTreeReduction &&
-          stage.schedule.kind != ScheduleKind::WgslOutputBlock &&
           !(layout && layout->kernel == CudaReductionKernel::Staged))
-        throw std::invalid_argument("reduction prologue needs a scalar, split, laned, staged or CUDA tree schedule");
+        throw std::invalid_argument("reduction prologue needs a scalar, staged or tree schedule");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -2167,7 +2197,9 @@ void validate_plan(const KernelPlan &plan, genType backend) {
 
 bool reassociates(const StagePlan &stage) {
   const ScheduleKind kind = stage.schedule.kind;
-  if (kind == ScheduleKind::CpuSplitSum || kind == ScheduleKind::CudaTreeRow)
+  if (kind == ScheduleKind::CudaTreeRow ||
+      std::any_of(stage.schedule.transforms.begin(), stage.schedule.transforms.end(),
+                  [](const Transform &t) { return t.kind == TransformKind::Group; }))
     return true;
   if (kind != ScheduleKind::CudaTreeReduction && kind != ScheduleKind::WgslTreeReduction)
     return false;
@@ -2200,10 +2232,17 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
         menu.push_back({ScheduleKind::CudaMatmul, tile, tile, 16});
   } else if (stage.compute && stage.compute->op == Op::REDUCE) {
     menu.push_back({});
-    if (cpu)
+    if (cpu) {
+      StagePlan scalar = stage;
+      scalar.schedule = {};
       for (int axis = 0; axis < static_cast<int>(stage.value->shape.size()); axis++)
-        for (int lanes : {4, 8})
-          menu.push_back({ScheduleKind::CpuOutputLanes, 0, 0, 0, lanes, 0, 0, axis});
+        for (int lanes : {4, 8}) {
+          try {
+            menu.push_back(unroll_axis(scalar, axis, lanes));
+          } catch (const std::invalid_argument &) {
+          }
+        }
+    }
     if (cuda) {
       for (const auto &layout : cuda_reduction_layouts)
         menu.push_back({ScheduleKind::CudaReduction, 0, 0, 0, layout.output_block,
@@ -2223,6 +2262,8 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
     if (schedule == stage.schedule)
       continue;
     trial.stages[index].schedule = schedule;
+    // Only the candidate has to keep its sums' order: another stage of the
+    // plan may reassociate and keeps its schedule.
     if (reassociates(trial.stages[index]))
       continue;
     try {
@@ -2269,19 +2310,18 @@ std::string schedule_name(ScheduleKind kind) {
     return "cuda_tree_row";
   case ScheduleKind::WgslTreeReduction:
     return "wgsl_tree_reduction";
-  case ScheduleKind::CpuSplitSum:
-    return "cpu_split_sum";
-  case ScheduleKind::CpuOutputLanes:
-    return "cpu_output_lanes";
   case ScheduleKind::CpuScatter:
     return "cpu_scatter";
   case ScheduleKind::CudaScatter:
     return "cuda_scatter";
-  case ScheduleKind::WgslOutputBlock:
-    return "wgsl_output_block";
   default:
     throw std::invalid_argument("unknown stage schedule kind");
   }
+}
+
+std::string schedule_text(const StageSchedule &schedule) {
+  return schedule.transforms.empty() ? schedule_name(schedule.kind)
+                                     : transforms_text(schedule.transforms);
 }
 
 std::string pretty_print_plan(const KernelPlan &plan) {
@@ -2292,7 +2332,7 @@ std::string pretty_print_plan(const KernelPlan &plan) {
     if (stage.value)
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
-    out << " schedule=" << schedule_name(stage.schedule.kind);
+    out << " schedule=" << schedule_text(stage.schedule);
     if (stage.schedule.kind == ScheduleKind::CudaMatmul)
       out << " tile=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n
           << "x" << stage.schedule.tile_k;
@@ -2302,11 +2342,6 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << " chunk=" << stage.schedule.reduction_chunk;
     if (stage.schedule.reduction_blocks > 1)
       out << " split=" << stage.schedule.reduction_blocks;
-    if (stage.schedule.kind == ScheduleKind::CpuOutputLanes)
-      out << " axis=" << stage.schedule.lane_axis;
-    if (stage.schedule.kind == ScheduleKind::WgslOutputBlock)
-      out << " block=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n << " axes="
-          << stage.schedule.lane_axis << "," << stage.schedule.lane_axis_n;
     if (stage.compute && stage.compute != stage.value)
       out << " compute=%" << stage.compute->id;
     out << " reads=[";

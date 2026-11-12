@@ -128,7 +128,8 @@ Most stages use 256 invocations per workgroup, one per output.
 
 - A matmul, or a sum or mean of a product over axes other than the trailing
   ones, as `nn::conv2d` is, takes an [output block](#output-blocks): each
-  invocation computes up to 8 by 4 outputs (`ScheduleKind::WgslOutputBlock`).
+  invocation computes up to 8 by 4 outputs, as lanes that the
+  [transformation](performance.md#loop-transformations) `Unroll` adds.
   Every output still adds its terms in the sequential order.
 - A reduction of 64 or more contiguous terms gets one workgroup of 64, 128, or
   256 invocations per output (`ScheduleKind::WgslTreeReduction`). The
@@ -146,8 +147,8 @@ intellect --emit wgsl run matmul
 
 One invocation per output loads both operands of every product itself, so a
 matmul or convolution spends most of its time loading. An output block gives
-each invocation `tile_m` x `tile_n` outputs instead: `tile_m` neighbors along
-output axis `lane_axis` times `tile_n` along the later axis `lane_axis_n`.
+each invocation `m` x `n` outputs instead: `m` neighbors along one output
+axis times `n` along a later one, each an `Unroll` of that axis.
 Each output has its own accumulator and adds its terms in the scalar order,
 and one load of a factor serves every output along an axis the factor does
 not vary over. The invocation reads the storage buffers directly and uses no
@@ -208,10 +209,10 @@ Two more rules serve these stages, in every mode:
   ([reduction prologues](performance.md#reduction-prologues)).
 
 An explicit plan may put a block on any WGSL stage whose compute is a nonempty
-matmul, sum, mean, min or max. `tile_m` and `tile_n` are each 1, 2, 4 or 8 and
-not both 1, each count divides its axis, an axis without lanes is 0, and
-`lane_axis` is less than `lane_axis_n` when both have lanes. Every other
-schedule field is zero. Edit the plan, then regenerate the source and launches
+matmul, sum, mean, min or max: `unroll_axis(stage, axis, lanes)` returns the
+stage's schedule with `lanes` neighbors along output axis `axis`. Each count is
+2 or more and divides its axis, and a stage has at most 64 lanes, along any
+number of axes. Edit the plan, then regenerate the source and launches
 together with `generate_wgsl`:
 
 ```cpp
@@ -220,7 +221,10 @@ together with `generate_wgsl`:
 #include <utility>
 
 GeneratedKernel k = generate(matmul(a, b), {genType::WGSL}); // [512, 64] by [64, 256]
-k.plan.stages[0].schedule = {ScheduleKind::WgslOutputBlock, 4, 4, 0, 0, 0, 0, 0, 1};
+auto &stage = k.plan.stages[0];
+stage.schedule = {};                       // Default's own lanes
+stage.schedule = unroll_axis(stage, 0, 4); // 4 rows
+stage.schedule = unroll_axis(stage, 1, 4); // by 4 columns
 WgslCode code = generate_wgsl(k.plan, k.kernel_name);
 k.source = std::move(code.source);
 k.launches = std::move(code.launches);
