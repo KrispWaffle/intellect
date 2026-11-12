@@ -1,0 +1,121 @@
+#include "backends/webgpu/dispatch.hpp"
+#include "backends/webgpu/render.hpp"
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace webgpu_detail {
+namespace {
+[[noreturn]] void reject(const std::string &message) {
+  throw std::invalid_argument("webgpu: " + message);
+}
+} // namespace
+
+Ref<WGPUBuffer> create_buffer(DeviceState &state, size_t bytes, WGPUBufferUsage usage) {
+  const Procs &p = procs();
+  WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
+  descriptor.size = buffer_bytes(bytes);
+  descriptor.usage = usage;
+  return Ref<WGPUBuffer>(p.DeviceCreateBuffer(state.device.get(), &descriptor), p.BufferRelease);
+}
+
+Dispatch create_dispatch(DeviceState &state, const KernelLaunch &launch,
+                         std::span<const WGPUBuffer> buffers, std::span<const size_t> bytes) {
+  Dispatch dispatch;
+  if (!launch.grid_x) return dispatch;
+  const Procs &p = procs();
+  const WGPUDevice device = state.device.get();
+  std::vector<WGPUBindGroupLayoutEntry> layout_entries;
+  std::vector<WGPUBindGroupEntry> group_entries;
+  for (size_t b = 0; b < buffers.size(); b++) {
+    WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    entry.binding = static_cast<std::uint32_t>(b);
+    entry.visibility = WGPUShaderStage_Compute;
+    entry.buffer.type = b + 1 == buffers.size() ? WGPUBufferBindingType_Storage
+                                                : WGPUBufferBindingType_ReadOnlyStorage;
+    layout_entries.push_back(entry);
+    WGPUBindGroupEntry group = WGPU_BIND_GROUP_ENTRY_INIT;
+    group.binding = entry.binding;
+    group.buffer = buffers[b];
+    group.size = buffer_bytes(bytes[b]);
+    group_entries.push_back(group);
+  }
+  WGPUBindGroupLayoutDescriptor layout_descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+  layout_descriptor.entryCount = layout_entries.size();
+  layout_descriptor.entries = layout_entries.data();
+  Ref<WGPUBindGroupLayout> layout(p.DeviceCreateBindGroupLayout(device, &layout_descriptor),
+                                  p.BindGroupLayoutRelease);
+  WGPUBindGroupLayout layouts[] = {layout.get()};
+  WGPUPipelineLayoutDescriptor pipeline_layout_descriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+  pipeline_layout_descriptor.bindGroupLayoutCount = 1;
+  pipeline_layout_descriptor.bindGroupLayouts = layouts;
+  Ref<WGPUPipelineLayout> pipeline_layout(p.DeviceCreatePipelineLayout(device, &pipeline_layout_descriptor),
+                                          p.PipelineLayoutRelease);
+  WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+  wgsl.code = view(launch.source);
+  WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  module_descriptor.nextInChain = &wgsl.chain;
+  Ref<WGPUShaderModule> module(p.DeviceCreateShaderModule(device, &module_descriptor), p.ShaderModuleRelease);
+  WGPUComputePipelineDescriptor pipeline_descriptor = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+  pipeline_descriptor.layout = pipeline_layout.get();
+  pipeline_descriptor.compute.module = module.get();
+  pipeline_descriptor.compute.entryPoint = view(launch.entry_name);
+  dispatch.pipeline = Ref<WGPUComputePipeline>(p.DeviceCreateComputePipeline(device, &pipeline_descriptor),
+                                               p.ComputePipelineRelease);
+  WGPUBindGroupDescriptor group_descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+  group_descriptor.layout = layout.get();
+  group_descriptor.entryCount = group_entries.size();
+  group_descriptor.entries = group_entries.data();
+  dispatch.bind_group = Ref<WGPUBindGroup>(p.DeviceCreateBindGroup(device, &group_descriptor), p.BindGroupRelease);
+  dispatch.groups_x = std::min(launch.grid_x, state.limits.maxComputeWorkgroupsPerDimension);
+  dispatch.groups_y = (launch.grid_x + dispatch.groups_x - 1) / dispatch.groups_x;
+  return dispatch;
+}
+
+void encode(WGPUComputePassEncoder pass, std::span<const Dispatch> dispatches) {
+  const Procs &p = procs();
+  for (const auto &dispatch : dispatches) {
+    if (!dispatch.groups_x) continue;
+    p.ComputePassEncoderSetPipeline(pass, dispatch.pipeline.get());
+    p.ComputePassEncoderSetBindGroup(pass, 0, dispatch.bind_group.get(), 0, nullptr);
+    p.ComputePassEncoderDispatchWorkgroups(pass, dispatch.groups_x, dispatch.groups_y, 1);
+  }
+}
+
+void check_binding(const DeviceState &state, size_t bytes, const std::string &what) {
+  const WGPULimits &limits = state.limits;
+  if (bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize)
+    reject(what + " holds " + std::to_string(bytes) + " bytes; " + state.name + " binds at most " +
+           std::to_string(std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize)));
+}
+
+void check_launch(const DeviceState &state, const KernelLaunch &launch) {
+  const WGPULimits &limits = state.limits;
+  if (launch.read_buffers.size() + 1 > limits.maxStorageBuffersPerShaderStage)
+    reject(launch.entry_name + " binds " + std::to_string(launch.read_buffers.size() + 1) + " buffers; " +
+           state.name + " allows " + std::to_string(limits.maxStorageBuffersPerShaderStage) + " per stage");
+  const std::uint64_t x = std::min(launch.grid_x, limits.maxComputeWorkgroupsPerDimension);
+  if (x && (launch.grid_x + x - 1) / x > limits.maxComputeWorkgroupsPerDimension)
+    reject(launch.entry_name + " needs " + std::to_string(launch.grid_x) + " workgroups");
+}
+
+void read_back(DeviceState &state, WGPUBuffer readback, size_t bytes, void *out, const std::string &what) {
+  const Procs &p = procs();
+  std::string error;
+  WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+  callback.mode = WGPUCallbackMode_WaitAnyOnly;
+  callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void *userdata, void *) {
+    if (status != WGPUMapAsyncStatus_Success) *static_cast<std::string *>(userdata) = text(message);
+  };
+  callback.userdata1 = &error;
+  wait(p.BufferMapAsync(readback, WGPUMapMode_Read, 0, buffer_bytes(bytes), callback));
+  if (!error.empty() || !state.lost.empty())
+    throw std::runtime_error("webgpu: reading " + what + " failed: " +
+                             (error.empty() ? "device lost: " + state.lost : error));
+  const void *mapped = p.BufferGetConstMappedRange(readback, 0, buffer_bytes(bytes));
+  std::memcpy(out, mapped, bytes);
+  p.BufferUnmap(readback);
+}
+
+} // namespace webgpu_detail

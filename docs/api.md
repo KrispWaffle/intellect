@@ -287,14 +287,15 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   new value or another captured tensor.
 - With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
   Every kernel runs before any tensor is written, and `kernels()` lists them
-  after the outputs.
+  after the outputs. A resident WebGPU function runs as one program instead.
 - On CUDA, a call downloads the new values into the host tensors, and the next
   call uploads them again. It does not compare them with their last upload,
   as it does other inputs, because each call rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
-between calls instead. It needs C on the CPU or CUDA. Calls neither read nor
-write the tensors' host storage, so on CUDA the state stays on the device:
+between calls instead. It needs C on the CPU, CUDA or WebGPU. Calls neither
+read nor write the tensors' host storage, so on CUDA and WebGPU the state stays
+on the device:
 
 | Operation | Behavior |
 |---|---|
@@ -310,6 +311,15 @@ do nothing; a function without `resident` throws `std::logic_error` from both.
 `Optimizer::compile` on C and CUDA builds a function whose `write_back` tensors
 are the optimizer's targets, and a [resident training step](resident-training.md)
 is the resident version of that function plus the optimizer's step count.
+
+On WebGPU a resident function compiles every output and new value into one
+program of WGSL stages, so a subexpression they share runs once, and `kernels()`
+throws `std::logic_error`. Each value has a device buffer; values other than
+inputs, outputs and new state share buffers whose lifetimes do not overlap. A
+call uploads its inputs, uploads a captured tensor only when its `version`
+changed since its last upload (as a WebGPU `Kernel` does), submits every stage
+in one compute pass, reads back the outputs, and then copies each new value
+over its state on the device.
 
 ## Source generation
 

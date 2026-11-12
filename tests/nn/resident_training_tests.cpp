@@ -338,6 +338,8 @@ void failed_compile_releases_lease() {
   rejects([&] { nn::compile_resident(optimizer, sum(p * q), options); },
           "target without storage for its shape rejected");
   q->shape = {2};
+  rejects([&] { nn::compile_resident(optimizer, sum(p * q), Device::webgpu()); },
+          "WebGPU rejected, though resident WebGPU functions exist");
   auto valid = nn::compile_resident(optimizer, sum(p * q), options);
   check(same(valid(), 11.0f), "compile failure releases lease");
   valid.download_state();

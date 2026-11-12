@@ -35,7 +35,7 @@ struct ProgramPlan {
   std::vector<ValueId> results;
 };
 
-// C and CUDA. Shared lowering/optimization retains the selected schedule's
+// C, CUDA and WGSL. Shared lowering/optimization retains the selected schedule's
 // numerical semantics; requested expressions stay materialization boundaries.
 // No caller Tensor graph or storage is modified. An empty forest is valid.
 // Executors validate the completed program once, after all copies/results have

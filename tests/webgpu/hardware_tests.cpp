@@ -419,6 +419,114 @@ static void input_updates() {
   expect({50, 40, 90}, "the retained input after reset");
 }
 
+// A resident function keeps its write_back tensors on the device. Calls read
+// and write only that copy, so a NaN poisoned into the host copy reaches no
+// call; download_state() and upload_state() are the only transfers. Values
+// are small integers and halves, exact in any order of summation, and x
+// changes every call, so a stale result or state cannot match.
+static void resident_function() {
+  auto w = tensor({3}, {1, 2, 3}), m = tensor({3}, {0, 0, 0});
+  FunctionOptions options = Device::webgpu();
+  options.write_back = {w, m};
+  options.resident = true;
+  auto step = jit([&](const TensorList &in) -> TensorList {
+    return {sum(w * in.at(0)), w - in.at(0) * tensor(0.5f), m + w};
+  }, options);
+  rejects<std::logic_error>([&] { step.kernels({{3}}); }, "a resident WebGPU function has no kernels");
+  std::vector<float> ws{1, 2, 3}, ms{0, 0, 0};
+  float next = 1;
+  auto expect_step = [&](const std::string &what) {
+    auto x = tensor({3}, {next, -next, 2 * next});
+    next += 1;
+    float loss = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      loss += ws[i] * x->values()[i];
+      ms[i] += ws[i];
+      ws[i] -= 0.5f * x->values()[i];
+    }
+    auto out = tensor({}, {std::nanf("")});
+    step.call_into({x}, {out});
+    check(out->values()[0] == loss, what + ": loss " + std::to_string(out->values()[0]) + ", expected " +
+                                        std::to_string(loss));
+  };
+  expect_step("first call uploads the host state");
+  expect_step("second call reads the first call's state");
+  const float nan = std::nanf("");
+  std::fill(w->values().begin(), w->values().end(), nan);
+  std::fill(m->values().begin(), m->values().end(), nan);
+  expect_step("a call reads the device state, not the host's");
+  check(std::isnan(w->values()[0]) && std::isnan(m->values()[2]), "calls do not write the host state");
+  step.download_state();
+  check(std::vector<float>(w->values().begin(), w->values().end()) == ws &&
+            std::vector<float>(m->values().begin(), m->values().end()) == ms,
+        "download_state publishes both tensors, each updated from the old state");
+  expect_step("an update that is never downloaded");
+  w->values()[0] = 10;
+  ws = {10, w->values()[1], w->values()[2]};
+  ms = {m->values()[0], m->values()[1], m->values()[2]};
+  step.upload_state();
+  expect_step("upload_state replaces the device state");
+  rejects<std::invalid_argument>([&] { step({tensor({2}, {1, 1})}); }, "other input shapes");
+  step.download_state();
+  check(w->values()[0] == ws[0] && m->values()[0] == ms[0], "the uploaded state was updated");
+}
+
+// A program keeps inputs, results and new state in buffers of their own and
+// lets other values share buffers whose lifetimes do not overlap. a is read
+// again after several stages, so recycling its buffer early changes the
+// result. Compared with the same resident program in C.
+static void resident_program_storage() {
+  std::vector<float> xs(16 * 16);
+  for (size_t i = 0; i < xs.size(); ++i) xs[i] = static_cast<float>((i * 7) % 11) / 8.0f - 0.5f;
+  auto run = [&](Device device) {
+    auto x = tensor({16, 16}, xs);
+    auto n = tensor({1}, {0});
+    FunctionOptions options = device;
+    options.write_back = {n};
+    options.resident = true;
+    auto f = jit([&](const TensorList &in) -> TensorList {
+      auto a = matmul(x, x) + in.at(0);
+      auto b = nn::softmax(matmul(a, transpose(x)));
+      auto c = sum(exp(b) * a, {1});
+      return {c + sum(a, {1}), b, x, n + tensor(1.0f)};
+    }, options);
+    std::vector<float> got;
+    for (float shift : {0.0f, 1.0f, -2.0f}) {
+      for (const auto &out : f({tensor({16, 16}, std::vector<float>(256, shift))}))
+        got.insert(got.end(), out->values().begin(), out->values().end());
+    }
+    f.download_state();
+    got.push_back(n->values()[0]);
+    return got;
+  };
+  const auto want = run(Device::cpu()), got = run(Device::webgpu());
+  check(want.back() == 3, "the C program counted three calls");
+  const auto error = mismatch(got, want, 1e-4f);
+  check(error.empty(), "resident WebGPU program against C: " + error);
+}
+
+// A resident WebGPU program uploads a captured tensor again only after its
+// version changes, so a model's weights cross to the device once.
+static void resident_uploads() {
+  auto p = tensor({2}, {1, 2}), n = tensor({1}, {0});
+  FunctionOptions options = Device::webgpu();
+  options.write_back = {n};
+  options.resident = true;
+  auto f = jit([&](const TensorList &) -> TensorList { return {p * tensor(3.0f), n}; }, options);
+  auto values = [&] {
+    auto out = f({})[0];
+    return std::vector<float>(out->values().begin(), out->values().end());
+  };
+  check(values() == std::vector<float>{3, 6}, "first call");
+  const std::span<float> stale = p->values();
+  stale[0] = 5;
+  check(values() == std::vector<float>{15, 6}, "a write through values() reaches the next call");
+  stale[1] = 7;
+  check(values() == std::vector<float>{15, 6}, "a write that skips values() leaves the version, so no upload");
+  p->values();
+  check(values() == std::vector<float>{15, 21}, "values() marks the tensor changed");
+}
+
 int main(int argc, char **argv) {
   const bool require = argc > 1 && std::strcmp(argv[1], "--require") == 0;
   const bool report = argc > 1 && std::strcmp(argv[1], "--report") == 0;
@@ -434,6 +542,9 @@ int main(int argc, char **argv) {
     tree_reductions();
     output_blocks();
     input_updates();
+    resident_function();
+    resident_program_storage();
+    resident_uploads();
     std::cout << "webgpu hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {

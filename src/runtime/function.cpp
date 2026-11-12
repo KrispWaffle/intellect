@@ -99,7 +99,8 @@ struct Unbind {
 struct CompiledFunction::Impl {
   Function fn;
   FunctionOptions options;
-  // Set for CPU/C and CUDA: each plan is then one Program for every output.
+  // Set for CPU/C, CUDA and resident WebGPU functions: each plan is then one
+  // Program for every output.
   std::optional<GenerateOptions> program;
   // A list, so adding or evicting a plan leaves the others where inspection
   // pointers can still reach them.
@@ -482,10 +483,11 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     if (std::find(targets.begin(), targets.begin() + j, targets[j]) != targets.begin() + j)
       reject("write_back lists a tensor twice");
   }
-  // C on the CPU, and CUDA, run as one program. Reject options it cannot
-  // honor here, not at the first call.
+  // C on the CPU, CUDA, and resident functions on WebGPU run as one program.
+  // Reject options it cannot honor here, not at the first call.
   const Device device = options.compile.device.value_or(Device::cpu());
   if (device.kind() == Device::Kind::CUDA ||
+      (device.kind() == Device::Kind::WebGPU && options.resident) ||
       (device.kind() == Device::Kind::CPU &&
        options.compile.backend.value_or(default_backend(device)) == Backend::C)) {
     try {
@@ -495,7 +497,7 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
     }
   }
   if (options.resident && !impl->program)
-    reject("a resident function needs C on the CPU or CUDA");
+    reject("a resident function needs C on the CPU, CUDA or WebGPU");
   impl->fn = std::move(fn);
   impl->options = std::move(options);
 }
@@ -562,7 +564,7 @@ const std::vector<Kernel> *CompiledFunction::kernels(
     const std::vector<std::vector<int>> &input_shapes) const {
   const Impl &self = checked();
   if (self.program)
-    throw std::logic_error("function jit: C and CUDA functions run as one program, not kernels");
+    throw std::logic_error("function jit: C, CUDA and resident WebGPU functions run as one program, not kernels");
   const Plan *plan = self.find(input_shapes);
   return plan ? &std::get<Kernels>(plan->execution).kernels : nullptr;
 }

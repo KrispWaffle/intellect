@@ -14,6 +14,10 @@ namespace {
   throw std::invalid_argument("program plan: " + message);
 }
 
+bool program_backend(genType backend) {
+  return backend == genType::C || backend == genType::CUDA || backend == genType::WGSL;
+}
+
 bool leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
@@ -96,8 +100,8 @@ std::string stage_summary(const StagePlan &stage) {
 
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options) {
-  if (options.backend != genType::C && options.backend != genType::CUDA)
-    invalid("only C and CUDA backends are supported");
+  if (!program_backend(options.backend))
+    invalid("only C, CUDA and WGSL backends are supported");
   if (options.schedule != ScheduleMode::Baseline &&
       options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
     invalid("unsupported schedule");
@@ -181,7 +185,7 @@ void validate_program(const ProgramPlan &plan) {
   for (size_t index = 0; index < plan.stages.size(); ++index) {
     const auto &stage = plan.stages[index];
     const auto &kernel = stage.kernel;
-    if (kernel.backend != genType::C && kernel.backend != genType::CUDA)
+    if (!program_backend(kernel.backend))
       invalid("stage has an unsupported backend");
     if (kernel.x86_abi != X86ABI::SystemV && kernel.x86_abi != X86ABI::Windows)
       invalid("stage has an unsupported x86 ABI");
@@ -241,8 +245,8 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
                             const GenerateOptions &options) {
   if (source >= plan.values.size())
     invalid("copy source is absent");
-  if (options.backend != genType::C && options.backend != genType::CUDA)
-    invalid("copy requires a C or CUDA backend");
+  if (!program_backend(options.backend))
+    invalid("copy requires a C, CUDA or WGSL backend");
   if (options.schedule != ScheduleMode::Baseline &&
       options.schedule != ScheduleMode::Default && options.schedule != ScheduleMode::Fast)
     invalid("unsupported schedule");

@@ -7,7 +7,8 @@
 #include <span>
 #include <utility>
 
-// Internal execution interface shared by the CPU oracle and resident CUDA path.
+// Internal execution interface shared by the CPU oracle and the resident CUDA
+// and WebGPU paths.
 // The executor owns storage, except for borrowed inputs; no caller Tensor
 // graph or values are modified.
 namespace program_detail {
@@ -74,7 +75,7 @@ private:
 } // namespace program_detail
 
 class CompiledFunction;
-// For training steps built on jit(): the cached C or CUDA program for these
+// For training steps built on jit(): the cached C, CUDA or WebGPU program for these
 // input shapes, or null. The pointer lives as long as CompiledFunction::kernels() says.
 struct FunctionAccess {
   static const program_detail::ProgramPlan *plan(const CompiledFunction &,

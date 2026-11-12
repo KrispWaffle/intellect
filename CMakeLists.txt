@@ -67,8 +67,10 @@ add_library(intellect_core STATIC
     src/backends/cuda/program.cpp
     src/backends/cuda/render.cpp
     src/backends/webgpu/device.cpp
+    src/backends/webgpu/dispatch.cpp
     src/backends/webgpu/export.cpp
     src/backends/webgpu/jit.cpp
+    src/backends/webgpu/program.cpp
     src/backends/webgpu/render.cpp
     src/viz/viz.cpp
     src/viz/server.cpp

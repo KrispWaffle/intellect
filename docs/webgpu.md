@@ -87,9 +87,11 @@ beside a discrete one. `webgpu_adapters()` lists them and
 `webgpu_availability(n)` says whether one can run. On Windows intellect uses
 Dawn's D3D12 backend, on Linux Vulkan, and on macOS Metal.
 
-`Kernel` is the only WebGPU executor. Shared programs (`Optimizer::compile`
-programs, resident training) support the CPU and CUDA only and reject a WebGPU
-device. A WebGPU `jit()` function compiles a `Kernel` per output.
+A WebGPU `jit()` function compiles a `Kernel` per output. With
+[`resident`](api.md#updating-captured-tensors) set, it compiles one program for
+every output and keeps its `write_back` tensors on the device between calls.
+`Optimizer::compile` programs and resident training support the CPU and CUDA
+only and reject a WebGPU device.
 
 ### What a run does
 
