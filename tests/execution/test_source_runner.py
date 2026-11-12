@@ -33,9 +33,9 @@ def main():
                            if key.upper() not in ("INCLUDE", "LIB", "LIBPATH")
                            and not key.upper().startswith("VSCMD_")}
 
-        def run(*argv, code=0, output=None, error=None, env=None):
+        def run(*argv, code=0, output=None, error=None, env=None, preexec_fn=None):
             result = subprocess.run([*prefix, *map(str, argv)], cwd=root,
-                                    env={**environment, **(env or {})},
+                                    env={**environment, **(env or {})}, preexec_fn=preexec_fn,
                                     capture_output=True, text=True, timeout=180)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
             if output is not None:
@@ -88,6 +88,13 @@ def main():
         run("run", program, *tail, code=23, error="cache hit")
         result = run(program, "--viz", *tail, code=23, error="cache hit")
         assert result.stdout.splitlines() == [f"[{value}]" for value in tail], result.stdout
+        if os.name != "nt":
+            # An ignored SIGCHLD survives exec; the CLI must still read the
+            # exit codes of the compiler and the program.
+            ignored = root / "ignores sigchld.cpp"
+            ignored.write_text("int main() { return 23; }\n")
+            run(ignored, code=23, error="cache miss",
+                preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
         run(program, "--viz=true", code=2, error="take no value")
         run(program, "--", "--viz=true", code=23, output="[--]\n[--viz=true]")
         for argv in ((program, "--", "--viz"), ("--", program, "--viz")):

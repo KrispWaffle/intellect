@@ -676,10 +676,20 @@ static ProcessResult run_process(const fs::path &program,
   posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
   posix_spawn_file_actions_adddup2(&actions, fd, 1);
   posix_spawn_file_actions_adddup2(&actions, fd, 2);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+  // Only the standard descriptors reach the compiler, as on Windows.
+  posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#endif
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);
   // Its own process group, so a timeout can kill the whole compiler tree.
-  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+  // SIGCHLD at its default, because an ignored SIGCHLD survives exec and
+  // clang then cannot wait for its own subprograms.
+  sigset_t defaults;
+  sigemptyset(&defaults);
+  sigaddset(&defaults, SIGCHLD);
+  posix_spawnattr_setsigdefault(&attr, &defaults);
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
   posix_spawnattr_setpgroup(&attr, 0);
   pid_t pid = 0;
   int rc = posix_spawn(&pid, program.c_str(), &actions, &attr, argv.data(),
@@ -694,10 +704,17 @@ static ProcessResult run_process(const fs::path &program,
   auto started = std::chrono::steady_clock::now();
   ProcessResult result;
   int status = 0;
+  bool reaped = false;
   for (;;) {
     pid_t done = waitpid(pid, &status, WNOHANG);
     if (done == pid)
       break;
+    // The host ignores SIGCHLD or reaped the compiler itself, so it has
+    // exited with a status we cannot read; the caller checks the module.
+    if (done < 0 && errno == ECHILD) {
+      reaped = true;
+      break;
+    }
     if (done < 0 && errno != EINTR) {
       kill(-pid, SIGKILL);
       fail("lost track of the compiler process");
@@ -716,7 +733,9 @@ static ProcessResult run_process(const fs::path &program,
   }
   // Ends anything the compiler left behind in its group.
   kill(-pid, SIGKILL);
-  if (!result.timed_out) {
+  if (reaped) {
+    result.success = true;
+  } else if (!result.timed_out) {
     if (WIFEXITED(status)) {
       result.success = WEXITSTATUS(status) == 0;
       result.status = "exited with code " + std::to_string(WEXITSTATUS(status));
