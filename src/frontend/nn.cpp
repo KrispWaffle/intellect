@@ -5,6 +5,7 @@
 #include "cli/source_capture.hpp"
 #include "viz/viz.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -28,14 +29,30 @@ namespace detail {
 // a seed gives the same values everywhere.
 class Draws {
 public:
-  explicit Draws(Generator &generator) : lock(generator.mutex), engine(generator.engine) {}
-  std::uint64_t next() { return engine(); }
+  explicit Draws(Generator &generator) : lock(generator.mutex), generator(generator) {}
+  std::uint64_t next() {
+    generator.offset++;
+    return generator.engine();
+  }
   float unit() { return static_cast<float>(next() >> 40) * 0x1p-24f; }
   double unit_above_zero() { return static_cast<double>((next() >> 11) + 1) * 0x1p-53; }
+  // A dropout seed: the index of the draw this takes, shifted by a hash of the
+  // generator's seed, as the bits of a positive normal float, which no backend
+  // flushes or canonicalizes. A seed repeats only after 2^31 - 2^24 draws.
+  float key() {
+    constexpr std::uint64_t keys = 0x7f800000u - 0x00800000u;
+    std::uint64_t shift = generator.seed + 0x9e3779b97f4a7c15u; // splitmix64 of the seed
+    shift = (shift ^ shift >> 30) * 0xbf58476d1ce4e5b9u;
+    shift = (shift ^ shift >> 27) * 0x94d049bb133111ebu;
+    shift ^= shift >> 31;
+    const std::uint64_t index = (shift % keys + generator.offset % keys) % keys;
+    next();
+    return std::bit_cast<float>(static_cast<std::uint32_t>(0x00800000u + index));
+  }
 
 private:
   std::lock_guard<std::mutex> lock;
-  std::mt19937_64 &engine;
+  Generator &generator;
 };
 } // namespace detail
 
@@ -44,6 +61,42 @@ using detail::Draws;
 
 TensorPtr scalar_array(float value) {
   return tensor(std::vector<int>{}, std::vector<float>{value});
+}
+
+// The values of exactly the keys in shapes, each with its shape.
+std::map<std::string, std::span<const float>> exact_entries(const std::string &who, const StateDict &dict,
+                                                            const std::map<std::string, std::vector<int>> &shapes) {
+  for (const auto &entry : dict)
+    if (!shapes.contains(entry.first))
+      throw std::invalid_argument(who + ": unexpected key " + entry.first);
+  std::map<std::string, std::span<const float>> values;
+  for (const auto &[key, shape] : shapes) {
+    const auto found = dict.find(key);
+    if (found == dict.end())
+      throw std::invalid_argument(who + ": missing key " + key);
+    values[key] = detail::checked_entry_values(who, key, found->second, shape);
+  }
+  return values;
+}
+
+TensorPtr limbs(std::uint64_t value) {
+  std::vector<float> values(4);
+  for (float &limb : values) {
+    limb = static_cast<float>(value & 0xffff);
+    value >>= 16;
+  }
+  return tensor(std::vector<int>{4}, values);
+}
+
+std::uint64_t from_limbs(const std::string &who, const std::string &key, std::span<const float> values) {
+  std::uint64_t value = 0;
+  for (size_t i = values.size(); i-- > 0;) {
+    if (!(values[i] >= 0 && values[i] <= 0xffff && values[i] == std::floor(values[i])))
+      throw std::invalid_argument(who + ": " + key + "[" + std::to_string(i) + "] is " +
+                                  std::to_string(values[i]) + ", not a 16-bit limb from 0 to 65535");
+    value = value << 16 | static_cast<std::uint64_t>(values[i]);
+  }
+  return value;
 }
 
 bool empty_axis(const TensorPtr &x, int axis) {
@@ -80,6 +133,25 @@ float bias_correction(float b, std::int64_t t) {
 void Generator::manual_seed(std::uint64_t seed) {
   std::lock_guard lock(mutex);
   engine.seed(seed);
+  this->seed = seed;
+  offset = 0;
+}
+
+StateDict Generator::state_dict() const {
+  std::lock_guard lock(mutex);
+  return {{"seed", limbs(seed)}, {"offset", limbs(offset)}};
+}
+
+void Generator::load_state_dict(const StateDict &dict) {
+  const std::string who = "Generator::load_state_dict";
+  const auto values = exact_entries(who, dict, {{"seed", {4}}, {"offset", {4}}});
+  const std::uint64_t seed = from_limbs(who, "seed", values.at("seed")),
+                      offset = from_limbs(who, "offset", values.at("offset"));
+  std::lock_guard lock(mutex);
+  engine.seed(seed);
+  engine.discard(offset);
+  this->seed = seed;
+  this->offset = offset;
 }
 
 Generator &default_generator() {
@@ -234,6 +306,37 @@ void Batches::next() {
   position++;
 }
 
+StateDict Batches::state_dict() const {
+  if (order.size() > (1u << 24))
+    throw std::length_error("Batches::state_dict: float32 cannot count " + std::to_string(order.size()) +
+                            " rows exactly");
+  return {{"order", tensor(std::vector<int>{static_cast<int>(order.size())},
+                           std::vector<float>(order.begin(), order.end()))},
+          {"position", scalar_array(static_cast<float>(position))}};
+}
+
+void Batches::load_state_dict(const StateDict &dict) {
+  const std::string who = "Batches::load_state_dict";
+  const int rows = static_cast<int>(order.size());
+  const auto values = exact_entries(who, dict, {{"order", {rows}}, {"position", {}}});
+  std::vector<int> loaded(rows);
+  std::vector<bool> seen(rows);
+  const auto saved = values.at("order");
+  for (int i = 0; i < rows; i++) {
+    const float row = saved[i];
+    if (!(row >= 0 && row < static_cast<float>(rows) && row == std::floor(row)) || seen[static_cast<int>(row)])
+      throw std::invalid_argument(who + ": order is not a permutation of the " + std::to_string(rows) + " rows");
+    seen[static_cast<int>(row)] = true;
+    loaded[i] = static_cast<int>(row);
+  }
+  const float at = values.at("position")[0];
+  if (!(at >= 0 && at <= static_cast<float>(batches) && at == std::floor(at)))
+    throw std::invalid_argument(who + ": position " + std::to_string(at) + " is not a batch count from 0 to " +
+                                std::to_string(batches));
+  order = std::move(loaded);
+  position = static_cast<int>(at);
+}
+
 void gradcheck(const TensorPtr &loss, const std::vector<TensorPtr> &inputs,
                const CompileOptions &options, float step, float tolerance) {
   if (!loss || loss->numel() != 1)
@@ -384,15 +487,11 @@ TensorPtr dropout(const TensorPtr &x, float p, bool training) {
   // PyTorch divides its float32 Bernoulli noise by 1 - p, which rounds to
   // float32 first.
   const float scale = 1.0f / static_cast<float>(1.0 - p);
-  // The seed counts step calls, wrapping before float32 stops counting at
-  // 2^24, and the stream keeps this call's masks apart from other calls'.
-  auto seed = scalar_array(0.0f);
-  seed->resample = [](std::span<float> values) {
-    const float next = values[0] + 1.0f;
-    values[0] = next < 0x1p24f ? next : 0.0f;
-  };
-  const auto stream = static_cast<std::uint32_t>(Draws(default_generator()).next() >> 32);
-  const auto dropped = less(stateless_uniform(seed, x->shape, stream), tensor(p));
+  // Every seed is a new draw's key, so no two calls or steps share a mask, and
+  // the generator's state is all a checkpoint needs to continue them.
+  auto seed = scalar_array(Draws(default_generator()).key());
+  seed->resample = [](std::span<float> values) { values[0] = Draws(default_generator()).key(); };
+  const auto dropped = less(stateless_uniform(seed, x->shape), tensor(p));
   return x * where(dropped, tensor(0.0f), tensor(scale));
 }
 

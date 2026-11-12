@@ -1361,6 +1361,148 @@ void resume_resident_exactly() {
   }
 }
 
+// A classifier with dropout trained on shuffled batches of 18 rows, 3 batches
+// an epoch, so its masks and row order come from the default generator.
+struct ShuffledSession {
+  std::unique_ptr<nn::Sequential> model;
+  nn::Adam optim;
+  TensorPtr x = zeros({rows, 4}), y = zeros({rows});
+  TensorPtr loss = nn::sparse_categorical_crossentropy(model->forward(x), y);
+  nn::Batches batches;
+
+  explicit ShuffledSession(std::uint64_t seed)
+      : model(dropout_classifier(seed)), optim(model->parameters(), 0.01f),
+        batches({data(0), data(1)}, {x, y}) {}
+  static std::unique_ptr<nn::Sequential> dropout_classifier(std::uint64_t seed) {
+    nn::manual_seed(seed);
+    return std::unique_ptr<nn::Sequential>(new nn::Sequential{std::make_shared<nn::Linear>(4, 8), relu,
+                                                              std::make_shared<nn::Dropout>(0.5f),
+                                                              std::make_shared<nn::Linear>(8, 3)});
+  }
+  static TensorPtr data(int which) {
+    std::vector<float> all_x, all_y;
+    for (int step = 0; step < 3; ++step) {
+      const auto [x, y] = batch(step);
+      all_x.insert(all_x.end(), x.begin(), x.end());
+      all_y.insert(all_y.end(), y.begin(), y.end());
+    }
+    return which == 0 ? tensor({3 * rows, 4}, all_x) : tensor({3 * rows}, all_y);
+  }
+  template <class Step> std::vector<float> train(Step &step, int steps) {
+    std::vector<float> losses;
+    for (int i = 0; i < steps; ++i) {
+      batches.next();
+      losses.push_back(step());
+    }
+    return losses;
+  }
+  void save(const fs::path &prefix) const {
+    nn::save(model->state_dict(), prefix.string() + ".model.safetensors");
+    nn::save(optim.state_dict(), prefix.string() + ".optim.safetensors");
+    nn::save(nn::default_generator().state_dict(), prefix.string() + ".generator.safetensors");
+    nn::save(batches.state_dict(), prefix.string() + ".batches.safetensors");
+  }
+  void load(const fs::path &prefix) {
+    model->load_state_dict(nn::load(prefix.string() + ".model.safetensors"));
+    optim.load_state_dict(nn::load(prefix.string() + ".optim.safetensors"));
+    nn::default_generator().load_state_dict(nn::load(prefix.string() + ".generator.safetensors"));
+    batches.load_state_dict(nn::load(prefix.string() + ".batches.safetensors"));
+  }
+};
+
+// Saved mid-epoch, after 4 of 9 steps. The resumed session is built under
+// another seed, which draws other weights, masks and shuffles until the load.
+void resume_dropout_and_shuffles_exactly() {
+  for (const bool resident : {false, true}) {
+    const std::string what = resident ? "resident" : "host";
+    auto run = [&](ShuffledSession &session, int steps) {
+      if (!resident) {
+        auto step = session.optim.compile(session.loss, options);
+        return session.train(step, steps);
+      }
+      auto step = nn::compile_resident(session.optim, session.loss, options);
+      auto losses = session.train(step, steps);
+      step.download_state();
+      return losses;
+    };
+    ShuffledSession whole(61);
+    const auto expected = run(whole, 9);
+    const auto whole_generator = nn::default_generator().state_dict();
+    ShuffledSession first(61);
+    const auto losses = run(first, 4);
+    first.save(files / ("shuffled." + what));
+    ShuffledSession resumed(62);
+    std::vector<float> rest;
+    if (resident) {
+      resumed.load(files / ("shuffled." + what));
+      rest = run(resumed, 5);
+    } else {
+      // A step compiled before the load continues the loaded masks.
+      auto step = resumed.optim.compile(resumed.loss, options);
+      resumed.load(files / ("shuffled." + what));
+      rest = resumed.train(step, 5);
+    }
+    same_bits(joined(losses, rest), expected, what + " dropout losses across a checkpoint");
+    same_dicts(resumed.model->state_dict(), whole.model->state_dict(), what + " dropout model across a checkpoint");
+    same_dicts(nn::default_generator().state_dict(), whole_generator, what + " generator across a checkpoint");
+    same_dicts(resumed.batches.state_dict(), whole.batches.state_dict(), what + " batches across a checkpoint");
+  }
+}
+
+void generator_and_batches_dicts() {
+  nn::Generator generator(0x123456789abcdefull);
+  nn::uniform({5}, 0, 1, generator);
+  const auto dict = generator.state_dict();
+  same_bits(dict.at("seed")->values(), std::vector<float>{0xcdef, 0x89ab, 0x4567, 0x123},
+            "a generator's seed is four 16-bit limbs, least significant first");
+  same_bits(dict.at("offset")->values(), std::vector<float>{5, 0, 0, 0}, "the offset counts draws");
+  nn::Generator copy(7);
+  copy.load_state_dict(dict);
+  same_bits(nn::uniform({4}, 0, 1, copy)->values(), nn::uniform({4}, 0, 1, generator)->values(),
+            "a loaded generator continues the saved one's draws");
+  copy.manual_seed(0x123456789abcdefull);
+  same_dicts(copy.state_dict(), nn::Generator(0x123456789abcdefull).state_dict(), "manual_seed resets the offset");
+
+  const auto before = copy.state_dict();
+  auto limb = [](float value) { return tensor({4}, {0, 0, 0, value}); };
+  for (const auto &[bad, message] : std::vector<std::pair<nn::StateDict, std::string>>{
+           {{{"seed", limb(0)}}, "missing key offset"},
+           {{{"seed", limb(0)}, {"offset", limb(0)}, {"extra", limb(0)}}, "unexpected key extra"},
+           {{{"seed", zeros({3})}, {"offset", limb(0)}}, "'seed' has shape [3]"},
+           {{{"seed", limb(65536)}, {"offset", limb(0)}}, "seed[3] is 65536.000000"},
+           {{{"seed", limb(0)}, {"offset", limb(-1)}}, "offset[3] is -1.000000"},
+           {{{"seed", limb(0)}, {"offset", limb(0.5f)}}, "offset[3] is 0.500000"}}) {
+    const auto error = rejects_exactly<std::invalid_argument>([&] { copy.load_state_dict(bad); },
+                                                              "a generator dict with " + message,
+                                                              "Generator::load_state_dict:");
+    check(error.find(message) != std::string::npos, "the generator rejection names " + message + ": " + error);
+    same_dicts(copy.state_dict(), before, "a rejected generator load changes nothing");
+  }
+
+  const auto x = tensor({4, 1}, {0, 1, 2, 3}), into = zeros({2, 1});
+  nn::Batches batches({x}, {into}, true, generator);
+  batches.next();
+  const auto saved = batches.state_dict();
+  check(keys(saved) == std::vector<std::string>{"order", "position"} && saved.at("position")->values()[0] == 1,
+        "Batches saves its order and how many batches the epoch has filled");
+  nn::Batches loaded({x}, {into}, false);
+  loaded.load_state_dict(saved);
+  same_dicts(loaded.state_dict(), saved, "Batches loads its order and position");
+  for (const auto &[bad, message] : std::vector<std::pair<nn::StateDict, std::string>>{
+           {{{"order", tensor({4}, {0, 1, 1, 3})}, {"position", scalar(0)}}, "order is not a permutation"},
+           {{{"order", tensor({4}, {0, 1, 2, 4})}, {"position", scalar(0)}}, "order is not a permutation"},
+           {{{"order", tensor({4}, {0, 1, 2, 2.5f})}, {"position", scalar(0)}}, "order is not a permutation"},
+           {{{"order", tensor({3}, {0, 1, 2})}, {"position", scalar(0)}}, "'order' has shape [3]"},
+           {{{"order", tensor({4}, {0, 1, 2, 3})}, {"position", scalar(3)}}, "position 3.000000 is not"},
+           {{{"order", tensor({4}, {0, 1, 2, 3})}}, "missing key position"}}) {
+    const auto error = rejects_exactly<std::invalid_argument>([&] { loaded.load_state_dict(bad); },
+                                                              "a Batches dict with " + message,
+                                                              "Batches::load_state_dict:");
+    check(error.find(message) != std::string::npos, "the Batches rejection names " + message + ": " + error);
+    same_dicts(loaded.state_dict(), saved, "a rejected Batches load changes nothing");
+  }
+}
+
 nn::StateDict edited(const nn::StateDict &dict, const std::function<void(nn::StateDict &)> &change) {
   auto copy = snapshot(dict);
   change(copy);
@@ -2013,6 +2155,8 @@ int main(int argc, char **argv) {
     optimizer_state_dict_timing();
     resume_host_exactly();
     resume_resident_exactly();
+    resume_dropout_and_shuffles_exactly();
+    generator_and_batches_dicts();
     resident_session_rejects_optimizer_loads();
     fs::remove_all(root);
     std::cout << "Modules and state dicts: " << checks << " checks passed\n";
