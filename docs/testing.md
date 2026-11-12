@@ -361,7 +361,7 @@ that the helpers reject bad registrations and set the documented properties.
   no dataset. `example.emeans` checks that Lloyd's k-means lowers the mse of
   its seeds and that e-means reaches Lloyd's 25-epoch mse within 5 epochs.
   Examples that are not about CUDA use the GPU when it is available,
-  so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench` and the CUDA benchmark tests run
+  so their native-JIT tests set `CUDA_VISIBLE_DEVICES=-1`. `example.cpu_schedule_bench`, `example.cpu_schedule_bench.corpus` and the CUDA benchmark tests run
   smoke captures through `tests/examples/test_cuda_bench.py`, which validates
   their artifacts.
 - `tools.build`, `tools.runner`, `tools.cuda_runner`: wrapper safety, CMake
