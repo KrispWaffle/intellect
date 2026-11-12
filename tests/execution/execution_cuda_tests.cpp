@@ -148,7 +148,10 @@ static void defaults(bool reuse) {
   direct.kernel_name = "tiled_forward";
   auto k = Kernel::compile(big, o);
   same_generated(k.generated(), generate(big, direct), "Default schedule with optimize=false");
-  check(k.generated().launches.size() == 1 && k.generated().launches[0].schedule.kind == ScheduleKind::CudaMatmul,
+  // 512x512 outputs are whole 64x64 tiles, written as transformations.
+  check(k.generated().launches.size() == 1 && block_local(k.generated().launches[0].schedule) &&
+            k.generated().launches[0].block_x == 256 && k.generated().launches[0].grid_x == 64 &&
+            k.generated().launches[0].shared_bytes == 2 * 1024 * sizeof(float),
         "opt-in tiled fused dispatch");
   auto dot = host_matmul({{1, 512}, std::vector<float>(512, 1.0f)}, {{512, 1}, std::vector<float>(512, 1.0f)});
   equal_bits(k.run(), std::vector<float>(512 * 512, host_binary('+', dot, host_scalar(-0.5f)).values[0]),

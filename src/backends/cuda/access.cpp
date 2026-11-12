@@ -464,9 +464,11 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto plan = snapshot_plan(f.plan);
   bool schedules_match = true;
   for (auto &stage : plan.stages) if (tile_eligible(stage)) {
-    // The tiled candidate keeps a requested register tile; tile16 replaces the rest.
+    // The tiled candidate keeps a requested register tile, and a tile
+    // requested as transformations; tile16 replaces the rest.
     const int t = cuda_matmul_tile(stage.schedule) == 64 ? 64 : 16;
     auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
+                    block_local(stage.schedule) ? stage.schedule :
                     StageSchedule{ScheduleKind::CudaMatmul,t,t,16,0,0};
     if (stage.schedule != schedule) {
       schedules_match = false;

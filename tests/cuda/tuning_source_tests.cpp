@@ -114,6 +114,19 @@ static void verification() {
   tiled.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(tiled);
   auto back = prepare_cuda_access(tiled, CudaAccessRequest{false,true})->candidate(CudaTuneCandidate::Scalar,"s",false);
   check(back.generated.plan.stages[0].reason == "tuning candidate scalar", "unfused scalar candidate reason");
+  // A tile requested as transformations is the tiled candidate as it is; the scalar one drops it.
+  auto recipe = kernel(matmul(input({64,40}),input({40,64})));
+  recipe.plan.stages[0].schedule = shared_tile(recipe.plan.stages[0],4); render(recipe);
+  auto rp = prepare_cuda_access(recipe, CudaAccessRequest{false,true});
+  auto kept = rp->candidate(CudaTuneCandidate::Tile16,"kept",false);
+  auto dropped = rp->candidate(CudaTuneCandidate::Scalar,"dropped",false);
+  check(kept.matches_requested && kept.generated.plan.stages[0].schedule == recipe.plan.stages[0].schedule &&
+        kept.generated.launches.at(0).shared_bytes == 2 * 1024 * sizeof(float),
+        "the tiled candidate keeps a tile of transformations");
+  check(!dropped.matches_requested && dropped.generated.plan.stages[0].schedule == StageSchedule{} &&
+        dropped.generated.plan.stages[0].reason == "tuning candidate scalar",
+        "the scalar candidate replaces a tile of transformations");
+  paired(kept); paired(dropped);
 }
 static void frozen() {
   std::weak_ptr<const Tensor> owner;

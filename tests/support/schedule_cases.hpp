@@ -671,6 +671,32 @@ inline std::vector<LaneCase> lane_cases() {
   return cases;
 }
 
+// The edge of the CUDA matmul tile a stage runs, 16 or 64, whether as the
+// handwritten kernel or as shared_tile's transformations; 0 for any other
+// schedule.
+inline int cuda_tile_of(const StagePlan &stage) {
+  if (const int tile = cuda_matmul_tile(stage.schedule))
+    return tile;
+  if (!block_local(stage.schedule) || !stage.compute || stage.compute->op != Op::MATMUL)
+    return 0;
+  StagePlan scalar = stage;
+  scalar.schedule = {};
+  for (int lanes : {1, 4}) {
+    try {
+      if (stage.schedule == shared_tile(scalar, lanes))
+        return 16 * lanes;
+    } catch (const std::invalid_argument &) {
+    }
+  }
+  return 0;
+}
+// Default writes a tile as transformations where the tile divides M and N of
+// a matmul that reads no transposed view, and keeps the handwritten kernel
+// elsewhere. Written out from that rule, so tests compare two answers.
+inline bool tile_is_recipe(int m, int n, int tile, bool transposed) {
+  return !transposed && m % tile == 0 && n % tile == 0;
+}
+
 // An output block: width neighbors of the flat output side by side, written
 // out rather than built by unroll_flat so tests compare two answers.
 inline StageSchedule cpu_block_schedule(int width) {
