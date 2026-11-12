@@ -243,9 +243,11 @@ kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
 they throw `std::logic_error` for other functions. Inspection does not count as a
-call for eviction. `clear()` drops every plan. `f.compile(input_shapes)`
-traces and compiles the plan for those shapes without running it. Do not call
-one `CompiledFunction` concurrently.
+call for eviction. A returned pointer stays valid while its plan is cached:
+calls that add plans keep it, and evicting that plan, `clear()` or destroying the
+function ends it. Moving a function moves its plans. `clear()` drops every plan.
+`f.compile(input_shapes)` traces and compiles the plan for those shapes without
+running it. Do not call one `CompiledFunction` concurrently.
 [examples/basics/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/function_jit.cpp) runs a jitted layer on
 the available device and, with `--cuda`, times graph replay.
 
