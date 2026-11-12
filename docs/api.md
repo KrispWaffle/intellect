@@ -318,6 +318,8 @@ call uploads its inputs, uploads a captured tensor only when its `version`
 changed since its last upload (as a WebGPU `Kernel` does), submits every stage
 in one compute pass, reads back the outputs, and then copies each new value
 over its state on the device.
+[smollm_chat.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm_chat.cpp)
+keeps a language model's keys and values this way.
 
 ## Source generation
 
