@@ -3,6 +3,7 @@
 #include "support/cuda_division_cases.hpp"
 #include "backends/cuda/jit.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/strict_sums.hpp"
 #include "backends/cuda/driver_compat.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include "compiler/kernel_internal.hpp"
@@ -55,7 +56,7 @@ public:
         check(reference.source.find("__fdiv_rn(") != std::string::npos,
               "scalar reference must execute division");
         auto expected = CudaJitKernel::compile(std::move(reference), shared_options(true)).run();
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           exact(CudaJitKernel::compile(std::move(generated), shared_options(true)).run(), expected,
                 std::string(divisor.name) + (optimize ? " optimized" : " unoptimized") +
@@ -326,23 +327,27 @@ static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
   exercise_inputs(kernel, c, inputs, equal_bits, check);
 }
-static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, const StageSchedule &layout) {
+static size_t strict_case(const StrictCase &test, bool optimize, bool reuse) {
   const auto &c = test.numeric;
   auto inputs = host_inputs(c);
   GenerateOptions go{genType::CUDA};
   go.optimize = optimize; go.schedule = optimize ? ScheduleMode::Default : ScheduleMode::Baseline;
-  go.kernel_name = "strict_" + layout_label(layout);
+  go.kernel_name = "strict_tile";
   auto generated = generate(c.build(inputs), go);
-  size_t forced = force_test_schedule(generated, layout);
-  size_t expected = expected_forced(test, layout);
-  // Subtract fused stages from the Baseline inventory only when the requested
-  // explicit schedule cannot execute their prologue or epilogue.
+  // Default's partition and fusion with every reduction on the scalar
+  // schedule, so the kernel keeps the host reference's bits.
+  scalar_reductions(generated);
+  const auto tile = cuda_reduction_schedule();
+  size_t forced = force_test_schedule(generated, tile);
+  size_t expected = test.cuda_tiles;
+  // Subtract fused stages from the Baseline inventory: the tile runs neither
+  // a prologue nor an epilogue.
   for (const auto &actual : generated.plan.stages)
     if (actual.compute && actual.compute->op == Op::REDUCE) {
       auto stage = actual;
       stage.value = stage.compute;
-      if (strict_schedule_legal(stage, genType::CUDA, layout) &&
-          !strict_schedule_legal(actual, genType::CUDA, layout, &generated.plan)) {
+      if (strict_schedule_legal(stage, genType::CUDA, tile) &&
+          !strict_schedule_legal(actual, genType::CUDA, tile, &generated.plan)) {
         check(expected > 0, c.name + " fused reduction is in the Baseline inventory");
         --expected;
       }
@@ -350,7 +355,7 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, con
   check(forced == expected, c.name + " forced reductions");
   size_t dispatched = 0;
   for (const auto &launch : generated.launches) {
-    const auto geometry = expected_reduction_geometry(layout, launch.output_numel);
+    const auto geometry = expected_reduction_geometry(launch.output_numel);
     dispatched += launch.schedule.kind == ScheduleKind::CudaReduction &&
                   launch.block_x == geometry.block_x && launch.shared_bytes == geometry.shared_bytes &&
                   launch.grid_x == geometry.grid_x;
@@ -361,8 +366,33 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse, con
   exercise_inputs(kernel, c, inputs, equal_bits, check);
   return forced;
 }
-static void automatic_reduction_case(const NumericCase &c, bool reuse, bool scalar32,
-                                     bool rebind = false) {
+// What Default plans for one reduction, written out by hand; the schedule
+// tests' reduction_launch_policy holds the rule.
+struct Planned {
+  enum Layout { Scalar256, Blocks32, Tree } layout;
+  int threads = 0, blocks = 1;
+};
+// How far two orders of each output's sum may round apart: 2 n u times the
+// sum of its terms' magnitudes, u = 2^-24. A mean divides the sum by n, and
+// the bound with it.
+static std::vector<double> reorder_bound(const HostTensor &x, ReduceKind kind, const std::vector<int> &axes) {
+  auto magnitude = x;
+  for (float &v : magnitude.values) v = std::fabs(v);
+  const auto total = host_reduce(magnitude, ReduceKind::Sum, axes, false);
+  const double n = static_cast<double>(x.values.size()) / static_cast<double>(total.values.size());
+  std::vector<double> moved;
+  for (float t : total.values)
+    moved.push_back(2.0 * n * 0x1p-24 * t / (kind == ReduceKind::Mean ? n : 1.0));
+  return moved;
+}
+// One reduction stage under Default against Baseline. The scalar path, in
+// 256-thread or 32-thread blocks, adds in index order: it has Baseline's bits
+// and the host reference's. A tree adds a sum's or mean's terms in another
+// order. Back on the scalar schedule its plan has Baseline's bits; the tree
+// itself gives the same bits every call and, where the caller knows the terms,
+// lands within moved[i] of Baseline's output i.
+static void automatic_reduction_case(const NumericCase &c, bool reuse, const Planned &planned,
+                                     const std::vector<double> &moved = {}, bool rebind = false) {
   auto inputs = host_inputs(c);
   auto root = c.build(inputs);
   auto expected = c.ref(c.inputs);
@@ -382,26 +412,54 @@ static void automatic_reduction_case(const NumericCase &c, bool reuse, bool scal
         c.name + " Default one reduction launch including epilogue");
   const auto &stage = generated.plan.stages[0];
   const auto &launch = generated.launches[0];
-  auto kind = scalar32 ? ScheduleKind::CudaReduction : ScheduleKind::Scalar;
-  unsigned threads = scalar32 ? 32u : 256u;
+  const size_t outputs = expected.values.size();
   check(stage.compute && stage.compute->op == Op::REDUCE &&
-        stage.value->shape == expected.shape && launch.output_numel == expected.values.size(),
+        stage.value->shape == expected.shape && launch.output_numel == outputs,
         c.name + " reduction output shape");
-  check(stage.schedule.kind == kind && launch.schedule.kind == kind &&
-        launch.schedule.output_block == (scalar32 ? 32 : 0) &&
-        launch.schedule.reduction_chunk == 0 && launch.schedule.transforms.empty(),
-        c.name + " Default strict schedule");
-  check(launch.block_x == threads && launch.shared_bytes == 0 &&
-        launch.grid_x == (expected.values.size() + threads - 1) / threads,
+  const bool tree = planned.layout == Planned::Tree;
+  check(stage.schedule == (tree ? tree_reduction_schedule(planned.threads, planned.blocks)
+                           : planned.layout == Planned::Blocks32 ? cuda_thread_blocks() : StageSchedule{}) &&
+        launch.schedule == stage.schedule, c.name + " Default plans " + schedule_text(stage.schedule));
+  // A 32-lane tree packs eight outputs into a 256-thread block.
+  const unsigned threads = planned.layout == Planned::Blocks32 ? 32u
+                           : tree && planned.threads != 32     ? static_cast<unsigned>(planned.threads)
+                                                               : 256u;
+  const size_t grid = !tree                 ? (outputs + threads - 1) / threads
+                      : planned.threads == 32 ? (outputs + 7) / 8
+                                              : outputs * static_cast<size_t>(planned.blocks);
+  check(launch.block_x == threads && launch.shared_bytes == 0 && launch.grid_x == grid,
         c.name + " Default actual dispatch");
   auto first = kernel.run();
-  equal_bits(first, baseline_values, c.name + " Default versus Baseline");
-  equal_bits(first, expected.values, c.name + " Default host reference");
+  if (!tree) {
+    equal_bits(first, baseline_values, c.name + " Default versus Baseline");
+    equal_bits(first, expected.values, c.name + " Default host reference");
+    if (rebind) {
+      exercise_inputs(baseline, c, inputs, equal_bits, check);
+      exercise_inputs(kernel, c, inputs, equal_bits, check);
+    } else {
+      equal_bits(kernel.run(), first, c.name + " Default repeat");
+    }
+    return;
+  }
+  equal_bits(kernel.run(), first, c.name + " Default repeat");
+  if (!moved.empty()) {
+    check(moved.size() == outputs && first.size() == outputs, c.name + " reordering bound per output");
+    for (size_t i = 0; i < outputs; ++i) {
+      const double want = baseline_values[i];
+      // A NaN, an infinity and a sum of zeros come out the same in any order.
+      // 4 ulp cover the rounding of a division or epilogue on the moved sum.
+      const bool ok = moved[i] == 0 || !std::isfinite(want)
+                          ? (std::isnan(first[i]) && std::isnan(want)) ||
+                                std::bit_cast<uint32_t>(first[i]) == std::bit_cast<uint32_t>(baseline_values[i])
+                          : std::fabs(first[i] - want) <= moved[i] + 4 * 0x1p-24 * std::fabs(want);
+      check(ok, c.name + " Default within its reordering bound of Baseline at " + std::to_string(i));
+    }
+  }
+  auto strict = CudaJitKernel::compile(strict_sums(generated), runtime);
+  equal_bits(strict.run(), baseline_values, c.name + " strict sums versus Baseline");
   if (rebind) {
     exercise_inputs(baseline, c, inputs, equal_bits, check);
-    exercise_inputs(kernel, c, inputs, equal_bits, check);
-  } else {
-    equal_bits(kernel.run(), first, c.name + " Default repeat");
+    exercise_inputs(strict, c, inputs, equal_bits, check);
   }
 }
 static size_t automatic_reductions(bool reuse) {
@@ -411,36 +469,50 @@ static size_t automatic_reductions(bool reuse) {
     std::vector<int> shape;
     ReduceKind kind;
     std::vector<int> axes;
-    bool keepdims, scalar32;
+    bool keepdims;
+    Planned planned;
   };
   using K = ReduceKind;
+  using P = Planned;
   const ReductionCase cases[] = {
-    {"odd column sum", {257, 513}, K::Sum, {0}, false, true},
-    {"odd column mean keepdims", {257, 513}, K::Mean, {0}, true, true},
-    {"odd row sum keepdims", {257, 513}, K::Sum, {1}, true, true},
-    {"odd row mean", {257, 513}, K::Mean, {1}, false, true},
-    {"square column sum", {1024, 1024}, K::Sum, {0}, false, true},
-    {"square row sum", {1024, 1024}, K::Sum, {1}, false, true},
-    {"square row mean", {1024, 1024}, K::Mean, {1}, true, true},
-    {"short column mean below cutoff", {33, 1023}, K::Mean, {0}, true, true},
-    {"short column sum above cutoff", {33, 1025}, K::Sum, {0}, false, false},
-    {"short row sum below cutoff", {1023, 33}, K::Sum, {1}, false, true},
-    {"short row mean above cutoff", {1025, 33}, K::Mean, {1}, true, false},
-    {"column sum at measured limit", {64, 4096}, K::Sum, {0}, false, true},
-    {"column mean above measured limit", {64, 4097}, K::Mean, {0}, true, false},
-    {"row sum at tested lower bound", {65536, 64}, K::Sum, {1}, false, true},
-    {"row mean above tested lower bound", {65537, 64}, K::Mean, {1}, true, false},
-    {"nonadjacent mean keepdims", {3, 33, 5}, K::Mean, {0, 2}, true, true},
+    // Trailing axes with 32 or more terms: a tree, 64 lanes wide from 512 terms
+    // while outputs x lanes x 2 stays within 65,536.
+    {"odd row sum keepdims", {257, 513}, K::Sum, {1}, true, {P::Tree, 64}},
+    {"odd row mean", {257, 513}, K::Mean, {1}, false, {P::Tree, 64}},
+    {"square row sum", {1024, 1024}, K::Sum, {1}, false, {P::Tree, 64}},
+    {"square row mean", {1024, 1024}, K::Mean, {1}, true, {P::Tree, 64}},
+    {"short row sum", {1023, 33}, K::Sum, {1}, false, {P::Tree, 32}},
+    {"short row mean", {1025, 33}, K::Mean, {1}, true, {P::Tree, 32}},
+    {"row sum of 65,536 outputs", {65536, 64}, K::Sum, {1}, false, {P::Tree, 32}},
+    {"row mean of 65,537 outputs", {65537, 64}, K::Mean, {1}, true, {P::Tree, 32}},
+    // Other axes: a tree up to 1,024 outputs, of 32 lanes from 256 outputs.
+    {"odd column sum", {257, 513}, K::Sum, {0}, false, {P::Tree, 32}},
+    {"odd column mean keepdims", {257, 513}, K::Mean, {0}, true, {P::Tree, 32}},
+    {"square column sum", {1024, 1024}, K::Sum, {0}, false, {P::Tree, 32}},
+    {"column mean of 1,023 outputs", {33, 1023}, K::Mean, {0}, true, {P::Tree, 32}},
+    // The scalar path: past 1,024 outputs over other axes, or below 32 terms.
+    // 32-thread blocks up to 4,096 outputs that fill whole blocks.
+    {"column sum of 1,025 outputs", {33, 1025}, K::Sum, {0}, false, {P::Scalar256}},
+    {"column sum of 4,096 outputs", {64, 4096}, K::Sum, {0}, false, {P::Blocks32}},
+    {"column mean of 4,097 outputs", {64, 4097}, K::Mean, {0}, true, {P::Scalar256}},
+    {"16-term row sum", {1024, 16}, K::Sum, {1}, false, {P::Blocks32}},
+    {"16-term row mean of 1,025 outputs", {1025, 16}, K::Mean, {1}, true, {P::Scalar256}},
+    {"nonadjacent mean keepdims", {3, 33, 5}, K::Mean, {0, 2}, true, {P::Scalar256}},
   };
   size_t runs = 0;
   for (const auto &c : cases) {
-    NumericCase numeric{c.name, {host_random(rng, c.shape)},
+    auto x = host_random(rng, c.shape);
+    const auto moved = reorder_bound(x, c.kind, c.axes);
+    NumericCase numeric{c.name, {std::move(x)},
       [=](const Tensors &t) { return reduce(t[0], c.kind, c.axes, c.keepdims); },
       [=](const Hosts &h) { return host_reduce(h[0], c.kind, c.axes, c.keepdims); }};
-    automatic_reduction_case(numeric, reuse, c.scalar32);
+    automatic_reduction_case(numeric, reuse, c.planned, moved);
     ++runs;
   }
 
+  // 33 outputs of 37 terms over the leading axis: a 32-lane tree. The special
+  // rows cancel in index order only, and the epilogue divides by what is
+  // left, so no bound holds for the tree itself.
   auto columns = host_random(rng, {37, 33});
   auto bias = host_random(rng, {1, 33});
   auto specials = strict_special_rows();
@@ -456,11 +528,14 @@ static size_t automatic_reductions(bool reuse) {
       return host_binary('/', host_scalar(3.0f),
                          host_binary('-', h[1], host_reduce(h[0], K::Sum, {0}, true)));
     }};
-  automatic_reduction_case(column_epilogue, reuse, true, true);
+  automatic_reduction_case(column_epilogue, reuse, {P::Tree, 32}, {}, true);
   ++runs;
 
   auto positive = host_random(rng, {33, 65});
   for (float &v : positive.values) v = std::fabs(v) + 0.25f;
+  // The square root's slope is below 1 from 0.25 up, so the mean's bound holds
+  // for the result.
+  const auto positive_moved = reorder_bound(positive, K::Mean, {1});
   NumericCase row_epilogue{"row mean sqrt epilogue", {std::move(positive)},
     [](const Tensors &t) { return sqrt(mean(t[0], {1}, true) + tensor(0.25f)); },
     [](const Hosts &h) {
@@ -468,17 +543,74 @@ static size_t automatic_reductions(bool reuse) {
       for (float &v : result.values) v = std::sqrt(v + 0.25f);
       return result;
     }};
-  automatic_reduction_case(row_epilogue, reuse, true, true);
+  automatic_reduction_case(row_epilogue, reuse, {P::Tree, 32}, positive_moved, true);
   return runs + 1;
+}
+// Sums and means that Default leaves on the scalar path in 32-thread blocks:
+// fewer than 32 terms, or more than 1,024 outputs over the leading axis. Each
+// thread adds its output's terms in index order, so the results equal
+// Baseline's and the host reference's bit for bit, under a fused epilogue too.
+// Each call reads the other input set than the call before it, so a launch
+// that writes nothing leaves the other set's result. silent makes the kernel
+// return before it writes.
+static void thread_block_reductions(bool reuse, bool silent = false) {
+  HostRandom rng(331);
+  struct Case { const char *name; std::vector<int> shape; int axis; };
+  const Case cases[] = {{"16-term rows", {1024, 16}, 1}, {"2,048 columns", {64, 2048}, 0}};
+  for (const auto &c : cases)
+    for (auto kind : {ReduceKind::Sum, ReduceKind::Mean}) for (bool epilogue : {false, true}) {
+      const std::string name = std::string("32-thread blocks, ") + c.name +
+                               (kind == ReduceKind::Mean ? " mean" : " sum") + (epilogue ? " under an epilogue" : "");
+      const HostTensor hosts[2] = {host_random(rng, c.shape), host_random(rng, c.shape)};
+      const std::shared_ptr<const Tensor> sets[2] = {std::make_shared<Tensor>(hosts[0].shape, hosts[0].values),
+                                                     std::make_shared<Tensor>(hosts[1].shape, hosts[1].values)};
+      auto x = std::make_shared<Tensor>(hosts[0].shape, hosts[0].values);
+      TensorPtr root = reduce(x, kind, std::vector<int>{c.axis}, false);
+      if (epilogue) root = tensor(3.0f) / (root - tensor(0.5f));
+      std::vector<float> expected[2];
+      for (int set : {0, 1}) {
+        auto reduced = host_reduce(hosts[set], kind, {c.axis}, false);
+        if (epilogue)
+          reduced = host_binary('/', host_scalar(3.0f), host_binary('-', reduced, host_scalar(0.5f)));
+        expected[set] = std::move(reduced.values);
+      }
+      check(expected[0] != expected[1], name + " sets differ");
+      auto generated = generate(root, {genType::CUDA});
+      const size_t outputs = expected[0].size();
+      check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
+            generated.plan.stages[0].schedule == cuda_thread_blocks() &&
+            (generated.plan.stages[0].compute != generated.plan.stages[0].value) == epilogue &&
+            generated.launches[0].block_x == 32 && generated.launches[0].grid_x == outputs / 32 &&
+            generated.launches[0].shared_bytes == 0, name + " planned by Default");
+      if (silent) {
+        const auto body = generated.source.find('{', generated.source.find("__global__ void"));
+        check(body != std::string::npos, name + " silent fixture");
+        generated.source.insert(body + 1, " return; ");
+      }
+      auto baseline = CudaJitKernel::compile(root, scalar_cuda, shared_options(reuse));
+      auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+      auto bind = [&](CudaJitKernel &k, int set) {
+        const auto &binding = k.generated().bindings.at(0);
+        check(binding.role == BufferRole::Input, name + " input binding");
+        k.bind_input(binding.argument_index, sets[set]);
+      };
+      for (int call = 0; call < 4; ++call) {
+        bind(kernel, call % 2);
+        bind(baseline, call % 2);
+        const auto got = kernel.run();
+        equal_bits(got, expected[call % 2], name + " host reference call " + std::to_string(call));
+        equal_bits(got, baseline.run(), name + " versus Baseline call " + std::to_string(call));
+      }
+    }
 }
 // Corpus special values (NaN rows, signed-zero columns, empty domains) under forced reductions.
 static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reuse) {
   size_t runs = 0;
-  for (const auto &c : cases) for (const auto &layout : cuda_reduction_layouts_under_test) {
+  for (const auto &c : cases) {
     auto inputs = host_inputs(c);
     GenerateOptions go{genType::CUDA}; go.kernel_name = "corpus"; go.schedule = ScheduleMode::Baseline;
     auto generated = generate(c.build(inputs), go);
-    if (!force_test_schedule(generated, layout)) continue;
+    if (!force_test_schedule(generated, cuda_reduction_schedule())) continue;
     auto options = shared_options(reuse);
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
@@ -488,69 +620,76 @@ static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reus
   }
   return runs;
 }
-// One staged suffix sum and one 32-thread nonadjacent max in the same kernel.
+// One tiled suffix sum and one max over nonadjacent axes in 32-thread blocks
+// of the scalar path, in the same kernel.
 static GeneratedKernel mixed_reductions() {
   HostRandom rng(77);
-  auto x = host_random(rng, {70, 40}), z = host_random(rng, {3, 70, 5});
+  auto x = host_random(rng, {64, 40}), z = host_random(rng, {3, 64, 5});
   auto graph = sum(std::make_shared<Tensor>(x.shape, x.values), {1}) +
                (max)(std::make_shared<Tensor>(z.shape, z.values), {0, 2});
   auto generated = generate(graph, scalar_cuda);
   for (auto &stage : generated.plan.stages)
     if (stage.compute && stage.compute->op == Op::REDUCE)
-      stage.schedule = cuda_reduction_schedule(stage.compute->reduction.kind == ReduceKind::Sum ? 32 : 0);
+      stage.schedule = stage.compute->reduction.kind == ReduceKind::Sum ? cuda_reduction_schedule()
+                                                                        : cuda_thread_blocks();
   render_test_plan(generated);
   return generated;
 }
 static void reduction_metadata() {
   auto generated = mixed_reductions();
   check(generated.launches.size() == 3 && generated.launches[0].shared_bytes == 4224 &&
-        generated.launches[1].block_x == 32 && generated.launches[2].schedule.kind == ScheduleKind::Scalar,
-        "mixed reduction fixture");
+        generated.launches[0].grid_x == 2 && generated.launches[1].schedule == cuda_thread_blocks() &&
+        generated.launches[1].block_x == 32 && generated.launches[1].grid_x == 2 &&
+        generated.launches[2].schedule == StageSchedule{}, "mixed reduction fixture");
   {
     auto kernel = CudaJitKernel::compile(generated, shared_options(true));
     HostRandom rng(77);
-    auto x = host_random(rng, {70, 40}), z = host_random(rng, {3, 70, 5});
+    auto x = host_random(rng, {64, 40}), z = host_random(rng, {3, 64, 5});
     equal_bits(kernel.run(), host_binary('+', host_reduce(x, ReduceKind::Sum, {1}, false),
                                          host_reduce(z, ReduceKind::Max, {0, 2}, false)).values,
                "mixed reduction fixture values");
   }
   using Mutation = std::function<void(GeneratedKernel &)>;
-  auto &staged = generated.launches[0];
+  auto &tiled = generated.launches[0];
   std::vector<std::pair<std::string, Mutation>> mutations = {
     {"missing reduction plan", [](auto &g) { g.plan = {}; }},
     {"plan schedule cleared", [](auto &g) { g.plan.stages[0].schedule = {}; }},
-    {"plan staged nonadjacent", [](auto &g) {
-       g.plan.stages[1].schedule = g.launches[1].schedule = cuda_reduction_schedule(32);
+    {"plan tiled nonadjacent", [](auto &g) {
+       g.plan.stages[1].schedule = g.launches[1].schedule = cuda_reduction_schedule();
        g.launches[1].block_x = 256; g.launches[1].shared_bytes = 4224; }},
     {"launch kind scalar", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::Scalar; }},
     {"launch kind tile", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CudaMatmul; }},
     {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuScatter; }},
     {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
-    {"staged chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
-    {"scalar CTA chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
+    {"tile chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
+    {"thread blocks chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
     {"output block 64", [](auto &g) { g.launches[0].schedule.output_block = 64; }},
-    {"reduction tile field", [](auto &g) { g.launches[1].schedule.tile_n = 16; }},
+    {"thread blocks tile field", [](auto &g) { g.launches[1].schedule.tile_n = 16; }},
     {"scalar output block", [](auto &g) { g.launches[2].schedule.output_block = 32; }},
     {"scalar chunk", [](auto &g) { g.launches[2].schedule.reduction_chunk = 32; }},
-    {"staged grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
-    {"staged grid -1", [](auto &g) { --g.launches[0].grid_x; }},
-    {"scalar CTA 256-thread grid", [](auto &g) { g.launches[1].grid_x = 1; }},
-    {"staged block 32", [](auto &g) { g.launches[0].block_x = 32; }},
-    {"staged block 128", [](auto &g) { g.launches[0].block_x = 128; }},
-    {"scalar CTA block 256", [](auto &g) { g.launches[1].block_x = 256; }},
-    {"staged shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
-    {"staged shared 4228", [](auto &g) { g.launches[0].shared_bytes = 4228; }},
-    {"scalar CTA shared", [](auto &g) { g.launches[1].shared_bytes = 4224; }},
-    {"staged lhs", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
-    {"scalar CTA rhs", [](auto &g) { g.launches[1].rhs_buffer = 1; }},
-    {"staged missing read", [](auto &g) { g.launches[0].read_buffers.clear(); }},
-    {"scalar CTA extra read", [](auto &g) { g.launches[1].read_buffers.insert(g.launches[1].read_buffers.begin(), 0); }},
-    {"staged destination", [](auto &g) { g.launches[0].destination_buffer = g.launches[1].destination_buffer; }},
-    {"staged output count", [](auto &g) { ++g.launches[0].output_numel; }},
+    {"tile grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
+    {"tile grid -1", [](auto &g) { --g.launches[0].grid_x; }},
+    {"thread blocks grid of 256-thread blocks", [](auto &g) { g.launches[1].grid_x = 1; }},
+    {"tile block 32", [](auto &g) { g.launches[0].block_x = 32; }},
+    {"tile block 128", [](auto &g) { g.launches[0].block_x = 128; }},
+    {"thread blocks block 256", [](auto &g) { g.launches[1].block_x = 256; }},
+    {"tile shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
+    {"tile shared 4228", [](auto &g) { g.launches[0].shared_bytes = 4228; }},
+    {"thread blocks shared", [](auto &g) { g.launches[1].shared_bytes = 4224; }},
+    {"tile lhs", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
+    {"thread blocks rhs", [](auto &g) { g.launches[1].rhs_buffer = 1; }},
+    {"tile missing read", [](auto &g) { g.launches[0].read_buffers.clear(); }},
+    {"thread blocks extra read", [](auto &g) { g.launches[1].read_buffers.insert(g.launches[1].read_buffers.begin(), 0); }},
+    {"tile destination", [](auto &g) { g.launches[0].destination_buffer = g.launches[1].destination_buffer; }},
+    {"tile output count", [](auto &g) { ++g.launches[0].output_numel; }},
     {"plan and launch reads", [](auto &g) { g.plan.stages[0].read_buffers.clear(); g.launches[0].read_buffers.clear(); }},
+    {"thread blocks of 64 beside the plan's 32", [](auto &g) {
+       g.launches[1].schedule.transforms[0].amount = 64; g.launches[1].block_x = 64; g.launches[1].grid_x = 1; }},
+    {"thread blocks without their plan's transformation", [](auto &g) {
+       g.launches[1].schedule = {}; g.launches[1].block_x = 256; g.launches[1].grid_x = 1; }},
   };
-  check(staged.read_buffers.size() == 1 && generated.launches[1].read_buffers.size() == 1 &&
-        staged.read_buffers != generated.launches[1].read_buffers, "reduction fixture read sets");
+  check(tiled.read_buffers.size() == 1 && generated.launches[1].read_buffers.size() == 1 &&
+        tiled.read_buffers != generated.launches[1].read_buffers, "reduction fixture read sets");
   for (const auto &[name, mutate] : mutations) {
     auto bad = generated;
     mutate(bad);
@@ -585,7 +724,7 @@ static void reduction_metadata() {
   limited(0, "  __shared__ float pad[11264];\n  ((volatile float *)pad)[threadIdx.x] = 0.0f;\n",
           "extern __shared__ float tile[];\n");
 }
-// Value mutants of the staged source must miscompare on the rows designed to expose them.
+// Value mutants of the tiled source must miscompare on the rows designed to expose them.
 static void reduction_negative_controls() {
   struct Mutant { const char *name, *before, *after; };
   const Mutant mutants[] = {
@@ -607,7 +746,7 @@ static void reduction_negative_controls() {
       found = true;
       auto inputs = host_inputs(c.numeric);
       auto generated = generate(c.numeric.build(inputs), scalar_cuda);
-      check(force_test_schedule(generated, cuda_reduction_schedule(32)) == 1, c.numeric.name + " staged mutant fixture");
+      check(force_test_schedule(generated, cuda_reduction_schedule()) == 1, c.numeric.name + " tiled mutant fixture");
       auto pos = generated.source.find(m.before);
       check(pos != std::string::npos, c.numeric.name + " mutant anchor " + m.before);
       generated.source.replace(pos, std::string(m.before).size(), m.after);
@@ -619,91 +758,6 @@ static void reduction_negative_controls() {
                  c.numeric.name + " mutant element");
     }
     check(found, std::string(m.name) + " reduction negative case found");
-  }
-}
-static void staged_metadata() {
-  HostRandom rng(78);
-  auto x = host_random(rng, {5, 4099});
-  auto generated = generate(sum(std::make_shared<Tensor>(x.shape, x.values), {1}), scalar_cuda);
-  check(force_test_schedule(generated, cuda_staged_schedule()) == 1 && generated.launches.size() == 1 &&
-        generated.launches[0].grid_x == 5 && generated.launches[0].block_x == 256 &&
-        generated.launches[0].shared_bytes == 32768, "staged metadata fixture");
-  equal_bits(CudaJitKernel::compile(generated, shared_options(true)).run(), host_reduce(x, ReduceKind::Sum, {1}, false).values,
-             "staged metadata fixture values");
-  using Mutation = std::function<void(GeneratedKernel &)>;
-  const std::vector<std::pair<std::string, Mutation>> mutations = {
-    {"planless", [](auto &g) { g.plan = {}; }},
-    {"plan schedule cleared", [](auto &g) { g.plan.stages[0].schedule = {}; }},
-    {"block 32", [](auto &g) { g.launches[0].block_x = 32; }},
-    {"block 128", [](auto &g) { g.launches[0].block_x = 128; }},
-    {"shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
-    {"shared 32764", [](auto &g) { g.launches[0].shared_bytes = 32764; }},
-    {"grid 4", [](auto &g) { g.launches[0].grid_x = 4; }},
-    {"grid 1", [](auto &g) { g.launches[0].grid_x = 1; }},
-    {"output block 2", [](auto &g) { g.launches[0].schedule.output_block = 2; }},
-    {"chunk 2048", [](auto &g) { g.launches[0].schedule.reduction_chunk = 2048; }},
-    {"plan and launch chunk 2048", [](auto &g) {
-       g.plan.stages[0].schedule.reduction_chunk = g.launches[0].schedule.reduction_chunk = 2048; }},
-  };
-  for (const auto &[name, mutate] : mutations) {
-    auto bad = generated;
-    mutate(bad);
-    rejects([&] { CudaJitKernel::compile(bad, shared_options(true)); }, "staged " + name);
-  }
-  // 16388 static bytes beside the 32768 dynamic ones exceed the 48 KiB default.
-  auto bad = generated;
-  const std::string anchor = "extern __shared__ float staged_terms[];\n";
-  auto at = bad.source.find(anchor);
-  check(at != std::string::npos, "staged limit anchor");
-  bad.source.insert(at + anchor.size(),
-                    "  __shared__ float pad[4097];\n  ((volatile float *)pad)[threadIdx.x] = 0.0f;\n");
-  fails_with([&] { CudaJitKernel::compile(bad, shared_options(true)); }, "loaded-function limits");
-}
-static void staged_negative_controls() {
-  using Mutation = std::function<void(std::string &)>;
-  auto replace = [](std::string from, std::string to) -> Mutation {
-    return [=](std::string &source) {
-      auto at = source.find(from);
-      check(at != std::string::npos, "staged mutant anchor " + from);
-      source.replace(at, from.size(), to);
-    };
-  };
-  auto bits = [](float value) {
-    char text[16];
-    std::snprintf(text, sizeof(text), "0x%08xu", std::bit_cast<uint32_t>(value));
-    return std::string(text);
-  };
-  const std::vector<std::pair<std::string, Mutation>> mutants = {
-    {"one_sum_order", replace("for (int k = 0; k < count; k++)", "for (int k = count - 1; k >= 0; k--)")},
-    {"one_sum_4097", replace("min(4096, 4097 - (", "min(4095, 4097 - (")},
-    {"one_sum_nan_tail", replace("chunk <= 4; chunk++", "chunk < 4; chunk++")},
-    {"one_sum_signed_zero", replace("= __uint_as_float(0x00000000u);", "= __uint_as_float(0x80000000u);")},
-    {"one_sum_subnormal", replace(", terms[k]);", ", test_ftz(terms[k]));")},
-    {"one_max_tie_boundary", replace(" > terms[k] || ", " >= terms[k] || ")},
-    {"one_max_nan_boundary", [](std::string &source) {
-       const auto at = source.find(" > terms[k] || "), open = source.rfind('(', at);
-       check(at != std::string::npos && open != std::string::npos, "staged max fold anchor");
-       const auto acc = source.substr(open + 1, at - open - 1);
-       const std::string clause = " || " + acc + " != " + acc;
-       check(source.compare(at + 11, clause.size(), clause) == 0, "staged NaN clause anchor");
-       source.erase(at + 11, clause.size());
-     }},
-    {"one_mean_odd", replace(bits(4099.0f), bits(4098.0f))},
-  };
-  const auto cases = one_output_cases();
-  for (const auto &[name, mutate] : mutants) {
-    auto found = std::find_if(cases.begin(), cases.end(), [&](const auto &c) { return c.numeric.name == name; });
-    check(found != cases.end(), name + " staged negative case found");
-    const auto &c = found->numeric;
-    auto inputs = host_inputs(c);
-    auto generated = generate(c.build(inputs), scalar_cuda);
-    check(force_test_schedule(generated, cuda_staged_schedule()) == 1, name + " staged mutant fixture");
-    mutate(generated.source);
-    generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
-                       "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n" + generated.source;
-    auto wrong = CudaJitKernel::compile(std::move(generated), shared_options(true));
-    auto expected = c.ref(c.inputs).values;
-    fails_with([&] { equal_bits(wrong.run(), expected, name + " mutant"); }, name + " mutant element");
   }
 }
 // One warp per output, wider single-block outputs, and splits: 4 blocks of 128 lanes leave many
@@ -1032,11 +1086,10 @@ static size_t tree_sums(bool reuse) {
   for (const auto &c : cases) {
     auto x = std::make_shared<Tensor>(c.x.shape, c.x.values);
     auto expected = host_reduce(c.x, c.kind, c.axes, c.keepdims).values;
-    GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
-    auto automatic = generate(reduce(x, c.kind, c.axes, c.keepdims), fast);
+    auto automatic = generate(reduce(x, c.kind, c.axes, c.keepdims), {genType::CUDA});
     check(automatic.launches.size() == 1, std::string(c.name) + " one launch");
     check((groups_steps(automatic.launches[0].schedule)) == c.tree,
-          std::string(c.name) + " Fast tree policy");
+          std::string(c.name) + " tree policy");
     std::vector<std::pair<std::string, GeneratedKernel>> variants{{"automatic", automatic}};
     for (const auto &s : tree_configs) {
       auto g = generate(reduce(x, c.kind, c.axes, c.keepdims), scalar_cuda);
@@ -1055,8 +1108,7 @@ static size_t tree_sums(bool reuse) {
   // Rounded sums: a fixed association gives the same bits every call and stays near the reference.
   auto values = host_random(rng, {1000, 1000});
   auto x = std::make_shared<Tensor>(values.shape, values.values);
-  GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
-  auto kernel = CudaJitKernel::compile(sum(x), fast, shared_options(true));
+  auto kernel = CudaJitKernel::compile(sum(x), {genType::CUDA}, shared_options(true));
   check(cuda_tree(kernel.generated().plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
         "rounded full sum splits");
   auto first = kernel.run();
@@ -1070,24 +1122,23 @@ static void tree_epilogues(bool reuse) {
   auto runtime = shared_options(reuse);
   auto compare = [&](const TensorPtr &root, const std::vector<float> &expected,
                      bool exact, const std::string &name) {
-    auto baseline = CudaJitKernel::compile(root, {genType::CUDA}, runtime).run();
-    for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
-      GenerateOptions options{genType::CUDA}; options.schedule = mode;
-      auto kernel = CudaJitKernel::compile(root, options, runtime);
-      auto first = kernel.run();
-      if (mode == ScheduleMode::Default) equal_bits(first, baseline, name + " strict baseline");
-      if (exact) equal_bits(first, expected, name + " host reference");
-      else {
-        check(first.size() == expected.size(), name + " size");
-        for (size_t i = 0; i < first.size(); ++i)
-          check(std::isfinite(first[i]) &&
-                std::fabs(first[i] - expected[i]) <= 2e-5f * (1 + std::fabs(expected[i])),
-                name + " host tolerance " + std::to_string(i));
-      }
-      for (int call = 0; call < 3; ++call)
-        equal_bits(kernel.run(), first, name + " deterministic epilogue");
+    auto kernel = CudaJitKernel::compile(root, {genType::CUDA}, runtime);
+    auto first = kernel.run();
+    if (exact) equal_bits(first, expected, name + " host reference");
+    else {
+      // The host library rounds log its own way: the corpus tolerance for
+      // math-library cases.
+      check(first.size() == expected.size(), name + " size");
+      for (size_t i = 0; i < first.size(); ++i)
+        check(std::isfinite(first[i]) &&
+              std::fabs(first[i] - expected[i]) <= 1e-6f * (1 + std::fabs(expected[i])),
+              name + " host tolerance " + std::to_string(i));
     }
+    for (int call = 0; call < 3; ++call)
+      equal_bits(kernel.run(), first, name + " deterministic epilogue");
   };
+  // Sixteenths add without rounding, so a tree's order gives the scalar sum
+  // and the host reference's bits.
   HostTensor h{{3, 37}, std::vector<float>(3 * 37)};
   for (size_t i = 0; i < h.values.size(); ++i)
     h.values[i] = static_cast<float>(i % 13 + 1) / 16.0f;
@@ -1137,17 +1188,22 @@ static void tree_epilogues(bool reuse) {
     exact[i / 65536] += value;
   }
   auto large = std::make_shared<Tensor>(long_rows.shape, long_rows.values);
-  GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
-  auto generated = generate(log(sum(large, {1}, true)), fast);
+  auto generated = generate(log(sum(large, {1}, true)), {genType::CUDA});
+  const auto tree = cuda_tree(generated.plan.stages.at(0).schedule).value_or(CudaTree{});
   check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
         generated.plan.stages[0].compute->op == Op::REDUCE &&
-        generated.plan.stages[0].value->op == Op::LOG &&
-        cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
+        generated.plan.stages[0].value->op == Op::LOG && tree.blocks > 1,
         "split reduction and row log share one launch");
   auto kernel = CudaJitKernel::compile(std::move(generated), runtime);
   auto first = kernel.run();
+  // A positive term passes through the additions of its lane and one per fold
+  // of the partials, each within u = 2^-24 of its result, so the sum is within
+  // that many u of the exact one and its log that far off in absolute terms.
+  // 4 ulp of the log cover its own rounding.
+  const double partials = static_cast<double>(tree.threads) * tree.blocks;
+  const double additions = 65536.0 / partials + std::log2(partials);
   for (size_t i = 0; i < exact.size(); ++i)
-    check(std::fabs(first[i] - std::log(exact[i])) < 2e-5,
+    check(std::fabs(first[i] - std::log(exact[i])) <= (additions + 4 * std::log(exact[i])) * 0x1p-24,
           "split row epilogue double reference");
   for (int call = 0; call < 4; ++call)
     equal_bits(kernel.run(), first, "split row epilogue deterministic replay");
@@ -1162,8 +1218,7 @@ static void tree_metadata() {
   auto scaled = std::make_shared<Tensor>(x.shape, x.values) * tensor(0.5f);
   auto graph = sum(scaled) + sum((max)(std::make_shared<Tensor>(y.shape, y.values), {1})) +
                (max)(scaled);
-  GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
-  auto generated = generate(graph, fast);
+  auto generated = generate(graph, {genType::CUDA});
   const StageSchedule *split = nullptr, *warp = nullptr;
   size_t split_at = 0, warp_at = 0;
   for (size_t i = 0; i < generated.launches.size(); ++i) {
@@ -1358,7 +1413,7 @@ static void automatic_batched_tiles(bool reuse) {
     }), c.expected.values, tag);
   }
 }
-// Below the size threshold, Default and Fast still tile a matmul of at least
+// Below the size threshold, Default still tiles a matmul of at least
 // 32x32 outputs to read a transposed operand in place. The tile adds in Baseline's order, so the bits
 // match, across partial 16x16 tiles and through NaN, infinities and -0.0.
 static void small_view_tiles(bool reuse) {
@@ -1375,7 +1430,7 @@ static void small_view_tiles(bool reuse) {
   auto xt = std::make_shared<Tensor>(at.shape, at.values), yt = std::make_shared<Tensor>(bt.shape, bt.values);
   for (bool left : {false, true}) {
     std::vector<float> baseline;
-    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
       const bool tile = mode != ScheduleMode::Baseline;
       const std::string tag = std::string("small view tile ") + (left ? "lhs " : "rhs ") +
                               std::to_string(int(mode));
@@ -1678,6 +1733,7 @@ int main(int argc,char **argv) {
     if(context_only) return 0;
     ConstantDivisionHardwareTests::run();
     size_t runs=0, reductions=0, trees=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
+    std::set<std::string> reordered;
     auto stricts=strict_schedule_cases();
     for(bool reuse:{false,true}) {
       if (!schedule_only) api(reuse);
@@ -1687,10 +1743,23 @@ int main(int argc,char **argv) {
         for(const auto &h:c.inputs) inputs.push_back(std::make_shared<Tensor>(h.shape,h.values));
         GenerateOptions go{genType::CUDA}; go.optimize=optimize; go.schedule=mode; go.kernel_name="test_"+c.name;
         auto options=shared_options(reuse);
-        auto k=CudaJitKernel::compile(c.build(inputs),go,options);
+        auto generated=generate(c.build(inputs),go);
+        const bool reorders=std::any_of(generated.plan.stages.begin(),generated.plan.stages.end(),reassociates);
+        auto k=CudaJitKernel::compile(generated,options);
         auto expected=c.ref(c.inputs);
-        matches(k.run(),expected.values,c.tolerance(),c.name);
-        matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
+        if(!reorders) {
+          matches(k.run(),expected.values,c.tolerance(),c.name);
+          matches(k.run(),expected.values,c.tolerance(),c.name+" repeat");
+        } else {
+          // A tree adds a sum in another order than the reference. With its
+          // sums back on the scalar schedule the plan matches as Baseline
+          // does, and the tree itself repeats bit for bit; tree_sum_order and
+          // automatic_reductions check a tree's own result.
+          reordered.insert(c.name);
+          matches(CudaJitKernel::compile(strict_sums(generated),options).run(),expected.values,c.tolerance(),
+                  c.name+" strict sums");
+          equal_bits(k.run(),k.run(),c.name+" repeat");
+        }
         ++runs;
       }
       if (!schedule_only) {
@@ -1712,20 +1781,26 @@ int main(int argc,char **argv) {
             scheduled_case(c, optimize, mode, reuse, tile);
             ++runs;
           }
-      for (bool optimize : {false, true}) for (const auto &c : stricts)
-        for (const auto &layout : cuda_reduction_layouts_under_test) {
-        reductions += strict_case(c, optimize, reuse, layout);
+      for (bool optimize : {false, true}) for (const auto &c : stricts) {
+        reductions += strict_case(c, optimize, reuse);
         ++runs;
       }
       if (!schedule_only) runs += corpus_reductions(cases, reuse);
       runs += automatic_reductions(reuse);
-      // Default picks exact min/max trees on 32 or more terms, such as the special rows, unforced.
-      size_t automatic_trees = 0, automatic_specials = 0;
-      std::set<std::string> automatic_staged;
+      thread_block_reductions(reuse);
+      // Default folds 32 or more terms as a tree, such as the special rows of
+      // 37, unforced: 10 outputs take 32 lanes over any axes.
+      size_t exact_trees = 0, sum_trees = 0, automatic_specials = 0;
       for (const auto &c : stricts) {
         if (c.numeric.name.starts_with("strict_sum_specials_") ||
             c.numeric.name.starts_with("strict_mean_specials_")) {
-          automatic_reduction_case(c.numeric, reuse, true, true);
+          // The case's own reference on the magnitudes is each output's sum
+          // of 37 magnitudes, or their mean: 2 n u of it bounds either.
+          auto magnitude = c.numeric.inputs;
+          for (float &v : magnitude.at(0).values) v = std::fabs(v);
+          std::vector<double> moved;
+          for (float total : c.numeric.ref(magnitude).values) moved.push_back(2.0 * 37 * 0x1p-24 * total);
+          automatic_reduction_case(c.numeric, reuse, {Planned::Tree, 32}, moved, true);
           ++automatic_specials;
           ++runs;
           continue;
@@ -1733,24 +1808,32 @@ int main(int argc,char **argv) {
         auto inputs = host_inputs(c.numeric);
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = generate(c.numeric.build(inputs), go);
+        bool reorders = false;
         for (const auto &stage : generated.plan.stages) {
-          if (stage.schedule.kind == ScheduleKind::CudaReduction && stage.schedule.output_block == 1)
-            automatic_staged.insert(c.numeric.name);
           if (!groups_steps(stage.schedule)) continue;
           auto kind = stage.compute->reduction.kind;
-          check(kind == ReduceKind::Min || kind == ReduceKind::Max,
-                c.numeric.name + " Default tree only for min/max");
-          ++automatic_trees;
+          const bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
+          check(reassociates(stage) == !exact, c.numeric.name + " only a sum's tree reorders");
+          ++(exact ? exact_trees : sum_trees);
+          reorders = reorders || !exact;
         }
         auto options = shared_options(reuse);
-        auto kernel = CudaJitKernel::compile(std::move(generated), options);
-        equal_bits(kernel.run(), c.numeric.ref(c.numeric.inputs).values, c.numeric.name + " Default automatic");
+        const auto expected = c.numeric.ref(c.numeric.inputs).values;
+        auto kernel = CudaJitKernel::compile(generated, options);
+        const auto first = kernel.run();
+        equal_bits(kernel.run(), first, c.numeric.name + " Default repeat");
+        // A plan without a sum's tree has the host reference's bits, and so
+        // has one with its sums back on the scalar schedule.
+        if (reorders)
+          equal_bits(CudaJitKernel::compile(strict_sums(generated), options).run(), expected,
+                     c.numeric.name + " Default with strict sums");
+        else
+          equal_bits(first, expected, c.numeric.name + " Default automatic");
         ++runs;
       }
-      check(automatic_trees >= 6, "Default selects exact trees on the special rows");
-      check(automatic_specials == 6, "Default scalar32 sum/mean special rows on three layouts");
-      check(automatic_staged == std::set<std::string>{"strict_sum_all", "strict_mean_all_keepdims"},
-            "Default stages exactly the one-output strict sums and means");
+      check(exact_trees >= 6, "Default selects exact trees on the min/max special rows");
+      check(sum_trees >= 6, "Default selects trees for other sums of 32 or more terms");
+      check(automatic_specials == 6, "Default tree sum/mean special rows on three layouts");
       trees += tree_exact(reuse) + tree_sums(reuse);
       // Stages of the corpus with a matmul or reduction and an output axis
       // that 4 or 8 divides, counted per width.
@@ -1764,12 +1847,18 @@ int main(int argc,char **argv) {
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }
+    // Independent inventory of the corpus cases with a sum of 32 or more
+    // terms, which Default folds as a tree.
+    if (!schedule_only)
+      check(reordered == std::set<std::string>{"reduce_sum_long_rows", "reduce_mean_long_rows",
+                                               "conv2d_lanes_grad_input", "uniform_sum_axis1"},
+            "corpus cases whose Default plan reorders a sum: " + std::to_string(reordered.size()));
     tiled_metadata();
     tile_negative_controls();
     reduction_metadata();
     reduction_negative_controls();
-    staged_metadata();
-    staged_negative_controls();
+    for (bool reuse : {false, true})
+      fails_with([&] { thread_block_reductions(reuse, true); }, "32-thread blocks, 16-term rows sum host reference");
     tree_metadata();
     tree_negative_controls();
     unwritten_output_control();

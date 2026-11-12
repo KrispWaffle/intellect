@@ -22,10 +22,11 @@ struct BufferDescriptor {
 };
 
 // Baseline keeps the scalar evaluation order bit for bit. Default also keeps
-// it, except where sum_order lets it reorder sums: C, LLVM and WGSL group
-// sums into partials. Fast is Default plus CUDA grouped sum/mean reductions,
-// and tree sums inside row groups.
-enum class ScheduleMode { Baseline, Default, Fast };
+// it, except where sum_order lets it reorder sums and means: C, LLVM and WGSL
+// group them into partials, and CUDA folds them as trees, inside row groups
+// too. A reordered sum rounds differently from Baseline's and repeats bit for
+// bit.
+enum class ScheduleMode { Baseline, Default };
 
 // Whether a stage may combine a sum's terms in another order than its scalar
 // loop: Strict keeps that order and so the scalar bits; Reordered lets a
@@ -39,9 +40,11 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // Scalar is the stage's loop nest as the linearizer lowers it, after the
 // schedule's transformations (see loop_nest.hpp). Every other kind is a
 // handwritten kernel and takes no transformations.
-// CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
-// on one thread in index order; CudaTreeRow sums across the block, as a
-// grouped CUDA reduction does (see tree_reduction_schedule).
+// CudaReduction is the 32x32 shared tile of a reduction (see
+// cuda_reduction_layouts), which keeps the scalar order.
+// CudaTreeRow is a row group (see RowGroup): one block per row, which sums
+// across the block as a grouped CUDA reduction does (see
+// tree_reduction_schedule), so its sums and means reassociate.
 // CpuScatter runs a C, LLVM or assembly SCATTER or SCATTER_ADD by id position
 // instead of by output element: each iteration copies one slice of the table
 // along the axes before the scatter axis, then applies the ids to it in
@@ -52,15 +55,11 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaRow, CudaTreeRow, CpuScatter,
-                          CudaScatter };
+enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaTreeRow, CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 // Every partial sum of a C or LLVM stage repeats the stage's body in its source.
 inline constexpr int max_cpu_partial_sums = 64;
 
-inline bool is_row_kind(ScheduleKind kind) {
-  return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;
-}
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
@@ -68,7 +67,7 @@ struct StageSchedule {
   int tile_n = 0;
   int tile_k = 0;
   int output_block = 0;
-  int reduction_chunk = 0; // row kinds: threads per block
+  int reduction_chunk = 0; // CudaTreeRow: threads per block
   // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
   std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;
@@ -82,25 +81,22 @@ inline int cuda_matmul_tile(const StageSchedule &s) {
   return legal ? s.tile_m : 0;
 }
 
-// The tile kernel loads a 32x32 operand tile itself, so it takes only unfused
-// stages over contiguous suffix axes. Scalar and Staged render the linearized
-// stage, epilogues and any axis layout included.
-enum class CudaReductionKernel { Scalar, Tile, Staged };
-
+// The layouts a CudaReduction schedule may name by output_block and
+// reduction_chunk. There is one, the 32x32 tile: a block of 256 threads loads
+// 32 outputs by 32 consecutive terms into shared memory, and 32 of its threads
+// add each output's terms in index order. The kernel loads the operand tile
+// itself, so it takes only unfused stages over contiguous suffix axes.
 struct CudaReductionLayout {
   int output_block;
   int reduction_chunk;
   std::uint32_t threads;
   std::uint32_t shared_bytes;
-  CudaReductionKernel kernel;
   std::uint64_t blocks(std::uint64_t outputs) const {
     return (outputs + output_block - 1) / output_block;
   }
 };
 inline constexpr CudaReductionLayout cuda_reduction_layouts[] = {
-    {32, 0, 32, 0, CudaReductionKernel::Scalar},                           // scalar32
-    {32, 32, 256, 32 * 33 * sizeof(float), CudaReductionKernel::Tile},     // tile32
-    {1, 4096, 256, 2 * 4096 * sizeof(float), CudaReductionKernel::Staged}, // staged4096
+    {32, 32, 256, 32 * 33 * sizeof(float)},
 };
 // Without cuFuncSetAttribute a block gets at most 48 KiB of dynamic shared memory.
 static_assert(std::all_of(std::begin(cuda_reduction_layouts), std::end(cuda_reduction_layouts),
@@ -274,14 +270,23 @@ StageSchedule group_sum(const StagePlan &stage, int partials = cpu_split_sum_lan
 // the scalar schedule: a grouped sum or mean, and any tree row group.
 // SumOrder::Strict forbids exactly these.
 bool reassociates(const StagePlan &stage);
+// The most terms of a sum or mean that plan.stages[stage] adds in another
+// order than the scalar schedule: a grouped reduction's count, or the columns
+// of a tree row group that holds a sum or mean; 0 for any other stage. Two
+// orders of a sum of n terms of one sign round at most 2 n u of the sum apart
+// (u = 2^-24) while no partial sum overflows.
+std::uint64_t reordered_terms(const KernelPlan &plan, size_t stage);
 // The schedules plan.stages[stage] may take while every other stage keeps its
 // own: the stage's schedule first, then each other one from a fixed list per
-// backend and operation that validate_plan accepts and that does not
-// reassociate, so every candidate computes the same bits. Partition and fusion
-// do not change.
-// A stage whose own schedule reassociates has no other candidate, and neither
-// has any WGSL stage.
+// backend and operation that validate_plan accepts. Partition and fusion do
+// not change. No WGSL stage has another candidate.
+// Under SumOrder::Strict no candidate reassociates, so each computes the same
+// bits, and a stage whose own schedule reassociates has no other candidate.
+// Under SumOrder::Reordered the list also holds the schedules that add a sum
+// or mean in another order: CUDA trees and tree row groups, C and LLVM split
+// sums, and the strict schedules of a stage that reassociates.
 std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t stage,
-                                               genType backend);
+                                               genType backend,
+                                               SumOrder sums = SumOrder::Strict);
 
 #endif

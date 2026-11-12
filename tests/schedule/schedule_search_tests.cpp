@@ -1,8 +1,9 @@
 // Schedule candidates and the search over them. Without arguments: candidate
 // legality and the beam search against scripted costs, with no compiler.
-// --native and --cuda compile and run: every candidate keeps the requested
-// plan's bits, a bad candidate is rejected, and the search and its cache work
-// end to end.
+// --native and --cuda compile and run: every candidate of the strict sum order
+// keeps the requested plan's bits, a candidate that adds a Default kernel's
+// sum in another order stays within the search's tolerance, a bad candidate is
+// rejected, and the search and its cache work end to end.
 #include "support/check.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
@@ -39,6 +40,7 @@ GeneratedKernel with_schedule(const GeneratedKernel &kernel, size_t stage, Stage
   GenerateOptions o{kernel.backend};
   o.kernel_name = kernel.kernel_name;
   o.x86_abi = kernel.x86_abi;
+  o.schedule = kernel.schedule;
   return kernel_detail::render_plan(std::move(plan), o);
 }
 
@@ -118,18 +120,28 @@ void candidates() {
   const auto elementwise = generate(a + b, options(Backend::C, ScheduleMode::Baseline));
   check(schedule_candidates(elementwise.plan, 0, Backend::C).size() == 1, "an elementwise stage stays scalar");
 
-  // A split sum reassociates, so it is neither offered nor replaced.
+  // Under the strict sum order a split sum is neither offered nor replaced.
+  // The reordered order offers the split to a strict sum, and to a split sum
+  // its strict schedules.
   auto x = random(rng, {8, 64});
+  const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Group, 1, 8}}};
   const auto split = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Default));
-  check(loop_nest(split.plan.stages[0]).partials() == 8 && reassociates(split.plan.stages[0]),
+  check(split.plan.stages[0].schedule == split_sum && reassociates(split.plan.stages[0]),
         "Default splits this sum");
   check(schedule_candidates(split.plan, 0, Backend::C).size() == 1, "a split sum has no other candidate");
   const auto strict = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Baseline));
-  const auto lanes = schedule_candidates(strict.plan, 0, Backend::C);
   const StagePlan &sum_stage = strict.plan.stages[0];
-  check(lanes == std::vector<StageSchedule>{{}, cpu_lanes_schedule(4, 0).of(sum_stage),
-                                            cpu_lanes_schedule(8, 0).of(sum_stage)},
+  const StageSchedule lanes4 = cpu_lanes_schedule(4, 0).of(sum_stage), lanes8 = cpu_lanes_schedule(8, 0).of(sum_stage);
+  check(schedule_candidates(strict.plan, 0, Backend::C) == std::vector<StageSchedule>{{}, lanes4, lanes8},
         "a strict C sum may take output lanes but not a split");
+  check(schedule_candidates(strict.plan, 0, Backend::C, SumOrder::Reordered) ==
+            std::vector<StageSchedule>{{}, lanes4, lanes8, split_sum} &&
+            schedule_candidates(strict.plan, 0, Backend::LLVM, SumOrder::Reordered) ==
+                std::vector<StageSchedule>{{}, lanes4, lanes8, split_sum},
+        "under the reordered order a C or LLVM sum may also split");
+  check(schedule_candidates(split.plan, 0, Backend::C, SumOrder::Reordered) ==
+            std::vector<StageSchedule>{split_sum, {}, lanes4, lanes8},
+        "under the reordered order a split sum may take its strict schedules");
 
   // A split sum elsewhere in the plan leaves another stage its candidates.
   const auto mixed = generate(sum(matmul(random(rng, {64, 64}), random(rng, {64, 64})), {1}),
@@ -140,54 +152,101 @@ void candidates() {
             schedule_candidates(mixed.plan, 1, Backend::C).size() == 1,
         "a matmul beside a split sum keeps its scalar and block candidates");
 
-  // Tree sums reassociate; tree minima and maxima do not.
-  auto has_tree = [](const std::vector<StageSchedule> &list) {
-    return std::any_of(list.begin(), list.end(), [](const StageSchedule &s) {
-      return groups_steps(s);
-    });
+  // CUDA reductions: the 32x32 tile, 32-thread blocks where the outputs fill
+  // them, and trees. A tree keeps a minimum or maximum and reorders a sum, so
+  // only the reordered order offers a sum its trees.
+  auto tree = [](std::vector<int> groups) {
+    StageSchedule s;
+    for (int amount : groups) s.transforms.push_back({TransformKind::Group, 1, amount});
+    return s;
+  };
+  const StageSchedule tile{ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
+  const StageSchedule blocks32{ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Local, 0, 32}}};
+  using List = std::vector<StageSchedule>;
+  auto with_trees = [&](List list, bool own_tree = false) {
+    for (const auto &groups : {std::vector<int>{32}, {32, 8}, {32, 32}, {32, 32, 8}, {32, 32, 32}})
+      if (!own_tree || groups.size() > 1) list.push_back(tree(groups));
+    return list;
   };
   const auto cuda_sum = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Baseline));
   const auto cuda_max = generate(max(x, {1}), options(Backend::CUDA, ScheduleMode::Baseline));
-  const auto sums = schedule_candidates(cuda_sum.plan, 0, Backend::CUDA);
-  check(sums.size() > 1 && !has_tree(sums), "a CUDA sum is offered strict layouts only");
-  check(has_tree(schedule_candidates(cuda_max.plan, 0, Backend::CUDA)), "a CUDA max is offered trees");
-  const auto fast = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Fast));
-  check(reassociates(fast.plan.stages[0]) && schedule_candidates(fast.plan, 0, Backend::CUDA).size() == 1,
-        "a tree sum has no other candidate");
+  check(schedule_candidates(cuda_sum.plan, 0, Backend::CUDA) == List{{}, tile},
+        "under the strict order a CUDA sum may take the tile only");
+  check(schedule_candidates(cuda_sum.plan, 0, Backend::CUDA, SumOrder::Reordered) == with_trees({{}, tile}),
+        "under the reordered order a CUDA sum may take trees");
+  check(schedule_candidates(cuda_max.plan, 0, Backend::CUDA) == with_trees({{}, tile}) &&
+            schedule_candidates(cuda_max.plan, 0, Backend::CUDA, SumOrder::Reordered) == with_trees({{}, tile}),
+        "a CUDA max is offered trees under either order");
+  const auto tree_sum = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Default));
+  check(tree_sum.plan.stages[0].schedule == tree({32}) && reassociates(tree_sum.plan.stages[0]) &&
+            schedule_candidates(tree_sum.plan, 0, Backend::CUDA).size() == 1,
+        "under the strict order a tree sum has no other candidate");
+  check(schedule_candidates(tree_sum.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
+            with_trees({tree({32}), {}, tile}, true),
+        "under the reordered order a tree sum may take its strict schedules and other trees");
+  // 64 sums of 16 terms: Default's 32-thread blocks keep the scalar order.
+  const auto short_sum = generate(sum(random(rng, {64, 16}), {1}), options(Backend::CUDA, ScheduleMode::Default));
+  check(schedule_candidates(short_sum.plan, 0, Backend::CUDA) == List{blocks32, {}, tile} &&
+            schedule_candidates(short_sum.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
+                with_trees({blocks32, {}, tile}),
+        "a CUDA sum in 32-thread blocks may leave them under either order");
+  // A row group adds its sums across the block at every thread count.
+  const auto rows = generate(nn::softmax(random(rng, {16, 64}), 1), options(Backend::CUDA, ScheduleMode::Default));
+  auto row = [](int threads) { return StageSchedule{ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads}; };
+  check(rows.plan.stages.size() == 1 && schedule_candidates(rows.plan, 0, Backend::CUDA) == List{row(64)} &&
+            schedule_candidates(rows.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
+                List{row(64), row(32), row(128), row(256)},
+        "a row group may change its thread count under the reordered order only");
 }
 
 // Every candidate is a plan validate_plan accepts and the renderer emits.
-size_t legal(const std::shared_ptr<Tensor> &root, Backend backend, ScheduleMode mode,
-             const std::string &name) {
+// Under the strict sum order none reorders a sum; the reordered order's list
+// holds the strict one's candidates in their order and adds to them.
+// Returns the strict and the added alternatives.
+std::pair<size_t, size_t> legal(const std::shared_ptr<Tensor> &root, Backend backend, ScheduleMode mode,
+                                const std::string &name) {
   const auto kernel = generate(root, options(backend, mode));
-  size_t alternatives = 0;
+  size_t alternatives = 0, reordering = 0;
   for (size_t stage = 0; stage < kernel.plan.stages.size(); ++stage) {
-    const auto list = schedule_candidates(kernel.plan, stage, backend);
-    check(!list.empty() && list[0] == kernel.plan.stages[stage].schedule, name + ": own schedule first");
-    for (size_t i = 1; i < list.size(); ++i) {
-      check(std::find(list.begin(), list.begin() + i, list[i]) == list.begin() + i,
-            name + ": candidates are distinct");
-      const auto candidate = with_schedule(kernel, stage, list[i]);
-      validate_plan(candidate.plan, backend);
-      check(!reassociates(candidate.plan.stages[stage]), name + ": no candidate reassociates");
-      ++alternatives;
+    const auto strict = schedule_candidates(kernel.plan, stage, backend);
+    const auto reordered = schedule_candidates(kernel.plan, stage, backend, SumOrder::Reordered);
+    for (const auto &list : {strict, reordered}) {
+      check(!list.empty() && list[0] == kernel.plan.stages[stage].schedule, name + ": own schedule first");
+      for (size_t i = 1; i < list.size(); ++i) {
+        check(std::find(list.begin(), list.begin() + i, list[i]) == list.begin() + i,
+              name + ": candidates are distinct");
+        validate_plan(with_schedule(kernel, stage, list[i]).plan, backend);
+      }
     }
+    size_t at = 0;
+    for (size_t i = 1; i < strict.size(); ++i) {
+      check(!reassociates(with_schedule(kernel, stage, strict[i]).plan.stages[stage]),
+            name + ": no candidate of the strict order reassociates");
+      at = static_cast<size_t>(std::find(reordered.begin() + at, reordered.end(), strict[i]) - reordered.begin());
+      check(at < reordered.size(), name + ": the reordered order keeps the strict candidates");
+    }
+    alternatives += strict.size() - 1;
+    reordering += reordered.size() - strict.size();
   }
-  return alternatives;
+  return {alternatives, reordering};
 }
 
 void legality() {
-  std::map<Backend, size_t> alternatives;
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+  std::map<Backend, size_t> alternatives, reordering;
+  auto count = [&](Backend backend, std::pair<size_t, size_t> found) {
+    alternatives[backend] += found.first;
+    reordering[backend] += found.second;
+  };
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (auto backend : {Backend::C, Backend::LLVM, Backend::ASM, Backend::CUDA, Backend::WGSL}) {
       for (const auto &g : graphs())
         if (backend != Backend::ASM || !g.calls_math_library)
-          alternatives[backend] += legal(g.root, backend, mode, g.name);
+          count(backend, legal(g.root, backend, mode, g.name));
       for (const auto &c : schedule_cases()) {
         Tensors inputs;
         for (const auto &h : c.numeric.inputs)
           inputs.push_back(std::make_shared<Tensor>(h.shape, h.values));
-        alternatives[backend] += legal(c.numeric.build(inputs), backend, mode, c.numeric.name);
+        count(backend, legal(c.numeric.build(inputs), backend, mode, c.numeric.name));
       }
     }
   check(alternatives[Backend::C] > 100 && alternatives[Backend::LLVM] == alternatives[Backend::C],
@@ -195,6 +254,50 @@ void legality() {
   check(alternatives[Backend::CUDA] > 100, "CUDA stages have alternatives");
   check(alternatives[Backend::ASM] > 0, "an assembly scatter has an alternative");
   check(alternatives[Backend::WGSL] == 0, "WGSL has none");
+  check(reordering[Backend::C] > 0 && reordering[Backend::LLVM] == reordering[Backend::C] &&
+            reordering[Backend::CUDA] > 0,
+        "the reordered sum order adds C, LLVM and CUDA alternatives");
+  check(reordering[Backend::ASM] == 0 && reordering[Backend::WGSL] == 0,
+        "no assembly or WGSL schedule reorders a sum");
+}
+
+// The sum order decides what a search measures and selects: a plan that adds
+// a sum in another order costs 1 here and any other 10.
+void sum_orders() {
+  HostRandom rng(13);
+  bool offered = false;
+  auto measure = [&](const std::vector<KernelPlan> &plans) {
+    std::vector<std::optional<double>> times;
+    for (const auto &plan : plans) {
+      const bool reorders = std::any_of(plan.stages.begin(), plan.stages.end(), reassociates);
+      offered = offered || reorders;
+      times.push_back(reorders ? 1.0 : 10.0);
+    }
+    return times;
+  };
+  auto never = [] { return false; };
+  // 64 sums of 16 terms: no mode's own plan reorders them on C or CUDA.
+  auto x = random(rng, {64, 16});
+  for (auto backend : {Backend::C, Backend::LLVM, Backend::CUDA}) {
+    const std::string name = backend == Backend::C ? "C" : backend == Backend::LLVM ? "LLVM" : "CUDA";
+    const auto baseline = generate(sum(x, {1}), options(backend, ScheduleMode::Baseline));
+    const auto selected = generate(sum(x, {1}), options(backend, ScheduleMode::Default));
+    check(baseline.schedule == ScheduleMode::Baseline && selected.schedule == ScheduleMode::Default &&
+              !reassociates(baseline.plan.stages.at(0)) && !reassociates(selected.plan.stages.at(0)),
+          name + ": neither requested plan reorders its sum");
+    offered = false;
+    const auto strict = beam_search(baseline.plan, backend, 2, measure, never, sum_order(baseline.schedule, backend));
+    check(!offered && strict.complete && !reassociates(strict.plan.stages[0]),
+          name + ": a Baseline search measures and selects no reordered sum");
+    const auto reordered = beam_search(selected.plan, backend, 2, measure, never, sum_order(selected.schedule, backend));
+    check(offered && reordered.complete && reassociates(reordered.plan.stages[0]) && reordered.selected_ms == 1,
+          name + ": a Default search may select a reordered sum");
+  }
+  // No assembly search reorders a sum in either mode.
+  offered = false;
+  const auto assembly = generate(sum(x, {1}), options(Backend::ASM, ScheduleMode::Default));
+  beam_search(assembly.plan, Backend::ASM, 2, measure, never, sum_order(assembly.schedule, Backend::ASM));
+  check(!offered, "an assembly search measures no reordered sum");
 }
 
 // Two matmuls of different work, so the search visits stage 0 first.
@@ -394,6 +497,133 @@ void bench_rejections(const GeneratedKernel &kernel, const CompileOptions &compi
         tag + ": an expired budget compiles nothing");
 }
 
+// source with every `output[...] = value;` storing before + value + after.
+std::string stored(std::string source, const std::string &before, const std::string &after) {
+  size_t count = 0;
+  for (size_t at = source.find("output["); at != std::string::npos; at = source.find("output[", at)) {
+    const size_t value = source.find("] = ", at), end = source.find(';', at);
+    if (value == std::string::npos || end == std::string::npos || value > end) {
+      at += 7;
+      continue;
+    }
+    source.insert(end, after);
+    source.insert(value + 4, before);
+    at = end + before.size() + after.size();
+    ++count;
+  }
+  if (!count)
+    throw std::runtime_error("mutation found no output statement");
+  return source;
+}
+
+// A Default kernel's candidates may add its sum in another order. The bench
+// measures such a candidate while it stays within 2 n u of the requested
+// kernel (see search_schedule) and rejects it beyond; a candidate that leaves
+// the sum's schedule alone must still match in every bit. run gives a
+// kernel's output.
+template <class Run>
+void reordering_bench(Backend backend, const CompileOptions &compile, const std::string &tag, Run run) {
+  HostRandom rng(20261113);
+  // Positive terms: two orders of such a sum round within 2 n u of it.
+  auto positive = [&](std::vector<int> shape) {
+    auto host = host_random(rng, std::move(shape));
+    for (float &v : host.values) v = std::fabs(v) + 0.25f;
+    return tensor(host.shape, host.values);
+  };
+  const auto kernel = generate(sum(matmul(positive({64, 64}), positive({64, 64})), {1}),
+                               options(backend, ScheduleMode::Default));
+  const size_t product = stage_of(kernel.plan, Op::MATMUL), total = stage_of(kernel.plan, Op::REDUCE);
+  check(kernel.schedule == ScheduleMode::Default && kernel.plan.stages.size() == 2 &&
+            reassociates(kernel.plan.stages[total]) && reordered_terms(kernel.plan, total) == 64 &&
+            !reassociates(kernel.plan.stages[product]),
+        tag + ": Default reorders the sum of 64 terms and not the matmul");
+  const auto orders = schedule_candidates(kernel.plan, total, backend, SumOrder::Reordered);
+  check(std::find(orders.begin(), orders.end(), StageSchedule{}) != orders.end() &&
+            schedule_candidates(kernel.plan, total, backend).size() == 1,
+        tag + ": the scalar order of the sum is a candidate under the reordered order only");
+  const auto others = schedule_candidates(kernel.plan, product, backend, SumOrder::Reordered);
+  check(others.size() > 1, tag + ": the matmul has a candidate");
+  // reordered adds the sum in index order; same_sums changes the matmul only.
+  KernelPlan reordered = kernel.plan, same_sums = kernel.plan;
+  reordered.stages[total].schedule = {};
+  same_sums.stages[product].schedule = others[1];
+  const auto reference = run(kernel);
+  check(!same_bits(run(with_schedule(kernel, total, {})), reference),
+        tag + ": the scalar order rounds this sum differently");
+  check(same_bits(run(with_schedule(kernel, product, others[1])), reference),
+        tag + ": the matmul candidate keeps every bit");
+  auto never = [] { return false; };
+  {
+    Bench bench(kernel, compile, never);
+    const auto times = bench.measure({kernel.plan, reordered, same_sums});
+    check(times.size() == 3 && times[0] && times[1] && times[2] && bench.measured() == 3 && bench.rejected() == 0,
+          tag + ": a candidate that reorders the sum and one that does not are measured");
+  }
+  struct Edit {
+    std::string name;
+    std::function<std::string(std::string)> apply;
+    bool within; // of the reordering tolerance, 2 * 64 * 2^-24 = 7.6e-6
+  };
+  std::vector<Edit> edits;
+  if (backend == Backend::LLVM) {
+    // Products that add their factors. Subtracting every term instead would
+    // negate the matmul and the sum of it, and give the same result.
+    edits.push_back({"another result", [](std::string s) { return replaced(std::move(s), "fmul float", "fadd float"); },
+                     false});
+  } else {
+    // The next float up is one part in 2^23 away at most.
+    const std::string next = backend == Backend::CUDA ? "nextafterf(" : "__builtin_nextafterf(";
+    edits.push_back({"a result one bit off", [=](std::string s) { return stored(std::move(s), next, ", 3.0e38f)"); },
+                     true});
+    edits.push_back({"a result a thousandth off", [](std::string s) { return stored(std::move(s), "(", ") * 1.001f"); },
+                     false});
+    edits.push_back({"a kernel that writes nothing",
+                     [](std::string s) { return replaced(std::move(s), "output[", "if (0) output["); }, false});
+  }
+  for (const auto &edit : edits) {
+    Bench bench(kernel, compile, never);
+    const auto render = bench.render;
+    bench.render = [&, render](KernelPlan plan) {
+      auto rendered = render(std::move(plan));
+      rendered.source = edit.apply(rendered.source);
+      return rendered;
+    };
+    const auto times = bench.measure({kernel.plan, reordered, same_sums});
+    check(times.size() == 3 && times[0] && bool(times[1]) == edit.within,
+          tag + ": a candidate that reorders the sum " + (edit.within ? "passes with " : "is rejected for ") + edit.name);
+    check(!times[2], tag + ": a candidate that reorders nothing is rejected for " + edit.name);
+    check(bench.measured() == (edit.within ? 2u : 1u) && bench.rejected() == (edit.within ? 1u : 2u),
+          tag + ": counts for " + edit.name);
+  }
+  if (backend != Backend::CUDA)
+    return;
+  // A row group of maxima alone adds no sum, so another thread count must
+  // keep every bit.
+  auto x = positive({4, 64});
+  const auto rows = generate(x + max(x, {1}, true), options(backend, ScheduleMode::Default));
+  check(rows.plan.stages.size() == 1 && rows.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeRow &&
+            rows.plan.stages[0].schedule.reduction_chunk == 64 && reordered_terms(rows.plan, 0) == 0,
+        tag + ": a row group of maxima reorders nothing");
+  KernelPlan narrow = rows.plan;
+  narrow.stages[0].schedule.reduction_chunk = 32;
+  {
+    Bench bench(rows, compile, never);
+    const auto times = bench.measure({rows.plan, narrow});
+    check(times.size() == 2 && times[0] && times[1] && bench.rejected() == 0,
+          tag + ": a row group of maxima on 32 threads is measured");
+  }
+  Bench bench(rows, compile, never);
+  const auto render = bench.render;
+  bench.render = [render](KernelPlan plan) {
+    auto rendered = render(std::move(plan));
+    rendered.source = stored(std::move(rendered.source), "nextafterf(", ", 3.0e38f)");
+    return rendered;
+  };
+  const auto times = bench.measure({rows.plan, narrow});
+  check(times.size() == 2 && times[0] && !times[1] && bench.rejected() == 1,
+        tag + ": a row group of maxima is rejected for a result one bit off");
+}
+
 size_t kernel_runs = 0;
 void count_run(source_capture::Token &token, const void *kernel, source_capture::Run run,
                std::span<float> output) {
@@ -511,6 +741,68 @@ void candidate_bits(Backend backend, const std::string &tag, Run run) {
   check(compared > 40, tag + ": candidates were compared");
 }
 
+// Searches of one source under both modes. 16 terms a row are too few for
+// Default to split on C and LLVM, so both modes render the same kernel there
+// and differ only in the sum order their searches run under.
+template <class Run>
+void sum_order_searches(Backend backend, const CompileOptions &compile, const fs::path &cache,
+                        const std::string &tag, Run run) {
+  HostRandom rng(20261114);
+  auto host = host_random(rng, {64, 16});
+  // Positive terms, so no order of a sum leaves the search's tolerance.
+  for (float &v : host.values) v = std::fabs(v) + 0.25f;
+  auto x = tensor(host.shape, host.values);
+  const auto baseline = generate(sum(x, {1}), options(backend, ScheduleMode::Baseline));
+  const auto selected = generate(sum(x, {1}), options(backend, ScheduleMode::Default));
+  check(baseline.source == selected.source && baseline.plan.stages.size() == 1,
+        tag + ": both modes render the same sum");
+  auto reorders = [](const GeneratedKernel &kernel) {
+    return std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(), reassociates);
+  };
+  fs::remove_all(cache);
+  ScheduleSearchOptions search;
+  search.cache_directory = cache;
+  search.budget = std::chrono::seconds(120);
+
+  const auto reference = run(baseline);
+  const auto strict = search_schedule(baseline, compile, search);
+  check(strict.complete && !strict.cache_hit && strict.measured >= 2 && strict.rejected == 0 &&
+            !reorders(strict.kernel) && same_bits(run(strict.kernel), reference),
+        tag + ": a Baseline search selects no reordered sum and keeps every bit");
+  check(records(cache).size() == 1, tag + ": the Baseline search stores its record");
+  const auto strict_key = records(cache).at(0).filename().string();
+
+  // The Default search of the same source measures the split too, and is no
+  // hit of the Baseline record.
+  const auto found = search_schedule(selected, compile, search);
+  check(found.complete && !found.cache_hit && found.rejected == 0 && found.measured == strict.measured + 1,
+        tag + ": a Default search of the same source runs, with the split sum among its candidates");
+  const auto result = run(found.kernel);
+  // Two orders of 16 positive terms: 2 n u of each sum.
+  for (size_t i = 0; i < reference.size(); ++i)
+    check(std::fabs(double(result[i]) - reference[i]) <= 2 * 16 * 0x1p-24 * reference[i],
+          tag + ": the Default selection stays within its reordering bound at " + std::to_string(i));
+  check(records(cache).size() == 2, tag + ": each sum order has its own record");
+  std::string reordered_key;
+  for (const auto &record : records(cache))
+    if (record.filename().string() != strict_key)
+      reordered_key = record.filename().string();
+
+  // A Default record that selects the split sum is a hit for Default only.
+  const std::string split = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0 group(1,8)\n";
+  module_cache::store_bytes(cache, reordered_key, split);
+  const auto hit = search_schedule(selected, compile, search);
+  check(hit.cache_hit && reorders(hit.kernel), tag + ": a Default search takes its cached split sum");
+  const auto kept = search_schedule(baseline, compile, search);
+  check(kept.cache_hit && !reorders(kept.kernel) && kept.kernel.source == strict.kernel.source,
+        tag + ": a Baseline search of the same source keeps its own record");
+  // Under the Baseline key the split is no candidate, so it is searched again.
+  module_cache::store_bytes(cache, strict_key, split);
+  const auto again = search_schedule(baseline, compile, search);
+  check(!again.cache_hit && again.complete && !reorders(again.kernel) && same_bits(run(again.kernel), reference),
+        tag + ": a Baseline search does not take a split sum from its cache");
+}
+
 std::uint64_t captured = 0;
 std::uint64_t count_capture(const GeneratedKernel &) { return ++captured; }
 
@@ -534,6 +826,8 @@ void native(const JitOptions &cc, const JitOptions &clang) {
     budget_before_timing(kernel, compile);
     end_to_end(kernel, compile, jit.work_root / "schedule-cache",
                [](const StageSchedule &s) { return is_cpu_block(s); }, name, run);
+    reordering_bench(backend, compile, name, run);
+    sum_order_searches(backend, compile, jit.work_root / "sum-order-cache", name, run);
   }
   set_cpu_threads(0);
 
@@ -565,6 +859,45 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   set_cpu_threads(0);
 }
 
+// A Default CUDA sum's search runs with trees among its candidates and
+// returns a kernel within the reordering bound of the requested one; the same
+// sum under Baseline is offered none and keeps every bit.
+template <class Run>
+void cuda_sum_search(const fs::path &cache, Run run) {
+  HostRandom rng(20261115);
+  auto host = host_random(rng, {64, 2048});
+  // Positive terms, so no order of a sum leaves the search's tolerance.
+  for (float &v : host.values) v = std::fabs(v) + 0.25f;
+  auto x = tensor(host.shape, host.values);
+  fs::remove_all(cache);
+  ScheduleSearchOptions search;
+  search.cache_directory = cache;
+  search.budget = std::chrono::seconds(120);
+  auto reorders = [](const GeneratedKernel &kernel) {
+    return std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(), reassociates);
+  };
+  const auto baseline = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Baseline));
+  const auto reference = run(baseline);
+  const auto strict = search_schedule(baseline, {}, search);
+  // The requested scalar plan, the tile and 32-thread blocks.
+  check(strict.complete && strict.measured == 3 && strict.rejected == 0 && !reorders(strict.kernel) &&
+            same_bits(run(strict.kernel), reference),
+        "CUDA: a Baseline sum's search selects no tree and keeps every bit");
+  const auto selected = generate(sum(x, {1}), options(Backend::CUDA, ScheduleMode::Default));
+  check(reorders(selected), "CUDA: Default folds this sum as a tree");
+  const auto found = search_schedule(selected, {}, search);
+  // The requested tree, the scalar plan, the tile, 32-thread blocks and four
+  // other trees.
+  check(found.complete && !found.cache_hit && found.measured == 8 && found.rejected == 0,
+        "CUDA: a Default sum's search measures its strict schedules and other trees");
+  const auto first = run(found.kernel);
+  check(same_bits(run(found.kernel), first), "CUDA: the Default selection repeats bit for bit");
+  // Any two orders of 2,048 positive terms: 2 n u of each sum.
+  for (size_t i = 0; i < reference.size(); ++i)
+    check(std::fabs(double(first[i]) - reference[i]) <= 2 * 2048 * 0x1p-24 * reference[i],
+          "CUDA: the Default selection stays within its reordering bound at " + std::to_string(i));
+}
+
 int cuda(bool required, const fs::path &work_root) {
   const auto available = CudaJitKernel::availability();
   if (!available.available) {
@@ -581,6 +914,8 @@ int cuda(bool required, const fs::path &work_root) {
   bench_rejections(kernel, {}, "CUDA");
   end_to_end(kernel, {}, work_root / "schedule-cache",
              [](const StageSchedule &s) { return s.kind == ScheduleKind::CudaMatmul; }, "CUDA", run);
+  reordering_bench(Backend::CUDA, {}, "CUDA", run);
+  cuda_sum_search(work_root / "sum-order-cache", run);
   return 0;
 }
 } // namespace
@@ -613,6 +948,7 @@ int main(int argc, char **argv) {
       candidates();
       legality();
       search();
+      sum_orders();
       rejected_options();
     }
     std::cout << "Schedule search: " << checks << " checks passed\n";

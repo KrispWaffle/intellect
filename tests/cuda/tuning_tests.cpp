@@ -363,13 +363,16 @@ static Fixture mixed(int tag) {
       [tag](const Hosts &h) { return host_binary('+',host_binary('+',
           host_reduce(host_matmul(host_matmul(h[0],h[1]),h[2]),ReduceKind::Sum,{1},true),
           host_reduce(h[3],ReduceKind::Mean,{1},true)),host_scalar(static_cast<float>(tag))); }};
-  // This fixture exercises fixed unfused chunk0/chunk32 reductions while only
-  // matmuls are tuned. Start from Baseline so row epilogues remain separate.
+  // This fixture exercises fixed unfused reductions while only matmuls are
+  // tuned: the sum in the 32x32 tile and the mean's three outputs in one block
+  // of the scalar path. Start from Baseline so row epilogues remain separate.
   Fixture f(std::move(c), ScheduleMode::Baseline); size_t mm = 0;
   for (auto &s : f.generated.plan.stages) {
     if (s.compute && s.compute->op == Op::MATMUL && ++mm == 2) s.schedule = {ScheduleKind::CudaMatmul,16,16,16};
-    if (s.compute && s.compute->op == Op::REDUCE)
-      s.schedule = cuda_reduction_schedule(s.compute->reduction.kind == ReduceKind::Sum ? 32 : 0);
+    if (s.compute && s.compute->op == Op::REDUCE) {
+      if (s.compute->reduction.kind == ReduceKind::Sum) s.schedule = cuda_reduction_schedule();
+      else s.schedule = {ScheduleKind::Scalar,0,0,0,0,0,{{TransformKind::Local,0,3}}};
+    }
   }
   check(mm == 2,"mixed fallback has two matmuls"); render_test_plan(f.generated); return f;
 }
@@ -392,8 +395,9 @@ static void mixed_fallback() {
               "mixed fallback needs exactly two extra compiles and three live modules");
       }
       for (size_t i = 0; i < f.generated.launches.size(); ++i)
-        if (f.generated.launches[i].schedule.kind == ScheduleKind::CudaReduction)
-          check(same_schedule(k.generated().launches[i].schedule,f.generated.launches[i].schedule),"fixed chunk0/chunk32 reductions preserved");
+        if (f.generated.launches[i].schedule.kind == ScheduleKind::CudaReduction ||
+            block_local(f.generated.launches[i].schedule))
+          check(same_schedule(k.generated().launches[i].schedule,f.generated.launches[i].schedule),"fixed reductions preserved");
       terminal(k,tune,f.expected(),"mixed"); caller.preserved("mixed");
     }
     no_leaks(tune.counters(),d.counters(),"mixed"); caller.preserved("mixed destruction");

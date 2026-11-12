@@ -10,11 +10,13 @@
 #include <string_view>
 #include <vector>
 
-// Tuning must keep whatever layout the plan holds, so cover every listed one.
-static std::vector<StageSchedule> reduction_layouts() {
+// Tuning must keep whatever reduction schedule the plan holds: every listed
+// layout, and the scalar path with the stage's `outputs` in one block.
+static std::vector<StageSchedule> reduction_layouts(int outputs) {
   std::vector<StageSchedule> layouts;
   for (const auto &l : cuda_reduction_layouts)
     layouts.push_back({ScheduleKind::CudaReduction,0,0,0,l.output_block,l.reduction_chunk});
+  layouts.push_back({ScheduleKind::Scalar,0,0,0,0,0,{{TransformKind::Local,0,outputs}}});
   return layouts;
 }
 
@@ -103,6 +105,16 @@ static void verification() {
         "requested fallback keeps its schedule-policy reason");
   for (const auto *c : {&tile, &scalar})
     check(c->generated.plan.stages[1].reason == original[1].reason, "untouched stage reason preserved");
+  // A candidate is planned under the requested kernel's mode: a search of it
+  // must know whether its sums may be reordered.
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    auto requested = fused;
+    requested.schedule = mode;
+    auto access = prepare_cuda_access(requested, CudaAccessRequest{false,true});
+    for (auto choice : {CudaTuneCandidate::Scalar, CudaTuneCandidate::Tile16})
+      check(access->candidate(choice,"moded",false).generated.schedule == mode,
+            "a tuning candidate keeps the requested kernel's schedule mode");
+  }
   check(q->tuning_key(identity())->bytes == frozen_key->bytes, "candidate diagnostics leave frozen key unchanged");
   auto gathered = kernel(matmul(gather(input({3,4}),input({4}),1),input({4,2})));
   auto gp = prepare_cuda_access(gathered, CudaAccessRequest{false,true});
@@ -207,15 +219,14 @@ static void legality() {
           (!constant || t.generated.source.find("0x80000000u") != std::string::npos), "fused bias and exact constant bits");
     paired(t); paired(s);
   }
-  for (const auto &layout : reduction_layouts()) {
+  for (const auto &layout : reduction_layouts(2)) {
     auto g = kernel(sum(matmul(input({2,3}),input({3,5})),{1},true));
     g.plan.stages.back().schedule = layout; render(g);
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
     for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tile16}) {
       auto c = p->candidate(choice,"fixed",true);
       check(same_schedule(c.generated.plan.stages.back().schedule,g.plan.stages.back().schedule),
-            "reduction layout " + std::to_string(layout.output_block) + "x" +
-            std::to_string(layout.reduction_chunk) + " fixed byte-for-byte");
+            "reduction schedule " + schedule_text(layout) + " fixed byte-for-byte");
       paired(c);
     }
   }
@@ -348,7 +359,7 @@ static void limits() {
   for (ReduceKind kind : {ReduceKind::Sum,ReduceKind::Mean,ReduceKind::Min,ReduceKind::Max}) {
     auto g = kernel(reduce(input({3,37}),kind,std::vector<int>{1},true));
     capped(g);
-    for (const auto &layout : reduction_layouts()) {
+    for (const auto &layout : reduction_layouts(3)) {
       g.plan.stages.back().schedule = layout; render(g); capped(g);
     }
   }
@@ -425,7 +436,7 @@ static void compatibility() {
   tile.plan = {};
   check(!prepare_cuda_access(tile,CudaAccessRequest{true,true})->tuning_eligible(), "planless tiled compatibility");
   auto reduction = kernel(sum(input({2,37}),{1},true));
-  reduction.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,0}; render(reduction);
+  reduction.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32}; render(reduction);
   reduction.plan = {};
   rejects<std::invalid_argument>([&] { prepare_cuda_access(reduction,CudaAccessRequest{true,true}); }, "planless CudaReduction rejection");
   for (int n = 0; n < 5; ++n) {

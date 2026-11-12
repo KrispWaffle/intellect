@@ -21,7 +21,7 @@ public:
   static void run() {
     for (bool optimize : {false, true}) {
       for (const auto &divisor : CudaDivisionCases::divisors()) {
-        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           auto generated = CudaDivisionCases::division(divisor, optimize, mode);
           arithmetic(generated.source, divisor.multiply, divisor.name);
           // The low-level emitter must use the same rule as plan-aware generation.
@@ -91,12 +91,12 @@ static void scratch_reuse_qualifiers() {
   check(access->verified_access() && access->physical_bytes() < access->logical_bytes(),
         "qualifier fixture actually shares scratch slots");
   input_qualifiers(g);
-  check(force_test_schedule(g,cuda_reduction_schedule(32)) > 0,
-        "scratch qualifier fixture uses staged reductions");
+  check(force_test_schedule(g,cuda_reduction_schedule()) > 0,
+        "scratch qualifier fixture uses tiled reductions");
   input_qualifiers(g);
 }
 static void scheduled_sources() {
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
       Tensors inputs;
       for (const auto &h : c.numeric.inputs)
@@ -142,46 +142,10 @@ static size_t occurrences(const std::string &text, const std::string &needle) {
   for (auto at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) ++n;
   return n;
 }
-static void staged_structure(const std::string &body, const std::string &name) {
-  const auto npos = std::string::npos;
-  const auto guard = body.find("if (tid >= "), lanes = body.find("if (threadIdx.x != 0u) return;");
-  check(body.find("extern __shared__ float staged_terms[];") != npos &&
-        body.find("unsigned long long tid = blockIdx.x;") < guard, name + " staged block per output");
-  check(guard != npos && lanes != npos && occurrences(body, "return") == 2,
-        name + " staged exits only at the output guard and after the loop");
-  const auto loop = body.find("for (int chunk = 0; chunk <= ");
-  if (loop == npos) {
-    check(occurrences(body, "__syncthreads") == 0 && body.find("staged_terms[", lanes) == npos,
-          name + " staged without a loop");
-    return;
-  }
-  const auto barrier = body.find("__syncthreads();");
-  check(guard < loop && loop < barrier && barrier < lanes &&
-        occurrences(body, "__syncthreads") == 1, name + " one barrier per chunk, before the lanes leave");
-  check(body.find("for (int k = 0; k < count; k++)") != npos && body.find("threadIdx.x == 0u") != npos,
-        name + " thread 0 folds each chunk in index order");
-}
-static void staged_int_max_sources() {
-  for (auto kind : {ReduceKind::Sum, ReduceKind::Min}) {
-    GenerateOptions options{genType::CUDA};
-    options.optimize = false; options.schedule = ScheduleMode::Baseline; options.kernel_name = "huge";
-    auto g = generate(reduce(expand(tensor(1.0f), {INT_MAX}), kind, std::vector<int>{0}), options);
-    check(force_test_schedule(g, cuda_staged_schedule()) == 1, "INT_MAX staged stage");
-    const auto body = entry_body(g.source, g.launches.back().entry_name);
-    const std::string first = kind == ReduceKind::Sum ? "" : "1 + ";
-    check(body.find("chunk <= 524288; chunk++") != std::string::npos &&
-          body.find("const int first = " + first + "chunk * 4096;") != std::string::npos &&
-          body.find("min(4096, 2147483647 - first)") != std::string::npos &&
-          body.find("min(4096, 2147483647 - (" + first + "(chunk - 1) * 4096))") != std::string::npos,
-          "INT_MAX staged chunk bounds");
-    const auto loop = body.find("for (int chunk"), barrier = body.find("__syncthreads();");
-    check(loop < barrier && body.substr(loop, barrier - loop).find("long long") == std::string::npos,
-          "INT_MAX staged loop needs no 64-bit index");
-  }
-}
 static void reduction_sources() {
-  size_t scalar = 0, tiled = 0, staged = 0;
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+  size_t tiled = 0;
+  const auto tile = cuda_reduction_schedule();
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool optimize : {false, true}) for (const auto &c : strict_schedule_cases()) {
       const auto &name = c.numeric.name;
       auto inputs = host_inputs(c.numeric);
@@ -190,119 +154,94 @@ static void reduction_sources() {
       auto base = generate(c.numeric.build(inputs), options);
       // The comparisons below are against scalar reduction source.
       scalar_reductions(base);
-      for (const auto &layout : cuda_reduction_layouts_under_test) {
-        const bool scalar32 = layout.output_block == 32 && !layout.reduction_chunk;
-        const bool tile = layout.reduction_chunk == 32;
-        auto g = base;
-        size_t forced = force_test_schedule(g, layout);
-        input_qualifiers(g);
-        size_t expected = expected_forced(c, layout);
-        // The independent corpus inventory describes Baseline. Default/Fast
-        // can fuse prologues, or epilogues that only scalar32 supports.
-        for (const auto &actual : base.plan.stages)
-          if (actual.compute && actual.compute->op == Op::REDUCE) {
-            auto stage = actual;
-            stage.value = stage.compute;
-            if (strict_schedule_legal(stage, genType::CUDA, layout) &&
-                !strict_schedule_legal(actual, genType::CUDA, layout, &base.plan)) {
-              check(expected > 0, name + " fused reduction is in the Baseline inventory");
-              --expected;
-            }
+      auto g = base;
+      size_t forced = force_test_schedule(g, tile);
+      input_qualifiers(g);
+      size_t expected = c.cuda_tiles;
+      // The independent corpus inventory describes Baseline. Default can
+      // fuse prologues and epilogues, which the tile does not take.
+      for (const auto &actual : base.plan.stages)
+        if (actual.compute && actual.compute->op == Op::REDUCE) {
+          auto stage = actual;
+          stage.value = stage.compute;
+          if (strict_schedule_legal(stage, genType::CUDA, tile) &&
+              !strict_schedule_legal(actual, genType::CUDA, tile, &base.plan)) {
+            check(expected > 0, name + " fused reduction is in the Baseline inventory");
+            --expected;
           }
-        check(forced == expected, name + " forced CUDA reductions");
-        if (scalar32) check(g.source == base.source, name + " 32-thread CTAs change only launch geometry");
-        check(g.launches.size() == base.launches.size(), name + " launch count");
-        size_t seen = 0;
-        for (size_t i = 0; i < g.launches.size(); ++i) {
-          const auto &l = g.launches[i], &old = base.launches[i];
-          check(l.entry_name == old.entry_name && l.output_numel == old.output_numel &&
-                l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
-                name + " launch identity");
-          if (l.schedule.kind != ScheduleKind::CudaReduction) {
-            check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x &&
-                  l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
-            continue;
-          }
-          ++seen;
-          check(!l.schedule.tile_m && !l.schedule.tile_n && !l.schedule.tile_k &&
-                l.schedule.output_block == layout.output_block &&
-                l.schedule.reduction_chunk == layout.reduction_chunk &&
-                !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
-          const auto geometry = expected_reduction_geometry(layout, l.output_numel);
-          check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
-                l.grid_x == geometry.grid_x, name + " reduction geometry");
-          auto body = entry_body(g.source, l.entry_name);
-          check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
-                body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
-          if (scalar32) {
-            ++scalar;
-            check(body.find("__syncthreads") == std::string::npos, name + " scalar CTA has no barrier");
-            continue;
-          }
-          if (tile) {
-            ++tiled;
-            check(body.find("extern __shared__ float tile[]") != std::string::npos &&
-                  body.find(" * 33u") != std::string::npos, name + " padded dynamic tile");
-            check(occurrences(body, "__syncthreads();") == 2, name + " load and reuse barriers");
-            check(body.find("return") == std::string::npos, name + " no early exit around barriers");
-            continue;
-          }
-          ++staged;
-          staged_structure(body, name);
         }
-        check(seen == forced, name + " one launch per forced stage");
+      check(forced == expected, name + " forced CUDA reductions");
+      check(g.launches.size() == base.launches.size(), name + " launch count");
+      size_t seen = 0;
+      for (size_t i = 0; i < g.launches.size(); ++i) {
+        const auto &l = g.launches[i], &old = base.launches[i];
+        check(l.entry_name == old.entry_name && l.output_numel == old.output_numel &&
+              l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
+              name + " launch identity");
+        if (l.schedule.kind != ScheduleKind::CudaReduction) {
+          check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x &&
+                l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
+          continue;
+        }
+        ++seen;
+        check(l.schedule == tile && !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
+        const auto geometry = expected_reduction_geometry(l.output_numel);
+        check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
+              l.grid_x == geometry.grid_x, name + " reduction geometry");
+        auto body = entry_body(g.source, l.entry_name);
+        check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
+              body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
+        ++tiled;
+        check(body.find("extern __shared__ float tile[]") != std::string::npos &&
+              body.find(" * 33u") != std::string::npos, name + " padded dynamic tile");
+        check(occurrences(body, "__syncthreads();") == 2, name + " load and reuse barriers");
+        check(body.find("return") == std::string::npos, name + " no early exit around barriers");
       }
+      check(seen == forced, name + " one launch per forced stage");
     }
-  check(scalar > 100 && tiled > 50 && staged > 100, "reduction sources exercised");
+  check(tiled > 50, "reduction sources exercised");
 }
-// A row stage sums on thread 0 in index order with the scalar stage's
-// operations, or across the block under Fast; it folds min/max across the
-// block with the exact tree combine and keeps every thread on the path to each
-// barrier.
+// A row stage sums across the block, each thread from +0 over its strided
+// columns, and folds min/max across the block with the exact tree combine. It
+// keeps every thread on the path to each barrier.
 static void row_sources() {
   auto ramp = [](std::vector<int> shape) {
     std::vector<float> values(checked_numel(shape));
     for (size_t i = 0; i < values.size(); ++i) values[i] = static_cast<float>(i % 7);
     return tensor(std::move(shape), std::move(values));
   };
-  for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast})
   for (int columns : {32, 33, 64}) {
     auto x = ramp({3, columns});
     auto centered = x - mean(x, {1}, true);
     auto norm = centered / sqrt(mean(centered * centered, {1}, true) + tensor(1e-5f));
     const std::string c = std::to_string(columns);
     const size_t threads = columns == 32 ? 32 : 64;
-    const bool fast = mode == ScheduleMode::Fast;
     for (const auto &[label, root, sums, selections] :
          {std::tuple{std::string("norm"), norm, size_t{2}, size_t{0}},
           {"softmax", nn::softmax(x), 1, 1},
           {"max_rows", x - (max)(x, {1}, true), 0, 1},
           {"min_max_rows", x - (min)(x, {1}, true) + (max)(x, {1}, true), 0, 2}}) {
-      const auto name = label + (fast ? " Fast " : " Default ") + c;
-      GenerateOptions options{genType::CUDA};
-      options.schedule = mode;
-      auto g = generate(root, options);
-      check(g.launches.size() == 1 &&
-            g.launches[0].schedule.kind == (fast ? ScheduleKind::CudaTreeRow : ScheduleKind::CudaRow) &&
+      const auto name = label + " " + c;
+      auto g = generate(root, {genType::CUDA});
+      check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaTreeRow &&
             g.launches[0].block_x == threads, name + " one row launch");
       input_qualifiers(g);
       const auto body = entry_body(g.source, g.launches[0].entry_name);
       check(body.find("__shared__ float row_terms[" + c + "];") != std::string::npos &&
             body.find("__shared__ float row_stats[" + std::to_string(sums + selections) + "];") !=
                 std::string::npos, name + " static row buffers");
-      const size_t block_folds = selections + (fast ? sums : 0);
+      const size_t block_folds = sums + selections;
       // Two barriers per reduction, plus the combine's own past one warp.
       check(occurrences(body, "__syncthreads();") ==
                 2 * (sums + selections) + (threads > 32 ? block_folds : 0), name + " barriers");
       check(occurrences(body, "__shared__ float tree_value[") == (threads > 32 ? block_folds : 0),
             name + " each block fold owns its shared partials");
-      check(occurrences(body, "if (threadIdx.x == 0u)") == (fast ? 0 : sums), name + " thread 0 sums");
-      check(occurrences(body, "for (int j = (int)lane; j < " + c + "; j += (int)blockDim.x)") ==
-                (fast ? sums : 0), name + " Fast sums stride the block");
+      check(occurrences(body, "if (threadIdx.x == 0u)") == 0, name + " no thread sums a row alone");
+      check(occurrences(body, "for (int j = (int)lane; j < " + c + "; j += (int)blockDim.x)") == sums,
+            name + " sums stride the block");
       check(occurrences(body, "for (int j = 1 + (int)lane; j < " + c + "; j += (int)blockDim.x) {") ==
                 selections, name + " each thread folds its strided columns after term 0");
-      check((body.find("__shfl_down_sync") != std::string::npos) == (block_folds > 0),
-            name + " only block folds combine across threads");
+      check(body.find("__shfl_down_sync") != std::string::npos, name + " folds combine across threads");
       check(body.find("return") == std::string::npos, name + " no early exit around barriers");
       check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos,
             name + " no fused arithmetic or atomics");
@@ -354,14 +293,14 @@ static void row_elementwise_ops() {
   t = where(less(t, b), t, b) + equal(t, a);
   auto root = cos(sin(pow(erf(tanh(abs(sqrt(log(exp(t)))))), b))) *
               stateless_uniform(tensor(2.0f), {3, 40}, 1);
-  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     GenerateOptions options{genType::CUDA};
     options.schedule = mode;
     options.optimize = false;
     auto g = generate(root, options);
     input_qualifiers(g);
     if (mode == ScheduleMode::Baseline) continue;
-    check(g.launches.size() == 1 && is_row_kind(g.launches[0].schedule.kind),
+    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaTreeRow,
           "every elementwise op in one row launch");
     std::set<Op> present;
     std::vector<IOpPtr> pending{g.plan.root};
@@ -444,7 +383,6 @@ int main() {
     scratch_reuse_qualifiers();
     scheduled_sources();
     reduction_sources();
-    staged_int_max_sources();
     row_sources();
     row_elementwise_ops();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;

@@ -266,43 +266,61 @@ static void verification() {
     auto bad = chain(); mutate(bad);
     rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
   }
-  for (const auto &layout : cuda_reduction_layouts_under_test) {
-    auto reduction = chain();
-    const auto label = layout_label(layout);
-    check(force_test_schedule(reduction,layout) == 4, "reduction fixture " + label);
-    check(prepare_cuda_access(reduction,true)->verified_access(), "verified step5 reduction " + label);
-    auto bad = reduction; bad.plan = {};
-    rejects([&] { prepare_cuda_access(bad,true); }, "planless CudaReduction stays rejected " + label);
-    bad = reduction; bad.launches[0].block_x = layout.reduction_chunk ? 32 : 256;
-    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch geometry matters " + label);
-    bad = reduction; bad.launches[0].schedule.reduction_chunk = layout.reduction_chunk == 32 ? 0 : 32;
-    rejects([&] { prepare_cuda_access(bad,true); }, "reduction launch chunk matters " + label);
-  }
   {
-    auto staged = chain();
-    check(force_test_schedule(staged,cuda_staged_schedule()) == 4 && staged.launches[1].grid_x == 4,
-          "staged fixture");
-    const std::vector<std::pair<std::string, Mutation>> staged_mutations = {
+    // Four stages of four outputs: every launch is one block of the 32x32 tile.
+    auto reduction = chain();
+    check(force_test_schedule(reduction,cuda_reduction_schedule()) == 4 && reduction.launches[1].grid_x == 1 &&
+          reduction.launches[0].block_x == 256 && reduction.launches[0].shared_bytes == 32 * 33 * sizeof(float),
+          "tiled reduction fixture");
+    check(prepare_cuda_access(reduction,true)->verified_access(), "verified tiled reduction");
+    const std::vector<std::pair<std::string, Mutation>> reduction_mutations = {
+      {"planless", [](auto &k) { k.plan = {}; }},
+      {"block 32", [](auto &k) { k.launches[0].block_x = 32; }},
       {"block 128", [](auto &k) { k.launches[0].block_x = 128; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes -= 4; }},
       {"no shared bytes", [](auto &k) { k.launches[0].shared_bytes = 0; }},
       {"grid", [](auto &k) { ++k.launches[1].grid_x; }},
-      {"grid of 32-output blocks", [](auto &k) { k.launches[1].grid_x = 1; }},
-      {"output block 32", [](auto &k) { k.launches[0].schedule.output_block = 32; }},
-      {"output block 2", [](auto &k) { k.launches[0].schedule.output_block = 2; }},
-      {"chunk 2048", [](auto &k) { k.launches[0].schedule.reduction_chunk = 2048; }},
+      {"grid of one-output blocks", [](auto &k) { k.launches[1].grid_x = 4; }},
+      {"output block 1", [](auto &k) { k.launches[0].schedule.output_block = 1; }},
+      {"output block 64", [](auto &k) { k.launches[0].schedule.output_block = 64; }},
+      {"chunk 0", [](auto &k) { k.launches[0].schedule.reduction_chunk = 0; }},
+      {"chunk 4096", [](auto &k) { k.launches[0].schedule.reduction_chunk = 4096; }},
     };
-    for (const auto &[name, mutate] : staged_mutations) {
-      auto bad = staged; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, "staged launch " + name);
+    for (const auto &[name, mutate] : reduction_mutations) {
+      auto bad = reduction; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, "tiled reduction launch " + name);
+    }
+  }
+  {
+    // A sum the scalar path runs in 32-thread blocks: 64 outputs are 2 blocks.
+    auto x = std::make_shared<Tensor>(std::vector<int>{64,16},std::vector<float>(1024,1));
+    auto blocks = generate(sum(x,{1}), {genType::CUDA});
+    check(blocks.launches.size() == 1 && blocks.launches[0].schedule == cuda_thread_blocks() &&
+          blocks.launches[0].grid_x == 2 && blocks.launches[0].block_x == 32 && !blocks.launches[0].shared_bytes,
+          "32-thread block reduction fixture");
+    check(prepare_cuda_access(blocks,true)->verified_access(), "verified 32-thread block reduction");
+    const std::vector<std::pair<std::string, Mutation>> block_mutations = {
+      {"planless", [](auto &k) { k.plan = {}; }},
+      {"block 256", [](auto &k) { k.launches[0].block_x = 256; }},
+      {"grid of 256-thread blocks", [](auto &k) { k.launches[0].grid_x = 1; }},
+      {"a block more", [](auto &k) { ++k.launches[0].grid_x; }},
+      {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
+      {"64 threads beside the plan's 32", [](auto &k) {
+         k.launches[0].schedule.transforms[0].amount = 64; k.launches[0].block_x = 64; k.launches[0].grid_x = 1; }},
+      {"no transformation beside the plan's", [](auto &k) {
+         k.launches[0].schedule = {}; k.launches[0].block_x = 256; k.launches[0].grid_x = 1; }},
+      {"an output block field", [](auto &k) {
+         k.launches[0].schedule.output_block = k.plan.stages[0].schedule.output_block = 32; }},
+    };
+    for (const auto &[name, mutate] : block_mutations) {
+      auto bad = blocks; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, "32-thread block launch " + name);
     }
   }
   {
     auto x = std::make_shared<Tensor>(std::vector<int>{5,40},std::vector<float>(200,1));
-    GenerateOptions options{genType::CUDA};
-    options.schedule = ScheduleMode::Default;
-    auto rows = generate(x - mean(x,{1},true), options);
-    check(rows.launches.size() == 1 && rows.launches[0].schedule.kind == ScheduleKind::CudaRow &&
+    auto rows = generate(x - mean(x,{1},true), {genType::CUDA});
+    check(rows.launches.size() == 1 && rows.launches[0].schedule.kind == ScheduleKind::CudaTreeRow &&
           rows.launches[0].grid_x == 5 && rows.launches[0].block_x == 64, "row fixture");
     check(prepare_cuda_access(rows,true)->verified_access(), "verified row source");
     const std::vector<std::pair<std::string, Mutation>> row_mutations = {
@@ -311,22 +329,12 @@ static void verification() {
       {"block", [](auto &k) { k.launches[0].block_x = 32; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
       {"threads", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; k.launches[0].block_x = 32; }},
+      {"kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CudaReduction; }},
     };
     for (const auto &[name, mutate] : row_mutations) {
       auto bad = rows; mutate(bad);
       rejects([&] { prepare_cuda_access(bad,true); }, "row launch " + name);
     }
-    options.schedule = ScheduleMode::Fast;
-    auto tree_rows = generate(x - mean(x,{1},true), options);
-    check(tree_rows.launches.size() == 1 && tree_rows.launches[0].schedule.kind == ScheduleKind::CudaTreeRow &&
-          tree_rows.launches[0].grid_x == 5 && tree_rows.launches[0].block_x == 64, "tree row fixture");
-    check(prepare_cuda_access(tree_rows,true)->verified_access(), "verified tree row source");
-    for (const auto &[name, mutate] : row_mutations) {
-      auto bad = tree_rows; mutate(bad);
-      rejects([&] { prepare_cuda_access(bad,true); }, "tree row launch " + name);
-    }
-    auto relabeled = tree_rows; relabeled.launches[0].schedule.kind = ScheduleKind::CudaRow;
-    rejects([&] { prepare_cuda_access(relabeled,true); }, "row launch kind differs from its plan");
   }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));

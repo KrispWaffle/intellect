@@ -92,6 +92,9 @@ struct GeneratedKernel {
   std::vector<KernelLaunch> launches; // CUDA and WGSL
   std::vector<CpuStage> cpu_stages;   // C only
   KernelPlan plan;
+  // The mode the plan was made under. It tells search_schedule whether another
+  // plan may add this kernel's sums in another order.
+  ScheduleMode schedule = ScheduleMode::Baseline;
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };
 

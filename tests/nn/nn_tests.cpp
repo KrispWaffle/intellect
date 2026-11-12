@@ -348,7 +348,7 @@ void convolution_plans() {
                                                               {"input gradient", grads[0], 2 * convs},
                                                               {"weight gradient", grads[1], convs + 1}};
     for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
-      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast})
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
         for (const auto &[name, root, sums] : roots) {
           GenerateOptions options{backend};
           options.schedule = mode;

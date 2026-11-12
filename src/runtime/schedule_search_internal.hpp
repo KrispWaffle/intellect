@@ -24,9 +24,10 @@ struct Selection {
 // and every kept plan under each of the stage's candidates, then keeps the
 // `beam` fastest. Returns the fastest plan of the last measured batch if it
 // took at most 98% of the requested plan's time in that batch, else the
-// requested plan.
+// requested plan. sums is the order schedule_candidates lists candidates under.
 Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
-                      const Measure &measure, const std::function<bool()> &expired);
+                      const Measure &measure, const std::function<bool()> &expired,
+                      SumOrder sums = SumOrder::Strict);
 
 // Compiles, checks and times plans of one kernel on one device.
 class Bench {

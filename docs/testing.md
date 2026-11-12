@@ -323,12 +323,14 @@ that the helpers reject bad registrations and set the documented properties.
 - `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
   [schedule search](performance.md#schedule-search). Without a compiler, every
   candidate of every stage of the schedule corpus validates and renders, none
-  reassociates, and the beam search runs against scripted costs: coupled
+  reassociates under the strict sum order, and the beam search runs against
+  scripted costs: coupled
   stages, rejected plans, the 2% margin and an exhausted budget. The native and
-  CUDA runs compile each candidate and compare its poisoned output bit for bit
-  with the requested plan's. The bench must reject a candidate that writes
-  nothing, computes another result or does not compile, and a requested kernel
-  that writes nothing. They then search a matmul end to end and exercise the
+  CUDA runs compile each candidate and compare its poisoned output with the
+  requested plan's: bit for bit, or within the sum's rounding bound for a
+  candidate that reorders a sum of a `Default` kernel. The bench must reject a
+  candidate that writes nothing, computes another result or does not compile,
+  and a requested kernel that writes nothing. They then search a matmul end to end and exercise the
   cache: a hit, records that name no candidate, a damaged record, another
   thread count and another shape.
 - `schedule.plan`, `schedule.native`: kernel plans, and forced CPU blocks and
