@@ -12,6 +12,9 @@ std::optional<std::string> load(const std::filesystem::path &directory,
 
 void store(const std::filesystem::path &directory, std::string_view key,
            const std::filesystem::path &module) noexcept;
+// store() for a record already in memory.
+void store_bytes(const std::filesystem::path &directory, std::string_view key,
+                 std::string_view bytes) noexcept;
 } // namespace module_cache
 
 #endif

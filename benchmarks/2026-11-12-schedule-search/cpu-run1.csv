@@ -1,0 +1,17 @@
+case,backend,mode,threads,requested,selected,requested_ms,selected_ms,speedup,measured,rejected,search_s
+matmul 512^3,c,Baseline,1,scalar,cpu_output_block8,208.9,39.83,5.24,3,0,1.8
+matmul 512^3,c,Default,1,cpu_output_block8,cpu_output_block8,39.89,39.89,1,3,0,1.7
+matmul 512^3,llvm,Baseline,1,scalar,cpu_output_block8,220.3,18.15,12.1,3,0,1.7
+matmul 512^3,llvm,Default,1,cpu_output_block8,cpu_output_block8,18.36,18.36,1,3,0,1.7
+matmul 300x17x300,llvm,Default,1,cpu_output_block4,scalar,0.1308,0.08413,1.56,3,0,0.04
+matmul 24x24x24,llvm,Default,1,cpu_output_block4,cpu_output_block8,0.001371,0.001021,1.34,3,0,0.022
+conv2d 8x16x32x32 3x3 to 32,c,Baseline,1,scalar,cpu_output_lanes8,14.66,4.653,3.15,5,0,0.25
+conv2d 8x16x32x32 3x3 to 32,llvm,Baseline,1,scalar,cpu_output_lanes8,15.48,4.138,3.74,5,0,0.25
+matmul 512^3,c,Baseline,16,scalar,cpu_output_block8,11.85,4.832,2.45,3,0,0.13
+matmul 512^3,c,Default,16,cpu_output_block8,cpu_output_block8,4.847,4.847,1,3,0,0.13
+matmul 512^3,llvm,Baseline,16,scalar,cpu_output_block8,220.8,16.38,13.5,3,0,1.7
+matmul 512^3,llvm,Default,16,cpu_output_block8,cpu_output_block8,15.4,15.4,1,3,0,1.7
+matmul 300x17x300,llvm,Default,16,cpu_output_block4,scalar,0.1311,0.08507,1.54,3,0,0.038
+matmul 24x24x24,llvm,Default,16,cpu_output_block4,cpu_output_block8,0.00136,0.00103,1.32,3,0,0.022
+conv2d 8x16x32x32 3x3 to 32,c,Baseline,16,scalar,cpu_output_lanes8,1.453,0.7542,1.93,5,0,0.054
+conv2d 8x16x32x32 3x3 to 32,llvm,Baseline,16,scalar,cpu_output_lanes8,15.49,4.147,3.74,5,0,0.25

@@ -401,6 +401,17 @@ int CudaContext::device() const {
   if (!impl) throw std::logic_error("cuda device: context was moved from");
   return impl->state->ordinal;
 }
+std::string CudaContext::device_name() const {
+  if (!impl) throw std::logic_error("cuda device: context was moved from");
+#if INTELLECT_ENABLE_CUDA
+  char name[256]{};
+  cuda_detail::check(cuDeviceGetName(name, sizeof name, impl->state->device), "cuDeviceGetName",
+                     impl->state.get());
+  return name;
+#else
+  fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
+#endif
+}
 CudaDeviceBuffer CudaContext::allocate(std::vector<int> shape) const {
   if (!impl) throw std::logic_error("cuda device: context was moved from");
   size_t count;

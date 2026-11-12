@@ -4,6 +4,7 @@
 #include "compiler/graph.hpp"
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 class CudaDeviceBuffer;
@@ -20,6 +21,8 @@ public:
   CudaContext &operator=(CudaContext &&) noexcept;
 
   int device() const;
+  // The driver's name for the device, such as "NVIDIA GeForce RTX 5070".
+  std::string device_name() const;
   CudaDeviceBuffer allocate(std::vector<int> shape) const;
 
 private:

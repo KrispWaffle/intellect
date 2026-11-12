@@ -57,6 +57,7 @@ add_library(intellect_core STATIC
     src/runtime/execution.cpp
     src/runtime/function.cpp
     src/runtime/program.cpp
+    src/runtime/schedule_search.cpp
     src/backends/cuda/device.cpp
     src/backends/cuda/access.cpp
     src/backends/cuda/scratch_plan.cpp
@@ -116,7 +117,7 @@ target_compile_options(intellect_core PRIVATE ${intellect_exhaustive_switch})
 include(cmake/Sanitizers.cmake)
 intellect_enable_sanitizers(intellect_core)
 
-set_property(SOURCE src/runtime/jit.cpp APPEND PROPERTY
+set_property(SOURCE src/runtime/jit.cpp src/runtime/schedule_search.cpp APPEND PROPERTY
     COMPILE_DEFINITIONS "INTELLECT_VERSION=\"${PROJECT_VERSION}\"")
 
 # Default compilers for JitKernel when JitOptions::compiler is empty. They are
