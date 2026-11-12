@@ -241,11 +241,23 @@ std::string pretty_print_plan(const KernelPlan &plan);
 LoopNest loop_nest(const StagePlan &stage);
 // Whether the schedule groups its reduction's steps into partials.
 bool groups_steps(const StageSchedule &schedule);
+// Whether the schedule gives its nest Local axes: the stage is then the
+// program of one thread of a GPU block.
+bool block_local(const StageSchedule &schedule);
 // stage's schedule plus the transformations that compute `lanes` neighbors
 // along output axis `axis` side by side, each in the scalar order. Throws
 // std::invalid_argument when the stage's nest has no loop axis that holds
 // them, as when lanes does not divide the axis.
 StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
+// A CUDA matmul tile as transformations of a stage whose output is
+// [batch..., M, N]: the low 16 rows and the low 16 columns of a tile are a
+// block's 256 threads (Local), each thread computes lanes x lanes outputs 16
+// rows and 16 columns apart (Unroll), and K runs in chunks of `steps` steps
+// whose operand tiles the block first copies to shared memory (Share). With
+// 1 lane this is the 16x16 tile, with 4 the 64x64 register tile. Throws
+// std::invalid_argument unless the stage is a matmul of rank 2 or more whose
+// M and N are multiples of 16 * lanes.
+StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
 // The schedule that computes `width` neighbors of a stage's flat output side
 // by side, {Unroll, 0, width}, with a tail when width does not divide the
 // output. Where width divides the last output axis the lanes lie along it and

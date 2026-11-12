@@ -383,7 +383,16 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       << entry_name << "(";
   parameters(info, out);
   out << ") {\n";
-  if (staged) {
+  // The threads of a block-local stage's block (see StageDescriptor::local).
+  uint64_t block_threads = 1;
+  for (size_t k = stage.loops.size() - stage.local; k < stage.loops.size(); k++)
+    block_threads *= static_cast<uint64_t>(std::get<int>(stage.loops[k]->src[0]->arg));
+  size_t shared_offset = 0;
+  if (stage.local) {
+    if (stage.shared_floats)
+      emit("extern __shared__ float shared[];");
+    emit("const unsigned long long tid = blockIdx.x, lid = threadIdx.x;");
+  } else if (staged) {
     emit("extern __shared__ float staged_terms[];");
     emit("unsigned long long tid = blockIdx.x;");
   } else if (!tree) {
@@ -400,8 +409,10 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     emit("const unsigned lane = threadIdx.x;");
     emit("unsigned long long tid = blockIdx.x;");
   }
-  // All lanes of an output return together, so shuffles and barriers stay uniform.
-  emit("if (tid >= ", stage.iterations, "ull) return;");
+  // All lanes of an output return together, so shuffles and barriers stay
+  // uniform. A block-local stage launches exactly its blocks.
+  if (!stage.local)
+    emit("if (tid >= ", stage.iterations, "ull) return;");
   if (staged && !r.loop)
     emit("if (threadIdx.x != 0u) return;");
   Names val_map = bind_externals(lin, info, stage);
@@ -419,14 +430,40 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
           own != stage.loops.end()) {
         // A thread runs one iteration of the stage's nest: its loop indices
         // are the digits of the thread's index, the outermost loop's first.
+        // In a block-local stage the block's index has the digits of the
+        // loops over blocks and the thread's index in its block the others'.
+        const auto blocks_end = stage.loops.end() - static_cast<std::ptrdiff_t>(stage.local);
+        const bool in_block = own >= blocks_end;
+        const auto first = in_block ? blocks_end : stage.loops.begin();
+        const auto last = in_block || !stage.local ? stage.loops.end() : blocks_end;
+        const std::string source = in_block && stage.local ? "lid" : "tid";
         uint64_t inner = 1;
-        for (auto loop = own + 1; loop != stage.loops.end(); ++loop)
+        for (auto loop = own + 1; loop != last; ++loop)
           inner *= static_cast<uint64_t>(std::get<int>((*loop)->src[0]->arg));
-        std::string digit = inner == 1 ? "tid" : "tid / " + std::to_string(inner) + "ull";
-        if (own != stage.loops.begin())
+        std::string digit = inner == 1 ? source : source + " / " + std::to_string(inner) + "ull";
+        if (own != first)
           digit = (inner == 1 ? digit : "(" + digit + ")") + " % " +
                   std::to_string(std::get<int>(u->src[0]->arg)) + "ull";
-        emit("int ", index, " = (int)", inner == 1 && own == stage.loops.begin() ? digit : "(" + digit + ")", ";");
+        emit("int ", index, " = (int)", inner == 1 && own == first ? digit : "(" + digit + ")", ";");
+      } else if (std::find(stage.dealt.begin(), stage.dealt.end(), u) != stage.dealt.end()) {
+        // The block's threads share the iterations, a thread every one of
+        // them: neighbors take neighbors.
+        // Unrolled: a thread copies a few elements of a tile. With every
+        // copy of a 64x64 register tile at 1024^3 dealt so (RTX 5070, CUDA
+        // 12.8, benchmarks/2026-11-12-cuda-shared-tiles/ablation.csv) the
+        // stage took 0.288 ms, and 0.313 ms as a plain loop.
+        emit("#pragma unroll");
+        emit("for (int ", index, " = (int)lid; ", index, " < ", val(u->src[0]), "; ", index,
+             " += ", block_threads, ") {");
+        indent_level++;
+      } else if (std::find(stage.shared_steps.begin(), stage.shared_steps.end(), u) !=
+                 stage.shared_steps.end()) {
+        // The same stage took 0.228 ms with a chunk's 16 steps unrolled
+        // against 0.267 ms as a loop; the handwritten tile takes 0.273 ms.
+        emit("#pragma unroll 16");
+        emit("for (int ", index, " = ", int_literal(std::get<int>(u->arg)), "; ", index, " < ",
+             val(u->src[0]), "; ", index, "++) {");
+        indent_level++;
       } else if (staged && u == r.loop) {
         staged_open(*chunks, index, emit, indent_level);
       } else if (tree && u == r.loop) {
@@ -468,6 +505,13 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       // After the combine only lane 0 holds the whole reduction.
       emit(tree ? "if (lane == 0u) " : "", val(u->src[0]), "[", val(u->src[1]),
            "] = ", val(u->src[2]), ";");
+      break;
+    case Op::DEFINE_SHARED:
+      val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
+      shared_offset += static_cast<size_t>(std::get<int>(u->arg));
+      break;
+    case Op::BARRIER:
+      emit("__syncthreads();");
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
@@ -1098,6 +1142,17 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
       grid = layout->blocks(count);
       launch.block_x = layout->threads;
       launch.shared_bytes = layout->shared_bytes;
+    } else if (scalar.local) {
+      // One block per iteration of the loops over blocks, of one thread per
+      // iteration of the Local loops.
+      uint64_t threads = 1;
+      for (size_t l = scalar.loops.size() - scalar.local; l < scalar.loops.size(); l++)
+        threads *= static_cast<uint64_t>(std::get<int>(scalar.loops[l]->src[0]->arg));
+      if (scalar.shared_floats > max_shared_floats)
+        throw std::invalid_argument("CUDA: a block's shared tiles exceed 48 KiB");
+      grid = static_cast<uint64_t>(scalar.iterations) / threads;
+      launch.block_x = static_cast<uint32_t>(threads);
+      launch.shared_bytes = static_cast<uint32_t>(scalar.shared_floats * sizeof(float));
     } else if (const auto tree = cuda_tree(s)) {
       // A block holds the threads of 8 one-warp outputs, or of one wider one.
       if (stage.value->shape != stage.compute->shape)

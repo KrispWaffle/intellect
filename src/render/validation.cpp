@@ -153,13 +153,16 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
   return form;
 }
 
-// Whether STOREs at indices, all inside loops (outermost first), write each
-// of the capacity elements from base on exactly once. With p the row-major
-// position in loops, one STORE must write base + p; with W of them, lane l
-// writes base + (p / S) * S * W + l * S + p % S, where S, lane 1's index at
-// p = 0, is a product of trailing loop bounds. The lanes may again be groups
-// of lanes further apart: with V groups a stride T apart, lane g * W + l
-// writes that position for (p / T) * T * V + g * T + p % T.
+// Whether STOREs at indices, all inside loops, write each of the capacity
+// elements from base on exactly once. Every index is base plus a sum of
+// digits of one mixed radix: each loop's index times its coefficient, and the
+// lane's digits, where W lanes a stride S apart are a digit of W values with
+// coefficient S and may again be groups of lanes further apart: lane g * W + l
+// of V such groups a stride T apart adds g * T. Sorted by coefficient, each
+// coefficient must be the product of the extents below it, and all of them
+// together make capacity. Loops in row-major order with one STORE write base
+// plus the row-major position; a GPU block's stage orders its loops by block
+// and thread instead.
 static bool lane_positions(const std::vector<const IOp *> &indices,
                            const std::vector<const IOp *> &loops, size_t capacity,
                            size_t base = 0) {
@@ -198,25 +201,102 @@ static bool lane_positions(const std::vector<const IOp *> &indices,
         !std::equal(forms[l].begin(), forms[l].end() - 1, forms[0].begin()))
       return false;
   }
-  long long radix = 1;
-  size_t placed = 0;
-  auto place = [&] {
-    while (placed < digits.size() && radix == digits[placed].first)
-      radix *= static_cast<long long>(digits[placed++].second);
-  };
-  for (size_t k = loops.size(); k-- > 0;) {
+  // Lanes count their inner digit fastest, so each digit lies further apart.
+  for (size_t q = 1; q < digits.size(); q++)
+    if (digits[q].first <= digits[q - 1].first)
+      return false;
+  for (size_t k = 0; k < loops.size(); k++) {
     const int bound = std::get<int>(loops[k]->src[0]->arg);
     // A loop of one trip is always 0, whatever its coefficient.
-    if (bound == 1)
-      continue;
-    place();
-    if (forms[0][k] != radix || radix > static_cast<long long>(capacity))
-      return false;
-    radix *= bound;
+    if (bound != 1)
+      digits.push_back({forms[0][k], static_cast<size_t>(bound)});
   }
-  place();
-  return placed == digits.size() && radix == static_cast<long long>(capacity);
+  std::sort(digits.begin(), digits.end());
+  long long radix = 1;
+  for (const auto &[coefficient, extent] : digits) {
+    if (coefficient != radix || radix > static_cast<long long>(capacity))
+      return false;
+    radix *= static_cast<long long>(extent);
+  }
+  return radix == static_cast<long long>(capacity);
 }
+
+// Whether each iteration of loops' outermost LOOP stores a slice of its own:
+// index, the one STORE of a nest that writes count elements, moves by
+// count / bound elements per outer iteration, so lane_positions makes the
+// outer index the highest digit and iteration o writes exactly
+// [o * count / bound, (o + 1) * count / bound).
+static bool outer_slices(const IOp &index, const std::vector<const IOp *> &loops, size_t count) {
+  const auto form = affine(index, loops);
+  if (!form || loops.empty())
+    return false;
+  // One iteration's slice is the whole buffer, whatever its coefficient.
+  const long long bound = std::get<int>(loops[0]->src[0]->arg);
+  return bound == 1 || (bound > 0 && (*form)[0] * bound == static_cast<long long>(count));
+}
+
+// An index as a program over the LOOPs it reads: its distinct instructions in
+// dependency order, so that one used twice is evaluated once.
+struct IndexProgram {
+  std::vector<const IOp *> nodes, loops;
+  std::unordered_map<const IOp *, size_t> slot;
+  // False when the index is more than CONSTs and LOOP indices under IADD,
+  // IMUL, IDIV and IREM, or has more than limit instructions. Walks with a
+  // stack of its own: an index may be a chain as long as the kernel.
+  bool add(const IOp &index, size_t limit) {
+    // An instruction and how many of its operands are placed.
+    std::vector<std::pair<const IOp *, size_t>> pending{{&index, 0}};
+    while (!pending.empty()) {
+      const IOp &u = *pending.back().first;
+      if (slot.count(&u)) {
+        pending.pop_back();
+        continue;
+      }
+      const bool binary = u.op == Op::IADD || u.op == Op::IMUL || u.op == Op::IDIV || u.op == Op::IREM;
+      if (binary ? u.src.size() != 2 : u.op != Op::LOOP && (u.op != Op::CONST || u.dtype != Dtype::INT))
+        return false;
+      if (binary && pending.back().second < 2) {
+        const IOp *operand = u.src[pending.back().second++].get();
+        if (!slot.count(operand))
+          pending.push_back({operand, 0});
+        if (pending.size() > limit)
+          return false;
+        continue;
+      }
+      if (u.op == Op::LOOP)
+        loops.push_back(&u);
+      slot[&u] = nodes.size();
+      nodes.push_back(&u);
+      pending.pop_back();
+      if (nodes.size() > limit)
+        return false;
+    }
+    return true;
+  }
+  // The index's value where each LOOP it reads has the value in `at`. Index
+  // arithmetic is on nonnegative values; unsigned, so that an index no real
+  // iteration computes wraps instead of overflowing.
+  long long run(const std::unordered_map<const IOp *, long long> &at,
+                std::vector<unsigned long long> &values) const {
+    values.resize(nodes.size());
+    for (size_t k = 0; k < nodes.size(); k++) {
+      const IOp &u = *nodes[k];
+      if (u.op == Op::CONST) {
+        values[k] = static_cast<unsigned long long>(std::get<int>(u.arg));
+      } else if (u.op == Op::LOOP) {
+        values[k] = static_cast<unsigned long long>(at.at(&u));
+      } else {
+        const unsigned long long x = values[slot.at(u.src[0].get())], y = values[slot.at(u.src[1].get())];
+        values[k] = u.op == Op::IADD   ? x + y
+                    : u.op == Op::IMUL ? x * y
+                    : !y               ? 0
+                    : u.op == Op::IDIV ? x / y
+                                       : x % y;
+      }
+    }
+    return static_cast<long long>(values.back());
+  }
+};
 
 namespace {
 // Every value an INT op can take while its loops run; lo > hi means the code
@@ -457,12 +537,14 @@ void Verifier::check_endloop(const IOp &u) {
   } else if (loops.size() == 2 && stage_nest.size() > 1 && loops.back() == stage_nest[1] &&
              stage_indices.size() == 1) {
     // check_in_slice divides the whole buffer into the outer LOOP's slices,
-    // so the nest must write all of it: a nest that a tail completes may not
-    // read or rewrite its destination.
+    // so the nest must write all of it, each outer iteration its own slice:
+    // a nest that a tail completes, or whose loops interleave the slices,
+    // may not read or rewrite its destination.
     size_t count = 1;
     for (const IOp *loop : stage_nest)
       count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
-    slice_written = covered[stage_dest] == 0 && count == info.capacity[stage_dest];
+    slice_written = covered[stage_dest] == 0 && count == info.capacity[stage_dest] &&
+                    outer_slices(*stage_indices[0], stage_nest, count);
   }
   open.erase(loops.back());
   loops.pop_back();
@@ -523,6 +605,20 @@ void Verifier::check_access(const IOp &u) {
   bool load = u.op == Op::LOAD;
   expect_dtype(u, Dtype::FLOAT);
   expect_arity(u, load ? 2 : 3);
+  if (u.src[0]->op == Op::DEFINE_SHARED) {
+    // A block's own array. Its BARRIERs order the copies and the reads; the
+    // index only has to stay inside it.
+    const IOp &at = *u.src[1];
+    if (!is_int_value(at))
+      fail(where(u) + " index must be an int value, got " + where(at));
+    if (!load)
+      expect_float(u, *u.src[2]);
+    const Range r = ranges.at(&at);
+    if (!r.empty() && (r.lo < 0 || r.hi >= std::get<int>(u.src[0]->arg)))
+      fail(where(u) + " index range [" + std::to_string(r.lo) + ", " + std::to_string(r.hi) +
+           "] leaves its shared array of " + std::to_string(std::get<int>(u.src[0]->arg)));
+    return;
+  }
   int b = buffer_of(u);
   BufferRole role = info.roles[b];
   const IOp &index = *u.src[1];
@@ -638,6 +734,15 @@ KernelInfo Verifier::run() {
       expect_arity(*u, 1);
       expect_float(*u, *u->src[0]);
       break;
+    case Op::DEFINE_SHARED:
+      expect_dtype(*u, Dtype::FLOAT);
+      expect_arity(*u, 0);
+      if (!std::holds_alternative<int>(u->arg) || std::get<int>(u->arg) <= 0)
+        fail(where(*u) + " needs a positive float count");
+      break;
+    case Op::BARRIER:
+      expect_arity(*u, 0);
+      break;
     case Op::READ_ACC:
     case Op::WRITE_ACC:
       expect_dtype(*u, Dtype::FLOAT);
@@ -719,8 +824,9 @@ KernelInfo Verifier::run() {
       fail("unsupported op " + where(*u) +
            "; renderers support DEFINE_GLOBAL, CONST, LOOP, ENDLOOP, IADD, "
            "IMUL, IDIV, IREM, INDEX, ITOF, LOAD, STORE, DEFINE_ACC, READ_ACC, "
-           "WRITE_ACC, ADD, SUB, MUL, DIV, MINIMUM, MAXIMUM, CMPLT, CMPEQ, WHERE, "
-           "EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, COS and RAND");
+           "WRITE_ACC, DEFINE_SHARED, BARRIER, ADD, SUB, MUL, DIV, MINIMUM, "
+           "MAXIMUM, CMPLT, CMPEQ, WHERE, EXP, LOG, SQRT, ABS, TANH, ERF, POW, SIN, "
+           "COS and RAND");
     }
     if (u->op != Op::LOOP)
       scope[u] = loops.empty() ? nullptr : loops.back();
@@ -804,12 +910,124 @@ KernelInfo validate_stages(const Linearizer &lin,
     // of the outermost LOOP wrote. A tail's STOREs are those of its own nest.
     std::vector<const IOp *> open_loops, store_nest, stores, tail_stores;
     bool rewrites = false;
+    // A block's shared arrays (see StageDescriptor::local). Between a STORE
+    // and a LOAD of one array, in the order a thread meets them, lies a
+    // BARRIER that every thread reaches, also from the end of a loop's body
+    // back to its start: so none inside a loop the threads deal among
+    // themselves, and one inside a loop without a trip does not count. The
+    // block's threads together store every element one of them loads. To
+    // check that, the verifier runs each shared index for every thread of a
+    // block: the thread's Local loop indices, its own iterations of a dealt
+    // loop around the access, and every iteration of the other loops the
+    // index reads. Those may hold no BARRIER, and the index reads no loop
+    // over blocks, so what it counts happens in one block between two
+    // barriers. The elements stored since the array was last read must hold
+    // each one loaded.
+    enum class Access { None, Store, Load };
+    struct SharedArray {
+      Access last = Access::None;
+      bool read = false;
+      std::vector<bool> stored;
+    };
+    constexpr unsigned long long max_shared_index_work = 1ull << 24;
+    constexpr size_t max_shared_index_nodes = size_t(1) << 16;
+    // The checks below run every thread of a block and keep a flag per
+    // shared float, so the descriptor's block and the arrays are bounded
+    // before any of that: Local loops from 0, 1024 threads, 48 KiB.
+    if (stage.local > stage.loops.size())
+      fail("stage_specs has more Local loops than loops");
+    long long block_threads = 1;
+    for (size_t l = stage.loops.size() - stage.local; l < stage.loops.size(); l++) {
+      const long long bound = std::get<int>(stage.loops[l]->src[0]->arg);
+      if (std::get<int>(stage.loops[l]->arg) != 0 || bound < 1 || block_threads > max_local_threads / bound)
+        fail("stage_specs Local loops must start at 0 and count at most " +
+             std::to_string(max_local_threads) + " threads");
+      block_threads *= bound;
+    }
+    // The LOOPs of the stage whose body holds a BARRIER.
+    std::unordered_set<const IOp *> barrier_loops;
+    {
+      std::vector<const IOp *> open;
+      for (size_t i = first; i < end; i++) {
+        const auto &u = lin.iops[i];
+        if (u->op == Op::LOOP)
+          open.push_back(u.get());
+        else if (u->op == Op::ENDLOOP)
+          open.pop_back();
+        else if (u->op == Op::BARRIER)
+          barrier_loops.insert(open.begin(), open.end());
+      }
+    }
+    const IOp *dealt_loop = nullptr;
+    std::unordered_map<const IOp *, SharedArray> shared;
+    // Per open LOOP that is not one of the stage's: each array's first access in its body.
+    std::vector<std::unordered_map<const IOp *, Access>> bodies;
+    size_t shared_floats = 0, open_dealt = 0;
+    auto listed = [&](const std::vector<IOpPtr> &loops, const IOp *loop) {
+      return std::any_of(loops.begin(), loops.end(), [&](const IOpPtr &l) { return l.get() == loop; });
+    };
+    if (!stage.local && (!stage.dealt.empty() || stage.shared_floats))
+      fail("stage_specs has dealt loops or shared memory in a stage without Local loops");
+    for (const auto *loops : {&stage.dealt, &stage.shared_steps})
+      for (const auto &loop : *loops) {
+        const auto at = loop ? positions.find(loop.get()) : positions.end();
+        if (at == positions.end() || loop->op != Op::LOOP || at->second <= first || at->second >= end ||
+            listed(stage.loops, loop.get()))
+          fail("stage_specs dealt or shared step loops are not inner LOOPs of the stage");
+      }
+    // The steps of a chunk update accumulators every thread keeps for itself,
+    // and a thread starts a dealt loop at its own index, so the loop is from 0.
+    for (const auto &loop : stage.dealt)
+      if (listed(stage.shared_steps, loop.get()) || std::get<int>(loop->arg) != 0)
+        fail("stage_specs deals a shared chunk's steps or a loop that does not start at 0");
+    size_t dead_loops = 0;
+    auto trips = [](const IOp *loop) {
+      return std::get<int>(loop->src[0]->arg) - static_cast<long long>(std::get<int>(loop->arg));
+    };
     for (size_t i = first; i < end; i++) {
       const auto &u = lin.iops[i];
-      if (u->op == Op::LOOP)
+      if (u->op == Op::LOOP) {
         open_loops.push_back(u.get());
-      else if (u->op == Op::ENDLOOP)
+        if (!listed(stage.loops, u.get()))
+          bodies.emplace_back();
+        if (listed(stage.dealt, u.get())) {
+          if (open_dealt++)
+            fail(where(*u) + " is a dealt loop inside another");
+          dealt_loop = u.get();
+        }
+        dead_loops += trips(u.get()) <= 0;
+      } else if (u->op == Op::WRITE_ACC && open_dealt) {
+        fail(where(*u) + " updates an accumulator inside a loop the block's threads deal among themselves");
+      } else if (u->op == Op::ENDLOOP) {
+        dead_loops -= trips(open_loops.back()) <= 0;
+        if (!listed(stage.loops, open_loops.back())) {
+          for (const auto &[array, began] : bodies.back())
+            if (shared[array].last != Access::None && shared[array].last != began)
+              fail("a loop over a shared array needs a BARRIER before it repeats");
+          bodies.pop_back();
+        }
+        if (listed(stage.dealt, open_loops.back())) {
+          open_dealt--;
+          dealt_loop = nullptr;
+        }
         open_loops.pop_back();
+      } else if (u->op == Op::DEFINE_SHARED || u->op == Op::BARRIER) {
+        if (!stage.local)
+          fail(where(*u) + " needs a stage of GPU blocks");
+        if (u->op == Op::DEFINE_SHARED) {
+          const size_t floats = static_cast<size_t>(std::get<int>(u->arg));
+          if (floats > max_shared_floats - shared_floats)
+            fail(where(*u) + " takes the stage's shared arrays past 48 KiB");
+          shared_floats += floats;
+          shared[u.get()].stored.assign(floats, false);
+        } else {
+          if (open_dealt)
+            fail(where(*u) + " is inside a loop the block's threads deal among themselves");
+          if (!dead_loops)
+            for (auto &[array, state] : shared)
+              state.last = Access::None;
+        }
+      }
       for (const auto &s : u->src) {
         size_t p = positions.at(s.get());
         if (p >= first && p < end)
@@ -819,6 +1037,96 @@ KernelInfo validate_stages(const Linearizer &lin,
           fail("stage operand is not a preceding program-scope global or constant");
         if (seen.insert(s.get()).second)
           dependencies.push_back(s);
+      }
+      // A block's shared array is neither a buffer the stage reads nor its
+      // destination.
+      if ((u->op == Op::LOAD || u->op == Op::STORE) && u->src[0]->op == Op::DEFINE_SHARED) {
+        // Inside a loop without a trip it neither stores nor loads.
+        if (dead_loops)
+          continue;
+        const Access access = u->op == Op::LOAD ? Access::Load : Access::Store;
+        SharedArray &state = shared[u->src[0].get()];
+        if (state.last != Access::None && state.last != access)
+          fail(where(*u) + " needs a BARRIER between writing and reading its shared array");
+        state.last = access;
+        // What the block stored for an earlier chunk is gone once it copies again.
+        if (access == Access::Store && state.read) {
+          std::fill(state.stored.begin(), state.stored.end(), false);
+          state.read = false;
+        }
+        state.read = state.read || access == Access::Load;
+        IndexProgram index;
+        if (!index.add(*u->src[1], max_shared_index_nodes))
+          fail(where(*u) + " shared index is not arithmetic on loop indices, or too long to check");
+        // The loops the index reads besides the thread's own, and how often
+        // the index runs: at most max_values times.
+        std::vector<const IOp *> others;
+        const unsigned long long max_values = max_shared_index_work / index.nodes.size();
+        unsigned long long work = dealt_loop ? static_cast<unsigned long long>(trips(dealt_loop))
+                                             : static_cast<unsigned long long>(block_threads);
+        if (work > max_values)
+          fail(where(*u) + " shared index takes too many values to check");
+        for (const IOp *loop : index.loops) {
+          const auto stage_loop = std::find_if(stage.loops.begin(), stage.loops.end(),
+                                               [&](const IOpPtr &l) { return l.get() == loop; });
+          if (stage_loop != stage.loops.end()) {
+            if (static_cast<size_t>(stage.loops.end() - stage_loop) > stage.local)
+              fail(where(*u) + " shared index reads a loop over blocks");
+            continue;
+          }
+          if (loop == dealt_loop)
+            continue;
+          if (std::find(open_loops.begin(), open_loops.end(), loop) == open_loops.end() ||
+              barrier_loops.count(loop))
+            fail(where(*u) + " shared index reads a loop that is not open or holds a BARRIER");
+          others.push_back(loop);
+          const unsigned long long steps = static_cast<unsigned long long>(trips(loop));
+          if (work && steps > max_values / work)
+            fail(where(*u) + " shared index takes too many values to check");
+          work *= steps;
+        }
+        bool unwritten = false;
+        std::unordered_map<const IOp *, long long> at;
+        std::vector<unsigned long long> values;
+        for (long long thread = 0; thread < block_threads; thread++) {
+          // The thread's Local indices: the digits of its index in the block.
+          long long inner = block_threads;
+          for (size_t l = stage.loops.size() - stage.local; l < stage.loops.size(); l++) {
+            const long long bound = std::get<int>(stage.loops[l]->src[0]->arg);
+            inner /= bound;
+            at[stage.loops[l].get()] = thread / inner % bound;
+          }
+          // Of a dealt loop it runs iterations thread, thread + T, ...
+          const long long dealt_end = dealt_loop ? std::get<int>(dealt_loop->src[0]->arg) : thread + 1;
+          for (long long f = thread; f < dealt_end; f += block_threads) {
+            if (dealt_loop)
+              at[dealt_loop] = f;
+            for (const IOp *loop : others)
+              at[loop] = std::get<int>(loop->arg);
+            for (bool more = true; more;) {
+              const long long element = index.run(at, values);
+              if (element >= 0 && static_cast<size_t>(element) < state.stored.size()) {
+                if (access == Access::Store)
+                  state.stored[static_cast<size_t>(element)] = true;
+                else
+                  unwritten = unwritten || !state.stored[static_cast<size_t>(element)];
+              }
+              more = false;
+              for (const IOp *loop : others) {
+                if (++at[loop] < std::get<int>(loop->src[0]->arg)) {
+                  more = true;
+                  break;
+                }
+                at[loop] = std::get<int>(loop->arg);
+              }
+            }
+          }
+        }
+        if (unwritten)
+          fail(where(*u) + " reads a shared element no thread of the block stored");
+        for (auto &body : bodies)
+          body.emplace(u->src[0].get(), access);
+        continue;
       }
       if (u->op == Op::LOAD)
         reads.insert(static_cast<size_t>(std::get<int>(u->src[0]->arg)));
@@ -841,13 +1149,16 @@ KernelInfo validate_stages(const Linearizer &lin,
           rewrites = true;
       }
     }
+    if (shared_floats != stage.shared_floats)
+      fail("stage_specs shared_floats is not the sum of the stage's shared arrays");
     reads.erase(destination);
     // The stage's iterations run that nest, or only its outermost LOOP, each
     // iteration writing its own slice. Rewrites are inside a slice, so they
     // need the latter. A tail writes the elements after its nest's.
     const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
     if (((rewrites || store_nest != nest) &&
-         (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0])) ||
+         (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0] ||
+          !outer_slices(*stores[0], store_nest, whole))) ||
         tail_stores.size() * tail_count > stage.output_numel ||
         !lane_positions(stores, store_nest, whole) ||
         (!stage.tail.empty() &&

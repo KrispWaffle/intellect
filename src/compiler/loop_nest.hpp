@@ -13,6 +13,10 @@ enum class AxisKind {
   // Output positions, one iteration each. The backend decides how iterations
   // run: CPU loops, or a GPU thread or invocation each.
   Loop,
+  // Output positions that are the threads of one GPU block, one iteration
+  // each: a nest's Local axes together count a block's threads, and its Loop
+  // axes its blocks. A nest without one leaves the blocks to the backend.
+  Local,
   // Output positions computed side by side in one iteration, each in an
   // accumulator of its own that adds its terms in the scalar order. Such
   // lanes share every read that does not depend on their axis.
@@ -30,6 +34,12 @@ enum class AxisKind {
   // nest may group more than once: a CUDA block folds within each warp, then
   // across its warps, then across blocks.
   Group,
+  // The steps of one chunk of the Reduce axis above it, in order. Before a
+  // chunk, the threads of a block copy every operand element the block reads
+  // in it into the block's shared memory, each element once, and the chunk's
+  // steps read them there. Each output still adds its terms in the scalar
+  // order.
+  Shared,
 };
 
 struct Axis {
@@ -54,6 +64,11 @@ enum class TransformKind {
   // becomes groups of `amount` steps and a Group axis. Applied again, it deals
   // those groups in turn, adding a Group axis outside the ones before it.
   Group,
+  // Turns the inner `amount` positions of a Loop axis into a Local axis.
+  Local,
+  // Cuts the Reduce axis into chunks of `amount` steps, the last of them
+  // short when `amount` does not divide the steps, and a Shared axis.
+  Share,
 };
 
 struct Transform {
@@ -67,6 +82,10 @@ inline constexpr int max_unrolled_lanes = 64;
 // The partials of one Group axis: a CUDA block has at most 1024 threads.
 inline constexpr int max_group = 1024;
 inline constexpr int max_group_axes = 3;
+// The threads of one block, the product of the Local extents.
+inline constexpr int max_local_threads = 1024;
+// The steps of one shared chunk.
+inline constexpr int max_shared_steps = 1024;
 
 // Outermost first: the output axes by falling stride, then the step axes.
 // outputs and steps count the values of each index; steps is 0 when the stage
@@ -86,6 +105,10 @@ struct LoopNest {
   int partials() const;
   // The Group extents, outermost first.
   std::vector<int> groups() const;
+  // Threads per block: the product of the Local extents, or 0 without one.
+  int threads() const;
+  // Steps per shared chunk: the Shared extent, or 0 without one.
+  int shared_steps() const;
 };
 
 // The nest of one Loop axis over outputs and, when steps is not 0, one Reduce
@@ -98,7 +121,11 @@ struct LoopNest {
 //    with a tail takes no further Split or Unroll of its first axis;
 //  - more than max_unrolled_lanes lanes;
 //  - a Group amount that is no power of two from 2 to max_group, and more
-//    than max_group_axes Groups.
+//    than max_group_axes Groups;
+//  - a Local amount below 2 or that does not divide its axis, and more than
+//    max_local_threads threads;
+//  - a Share amount outside 2 to max_shared_steps, a second Share, and a
+//    Share together with a Group.
 LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms);
 
 // "split(0,64)+unroll(0,8)"; empty for no transformations.

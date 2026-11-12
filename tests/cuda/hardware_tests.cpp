@@ -837,6 +837,106 @@ static void tree_sum_order(bool reuse) {
       }
     }
 }
+// Matmul tiles written as transformations: a block's threads are the low 16 rows and columns
+// (Local), with lanes 16 apart (Unroll), and stage each chunk of K in shared memory (Share).
+// Every output adds its products in ascending K, so results equal the scalar stage's bit for
+// bit: with K a multiple of the chunk or not, in batches, under a fused epilogue, and with a
+// broadcast or constant operand. Each call reads the other input set than the call before it.
+static void shared_tiles(bool reuse) {
+  HostRandom rng(293);
+  auto random = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
+  struct Case { const char *name; std::vector<int> a, b; int lanes, steps; bool epilogue = false; };
+  const Case cases[] = {
+    {"16x16 tile", {32, 48}, {48, 64}, 1, 16},
+    {"16x16 tile, K below one chunk", {16, 5}, {5, 32}, 1, 16},
+    {"16x16 tile, ragged K", {48, 37}, {37, 16}, 1, 16},
+    {"32x32 register tile", {64, 40}, {40, 96}, 2, 16},
+    {"64x64 register tile", {128, 50}, {50, 64}, 4, 16},
+    {"64x64 register tile, chunks of 5", {64, 23}, {23, 128}, 4, 5},
+    {"64x64 register tile, chunks of 64", {64, 100}, {100, 64}, 4, 64},
+    {"batched 32x32 register tile", {3, 64, 24}, {3, 24, 32}, 2, 16},
+    {"batch broadcast over one matrix", {5, 32, 20}, {20, 48}, 1, 8},
+    {"tile under bias and relu", {64, 30}, {30, 64}, 4, 16, true},
+  };
+  // Blocks need not be tiles: two rows of 128 columns each, and blocks of 16
+  // outputs that cross the ends of rows of 100, without shared chunks there.
+  struct Free { const char *name; std::vector<int> a, b; std::vector<Transform> transforms; };
+  const Free free_blocks[] = {
+    {"blocks of two rows", {64, 40}, {40, 128}, {{TransformKind::Local, 0, 256}, {TransformKind::Share, 2, 16}}},
+    {"blocks across row ends", {48, 40}, {40, 100}, {{TransformKind::Local, 0, 16}}},
+  };
+  for (const auto &c : free_blocks) {
+    auto x = std::make_shared<Tensor>(c.a, random(c.a).values), y = std::make_shared<Tensor>(c.b, random(c.b).values);
+    auto generated = generate(matmul(x, y), scalar_cuda), scalar = generated;
+    generated.plan.stages.at(0).schedule.transforms = c.transforms;
+    render_test_plan(generated);
+    equal_bits(CudaJitKernel::compile(generated, shared_options(reuse)).run(),
+               CudaJitKernel::compile(scalar, shared_options(reuse)).run(), c.name);
+  }
+  for (const auto &c : cases) {
+    const HostTensor a[2] = {random(c.a), random(c.a)}, b[2] = {random(c.b), random(c.b)};
+    const HostTensor bias = random({c.b.back()});
+    const std::shared_ptr<const Tensor> sets[2][2] = {
+      {std::make_shared<Tensor>(a[0].shape, a[0].values), std::make_shared<Tensor>(b[0].shape, b[0].values)},
+      {std::make_shared<Tensor>(a[1].shape, a[1].values), std::make_shared<Tensor>(b[1].shape, b[1].values)}};
+    auto x = std::make_shared<Tensor>(a[0].shape, a[0].values), y = std::make_shared<Tensor>(b[0].shape, b[0].values);
+    TensorPtr out = matmul(x, y);
+    if (c.epilogue) out = relu(out + std::make_shared<Tensor>(bias.shape, bias.values));
+    GenerateOptions tiled{genType::CUDA};
+    auto generated = generate(out, tiled), scalar = generated;
+    size_t matmuls = 0;
+    for (size_t k = 0; k < generated.plan.stages.size(); ++k) {
+      auto &stage = generated.plan.stages[k];
+      if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
+      ++matmuls;
+      scalar.plan.stages[k].schedule = {};
+      stage.schedule = shared_tile(stage, c.lanes, c.steps);
+      check(c.epilogue == (stage.compute != stage.value), std::string(c.name) + " epilogue fusion");
+    }
+    check(matmuls == 1, std::string(c.name) + " has one matmul stage");
+    render_test_plan(generated);
+    render_test_plan(scalar);
+    const auto &launch = generated.launches.at(0);
+    check(launch.block_x == 256 && launch.shared_bytes != 0 &&
+              launch.grid_x * 256ull * c.lanes * c.lanes == launch.output_numel,
+          std::string(c.name) + " launches one block of 256 threads per tile");
+    auto kernel = CudaJitKernel::compile(generated, shared_options(reuse));
+    auto reference = CudaJitKernel::compile(scalar, shared_options(reuse));
+    auto bind = [&](CudaJitKernel &k, int set) {
+      for (const auto &binding : generated.bindings) {
+        if (binding.role != BufferRole::Input || (binding.input != x && binding.input != y)) continue;
+        k.bind_input(binding.argument_index, sets[set][binding.input == y]);
+      }
+    };
+    std::vector<float> expected[2];
+    for (int set : {0, 1}) {
+      bind(reference, set);
+      expected[set] = reference.run();
+    }
+    check(expected[0] != expected[1], std::string(c.name) + " input sets differ");
+    for (int call = 0; call < 3; ++call) {
+      bind(kernel, call % 2);
+      equal_bits(kernel.run(), expected[call % 2], std::string(c.name) + " call " + std::to_string(call));
+    }
+  }
+  // Local axes alone give a block its outputs and change no result: a matmul and a row sum.
+  auto x = std::make_shared<Tensor>(std::vector<int>{32, 20}, random({32, 20}).values);
+  auto y = std::make_shared<Tensor>(std::vector<int>{20, 64}, random({20, 64}).values);
+  for (const TensorPtr &out : {matmul(x, y), sum(matmul(x, y), {1})}) {
+    auto generated = generate(out, scalar_cuda), scalar = generated;
+    auto &stage = generated.plan.stages.back();
+    const int outputs = checked_numel(stage.value->shape);
+    stage.schedule.transforms = {{TransformKind::Local, 0, 16}};
+    if (outputs > 32) stage.schedule.transforms = {{TransformKind::Split, 0, 64}, {TransformKind::Local, 0, 8},
+                                                   {TransformKind::Local, 2, 32}};
+    render_test_plan(generated);
+    const auto &launch = generated.launches.back();
+    check(launch.shared_bytes == 0 && launch.block_x * launch.grid_x == static_cast<size_t>(outputs),
+          "a block-local stage launches a thread per output");
+    equal_bits(CudaJitKernel::compile(generated, shared_options(reuse)).run(),
+               CudaJitKernel::compile(scalar, shared_options(reuse)).run(), "block-local stage without shared tiles");
+  }
+}
 // Min/max trees on the corpus and the special rows (NaN at chunk edges, signed-zero ties won by
 // the last value) must equal the sequential reference bit for bit, call after call.
 static size_t tree_exact(bool reuse) {
@@ -1610,6 +1710,7 @@ int main(int argc,char **argv) {
                                                 std::to_string(expected_laned_stages));
       automatic_output_blocks(reuse);
       tree_sum_order(reuse);
+      shared_tiles(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }

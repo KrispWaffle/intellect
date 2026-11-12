@@ -1501,6 +1501,15 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
     if (nest.partials() > 1)
       validate_groups(stage, nest, backend);
+    if ((nest.threads() || nest.shared_steps()) && backend != genType::CUDA)
+      throw std::invalid_argument("block-local axes and shared chunks need the CUDA backend");
+    // A grouped reduction's block is its partials' threads.
+    if (nest.threads() && nest.partials() > 1)
+      throw std::invalid_argument("a grouped reduction takes no block-local axes");
+    // A chunk's tiles are shared by the threads of a block, and only a
+    // matmul's operands are copied into them.
+    if (nest.shared_steps() && (!nest.threads() || stage.compute->op != Op::MATMUL))
+      throw std::invalid_argument("a shared chunk needs a matmul stage with block-local axes");
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
@@ -1802,7 +1811,7 @@ LoopNest loop_nest(const StagePlan &stage) {
                              : 0;
   LoopNest nest = loop_nest(checked_numel(stage.value->shape), steps, stage.schedule.transforms);
   const int partials = nest.partials();
-  if (nest.lanes() == 1 && partials == 1)
+  if (nest.lanes() == 1 && partials == 1 && !nest.shared_steps())
     return nest;
   if (!nest.outputs || !nest.steps)
     throw std::invalid_argument(
@@ -1853,6 +1862,49 @@ StageSchedule group_sum(const StagePlan &stage, int partials) {
       return schedule;
     }
   throw std::invalid_argument("group: the stage has no reduce axis");
+}
+
+StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
+  const auto &shape = stage.value->shape;
+  const bool matmul = stage.compute && stage.compute->op == Op::MATMUL &&
+                      stage.compute->src[0]->shape.size() >= 2 &&
+                      stage.compute->src[1]->shape.size() >= 2;
+  const int tile = 16 * lanes;
+  if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() == 0 ||
+      shape[shape.size() - 2] == 0 || shape.back() % tile || shape[shape.size() - 2] % tile)
+    throw std::invalid_argument("shared tile: needs a matmul whose M and N are multiples of " +
+                                std::to_string(tile));
+  const int m = shape[shape.size() - 2], n = shape.back();
+  StagePlan staged = stage;
+  staged.schedule = {};
+  // The Loop axis that runs the digit of this stride.
+  auto loop_at = [&](long long stride) {
+    const LoopNest nest = loop_nest(staged);
+    for (size_t a = 0; a < nest.axes.size(); a++)
+      if (nest.axes[a].kind == AxisKind::Loop && nest.axes[a].stride == stride)
+        return static_cast<int>(a);
+    throw std::logic_error("shared tile: the nest has no loop axis of that stride");
+  };
+  auto apply = [&](TransformKind kind, long long stride, int amount) {
+    staged.schedule.transforms.push_back({kind, loop_at(stride), amount});
+  };
+  // Matrices, then rows, then columns.
+  const long long matrix = static_cast<long long>(m) * n;
+  if (checked_numel(shape) > matrix)
+    apply(TransformKind::Split, 1, static_cast<int>(matrix));
+  apply(TransformKind::Split, 1, n);
+  apply(TransformKind::Local, n, 16);
+  if (lanes > 1)
+    apply(TransformKind::Unroll, 16LL * n, lanes);
+  apply(TransformKind::Local, 1, 16);
+  if (lanes > 1)
+    apply(TransformKind::Unroll, 16, lanes);
+  const LoopNest nest = loop_nest(staged);
+  for (size_t a = 0; a < nest.axes.size(); a++)
+    if (nest.axes[a].kind == AxisKind::Reduce)
+      staged.schedule.transforms.push_back({TransformKind::Share, static_cast<int>(a), steps});
+  loop_nest(staged);
+  return staged.schedule;
 }
 
 StageSchedule unroll_flat(int width) {
@@ -2262,6 +2314,11 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
 bool groups_steps(const StageSchedule &schedule) {
   return std::any_of(schedule.transforms.begin(), schedule.transforms.end(),
                      [](const Transform &t) { return t.kind == TransformKind::Group; });
+}
+
+bool block_local(const StageSchedule &schedule) {
+  return std::any_of(schedule.transforms.begin(), schedule.transforms.end(),
+                     [](const Transform &t) { return t.kind == TransformKind::Local; });
 }
 
 bool reassociates(const StagePlan &stage) {

@@ -1145,6 +1145,34 @@ static void loop_nests() {
             nest(96, 13, {}).groups().empty(),
         "groups nest, the first innermost");
   check(nest(96, 1000, {{T::Group, 1, max_group}}).partials() == max_group, "the widest group");
+  // A 64x64 register tile of a [1024, 64] output: each axis gets a Local digit
+  // of 16 and 4 lanes above it, and K runs in shared chunks of 16.
+  const auto tile = nest(65536, 40, {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Unroll, 0, 4},
+                                     {T::Local, 3, 16}, {T::Unroll, 3, 4}, {T::Share, 5, 16}});
+  check(tile.axes == Axes{{A::Loop, 4096, 16}, {A::Unroll, 1024, 4}, {A::Local, 64, 16},
+                          {A::Unroll, 16, 4}, {A::Local, 1, 16}, {A::Reduce, 16, 3}, {A::Shared, 1, 16}} &&
+            tile.threads() == 256 && tile.lanes() == 16 && tile.shared_steps() == 16 && tile.partials() == 1 &&
+            nest(96, 13, {}).threads() == 0 && nest(96, 13, {}).shared_steps() == 0,
+        "local digits are a block's threads and a share cuts the steps into chunks");
+  check(nest(1024, 13, {{T::Local, 0, 1024}}).axes == Axes{{A::Local, 1, 1024}, {A::Reduce, 1, 13}},
+        "a whole axis may be one block");
+  for (const auto &bad : std::vector<std::vector<Transform>>{
+           {{T::Local, 0, 2048}},
+           {{T::Local, 0, 1024}, {T::Local, 0, 2}},
+           {{T::Local, 0, 48}},
+           {{T::Local, 0, 1}},
+           {{T::Unroll, 0, 4}, {T::Local, 1, 2}},
+           {{T::Local, 1, 8}},
+           {{T::Share, 1, 1}},
+           {{T::Share, 1, 2 * max_shared_steps}},
+           {{T::Share, 0, 16}},
+           {{T::Share, 1, 16}, {T::Share, 1, 4}},
+           {{T::Share, 1, 16}, {T::Share, 2, 4}},
+           {{T::Share, 1, 16}, {T::Group, 1, 8}},
+           {{T::Group, 1, 8}, {T::Share, 1, 16}}})
+    rejects([&] { nest(65536, 1000, bad); }, "the nest takes " + transforms_text(bad));
+  check(transforms_text({{T::Local, 0, 16}, {T::Share, 2, 16}}) == "local(0,16)+share(2,16)",
+        "local and share print");
   for (const auto &bad : std::vector<std::vector<Transform>>{
            {{T::Group, 1, 2 * max_group}},
            {{T::Group, 1, 48}},
@@ -2580,6 +2608,334 @@ static void row_fusion() {
     }
   }
 }
+// A CUDA matmul tile written as transformations: what shared_tile returns,
+// where it is legal, and the thread program the linearizer makes of it.
+static void shared_tile_plans() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan_of = [&](const TensorPtr &out, genType backend) {
+    return plan_stages(graph.lower(out), backend, ScheduleMode::Baseline);
+  };
+  using T = TransformKind;
+  using S = std::vector<Transform>;
+  auto plan = plan_of(matmul(t({64, 37}), t({37, 128})), genType::CUDA);
+  StagePlan &stage = plan.stages.at(0);
+  check(shared_tile(stage, 1).transforms ==
+                S{{T::Split, 0, 128}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Share, 4, 16}} &&
+            shared_tile(stage, 4, 8).transforms ==
+                S{{T::Split, 0, 128}, {T::Local, 0, 16}, {T::Unroll, 0, 4}, {T::Local, 2, 16},
+                  {T::Unroll, 2, 4}, {T::Share, 5, 8}},
+        "a shared tile is local digits, lanes above them and a shared chunk");
+  auto batched = plan_of(matmul(t({3, 32, 8}), t({8, 32})), genType::CUDA);
+  check(shared_tile(batched.stages.at(0), 2).transforms ==
+            S{{T::Split, 0, 1024}, {T::Split, 1, 32}, {T::Local, 1, 16}, {T::Unroll, 1, 2}, {T::Local, 3, 16},
+              {T::Unroll, 3, 2}, {T::Share, 5, 16}},
+        "a batch keeps its matrices apart");
+  for (int lanes : {0, 3, 8, 9})
+    rejects([&] { shared_tile(stage, lanes); }, "a shared tile of " + std::to_string(lanes) + " lanes");
+  rejects([&] { shared_tile(plan_of(matmul(t({64, 40}), t({40})), genType::CUDA).stages.at(0), 1); },
+          "a shared tile of a vector product");
+  rejects([&] { shared_tile(plan_of(sum(t({64, 40}), {1}), genType::CUDA).stages.at(0), 1); },
+          "a shared tile of a sum");
+
+  const StageSchedule scalar = stage.schedule;
+  stage.schedule = shared_tile(stage, 4);
+  validate_plan(plan, genType::CUDA, SumOrder::Strict);
+  check(!reassociates(stage), "a shared tile keeps the scalar order");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
+    rejects([&] { validate_plan(plan, backend); },
+            "a shared tile on backend " + std::to_string(static_cast<int>(backend)));
+  const auto launch = generate_cuda(plan, "tile").launches.at(0);
+  check(launch.grid_x == 2 && launch.block_x == 256 && launch.shared_bytes == 2 * 1024 * sizeof(float),
+        "a 64x64 tile launches a block per tile with both operand tiles shared");
+
+  // One thread's program: block loops, then the two Local loops; K as two
+  // chunks of 16 in a loop and one of 5, each with its operands' copies, a
+  // barrier before its steps and one after. A whole chunk's tiles are 1024
+  // floats each, so a thread copies 4 elements of each itself; the last
+  // chunk's are 320, which the 256 threads deal in a loop.
+  Linearizer lin;
+  lin.linearize(plan, genType::CUDA);
+  validate_stages(lin, "tile");
+  const auto &spec = lin.stage_specs.at(0);
+  auto count = [&](Op op) {
+    size_t n = 0;
+    for (size_t i = spec.instruction_begin; i < spec.instruction_end; i++) n += lin.iops[i]->op == op;
+    return n;
+  };
+  auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
+  check(spec.loops.size() == 3 && spec.local == 2 && bound(spec.loops[0]) == 2 && bound(spec.loops[1]) == 16 &&
+            bound(spec.loops[2]) == 16 && spec.iterations == 512 && spec.output_numel == 64 * 128,
+        "a tile's stage loops are its blocks and its two local digits");
+  size_t shared_stores = 0;
+  for (size_t i = spec.instruction_begin; i < spec.instruction_end; i++)
+    shared_stores += lin.iops[i]->op == Op::STORE && lin.iops[i]->src[0]->op == Op::DEFINE_SHARED;
+  check(spec.dealt.size() == 2 && bound(spec.dealt[0]) == 320 && bound(spec.dealt[1]) == 320 &&
+            shared_stores == 2 * 4 + 2 && spec.shared_steps.size() == 2 &&
+            bound(spec.shared_steps[0]) == 16 && bound(spec.shared_steps[1]) == 5 &&
+            spec.shared_floats == 2048 && count(Op::DEFINE_SHARED) == 2 && count(Op::BARRIER) == 4 &&
+            count(Op::DEFINE_ACC) == 16 && !spec.reduction,
+        "a tile copies each chunk's operand tiles, the last chunk's cut to its steps");
+  // The verifier keeps every shared index inside its array, a BARRIER
+  // between an array's copies and its reads in both directions, and the
+  // descriptor true to the instructions.
+  auto nth = [](Linearizer &l, Op op, size_t skip, bool shared_store = false) {
+    for (auto &u : l.iops)
+      if (u->op == op && (!shared_store || u->src[0]->op == Op::DEFINE_SHARED) && skip-- == 0)
+        return u;
+    throw std::logic_error("the tile fixture has no such instruction");
+  };
+  // An instruction that does nothing, in place of one removed.
+  auto blank = [](const IOpPtr &u) {
+    u->op = Op::CONST;
+    u->dtype = Dtype::FLOAT;
+    u->arg = 0.0f;
+    u->src.clear();
+  };
+  // Handcrafted instructions go in before `before`, inside the stage.
+  auto make = [](Op op, Dtype dtype, std::vector<IOpPtr> src, int arg = 0) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = dtype;
+    u->src = std::move(src);
+    u->arg = arg;
+    return u;
+  };
+  auto insert = [](Linearizer &l, const IOpPtr &before, std::vector<IOpPtr> ops) {
+    l.iops.insert(std::find(l.iops.begin(), l.iops.end(), before), ops.begin(), ops.end());
+    l.stage_specs[0].instruction_end += ops.size();
+    for (size_t i = 0; i < l.iops.size(); i++) l.iops[i]->id = static_cast<int>(i);
+  };
+  auto binary = [&](Op op, const IOpPtr &x, const IOpPtr &y) { return make(op, Dtype::INT, {x, y}); };
+  // Puts a LOOP [0, 0) before the barrier between the copies and the steps,
+  // around it or closed before it.
+  auto zero_trip_loop = [&](Linearizer &l, bool around) {
+    auto zero = make(Op::CONST, Dtype::INT, {});
+    auto loop = make(Op::LOOP, Dtype::INT, {zero});
+    auto end = make(Op::ENDLOOP, Dtype::FLOAT, {loop});
+    const auto barrier = nth(l, Op::BARRIER, 0);
+    insert(l, barrier, {zero, loop});
+    insert(l, around ? *(std::find(l.iops.begin(), l.iops.end(), barrier) + 1) : barrier, {end});
+  };
+  // Rewrites the index of the last chunk's first dealt copy. Its loop f deals
+  // 320 elements, 64 rows of 5 steps, among 256 threads, and the copy stores
+  // element f at (f / 5) * 16 + f % 5. With the thread's low Local index in
+  // place of f in the last term, every value of f and of that index together
+  // would still cover the tile, but a thread only runs the f that end in its
+  // own index, so some elements are never stored.
+  auto dealt_index = [&](Linearizer &l, bool own) {
+    const IOpPtr f = l.stage_specs[0].dealt.at(0);
+    IOpPtr copy;
+    bool inside = false;
+    for (auto &u : l.iops) {
+      inside = inside || u == f;
+      if (inside && u->op == Op::STORE && u->src[0]->op == Op::DEFINE_SHARED) {
+        copy = u;
+        break;
+      }
+    }
+    auto c5 = make(Op::CONST, Dtype::INT, {}, 5), c16 = make(Op::CONST, Dtype::INT, {}, 16);
+    auto row = binary(Op::IDIV, f, c5), high = binary(Op::IMUL, row, c16);
+    auto low = binary(Op::IREM, own ? f : l.stage_specs[0].loops[2], c5);
+    auto index = binary(Op::IADD, high, low);
+    insert(l, copy, {c5, c16, row, high, low, index});
+    copy->src[1] = index;
+  };
+  {
+    Linearizer control;
+    control.linearize(plan, genType::CUDA);
+    zero_trip_loop(control, false);
+    validate_stages(control, "tile");
+    Linearizer digits;
+    digits.linearize(plan, genType::CUDA);
+    dealt_index(digits, true);
+    validate_stages(digits, "tile");
+    // An index that uses each sum twice is still checked in its own size:
+    // element 0, forty-five doublings of 0, is one the block stored.
+    Linearizer doubled;
+    doubled.linearize(plan, genType::CUDA);
+    IOpPtr load;
+    for (auto &u : doubled.iops)
+      if (u->op == Op::LOAD && u->src[0]->op == Op::DEFINE_SHARED) {
+        load = u;
+        break;
+      }
+    std::vector<IOpPtr> chain{make(Op::CONST, Dtype::INT, {})};
+    for (int k = 0; k < 45; k++) chain.push_back(binary(Op::IADD, chain.back(), chain.back()));
+    insert(doubled, load, chain);
+    load->src[1] = chain.back();
+    validate_stages(doubled, "tile");
+  }
+  // The same element as a chain of sums of 0: 1,000 of them are checked,
+  // 100,000 are more than the verifier follows.
+  auto long_index = [&](Linearizer &l, int length) {
+    IOpPtr load;
+    for (auto &u : l.iops)
+      if (u->op == Op::LOAD && u->src[0]->op == Op::DEFINE_SHARED) {
+        load = u;
+        break;
+      }
+    auto zero = make(Op::CONST, Dtype::INT, {});
+    std::vector<IOpPtr> chain{zero};
+    for (int k = 0; k < length; k++) chain.push_back(binary(Op::IADD, chain.back(), zero));
+    insert(l, load, chain);
+    load->src[1] = chain.back();
+  };
+  // A copy of element 0 inside a dealt loop and a loop within it, each of
+  // `trips` trips: its index is (f % 1) + (j % 1) and nine sums of 0, 16
+  // instructions that take trips * trips values.
+  auto nested_copy = [&](Linearizer &l, int trips) {
+    auto one = make(Op::CONST, Dtype::INT, {}, 1), zero = make(Op::CONST, Dtype::INT, {});
+    auto bound = make(Op::CONST, Dtype::INT, {}, trips);
+    auto f = make(Op::LOOP, Dtype::INT, {bound}), j = make(Op::LOOP, Dtype::INT, {bound});
+    std::vector<IOpPtr> ops{one, zero, bound, f, j, binary(Op::IREM, f, one), binary(Op::IREM, j, one)};
+    ops.push_back(binary(Op::IADD, ops[5], ops[6]));
+    for (int k = 0; k < 9; k++) ops.push_back(binary(Op::IADD, ops.back(), zero));
+    const IOpPtr index = ops.back();
+    auto value = make(Op::CONST, Dtype::FLOAT, {});
+    value->arg = 0.0f;
+    auto store = make(Op::STORE, Dtype::FLOAT, {nth(l, Op::DEFINE_SHARED, 0), index, value});
+    ops.insert(ops.end(), {value, store, make(Op::ENDLOOP, Dtype::FLOAT, {j}),
+                           make(Op::ENDLOOP, Dtype::FLOAT, {f})});
+    insert(l, nth(l, Op::BARRIER, 0), ops);
+    l.stage_specs[0].dealt.push_back(f);
+  };
+  {
+    Linearizer control;
+    control.linearize(plan, genType::CUDA);
+    long_index(control, 1000);
+    validate_stages(control, "tile");
+    Linearizer few;
+    few.linearize(plan, genType::CUDA);
+    nested_copy(few, 4);
+    validate_stages(few, "tile");
+  }
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> broken[] = {
+      {"a shared array one float short", [&](Linearizer &l) { nth(l, Op::DEFINE_SHARED, 0)->arg = 1023; }},
+      {"no barrier between the copies and the steps", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 0)); }},
+      {"no barrier before the next chunk's copies", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 1)); }},
+      {"a tile nobody copies", [&](Linearizer &l) {
+         for (size_t copies = 0; copies < 4; copies++) blank(nth(l, Op::STORE, 0, true));
+       }},
+      {"a tile copied in part", [&](Linearizer &l) { blank(nth(l, Op::STORE, 1, true)); }},
+      {"a barrier inside a loop without a trip", [&](Linearizer &l) { zero_trip_loop(l, true); }},
+      {"a chunk's steps dealt among the threads",
+       [](Linearizer &l) { l.stage_specs[0].dealt.push_back(l.stage_specs[0].shared_steps[0]); }},
+      {"a shared index that reads the loop over chunks", [&](Linearizer &l) {
+         for (auto &u : l.iops)
+           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 2 && u != l.stage_specs[0].loops[0]) {
+             nth(l, Op::STORE, 0, true)->src[1] = u;
+             return;
+           }
+         throw std::logic_error("the tile fixture has no loop over chunks");
+       }},
+      {"a shared index that reads a loop over blocks",
+       [&](Linearizer &l) { nth(l, Op::STORE, 0, true)->src[1] = l.stage_specs[0].loops[0]; }},
+      {"a dealt copy indexed by the thread that runs it", [&](Linearizer &l) { dealt_index(l, false); }},
+      {"a dealt loop that starts at 1", [](Linearizer &l) { l.stage_specs[0].dealt.at(0)->arg = 1; }},
+      {"a shared index of 100,000 instructions", [&](Linearizer &l) { long_index(l, 100000); }},
+      {"a shared index with 2^60 values", [&](Linearizer &l) { nested_copy(l, 1 << 30); }},
+      {"shared floats the descriptor does not count", [](Linearizer &l) { l.stage_specs[0].shared_floats = 0; }},
+      {"shared arrays in a stage without blocks", [](Linearizer &l) { l.stage_specs[0].local = 0; }},
+      {"more local loops than loops", [](Linearizer &l) { l.stage_specs[0].local = 4; }},
+      {"a barrier inside a dealt loop", [&](Linearizer &l) {
+         // The loop over chunks holds both barriers.
+         for (auto &u : l.iops)
+           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 2 && u != l.stage_specs[0].loops[0]) {
+             l.stage_specs[0].dealt.push_back(u);
+             return;
+           }
+         throw std::logic_error("the tile fixture has no loop over chunks");
+       }},
+      {"a stage loop among the dealt loops",
+       [](Linearizer &l) { l.stage_specs[0].dealt.push_back(l.stage_specs[0].loops[1]); }},
+  };
+  for (const auto &[name, mutate] : broken) {
+    Linearizer bad;
+    bad.linearize(plan, genType::CUDA);
+    validate_stages(bad, "tile");
+    mutate(bad);
+    rejects([&] { validate_stages(bad, "tile"); }, name);
+  }
+  // The bounds that keep the checks above cheap come first, on IR the kernel
+  // verifier accepts, so each is told by its own message: a descriptor that
+  // calls an inner loop Local, with a start above 0 or 4096 threads in all,
+  // and a shared array past 48 KiB.
+  struct Bound { const char *name, *message; Mutation mutate; };
+  auto call_local = [](Linearizer &l, const IOpPtr &loop) {
+    auto &spec = l.stage_specs[0];
+    spec.loops.push_back(loop);
+    spec.local++;
+    spec.iterations *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+  };
+  const Bound bounds[] = {
+      {"a Local loop that starts at 3", "Local loops must start at 0",
+       [&](Linearizer &l) {
+         l.stage_specs[0].shared_steps.at(1)->arg = 3;
+         call_local(l, l.stage_specs[0].shared_steps[1]);
+       }},
+      {"Local loops of 4096 threads", "Local loops must start at 0 and count at most 1024",
+       [&](Linearizer &l) { call_local(l, l.stage_specs[0].shared_steps.at(0)); }},
+      {"a shared array of 2^31 - 1 floats", "past 48 KiB",
+       [&](Linearizer &l) { nth(l, Op::DEFINE_SHARED, 1)->arg = std::numeric_limits<int>::max(); }},
+  };
+  for (const auto &b : bounds) {
+    Linearizer bad;
+    bad.linearize(plan, genType::CUDA);
+    b.mutate(bad);
+    validate_kernel(bad, "tile");
+    std::string message;
+    try {
+      validate_stages(bad, "tile");
+    } catch (const std::exception &e) {
+      message = e.what();
+    }
+    check(message.find(b.message) != std::string::npos,
+          std::string(b.name) + " is rejected by its bound: " + message);
+  }
+
+  struct Bad { const char *name; StageSchedule schedule; };
+  auto with = [&](S transforms) {
+    StageSchedule s;
+    s.transforms = std::move(transforms);
+    return s;
+  };
+  const Bad bad[] = {
+      {"a shared chunk without a block", with({{T::Share, 1, 16}})},
+      {"a block of 2048 threads", with({{T::Local, 0, 2048}})},
+      {"tiles above 48 KiB", shared_tile(stage, 4, 1024)},
+  };
+  for (const auto &b : bad) {
+    auto forced = plan;
+    forced.stages[0].schedule = b.schedule;
+    rejects([&] { generate_cuda(forced, "tile"); }, std::string("the CUDA renderer on ") + b.name);
+  }
+  // A block may be any run of the output that its operand digits divide: two
+  // rows of 128 columns here. Blocks of 16 that cross the ends of rows of 100
+  // leave a column the index algebra cannot fold into block digits.
+  auto rows = plan;
+  rows.stages[0].schedule = with({{T::Local, 0, 256}, {T::Share, 2, 16}});
+  check(generate_cuda(rows, "tile").launches.at(0).grid_x == 32, "a block of two rows");
+  auto crossing = plan_of(matmul(t({48, 40}), t({40, 100})), genType::CUDA);
+  crossing.stages.at(0).schedule = with({{T::Local, 0, 16}, {T::Share, 2, 16}});
+  rejects([&] { generate_cuda(crossing, "tile"); }, "the CUDA renderer on blocks that cross row ends");
+  crossing.stages[0].schedule = with({{T::Local, 0, 16}});
+  generate_cuda(crossing, "tile");
+  auto reduction = plan_of(sum(t({64, 40}), {1}), genType::CUDA);
+  reduction.stages.at(0).schedule = with({{T::Local, 0, 16}});
+  validate_plan(reduction, genType::CUDA);
+  reduction.stages[0].schedule = with({{T::Local, 0, 16}, {T::Share, 2, 16}});
+  rejects([&] { validate_plan(reduction, genType::CUDA); }, "a shared chunk of a sum");
+  // A tree's block is its partials' threads, so it takes no Local axes.
+  reduction.stages[0].schedule = with({{T::Local, 0, 16}, {T::Group, 2, 32}});
+  rejects([&] { validate_plan(reduction, genType::CUDA); }, "a tree with block-local axes");
+  rejects([&] { generate_cuda(reduction, "tile"); }, "the CUDA renderer on a tree with block-local axes");
+  stage.schedule = scalar;
+}
+
 // Each group or field away from a legal CUDA tree, and groups on other kinds.
 static void tree_tampering() {
   HostRandom rng(13);
@@ -2935,6 +3291,7 @@ int main(int argc, char **argv) {
       reduction_epilogues();
       row_fusion();
       tree_tampering();
+      shared_tile_plans();
       matmul_views();
       shared_views();
     }

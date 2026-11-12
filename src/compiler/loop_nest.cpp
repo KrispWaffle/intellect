@@ -1,4 +1,5 @@
 #include "compiler/loop_nest.hpp"
+#include <algorithm>
 #include <stdexcept>
 
 namespace {
@@ -10,6 +11,10 @@ const char *transform_name(TransformKind kind) {
     return "unroll";
   case TransformKind::Group:
     return "group";
+  case TransformKind::Local:
+    return "local";
+  case TransformKind::Share:
+    return "share";
   }
   throw std::invalid_argument("unknown loop transformation");
 }
@@ -28,6 +33,33 @@ void apply(LoopNest &nest, const Transform &t) {
   const auto at = nest.axes.begin() + t.axis;
   const Axis axis = *at;
   switch (t.kind) {
+  case TransformKind::Local: {
+    if (axis.kind != AxisKind::Loop)
+      reject("needs a loop axis over output positions");
+    if (t.axis == 0 && nest.tail)
+      reject("the first axis of a nest with a tail holds whole groups only");
+    if (t.amount < 2 || t.amount > axis.extent || axis.extent % t.amount)
+      reject("needs an amount of 2 or more that divides the axis's " +
+             std::to_string(axis.extent) + " positions");
+    if (std::max(nest.threads(), 1) > max_local_threads / t.amount)
+      reject("leaves more than " + std::to_string(max_local_threads) + " threads in a block");
+    const Axis inner{AxisKind::Local, axis.stride, t.amount};
+    if (t.amount == axis.extent) {
+      *at = inner;
+      return;
+    }
+    *at = {AxisKind::Loop, axis.stride * t.amount, axis.extent / t.amount};
+    nest.axes.insert(at + 1, inner);
+    return;
+  }
+  case TransformKind::Share:
+    if (axis.kind != AxisKind::Reduce || nest.partials() != 1 || nest.shared_steps())
+      reject("needs the reduce axis of a nest with no group or shared axis");
+    if (t.amount < 2 || t.amount > max_shared_steps)
+      reject("needs chunks of 2 to " + std::to_string(max_shared_steps) + " steps");
+    *at = {AxisKind::Reduce, t.amount, axis.extent / t.amount + (axis.extent % t.amount != 0)};
+    nest.axes.insert(at + 1, {AxisKind::Shared, 1, t.amount});
+    return;
   case TransformKind::Split:
   case TransformKind::Unroll: {
     const bool unroll = t.kind == TransformKind::Unroll;
@@ -60,8 +92,8 @@ void apply(LoopNest &nest, const Transform &t) {
     return;
   }
   case TransformKind::Group:
-    if (axis.kind != AxisKind::Reduce)
-      reject("needs the reduce axis");
+    if (axis.kind != AxisKind::Reduce || nest.shared_steps())
+      reject("needs the reduce axis of a nest with no shared axis");
     if (nest.groups().size() == static_cast<size_t>(max_group_axes))
       reject("the nest has " + std::to_string(max_group_axes) + " group axes already");
     if (t.amount < 2 || t.amount > max_group || (t.amount & (t.amount - 1)))
@@ -89,6 +121,21 @@ int LoopNest::partials() const {
     if (axis.kind == AxisKind::Group)
       count *= axis.extent;
   return count;
+}
+
+int LoopNest::threads() const {
+  int count = 0;
+  for (const Axis &axis : axes)
+    if (axis.kind == AxisKind::Local)
+      count = std::max(count, 1) * axis.extent;
+  return count;
+}
+
+int LoopNest::shared_steps() const {
+  for (const Axis &axis : axes)
+    if (axis.kind == AxisKind::Shared)
+      return axis.extent;
+  return 0;
 }
 
 std::vector<int> LoopNest::groups() const {

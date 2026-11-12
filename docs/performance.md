@@ -200,9 +200,11 @@ kind:
 | Axis | Runs |
 |---|---|
 | `Loop` | output positions, one iteration each: CPU loops, or one CUDA thread or WebGPU invocation each |
+| `Local` | output positions that are the threads of one CUDA block; see [blocks and shared tiles](#blocks-and-shared-tiles) |
 | `Unroll` | output positions side by side in one iteration (lanes), each in its own accumulator, which adds its terms in the scalar order |
 | `Reduce` | steps in order, each output in one accumulator |
 | `Group` | steps dealt across partials, which fold after the loop; see [groups](#groups) |
+| `Shared` | the steps of one chunk, whose operand tiles a block first copies to shared memory |
 
 A stage starts with one `Loop` axis over its whole output and, with a matmul
 or reduction, one `Reduce` axis over its steps. `StageSchedule::transforms`
@@ -215,6 +217,8 @@ axes an earlier one added:
 | `{TransformKind::Split, axis, n}` | Cuts a `Loop` axis in two: an inner axis of `n` positions and an outer one of the rest. On its own it changes nothing the stage computes; it gives a later transformation its axis. `n` divides the axis and is less than it. |
 | `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. Applied to the untransformed axis over the whole output, as in `{Unroll, 0, n}` alone, `n` need not divide: the stage then runs whole groups of `n` lanes and one last iteration, its tail, with a lane for each output left over. |
 | `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partials, a power of two from 2 to 1024. Applied again, it deals those groups in turn, up to three times; each [backend](#groups) takes its own sizes. |
+| `{TransformKind::Local, axis, n}` | Turns the inner `n` positions of a `Loop` axis into a `Local` axis. `n` divides the axis; a nest's `Local` axes multiply to at most 1024 threads. |
+| `{TransformKind::Share, axis, n}` | Cuts the `Reduce` axis into chunks of `n` steps, 2 to 1024, the last of them short when `n` does not divide the steps, and a `Shared` axis. |
 
 The linearizer lowers lanes, splits and a CPU's groups from the nest, so the
 renderers need nothing new for them: a GPU renderer only maps the nest's loops
@@ -231,6 +235,8 @@ common cases:
 - `group_sum(stage, partials = 8)` returns it plus one `Group` of its
   reduction, and `tree_reduction_schedule(threads, blocks)` the groups of a
   [CUDA tree](#cuda-tree-reductions).
+- `shared_tile(stage, lanes, steps = 16)` returns a CUDA matmul's
+  [tile](#blocks-and-shared-tiles).
 
 ```cpp
 auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
@@ -249,6 +255,8 @@ auto code = generate_c(generated.plan, generated.kernel_name);
   empty output or domain;
 - partials on a matmul or together with lanes, and groups of other sizes than
   the [backend takes](#groups);
+- `Local` axes or a shared chunk off CUDA, and a shared chunk on anything but
+  a matmul stage with `Local` axes;
 - a tail on CUDA or WebGPU, where every thread or invocation runs the same
   iteration.
 
@@ -289,6 +297,97 @@ and `group(1,128)` a WebGPU workgroup of 128. Each GPU thread runs the scalar
 reduction over its own steps: the linearizer emits that loop once and names it
 in the stage's descriptor (`StageDescriptor::reduction`), and the renderer
 starts each thread at its partial's first step and strides by P.
+
+### Blocks and shared tiles
+
+Without a `Local` axis a CUDA stage runs one thread per iteration, in blocks
+of 256 in the order of its nest. `Local` axes say which iterations share a
+block: together they count a block's threads, and the `Loop` axes count the
+blocks. On a `[M, N]` output, `split(0,N)+local(0,16)+local(2,16)` makes each
+block the 16 by 16 outputs of one tile. The linearizer then emits the program
+of one thread (`StageDescriptor::local`), whose block index has the digits of
+the `Loop` axes and whose index in the block those of the `Local` axes.
+
+`Share` on such a stage's matmul runs K in chunks. For each operand, what a
+block reads in one chunk is a tile: its coordinates are the block's `Local`
+digits and lanes that the operand's index depends on, and the step in the
+chunk, ordered as the operand orders them, so a tile's neighbors are the
+operand's. Before a chunk, the block's threads deal the tile's elements among
+themselves, each copying its share from the operand into the block's shared
+memory, and after a barrier every thread reads its terms there. An element a
+block needs many times is so loaded once. The copies, the barriers and the
+shared arrays are instructions of the stage (`DEFINE_SHARED`, `BARRIER`, a
+dealt loop), which the IR verifier checks and the renderer writes out as they
+are. Every output still adds its products in ascending K, so a shared tile
+matches `Baseline` bit for bit.
+
+`shared_tile(stage, lanes, steps)` writes the tiles the handwritten kernels
+implement: `Local` digits of 16 rows and 16 columns, `lanes` lanes 16 apart
+above each, and chunks of `steps`. With 1 lane it is the
+[16x16x16 tile](#strict-tiled-matmul), with 4 the 64x64 register tile:
+
+```cpp
+auto generated = generate(matmul(a, b), {genType::CUDA}); // [1024, 1024] outputs
+auto &stage = generated.plan.stages.at(0);
+stage.schedule = shared_tile(stage, 4);
+// split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)
+auto code = generate_cuda(generated.plan, generated.kernel_name);
+```
+
+M and N must be multiples of 16 times the lanes, and each block's tiles must
+fit 48 KiB of shared memory. A block need not be a tile: any run of the output
+that its operands' axes divide will do, such as two whole rows. No mode picks
+these schedules yet; `Default` keeps the handwritten tiles, which also cover
+other shapes and operands read through a transposed view.
+
+Where a thread's share of a tile is a whole number of elements, the copy is
+that thread's own few instructions; otherwise the block's threads deal the
+elements in a loop. The renderer unrolls that loop and a chunk's steps. Both
+choices are measured on the 64x64 register tile of a 1024x1024x1024 matmul,
+where the handwritten tile takes 0.273 ms (`ablation.sh` in the directory
+below; ms):
+
+| Copies | Steps as a loop | Steps unrolled |
+|---|---:|---:|
+| dealt in a plain loop | 0.313 | |
+| dealt in an unrolled loop | 0.288 | 0.252 |
+| the thread's own instructions | 0.267 | 0.228 |
+
+#### Shared tiles against the handwritten tiles
+
+Measured on an RTX 5070 (CUDA 12.8), GPU events, medians of 7 samples with the
+variant order rotating, the output of every call compared bit for bit with the
+scalar stage's. Two passes over 291 shapes agree within 2.4%. A recipe is
+legal where 16 times its lanes divides M and N. Ratios are the recipe's time
+over the handwritten tile's:
+
+| Recipe against tile | Shapes | Median | Range | More than 2% slower |
+|---|---:|---:|---|---:|
+| `shared_tile(stage, 1)` against 16x16x16 | 231 | 1.00 | 0.86 to 1.03 | 3 |
+| the same, where `Default` picks that tile | 4 | 0.98 | 0.97 to 0.99 | 0 |
+| `shared_tile(stage, 4)` against 64x64x16 | 163 | 0.83 | 0.76 to 0.97 | 0 |
+| the same, where `Default` picks that tile | 113 | 0.84 | 0.77 to 0.96 | 0 |
+
+The three slower shapes are batches of 4 64x64x64 matmuls, at 0.0019 ms, each
+3% slower. Times in ms, the means of the two passes:
+
+| Matmul | Scalar | 16x16 tile | 64x64 tile | Recipe, 1 lane | Recipe, 4 lanes |
+|---|---:|---:|---:|---:|---:|
+| 512x512x512 | 0.1493 | 0.1021 | 0.0506 | 0.1019 | 0.0420 |
+| 1024x1024x1024 | 1.195 | 0.7730 | 0.2751 | 0.7727 | 0.2294 |
+| 2048x2048x2048 | 9.561 | 6.115 | 1.954 | 6.109 | 1.638 |
+| 4096x64x4096 | 1.120 | 0.7752 | 0.2456 | 0.7768 | 0.2121 |
+| attention, 12x512x64x512 | 0.1912 | 0.1466 | 0.0474 | 0.1470 | 0.0412 |
+| attention, 12x512x512x64 | 0.1886 | 0.1473 | 0.0506 | 0.1471 | 0.0441 |
+
+So the 4-lane recipe beats the register tile on every shape it covers, and
+the 1-lane recipe runs within 3% of the 16x16 tile, faster on some shapes and
+slower on others. The templates stay until a recipe also covers what they
+cover and the recipes do not: M or N that 16 times the lanes does not divide, where the templates mask
+the rows and columns past the edge, and operands read in place through a
+transposed view, whose tile the template stores so that its threads do not
+meet on one shared-memory bank. The program and both passes are in
+[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles).
 
 ## Matmul epilogues
 
@@ -676,9 +775,9 @@ picks by more than 5%, the 64x64 tile was faster than the block: a 2D
 4096x64x4096 matmul took 1.123 ms scalar, 0.272 with 16x4 blocks and 0.247
 tiled, and the other six, batches of 128x32x128, 128x64x128, 256x32x256 and
 300x17x300, take 0.0030 to 0.0062 ms tiled. Those are tile thresholds to move,
-not cases for a block. So no mode gives a matmul a register block, the tiles
-stay, and reproducing them needs a transformation that stages operands in
-shared memory, which does not exist yet.
+not cases for a block. So no mode gives a matmul a register block without
+shared memory. [Shared tiles](#blocks-and-shared-tiles) add the transformation
+that stages operands there, and with it the recipes match the tiles.
 
 ## Strict tiled matmul
 

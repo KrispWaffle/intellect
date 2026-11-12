@@ -32,6 +32,11 @@ enum class Op {
   IREM,
   READ_ACC,
   WRITE_ACC,
+  // Kernel IR of a GPU stage only. DEFINE_SHARED is an array of arg floats
+  // that the threads of one block share, which LOAD and STORE index like a
+  // global. BARRIER waits until every thread of the block has reached it.
+  DEFINE_SHARED,
+  BARRIER,
   MINIMUM,
   MAXIMUM,
   EXP,
