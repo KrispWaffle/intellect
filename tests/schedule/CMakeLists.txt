@@ -28,7 +28,8 @@ intellect_add_test(schedule.search.native TIMEOUT 600 LABELS schedule jit
 if(INTELLECT_ENABLE_CUDA)
     # Exclusive: the search must find the tile faster than the scalar matmul.
     intellect_add_cuda_test(schedule.search.cuda intellect_schedule_search_tests GPU_EXCLUSIVE
-        ARGS --cuda TIMEOUT 600 LABELS schedule cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+        ARGS --cuda --work-root "${search_work}/cuda" TIMEOUT 600 LABELS schedule cuda
+        PROPERTIES FIXTURES_REQUIRED cuda_driver)
 endif()
 
 intellect_add_test_program(intellect_compiler_structure_tests SOURCES compiler_structure_tests.cpp)

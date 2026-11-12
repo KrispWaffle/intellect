@@ -549,7 +549,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   set_cpu_threads(0);
 }
 
-int cuda(bool required) {
+int cuda(bool required, const fs::path &work_root) {
   const auto available = CudaJitKernel::availability();
   if (!available.available) {
     std::cout << available.reason << '\n';
@@ -563,8 +563,7 @@ int cuda(bool required) {
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(kernel, {}, "CUDA");
-  end_to_end(kernel, {}, fs::temp_directory_path() / "intellect-schedule-search-cuda-test",
-             ScheduleKind::CudaMatmul, "CUDA", run);
+  end_to_end(kernel, {}, work_root / "schedule-cache", ScheduleKind::CudaMatmul, "CUDA", run);
   return 0;
 }
 } // namespace
@@ -585,7 +584,8 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown argument: " + arg);
     }
     if (cuda_mode) {
-      if (const int result = cuda(required))
+      check(!cc.work_root.empty(), "CUDA mode requires --work-root");
+      if (const int result = cuda(required, cc.work_root))
         return result;
     } else if (native_mode) {
       check(!cc.compiler.empty() && !cc.work_root.empty(), "native mode requires --cc and --work-root");
