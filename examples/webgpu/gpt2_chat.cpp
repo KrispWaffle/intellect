@@ -23,26 +23,6 @@
 #include <chrono>
 #include <cstdio>
 #include <iostream>
-#include <random>
-
-namespace
-{
-  int sample(const std::vector<float> &logits, float temperature, int top_k, std::mt19937 &rng)
-  {
-    std::vector<int> order(logits.size());
-    std::iota(order.begin(), order.end(), 0);
-    const int k = std::clamp(top_k, 1, int(logits.size()));
-    std::partial_sort(order.begin(), order.begin() + k, order.end(),
-                      [&](int a, int b) { return logits[a] > logits[b]; });
-    if (temperature <= 0)
-      return order[0];
-    std::vector<double> weights(k);
-    for (int i = 0; i < k; ++i)
-      weights[i] = std::exp((double(logits[order[i]]) - logits[order[0]]) / temperature);
-    std::discrete_distribution<int> pick(weights.begin(), weights.end());
-    return order[pick(rng)];
-  }
-} // namespace
 
 int main(int argc, char **argv)
 {
@@ -148,7 +128,7 @@ int main(int argc, char **argv)
         std::fill(values.begin(), values.end(), 0.0f);
         std::transform(transcript.begin(), transcript.end(), values.begin(), [](int id) { return float(id); });
         last->values()[0] = float(transcript.size() - 1);
-        const int next = sample(kernel.run(), temperature, top_k, rng);
+        const int next = gpt2::sample(kernel.run(), temperature, top_k, rng);
         const std::string text = tokenizer.decode(next);
         if (next == end_of_text || text.find('\n') != std::string::npos)
           break;

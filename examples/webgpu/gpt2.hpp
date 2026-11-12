@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -194,6 +195,24 @@ namespace gpt2
       return cache[piece] = ids;
     }
   };
+
+  // One of the top_k most likely tokens, drawn with weights exp(logit / temperature);
+  // the most likely one when temperature is 0.
+  inline int sample(const std::vector<float> &logits, float temperature, int top_k, std::mt19937 &rng)
+  {
+    std::vector<int> order(logits.size());
+    std::iota(order.begin(), order.end(), 0);
+    const int k = std::clamp(top_k, 1, int(logits.size()));
+    std::partial_sort(order.begin(), order.begin() + k, order.end(),
+                      [&](int a, int b) { return logits[a] > logits[b]; });
+    if (temperature <= 0)
+      return order[0];
+    std::vector<double> weights(k);
+    for (int i = 0; i < k; ++i)
+      weights[i] = std::exp((double(logits[order[i]]) - logits[order[0]]) / temperature);
+    std::discrete_distribution<int> pick(weights.begin(), weights.end());
+    return order[pick(rng)];
+  }
 
   inline T weight(const nn::StateDict &state, const std::string &name)
   {

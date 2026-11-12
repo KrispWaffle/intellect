@@ -279,6 +279,35 @@ without asking.
 holds the chat page `gpt2_chat.cpp` exports: a Web Worker runs the tokenizer,
 the model, and sampling, and the page streams each token as it arrives.
 
+## SmolLM2 chat
+
+GPT-2 only continues text.
+[smollm_chat.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm_chat.cpp)
+chats with a model trained to follow instructions,
+[SmolLM2-360M-Instruct](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct)
+(`config.json`, `model.safetensors`, `vocab.json`, and `merges.txt`; the
+other SmolLM2 instruct sizes load too):
+
+```sh
+intellect examples/webgpu/smollm_chat.cpp path/to/SmolLM2-360M-Instruct
+intellect export examples/webgpu/smollm_chat.cpp path/to/SmolLM2-360M-Instruct -o examples/webgpu/out/smollm-chat
+```
+
+SmolLM2 is a Llama model, and the example composes its RMSNorm, rotary
+positions, grouped-query attention, and SwiGLU from intellect's operations.
+Each message becomes a turn in SmolLM2's chat template. Like `gpt2_chat`, it
+compiles one forward pass over a fixed context, 512 tokens by default, and runs
+it again for every token. When a conversation outgrows the context, its oldest
+turns are dropped and the system prompt stays. Its tokenizer is GPT-2's, except
+that every digit is its own piece. The terminal program and the page in
+[smollm_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/smollm_chat)
+share `gpt2_chat`'s tokenizer.
+
+On an RTX 5070 with Vulkan on Linux, the terminal program and the page in
+headless Chrome both stream about 11 tokens/s. The page downloads 724 MB of
+float16 weights. With `--temperature 0`, an 80-token reply matched a float32
+NumPy port of Hugging Face's Llama token for token.
+
 ## Stable Diffusion
 
 [stable_diffusion.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/stable_diffusion.cpp)
