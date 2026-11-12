@@ -97,8 +97,6 @@ int main(int argc, char **argv)
       throw std::runtime_error("vocab.json and model.safetensors disagree on the vocabulary size");
 
     CompileOptions options{device};
-    options.graph = GraphCompileOptions{};
-    options.graph->schedule = ScheduleMode::Default;
     const char *target = device.kind() == Device::Kind::CUDA     ? "CUDA"
                          : device.kind() == Device::Kind::WebGPU ? "WebGPU"
                                                                  : "the CPU";

@@ -146,7 +146,7 @@ def main():
                     cpu_rows.extend(dict(backend=backend, size=size, threads=threads,
                                          sample=i, gflops=value) for i, value in enumerate(rates))
                     summary.append(dict(backend=backend, case=f"matmul-{size}x{size}x{size}",
-                                        threads=threads, schedule="baseline", order="cpu",
+                                        threads=threads, schedule="default", order="cpu",
                                         end_to_end_gflops=statistics.median(rates), gpu_gflops="",
                                         wall_ms="", gpu_ms=""))
                     write_csv(out / "cpu-samples.csv", cpu_rows)

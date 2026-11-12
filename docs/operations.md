@@ -123,7 +123,7 @@ an empty domain. Empty axes remain identity operations. Min/max start with the
 first element, propagate NaNs, and select the right operand on ties, including
 signed zeros. Operations with zero-element outputs do not read or write any buffers.
 
-Under the `Default` and `Fast` schedules, C and LLVM kernels split a sum or
+Under `Default`, the default schedule, and `Fast`, C and LLVM kernels split a sum or
 mean of 32 or more terms over a run of trailing axes, such as a row, into 8
 partial sums, which the native compiler can keep
 in vector registers. Numbering the terms in the row-major order above, term `r`

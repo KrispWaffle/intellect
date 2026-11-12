@@ -552,9 +552,7 @@ int main(int argc, char **argv)
         throw std::runtime_error(usage);
       using Inputs = std::vector<std::pair<std::string, std::shared_ptr<const Tensor>>>;
       auto save = [&](const T &expression, const char *name, const Inputs &inputs) {
-        GenerateOptions options{genType::WGSL, name};
-        options.schedule = ScheduleMode::Default;
-        export_webgpu(generate(expression, options), out, inputs);
+        export_webgpu(generate(expression, {genType::WGSL, name}), out, inputs);
         std::printf("exported %s\n", name);
       };
       // One model at a time, so only one set of float32 weights is in memory.
@@ -586,10 +584,8 @@ int main(int argc, char **argv)
       throw std::runtime_error(usage);
 
     auto compile = [&](const T &expression, const char *name) {
-      GenerateOptions options{default_backend(device), name};
-      options.schedule = ScheduleMode::Default;
       auto start = std::chrono::steady_clock::now();
-      auto generated = generate(expression, options);
+      auto generated = generate(expression, {default_backend(device), name});
       std::printf("generated %s: %zu stages in %.1f s\n", name, generated.plan.stages.size(), seconds_since(start));
       start = std::chrono::steady_clock::now();
       auto kernel = Kernel::compile(std::move(generated), device);

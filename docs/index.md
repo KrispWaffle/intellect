@@ -53,7 +53,7 @@ publish this site with Zensical.
 
 Inputs are contiguous float32 arrays with shapes fixed when you construct the
 graph. Dynamic shapes, arbitrary strides, and multi-output kernels are not
-supported. CPU execution, the C backend, and `ScheduleMode::Baseline` are the
+supported. CPU execution, the C backend, and `ScheduleMode::Default` are the
 defaults. CUDA execution is explicit and needs an enabled runtime; CUDA source
 generation works without a toolkit or GPU.
 

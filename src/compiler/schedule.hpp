@@ -207,7 +207,7 @@ struct CudaScatterChunks {
 CudaScatterChunks cuda_scatter_chunks(const IOp &scatter);
 
 KernelPlan plan_stages(const IOpPtr &root, genType backend,
-                       ScheduleMode mode = ScheduleMode::Baseline);
+                       ScheduleMode mode = ScheduleMode::Default);
 void validate_plan(const KernelPlan &plan, genType backend);
 std::string schedule_name(ScheduleKind kind);
 std::string pretty_print_plan(const KernelPlan &plan);

@@ -14,7 +14,7 @@ struct GenerateOptions {
   std::string kernel_name = "kernel";
   bool optimize = true;
   X86ABI x86_abi = native_x86_abi; // used by genType::ASM only
-  ScheduleMode schedule = ScheduleMode::Baseline;
+  ScheduleMode schedule = ScheduleMode::Default;
 };
 
 struct BufferBinding {

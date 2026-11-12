@@ -260,9 +260,11 @@ void graph_options() {
     same_generated(k.generated(), generate(fused, policy), label + " Default schedule");
     equal_bits(k.run(), fused_ref, label + " Default run");
 
+    auto optimized = gen(backend); optimized.schedule = ScheduleMode::Default;
     o = native(backend);
     k = Kernel::compile(fused, o);
-    same_generated(k.generated(), generate(fused, baseline), label + " Baseline default");
+    same_generated(k.generated(), generate(fused, optimized), label + " Default is the default schedule");
+    same_generated(generate(fused, gen(backend)), generate(fused, optimized), label + " generate defaults to Default");
   }
   auto foreign = native_x86_abi == X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
   auto o = native(Backend::ASM);

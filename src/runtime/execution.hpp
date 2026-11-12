@@ -41,7 +41,7 @@ struct GraphCompileOptions {
   std::string kernel_name = "kernel";
   bool optimize = true;
   X86ABI x86_abi = native_x86_abi;
-  ScheduleMode schedule = ScheduleMode::Baseline;
+  ScheduleMode schedule = ScheduleMode::Default;
 };
 
 // No ordinal here: CompileOptions::device is the only device selector.
