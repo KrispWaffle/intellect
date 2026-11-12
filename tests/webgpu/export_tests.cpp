@@ -141,6 +141,52 @@ int main() {
       if (b.input == weights) b.input = std::make_shared<Tensor>(Op::ARRAY, weights->shape);
     rejects<std::invalid_argument>([&] { export_webgpu(unbacked, dir); }, "a weight without storage");
     fs::remove_all(dir);
+
+    // A program with state: w is read and updated, m starts at zero, and s
+    // keeps its value, so it has no new value to copy. x is set per run.
+    auto w = tensor({3}, {1, 2, 3}), m = zeros({3}), s = tensor({2}, {4, 5}), x = zeros({3});
+    auto total = sum(w * x) + sum(m) + sum(s);
+    export_webgpu("stateful", total, {{w, w - x * tensor(0.5f)}, {m, m + w}, {s, s}}, dir, {{"x", x}});
+    const auto program = json::parse(read(dir / "stateful.json"));
+    check(member(program, "kernel").text == "stateful", "program name");
+    const auto &pbuffers = member(program, "buffers").items;
+    auto role = [&](double buffer) { return member(pbuffers.at(static_cast<size_t>(buffer)), "role").text; };
+    const auto &state = member(program, "state").items;
+    check(state.size() == 2, "a state entry for each tensor whose new value differs");
+    for (const auto &entry : state) {
+      check(role(member(entry, "buffer").number) == "input", "a state lives in an input buffer");
+      check(role(member(entry, "next").number) == "state", "its new value has a buffer of its own");
+      check(member(entry, "buffer").number != member(entry, "next").number, "state and new value differ");
+      check(member(entry, "shape").items.size() == 1 && member(entry, "shape").items[0].number == 3, "state shape");
+    }
+    check(role(member(member(program, "output"), "buffer").number) == "output", "program output buffer");
+    check(role(member(member(member(program, "inputs"), "x"), "buffer").number) == "input", "x is set per run");
+    const auto ptensors = parse_safetensors(read(dir / "stateful.safetensors"));
+    std::vector<std::vector<float>> stored;
+    for (const auto &b : pbuffers)
+      if (const auto *weight = b.find("weight")) stored.push_back(ptensors.values(weight->text));
+    check(stored.size() == 2, "w and s are weights; m is all zero and x is set per run, so neither is");
+    check(std::find(stored.begin(), stored.end(), std::vector<float>{1, 2, 3}) != stored.end() &&
+              std::find(stored.begin(), stored.end(), std::vector<float>{4, 5}) != stored.end(),
+          "weights hold the state's current values");
+    for (const auto &launch : member(program, "launches").items)
+      for (const auto &b : member(launch, "buffers").items) check(b.number < pbuffers.size(), "program launch buffer exists");
+    // A new value that is another tensor, or another state's new value,
+    // gets a copy, so each state's new value has a buffer of its own.
+    auto a = tensor({2}, {1, 2}), b = tensor({2}, {3, 4});
+    export_webgpu("swapped", sum(a), {{a, b}, {b, a}}, dir);
+    const auto swapped = json::parse(read(dir / "swapped.json"));
+    const auto &sbuffers = member(swapped, "buffers").items;
+    const auto &sstate = member(swapped, "state").items;
+    check(sstate.size() == 2 && member(sstate[0], "next").number != member(sstate[1], "next").number &&
+              member(sbuffers[static_cast<size_t>(member(sstate[0], "next").number)], "role").text == "state",
+          "swapped tensors copy their new values");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, sum(w)}}, dir); }, "a new value of another shape");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w, w}, {w, w}}, dir); }, "a state listed twice");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {{w * w, w}}, dir); }, "a lazy state");
+    rejects<std::invalid_argument>([&] { export_webgpu("bad", total, {}, dir, {{"y", zeros({3})}}); },
+                                   "a runtime input outside the program");
+    fs::remove_all(dir);
     std::cout << "webgpu export tests passed: " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {

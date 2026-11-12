@@ -22,14 +22,14 @@
 // tokens (default 512) on the device, so each token runs once: the prompt one
 // token at a time, then each reply token as it is sampled. With --no-cache it
 // instead compiles one pass over the whole context and runs it again for every
-// token, as the browser page does. When a conversation outgrows the context,
+// token. When a conversation outgrows the context,
 // its oldest turns are dropped and the system prompt stays, and the turns
 // after it run again; a reply stops early when the system prompt, the message,
 // and the reply alone fill it. Without a device flag it uses WebGPU when Dawn
 // loads, else CUDA when available, else the CPU.
 //
 // `intellect export examples/webgpu/smollm_chat.cpp MODEL_DIR -o examples/webgpu/out/smollm-chat`
-// writes the whole-context forward pass for the browser instead, with the chat page in
+// writes the cached step for the browser instead, with the chat page in
 // examples/webgpu/smollm_chat/; serve the folder (python -m http.server) and
 // open it.
 #include "smollm.hpp"
@@ -103,10 +103,15 @@ int main(int argc, char **argv)
     const smollm::Model model(weights, smollm::read_config(dir), context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {
-      auto tokens = zeros({context});
-      auto last = zeros({1});
-      export_webgpu(generate(model.logits(tokens, last), {genType::WGSL, "smollm"}), out,
-                    {{"tokens", tokens}, {"last", last}});
+      // The page decodes with the cache too: one token per run, the caches
+      // kept on the GPU between runs.
+      auto token = zeros({1}), position = zeros({1});
+      const auto caches = model.caches();
+      const auto step = model.step(token, position, caches);
+      WebGpuState state;
+      for (size_t i = 0; i < caches.size(); ++i)
+        state.emplace_back(caches[i], step[1 + i]);
+      export_webgpu("smollm", step[0], state, out, {{"token", token}, {"position", position}});
       namespace fs = std::filesystem;
       const auto examples = fs::path(__FILE__).parent_path();
       for (const auto &page : fs::directory_iterator(examples / "smollm_chat"))
