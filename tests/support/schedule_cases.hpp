@@ -690,11 +690,11 @@ inline int cuda_tile_of(const StagePlan &stage) {
   }
   return 0;
 }
-// Default writes a tile as transformations where the tile divides M and N of
-// a matmul that reads no transposed view, and keeps the handwritten kernel
-// elsewhere. Written out from that rule, so tests compare two answers.
-inline bool tile_is_recipe(int m, int n, int tile, bool transposed) {
-  return !transposed && m % tile == 0 && n % tile == 0;
+// Default writes a tile as transformations where the tile divides M and N,
+// and keeps the handwritten kernel elsewhere. Written out from that rule, so
+// tests compare two answers.
+inline bool tile_is_recipe(int m, int n, int tile) {
+  return m % tile == 0 && n % tile == 0;
 }
 
 // An output block: width neighbors of the flat output side by side, written

@@ -2,7 +2,8 @@
 // the 64x64 register tile of a 1024x1024x1024 matmul against the handwritten
 // tile (#93 step 3). Without an argument it times shared_tile(stage, 4) as
 // generated; with a file it runs that CUDA source with the same launches;
-// --print writes the generated source. GPU-event medians of 9 samples of 20
+// --print writes the generated source. A first argument --transposed makes
+// the matmul read its right operand in place through transpose. GPU-event medians of 9 samples of 20
 // calls, the two kernels alternating, the output of every call compared
 // bitwise with the handwritten tile's on the other of two input sets than the
 // call before. ablation.sh derives the variants and holds the GPU lock.
@@ -18,12 +19,17 @@
 
 int main(int argc, char **argv) {
   const int size = 1024;
-  const std::string argument = argc > 1 ? argv[1] : "";
+  const bool transposed = argc > 1 && std::string(argv[1]) == "--transposed";
+  const std::string argument = argc > 1 + transposed ? argv[1 + transposed] : "";
   nn::manual_seed(42);
   auto a = nn::uniform({size, size}, -1.0f, 1.0f), b = nn::uniform({size, size}, -1.0f, 1.0f);
   GenerateOptions options{genType::CUDA};
   options.schedule = ScheduleMode::Baseline;
-  const GeneratedKernel scalar = generate(matmul(a, b), options);
+  // Default reads the view in place; Baseline would copy it first.
+  if (transposed) options.schedule = ScheduleMode::Default;
+  GeneratedKernel scalar = generate(matmul(a, transposed ? transpose(b) : b), options);
+  if (scalar.plan.stages.size() != 1) { std::cerr << "the plan is not one matmul stage\n"; return 1; }
+  scalar.plan.stages[0].schedule = {};
   auto render = [&](const StageSchedule &schedule) {
     GeneratedKernel g = scalar;
     g.plan.stages.at(0).schedule = schedule;

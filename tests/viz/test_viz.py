@@ -230,7 +230,7 @@ def main():
         if template:
             stages = next(s for s in template[0]["steps"] if s["kind"] == "schedule")["stages"]
             check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [64, 64, 16] for s in stages),
-                  "a transposed view keeps the handwritten tile")
+                  "outputs that are no whole tiles keep the handwritten tile")
         check(note(cuda) == "", "a tile of transformations is the program the renderer writes out")
         check(note(wgsl) == "", "a stage with lanes is the program the renderer consumes")
 

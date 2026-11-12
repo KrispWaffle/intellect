@@ -119,11 +119,11 @@ int main(int argc, char **argv) {
       generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
     }
     {
-      // A matmul that reads a transposed view in place keeps the handwritten tile.
+      // 520x517 outputs are no whole tiles, so this matmul keeps the handwritten tile.
       viz::Scope scope("cuda template");
       GenerateOptions options;
       options.backend = genType::CUDA;
-      generate(matmul(nn::rand({512, 512}), transpose(nn::rand({512, 512}))), options);
+      generate(matmul(nn::rand({520, 500}), nn::rand({500, 517})), options);
     }
     {
       // Fast gives a CUDA row sum a tree: groups whose fold only the renderer writes.

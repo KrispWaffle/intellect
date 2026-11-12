@@ -337,9 +337,8 @@ auto code = generate_cuda(generated.plan, generated.kernel_name);
 M and N must be multiples of 16 times the lanes, and each block's tiles must
 fit 48 KiB of shared memory. A block need not be a tile: any run of the output
 that its operands' axes divide will do, such as two whole rows. `Default` and
-`Fast` write a matmul's tile this way where the tile divides M and N and the
-matmul reads no transposed view, and keep the
-[handwritten tile](#strict-tiled-matmul) elsewhere.
+`Fast` write a matmul's tile this way where the tile divides M and N, and keep
+the [handwritten tile](#strict-tiled-matmul) elsewhere.
 
 Where a thread's share of a tile is a whole number of elements, the copy is
 that thread's own few instructions; otherwise the block's threads deal the
@@ -383,29 +382,53 @@ The three slower shapes are batches of 4 64x64x64 matmuls, at 0.0019 ms, each
 
 So the 4-lane recipe beats the register tile on every shape it covers, and
 the 1-lane recipe runs within 3% of the 16x16 tile, faster on some shapes and
-slower on others. `Default` therefore writes a tile as transformations
-wherever the recipe covers it. Before and after that change, on the same
-machine and method (`default_tiles.cpp`; ms, the means of two passes that
-agree within 0.4%):
+slower on others.
+
+The same sweep with one operand read in place through a transposed view
+(`--view right` or `left`; a batch through `permute`), over the 146 shapes
+whose view `Default` reads in place, two passes within 0.8%:
+
+| Transposed operand | Recipe against tile | Shapes | Median | Range | More than 2% slower |
+|---|---|---:|---:|---|---:|
+| right, as in attention's `QK^T` | 1 lane against 16x16x16 | 134 | 1.00 | 0.97 to 1.02 | 2 |
+| right | 4 lanes against 64x64x16 | 119 | 0.84 | 0.66 to 0.92 | 0 |
+| left | 1 lane against 16x16x16 | 134 | 1.00 | 0.95 to 1.03 | 1 |
+| left | 4 lanes against 64x64x16 | 119 | 0.97 | 0.75 to 0.99 | 0 |
+
+A transposed right operand is where the tile's storage order matters. Its
+columns lie K floats apart, and stored in the operand's order the threads of
+a warp, which differ in their column, would share banks of shared memory
+and conflict (16 columns on two banks): at 1024x1024x1024 the 4-lane recipe then took 0.358 ms, against
+0.279 ms for the handwritten tile (`ablation-transposed.csv`). So the shared
+array keeps that coordinate innermost instead, and turns it by the step,
+which puts the copies, neighbors along the step, on different banks too:
+0.235 ms. The handwritten tile also keeps the column innermost and mixes the
+step into it, by exclusive or; the lowering takes its order from where the
+coordinates lie in the operand.
+
+`Default` therefore writes a tile as transformations wherever the recipe
+covers it. Before and after that change, on the same machine and method
+(`default_tiles.cpp`; ms, the means of two passes that agree within 0.4%):
 
 | `Default` plan | Handwritten tile | Tile of transformations | Ratio |
 |---|---:|---:|---:|
-| `matmul` 512x512x512 | 0.0506 | 0.0420 | 0.83 |
-| `matmul` 1024x1024x1024 | 0.2747 | 0.2292 | 0.83 |
-| `matmul` 2048x2048x2048 | 1.9438 | 1.6349 | 0.84 |
+| `matmul` 512x512x512 | 0.0506 | 0.0419 | 0.83 |
+| `matmul` 1024x1024x1024 | 0.2743 | 0.2288 | 0.83 |
+| `matmul` 2048x2048x2048 | 1.9402 | 1.6311 | 0.84 |
 | `matmul` 1024x128x1024 | 0.0358 | 0.0311 | 0.87 |
-| `relu(x @ w + b)` 512x1024x1024 | 0.1461 | 0.1198 | 0.82 |
-| `relu(x @ w + b)` 4096x256x256 | 0.0705 | 0.0588 | 0.83 |
-| batched `matmul` 12x512x64x512 | 0.0475 | 0.0413 | 0.87 |
-| batched `matmul` 12x512x512x64 | 0.0505 | 0.0441 | 0.87 |
+| `relu(x @ w + b)` 512x1024x1024 | 0.1457 | 0.1195 | 0.82 |
+| `relu(x @ w + b)` 4096x256x256 | 0.0703 | 0.0587 | 0.83 |
+| batched `matmul` 12x512x64x512 | 0.0474 | 0.0411 | 0.87 |
+| batched `matmul` 12x512x512x64 | 0.0504 | 0.0440 | 0.87 |
 | batched `matmul` 2x64x784x256, a 16x16 tile | 0.0260 | 0.0255 | 0.98 |
+| `matmul(a, transpose(b))` 512x512x512 | 0.0503 | 0.0428 | 0.85 |
+| `matmul(a, transpose(b))` 1024x1024x1024 | 0.2793 | 0.2358 | 0.84 |
+| attention `QK^T`, 12x512x64x512 | 0.0490 | 0.0421 | 0.86 |
 
-A 520x500x517 matmul and a 512x512x512 one that reads a transposed view keep
-the handwritten tile and their times, 0.0524 and 0.0504 ms. The templates
-stay until a recipe also covers what they cover and the recipes do not: M or N that 16 times the lanes does not divide, where the templates mask
-the rows and columns past the edge, and operands read in place through a
-transposed view, whose tile the template stores so that its threads do not
-meet on one shared-memory bank. The program and both passes are in
+A 520x500x517 matmul keeps the handwritten tile and its time, 0.0524 ms. The
+template stays for that one case the recipes do not cover: M or N that 16
+times the lanes does not divide, where the template masks the rows and
+columns past the edge. The programs and all passes are in
 [benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles).
 
 ## Matmul epilogues
@@ -824,10 +847,10 @@ matmul under the size threshold. A batched matmul, such as attention's
 per-head `QK^T`, reads a transposed or permuted view in place only above its
 size threshold.
 
-Where the tile divides M and N and the matmul reads no transposed view, the
-tile is [written as transformations](#blocks-and-shared-tiles), which run it
-in a median 0.83 of the handwritten 64x64 tile's time; elsewhere it is the
-handwritten kernel (`cuda_matmul`). The measurements in the rest of this
+Where the tile divides M and N, the tile is
+[written as transformations](#blocks-and-shared-tiles), which run it in a
+median 0.83 of the handwritten 64x64 tile's time, 0.84 with a transposed
+right operand; elsewhere it is the handwritten kernel (`cuda_matmul`). The measurements in the rest of this
 section were taken on the handwritten kernels.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least

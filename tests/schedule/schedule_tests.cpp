@@ -29,7 +29,7 @@ static KernelPlan sample_plan() {
 // Operands a stage's matmul reads in place through a transposed view; on CUDA
 // Default each one replaces Baseline's copy stage with a tile.
 static size_t transposed_reads(const KernelPlan &plan, const StagePlan &stage) {
-  if (stage.schedule.kind != ScheduleKind::CudaMatmul || stage.compute->op != Op::MATMUL)
+  if (!cuda_tile_of(stage))
     return 0;
   size_t reads = 0;
   for (const auto &operand : stage.compute->src) {
@@ -127,7 +127,7 @@ static void structure() {
     const std::string name = std::to_string(m) + "x" + std::to_string(k) + "x" + std::to_string(n) +
                              (transposed ? " transposed" : "");
     check(cuda_tile_of(plan.stages.back()) == tile &&
-              block_local(s) == tile_is_recipe(m, n, tile, transposed),
+              block_local(s) == tile_is_recipe(m, n, tile),
           name + " selects the " + std::to_string(tile) + " tile");
     check(plan.stages.back().reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
                                                            : "strict 16x16x16 matmul"),
@@ -155,7 +155,7 @@ static void structure() {
       const auto &stage = plan.stages.back();
       const int rows = stage.value->shape[stage.value->shape.size() - 2], columns = stage.value->shape.back();
       check(plan.stages.size() == 1 && cuda_tile_of(stage) == tile &&
-                (tile ? block_local(stage.schedule) == tile_is_recipe(rows, columns, tile, false)
+                (tile ? block_local(stage.schedule) == tile_is_recipe(rows, columns, tile)
                       : stage.schedule == StageSchedule{}),
             name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule"));
       check(tile ? stage.reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
@@ -2928,6 +2928,27 @@ static void shared_tile_plans() {
   rejects([&] { generate_cuda(crossing, "tile"); }, "the CUDA renderer on blocks that cross row ends");
   crossing.stages[0].schedule = with({{T::Local, 0, 16}});
   generate_cuda(crossing, "tile");
+  // Default reads a transposed operand in place and tiles the matmul with
+  // transformations. A right operand's tile is stored with the thread's
+  // column innermost, turned by the step, which the verifier counts out like
+  // any other shared index; the tile and launch are the plain matmul's.
+  for (bool left : {false, true}) {
+    const auto out = left ? matmul(transpose(t({40, 64})), t({40, 128})) : matmul(t({64, 40}), transpose(t({128, 40})));
+    auto viewed = plan_stages(graph.lower(out), genType::CUDA, ScheduleMode::Default);
+    check(viewed.stages.size() == 1 && cuda_tile_of(viewed.stages[0]) == 16 &&
+              block_local(viewed.stages[0].schedule) &&
+              viewed.stages[0].read_buffers == std::vector<size_t>{0, 1},
+          "a transposed operand is read in place by a tile of transformations");
+    viewed.stages[0].schedule = shared_tile(viewed.stages[0], 4);
+    Linearizer in_place;
+    in_place.linearize(viewed, genType::CUDA);
+    validate_stages(in_place, "tile");
+    const auto viewed_launch = generate_cuda(viewed, "tile").launches.at(0);
+    check(viewed_launch.grid_x == 2 && viewed_launch.block_x == 256 &&
+              viewed_launch.shared_bytes == 2 * 1024 * sizeof(float) &&
+              in_place.stage_specs.at(0).shared_floats == 2048,
+          "a transposed operand's tile launches as the plain matmul's");
+  }
   auto reduction = plan_of(sum(t({64, 40}), {1}), genType::CUDA);
   reduction.stages.at(0).schedule = with({{T::Local, 0, 16}});
   validate_plan(reduction, genType::CUDA);
@@ -3035,7 +3056,7 @@ static void matmul_views() {
   };
   auto tiles = [](const KernelPlan &plan) {
     return (size_t)std::count_if(plan.stages.begin(), plan.stages.end(), [](const auto &stage) {
-      return stage.schedule.kind == ScheduleKind::CudaMatmul;
+      return cuda_tile_of(stage) != 0;
     });
   };
   // Outputs of 33x40 and 34x36: at least 32 rows and columns, in partial tiles.
@@ -3140,7 +3161,7 @@ static void matmul_views() {
         const auto &stage = plan.stages.back();
         check(tile ? plan.stages.size() == 1 && copies(plan) == 0 &&
                          stage.read_buffers.size() == 2 && transposed_reads(plan, stage) == views &&
-                         stage.schedule.kind == ScheduleKind::CudaMatmul && stage.schedule.tile_m == size
+                         cuda_tile_of(stage) == size
                    : copies(plan) == views &&
                          (block ? is_cpu_block(stage.schedule) : stage.schedule == StageSchedule{}),
               tag + " attention " + what + (tile ? " tiles its head views in place" : " copies its head views"));
@@ -3151,8 +3172,8 @@ static void matmul_views() {
   ComputationGraph graph;
   auto root = graph.lower(matmul(a, transpose(b)));
   auto tiled = plan_stages(root, genType::CUDA, ScheduleMode::Default);
-  check(tiled.stages.size() == 1 && tiled.stages[0].schedule.kind == ScheduleKind::CudaMatmul &&
-        tiled.stages[0].read_buffers == std::vector<size_t>{0, 1},
+  check(tiled.stages.size() == 1 && cuda_tile_of(tiled.stages[0]) == 64 &&
+        block_local(tiled.stages[0].schedule) && tiled.stages[0].read_buffers == std::vector<size_t>{0, 1},
         "CUDA tile reads a transposed right operand in place");
   check(copies(plan_stages(graph.lower(matmul(transpose(a), b)), genType::CUDA,
                            ScheduleMode::Default)) == 0,

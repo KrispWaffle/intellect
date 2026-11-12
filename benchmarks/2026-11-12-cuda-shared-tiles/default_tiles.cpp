@@ -33,6 +33,7 @@ int main() {
   auto plain = [](const std::vector<TensorPtr> &x) { return matmul(x[0], x[1]); };
   auto layer = [](const std::vector<TensorPtr> &x) { return relu(matmul(x[0], x[1]) + x[2]); };
   auto transposed = [](const std::vector<TensorPtr> &x) { return matmul(x[0], transpose(x[1])); };
+  auto heads = [](const std::vector<TensorPtr> &x) { return matmul(x[0], permute(x[1], {0, 2, 1})); };
   const Case cases[] = {
       {"matmul 512x512x512", {{512, 512}, {512, 512}}, plain, true},
       {"matmul 1024x1024x1024", {{1024, 1024}, {1024, 1024}}, plain, true},
@@ -44,7 +45,9 @@ int main() {
       {"batched matmul 12x512x512x64", {{12, 512, 512}, {12, 512, 64}}, plain, true},
       {"batched matmul 2x64x784x256", {{2, 64, 784}, {2, 784, 256}}, plain, true},
       {"matmul 520x500x517", {{520, 500}, {500, 517}}, plain, false},
-      {"matmul 512x512x512 of a transposed view", {{512, 512}, {512, 512}}, transposed, false},
+      {"matmul 512x512x512 of a transposed view", {{512, 512}, {512, 512}}, transposed, true},
+      {"matmul 1024x1024x1024 of a transposed view", {{1024, 1024}, {1024, 1024}}, transposed, true},
+      {"attention QK^T 12x512x64x512", {{12, 512, 64}, {12, 512, 64}}, heads, true},
   };
   nn::manual_seed(11);
   std::cout << "case,before_ms,after_ms,after_over_before,plan\n";
