@@ -524,7 +524,7 @@ static void reduction_metadata() {
        g.launches[1].block_x = 256; g.launches[1].shared_bytes = 4224; }},
     {"launch kind scalar", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::Scalar; }},
     {"launch kind tile", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CudaMatmul; }},
-    {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuOutputBlock; }},
+    {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuScatter; }},
     {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
     {"staged chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
     {"scalar CTA chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},

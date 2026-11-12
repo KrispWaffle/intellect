@@ -671,8 +671,17 @@ inline std::vector<LaneCase> lane_cases() {
   return cases;
 }
 
-inline constexpr StageSchedule cpu_block_schedule(int width) {
-  return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width, 0};
+// An output block: width neighbors of the flat output side by side, written
+// out rather than built by unroll_flat so tests compare two answers.
+inline StageSchedule cpu_block_schedule(int width) {
+  return {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, width}}};
+}
+inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
+  return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
+         s.transforms[0].kind == TransformKind::Unroll && s.transforms[0].axis == 0 &&
+         (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
+         !s.tile_m && !s.tile_n && !s.tile_k && !s.output_block && !s.reduction_chunk &&
+         !s.reduction_blocks;
 }
 // A schedule to try on any stage: a handwritten kernel's, which is the same
 // for every stage, or lanes along one or two output axes, whose
@@ -867,11 +876,12 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
                       s.reduction_chunk == 4096;
   const bool scalar = staged || (s.kind == ScheduleKind::CudaReduction && s.output_block == 32 &&
                                  s.reduction_chunk == 0);
-  const bool lanes = choice.unrolls();
-  // CPU blocks run a fused matmul epilogue, and CPU lanes and the scalar CUDA reduction
-  // layouts a fused reduction epilogue; the 32x32 tile runs neither.
-  const bool epilogue =
-      scalar || lanes || (s.kind == ScheduleKind::CpuOutputBlock && c && c->op == Op::MATMUL);
+  // Lanes along an axis, or an output block's lanes along the flat output.
+  const bool block = is_cpu_block(s);
+  const bool lanes = choice.unrolls() || block;
+  // CPU lanes run a fused epilogue, as the scalar CUDA reduction layouts do;
+  // the 32x32 tile runs none.
+  const bool epilogue = scalar || lanes;
   if (!c || (c != stage.value && !epilogue) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
@@ -883,14 +893,12 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
       std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
                    [&](const auto &buffer) { return buffer.source == c->src[0]; }))
     return false;
-  if (s.kind == ScheduleKind::CpuOutputBlock)
-    return (backend == genType::C || backend == genType::LLVM) && c->op == Op::MATMUL &&
-           in.size() >= 2 && c->src[1]->shape.size() >= 2 && in.back() > 0;
   if (lanes) {
     const bool matmul = c->op == Op::MATMUL && in.back() > 0;
     if ((backend != genType::C && backend != genType::LLVM) || (!reduction && !matmul))
       return false;
-    return choice.fits(stage);
+    // A block needs one whole group; a tail takes what is left over.
+    return block ? s.transforms[0].amount <= checked_numel(stage.value->shape) : choice.fits(stage);
   }
   // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
   // partials in module memory bounded at 65536 slots.
@@ -939,6 +947,23 @@ inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
         ++forced;
         break;
       }
+  if (forced) render_test_plan(generated);
+  return forced;
+}
+
+// Explicitly selects an output block of width on every matmul stage of rank 2
+// or more operands that holds one, as Default's block tables do.
+inline size_t force_test_blocks(GeneratedKernel &generated, int width) {
+  size_t forced = 0;
+  for (auto &stage : generated.plan.stages) {
+    const auto &c = stage.compute;
+    if (!c || c->op != Op::MATMUL || c->src[0]->shape.size() < 2 || c->src[1]->shape.size() < 2 ||
+        !strict_schedule_legal(stage, generated.backend, cpu_block_schedule(width), &generated.plan))
+      continue;
+    stage.schedule = cpu_block_schedule(width);
+    stage.reason = "test-selected block";
+    ++forced;
+  }
   if (forced) render_test_plan(generated);
   return forced;
 }

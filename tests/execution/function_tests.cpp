@@ -194,9 +194,8 @@ void matmul_selection_boundary() {
     if (fresh) {
       const auto &plan = compiled.kernels().back().plan;
       check(plan.stages.size() == 1, "matmul specialization has one stage");
-      const int width = n == 7 ? 0 : 4;
-      check(plan.stages[0].schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                plan.stages[0].schedule.output_block == width,
+      const int width = n == 7 ? 0 : 8;
+      check(plan.stages[0].schedule == (width ? unroll_flat(width) : StageSchedule{}),
             "matmul specialization crosses the automatic block boundary");
     }
     equal_bits(product, values(baseline({a, b}).at(0)),

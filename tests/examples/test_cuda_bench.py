@@ -408,10 +408,10 @@ CPU_TIMINGS = ('reference_ms', 'codegen_ms', 'compile_wall_ms', 'first_call_ms',
 
 
 def must_block(stage, schedule):
-    """Whether a CPU block schedule has to cover this stage: a nonempty 2D matmul with K > 0."""
+    """Whether a CPU block schedule has to cover this stage: a 2D matmul with K > 0 and one block of outputs."""
     if schedule == 'scalar' or stage['compute_op'] != 'MATMUL':
         return False
-    if elements(stage['output_shape']) == 0:
+    if elements(stage['output_shape']) < int(schedule[5:]):
         return False
     a, b = stage['lhs_shape'], stage['rhs_shape']
     return len(a) == len(b) == 2 and a[-1] > 0
@@ -457,49 +457,72 @@ def expected_cpu_checks(backends, suite, corpus=False):
     """Schema-1 correctness inventory, independent of capture rows and totals.
 
     Reviewed against special_cases() and numeric_cases.cpp, not generated from
-    verify() output. Baseline plans fuse only reduction prologues; both block
-    widths require a nonempty 2D matmul with K > 0, so reductions run scalar
-    only. Current optimize rules do not change eligibility for these cases.
+    verify() output. Baseline plans fuse only reduction prologues. A block of W
+    outputs requires a 2D matmul with K > 0 whose stage writes at least W
+    outputs, one whole group of lanes, so block4 needs 4 outputs and block8
+    needs 8; reductions run scalar only. Current optimize rules do not change
+    eligibility for these cases.
     Update this inventory deliberately when the suite or eligibility contract
     changes; never infer it from recorded rows.
     --case filters timed workloads only, so it never narrows this inventory.
     """
     assert suite in ('smoke', 'representative'), 'unknown CPU correctness suite'
     kinds = ('sum', 'mean', 'min', 'max')
-    scalar_only = set()
+    # Cases whose matmul stage writes 8 or more outputs, 4 to 7, and none.
+    both, block4_only, scalar_only = set(), set(), set()
     if corpus:
         # Only cases with a 2D matmul of positive K block. Vector, batched and
         # K=0 matmuls are excluded, as are reduce_feeds_matmul and
-        # batched_attention_like, whose matmuls are vector and batched.
-        names = {'matmul_' + suffix for suffix in (
-            'mat_mat', 'outer_k1', 'one_by_one', 'long_k', 'no_fma', 'specials')}
-        names.update('composed_' + suffix for suffix in (
-            'linear_bias_sum', 'shared_matmul', 'matmul_chain', 'expression_operands',
-            'same_input_both_sides'))
-        # Fixed HostRandom(20261017) corpus: matmuls 6/18/22 are 2D with K=3;
-        # others are vector/batched or K=0. All eight random composed graphs
-        # have a positive 2D matmul.
-        names.update(('random_6_matmul', 'random_18_matmul', 'random_22_matmul',
-                      'random_3_composed_max', 'random_7_composed_sum', 'random_11_composed_mean',
-                      'random_15_composed_sum', 'random_19_composed_min', 'random_23_composed_max',
-                      'random_27_composed_max', 'random_31_composed_sum'))
+        # batched_attention_like, whose matmuls are vector and batched. The
+        # matmul outputs, M x N: mat_mat 2x4, outer_k1 3x4.
+        both.update(('matmul_mat_mat', 'matmul_outer_k1'))
+        # long_k 2x3, specials 2x2.
+        block4_only.update(('matmul_long_k', 'matmul_specials'))
+        # matmul_chain has a 2x4 matmul before its 2x2 one;
+        # same_input_both_sides is 3x3.
+        both.update(('composed_matmul_chain', 'composed_same_input_both_sides'))
+        # linear_bias_sum and shared_matmul 3x2, expression_operands 2x2.
+        block4_only.update(('composed_linear_bias_sum', 'composed_shared_matmul',
+                            'composed_expression_operands'))
+        # Fixed HostRandom(20261017) corpus: matmuls 6/18/22 are 2D with K=3,
+        # of 3x2, 2x2 and 2x3 outputs; others are vector/batched or K=0. All
+        # eight random composed graphs have a positive 2D matmul: 7 is 3x3,
+        # 3 is 2x3, 23 and 27 are 2x2.
+        both.add('random_7_composed_sum')
+        block4_only.update(('random_6_matmul', 'random_18_matmul', 'random_22_matmul',
+                            'random_3_composed_max', 'random_23_composed_max',
+                            'random_27_composed_max'))
         # Movement into or out of a 2D matmul: K is 3 for reshape, transpose and
-        # concat, 4 for slice and pad.
-        names.update(('movement_reshape_matmul_result', 'movement_transpose_matmul_operand',
-                      'slice_matmul_operand', 'slice_matmul_result', 'pad_matmul_operand',
-                      'concat_matmul_operand'))
+        # concat, 4 for slice and pad. reshape and transpose are 2x4 and
+        # slice_matmul_result has a 4x4 and a 3x3 matmul; slice_matmul_operand
+        # and concat are 3x2 and pad is 2x2.
+        both.update(('movement_reshape_matmul_result', 'movement_transpose_matmul_operand',
+                     'slice_matmul_result'))
+        block4_only.update(('slice_matmul_operand', 'pad_matmul_operand', 'concat_matmul_operand'))
+        # Under 4 outputs, so nothing blocks and a corpus capture has no row:
+        # matmul_one_by_one and matmul_no_fma (1x1), random_11_composed_mean
+        # (3x1), random_15_composed_sum (2x1), random_19_composed_min and
+        # random_31_composed_sum (1x2).
     else:
-        names = {'matmul-specials-37x37x37', 'matmul-no-fma-1x2x8'}
+        # 37x37 and 1x8 outputs.
+        both = {'matmul-specials-37x37x37', 'matmul-no-fma-1x2x8'}
         scalar_only = {f'tail-{kind}-37x37-axis{axis}' for kind in kinds for axis in (0, 1)}
         scalar_only.add('sum-order-8x3-axis1')
         if suite == 'representative':
-            names.update(('matmul_no_fma', 'matmul_specials', 'matmul_long_k'))
+            # Outputs of 2x2 and 2x3 take block4 only; matmul_no_fma's one
+            # output takes neither.
+            block4_only.update(('matmul_specials', 'matmul_long_k'))
+            scalar_only.add('matmul_no_fma')
             scalar_only.update(f'reduce_{kind}_{suffix}' for kind in kinds for suffix in (
                 'specials', 'signed_zero_columns', 'long_rows', 'middle_rank4', 'empty_output'))
             scalar_only.update(('reduce_sum_empty_domain', 'reduce_mean_empty_domain'))
+    assert CPU_SCHEDULES == ('scalar', 'block4', 'block8'), 'the inventory names these schedules'
+
+    def schedules(name):
+        return ('scalar',) if name in scalar_only else ('scalar', 'block4') if name in block4_only else CPU_SCHEDULES
     return {(name, backend, schedule, optimize)
-            for name in names | scalar_only for backend in backends
-            for schedule in (('scalar',) if name in scalar_only else CPU_SCHEDULES)
+            for name in both | block4_only | scalar_only for backend in backends
+            for schedule in schedules(name)
             for optimize in (('0', '1') if corpus else ('1',))}
 
 
@@ -795,10 +818,10 @@ class CpuArtifactTests(unittest.TestCase):
 
 
     def test_expected_inventory_contract(self):
-        for suite, count in (('smoke', 15), ('representative', 46)):
+        for suite, count in (('smoke', 15), ('representative', 42)):
             for backends in (['c'], ['llvm'], ['c', 'llvm']):
                 with self.subTest(suite=suite, backends=backends):
-                    for corpus, per_backend in ((False, count), (True, 168)):
+                    for corpus, per_backend in ((False, count), (True, 104)):
                         rows = cpu_check_rows(backends, suite, corpus)
                         self.assertEqual(len(rows), per_backend * len(backends))
                         validate_cpu_checks(rows, backends, len(rows), suite=suite, corpus=corpus)
@@ -810,8 +833,15 @@ class CpuArtifactTests(unittest.TestCase):
                      'reduce_sum_empty_axes_identity', 'reduce_sum_empty_domain', 'random_13_reduce_min',
                      'reduce_sum_one_element', 'composed_batched_attention_like'):
             self.assertFalse(any(key[0] == name for key in corpus), name)
-        for name in ('composed_matmul_chain', 'random_6_matmul'):
-            self.assertIn((name, 'c', 'block8', '0'), corpus)
+        # A block needs one whole group of outputs: 8 of matmul_chain's, 6 of
+        # random_6_matmul's, 1 of matmul_no_fma's.
+        self.assertIn(('composed_matmul_chain', 'c', 'block8', '0'), corpus)
+        self.assertIn(('random_6_matmul', 'c', 'block4', '0'), corpus)
+        self.assertNotIn(('random_6_matmul', 'c', 'block8', '0'), corpus)
+        self.assertFalse(any(key[0] == 'matmul_no_fma' for key in corpus))
+        self.assertIn(('matmul_long_k', 'c', 'block4', '1'), special)
+        self.assertNotIn(('matmul_long_k', 'c', 'block8', '1'), special)
+        self.assertEqual({key[2] for key in special if key[0] == 'matmul_no_fma'}, {'scalar'})
         self.assertIn(('tail-sum-37x37-axis0', 'c', 'scalar', '1'), special)
         self.assertNotIn(('tail-sum-37x37-axis0', 'c', 'block4', '1'), special)
 
@@ -866,7 +896,7 @@ class CpuArtifactTests(unittest.TestCase):
             self.check()
             return validate_cpu_corpus(self.directory)
         rows = cpu_check_rows(['c', 'llvm'], 'smoke', True)
-        self.assertEqual(capture(rows), 2 * 168)
+        self.assertEqual(capture(rows), 2 * 104)
         missing = [r for r in rows if (r['case'], r['optimize']) != ('slice_matmul_result', '0')]
         with self.assertRaisesRegex(AssertionError, r'missing=\[.*slice_matmul_result.*\(6 total\)'):
             capture(missing)
@@ -874,6 +904,10 @@ class CpuArtifactTests(unittest.TestCase):
         unexpected = rows + [scalar, dict(scalar, schedule='block4', blocked_stages='1')]
         with self.assertRaisesRegex(AssertionError, r'unexpected=\[.*gather_grad.*\(2 total\)'):
             capture(unexpected)
+        # A block of 8 on a matmul of 6 outputs is not in the inventory.
+        narrow = next(r for r in rows if (r['case'], r['schedule']) == ('random_6_matmul', 'block4'))
+        with self.assertRaisesRegex(AssertionError, r'unexpected=\[.*random_6_matmul.*block8.*\(1 total\)'):
+            capture(rows + [dict(narrow, schedule='block8')])
         # A bench that ignores --verify-corpus writes a valid capture without one.
         self.config.update(verify_corpus=False, corpus_configurations=0)
         (self.directory / 'corpus.csv').unlink()

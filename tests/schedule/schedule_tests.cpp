@@ -1,5 +1,6 @@
 #include "support/check.hpp"
 #include "support/schedule_cases.hpp"
+#include <regex>
 #include "runtime/jit.hpp"
 #include "compiler/program_plan.hpp"
 #include "render/cstyle.hpp"
@@ -67,8 +68,7 @@ static void structure() {
           const size_t transposed = transposed_reads(selected, stage);
           in_place += transposed;
           check(stage.schedule == StageSchedule{} ||
-                (backend == genType::LLVM && stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
-                 stage.schedule.output_block == 4) ||
+                (backend == genType::LLVM && is_cpu_block(stage.schedule)) ||
                 automatic_reduction_allowed(stage, backend, ScheduleMode::Default) || transposed,
                 name + " small automatic schedule");
           check(!stage.reason.empty(), name + " fallback reason");
@@ -164,8 +164,7 @@ static void structure() {
   }
   for (auto backend : {genType::C, genType::LLVM}) {
     const auto plan = plan_stages(root, backend, ScheduleMode::Default);
-    check(plan.stages[0].schedule.kind == ScheduleKind::CpuOutputBlock &&
-          plan.stages[0].schedule.output_block == 8, "large CPU matmul selects block8");
+    check(plan.stages[0].schedule == cpu_block_schedule(32), "large CPU matmul selects 32 lanes");
   }
   check(plan_stages(root, genType::ASM, ScheduleMode::Default).stages[0].schedule == StageSchedule{},
         "ASM policy stays scalar");
@@ -609,28 +608,31 @@ static void render_plan(const KernelPlan &plan, genType backend) {
   else if (backend == genType::LLVM) generate_llvm(plan, "matrix");
   else if (backend == genType::CUDA) generate_cuda(plan, "matrix");
 }
+// The lanes Default gives each matmul, written out rather than read from the
+// planner: where the backend's table blocks at all, the widest of 32, 16 and
+// 8 that divides N, else 4.
 struct CpuMatmulShape { int m, k, n, c_width, llvm_width; };
 static constexpr CpuMatmulShape cpu_matmul_boundary_shapes[] = {
-    {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
-    {9, 64, 8, 4, 8}, {8, 65, 8, 4, 8}, {8, 64, 9, 4, 0}, {9, 65, 9, 4, 0},
-    {7, 8, 16, 0, 0}, {8, 7, 16, 0, 0}, {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4},
-    {9, 8, 16, 0, 4}, {8, 9, 16, 0, 4}, {8, 8, 17, 0, 4}, {9, 9, 17, 0, 4},
-    {8, 63, 16, 0, 4}, {8, 64, 15, 4, 0}, {8, 64, 16, 4, 8}, {9, 65, 17, 4, 4},
-    {31, 256, 512, 4, 8}, {32, 255, 512, 4, 8}, {32, 256, 504, 4, 8},
-    {32, 256, 511, 4, 4}, {32, 256, 512, 8, 8},
-    {33, 256, 512, 8, 8}, {32, 257, 512, 8, 8}, {32, 256, 513, 4, 4}, {33, 257, 520, 8, 8},
-    {9, 21, 13, 0, 0}, {63, 257, 65, 4, 4}, {64, 256, 512, 8, 8},
+    {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 8, 8},
+    {9, 64, 8, 8, 8}, {8, 65, 8, 8, 8}, {8, 64, 9, 4, 0}, {9, 65, 9, 4, 0},
+    {7, 8, 16, 0, 0}, {8, 7, 16, 0, 0}, {8, 8, 15, 0, 0}, {8, 8, 16, 0, 16},
+    {9, 8, 16, 0, 16}, {8, 9, 16, 0, 16}, {8, 8, 17, 0, 4}, {9, 9, 17, 0, 4},
+    {8, 63, 16, 0, 16}, {8, 64, 15, 4, 0}, {8, 64, 16, 16, 16}, {9, 65, 17, 4, 4},
+    {31, 256, 512, 32, 32}, {32, 255, 512, 32, 32}, {32, 256, 504, 8, 8},
+    {32, 256, 511, 4, 4}, {32, 256, 512, 32, 32},
+    {33, 256, 512, 32, 32}, {32, 257, 512, 32, 32}, {32, 256, 513, 4, 4}, {33, 257, 520, 8, 8},
+    {9, 21, 13, 0, 0}, {63, 257, 65, 4, 4}, {64, 256, 512, 32, 32},
 };
 struct CpuBatchedShape { std::vector<int> a, b; int c_width, llvm_width; };
-// Batched and broadcast matmuls take the widths the 2D tables give their
+// Batched and broadcast matmuls take the lanes the 2D rules give their
 // per-matrix M, K and N, from K = 32.
 static const CpuBatchedShape cpu_batched_matmul_shapes[] = {
-    {{3, 9, 65}, {3, 65, 17}, 4, 4},      {{2, 1, 8, 64}, {1, 3, 64, 16}, 4, 8},
-    {{8, 64}, {3, 64, 16}, 4, 8},         {{4, 8, 64}, {64, 8}, 4, 8},
+    {{3, 9, 65}, {3, 65, 17}, 4, 4},      {{2, 1, 8, 64}, {1, 3, 64, 16}, 16, 16},
+    {{8, 64}, {3, 64, 16}, 16, 16},         {{4, 8, 64}, {64, 8}, 8, 8},
     {{4, 1, 64}, {4, 64, 16}, 0, 0},      {{4, 8, 64}, {4, 64, 1}, 0, 0},
-    {{4, 32, 32}, {4, 32, 32}, 0, 4},     {{4, 32, 31}, {4, 31, 32}, 0, 0},
+    {{4, 32, 32}, {4, 32, 32}, 0, 32},     {{4, 32, 31}, {4, 31, 32}, 0, 0},
     {{1, 16, 16}, {1, 16, 16}, 0, 0},     {{16, 16}, {3, 16, 16}, 0, 0},
-    {{2, 32, 256}, {2, 256, 512}, 8, 8},
+    {{2, 32, 256}, {2, 256, 512}, 32, 32},
 };
 static std::string dims_name(const std::vector<int> &shape) {
   std::string text;
@@ -660,8 +662,7 @@ static void cpu_matmul_policy() {
           const auto &stage = plan.stages[0];
           int width = mode == ScheduleMode::Baseline ? 0 :
                       backend == genType::C ? s.c_width : backend == genType::LLVM ? s.llvm_width : 0;
-          check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                stage.schedule.output_block == width && !stage.schedule.tile_m && !stage.schedule.tile_n &&
+          check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}) && !stage.schedule.tile_m && !stage.schedule.tile_n &&
                 !stage.schedule.tile_k && !stage.schedule.reduction_chunk && !stage.schedule.reduction_blocks,
                 tag + " threshold selection");
           check(!stage.reason.empty(), tag + " selection reason");
@@ -704,7 +705,7 @@ static void cpu_matmul_policy() {
         }
 }
 static constexpr CpuMatmulShape cpu_matmul_bias_shapes[] = {
-    {64, 256, 512, 8, 8}, {8, 64, 8, 4, 8}, {8, 8, 16, 0, 4},
+    {64, 256, 512, 32, 32}, {8, 64, 8, 8, 8}, {8, 8, 16, 0, 16},
     {9, 65, 17, 4, 4}, {9, 21, 13, 0, 0},
 };
 static void cpu_matmul_epilogue_policy() {
@@ -735,8 +736,7 @@ static void cpu_matmul_epilogue_policy() {
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
                     (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
-              check(mm.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                    mm.schedule.output_block == width, tag + " matmul width");
+              check(mm.schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
                       plan.stages.back().schedule.kind == ScheduleKind::Scalar, tag + " separate add");
@@ -751,7 +751,7 @@ static void cpu_matmul_epilogue_policy() {
     validate_plan(fused, backend);
     render_plan(fused, backend);
   }
-  // A block runs a matmul's epilogue but no reduction, fused or not.
+  // A block's lanes run a reduction too, with its epilogue.
   auto reduced = graph.lower(sqrt(mean(t({8, 16}), {1})));
   auto separate = plan_stages(reduced, genType::C, ScheduleMode::Baseline);
   auto joined = plan_stages(reduced, genType::C, ScheduleMode::Default);
@@ -762,10 +762,9 @@ static void cpu_matmul_epilogue_policy() {
     for (const auto *plan : {&separate, &joined}) {
       const std::string tag = std::string("block on a ") + (plan == &joined ? "fused " : "") +
                               "reduction " + backend_label(backend);
-      rejects_exactly<std::invalid_argument>(
-          [&] { validate_plan(*plan, backend); }, tag,
-          "CPU output blocks need a matmul; a reduction takes unrolled lanes");
-      rejects([&] { render_plan(*plan, backend); }, "renderer " + tag);
+      check(loop_nest(plan->stages[0]).lanes() == 4, tag + " has 4 lanes");
+      validate_plan(*plan, backend);
+      render_plan(*plan, backend);
     }
 }
 // An add of two matmuls fuses into the one whose stage it can end, in either
@@ -1172,7 +1171,7 @@ static void strict_legality() {
           for (const auto &stage : plan.stages)
             check(stage.schedule == StageSchedule{} || stage.schedule.kind == ScheduleKind::CudaMatmul ||
                   (mode != ScheduleMode::Baseline && stage.compute && stage.compute->op == Op::MATMUL &&
-                   stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
+                   is_cpu_block(stage.schedule) &&
                    strict_schedule_legal(stage, backend, stage.schedule, &plan)) ||
                   ((stage.schedule.kind == ScheduleKind::CpuScatter) == (backend != genType::CUDA) &&
                    (stage.schedule.kind == ScheduleKind::CpuScatter ||
@@ -1212,15 +1211,24 @@ static void strict_legality() {
       ComputationGraph graph;
       auto root = graph.lower(c.numeric.build(inputs));
       if (optimize) graph.optimize(root);
-      auto count = [&](genType backend, const TestSchedule &s) {
+      // The stages the schedule is legal on. With matrices, only among
+      // matmuls of two operands of rank 2 or more.
+      auto count = [&](genType backend, const TestSchedule &s, bool matrices = false) {
         size_t n = 0;
-        for (const auto &stage : plan_stages(root, backend, ScheduleMode::Baseline).stages)
-          n += strict_schedule_legal(stage, backend, s);
+        for (const auto &stage : plan_stages(root, backend, ScheduleMode::Baseline).stages) {
+          const auto &m = stage.compute;
+          n += (!matrices || (m && m->op == Op::MATMUL && m->src[0]->shape.size() >= 2 &&
+                              m->src[1]->shape.size() >= 2)) &&
+               strict_schedule_legal(stage, backend, s);
+        }
         return n;
       };
       const auto &name = c.numeric.name;
-      check(count(genType::C, cpu_block_schedule(4)) == c.cpu_blocks &&
-            count(genType::LLVM, cpu_block_schedule(8)) == c.cpu_blocks, name + " expected CPU blocks");
+      // A block is legal on reductions and vector matmuls as well; the corpus
+      // counts the matmuls Default's tables may block.
+      check(count(genType::C, cpu_block_schedule(4), true) == c.cpu_blocks &&
+            count(genType::LLVM, cpu_block_schedule(8), true) == c.cpu_blocks,
+            name + " expected CPU blocks");
       check(count(genType::CUDA, cuda_reduction_schedule(0)) == c.cuda_reductions, name + " expected CUDA reductions");
       check(count(genType::CUDA, cuda_reduction_schedule(32)) == c.cuda_shared, name + " expected tiled reductions");
       check(count(genType::CUDA, cuda_staged_schedule()) == c.cuda_reductions,
@@ -1285,18 +1293,7 @@ static void strict_tampering() {
     {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 4, 0}},
     {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 0, 0, 0, 0, 32}},
     {"scalar elementwise output block", Op::ADD, scalar, {SK::Scalar, 0, 0, 0, 8, 0}},
-    {"block tile fields", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 16, 0, 0, 4, 0}},
-    {"block tile k", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 16, 4, 0}},
-    {"block reduction chunk", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 32}},
-    {"block width 0", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 0, 0}},
-    {"block width 1", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 1, 0}},
-    {"block width 2", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 2, 0}},
-    {"block width 5", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 5, 0}},
-    {"block width 16", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 16, 0}},
-    {"block width 32", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 32, 0}},
-    {"block width negative", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, -4, 0}},
-    {"block with a transformation", Op::MATMUL, cpu4, {SK::CpuOutputBlock, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 4}}}},
-    {"block on a reduction", Op::REDUCE, lanes4, cpu4},
+    {"block wider than the output", Op::MATMUL, cpu4, transformed({{T::Unroll, 0, 157}})},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
     {"lanes tile fields", Op::REDUCE, lanes4, {SK::Scalar, 16, 0, 0, 0, 0, 0, {{T::Unroll, 0, 4}}}},
     {"lanes output block", Op::REDUCE, lanes4, {SK::Scalar, 0, 0, 0, 4, 0, 0, {{T::Unroll, 0, 4}}}},
@@ -1421,9 +1418,9 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
   struct Shape { std::vector<int> a, b; int c_width, llvm_width; };
   std::vector<Shape> shapes;
   for (const CpuMatmulShape &s : std::initializer_list<CpuMatmulShape>{
-           {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 4, 8},
-           {8, 8, 15, 0, 0}, {8, 8, 16, 0, 4}, {9, 65, 17, 4, 4},
-           {32, 256, 512, 8, 8}, {33, 257, 513, 4, 4}, {9, 21, 13, 0, 0}})
+           {7, 64, 8, 0, 0}, {8, 63, 8, 0, 0}, {8, 64, 7, 0, 0}, {8, 64, 8, 8, 8},
+           {8, 8, 15, 0, 0}, {8, 8, 16, 0, 16}, {9, 65, 17, 4, 4},
+           {32, 256, 512, 32, 32}, {33, 257, 513, 4, 4}, {9, 21, 13, 0, 0}})
     shapes.push_back({{s.m, s.k}, {s.k, s.n}, s.c_width, s.llvm_width});
   // Batched and broadcast matmuls select by their per-matrix M, K and N.
   for (const auto &s : cpu_batched_matmul_shapes)
@@ -1482,9 +1479,7 @@ static void native_cpu_matmul(const JitOptions &cc, const JitOptions &clang) {
           std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt") +
                             (mode == ScheduleMode::Default ? " Default" : " Fast");
           check(generated.plan.stages.size() == 1 &&
-                generated.plan.stages[0].schedule.kind ==
-                    (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                generated.plan.stages[0].schedule.output_block == width, tag + " automatic schedule");
+                generated.plan.stages[0].schedule == (width ? unroll_flat(width) : StageSchedule{}), tag + " automatic schedule");
           if (!compiled_sources.insert(generated.source).second) continue;
           for (size_t j = 0; j < inputs.size(); ++j)
             std::copy(c.inputs[j].values.begin(), c.inputs[j].values.end(), inputs[j]->values().begin());
@@ -1541,7 +1536,7 @@ static GeneratedKernel forced_native(const NumericCase &c, const Tensors &inputs
   GenerateOptions options{backend};
   options.kernel_name = "native_" + c.name + "_b" + std::to_string(width);
   auto generated = generate(c.build(inputs), options);
-  forced = force_test_schedule(generated, cpu_block_schedule(width));
+  forced = force_test_blocks(generated, width);
   return generated;
 }
 static bool replace_once(std::string &s, const std::string &before, const std::string &after) {
@@ -1551,15 +1546,6 @@ static bool replace_once(std::string &s, const std::string &before, const std::s
   return true;
 }
 // LLVM lane names carry the stage loop id, so locate a lane line by its suffix.
-static bool rewrite_llvm_line(std::string &s, const std::string &marker,
-                              const std::function<std::string(const std::string &, const std::string &)> &rewrite) {
-  auto at = s.find(marker);
-  if (at == std::string::npos) return false;
-  auto begin = s.rfind('%', at), end = s.find('\n', at);
-  auto prefix = s.substr(begin, at - begin);
-  s.replace(begin, end - begin, rewrite(prefix, s.substr(begin, end - begin)));
-  return true;
-}
 struct NativeMutant {
   const char *name;
   genType backend;
@@ -1567,11 +1553,20 @@ struct NativeMutant {
   std::function<bool(std::string &)> mutate;
 };
 static const NativeMutant native_mutants[] = {
+  // Lane 0's step: a product, the accumulator's load, and their sum. The
+  // mutant contracts the product and the sum into one fused multiply-add.
   {"schedule_no_fma", genType::LLVM, 4, [](std::string &s) {
-     bool found = rewrite_llvm_line(s, "n0 = fadd float ", [](const std::string &p, const std::string &) {
-       return p + "n0 = call float @llvm.fma.f32(float " + p + "x0, float " + p + "y0, float " + p + "s0)"; });
+     static const std::regex step(R"((%v\d+) = fmul float (%v\d+), (%v\d+)\n(\s*)(%v\d+) = load float, ptr (%acc\d+), align 4\n\s*(%v\d+) = fadd float \5, \1\n)");
+     std::smatch m;
+     if (!std::regex_search(s, m, step)) return false;
+     const std::string fused = m[1].str() + " = fmul float " + m[2].str() + ", " + m[3].str() + "\n" +
+                               m[4].str() + m[5].str() + " = load float, ptr " + m[6].str() +
+                               ", align 4\n" + m[4].str() + m[7].str() +
+                               " = call float @llvm.fma.f32(float " + m[2].str() + ", float " +
+                               m[3].str() + ", float " + m[5].str() + ")\n";
+     s.replace(static_cast<size_t>(m.position(0)), static_cast<size_t>(m.length(0)), fused);
      s += "declare float @llvm.fma.f32(float, float, float)\n";
-     return found; }},
+     return true; }},
 };
 // Automatic CPU blocks finish each output with its matmul epilogue. Every
 // kernel matches a compiled Baseline kernel bit for bit, through specials and
@@ -1602,7 +1597,7 @@ static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &c
     return false;
   };
   auto flip_llvm_relu = [](std::string &source) {
-    return replace_once(source, ".l0.lt = fcmp ogt ", ".l0.lt = fcmp olt ");
+    return replace_once(source, ".lt = fcmp ogt ", ".lt = fcmp olt ");
   };
   size_t runs = 0, mutants = 0;
   bool c_mutant = false, llvm_mutant = false;
@@ -1634,7 +1629,8 @@ static void native_cpu_matmul_epilogue(const JitOptions &cc, const JitOptions &c
                                     backend_label(backend);
             check(generated.plan.stages.size() == 1 &&
                   stage.compute && stage.compute->op == Op::MATMUL && stage.compute != stage.value &&
-                  stage.schedule.output_block == width, tag + " fused plan keeps its block");
+                  stage.schedule == (width ? cpu_block_schedule(width) : StageSchedule{}),
+                  tag + " fused plan keeps its block");
             if (!compiled_sources.insert(generated.source).second) continue;
             auto mutated = generated;
             auto kernel = JitKernel::compile(std::move(generated), compiler);
@@ -1894,6 +1890,10 @@ static void native_transformations(const JitOptions &cc, const JitOptions &clang
                        host_reduce(host_binary('*', x, w), ReduceKind::Min, {1}, false), 8});
       const auto p = host({65, 33}), q = host({33, 63});
       tails.push_back({"matmul across threads", matmul(input(p), input(q)), host_matmul(p, q), 8});
+      // A vector operand is promoted per lane.
+      const auto row = host({31}), right = host({31, 33}), left = host({17, 31});
+      tails.push_back({"vector by matrix", matmul(input(row), input(right)), host_matmul(row, right), 4});
+      tails.push_back({"matrix by vector", matmul(input(left), input(row)), host_matmul(left, row), 4});
     }
     for (const auto &c : tails) {
       GenerateOptions fused{backend}; // Default fuses the bias into the matmul's stage
@@ -2611,7 +2611,7 @@ static void matmul_views() {
       check(copies(reshaped) == 0 && tiles(reshaped) == 0,
             tag + " reshaped right operand read in place without a tile");
       if (backend == genType::LLVM && mode == ScheduleMode::Default)
-        check(reshaped.stages.back().schedule.kind == ScheduleKind::CpuOutputBlock,
+        check(is_cpu_block(reshaped.stages.back().schedule),
               tag + " CPU output block reads a reshaped operand in place");
       // Each of these copies its view, so its small matmul keeps the scalar
       // threshold even on CUDA.
@@ -2682,7 +2682,7 @@ static void matmul_views() {
                          stage.read_buffers.size() == 2 && transposed_reads(plan, stage) == views &&
                          stage.schedule.kind == ScheduleKind::CudaMatmul && stage.schedule.tile_m == size
                    : copies(plan) == views &&
-                         stage.schedule.kind == (block ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar),
+                         (block ? is_cpu_block(stage.schedule) : stage.schedule == StageSchedule{}),
               tag + " attention " + what + (tile ? " tiles its head views in place" : " copies its head views"));
       }
     }
@@ -2706,7 +2706,7 @@ static void matmul_views() {
   validate_plan(scalar, genType::CUDA);
   validate_plan(scalar, genType::ASM);
   auto blocked = tiled;
-  blocked.stages[0].schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8};
+  blocked.stages[0].schedule = cpu_block_schedule(8);
   validate_plan(blocked, genType::C);
 }
 
@@ -2731,8 +2731,7 @@ static void native_matmul_views(const JitOptions &cc, const JitOptions &clang) {
       if (compiler.compiler.empty()) continue;
       for (int width : {0, 4, 8}) {
         auto plan = in_place;
-        plan.stages[0].schedule = width ? StageSchedule{ScheduleKind::CpuOutputBlock, 0, 0, 0, width}
-                                        : StageSchedule{};
+        plan.stages[0].schedule = width ? cpu_block_schedule(width) : StageSchedule{};
         GenerateOptions options{backend};
         options.kernel_name = "views";
         auto kernel = JitKernel::compile(kernel_detail::render_plan(std::move(plan), options), compiler);

@@ -1,18 +1,19 @@
 # Performance schedules and benchmarks
 
 This guide covers stage plans, matmul and reduction epilogue fusion, strict
-16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, and the explicit CPU output-block and CUDA reduction
+16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, the
+[loop transformations](#loop-transformations) behind the CPU schedules, and the explicit CUDA reduction
 schedules added in roadmap step 5, device residency and verified scratch
 sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
 reductions. Everything except CUDA tree sum/mean and
 [CPU split sums](#cpu-split-sums) keeps the strict float32 contract described
 in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-`Default` selects CPU matmul output blocks using separate C and LLVM shape rules
-calibrated on one machine, splits C and LLVM sums of 32 or more terms over
+`Default` gives C and LLVM matmuls [output blocks](#cpu-matmul-selection) of
+4 to 32 lanes, by shape rules calibrated on one machine, splits C and LLVM sums of 32 or more terms over
 trailing axes, and computes neighboring outputs of other C and LLVM sums of a
 broadcast product in [output lanes](#cpu-output-lanes). Every schedule splits
-large C stages across [CPU threads](#cpu-threads). CPU blocks run fused matmul
-epilogues. The 32x32 tiled CUDA reduction remains explicit only.
+large C stages across [CPU threads](#cpu-threads). The lanes of a CPU block run
+fused matmul epilogues. The 32x32 tiled CUDA reduction remains explicit only.
 On CUDA, `Default` also selects exact min/max tree reductions, a staging block
 for strict sum/mean with one output and small scalar blocks for other strict
 sum/mean; only the opt-in `Fast` mode selects reassociated tree sums.
@@ -166,7 +167,7 @@ why a stage is scalar:
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
-| `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
+| `CPU matmul block threshold` | a C or LLVM [output block](#cpu-matmul-selection) of 4 to 32 lanes, selected automatically: `unroll(0,N)` |
 | `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
 | `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
 | `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
@@ -215,9 +216,11 @@ axes an earlier one added:
 These are the schedules the linearizer lowers from the nest, so the renderers
 need nothing new for them, and one schedule can hold several:
 `{Split, 0, 64}, {Unroll, 0, 8}, {Unroll, 2, 4}` on a `[N, 8, 64]` output is 8
-lanes along its second axis by 4 along its third. Two helpers write the common
-cases:
+lanes along its second axis by 4 along its third. Three helpers write the
+common cases:
 
+- `unroll_flat(lanes)` returns `{Unroll, 0, lanes}` alone: an
+  [output block](#explicit-cpu-output-blocks) of neighbors of the flat output.
 - `unroll_axis(stage, axis, lanes)` returns the stage's schedule plus the
   transformations for `lanes` neighbors along output axis `axis`.
 - `group_sum(stage, partials = 8)` returns it plus the `Group` of its sum.
@@ -233,8 +236,8 @@ auto code = generate_c(generated.plan, generated.kernel_name);
 `validate_plan` rejects a transformation its nest does not allow, and:
 
 - any transformation on CUDA or assembly, or on a stage whose schedule is one
-  of the handwritten kinds (`CpuOutputBlock`, the CUDA kinds,
-  `WgslTreeReduction`); C, LLVM and WebGPU lower them on `Scalar` stages;
+  of the handwritten kinds (the CUDA kinds, `WgslTreeReduction` and
+  `CpuScatter`); C, LLVM and WebGPU lower them on `Scalar` stages;
 - lanes or partial sums on a stage without a matmul or reduction, or with an
   empty output or domain;
 - partial sums on WebGPU, on a matmul, min or max, or together with lanes;
@@ -249,8 +252,8 @@ stage, and `plan_stages` validates its plan under `sum_order(mode, backend)`.
 The default, `SumOrder::Reordered`, lets an explicit plan reorder any sum.
 
 `ScheduleKind` names the kernels that are still written by hand, in a renderer
-or the linearizer: CPU output blocks, the CUDA tiles, reduction layouts, trees,
-row groups and scatters, and WebGPU tree reductions. A stage of one of those
+or the linearizer: the CUDA tiles, reduction layouts, trees, row groups and
+scatters, CPU scatters, and WebGPU tree reductions. A stage of one of those
 kinds takes no transformations.
 
 ## Matmul epilogues
@@ -304,10 +307,9 @@ an RTX 5070 (GPU events):
 | CUDA, 64x64 tile | 1024x1024x4096 | `relu(m + b)` | 1.163 | 1.107 | 1.05x |
 | CUDA, 64x64 tile | 1024x1024x1024 | `m + b`, unchanged plan | 0.308 | 0.312 | 0.99x |
 
-An LLVM block's lanes take consecutive columns of one row whenever the block
-width divides the row, and the renderer states that so clang vectorizes their
-loads. Without it, fusing made LLVM block8 stages 1.6x slower; with it, an
-unfused LLVM block8 matmul at 256x256x256 also went from 2.38 ms to 1.86 ms.
+The C and LLVM rows measured the handwritten block4 and block8 kernels, which
+[unrolled lanes](#cpu-matmul-selection) have since replaced; a lane runs its
+epilogue the same way.
 The program and each run's results are in
 [benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
 
@@ -685,62 +687,139 @@ builds and is now the slowest stage.
 
 ## CPU matmul selection
 
-For `[M,K] * [K,N]`, `Default` and `Fast` select the first matching entry in
-the backend's table in [src/compiler/schedule.cpp](../src/compiler/schedule.cpp). Every condition
-in an entry must match. Both tables try block8 before block4, then use scalar.
+`Default` and `Fast` give a C or LLVM matmul an output block: the
+[transformation](#loop-transformations) `{Unroll, 0, lanes}`, which
+`unroll_flat(lanes)` builds. It computes `lanes` neighbors of the flat output
+side by side, each in its own accumulator, adding its products in ascending K
+as the scalar schedule does, so results match `Baseline` bit for bit. The
+native compiler keeps the accumulators in vector registers.
+
+A `[M,K] * [K,N]` matmul takes a block when it meets every condition of a row
+of its backend's table in [src/compiler/schedule.cpp](../src/compiler/schedule.cpp).
 A batched or broadcast matmul, such as attention's `[heads, T, d]` products,
 selects by the M, K and N of one of its matrices; see
 [batched CPU blocks](#batched-cpu-blocks).
 
 The C table is `c_matmul_block_thresholds`:
 
-| Schedule | Minimum M | Minimum K | Minimum N | N alignment |
-|---|---:|---:|---:|---|
-| block8 | 32 | 256 | 512 | `N % 8 == 0` |
-| block4 | 8 | 64 | 8 | Any |
-| scalar | otherwise | otherwise | otherwise | Any |
+| Minimum M | Minimum K | Minimum N | N alignment |
+|---:|---:|---:|---|
+| 8 | 64 | 8 | Any |
 
 The LLVM table is `llvm_matmul_block_thresholds`:
 
-| Schedule | Minimum M | Minimum K | Minimum N | N alignment |
-|---|---:|---:|---:|---|
-| block8 | 8 | 64 | 8 | `N % 8 == 0` |
-| block4 | 8 | 8 | 16 | Any |
-| scalar | otherwise | otherwise | otherwise | Any |
+| Minimum M | Minimum K | Minimum N | N alignment |
+|---:|---:|---:|---|
+| 8 | 64 | 8 | `N % 8 == 0` |
+| 8 | 8 | 16 | Any |
 
-Automatic block8 selection requires N to be divisible by eight. An unaligned N
-falls through to block4 if its conditions hold, then scalar. This alignment
-rule controls selection only. Explicit block8 plans still support scalar tails.
-The `9x21x13` matmul stays scalar on both backends.
+The block has the widest of 32, 16 and 8 lanes that divides N. Its lanes then
+lie along one output row, share that row's element of the left operand and
+read neighboring elements of the right one. Where none of them divides N, it
+has 4 lanes: a group of 4 may cross into the next row, where each lane reads
+its own operands, and a [tail](#loop-transformations) computes the outputs
+left over. The `9x21x13` matmul stays scalar on both backends.
 
 Only nonempty matmuls with positive K whose operands both have rank 2 or more
 qualify. A qualifying matmul
 with a [matmul epilogue](#matmul-epilogues) stays blocked, and each lane
 evaluates the epilogue after its sum. Vector matmuls
-retain their existing automatic scalar schedules, and CPU sums and means use
+retain their automatic scalar schedules, and CPU sums and means use
 [split sums](#cpu-split-sums) or [output lanes](#cpu-output-lanes). `Baseline`
 stays scalar. CUDA selection is unchanged.
 
-The tables use recommendations from the October 29 and 30, 2026 lyrica sweep.
-Calibration covered one Windows Ryzen 7 7800X3D host with clang 23.1.4 for both
-generated backends.
-The sweep compared forced schedules on an earlier PR head. It did not time
-this automatic policy implementation or establish exact crossover boundaries
-on other machines. See the [CPU calibration evidence](benchmarks.md#cpu-matmul-calibration-on-lyrica)
-for the measured scope, bias comparisons, and noise limits. Those bias
-comparisons predate fused blocks; [matmul epilogues](#matmul-epilogues)
-measures fused blocks against a block and a separate stage.
+The tables say when a block pays. They come from the October 29 and 30, 2026
+lyrica sweep, which calibrated them for the handwritten block4 and block8
+kernels (`ScheduleKind::CpuOutputBlock`) that lanes have since replaced; that
+sweep covered one Windows Ryzen 7 7800X3D host with clang 23.1.4 for both
+generated backends and did not establish exact crossover boundaries on other
+machines. See the [CPU calibration evidence](benchmarks.md#cpu-matmul-calibration-on-lyrica)
+for its scope, bias comparisons, and noise limits. The tables still block
+some LLVM matmuls of K below 32 that run faster scalar, such as 300x17x300.
+
+### Lanes against the block kernels
+
+The lane counts come from a sweep that timed the two handwritten kernels
+against recipes of transformations before the kernels were deleted. It ran on
+2026-11-12 on a Ryzen 7 7800X3D under Linux, with GCC 15.2.0 compiling the
+generated C and clang 21.1.8 the LLVM IR, a Release build and one thread. For
+each of 220 shapes on each backend it forced scalar, block4, block8 and each
+recipe on the same `Default` plan and timed whole `run_into` calls, medians of
+7 samples with the variant order rotating. Each sample alternates two input
+sets into a NaN-poisoned output and compares every output bit for bit with the
+scalar result for its set. A row counts where other processes kept at most
+half a CPU busy while it was timed; each shape has at least two such rows in
+four passes, and its time is their median. The program, `analyze.py` and the
+data are in
+[benchmarks/2026-11-12-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cpu-matmul-lanes).
+
+Over the shapes the tables select, 110 on C and 143 on LLVM, as the ratio of
+the recipe's time to the time of the kernel the tables selected:
+
+| Recipe | C: median, range | LLVM: median, range |
+|---|---|---|
+| The kernel's own width, as lanes | 0.58, 0.36 to 1.19 | 1.00, 0.91 to 1.07 |
+| Widest of 32, 16 and 8 dividing N, else 4 (selected) | 0.22, 0.16 to 0.99 | 0.63, 0.23 to 1.06 |
+| Widest of 32, 16 and 8 dividing N, else 8 | 0.22, 0.16 to 1.01 | 0.63, 0.23 to 2.44 |
+
+On LLVM, lanes of the kernel's width compile to the kernel's inner loop. On C
+they are faster where GCC vectorizes them, which the kernel's `int` indices
+prevented, but the kernel won where the right operand's columns lie a 2 or 4
+KiB stride apart and every load misses: 512-column attention by up to 1.19 and
+1024x1024x1024 by 1.11. Wider lanes make fewer of those misses. Lanes that
+cross rows lost at 8 or more: by 1.07 to 1.18 on LLVM's odd N, and by 2.44 at
+300x17x300. The selected rule is more than 5% slower than the kernel in the
+medians on two LLVM shapes, 127x129x65 alone and in a batch of 16, both at
+1.06: the batch is slower in all four passes, by 1% to 7%, and the single
+matrix in three. Its 4 lanes compile to the same inner loop as block4, so
+this is not a difference in the schedule.
+
+Before and after for some of those shapes, in ms. Each `Default` time is the
+block kernel the tables selected, then the lanes that replace it:
+
+| M x K x N | Backend | Scalar | Block kernel | Lanes | Lanes / kernel |
+|---|---|---:|---:|---:|---:|
+| 1024x1024x1024 | C | 4087 | 335.1 (block8) | 89.2 (32) | 0.27 |
+| 1024x1024x1024 | C, 16 threads | 233.6 | 42.9 (block8) | 11.5 (32) | 0.27 |
+| 512x512x512 | C | 209.1 | 38.6 (block8) | 9.66 (32) | 0.25 |
+| 512x512x512 | C, 16 threads | 12.25 | 5.06 (block8) | 1.21 (32) | 0.24 |
+| 64x256x512 | C | 13.05 | 2.37 (block8) | 0.542 (32) | 0.23 |
+| 32x128x64 | C | 0.1147 | 0.0586 (block4) | 0.0111 (32) | 0.19 |
+| 12x512x64x512 (`QK^T`) | C | 311.2 | 60.9 (block4) | 11.2 (32) | 0.18 |
+| 12x512x512x64 (PV) | C | 114.2 | 47.1 (block4) | 10.3 (32) | 0.22 |
+| 127x129x65 | C | 0.501 | 0.248 (block4) | 0.246 (4) | 0.99 |
+| 127x129x65 | C, 16 threads | 0.0556 | 0.0472 (block4) | 0.0472 (4) | 1.00 |
+| 1024x1024x1024 | LLVM | 4083 | 390.6 (block8) | 89.1 (32) | 0.23 |
+| 512x512x512 | LLVM | 220.1 | 17.2 (block8) | 9.76 (32) | 0.57 |
+| 64x256x512 | LLVM | 13.59 | 0.949 (block8) | 0.544 (32) | 0.57 |
+| 32x128x64 | LLVM | 0.1156 | 0.0194 (block8) | 0.0121 (32) | 0.62 |
+| 12x512x64x512 (`QK^T`) | LLVM | 316.1 | 25.1 (block8) | 12.8 (32) | 0.51 |
+| 12x512x512x64 (PV) | LLVM | 112.6 | 17.2 (block8) | 10.7 (32) | 0.62 |
+| 127x129x65 | LLVM | 0.435 | 0.230 (block4) | 0.240 (4) | 1.04 |
+| 300x17x300 | LLVM | 0.0840 | 0.1307 (block4) | 0.1188 (4) | 0.91 |
+
+The 16-thread rows are medians of two passes over 24 shapes; over the 15 of
+them the C table selects, the selected rule took 0.22 to 1.00 times the
+kernel's time, median 0.28. LLVM kernels run on the calling thread.
+
+The sweep also timed lanes along rows and columns together, on the shapes
+where 4 divides M and 8 divides N. A block of 4 rows by 8 columns took 0.65 to
+1.13 times the selected lanes' time on LLVM, median 0.90, and 2.0 to 5.6 times
+on C, where GCC does not vectorize it. No mode selects one.
 
 ### Batched CPU blocks
 
 A batched or broadcast matmul blocks when its K is at least 32
-(`cpu_batched_block_min_k`), with the width the backend's table gives one of
-its matrices. So attention's `[heads, T, d]` products block like a `[T, d]`
+(`cpu_batched_block_min_k`) and one of its matrices meets the backend's table,
+with the lanes that matrix would take. So attention's `[heads, T, d]` products block like a `[T, d]`
 matmul of the same M, K and N, and a batch of one blocks like the 2D matmul
 it contains, from K = 32.
 
 A sweep of 196 batched shapes on lyrica (Ryzen 7 7800X3D, clang 23.1.4 for
 generated C and LLVM, Release, one thread), run twice, set the rule. It
+measured the handwritten block4 and block8 kernels that lanes have since
+replaced ([lanes against the block kernels](#lanes-against-the-block-kernels)
+has their times on the same shapes). It
 forced scalar, block4 and block8 on each shape's `Default` plan and timed
 whole `run_into` calls, medians of 7 samples with the variant order rotating.
 Each sample alternates two input sets into a NaN-poisoned output and compares
@@ -785,12 +864,12 @@ builds alternated, each call compared bit for bit with `Baseline`;
 
 ## Explicit CPU output blocks
 
-`ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
-recurrences of a matmul in C or LLVM. Set `output_block` to 4 or 8, with all
-tile fields and `reduction_chunk` zero and no transformations. It accepts a matmul whose
-operands both have rank 2 or more, including batch dimensions that broadcast,
-with or without an epilogue, with a nonempty output and positive K. A
-reduction takes [output lanes](#cpu-output-lanes) instead.
+`unroll_flat(width)` is the schedule of an output block: `width` neighbors of
+a stage's flat output computed side by side on C or LLVM, each in its own
+accumulator. It is the single [transformation](#loop-transformations)
+`{TransformKind::Unroll, 0, width}`, so any width from 2 to 64 that the output
+holds is legal, on a matmul or reduction with a nonempty output and domain,
+with or without a fused epilogue or prologue.
 
 The output is `[batch..., M, N]` and each output visits K in the same ascending order as
 the scalar schedule. Only independent outputs interleave. Each lane then runs
@@ -798,17 +877,18 @@ the stage's scalar epilogue instructions on its own result. This is not a
 reassociated dot product. The native compiler may vectorize independent outputs
 without changing those recurrences.
 
-Full blocks use the requested width; remaining outputs use the scalar tail.
-In C, a stage function's blocks start at its range's `begin`, so a range of any
-length gives the same results. An output smaller than the block is legal and
-renders exactly the scalar source. Empty outputs and zero K stay `Scalar`, as do
-vector matmuls. A block's outputs are consecutive in the flattened output, so
-one block can span two rows or two batches. Each lane finds its operands' rows,
-columns and batch matrices from its own output index, and reads a batch axis of
-extent 1 at the same matrix for every index. ASM is unchanged and does not
-accept CPU blocks.
+A block's outputs are consecutive in the flattened output. Where the width
+divides N they are columns of one row. Otherwise a block can span two rows or
+two batches: each lane finds its operands' rows, columns and batch matrices
+from its own output index, and reads a batch axis of extent 1 at the same
+matrix for every index. When the width does not divide the output count, a
+last iteration, the tail, computes the outputs left over. The C stage function
+runs any `[begin, end)` of those iterations, so a range of any length gives
+the same results. Empty outputs and zero K stay `Scalar`, and an output
+smaller than the width takes no block. Assembly is unchanged and takes no
+transformations.
 
-This complete example requests block8 on a known legal C matmul:
+This complete example requests 8 lanes on a C matmul:
 
 ```cpp
 #include "intellect.hpp"
@@ -822,7 +902,7 @@ int main() {
     auto b = std::make_shared<Tensor>(std::vector<int>{8, 16}, std::vector<float>(128, 2.0f));
     auto generated = generate(matmul(a, b), {genType::C});
     auto &stage = generated.plan.stages.at(0);
-    stage.schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8, 0};
+    stage.schedule = unroll_flat(8);
     stage.reason = "explicit 8-output block";
     auto code = generate_c(generated.plan, generated.kernel_name);
     generated.source = std::move(code.source);
@@ -840,7 +920,8 @@ declared in `render/cstyle.hpp` and `render/llvm.hpp`, also included by
 The JIT needs GCC-compatible C compilation or Clang for LLVM; source generation
 alone does not. Set `JitOptions::compiler` for an explicit executable path.
 
-To force block4, set `output_block` to 4 in the example. To force unblocked
+To force another width, pass it to `unroll_flat`; for lanes along rows and
+columns at once, use `unroll_axis` once per axis. To force unblocked
 execution, leave the `Baseline` plan unchanged, or reset `stage.schedule = {}`
 before regenerating the source. Explicit plan choices bypass the automatic
 thresholds and still undergo schedule validation.
@@ -1035,10 +1116,9 @@ epilogue: `stage.schedule = unroll_axis(stage, axis, lanes)`. Any count of 2
 or more that divides the axis is legal, along one axis or several, up to 64
 lanes a stage. Min and max seed each lane with its first term, as the scalar
 schedule does. `Default` picks only 4 or 8 lanes along one axis of a sum or
-mean; lanes on a CPU matmul are legal and match `Baseline` bit for bit, but
-[CPU output blocks](#explicit-cpu-output-blocks) are what `Default` gives a
-matmul, and no measurement compares the two yet. Validation rejects lanes on
-assembly and CUDA and on stages without a matmul or reduction.
+mean, and gives a matmul an [output block](#cpu-matmul-selection), whose lanes
+run along the flat output. Validation rejects lanes on assembly and CUDA and
+on stages without a matmul or reduction.
 
 ### Output lane measurements
 
@@ -1154,8 +1234,8 @@ Where a `reshape` cuts a coordinate at a size that does not divide it, as
 reshaping a `[4,6]` transpose to `[6,4]` cuts the 6 at 4, that coordinate
 still divides.
 A min or max starts from its first element and runs its other steps as one
-loop from 1, so any coordinate of its step still divides. CPU output blocks
-keep a flat loop. A stage in [output lanes](#cpu-output-lanes) loops over its
+loop from 1, so any coordinate of its step still divides. A stage in
+[output lanes](#cpu-output-lanes) or an output block loops over its
 iterations as two loop variables, the part outside the lane axis and the part
 inside it, so every lane's position is a sum of loop indices. CUDA maps the
 flat loop to threads and runs each reduction's step as one loop, so
@@ -1758,7 +1838,7 @@ compiler or device.
 
 | Stage | C and LLVM | CUDA |
 |---|---|---|
-| Matmul | scalar, output block of 4 or 8 | scalar, 16x16x16 tile, 64x64x16 tile |
+| Matmul | scalar, output block of 4, 8, 16 or 32 lanes | scalar, 16x16x16 tile, 64x64x16 tile |
 | Reduction | scalar, 4 or 8 output lanes along each output axis that count divides | scalar, the scalar32, tile32 and staged4096 layouts, and for min and max trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
 | Scatter | scalar, by id position | scalar, by table row |
 | Row group | | 32, 64, 128 or 256 threads per block |
@@ -1889,9 +1969,11 @@ own paths elsewhere. Multi-configuration builds add `Release/` before the
 executable name; non-Windows builds omit `.exe`.
 
 - `--backend c|llvm|both` defaults to `both`. Each backend compares `scalar`,
-  `block4` and `block8`; there is no CPU `--schedule` option. Block policies
-  start from `Baseline` and force every legal 2D matmul stage, recording scalar
-  fallback reasons for the others. Reductions run scalar in all three.
+  `block4` and `block8`, output blocks of 4 and 8 lanes
+  (`unroll_flat`); there is no CPU `--schedule` option. Block policies
+  start from `Baseline` and force every 2D matmul stage that holds one block,
+  recording scalar fallback reasons for the others. Reductions run scalar in
+  all three.
 - The representative suite has 15 workloads covering wide, tall, odd, tiny and
   batched matmul, and suffix, prefix, middle and nonadjacent-axis reductions.
   `--suite smoke` selects 7 smaller workloads; `--case NAME` selects one.

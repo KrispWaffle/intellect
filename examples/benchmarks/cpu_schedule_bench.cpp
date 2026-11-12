@@ -145,16 +145,29 @@ bool selects(const KernelPlan &plan) {
            (s.compute->reduction.kind == ReduceKind::Min || s.compute->reduction.kind == ReduceKind::Max);
   });
 }
-// Shapes this benchmark forces to CpuOutputBlock: ordinary 2D matmul, with or
-// without an epilogue, nonempty output and positive K. The contract also takes
-// batched and broadcast matmuls; the CPU check inventory in
-// tests/examples/test_cuda_bench.py counts only these.
-const char *block_illegal(const StagePlan &s) {
+// The width of a stage's output block, the schedule unroll_flat(width), or 0.
+// The artifacts name such a stage "cpu_output_block", after the kernel this
+// recipe replaced.
+int block_width(const StageSchedule &s) {
+  return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
+                 s.transforms[0] == Transform{TransformKind::Unroll, 0, s.transforms[0].amount}
+             ? s.transforms[0].amount
+             : 0;
+}
+std::string stage_schedule_name(const StageSchedule &s) {
+  return block_width(s) ? "cpu_output_block" : schedule_text(s);
+}
+// Shapes this benchmark forces to an output block: ordinary 2D matmul, with or
+// without an epilogue, positive K and at least one block of outputs. The
+// contract also takes batched and broadcast matmuls and reductions; the CPU
+// check inventory in tests/examples/test_cuda_bench.py counts only these.
+const char *block_illegal(const StagePlan &s, int width) {
   const auto &m = s.compute;
   if (checked_numel(m->shape) == 0) return "empty output";
   if (m->op != Op::MATMUL) return "not a matmul";
   const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
   if (a.size() != 2 || b.size() != 2) return "batched or vector matmul";
+  if (checked_numel(s.value->shape) < width) return "output smaller than the block";
   return a.back() == 0 ? "zero K" : nullptr;
 }
 // Forces every legal stage to an explicit output block, then renders the plan.
@@ -165,11 +178,11 @@ size_t force_block(GeneratedKernel &g, int width) {
   size_t blocked = 0;
   for (auto &stage : g.plan.stages) {
     if (!stage.compute) continue;
-    if (const char *illegal = block_illegal(stage)) {
+    if (const char *illegal = block_illegal(stage, width)) {
       stage.reason += "; " + label + " not legal: " + illegal;
       continue;
     }
-    stage.schedule = {ScheduleKind::CpuOutputBlock, 0, 0, 0, width, 0};
+    stage.schedule = unroll_flat(width);
     stage.reason = "forced strict " + std::to_string(width) + "-output block";
     ++blocked;
   }
@@ -190,8 +203,8 @@ size_t force_block(GeneratedKernel &g, int width) {
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
   for (const auto &s : plan.stages) {
-    result += (result.empty() ? "" : ";") + schedule_name(s.schedule.kind);
-    if (s.schedule.kind == ScheduleKind::CpuOutputBlock) result += std::to_string(s.schedule.output_block);
+    result += (result.empty() ? "" : ";") + stage_schedule_name(s.schedule);
+    if (block_width(s.schedule)) result += std::to_string(block_width(s.schedule));
     if (fused(s)) result += "+epilogue";
     if (!nonempty(s)) result += "(empty)";
   }
@@ -223,21 +236,17 @@ Variant variant(const NumericCase &c, genType backend, const std::string &schedu
   if (output->shape != expected.shape || v.g.bindings.back().shape != expected.shape)
     throw std::runtime_error(name + ": reference shape mismatch");
   size_t counted = 0;
-  bool full_block = false;
   for (const auto &s : v.g.plan.stages) {
-    const bool block = s.schedule.kind == ScheduleKind::CpuOutputBlock;
-    if (block && (s.schedule.output_block != (schedule == "block4" ? 4 : 8) || s.schedule.reduction_chunk ||
-                  s.schedule.tile_m || s.schedule.tile_n || s.schedule.tile_k))
-      throw std::runtime_error(name + ": block schedule fields differ from the policy");
+    const int width = block_width(s.schedule);
+    if (width && s.schedule != unroll_flat(schedule == "block4" ? 4 : 8))
+      throw std::runtime_error(name + ": block schedule differs from the policy");
     // Baseline keeps CpuScatter: it matches the scalar form bit for bit.
-    if (!block && s.schedule.kind != ScheduleKind::Scalar && s.schedule.kind != ScheduleKind::CpuScatter)
+    if (!width && s.schedule != StageSchedule{} && s.schedule != StageSchedule{ScheduleKind::CpuScatter})
       throw std::runtime_error(name + ": unexpected stage schedule");
-    counted += block;
-    full_block |= block && checked_numel(s.value->shape) >= size_t(s.schedule.output_block);
+    counted += width != 0;
   }
   if (counted != v.blocked) throw std::runtime_error(name + ": blocked stage count mismatch");
-  // All-tail stages legitimately render the same scalar source.
-  if (full_block && v.g.source == scalar)
+  if (counted && v.g.source == scalar)
     throw std::runtime_error(name + ": blocked plan rendered the scalar source");
   return v;
 }
@@ -507,8 +516,8 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
       out << ",\"reduce_kind\":" << int(m->reduction.kind)
           << ",\"input_shape\":" << shape_text(m->src[0]->shape)
           << ",\"axes\":" << shape_text(m->reduction.axes);
-    out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))
-        << ",\"output_block\":" << s.schedule.output_block << ",\"reads\":" << index_text(s.read_buffers)
+    out << ",\"schedule\":" << json_string(stage_schedule_name(s.schedule))
+        << ",\"output_block\":" << block_width(s.schedule) << ",\"reads\":" << index_text(s.read_buffers)
         << ",\"nonempty\":" << (nonempty(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
@@ -633,7 +642,7 @@ int main(int argc, char **argv) {
                      "       cpu_schedule_bench --self-test [--inject-failure checker|schedule]\n"
                      "Compares scalar, block4 and block8 schedules through generate_c / generate_llvm and the\n"
                      "native JitKernel. block4/block8 force every legal stage (2D matmul, nonempty, positive K)\n"
-                     "to CpuOutputBlock 4/8; other stages stay scalar with a reason.\n"
+                     "to an output block of 4 or 8 lanes; other stages stay scalar with a reason.\n"
                      "--matmul replaces the measured workloads with [M,K] * [K,N], using all three schedules.\n"
                      "Dimensions must be positive. It cannot be combined with --case. --suite still selects\n"
                      "the untimed special-value checks. These forced policies ignore automatic thresholds.\n"
@@ -710,7 +719,7 @@ int main(int argc, char **argv) {
       config << "{\"schema_version\":1,\"benchmark\":\"cpu_schedule\",\"schedules\":[\"scalar\",\"block4\",\"block8\"],"
                 "\"backends\":[" << backends << "],\"schedule_policies\":{"
                 "\"scalar\":\"generate() with ScheduleMode::Baseline; production scalar source\","
-                "\"block4\":\"same plan with every legal stage forced to CpuOutputBlock output_block 4, rendered by "
+                "\"block4\":\"same plan with every legal stage forced to an output block of 4 lanes (unroll_flat), rendered by "
                 "generate_c/generate_llvm; illegal stages keep scalar with a recorded reason\","
                 "\"block8\":\"as block4 with output_block 8\"},"
                 "\"compilers\":{\"c\":" << json_string(o.cc.string()) << ",\"llvm\":" << json_string(o.clang.string())

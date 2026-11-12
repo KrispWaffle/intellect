@@ -454,7 +454,7 @@ void artifacts() {
       auto generated = generate(c.build(inputs), gen(backend));
       auto baseline = generated.source;
       check((lanes ? force_test_lanes(generated, 4)
-                   : force_test_schedule(generated, cpu_block_schedule(4))) == 1,
+                   : force_test_blocks(generated, 4)) == 1,
             c.name + " forced schedule");
       check(generated.source != baseline, c.name + " forced source differs");
       auto k = Kernel::compile(generated, for_generated(backend));
@@ -462,7 +462,7 @@ void artifacts() {
       size_t forced = 0;
       for (const auto &stage : k.generated().plan.stages)
         forced += lanes ? loop_nest(stage).lanes() == 4
-                        : stage.schedule.kind == ScheduleKind::CpuOutputBlock;
+                        : is_cpu_block(stage.schedule, 4);
       check(forced == 1, c.name + " executed forced schedule");
       exercise_inputs(k, c, inputs, equal_bits, check);
     }

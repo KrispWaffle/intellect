@@ -37,6 +37,8 @@ void apply(LoopNest &nest, const Transform &t) {
       reject("the first axis of a nest with a tail holds whole groups only");
     // Only the stage's whole output can end in a short group: its last one.
     const bool whole = t.axis == 0 && axis.stride == 1 && axis.extent == nest.outputs;
+    if (t.amount > axis.extent)
+      reject("asks for more than the axis's " + std::to_string(axis.extent) + " positions");
     const bool divides = t.amount >= 2 && axis.extent % t.amount == 0;
     const bool ragged = unroll && whole && t.amount >= 2 && t.amount < axis.extent && !divides;
     if (!divides && !ragged)

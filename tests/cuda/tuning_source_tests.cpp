@@ -131,7 +131,7 @@ static void frozen() {
     expected = c.generated.source;
     auto alloc = p->allocation().binding_slots;
     g.plan.root->shape = {-1}; g.plan.root->src.clear();
-    g.plan.stages[0].schedule.kind = ScheduleKind::CpuOutputBlock;
+    g.plan.stages[0].schedule.kind = ScheduleKind::CpuScatter;
     g.plan.stages.clear(); g.plan.buffer_specs.clear(); g.bindings.clear(); g.launches.clear();
     a->values()[0] = -123.0f;
     a->shape = {-9}; a->op = Op::STORE;
@@ -420,7 +420,7 @@ static void compatibility() {
     if (n == 0) ++bad.launches[0].grid_x;
     if (n == 1) ++bad.bindings[0].byte_size;
     if (n == 2) bad.plan.stages[0].read_buffers.clear();
-    if (n == 3) bad.launches[0].schedule.kind = ScheduleKind::CpuOutputBlock;
+    if (n == 3) bad.launches[0].schedule.kind = ScheduleKind::CpuScatter;
     if (n == 4) bad.plan.root.reset();
     rejects<std::invalid_argument>([&] { prepare_cuda_access(bad,CudaAccessRequest{false,true}); }, "malformed metadata remains an error");
   }

@@ -701,16 +701,18 @@ StageSchedule select_reduction(const StagePlan &stage, ScheduleMode mode,
   return tree_reduction_schedule(threads, blocks);
 }
 
+// When a C or LLVM matmul unrolls its outputs: when it reaches the minimum M,
+// K and N of a row and that row's multiple divides N. The rows were calibrated
+// for the handwritten block kernels that lanes replaced.
 struct CpuMatmulBlockThreshold {
-  int width, min_m, min_k, min_n, n_multiple;
+  int min_m, min_k, min_n, n_multiple;
 };
 constexpr CpuMatmulBlockThreshold c_matmul_block_thresholds[] = {
-    {8, 32, 256, 512, 8},
-    {4, 8, 64, 8, 1},
+    {8, 64, 8, 1},
 };
 constexpr CpuMatmulBlockThreshold llvm_matmul_block_thresholds[] = {
-    {8, 8, 64, 8, 8},
-    {4, 8, 8, 16, 1},
+    {8, 64, 8, 8},
+    {8, 8, 16, 1},
 };
 
 // A batched or broadcast matmul blocks by the tables above for one of its
@@ -719,6 +721,22 @@ constexpr CpuMatmulBlockThreshold llvm_matmul_block_thresholds[] = {
 // 1.09-16x from 32; the C table starts at 64.
 constexpr int cpu_batched_block_min_k = 32;
 
+// The lanes of a C or LLVM matmul's output block (see unroll_flat), or 0 for
+// a scalar stage: the widest of 32, 16 and 8 that divides N, so the lanes lie
+// along a row and share its element of the left operand, else 4, whose groups
+// cross rows. Against the handwritten block4 and block8 kernels, over the 110
+// C and 143 LLVM shapes of a 220-shape sweep that the tables select (Ryzen 7
+// 7800X3D, GCC 15.2 for C and clang 21.1 for LLVM, one thread, medians of
+// four passes; benchmarks/2026-11-12-cpu-matmul-lanes):
+//  - these lanes took 0.16 to 0.99 times the kernel's time on C, median 0.22,
+//    and 0.23 to 1.06 times on LLVM, median 0.63. The two LLVM shapes above
+//    1.05, 127x129x65 alone and in a batch of 16, take 4 lanes;
+//  - lanes of the kernel's own width matched it on LLVM (0.91 to 1.07, median
+//    1.00: clang compiles both to the same inner loop) but not on C, where
+//    the kernel won by up to 1.19 at columns a 2 or 4 KiB stride apart
+//    (512-column attention, 1024^3), because every load misses there and
+//    wider lanes make fewer;
+//  - 8 or more lanes that cross rows lost on LLVM by 1.07 to 1.18 on odd N.
 int cpu_matmul_block_width(const IOp &compute, genType backend) {
   if ((backend != genType::C && backend != genType::LLVM) || compute.op != Op::MATMUL)
     return 0;
@@ -728,12 +746,17 @@ int cpu_matmul_block_width(const IOp &compute, genType backend) {
   const int m = a[a.size() - 2], k = a.back(), n = b.back();
   if ((a.size() > 2 || b.size() > 2) && k < cpu_batched_block_min_k)
     return 0;
-  const auto &thresholds = backend == genType::C ? c_matmul_block_thresholds
-                                                : llvm_matmul_block_thresholds;
+  const std::span<const CpuMatmulBlockThreshold> thresholds =
+      backend == genType::C ? std::span<const CpuMatmulBlockThreshold>(c_matmul_block_thresholds)
+                            : std::span<const CpuMatmulBlockThreshold>(llvm_matmul_block_thresholds);
   for (const auto &threshold : thresholds)
     if (m >= threshold.min_m && k >= threshold.min_k && n >= threshold.min_n &&
-        n % threshold.n_multiple == 0)
-      return threshold.width;
+        n % threshold.n_multiple == 0) {
+      for (int lanes : {32, 16, 8})
+        if (n % lanes == 0)
+          return lanes;
+      return 4;
+    }
   return 0;
 }
 
@@ -1338,7 +1361,7 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
   if (backend == genType::C || backend == genType::LLVM) {
     if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
       reason = "CPU matmul block threshold";
-      return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width};
+      return unroll_flat(width);
     }
     reason = "matmul below CPU block thresholds";
     return {};
@@ -1456,17 +1479,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   const auto &s = stage.schedule;
   if (s.kind != ScheduleKind::CudaTreeReduction && s.reduction_blocks)
     throw std::invalid_argument("only CUDA tree reductions split across blocks");
-  if (s.kind == ScheduleKind::CpuOutputBlock) {
-    if (backend != genType::C && backend != genType::LLVM)
-      throw std::invalid_argument("CPU output blocks need the C or LLVM backend");
-    if ((s.output_block != 4 && s.output_block != 8) || s.reduction_chunk)
-      throw std::invalid_argument("unsupported CPU output block");
-    if (stage.compute && stage.compute->op != Op::MATMUL)
-      throw std::invalid_argument("CPU output blocks need a matmul; a reduction takes unrolled lanes");
-    validate_blocked(stage, "CPU output block", true);
-    contiguous_layout(*stage.compute);
-    return;
-  }
   if (s.kind == ScheduleKind::CudaReduction) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
@@ -1816,6 +1828,12 @@ StageSchedule group_sum(const StagePlan &stage, int partials) {
       return schedule;
     }
   throw std::invalid_argument("group: the stage has no reduce axis");
+}
+
+StageSchedule unroll_flat(int width) {
+  StageSchedule schedule;
+  schedule.transforms = {{TransformKind::Unroll, 0, width}};
+  return schedule;
 }
 
 StageSchedule tree_reduction_schedule(int threads, int blocks) {
@@ -2229,8 +2247,8 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
   } else if (stage.compute && stage.compute->op == Op::MATMUL) {
     menu.push_back({});
     if (cpu)
-      for (int width : {4, 8})
-        menu.push_back({ScheduleKind::CpuOutputBlock, 0, 0, 0, width});
+      for (int width : {4, 8, 16, 32})
+        menu.push_back(unroll_flat(width));
     if (cuda)
       for (int tile : {16, 64})
         menu.push_back({ScheduleKind::CudaMatmul, tile, tile, 16});
@@ -2302,8 +2320,6 @@ std::string schedule_name(ScheduleKind kind) {
     return "scalar";
   case ScheduleKind::CudaMatmul:
     return "cuda_matmul";
-  case ScheduleKind::CpuOutputBlock:
-    return "cpu_output_block";
   case ScheduleKind::CudaReduction:
     return "cuda_reduction";
   case ScheduleKind::CudaTreeReduction:

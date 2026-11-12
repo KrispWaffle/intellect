@@ -481,8 +481,9 @@ static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
   return found;
 }
 
-// width > 0 forces CpuOutputBlock, or with lanes that many unrolled lanes,
-// wherever legal and emits nothing if no stage qualifies.
+// width > 0 forces an output block of that width on matmuls, or with lanes
+// that many lanes along an axis, wherever legal and emits nothing if no stage
+// qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const References &references,
                         bool optimize, const std::filesystem::path &root, int width,
                         bool lanes = false) {
@@ -503,7 +504,7 @@ static void emit_kernel(Group &g, const NumericCase &c, const References &refere
     built = built_arrays(root, inputs);
     k = generate(root, options_for(g.backend, name, optimize, g.abi));
     if (width && !(lanes ? force_test_lanes(k, width)
-                         : force_test_schedule(k, cpu_block_schedule(width))))
+                         : force_test_blocks(k, width)))
       return;
   } catch (const std::exception &e) {
     check(false, tag + ": generate threw: " + e.what());
@@ -2389,23 +2390,21 @@ static void test_cpu_schedules() {
         }
         for (int width : {4, 8}) {
           auto forced = k;
-          size_t n = force_test_schedule(forced, cpu_block_schedule(width));
+          size_t n = force_test_blocks(forced, width);
           if (!n) continue;
           std::string wtag = tag + "/b" + std::to_string(width);
-          // Outputs fewer than one block are all scalar tail, which is the legacy loop.
-          size_t full = 0;
-          for (const auto &stage : forced.plan.stages)
-            full += stage.schedule.kind == ScheduleKind::CpuOutputBlock &&
-                    checked_numel(stage.value->shape) >= width;
-          if (full) {
-            ++blocked;
-            check(forced.source != legacy, wtag + ": full output blocks change the source");
-          } else {
-            check(forced.source == legacy, wtag + ": tail-only blocks keep the legacy source");
+          ++blocked;
+          check(forced.source != legacy, wtag + ": output blocks change the source");
+          if (backend == genType::C) {
+            // One iteration per group of lanes, and one more for a tail.
+            size_t next = 0;
+            for (const auto &stage : forced.plan.stages)
+              if (const size_t numel = checked_numel(stage.value->shape)) {
+                const size_t lanes = static_cast<size_t>(loop_nest(stage).lanes());
+                check(forced.cpu_stages.at(next++).iterations == (numel + lanes - 1) / lanes,
+                      wtag + ": stage iterations");
+              }
           }
-          if (backend == genType::C)
-            check(occurrences(forced.source, "; q += " + std::to_string(width) + ") {") == full,
-                  wtag + ": one block loop per stage with a full output block");
           auto src = lower_case(forced.source);
           for (const char *word : {"fma", "pragma", "llvm.minnum", "llvm.maxnum", "llvm.minimum",
                                    "llvm.maximum", "vector.reduce", "fast-math", "unsafe"})
@@ -2454,7 +2453,7 @@ static void test_cpu_schedules() {
         continue;
       }
       auto native_asm = generate(c.build(inputs), options_for(genType::ASM, "blk", opt));
-      check(force_test_schedule(native_asm, cpu_block_schedule(4)) == 0, c.name + ": ASM stays scalar");
+      check(force_test_blocks(native_asm, 4) == 0, c.name + ": ASM stays scalar");
     }
   }
   // Exact inventory over the case corpus: a case that disappears or stops

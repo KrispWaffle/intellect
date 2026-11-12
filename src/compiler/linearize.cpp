@@ -1159,18 +1159,14 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   if (!loop_nests)
     return lower(plan, nullptr);
   // The nested pass opens the same loop variables in the same order as this
-  // flat probe, because folding never reads cuts. CPU output blocks stay flat
-  // because their renderers start the scalar tail at a flat index, unless the
-  // whole output is tail.
+  // flat probe, because folding never reads cuts. Only the linearizer's own
+  // stages nest: a renderer's kernel maps the flat loop itself.
   Linearizer probe;
   probe.probing = true;
   probe.lower(plan, nullptr);
   std::vector<StageCuts> cuts(plan.stages.size());
   for (size_t i = 0; i < plan.stages.size(); i++) {
-    const auto &schedule = plan.stages[i].schedule;
-    const int numel = checked_numel(plan.stages[i].value->shape);
-    if (schedule.kind != ScheduleKind::Scalar &&
-        !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
+    if (plan.stages[i].schedule.kind != ScheduleKind::Scalar)
       continue;
     for (auto var : probe.probes[i]) {
       std::sort(var.strides.begin(), var.strides.end());
@@ -1186,7 +1182,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
 }
 
 void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
-  // CPU output blocks are legal for C and LLVM alike, so C stands for both.
+  // C takes every transformation LLVM does, so C stands for both.
   bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
                           [](const StagePlan &stage) {
                             return stage.schedule.kind == ScheduleKind::CudaMatmul ||

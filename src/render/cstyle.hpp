@@ -12,8 +12,7 @@ struct CCode {
   std::vector<CpuStage> stages;
 };
 
-// Plan-aware C source: validates the plan and its scalar lowering, then emits
-// CpuOutputBlock matmuls as independent output blocks with a scalar tail.
+// C source of a plan: validates it and renders its lowering.
 CCode generate_c(const KernelPlan &plan,
                  const std::string &kernel_name = "kernel");
 
@@ -45,15 +44,11 @@ private:
   static std::string int_literal(int val);
   std::string alloc_tmp();
   void emit_float_const(const std::string &name, float val);
-  // stages holds the plan stage of each Linearizer stage, or is empty.
   std::string render(const Linearizer &lin, const KernelInfo &info,
-                     const std::string &kernel_name,
-                     const std::vector<const StagePlan *> &stages);
+                     const std::string &kernel_name);
   void emit_stage(const Linearizer &lin, const KernelInfo &info, const std::string &name,
-                  const StageDescriptor &spec, const StagePlan *plan);
+                  const StageDescriptor &spec);
   void emit_op(const KernelInfo &info, const IOp &u);
-  void emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                   const StagePlan &stage, const StageDescriptor &spec);
 
   friend CCode generate_c(const KernelPlan &, const std::string &);
 };
