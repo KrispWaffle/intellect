@@ -248,7 +248,9 @@ int main() {
       }
     }
     // Check that the budgets actually reject both kinds of regression.
-    auto kernel = generate(cases[2].build());
+    GenerateOptions baseline;
+    baseline.schedule = ScheduleMode::Baseline;
+    auto kernel = generate(cases[2].build(), baseline);
     auto extra_stage = kernel;
     extra_stage.plan.stages.push_back(extra_stage.plan.stages.back());
     rejects([&] { within_budget(extra_stage, {2, 24}, "negative control"); }, "extra stage detected");

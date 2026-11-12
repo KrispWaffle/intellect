@@ -127,15 +127,17 @@ static void defaults(bool reuse) {
     check(k.cuda().context().device() == 0, "executor context ordinal");
     equal_bits(k.run(), {3, 4, 5}, "CUDA default run");
   }
-  // Baseline stays scalar for a matmul the opt-in Default policy tiles, even with optimize=false.
+  // Baseline stays scalar for a matmul the Default policy tiles, even with optimize=false.
   auto x = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
   auto y = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 1.0f));
   auto bias = std::make_shared<Tensor>(std::vector<int>{512}, std::vector<float>(512, -0.5f));
   auto big = matmul(x, y) + bias;
   {
-    auto k = Kernel::compile(big, on_gpu(reuse));
+    auto scalar = on_gpu(reuse);
+    scalar.graph.emplace().schedule = ScheduleMode::Baseline;
+    auto k = Kernel::compile(big, scalar);
     for (const auto &launch : k.generated().launches)
-      check(launch.schedule.kind == ScheduleKind::Scalar, "Baseline default stays scalar");
+      check(launch.schedule.kind == ScheduleKind::Scalar, "Baseline stays scalar");
   }
   auto o = on_gpu(reuse);
   auto &graph_options = o.graph.emplace();

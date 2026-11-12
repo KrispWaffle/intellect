@@ -21,6 +21,12 @@
 #include <thread>
 #include <type_traits>
 
+// Forced schedules replace scalar stages, so their fixtures start from Baseline.
+static const GenerateOptions scalar_cuda = [] {
+  GenerateOptions o{genType::CUDA};
+  o.schedule = ScheduleMode::Baseline;
+  return o;
+}();
 // The numerical checks share one CUDA context: a compile without one creates
 // and destroys its own, which costs several times more than NVRTC.
 static std::filesystem::path nvrtc_cache;
@@ -269,7 +275,7 @@ static void api(bool reuse) {
         std::isfinite(timing.download_ms) && timing.download_ms>=0 &&
         std::isfinite(timing.nvrtc_ms) && timing.nvrtc_ms>0 &&
         std::isfinite(timing.module_load_ms) && timing.module_load_ms>=0,"finite timings");
-  auto staged=generate(sum(a)+mean(a),{genType::CUDA});
+  auto staged=generate(sum(a)+mean(a),scalar_cuda);
   check(staged.launches.size()>=3,"runtime staged plan");
   staged.launches.front().read_buffers={staged.launches[1].destination_buffer};
   rejects([&]{CudaJitKernel::compile(staged,options);},"runtime forward scratch producer");
@@ -470,7 +476,7 @@ static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reus
   size_t runs = 0;
   for (const auto &c : cases) for (const auto &layout : cuda_reduction_layouts_under_test) {
     auto inputs = host_inputs(c);
-    GenerateOptions go{genType::CUDA}; go.kernel_name = "corpus";
+    GenerateOptions go{genType::CUDA}; go.kernel_name = "corpus"; go.schedule = ScheduleMode::Baseline;
     auto generated = generate(c.build(inputs), go);
     if (!force_test_schedule(generated, layout)) continue;
     auto options = shared_options(reuse);
@@ -488,7 +494,7 @@ static GeneratedKernel mixed_reductions() {
   auto x = host_random(rng, {70, 40}), z = host_random(rng, {3, 70, 5});
   auto graph = sum(std::make_shared<Tensor>(x.shape, x.values), {1}) +
                (max)(std::make_shared<Tensor>(z.shape, z.values), {0, 2});
-  auto generated = generate(graph, {genType::CUDA});
+  auto generated = generate(graph, scalar_cuda);
   for (auto &stage : generated.plan.stages)
     if (stage.compute && stage.compute->op == Op::REDUCE)
       stage.schedule = cuda_reduction_schedule(stage.compute->reduction.kind == ReduceKind::Sum ? 32 : 0);
@@ -553,7 +559,7 @@ static void reduction_metadata() {
   // Only the new kinds need a plan; metadata-only Scalar and tiled callers stay accepted.
   {
     auto a = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
-    auto legacy = force_test_tiles(generate(matmul(a, a) + tensor(0.5f), {genType::CUDA}));
+    auto legacy = force_test_tiles(generate(matmul(a, a) + tensor(0.5f), scalar_cuda));
     check(legacy.launches.size() == 2 && legacy.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
           legacy.launches[1].schedule.kind == ScheduleKind::Scalar, "legacy metadata fixture");
     legacy.plan = {};
@@ -600,7 +606,7 @@ static void reduction_negative_controls() {
     for (const auto &c : strict_schedule_cases()) if (c.numeric.name == m.name) {
       found = true;
       auto inputs = host_inputs(c.numeric);
-      auto generated = generate(c.numeric.build(inputs), {genType::CUDA});
+      auto generated = generate(c.numeric.build(inputs), scalar_cuda);
       check(force_test_schedule(generated, cuda_reduction_schedule(32)) == 1, c.numeric.name + " staged mutant fixture");
       auto pos = generated.source.find(m.before);
       check(pos != std::string::npos, c.numeric.name + " mutant anchor " + m.before);
@@ -618,7 +624,7 @@ static void reduction_negative_controls() {
 static void staged_metadata() {
   HostRandom rng(78);
   auto x = host_random(rng, {5, 4099});
-  auto generated = generate(sum(std::make_shared<Tensor>(x.shape, x.values), {1}), {genType::CUDA});
+  auto generated = generate(sum(std::make_shared<Tensor>(x.shape, x.values), {1}), scalar_cuda);
   check(force_test_schedule(generated, cuda_staged_schedule()) == 1 && generated.launches.size() == 1 &&
         generated.launches[0].grid_x == 5 && generated.launches[0].block_x == 256 &&
         generated.launches[0].shared_bytes == 32768, "staged metadata fixture");
@@ -690,7 +696,7 @@ static void staged_negative_controls() {
     check(found != cases.end(), name + " staged negative case found");
     const auto &c = found->numeric;
     auto inputs = host_inputs(c);
-    auto generated = generate(c.build(inputs), {genType::CUDA});
+    auto generated = generate(c.build(inputs), scalar_cuda);
     check(force_test_schedule(generated, cuda_staged_schedule()) == 1, name + " staged mutant fixture");
     mutate(generated.source);
     generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
@@ -730,7 +736,7 @@ static size_t tree_exact(bool reuse) {
   size_t forced = 0;
   for (const auto &c : cases) for (const auto &s : tree_configs) {
     auto inputs = host_inputs(c);
-    auto generated = generate(c.build(inputs), {genType::CUDA});
+    auto generated = generate(c.build(inputs), scalar_cuda);
     size_t n = force_tree(generated, s, true);
     if (!n) continue;
     forced += n;
@@ -778,7 +784,7 @@ static size_t tree_sums(bool reuse) {
           std::string(c.name) + " Fast tree policy");
     std::vector<std::pair<std::string, GeneratedKernel>> variants{{"automatic", automatic}};
     for (const auto &s : tree_configs) {
-      auto g = generate(reduce(x, c.kind, c.axes, c.keepdims), {genType::CUDA});
+      auto g = generate(reduce(x, c.kind, c.axes, c.keepdims), scalar_cuda);
       if (!force_tree(g, s, false)) continue;
       ++forced;
       variants.emplace_back(tree_label(s), std::move(g));
@@ -969,7 +975,7 @@ static void tree_negative_controls() {
     for (const auto &c : strict_schedule_cases()) if (c.numeric.name == m.name) {
       found = true;
       auto inputs = host_inputs(c.numeric);
-      auto generated = generate(c.numeric.build(inputs), {genType::CUDA});
+      auto generated = generate(c.numeric.build(inputs), scalar_cuda);
       check(force_tree(generated, tree_reduction_schedule(64), true) == 1, c.numeric.name + " tree mutant fixture");
       // Every fold: the in-warp and cross-warp shuffles.
       size_t replaced = 0;

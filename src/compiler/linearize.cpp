@@ -1143,7 +1143,7 @@ void Linearizer::finish_stage(std::vector<IOpPtr> loops, const IOpPtr &global, i
 }
 
 void Linearizer::linearize(IOpPtr root) {
-  linearize(plan_stages(root, genType::C));
+  linearize(plan_stages(root, genType::C, ScheduleMode::Baseline));
 }
 
 void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {

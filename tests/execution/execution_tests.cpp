@@ -234,8 +234,8 @@ void graph_options() {
     auto unoptimized = gen(backend); unoptimized.optimize = false;
     check(generate(folded, gen(backend)).source != generate(folded, unoptimized).source,
           label + " optimize fixture changes source");
-    auto baseline = gen(backend);
-    auto policy = baseline; policy.schedule = ScheduleMode::Default; policy.optimize = false;
+    auto baseline = gen(backend); baseline.schedule = ScheduleMode::Baseline;
+    auto policy = gen(backend); policy.schedule = ScheduleMode::Default; policy.optimize = false;
     check(generate(fused, policy).bindings.size() < generate(fused, baseline).bindings.size(),
           label + " Default fixture fuses the bias");
 
