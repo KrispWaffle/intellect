@@ -69,6 +69,16 @@ void backend(genType type, const JitOptions &opts) {
       host_binary('+', {{2,3},{1,2,3,4,5,6}}, host_scalar(1)),
       {{3,2},{2,1,3,2,4,3}}), ReduceKind::Sum, {1}, false), host_scalar(2));
   equal(mixed.run(), ref.values);
+  // Runs reuse scratch, so each result must come from its own input, not a
+  // previous run's intermediates.
+  std::vector<float> other{-3, 0.5f, 8, 2, -7, 1};
+  auto other_ref = host_binary('+', host_reduce(host_matmul(
+      host_binary('+', {{2,3},other}, host_scalar(1)),
+      {{3,2},{2,1,3,2,4,3}}), ReduceKind::Sum, {1}, false), host_scalar(2));
+  mixed.bind_input(input_index(mixed.generated(), x), std::span<const float>(other));
+  equal(run_poisoned(mixed, "mixed with other input"), other_ref.values);
+  mixed.reset_inputs();
+  equal(run_poisoned(mixed, "mixed after reset"), ref.values);
   for (const auto &binding : mixed.generated().bindings)
     if (binding.role==BufferRole::Scratch) {
       std::vector<float> replacement(binding.numel);

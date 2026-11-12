@@ -409,9 +409,10 @@ count. Tensor replacements also need the exact compiled shape and storage.
 must still have the compiled shape and its storage.
 
 `run()` allocates output; `run_into(span<float>)` requires exact-size output
-that does not overlap active inputs, including borrowed spans. Both allocate
-fresh scratch per call. Do not concurrently execute, mutate inputs or rebind
-the same kernel. Separate kernels may run concurrently. `JitKernel` can be moved but not copied.
+that does not overlap active inputs, including borrowed spans. Both reuse the
+scratch that `compile` allocates, which the kernel holds until it is destroyed.
+Do not concurrently execute, mutate inputs or rebind the same kernel. Separate
+kernels may run concurrently. `JitKernel` can be moved but not copied.
 Its destructor unloads the module before removing its work directory.
 
 ### CPU threads
