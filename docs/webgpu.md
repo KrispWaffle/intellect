@@ -295,20 +295,47 @@ intellect examples/webgpu/smollm_chat.cpp path/to/SmolLM2-360M-Instruct
 intellect export examples/webgpu/smollm_chat.cpp path/to/SmolLM2-360M-Instruct -o examples/webgpu/out/smollm-chat
 ```
 
-SmolLM2 is a Llama model, and the example composes its RMSNorm, rotary
-positions, grouped-query attention, and SwiGLU from intellect's operations.
-Each message becomes a turn in SmolLM2's chat template. Like `gpt2_chat`, it
-compiles one forward pass over a fixed context, 512 tokens by default, and runs
-it again for every token. When a conversation outgrows the context, its oldest
-turns are dropped and the system prompt stays. Its tokenizer is GPT-2's, except
-that every digit is its own piece. The terminal program and the page in
+SmolLM2 is a Llama model, and
+[smollm.hpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm.hpp)
+composes its RMSNorm, rotary positions, grouped-query attention, and SwiGLU
+from intellect's operations. Each message becomes a turn in SmolLM2's chat
+template. Its tokenizer is GPT-2's, except that every digit is its own piece.
+The terminal program and the page in
 [smollm_chat/](https://github.com/KrispWaffle/intellect/tree/main/examples/webgpu/smollm_chat)
 share `gpt2_chat`'s tokenizer.
 
-On an RTX 5070 with Vulkan on Linux, the terminal program and the page in
-headless Chrome both stream about 11 tokens/s. The page downloads 724 MB of
-float16 weights. With `--temperature 0`, an 80-token reply matched a float32
-NumPy port of Hugging Face's Llama token for token.
+The terminal program keeps each layer's keys and values for a fixed context,
+512 tokens by default, in a [resident](api.md#updating-captured-tensors)
+`jit()` function: one call runs one token at its position, writes that
+position's keys and values into the caches with `scatter`, and attends over
+the caches with later positions masked. Shapes stay fixed, so the function
+compiles once. A prompt runs one token per call, and a reply runs each token
+once as it is sampled. When a conversation outgrows the context, its oldest
+turns are dropped and the system prompt stays; the turns after the system
+prompt then run again, since their positions moved. In this step each linear
+layer is a sum over the weight's rows, `sum(weight * x, {1})`, which reads the
+weight in place: `matmul(x, transpose(weight))` stored a transposed copy of
+every weight on every token.
+
+`--no-cache` instead compiles one forward pass over the whole context and runs
+it again for every token, as `gpt2_chat` and the page do.
+`webgpu.smollm_cache` runs both on a small random model and compares their
+logits at every position, including after a dropped turn and at a full
+context.
+
+On an RTX 5070 with Vulkan on Linux, context 512 and `--temperature 0`, the
+same four-message conversation gave the same replies token for token both
+ways. Each later reply, its prompt included, ran at:
+
+| Model | `--no-cache` | Cache | One cached token | GPU memory, `--no-cache` / cache |
+| --- | --- | --- | --- | --- |
+| SmolLM2-360M-Instruct | 11.6 to 12.3 tokens/s | 58 to 117 tokens/s | 6.0 ms | 1.7 / 1.7 GB |
+| SmolLM2-1.7B-Instruct | 3.1 to 3.3 tokens/s | 24 to 50 tokens/s | 14.9 ms | 7.2 / 7.0 GB |
+
+The first reply also uploads the weights. The page in headless Chrome streams
+SmolLM2-360M at about 11 tokens/s and downloads 724 MB of float16 weights.
+With `--temperature 0`, an 80-token reply matched a float32 NumPy port of
+Hugging Face's Llama token for token.
 
 ## Stable Diffusion
 
