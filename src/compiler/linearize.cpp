@@ -216,6 +216,31 @@ Linearizer::Index Linearizer::mod(const Index &index, int divisor) {
   return opaque(ibinary(Op::IREM, lower(rest), iconst(divisor)), divisor);
 }
 
+Linearizer::Index Linearizer::crop(const Index &at, const LoopNest &nest,
+                                    std::vector<IOpPtr> &inside) {
+  Index real;
+  // The padded and the output stride of the next digit.
+  long long below = 1, stride = 1;
+  for (const PaddedDigit &pad : nest.pads) {
+    const int between = static_cast<int>(pad.stride / below);
+    real = add(real, times(mod(div(at, below), between), stride));
+    stride *= between;
+    const IOpPtr digit = lower(mod(div(at, pad.stride), pad.extent));
+    auto &select = stage_selects[{digit->id, pad.real}];
+    if (!select.first) {
+      const IOpPtr zero = iconst(0);
+      select.first = emit(Op::INDEX, Dtype::INT, pad.real);
+      select.first->src = {digit, zero};
+      select.second = opaque(select.first, pad.real);
+    }
+    inside.push_back(select.first);
+    real = add(real, times(select.second, stride));
+    stride *= pad.real;
+    below = static_cast<long long>(pad.stride) * pad.extent;
+  }
+  return add(real, times(div(at, below), stride));
+}
+
 Linearizer::Index Linearizer::opaque(IOpPtr value, int bound) {
   vars.push_back({{1, bound}, {std::move(value)}, -1});
   return digit(static_cast<int>(vars.size()) - 1, 1, bound);
@@ -748,7 +773,7 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
 // block's threads deal among themselves copies each tile into a DEFINE_SHARED
 // array, and after a BARRIER the chunk's steps read their terms there.
 std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
-                                            int share) {
+                                            int share, const std::vector<PaddedDigit> &pads) {
   auto lhs = matmul_operand(buffer_specs, node->src[0]);
   auto rhs = matmul_operand(buffer_specs, node->src[1]);
   // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1]. The added axis
@@ -768,6 +793,17 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   std::vector<int> batch = broadcast_shape(batch_a, batch_b);
   if (k == 0)
     return {lanes.size(), emit(Op::CONST, Dtype::FLOAT, 0.0f)};
+  // The rows and columns the lanes' positions run: M and N, or what a padded
+  // nest rounds them up to.
+  int rows = m, columns = n;
+  for (const PaddedDigit &pad : pads) {
+    if (pad.stride == 1 && pad.real == n && columns == n)
+      columns = pad.extent;
+    else if (pad.stride == columns && pad.real == m && rows == m)
+      rows = pad.extent;
+    else
+      throw std::invalid_argument("a shared matmul pads only its rows and its columns");
+  }
 
   auto batch_offset = [&](const std::vector<int> &dims,
                           const std::vector<std::int64_t> &strides) {
@@ -780,25 +816,36 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     return offset;
   };
   const size_t ra = sa.size(), rb = sb.size();
-  std::vector<Index> bases_a, bases_b;
+  // Each lane's operand indices at step 0: the batch's offset, the same for
+  // every lane of a block, plus the lane's row or column times its stride.
+  struct Bases {
+    std::vector<Index> at, digit;
+    Index rest;
+    long long unit;
+    int real, padded;
+  };
+  Bases bases_a{{}, {}, {}, lhs.strides[ra - 2], m, rows};
+  Bases bases_b{{}, {}, {}, rhs.strides[rb - 1], n, columns};
   for (auto &lane : lanes) {
     swap_context(lane);
     // The dropped dimensions have extent 1, so the flat output index is the
     // same over the unsqueezed [batch..., M, N] shape.
     dest_shape = batch;
-    dest_shape.push_back(m);
-    dest_shape.push_back(n);
+    dest_shape.push_back(rows);
+    dest_shape.push_back(columns);
     coords.clear();
-    Index base_a = batch_offset(batch_a, lhs.strides);
-    if (m != 1)
-      base_a = add(base_a, times(coordinate_index(batch.size()), lhs.strides[ra - 2]));
-    Index base_b = batch_offset(batch_b, rhs.strides);
-    if (n != 1)
-      base_b = add(base_b, times(coordinate_index(batch.size() + 1), rhs.strides[rb - 1]));
-    lower(base_a);
-    lower(base_b);
-    bases_a.push_back(std::move(base_a));
-    bases_b.push_back(std::move(base_b));
+    auto base = [&](Bases &bases, const std::vector<int> &dims,
+                    const std::vector<std::int64_t> &strides, size_t dim) {
+      bases.rest = batch_offset(dims, strides);
+      bases.digit.push_back(bases.padded != 1 ? coordinate_index(dim) : Index{});
+      bases.at.push_back(add(bases.rest, times(bases.digit.back(), bases.unit)));
+      // A padded tile's positions index no operand until a copy selects
+      // them (see fill).
+      if (pads.empty())
+        lower(bases.at.back());
+    };
+    base(bases_a, batch_a, lhs.strides, batch.size());
+    base(bases_b, batch_b, rhs.strides, batch.size() + 1);
     swap_context(lane);
   }
 
@@ -810,8 +857,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     const int r = open_nest(k);
     const Index step = digit(r, 1, k);
     for (size_t l = 0; l < lanes.size(); l++) {
-      IOpPtr x = read(lhs.source, lower(add(bases_a[l], times(step, a_step))));
-      IOpPtr y = read(rhs.source, lower(add(bases_b[l], times(step, b_step))));
+      IOpPtr x = read(lhs.source, lower(add(bases_a.at[l], times(step, a_step))));
+      IOpPtr y = read(rhs.source, lower(add(bases_b.at[l], times(step, b_step))));
       auto product = emit(Op::MUL, Dtype::FLOAT);
       product->src = {x, y};
       accumulate(Op::ADD, accs[l], product);
@@ -848,6 +895,18 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     // innermost and mixes the step into it, by exclusive or
     // (benchmarks/2026-11-12-cuda-shared-tiles/ablation-transposed.csv).
     int inner = -1;
+    // Set when the operand's row or column is padded: an element's digit
+    // along it is `digit` plus weight[k] times its value of layout[k], its
+    // index in the operand `rest` plus `unit` times that digit, the step and
+    // the coordinates of weight 0, and the digit is a position of the operand
+    // below `real`.
+    struct Crop {
+      Index rest, digit;
+      std::vector<long long> weight;
+      long long unit;
+      int real;
+    };
+    std::optional<Crop> crop;
   };
   // The shared array's index of the element with these coordinate values,
   // one per layout entry.
@@ -867,7 +926,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     }
     return at;
   };
-  auto tile_of = [&](const std::vector<Index> &bases, long long step_coef) {
+  auto tile_of = [&](const Bases &operand, long long step_coef) {
+    const std::vector<Index> &bases = operand.at;
     Tile tile;
     std::vector<long long> offsets;
     for (const Index &base : bases) {
@@ -918,6 +978,26 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       throw std::invalid_argument("shared matmul tile exceeds the int index range");
     tile.shared = emit(Op::DEFINE_SHARED, Dtype::FLOAT, static_cast<int>(size));
     stage_shared += static_cast<size_t>(size);
+    if (operand.padded == operand.real)
+      return tile;
+    Tile::Crop crop{{{}, operand.rest.offset}, {}, {}, operand.unit, operand.real};
+    for (const Term &term : operand.rest.terms)
+      if (!block_vars.count(term.var))
+        crop.rest.terms.push_back(term);
+    crop.digit.offset = operand.digit[0].offset;
+    for (const Index &digit : operand.digit)
+      crop.digit.offset = std::min(crop.digit.offset, digit.offset);
+    for (const Term &term : operand.digit[0].terms)
+      if (!block_vars.count(term.var))
+        crop.digit.terms.push_back(term);
+    for (const Coordinate &c : tile.layout) {
+      long long weight = c.var == lane_var ? spacing / operand.unit : 0;
+      for (const Term &term : operand.digit[0].terms)
+        if (term.var == c.var && term.stride == c.stride && term.extent == c.extent)
+          weight = term.coef;
+      crop.weight.push_back(weight);
+    }
+    tile.crop = std::move(crop);
     return tile;
   };
   // An operand that is a constant has nothing to copy.
@@ -945,15 +1025,27 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     }
     // Copies element `element`, an index below count.
     auto copy = [&](const Index &element) {
-      Index from = add(tile.invariant, times(first_step, step_coef));
+      Index from = add(tile.crop ? tile.crop->rest : tile.invariant, times(first_step, step_coef));
+      Index digit = tile.crop ? tile.crop->digit : Index{};
       std::vector<Index> values(tile.layout.size());
       long long compact = 1;
       for (size_t k = tile.layout.size(); k-- > 0;) {
         const Coordinate &c = tile.layout[k];
         const int extent = c.var == step_var ? steps : c.extent;
         values[k] = mod(div(element, compact), extent);
-        from = add(from, times(values[k], c.coef));
+        if (tile.crop && tile.crop->weight[k])
+          digit = add(digit, times(values[k], tile.crop->weight[k]));
+        else
+          from = add(from, times(values[k], c.coef));
         compact *= extent;
+      }
+      // Past the operand's rows or columns the copy takes row or column 0:
+      // only lanes that store nothing read that element.
+      if (tile.crop) {
+        const IOpPtr padded = lower(digit), zero = iconst(0);
+        auto select = emit(Op::INDEX, Dtype::INT, tile.crop->real);
+        select->src = {padded, zero};
+        from = add(from, times(opaque(select, tile.crop->real), tile.crop->unit));
       }
       const Index to = count == whole && tile.inner < 0 ? element : slot(tile, values);
       const IOpPtr at = lower(to), value = read(source, lower(from));
@@ -999,8 +1091,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       return load;
     };
     for (size_t l = 0; l < lanes.size(); l++) {
-      IOpPtr x = term(tile_a, loaded_a, lhs.source, bases_a[l], a_step, l);
-      IOpPtr y = term(tile_b, loaded_b, rhs.source, bases_b[l], b_step, l);
+      IOpPtr x = term(tile_a, loaded_a, lhs.source, bases_a.at[l], a_step, l);
+      IOpPtr y = term(tile_b, loaded_b, rhs.source, bases_b.at[l], b_step, l);
       auto product = emit(Op::MUL, Dtype::FLOAT);
       product->src = {x, y};
       accumulate(Op::ADD, accs[l], product);
@@ -1180,23 +1272,34 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     int lanes, stride;
   };
   const LoopNest nest = loop_nest(plan);
+  const bool padded = !nest.pads.empty();
+  stage_selects.clear();
   std::vector<Level> unrolled;
   for (const Axis &axis : nest.axes)
     if (axis.kind == AxisKind::Unroll)
       unrolled.push_back({axis.extent, axis.stride});
   // Computes and stores the outputs of one iteration: lane l, in the order
   // of `levels`, writes position positions[l], which is first_lane plus the
-  // lane's offset.
+  // lane's offset. In a padded nest those are positions of the padded index:
+  // the lane computes at the output position crop() selects, and stores there
+  // where its own position is one.
   auto emit_lanes = [&](const std::vector<Level> &levels, const Index &first_lane,
-                        const std::vector<IOpPtr> &positions) {
+                        std::vector<IOpPtr> positions) {
     const int lanes = static_cast<int>(positions.size());
-    std::vector<IndexContext> outputs;
+    std::vector<IndexContext> outputs, unselected;
+    std::vector<std::vector<IOpPtr>> inside(static_cast<size_t>(lanes));
     for (int l = 0; l < lanes; l++) {
       long long offset = 0;
       int rest = l;
       for (size_t q = levels.size(); q-- > 0; rest /= levels[q].lanes)
         offset += static_cast<long long>(rest % levels[q].lanes) * levels[q].stride;
-      outputs.push_back({node->shape, add(first_lane, Index{{}, offset}), {}, {}, {}});
+      Index at = add(first_lane, Index{{}, offset});
+      if (padded) {
+        unselected.push_back({node->shape, at, {}, {}, {}});
+        at = crop(at, nest, inside[static_cast<size_t>(l)]);
+        positions[static_cast<size_t>(l)] = lower(at);
+      }
+      outputs.push_back({node->shape, std::move(at), {}, {}, {}});
     }
     auto in_lane = [&](int l, const auto &work) {
       swap_context(outputs[static_cast<size_t>(l)]);
@@ -1242,8 +1345,13 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
                                std::to_string(plan.compute->id) + " is not a compute node");
       }
     });
+    // A shared tile's coordinates are digits of the block's threads and
+    // lanes, so its matmul takes the padded positions and selects in its
+    // copies.
     if (plan.compute && plan.compute->op == Op::MATMUL)
-      results = emit_matmul(plan.compute, outputs, nest.shared_steps());
+      results = padded && nest.shared_steps()
+                    ? emit_matmul(plan.compute, unselected, nest.shared_steps(), nest.pads)
+                    : emit_matmul(plan.compute, outputs, nest.shared_steps());
     if (plan.compute && plan.compute->op == Op::REDUCE) {
       std::vector<Index> bases(static_cast<size_t>(lanes));
       for (int l = 0; l < lanes; l++)
@@ -1265,6 +1373,8 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
         }
         auto store = emit(Op::STORE, Dtype::FLOAT);
         store->src = {global, positions[static_cast<size_t>(l)], result};
+        const auto &selects = inside[static_cast<size_t>(l)];
+        store->src.insert(store->src.end(), selects.begin(), selects.end());
       });
   };
   // Emits one nest that writes `count` outputs from position `base` on, in
@@ -1326,10 +1436,11 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     return loops;
   };
   size_t begin = iops.size();
-  if (nest.threads()) {
+  if (nest.threads() || padded) {
     // One loop variable per Loop axis, then one per Local axis: a thread's
     // block index gives the first their digits, its index in the block the
-    // others'.
+    // others'. A padded nest has them too, so that every padded digit is a
+    // sum of loop indices and lane offsets.
     std::vector<IOpPtr> loops;
     std::vector<int> opened;
     Index first_lane;
@@ -1360,7 +1471,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       int rest = l;
       for (size_t q = unrolled.size(); q-- > 0; rest /= unrolled[q].lanes)
         offset += static_cast<long long>(rest % unrolled[q].lanes) * unrolled[q].stride;
-      positions.push_back(lower(add(first_lane, Index{{}, offset})));
+      positions.push_back(padded ? nullptr : lower(add(first_lane, Index{{}, offset})));
     }
     emit_lanes(unrolled, first_lane, positions);
     for (auto v = opened.rbegin(); v != opened.rend(); ++v)

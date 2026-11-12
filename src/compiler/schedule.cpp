@@ -1521,8 +1521,12 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
     if (nest.partials() > 1)
       validate_groups(stage, nest, backend);
-    if ((nest.threads() || nest.shared_steps()) && backend != genType::CUDA)
-      throw std::invalid_argument("block-local axes and shared chunks need the CUDA backend");
+    if ((nest.threads() || nest.shared_steps() || !nest.pads.empty()) && backend != genType::CUDA)
+      throw std::invalid_argument(
+          "block-local axes, shared chunks and padded axes need the CUDA backend");
+    // A tree's threads are the partials of one output each.
+    if (!nest.pads.empty() && nest.partials() > 1)
+      throw std::invalid_argument("a grouped reduction takes no padded axis");
     // A grouped reduction's block is its partials' threads.
     if (nest.threads() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no block-local axes");
@@ -1884,10 +1888,11 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
                       stage.compute->src[0]->shape.size() >= 2 &&
                       stage.compute->src[1]->shape.size() >= 2;
   const int tile = 16 * lanes;
-  if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() == 0 ||
-      shape[shape.size() - 2] == 0 || shape.back() % tile || shape[shape.size() - 2] % tile)
-    throw std::invalid_argument("shared tile: needs a matmul whose M and N are multiples of " +
-                                std::to_string(tile));
+  // A matrix of one row or column has no axis along it to pad and block.
+  if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() < 2 ||
+      shape[shape.size() - 2] < 2)
+    throw std::invalid_argument(
+        "shared tile: needs 1 to 8 lanes and a matmul of at least 2 rows and 2 columns");
   const int m = shape[shape.size() - 2], n = shape.back();
   StagePlan staged = stage;
   staged.schedule = {};
@@ -1907,9 +1912,16 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   if (checked_numel(shape) > matrix)
     apply(TransformKind::Split, 1, static_cast<int>(matrix));
   apply(TransformKind::Split, 1, n);
-  apply(TransformKind::Local, n, 16);
+  // The tile divides the padded rows and columns. Padding the columns first
+  // leaves the row axis at the stride of the padded columns.
+  const long long columns = (n + tile - 1LL) / tile * tile;
+  if (n % tile)
+    apply(TransformKind::Pad, 1, tile);
+  if (m % tile)
+    apply(TransformKind::Pad, columns, tile);
+  apply(TransformKind::Local, columns, 16);
   if (lanes > 1)
-    apply(TransformKind::Unroll, 16LL * n, lanes);
+    apply(TransformKind::Unroll, 16 * columns, lanes);
   apply(TransformKind::Local, 1, 16);
   if (lanes > 1)
     apply(TransformKind::Unroll, 16, lanes);

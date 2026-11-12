@@ -250,9 +250,10 @@ StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
 // block's 256 threads (Local), each thread computes lanes x lanes outputs 16
 // rows and 16 columns apart (Unroll), and K runs in chunks of `steps` steps
 // whose operand tiles the block first copies to shared memory (Share). With
-// 1 lane this is the 16x16 tile, with 4 the 64x64 register tile. Throws
-// std::invalid_argument unless the stage is a matmul of rank 2 or more whose
-// M and N are multiples of 16 * lanes.
+// 1 lane this is the 16x16 tile, with 4 the 64x64 register tile. M or N that
+// 16 * lanes does not divide is padded up to a multiple of it (Pad). Throws
+// std::invalid_argument unless lanes is 1 to 8 and the stage a matmul of
+// rank 2 or more with at least 2 rows and 2 columns.
 StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
 // The schedule that computes `width` neighbors of a stage's flat output side
 // by side, {Unroll, 0, width}, with a tail when width does not divide the

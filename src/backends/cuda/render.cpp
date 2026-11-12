@@ -174,6 +174,8 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
     emit("float ", name, " = ", val(u.src[0]), "[", val(u.src[1]), "];");
     break;
   case Op::STORE:
+    if (u.src.size() != 3)
+      throw std::invalid_argument("CUDA: a masked STORE belongs to a stage of loop transformations");
     emit(val(u.src[0]), "[", val(u.src[1]), "] = ", val(u.src[2]), ";");
     return;
   case Op::DEFINE_ACC:
@@ -427,11 +429,17 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("if (lane != 0u) return;");
       }
       break;
-    case Op::STORE:
-      // After the combine only lane 0 holds the whole reduction.
-      emit(tree ? "if (lane == 0u) " : "", val(u->src[0]), "[", val(u->src[1]),
+    case Op::STORE: {
+      // After the combine only lane 0 holds the whole reduction. A masked
+      // STORE runs where each padded digit is a position of the output.
+      std::string when = tree ? "lane == 0u" : "";
+      for (size_t k = 3; k < u->src.size(); k++)
+        when += (when.empty() ? "" : " && ") + val(u->src[k]->src[0]) + " < " +
+                std::to_string(std::get<int>(u->src[k]->arg));
+      emit(when.empty() ? "" : "if (" + when + ") ", val(u->src[0]), "[", val(u->src[1]),
            "] = ", val(u->src[2]), ";");
       break;
+    }
     case Op::DEFINE_SHARED:
       val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
       shared_offset += static_cast<size_t>(std::get<int>(u->arg));

@@ -189,6 +189,8 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
 
     case Op::LOAD:
     case Op::STORE: {
+      if (u.op == Op::STORE && u.src.size() != 3)
+        throw std::invalid_argument("LLVM: a masked STORE belongs to a CUDA stage with padded axes");
       std::string ptr = "%p" + id;
       emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
            ", i64 " + get_val(*u.src[1]));

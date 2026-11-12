@@ -187,9 +187,21 @@ bool validate_metadata(const GeneratedKernel &k) {
             reject("invalid unrolled lanes");
           lanes *= static_cast<uint64_t>(t.amount);
         }
+      // A padded nest runs the positions of its padded index.
+      uint64_t positions = l.output_numel;
+      if (std::any_of(s.transforms.begin(), s.transforms.end(),
+                      [](const Transform &t) { return t.kind == TransformKind::Pad; })) {
+        if (!has_plan)
+          reject("a padded stage requires its stage plan");
+        try {
+          positions = static_cast<uint64_t>(loop_nest(*planned[i]).positions);
+        } catch (const std::invalid_argument &) {
+          reject("invalid padded schedule");
+        }
+      }
       if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
-          l.shared_bytes || l.block_x != 256 || l.output_numel % lanes ||
-          (static_cast<uint64_t>(l.output_numel) / lanes + 255) / 256 != l.grid_x)
+          l.shared_bytes || l.block_x != 256 || positions % lanes ||
+          (positions / lanes + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
     } else if (s.kind == ScheduleKind::CudaMatmul) {
       const uint64_t t = static_cast<uint64_t>(cuda_matmul_tile(s));

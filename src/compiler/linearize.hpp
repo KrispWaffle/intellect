@@ -31,13 +31,18 @@ inline constexpr size_t max_shared_floats = 48 * 1024 / sizeof(float);
 struct StageDescriptor {
   // The stage's LOOP nest, outermost first, over iterations: the Loop axes
   // of its loop nest. Its innermost body holds one STORE per lane,
-  // output_numel / iterations of them: at the row-major position p in the
+  // output_numel / iterations of them unless the nest is padded: at the row-major position p in the
   // nest when there is one lane, else lane l of an Unroll axis of stride S at
   // (p / S) * S * lanes + l * S + p % S. The lanes of an outer Unroll axis
   // are groups of an inner one's lanes placed the same way. A CpuScatter
   // stage instead has one LOOP whose iteration o
   // stores its slice [o * S, (o + 1) * S), S = output_numel / iterations,
   // from an inner loop nest, then reads and rewrites elements of that slice.
+  // A nest with padded axes runs more iterations than it has outputs. Each
+  // of its STOREs names, after its value, one INDEX per padded digit: the
+  // digit where it is a position of the output, else 0. The STORE's index
+  // reads the digits through those INDEXes, so it never leaves the buffer,
+  // and the STORE runs only where none of them changed its digit.
   std::vector<IOpPtr> loops;
   // The stage's second LOOP nest, if its lanes do not divide its output (a
   // loop nest's tail): after `loops` has written the whole groups of lanes,
@@ -208,8 +213,19 @@ private:
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);
+  // pads are the padded digits of the positions `lanes` index, when those
+  // are positions of the padded nest: a shared matmul's.
   std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
-                                  int share = 0);
+                                  int share = 0, const std::vector<PaddedDigit> &pads = {});
+  // The output position of position `at` of a padded nest: each padded digit
+  // goes through an INDEX that keeps it where it is a position of the output
+  // and selects 0 elsewhere, so the result always is one. `inside` gets those
+  // INDEXes: the result is at's own position where none changed its digit.
+  Index crop(const Index &at, const LoopNest &nest, std::vector<IOpPtr> &inside);
+  // The INDEX of each padded digit the stage has selected, by the digit's
+  // instruction and real extent, so lanes in one row or column share it and
+  // every read it leads to.
+  std::map<std::pair<int, int>, std::pair<IOpPtr, Index>> stage_selects;
   // While a stage with Local axes is emitted: their loop variables, the
   // thread's index in its block (the Local digits, the first the highest)
   // and the block's thread count, the loops its threads deal among
