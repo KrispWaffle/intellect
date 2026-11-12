@@ -1038,7 +1038,8 @@ nn::save(model.state_dict(), "model.safetensors");
 nn::save(optim.state_dict(), "optim.safetensors");
 nn::save(nn::default_generator().state_dict(), "generator.safetensors");
 nn::save(batches.state_dict(), "batches.safetensors");
-// Later, with the same model and optimizer settings:
+// Later, with the same model and optimizer settings, after building the
+// model and its loss, which draw weights and dropout seeds:
 model.load_state_dict(nn::load("model.safetensors"));
 optim.load_state_dict(nn::load("optim.safetensors"));
 nn::default_generator().load_state_dict(nn::load("generator.safetensors"));
@@ -1048,6 +1049,10 @@ batches.load_state_dict(nn::load("batches.safetensors"));
 Training resumed from it continues bit for bit like a run that never stopped,
 with `Optimizer::compile` or `compile_resident`, and steps compiled before the
 load train from the loaded values and draw the loaded generator's masks.
+Load the generator after everything that draws from it, as PyTorch restores
+its RNG state last: constructing a module draws its weights, and each
+`nn::dropout` in a graph built after the load would take a draw for its
+first seed and shift every later mask and shuffle. Compiling draws nothing.
 `nn.module` checks this for every optimizer, and for a model with `Dropout`
 trained on shuffled batches and saved mid-epoch. A checkpoint without the
 generator's and the batches' dicts, as saved before they had one, still loads,
