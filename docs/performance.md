@@ -2053,7 +2053,10 @@ legality from recorded shapes, stage/launch identity, counts and rotation order.
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
 three older policies; reduction schedules need `--schedule reductions` or an
 explicit list. `example.cpu_schedule_bench` checks CPU CLI behavior and smoke
-artifacts. `tools.benchmark_validator` runs the artifact and freshness controls
+artifacts. `example.cpu_schedule_bench.corpus` runs a `--verify-corpus` smoke
+capture and checks its rows against the hand-written inventory in
+`expected_cpu_checks()`, so a corpus case that starts or stops blocking fails
+until that inventory is updated. `tools.benchmark_validator` runs the artifact and freshness controls
 without a GPU, as `python tests/examples/test_cuda_bench.py --unit-tests --work-dir DIR`.
 The CUDA corpus must cover every name in `tests/support/numeric_case_names.txt`,
 not just the names its own rows contain.

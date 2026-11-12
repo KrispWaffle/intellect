@@ -28,14 +28,22 @@ class Draws;
 // own generator when the order of their draws must repeat.
 class Generator {
 public:
-  explicit Generator(std::uint64_t seed = 0) : engine(seed) {}
+  explicit Generator(std::uint64_t seed = 0) : seed(seed), engine(seed) {}
   Generator(const Generator &) = delete;
   Generator &operator=(const Generator &) = delete;
   void manual_seed(std::uint64_t seed);
+  // The seed and the number of draws since it, each as four 16-bit limbs,
+  // least significant first: {"seed": [4], "offset": [4]}. Loading reseeds
+  // and skips offset draws, so the generator continues as the saved one
+  // would. A dict with other keys, shapes or limbs throws
+  // std::invalid_argument and leaves the generator unchanged.
+  StateDict state_dict() const;
+  void load_state_dict(const StateDict &);
 
 private:
   friend class detail::Draws;
-  std::mutex mutex;
+  mutable std::mutex mutex;
+  std::uint64_t seed, offset = 0;
   std::mt19937_64 engine;
 };
 
@@ -78,6 +86,14 @@ public:
   // Fills batch with the next B rows, starting a new epoch after size() calls.
   void next();
   int size() const { return batches; }
+  // The current epoch's row order and how many of its batches next() has
+  // filled: {"order": [rows], "position": []}. Each epoch shuffles the last
+  // one's order, so save this with the generator's state_dict. state_dict
+  // throws std::length_error past 2^24 rows, which float32 cannot count.
+  // Loading an order that is not a permutation of the rows, or a position
+  // outside [0, size()], throws std::invalid_argument and changes nothing.
+  StateDict state_dict() const;
+  void load_state_dict(const StateDict &);
 
 private:
   std::vector<TensorPtr> data, batch;
@@ -132,11 +148,12 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
 TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
                    const TensorPtr &weight = nullptr, std::optional<float> eps = std::nullopt);
 // torch.nn.functional.dropout. In training with 0 < p < 1 it is x * mask,
-// where mask is 0 where stateless_uniform(seed, x's shape, stream) < p and
-// 1 / (1 - p) elsewhere. The kernel computes it. stream is drawn from the
-// manual_seed generator, and seed is a new one-element ARRAY whose resample
-// advances it, so optimizer steps mask each call anew. p = 1 gives x * 0, and
-// p = 0 or !training returns x. p outside [0, 1] throws std::invalid_argument.
+// where mask is 0 where stateless_uniform(seed, x's shape) < p and 1 / (1 - p)
+// elsewhere. The kernel computes it. seed is a new one-element ARRAY that
+// takes a draw from default_generator(), and its resample takes another, so
+// optimizer steps mask each call anew and the generator's state_dict holds
+// the masks to come. p = 1 gives x * 0, and p = 0 or !training returns x. p
+// outside [0, 1] throws std::invalid_argument.
 TensorPtr dropout(const TensorPtr &x, float p = 0.5f, bool training = true);
 
 // A spatial argument of conv2d and the 2D pools, as PyTorch's int or pair: one

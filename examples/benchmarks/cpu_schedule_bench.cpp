@@ -229,7 +229,8 @@ Variant variant(const NumericCase &c, genType backend, const std::string &schedu
     if (block && (s.schedule.output_block != (schedule == "block4" ? 4 : 8) || s.schedule.reduction_chunk ||
                   s.schedule.tile_m || s.schedule.tile_n || s.schedule.tile_k))
       throw std::runtime_error(name + ": block schedule fields differ from the policy");
-    if (!block && s.schedule.kind != ScheduleKind::Scalar)
+    // Baseline keeps CpuScatter: it matches the scalar form bit for bit.
+    if (!block && s.schedule.kind != ScheduleKind::Scalar && s.schedule.kind != ScheduleKind::CpuScatter)
       throw std::runtime_error(name + ": unexpected stage schedule");
     counted += block;
     full_block |= block && checked_numel(s.value->shape) >= size_t(s.schedule.output_block);

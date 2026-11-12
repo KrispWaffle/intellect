@@ -113,6 +113,14 @@ intellect_add_test(example.cpu_schedule_bench TIMEOUT 600 LABELS examples jit sc
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
         --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_bench_dir}"
         --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang})
+# The whole shared corpus under the forced blocks, checked against the
+# hand-written inventory in test_cuda_bench.py, so a new or renamed case fails here.
+intellect_test_work_dir(cpu_corpus_dir examples/cpu-schedule-bench-corpus-test)
+intellect_add_test(example.cpu_schedule_bench.corpus TIMEOUT 600 LABELS examples jit schedule
+    WORKING_DIRECTORY "${example_dir}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_cuda_bench.py"
+        --cpu-exe "$<TARGET_FILE:example_cpu_schedule_bench>" --work-dir "${cpu_corpus_dir}"
+        --cc "${INTELLECT_TEST_CC}" ${cpu_bench_clang} --verify-corpus)
 
 intellect_add_test(example.kernel_analysis TIMEOUT 120 LABELS examples jit WORKING_DIRECTORY "${example_dir}"
     COMMAND example_kernel_analysis --size 8 --samples 3

@@ -4,6 +4,8 @@
 #include "viz/viz.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
+#include <list>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -100,7 +102,9 @@ struct CompiledFunction::Impl {
   // Set for CPU/C, CUDA and resident WebGPU functions: each plan is then one
   // Program for every output.
   std::optional<GenerateOptions> program;
-  std::vector<Plan> plans;
+  // A list, so adding or evicting a plan leaves the others where inspection
+  // pointers can still reach them.
+  std::list<Plan> plans;
   size_t traces = 0;
   std::uint64_t clock = 0;
 
@@ -248,7 +252,7 @@ struct CompiledFunction::Impl {
               return a.last_used < b.last_used;
             }));
       plans.push_back(std::move(plan));
-      found = plans.end() - 1;
+      found = std::prev(plans.end());
     }
     found->last_used = ++clock;
     return *found;
