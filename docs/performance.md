@@ -32,7 +32,7 @@ of `Fast` row groups and CPU split sums.
 
 - `optimize` (default `true`) rewrites the graph before planning, for example
   constant folding. It changes which operations exist.
-- `schedule` (default `ScheduleMode::Baseline`) decides how the remaining
+- `schedule` (default `ScheduleMode::Default`) decides how the remaining
   stages execute. It never changes graph semantics.
 
 All four combinations are valid. The CUDA runtime's `reuse_device_buffers`
@@ -46,8 +46,8 @@ modes are:
   whose results match the scalar form bit for bit. Its only fusion is the
   [reduction prologue](#reduction-prologues): a
   reduction evaluates its single-consumer elementwise input in its own loop.
-  This is the public default.
-- `Default`: fuses [matmul epilogues](#matmul-epilogues) such as
+  It is the reference the other modes are compared with.
+- `Default`, the default: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
   same-shape reduction epilogues. On C and LLVM, an eligible matmul output
   block runs the epilogue in each lane. On CUDA, it runs
@@ -81,7 +81,7 @@ std::cout << pretty_print_plan(k.plan);
 ```
 
 The `intellect` command line has no schedule option. Built-in graphs and
-`intellect_kernel()` files use `Baseline`; ordinary programs choose schedules
+`intellect_kernel()` files use `Default`; ordinary programs choose schedules
 through the C++ API.
 There is no new `GenerateOptions` setting for output blocks or reduction chunks.
 To request them, edit `GeneratedKernel::plan` and regenerate with `generate_c`,
@@ -371,7 +371,7 @@ The 32x32 tiled CUDA reduction remains unfused.
 
 Training can opt into these schedules through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
-Baseline; Fast explicitly permits reassociated CUDA sums/means in the loss,
+`Default`; Fast explicitly permits reassociated CUDA sums/means in the loss,
 gradients and updates. See [resident training](resident-training.md) for an example.
 
 ## CUDA row groups
@@ -640,7 +640,7 @@ with a [matmul epilogue](#matmul-epilogues) stays blocked, and each lane
 evaluates the epilogue after its sum. Vector matmuls
 retain their existing automatic scalar schedules, and CPU sums and means use
 [split sums](#cpu-split-sums) or [output lanes](#cpu-output-lanes). `Baseline`
-remains the public default and stays scalar. CUDA selection is unchanged.
+stays scalar. CUDA selection is unchanged.
 
 The tables use recommendations from the October 29 and 30, 2026 lyrica sweep.
 Calibration covered one Windows Ryzen 7 7800X3D host with clang 23.1.4 for both
@@ -1485,8 +1485,8 @@ Attention's Default gain over Baseline also includes its existing matmul tiles.
 
 `CudaJitOptions::tune.enabled` explicitly enables runtime comparison of two
 existing strict matmul schedules. Source-only `generate` never tunes, needs no
-GPU, and has no tuning option. `GenerateOptions`, the public `Baseline` default
-and the conservative `Default` automatic threshold are unchanged. Tuning does
+GPU, and has no tuning option. `GenerateOptions`, the `Default` schedule
+and its conservative automatic threshold are unchanged. Tuning does
 not rerun graph optimization, change fusion or partition stages. Fixed reduction
 schedules remain exactly as requested.
 

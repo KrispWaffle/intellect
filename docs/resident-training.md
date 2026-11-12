@@ -92,7 +92,7 @@ shape.
 
 Resident training supports exact built-in `nn::SGD`, `nn::Adam`, `nn::AdamW` and
 `nn::RMSprop` instances, CPU/C and CUDA, and all three schedule modes.
-`Baseline` remains the default. Set the schedule explicitly on either `Optimizer::compile` or
+`Default` is the default. Set the schedule explicitly on either `Optimizer::compile` or
 `nn::compile_resident`:
 
 ```cpp
@@ -106,7 +106,7 @@ auto train = nn::compile_resident(optimizer, loss, options);
 reductions, and on the CPU [splits sums](performance.md#cpu-split-sums) of 32
 or more terms over trailing axes. `Fast` additionally uses CUDA tree sum/mean reductions. Their
 reassociation can change losses, gradients, optimizer state and the training
-trajectory; it is an explicit choice. On CPU, `Fast` has the same behavior as
+trajectory; use `Baseline` for the unreassociated order. On CPU, `Fast` has the same behavior as
 `Default`. Requested outputs
 and values shared by several outputs remain materialized, so scheduling does
 not duplicate the shared forward computation.

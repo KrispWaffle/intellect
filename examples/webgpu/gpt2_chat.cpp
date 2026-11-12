@@ -104,9 +104,7 @@ int main(int argc, char **argv)
     auto logits = gpt2::logits(weights, tokens, last, context);
     if (const auto out = webgpu_export_directory(); !out.empty())
     {
-      GenerateOptions generate_options{genType::WGSL, "gpt2"};
-      generate_options.schedule = ScheduleMode::Default;
-      export_webgpu(generate(logits, generate_options), out, {{"tokens", tokens}, {"last", last}});
+      export_webgpu(generate(logits, {genType::WGSL, "gpt2"}), out, {{"tokens", tokens}, {"last", last}});
       namespace fs = std::filesystem;
       for (const auto &page : fs::directory_iterator(fs::path(__FILE__).parent_path() / "gpt2_chat"))
         fs::copy_file(page.path(), out / page.path().filename(), fs::copy_options::overwrite_existing);
@@ -122,7 +120,6 @@ int main(int argc, char **argv)
     CompileOptions options{device};
     options.graph = GraphCompileOptions{};
     options.graph->kernel_name = "gpt2";
-    options.graph->schedule = ScheduleMode::Default;
     auto kernel = Kernel::compile(logits, options);
 
     const int end_of_text = tokenizer.id("<|endoftext|>");

@@ -211,6 +211,7 @@ Variant variant(const NumericCase &c, genType backend, const std::string &schedu
                 const HostTensor &expected) {
   GenerateOptions options{backend};
   options.optimize = optimize;
+  options.schedule = ScheduleMode::Baseline;
   auto output = c.build(tensors(c));
   Variant v{schedule};
   auto start = Clock::now();

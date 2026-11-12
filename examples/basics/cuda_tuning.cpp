@@ -112,7 +112,6 @@ static CudaJitKernel compile(const Workload &w, const std::string &name,
                              const CudaJitOptions &options) {
   GenerateOptions generation{genType::CUDA};
   generation.kernel_name = name;
-  generation.schedule = ScheduleMode::Default;
   const auto begin = Clock::now();
   auto kernel = CudaJitKernel::compile(w.output, generation, options);
   const double wall = elapsed(begin);

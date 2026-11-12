@@ -166,7 +166,7 @@ a nonempty one-output strict sum or mean such as a loss in one block whose other
 threads load or compute the terms while thread 0 adds them in order.
 On C and LLVM, `Default` also splits sums and means of 32 or more terms over
 trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), which
-round differently from the default `ScheduleMode::Baseline`, and computes
+round differently from `ScheduleMode::Baseline`, and computes
 neighboring outputs of other sums of a broadcast product together in
 [output lanes](docs/performance.md#cpu-output-lanes). Other results, and all
 CUDA `Default` results, are bit-identical to `Baseline`.
@@ -177,7 +177,7 @@ a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
 `options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
-in `options.native`. C, `ScheduleMode::Baseline`, strict float32 behavior, and
+in `options.native`. C, `ScheduleMode::Default`, strict float32 behavior, and
 disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
 and needs no runtime compiler, CUDA toolkit, or GPU.
 

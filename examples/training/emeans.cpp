@@ -98,10 +98,7 @@ struct State {
 };
 
 CompiledFunction make_step(const State &st, const Config &c, Device device) {
-  CompileOptions compile{device};
-  compile.graph = GraphCompileOptions{};
-  compile.graph->schedule = ScheduleMode::Default;
-  FunctionOptions options = compile;
+  FunctionOptions options = CompileOptions{device};
   options.write_back = {st.sums, st.counts, st.epoch_sums, st.epoch_counts};
   const int k = c.clusters, d = c.dims;
   return jit([st, k, d](const TensorList &in) -> TensorList {

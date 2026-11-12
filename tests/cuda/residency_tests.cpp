@@ -520,7 +520,8 @@ static void numeric_residency(bool retain, bool sharing) {
     if (!expected.count(test.numeric.name)) continue;
     for (const auto &layout : cuda_reduction_layouts_under_test) {
       auto tensors = host_inputs(test.numeric);
-      auto g = generate(test.numeric.build(tensors),{genType::CUDA});
+      GenerateOptions scalar{genType::CUDA}; scalar.schedule = ScheduleMode::Baseline;
+      auto g = generate(test.numeric.build(tensors),scalar);
       check(force_test_schedule(g,layout) == expected_forced(test,layout),
             test.numeric.name + " forced reductions " + layout_label(layout));
       run(test.numeric,g);

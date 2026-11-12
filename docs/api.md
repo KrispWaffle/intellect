@@ -73,7 +73,7 @@ runtime and the explicitly selected GPU. Negative CUDA ordinals are invalid.
 | --- | --- |
 | `device` | Unset: CPU for expressions; infer kind from an existing artifact, with CUDA ordinal 0. |
 | `backend` | Unset: C on CPU, CUDA on CUDA; existing artifacts keep their recorded backend. |
-| `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Baseline`. Engage with `emplace()` only for expressions. |
+| `graph` | Unset: name `"kernel"`, optimize true, native x86 ABI, `ScheduleMode::Default`. Engage with `emplace()` only for expressions. |
 | `native` | CPU only. The unchanged `JitOptions` compiler path, work root, 60-second compile timeout, and artifact-retention settings. |
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and a host copy of each input, and uploads only [inputs whose bytes changed](cuda.md#unchanged-inputs). |
@@ -86,7 +86,7 @@ Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
 Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
-remain separate controls; `ScheduleMode::Default` and tuning require opt-in.
+remain separate controls; `ScheduleMode::Fast` and tuning require opt-in.
 `ScheduleMode::Default` and `Fast` split C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
 `Fast` adds tree sum/mean reductions. Both reassociate additions, so those

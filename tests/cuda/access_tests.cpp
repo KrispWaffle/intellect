@@ -149,7 +149,7 @@ static GeneratedKernel chain() {
   auto x = std::make_shared<Tensor>(std::vector<int>{4,37},std::vector<float>(148,1.0f));
   auto v = sum(x,{1},true);
   for (int i = 0; i < 3; ++i) v = sum(v,{1},true);
-  GenerateOptions o{genType::CUDA}; o.optimize = false;
+  GenerateOptions o{genType::CUDA}; o.optimize = false; o.schedule = ScheduleMode::Baseline;
   return generate(v,o);
 }
 static void verification() {

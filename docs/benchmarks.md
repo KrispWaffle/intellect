@@ -818,8 +818,8 @@ Compilation, warm-up, output verification and printing are outside the timed
 intervals. Before each interval, the benchmark fills the host output with NaN.
 After it, the benchmark checks the last timed result, so an interval whose calls
 write nothing fails. Device buffers are reused, the unchanged inputs stay on the
-device, and the API downloads the output on every call. The generated kernel uses the backend's
-scalar Baseline matmul schedule. It does not call cuBLAS. This measures
+device, and the API downloads the output on every call. The generated kernel uses the default
+`Default` schedule, which tiles large matmuls ([strict tiled matmul](performance.md#strict-tiled-matmul)). It does not call cuBLAS. This measures
 library throughput, not peak GPU capacity.
 Without CUDA support or an available device, the program exits with 77;
 `--require` changes that to an error exit of 1.

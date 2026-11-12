@@ -234,8 +234,8 @@ void graph_options() {
     auto unoptimized = gen(backend); unoptimized.optimize = false;
     check(generate(folded, gen(backend)).source != generate(folded, unoptimized).source,
           label + " optimize fixture changes source");
-    auto baseline = gen(backend);
-    auto policy = baseline; policy.schedule = ScheduleMode::Default; policy.optimize = false;
+    auto baseline = gen(backend); baseline.schedule = ScheduleMode::Baseline;
+    auto policy = gen(backend); policy.schedule = ScheduleMode::Default; policy.optimize = false;
     check(generate(fused, policy).bindings.size() < generate(fused, baseline).bindings.size(),
           label + " Default fixture fuses the bias");
 
@@ -260,9 +260,11 @@ void graph_options() {
     same_generated(k.generated(), generate(fused, policy), label + " Default schedule");
     equal_bits(k.run(), fused_ref, label + " Default run");
 
+    auto optimized = gen(backend); optimized.schedule = ScheduleMode::Default;
     o = native(backend);
     k = Kernel::compile(fused, o);
-    same_generated(k.generated(), generate(fused, baseline), label + " Baseline default");
+    same_generated(k.generated(), generate(fused, optimized), label + " Default is the default schedule");
+    same_generated(generate(fused, gen(backend)), generate(fused, optimized), label + " generate defaults to Default");
   }
   auto foreign = native_x86_abi == X86ABI::Windows ? X86ABI::SystemV : X86ABI::Windows;
   auto o = native(Backend::ASM);

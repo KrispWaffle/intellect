@@ -202,8 +202,6 @@ class PytorchBenchmark {
     const auto &kind = state.selected.kind;
     CompileOptions options{state.options.device == "cuda"
                                ? Device::cuda(state.options.device_index) : Device::cpu()};
-    options.graph = GraphCompileOptions{};
-    options.graph->schedule = ScheduleMode::Default;
     if (state.options.device == "cuda") {
       state.context = CudaContext::create(state.options.device_index);
       options.cuda.context = state.context;

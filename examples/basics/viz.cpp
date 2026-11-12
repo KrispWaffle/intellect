@@ -42,7 +42,6 @@ int main(int argc, char **argv) {
       auto bias = nn::rand({512});
       GenerateOptions options;
       options.backend = genType::CUDA;
-      options.schedule = ScheduleMode::Default;
       options.kernel_name = "linear";
       generate(relu(matmul(x, w) + bias), options);
     }

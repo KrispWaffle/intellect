@@ -159,13 +159,15 @@ int main(int argc, char **argv) {
             "each program stage gets its own viz id");
     }
     {
-      // Unoptimized, the empty [0,4] value stays a stage of its own between
-      // others: a matmul operand, unlike a reduction's input, is never fused.
+      // Unoptimized under Baseline, the empty [0,4] value stays a stage of its
+      // own between others: a matmul operand, unlike a reduction's input, is
+      // never fused.
       viz::Scope scope("empty stage");
       auto a = tensor({2, 4}, {1, 2, 3, 4, 5, 6, 7, 8});
       auto empty = sum(a, std::vector<int>{0}, true) + tensor({0, 4}, {});
       GenerateOptions options;
       options.optimize = false;
+      options.schedule = ScheduleMode::Baseline;
       generate(matmul(tensor({1, 0}, {}), empty) + sum(a, std::vector<int>{0}, true), options);
     }
     {
