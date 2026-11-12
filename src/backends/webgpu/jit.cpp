@@ -1,10 +1,9 @@
 #include "backends/webgpu/jit.hpp"
 #include "backends/cuda/scratch_plan.hpp"
-#include "backends/webgpu/dawn.hpp"
+#include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "cli/source_capture.hpp"
 #include <algorithm>
-#include <cstring>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -33,14 +32,6 @@ const float *storage(const BufferBinding &b, const std::shared_ptr<const Tensor>
   return t->values().data();
 }
 
-// WebGPU rejects zero-sized storage bindings and needs 4-byte multiples.
-std::uint64_t buffer_bytes(size_t bytes) { return std::max<std::uint64_t>(4, (bytes + 3) / 4 * 4); }
-
-struct Stage {
-  Ref<WGPUComputePipeline> pipeline;
-  Ref<WGPUBindGroup> bind_group;
-  std::uint32_t groups_x = 0, groups_y = 0;
-};
 } // namespace
 
 struct WebGpuKernel::Impl {
@@ -49,7 +40,7 @@ struct WebGpuKernel::Impl {
   std::vector<Ref<WGPUBuffer>> owned;
   std::vector<WGPUBuffer> binding_buffers;
   Ref<WGPUBuffer> readback;
-  std::vector<Stage> stages;
+  std::vector<Dispatch> dispatches;
   using Replacement = std::variant<std::span<const float>, std::shared_ptr<const Tensor>>;
   std::vector<std::optional<Replacement>> replacements;
   mutable source_capture::Token capture;
@@ -77,14 +68,6 @@ struct WebGpuKernel::Impl {
     return storage(b, std::get<std::shared_ptr<const Tensor>>(*r));
   }
 
-  Ref<WGPUBuffer> create_buffer(size_t bytes, WGPUBufferUsage usage) {
-    const Procs &p = procs();
-    WGPUBufferDescriptor descriptor = WGPU_BUFFER_DESCRIPTOR_INIT;
-    descriptor.size = buffer_bytes(bytes);
-    descriptor.usage = usage;
-    return Ref<WGPUBuffer>(p.DeviceCreateBuffer(state->device.get(), &descriptor), p.BufferRelease);
-  }
-
   void allocate() {
     const auto &bindings = kernel.bindings;
     std::vector<cuda_detail::ScratchAccess> accesses;
@@ -94,7 +77,7 @@ struct WebGpuKernel::Impl {
     const auto plan = cuda_detail::plan_scratch(bindings, std::span<const cuda_detail::ScratchAccess>(accesses));
     std::vector<WGPUBuffer> slots;
     for (size_t bytes : plan.slot_bytes) {
-      owned.push_back(create_buffer(bytes, WGPUBufferUsage_Storage));
+      owned.push_back(create_buffer(*state, bytes, WGPUBufferUsage_Storage));
       slots.push_back(owned.back().get());
     }
     binding_buffers.resize(bindings.size());
@@ -107,87 +90,29 @@ struct WebGpuKernel::Impl {
       const WGPUBufferUsage usage = b.role == BufferRole::Input  ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst
                                     : b.role == BufferRole::Output ? WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc
                                                                    : WGPUBufferUsage_Storage;
-      owned.push_back(create_buffer(b.byte_size, usage));
+      owned.push_back(create_buffer(*state, b.byte_size, usage));
       binding_buffers[b.argument_index] = owned.back().get();
     }
-    readback = create_buffer(bindings.back().byte_size, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    readback = create_buffer(*state, bindings.back().byte_size, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
   }
 
   void build_pipelines() {
-    const Procs &p = procs();
-    const WGPUDevice device = state->device.get();
-    const std::uint32_t max_x = state->limits.maxComputeWorkgroupsPerDimension;
     for (const auto &launch : kernel.launches) {
-      Stage stage;
-      if (launch.grid_x) {
-        const auto bindings = wgsl_stage_bindings(launch);
-        std::vector<WGPUBindGroupLayoutEntry> layout_entries;
-        std::vector<WGPUBindGroupEntry> group_entries;
-        for (size_t b = 0; b < bindings.size(); b++) {
-          WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
-          entry.binding = static_cast<std::uint32_t>(b);
-          entry.visibility = WGPUShaderStage_Compute;
-          entry.buffer.type = b + 1 == bindings.size() ? WGPUBufferBindingType_Storage
-                                                       : WGPUBufferBindingType_ReadOnlyStorage;
-          layout_entries.push_back(entry);
-          WGPUBindGroupEntry group = WGPU_BIND_GROUP_ENTRY_INIT;
-          group.binding = entry.binding;
-          group.buffer = binding_buffers[bindings[b]];
-          group.size = buffer_bytes(kernel.bindings[bindings[b]].byte_size);
-          group_entries.push_back(group);
-        }
-        WGPUBindGroupLayoutDescriptor layout_descriptor = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-        layout_descriptor.entryCount = layout_entries.size();
-        layout_descriptor.entries = layout_entries.data();
-        Ref<WGPUBindGroupLayout> layout(p.DeviceCreateBindGroupLayout(device, &layout_descriptor),
-                                        p.BindGroupLayoutRelease);
-        WGPUBindGroupLayout layouts[] = {layout.get()};
-        WGPUPipelineLayoutDescriptor pipeline_layout_descriptor = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
-        pipeline_layout_descriptor.bindGroupLayoutCount = 1;
-        pipeline_layout_descriptor.bindGroupLayouts = layouts;
-        Ref<WGPUPipelineLayout> pipeline_layout(
-            p.DeviceCreatePipelineLayout(device, &pipeline_layout_descriptor), p.PipelineLayoutRelease);
-        WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
-        wgsl.code = view(launch.source);
-        WGPUShaderModuleDescriptor module_descriptor = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
-        module_descriptor.nextInChain = &wgsl.chain;
-        Ref<WGPUShaderModule> module(p.DeviceCreateShaderModule(device, &module_descriptor),
-                                     p.ShaderModuleRelease);
-        WGPUComputePipelineDescriptor pipeline_descriptor = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        pipeline_descriptor.layout = pipeline_layout.get();
-        pipeline_descriptor.compute.module = module.get();
-        pipeline_descriptor.compute.entryPoint = view(launch.entry_name);
-        stage.pipeline = Ref<WGPUComputePipeline>(
-            p.DeviceCreateComputePipeline(device, &pipeline_descriptor), p.ComputePipelineRelease);
-        WGPUBindGroupDescriptor group_descriptor = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        group_descriptor.layout = layout.get();
-        group_descriptor.entryCount = group_entries.size();
-        group_descriptor.entries = group_entries.data();
-        stage.bind_group =
-            Ref<WGPUBindGroup>(p.DeviceCreateBindGroup(device, &group_descriptor), p.BindGroupRelease);
-        stage.groups_x = std::min(launch.grid_x, max_x);
-        stage.groups_y = (launch.grid_x + stage.groups_x - 1) / stage.groups_x;
+      std::vector<WGPUBuffer> buffers;
+      std::vector<size_t> bytes;
+      for (size_t b : wgsl_stage_bindings(launch)) {
+        buffers.push_back(binding_buffers[b]);
+        bytes.push_back(kernel.bindings[b].byte_size);
       }
-      stages.push_back(std::move(stage));
+      dispatches.push_back(create_dispatch(*state, launch, buffers, bytes));
     }
   }
 
   void check_limits() const {
-    const WGPULimits &limits = state->limits;
     for (const auto &b : kernel.bindings)
-      if (b.byte_size > limits.maxStorageBufferBindingSize || b.byte_size > limits.maxBufferSize)
-        reject("binding " + std::to_string(b.argument_index) + " holds " + std::to_string(b.byte_size) +
-               " bytes; " + state->name + " binds at most " +
-               std::to_string(std::min(limits.maxStorageBufferBindingSize, limits.maxBufferSize)));
-    for (const auto &launch : kernel.launches) {
-      if (launch.read_buffers.size() + 1 > limits.maxStorageBuffersPerShaderStage)
-        reject(launch.entry_name + " binds " + std::to_string(launch.read_buffers.size() + 1) +
-               " buffers; " + state->name + " allows " +
-               std::to_string(limits.maxStorageBuffersPerShaderStage) + " per stage");
-      const std::uint64_t x = std::min(launch.grid_x, limits.maxComputeWorkgroupsPerDimension);
-      if (x && (launch.grid_x + x - 1) / x > limits.maxComputeWorkgroupsPerDimension)
-        reject(launch.entry_name + " needs " + std::to_string(launch.grid_x) + " workgroups");
-    }
+      check_binding(*state, b.byte_size, "binding " + std::to_string(b.argument_index));
+    for (const auto &launch : kernel.launches)
+      check_launch(*state, launch);
   }
 };
 
@@ -283,12 +208,7 @@ void WebGpuKernel::run_into(std::span<float> output) const {
     {
       Ref<WGPUComputePassEncoder> pass(p.CommandEncoderBeginComputePass(encoder.get(), nullptr),
                                        p.ComputePassEncoderRelease);
-      for (const auto &stage : k.stages) {
-        if (!stage.groups_x) continue;
-        p.ComputePassEncoderSetPipeline(pass.get(), stage.pipeline.get());
-        p.ComputePassEncoderSetBindGroup(pass.get(), 0, stage.bind_group.get(), 0, nullptr);
-        p.ComputePassEncoderDispatchWorkgroups(pass.get(), stage.groups_x, stage.groups_y, 1);
-      }
+      encode(pass.get(), k.dispatches);
       p.ComputePassEncoderEnd(pass.get());
     }
     if (out.byte_size)
@@ -298,21 +218,8 @@ void WebGpuKernel::run_into(std::span<float> output) const {
     WGPUCommandBuffer submitted = commands.get();
     p.QueueSubmit(state.queue.get(), 1, &submitted);
   });
-  if (!out.byte_size) return;
-  std::string error;
-  WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-  callback.mode = WGPUCallbackMode_WaitAnyOnly;
-  callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void *userdata, void *) {
-    if (status != WGPUMapAsyncStatus_Success) *static_cast<std::string *>(userdata) = text(message);
-  };
-  callback.userdata1 = &error;
-  wait(p.BufferMapAsync(k.readback.get(), WGPUMapMode_Read, 0, buffer_bytes(out.byte_size), callback));
-  if (!error.empty() || !state.lost.empty())
-    throw std::runtime_error("webgpu: reading " + k.kernel.kernel_name + "'s output failed: " +
-                             (error.empty() ? "device lost: " + state.lost : error));
-  const void *mapped = p.BufferGetConstMappedRange(k.readback.get(), 0, buffer_bytes(out.byte_size));
-  std::memcpy(output.data(), mapped, out.byte_size);
-  p.BufferUnmap(k.readback.get());
+  if (out.byte_size)
+    read_back(state, k.readback.get(), out.byte_size, output.data(), k.kernel.kernel_name + "'s output");
 }
 
 std::vector<float> WebGpuKernel::run() const {

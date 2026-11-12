@@ -12,8 +12,8 @@
 using TensorList = std::vector<std::shared_ptr<Tensor>>;
 
 struct FunctionOptions {
-  // Compiles one program for all outputs with C on the CPU or on CUDA, and
-  // a kernel per output with LLVM, ASM or WebGPU. On CUDA, set
+  // Compiles one program for all outputs with C on the CPU, on CUDA, or on
+  // WebGPU when resident, and a kernel per output otherwise. On CUDA, set
   // compile.cuda.graphs to replay each program as a CUDA graph; tuning and
   // reuse_device_buffers = false are rejected at construction.
   CompileOptions compile;
@@ -26,8 +26,8 @@ struct FunctionOptions {
   // every new value into its tensor once the whole call has succeeded, so a
   // failed call changes none of them.
   TensorList write_back;
-  // C and CUDA only. The program keeps the write_back tensors' values between
-  // calls, and calls neither read nor write their host storage:
+  // C on the CPU, CUDA or WebGPU. The program keeps the write_back tensors'
+  // values between calls, and calls neither read nor write their host storage:
   // download_state() and upload_state() are the only transfers. The state
   // lives in one plan, so every call must use the shapes of the first.
   bool resident = false;
@@ -40,11 +40,11 @@ struct FunctionOptions {
 
 // Function-level JIT, like jax.jit or tinygrad's TinyJit. The first call with
 // a list of input shapes traces fn on placeholder inputs of those shapes,
-// compiles the returned tensors and caches that plan: with C on the CPU or on
-// CUDA one program for all outputs, otherwise one Kernel per output. Later
-// calls with the same shapes bind the new inputs and replay the plan without
-// calling fn, rebuilding the graph or recompiling. Other shapes trace and
-// compile again.
+// compiles the returned tensors and caches that plan: with C on the CPU, on
+// CUDA, or on WebGPU when resident one program for all outputs, otherwise one
+// Kernel per output. Later calls with the same shapes bind the new inputs and
+// replay the plan without calling fn, rebuilding the graph or recompiling.
+// Other shapes trace and compile again.
 //
 // Tracing only builds expressions: fn sees placeholder values, so any branch on
 // input values or host state is frozen into the plan. ARRAY tensors fn closes
@@ -52,8 +52,9 @@ struct FunctionOptions {
 // creates are constants of its trace. In a program, a subexpression shared by
 // several outputs runs once per call. The CPU reads inputs and captured
 // tensors in place; CUDA uploads those whose bytes changed since their last
-// upload. With LLVM, ASM and WebGPU, outputs compile separately, so a shared
-// subexpression runs once per output.
+// upload, and a WebGPU program captured tensors whose version changed. Without
+// a program, outputs compile separately, so a shared subexpression runs once
+// per output.
 //
 // FunctionOptions::write_back turns fn into an update, in the spirit of
 // jax.jit's donate_argnums: a training step returns {loss, new_w, ...} and
@@ -98,7 +99,7 @@ public:
   // Inspect the cached plan for these input shapes, or nullptr when they have
   // none. Inspection does not count as a call for eviction. kernels() lists an
   // LLVM, ASM or WebGPU plan's kernels in output order, then one per write_back
-  // tensor, and throws std::logic_error for a program (C or CUDA); the CUDA
+  // tensor, and throws std::logic_error for a program; the CUDA
   // accessors throw std::logic_error for the others.
   const std::vector<Kernel> *
   kernels(const std::vector<std::vector<int>> &input_shapes) const;

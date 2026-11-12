@@ -1,5 +1,6 @@
 #include "runtime/program.hpp"
 #include "backends/cuda/program.hpp"
+#include "backends/webgpu/program.hpp"
 #include "runtime/jit_internal.hpp"
 #include "cli/source_capture.hpp"
 #include "viz/trace.hpp"
@@ -196,13 +197,10 @@ struct NativeProgram {
 
 GenerateOptions generate_options(const CompileOptions &options) {
   const Device device = options.device.value_or(Device::cpu());
-  if (device.kind() == Device::Kind::WebGPU)
-    reject("shared programs support CPU/C and CUDA only; WebGPU runs Kernel");
   const Backend backend = options.backend.value_or(default_backend(device));
-  if ((device.kind() == Device::Kind::CPU && backend != Backend::C) ||
-      (device.kind() == Device::Kind::CUDA && backend != Backend::CUDA))
-    reject("shared programs support CPU/C and CUDA only");
-  if (device.kind() == Device::Kind::CPU) {
+  if (backend != default_backend(device))
+    reject("shared programs support CPU/C, CUDA and WebGPU only");
+  if (device.kind() != Device::Kind::CUDA) {
     const CudaExecutionOptions defaults;
     const auto &cuda = options.cuda;
     if (cuda.context || cuda.reuse_device_buffers != defaults.reuse_device_buffers ||
@@ -210,7 +208,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
         cuda.tune.enabled != defaults.tune.enabled ||
         cuda.tune.budget != defaults.tune.budget || cuda.graphs || cuda.stage_timing)
       reject("CUDA options require a CUDA device");
-  } else {
+  }
+  if (device.kind() != Device::Kind::CPU) {
     const JitOptions defaults;
     const auto &native = options.native;
     if (native.compiler != defaults.compiler || native.work_root != defaults.work_root ||
@@ -218,6 +217,8 @@ GenerateOptions generate_options(const CompileOptions &options) {
         native.keep_artifacts != defaults.keep_artifacts ||
         native.compile_cache_directory != defaults.compile_cache_directory)
       reject("native options require the CPU device");
+  }
+  if (device.kind() == Device::Kind::CUDA) {
     if (options.cuda.context && options.cuda.context->device() != device.ordinal())
       reject("CUDA context belongs to another device");
     if (!options.cuda.reuse_device_buffers)
@@ -238,6 +239,7 @@ struct ProgramExecutor::Impl {
   ProgramPlan plan;
   std::unique_ptr<NativeProgram> native;
   std::unique_ptr<cuda_detail::ProgramExecutor> cuda;
+  std::unique_ptr<webgpu_detail::ProgramExecutor> webgpu;
   std::uint64_t first_id = 0, last_id = 0;
   std::uint64_t viz_id = 0;
   // The timeline row Kernel uses for this device.
@@ -259,6 +261,11 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     validate_program(impl->plan);
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps),
                                                    inputs, impl->viz_id);
+  } else if (generated.backend == genType::WGSL) {
+    const int adapter = options.device.value_or(Device::cpu()).ordinal();
+    impl->lane = "WebGPU adapter " + std::to_string(adapter);
+    viz::Span span("compile", impl->viz_id, impl->lane);
+    impl->webgpu = std::make_unique<webgpu_detail::ProgramExecutor>(impl->plan, adapter, std::move(swaps));
   } else {
     CudaJitOptions cuda;
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
@@ -292,7 +299,9 @@ const ProgramExecutor::Impl &ProgramExecutor::checked() const {
 const ProgramPlan &ProgramExecutor::plan() const { return checked().plan; }
 void ProgramExecutor::upload(ValueId id, std::span<const float> data) {
   auto &self = checked();
+  const ProgramUpload entry{id, data};
   if (self.native) self.native->upload(id, data);
+  else if (self.webgpu) self.webgpu->upload_inputs(std::span(&entry, 1));
   else self.cuda->upload(id, data);
 }
 void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool skip_unchanged) {
@@ -307,15 +316,19 @@ void ProgramExecutor::upload_inputs(std::span<const ProgramUpload> inputs, bool 
     }
     for (const auto &input : inputs)
       self.native->upload(input.value, input.data);
-  } else self.cuda->upload_inputs(inputs, skip_unchanged);
+  } else if (self.webgpu) self.webgpu->upload_inputs(inputs, skip_unchanged);
+  else self.cuda->upload_inputs(inputs, skip_unchanged);
 }
 void ProgramExecutor::download(ValueId id, std::span<float> data) const {
   const auto &self = checked();
+  const ProgramDownload entry{id, data};
   if (self.native) self.native->download(id, data);
+  else if (self.webgpu) self.webgpu->download(std::span(&entry, 1));
   else self.cuda->download(id, data);
 }
 void ProgramExecutor::download(std::span<const ProgramDownload> outputs) const {
   const auto &self = checked();
+  if (self.webgpu) return self.webgpu->download(outputs);
   if (!self.native) return self.cuda->download(outputs);
   // A host copy cannot fail once every entry is valid.
   for (const auto &[id, data] : outputs) self.native->validate_download(id, data);
@@ -326,6 +339,7 @@ void ProgramExecutor::run() {
   source_capture::Profile profile(source_capture::Kind::Program, self.first_id, self.last_id);
   if (self.native) return self.native->run();
   viz::Span span("run", self.viz_id, self.lane);
+  if (self.webgpu) return self.webgpu->run();
   self.cuda->run();
   if (span.active()) span.detail("execution", self.cuda->timings().execution_ms);
 }
@@ -349,6 +363,7 @@ void ProgramExecutor::run(std::span<const ProgramUpload> inputs,
 void ProgramExecutor::commit() noexcept {
   if (!impl) return;
   if (impl->native) impl->native->commit();
+  else if (impl->webgpu) impl->webgpu->commit();
   else impl->cuda->commit();
 }
 const CudaTimings &ProgramExecutor::cuda_timings() const {
