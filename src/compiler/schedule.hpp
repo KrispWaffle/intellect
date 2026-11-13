@@ -54,9 +54,8 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-enum class ScheduleKind { Scalar, CudaMatmul, CpuOutputBlock, CudaReduction,
-                          CudaTreeReduction, CudaRow, CudaTreeRow, WgslTreeReduction,
-                          CpuScatter, CudaScatter };
+enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaTreeReduction, CudaRow,
+                          CudaTreeRow, WgslTreeReduction, CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 
 inline bool is_row_kind(ScheduleKind kind) {
@@ -235,6 +234,12 @@ LoopNest loop_nest(const StagePlan &stage);
 // std::invalid_argument when the stage's nest has no loop axis that holds
 // them, as when lanes does not divide the axis.
 StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
+// The schedule that computes `width` neighbors of a stage's flat output side
+// by side, {Unroll, 0, width}, with a tail when width does not divide the
+// output. Where width divides the last output axis the lanes lie along it and
+// share every read it does not change; otherwise a group may cross into the
+// next row, and each lane reads its own.
+StageSchedule unroll_flat(int width);
 // stage's schedule plus the transformation that adds its sum's terms into
 // `partials` partial sums.
 StageSchedule group_sum(const StagePlan &stage, int partials = cpu_split_sum_lanes);

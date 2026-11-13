@@ -7,7 +7,8 @@
     - [x] Support CUDA Graph capture/replay to reduce repeated kernel launch overhead
 5. Extend lowering passes, scheduling, and kernel autotuning (board #3; the rewrite to composable loop transformations is board #93)
     - [x] A stage has a loop nest of typed axes, and its schedule records the transformations applied to it (split, unroll, group). CPU output lanes, WGSL output blocks and CPU split sums are such transformations, lowered by the linearizer; one rule, driven by the schedule mode, says where a sum may be reordered (board #93 step 1, docs/performance.md#loop-transformations)
-    - Not done: the other fast paths are still schedule kinds with handwritten code in a renderer: CPU output blocks, the CUDA tiles, reduction layouts, trees, row groups and scatters, and WGSL tree reductions (board #93 steps 2 to 4)
+    - [x] CPU matmul output blocks are a transformation too: the handwritten block4 and block8 kernels of the C and LLVM renderers are deleted, after a sweep in which lanes took 0.16 to 1.06 times their time over the shapes their tables select, median 0.22 on C and 0.63 on LLVM, with two LLVM shapes 6% slower (board #93 step 2, docs/performance.md#lanes-against-the-block-kernels)
+    - Not done: the other fast paths are still schedule kinds with handwritten code in a renderer: the CUDA tiles, reduction layouts, trees, row groups and scatters, and WGSL tree reductions (board #93 steps 3 and 4)
     - [x] schedule_candidates lists the legal schedules of one stage that keep its bits: block widths, lanes, tiles, reduction layouts, exact trees, scatters, row-group threads (PR #122)
     - [x] search_schedule: budgeted beam search over those candidates on C, LLVM and CUDA. Every trial is compiled, checked bit for bit against the requested kernel on poisoned outputs, and timed (PR #122)
     - [x] Selections are cached on disk by requested source, backend and device (CPU model, threads and JIT compiler, or CUDA device name) (PR #122)

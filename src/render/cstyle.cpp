@@ -67,7 +67,7 @@ std::string CodegenC::int_literal(int val) {
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
-  return render(lin, info, kernel_name, {});
+  return render(lin, info, kernel_name);
 }
 
 static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
@@ -112,7 +112,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   lin.linearize(plan, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
-  CCode code{codegen.render(lin, info, kernel_name, lowered_stages(plan, lin)), {}};
+  CCode code{codegen.render(lin, info, kernel_name), {}};
   // GeneratedKernel keeps no stage destinations: cpu_stage_outputs finds them in
   // the bindings, so stage k must write the k-th nonempty scratch or output buffer.
   size_t next = 0;
@@ -135,8 +135,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
 }
 
 std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
-                             const std::string &kernel_name,
-                             const std::vector<const StagePlan *> &stages) {
+                             const std::string &kernel_name) {
   reset();
   next_tmp = 0;
 
@@ -151,8 +150,7 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
     }
 
   for (size_t k = 0; k < lin.stage_specs.size(); k++)
-    emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k],
-               k < stages.size() ? stages[k] : nullptr);
+    emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k]);
 
   std::vector<size_t> iterations;
   for (const auto &stage : lin.stage_specs)
@@ -178,8 +176,7 @@ std::string c_entry_source(const std::string &kernel_name, const std::vector<Buf
 }
 
 void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
-                          const std::string &name, const StageDescriptor &spec,
-                          const StagePlan *plan) {
+                          const std::string &name, const StageDescriptor &spec) {
   std::vector<bool> used(info.num_globals, false);
   used[spec.destination_buffer] = true;
   for (size_t b : spec.read_buffers)
@@ -195,22 +192,12 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
   for (const auto &u : spec.external_dependencies)
     emit_op(info, *u);
 
-  std::string start = "begin";
-  // A range shorter than one block is all tail, so such stages stay scalar.
-  if (plan && plan->schedule.kind == ScheduleKind::CpuOutputBlock &&
-      spec.output_numel >= static_cast<size_t>(plan->schedule.output_block)) {
-    const std::string width = std::to_string(plan->schedule.output_block);
-    emit("int full = begin + (end - begin) / " + width + " * " + width + ";");
-    emit_blocks(lin, info, *plan, spec);
-    // The scalar lowering of the same stage finishes the tail.
-    start = "full";
-  }
   // The stage's iterations are those of its nest, then those of its tail.
   struct Nest {
     const std::vector<IOpPtr> *loops;
     std::string start, end;
   };
-  std::vector<Nest> nests{{&spec.loops, start, "end"}};
+  std::vector<Nest> nests{{&spec.loops, "begin", "end"}};
   if (!spec.tail.empty()) {
     const std::string whole = std::to_string(nest_iterations(spec.loops));
     emit("int main_end = end < " + whole + " ? end : " + whole + ";");
@@ -288,88 +275,6 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
     block = stride;
   }
   indent_level = 0;
-  emit("}");
-}
-
-// Each lane owns one matmul output and keeps the scalar schedule's ascending
-// recurrence and rounding; only independent outputs are interleaved. Lanes
-// cover [begin, full) of the stage function's range.
-void CodegenC::emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                           const StagePlan &stage, const StageDescriptor &spec) {
-  const IOp &compute = *stage.compute;
-  const auto layout = contiguous_layout(compute);
-  auto buffer = [&](const IOpPtr &node) {
-    for (size_t i = 0; i < lin.buffer_specs.size(); i++)
-      if (lin.buffer_specs[i].source == node)
-        return param_name(info, i);
-    throw std::logic_error("C: compute operand has no buffer");
-  };
-  auto mul = [](const std::string &a, std::int64_t b) {
-    return a == "0" || b == 1 ? a : a + " * " + std::to_string(b);
-  };
-  // An operand may be read in place through a reshape or permute.
-  auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
-  auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
-  const std::string lhs = buffer(a_view.source), rhs = buffer(b_view.source);
-  const int width = stage.schedule.output_block;
-  const auto a_terms = matmul_terms(compute, 0, a_view.strides);
-  const auto b_terms = matmul_terms(compute, 1, b_view.strides);
-  // Where output o reads an operand, before its K step.
-  auto base = [&](const std::string &o, const std::vector<MatmulTerm> &terms) {
-    std::string sum;
-    for (const auto &t : terms) {
-      std::string term = t.divisor == 1 ? o : o + " / " + std::to_string(t.divisor);
-      if (t.extent)
-        term += " % " + std::to_string(t.extent);
-      sum += (sum.empty() ? "" : " + ") + mul(term, t.stride);
-    }
-    return sum.empty() ? "0" : sum;
-  };
-
-  emit("for (int q = begin; q < full; q += " + std::to_string(width) + ") {");
-  indent_level++;
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j), o = "o" + l;
-    emit("int " + o + " = q" + (j ? " + " + l : "") + ";");
-    emit("int a" + l + " = " + base(o, a_terms) + ";");
-    emit("int b" + l + " = " + base(o, b_terms) + ";");
-    emit("float s" + l + " = " + float_literal(0.0f) + ";");
-  }
-  emit("for (int r = 0; r < " + int_literal(layout.extent) + "; r++) {");
-  indent_level++;
-  std::string step = mul("r", b_view.strides[b_view.strides.size() - 2]);
-  if (step != "r") {
-    emit("int d = " + step + ";");
-    step = "d";
-  }
-  std::string a_step = mul("r", a_view.strides.back());
-  if (a_step != "r") {
-    emit("int e = " + a_step + ";");
-    a_step = "e";
-  }
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j), s = "s" + l, v = "v" + l;
-    emit("float " + v + " = " + lhs + "[a" + l + " + " + a_step + "] * " + rhs + "[b" + l +
-         " + " + step + "];");
-    emit(s + " = " + s + " + " + v + ";");
-  }
-  indent_level--;
-  emit("}");
-  // Each lane finishes as the scalar lowering does after its reduction loop,
-  // in braces because index names repeat across lanes.
-  const auto store = store_steps(lin, spec);
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j);
-    val_map[store.loop->id] = "o" + l;
-    val_map[store.acc->id] = "s" + l;
-    emit("{");
-    indent_level++;
-    for (const auto &u : store.steps)
-      emit_op(info, *u);
-    indent_level--;
-    emit("}");
-  }
-  indent_level--;
   emit("}");
 }
 

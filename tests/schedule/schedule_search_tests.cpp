@@ -84,19 +84,23 @@ std::vector<Graph> graphs() {
   return result;
 }
 
+// The width of a schedule's output block, or 0 for any other schedule.
+int block_width(const StageSchedule &s) { return is_cpu_block(s) ? s.transforms[0].amount : 0; }
+
 void candidates() {
   HostRandom rng(7);
   auto a = random(rng, {64, 64}), b = random(rng, {64, 64});
   const auto c = generate(matmul(a, b), options(Backend::C, ScheduleMode::Baseline));
-  const std::vector<StageSchedule> blocks{{}, {ScheduleKind::CpuOutputBlock, 0, 0, 0, 4},
-                                          {ScheduleKind::CpuOutputBlock, 0, 0, 0, 8}};
-  check(schedule_candidates(c.plan, 0, Backend::C) == blocks, "a C matmul may be scalar or a block of 4 or 8");
+  const std::vector<StageSchedule> blocks{{}, cpu_block_schedule(4), cpu_block_schedule(8),
+                                          cpu_block_schedule(16), cpu_block_schedule(32)};
+  check(schedule_candidates(c.plan, 0, Backend::C) == blocks,
+        "a C matmul may be scalar or a block of 4, 8, 16 or 32");
   check(schedule_candidates(c.plan, 0, Backend::LLVM) == blocks, "LLVM matmul candidates");
   check(schedule_candidates(c.plan, 0, Backend::ASM) == std::vector<StageSchedule>{{}},
         "an assembly matmul has only the scalar schedule");
   const auto blocked = with_schedule(c, 0, blocks[2]);
   const auto from_block = schedule_candidates(blocked.plan, 0, Backend::C);
-  check(from_block == std::vector<StageSchedule>{blocks[2], blocks[0], blocks[1]},
+  check(from_block == std::vector<StageSchedule>{blocks[2], blocks[0], blocks[1], blocks[3], blocks[4]},
         "the stage's own schedule comes first");
 
   const auto cuda = generate(matmul(a, b), options(Backend::CUDA, ScheduleMode::Baseline));
@@ -109,7 +113,8 @@ void candidates() {
   rejects<std::out_of_range>([&] { schedule_candidates(c.plan, 1, Backend::C); }, "a stage past the plan");
 
   const auto vector = generate(matmul(random(rng, {64}), b), options(Backend::C, ScheduleMode::Baseline));
-  check(schedule_candidates(vector.plan, 0, Backend::C).size() == 1, "a vector matmul stays scalar");
+  check(schedule_candidates(vector.plan, 0, Backend::C) == blocks,
+        "a vector matmul may take the same blocks of its 64 outputs");
   const auto elementwise = generate(a + b, options(Backend::C, ScheduleMode::Baseline));
   check(schedule_candidates(elementwise.plan, 0, Backend::C).size() == 1, "an elementwise stage stays scalar");
 
@@ -129,8 +134,9 @@ void candidates() {
   // A split sum elsewhere in the plan leaves another stage its candidates.
   const auto mixed = generate(sum(matmul(random(rng, {64, 64}), random(rng, {64, 64})), {1}),
                               options(Backend::C, ScheduleMode::Default));
+  // The matmul's own 32 lanes, then scalar and blocks of 4, 8 and 16.
   check(mixed.plan.stages.size() == 2 && reassociates(mixed.plan.stages[1]) &&
-            schedule_candidates(mixed.plan, 0, Backend::C).size() == 3 &&
+            schedule_candidates(mixed.plan, 0, Backend::C).size() == 5 &&
             schedule_candidates(mixed.plan, 1, Backend::C).size() == 1,
         "a matmul beside a split sum keeps its scalar and block candidates");
 
@@ -218,15 +224,15 @@ void search() {
           check(!(plans[i].stages[0].schedule == plans[j].stages[0].schedule &&
                   plans[i].stages[1].schedule == plans[j].stages[1].schedule),
                 "a batch measures each plan once");
-        times.push_back(cost(plans[i].stages[0].schedule.output_block,
-                             plans[i].stages[1].schedule.output_block));
+        times.push_back(cost(block_width(plans[i].stages[0].schedule),
+                             block_width(plans[i].stages[1].schedule)));
       }
       return times;
     };
   };
   auto never = [] { return false; };
   auto widths = [](const KernelPlan &plan) {
-    return std::pair(plan.stages[0].schedule.output_block, plan.stages[1].schedule.output_block);
+    return std::pair(block_width(plan.stages[0].schedule), block_width(plan.stages[1].schedule));
   };
 
   // Independent stages: each takes its own fastest schedule.
@@ -424,7 +430,7 @@ std::vector<fs::path> records(const fs::path &directory) {
 // scalar cannot win, then exercises the cache.
 template <class Run>
 void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, const fs::path &cache,
-                ScheduleKind expected, const std::string &tag, Run run) {
+                bool (*expected)(const StageSchedule &), const std::string &tag, Run run) {
   fs::remove_all(cache);
   ScheduleSearchOptions search;
   search.cache_directory = cache;
@@ -435,7 +441,7 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   const auto found = search_schedule(kernel, compile, search);
   const auto &selected = found.kernel.plan.stages[stage].schedule;
   check(found.complete && !found.cache_hit && found.rejected == 0 && found.measured >= 3, tag + ": searched");
-  check(selected.kind == expected, tag + ": selected " + schedule_name(selected.kind));
+  check(expected(selected), tag + ": selected " + schedule_text(selected));
   check(found.selected_ms > 0 && found.selected_ms <= found.requested_ms * 0.98,
         tag + ": the selection measured faster");
   check(same_bits(run(found.kernel), reference), tag + ": the selected kernel keeps every bit");
@@ -460,7 +466,7 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
     check(kernel.plan.stages.size() == 1, tag + ": the cache cases assume one stage");
     module_cache::store_bytes(cache, key, text);
     const auto again = search_schedule(kernel, compile, search);
-    check(!again.cache_hit && again.measured >= 3 && again.kernel.plan.stages[stage].schedule.kind == expected,
+    check(!again.cache_hit && again.measured >= 3 && expected(again.kernel.plan.stages[stage].schedule),
           tag + ": " + what + " is searched again");
   }
   module_cache::store_bytes(cache, key, own);
@@ -526,7 +532,8 @@ void native(const JitOptions &cc, const JitOptions &clang) {
     const auto kernel = generate(matmul(a, b), options(backend, ScheduleMode::Baseline));
     bench_rejections(kernel, compile, name);
     budget_before_timing(kernel, compile);
-    end_to_end(kernel, compile, jit.work_root / "schedule-cache", ScheduleKind::CpuOutputBlock, name, run);
+    end_to_end(kernel, compile, jit.work_root / "schedule-cache",
+               [](const StageSchedule &s) { return is_cpu_block(s); }, name, run);
   }
   set_cpu_threads(0);
 
@@ -572,7 +579,8 @@ int cuda(bool required, const fs::path &work_root) {
   const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(kernel, {}, "CUDA");
-  end_to_end(kernel, {}, work_root / "schedule-cache", ScheduleKind::CudaMatmul, "CUDA", run);
+  end_to_end(kernel, {}, work_root / "schedule-cache",
+             [](const StageSchedule &s) { return s.kind == ScheduleKind::CudaMatmul; }, "CUDA", run);
   return 0;
 }
 } // namespace

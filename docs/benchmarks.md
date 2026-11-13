@@ -829,8 +829,8 @@ Without CUDA support or an available device, the program exits with 77;
 `example_cpu_schedule_bench` is separate from the continuous throughput examples
 above. It compares `scalar`, `block4` and `block8` for both C and LLVM across
 15 representative matmul/reduction workloads. The block policies start from
-`Baseline` and force `CpuOutputBlock` only on legal unfused ordinary 2D matmul
-stages. Reductions and other shapes stay scalar with a reason.
+`Baseline` and force an output block (`unroll_flat`) only on unfused ordinary 2D matmul
+stages that hold one. Reductions and other shapes stay scalar with a reason.
 ASM and fused CPU blocks are unsupported. These forced policies bypass the
 automatic CPU matmul thresholds.
 
@@ -848,8 +848,8 @@ or GPU is needed.
 
 Use `--matmul MxKxN` to replace the measured workloads with an arbitrary positive
 2D shape. The command forces **all three variants**, regardless of the automatic
-thresholds. `scalar` is unblocked, `block4` forces four outputs, and `block8`
-forces eight outputs. Each variant gets its own CSV rows and generated source:
+thresholds. `scalar` is unblocked, `block4` forces four lanes, and `block8`
+forces eight. Each variant gets its own CSV rows and generated source:
 
 ```sh
 build/release/examples/Release/cpu_schedule_bench.exe --matmul 64x256x512 --backend both --output-dir build/cpu-matmul-64x256x512

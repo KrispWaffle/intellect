@@ -60,7 +60,7 @@ void CodegenLLVM::emit_label(const std::string &label) {
 // mem2reg can promote.
 std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
-  return render(lin, info, kernel_name, {});
+  return render(lin, info, kernel_name);
 }
 
 std::string generate_llvm(const KernelPlan &plan, const std::string &kernel_name) {
@@ -70,12 +70,11 @@ std::string generate_llvm(const KernelPlan &plan, const std::string &kernel_name
   lin.linearize(plan, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenLLVM codegen;
-  return codegen.render(lin, info, kernel_name, lowered_stages(plan, lin));
+  return codegen.render(lin, info, kernel_name);
 }
 
 std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
-                                const std::string &kernel_name,
-                                const std::vector<const StagePlan *> &stages) {
+                                const std::string &kernel_name) {
   reset();
 
   out << "define void @" << kernel_name << "(";
@@ -92,30 +91,8 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
 
   block = "entry";
   loops.clear();
-  size_t next_stage = 0;
-  for (size_t pos = 0; pos < lin.iops.size(); pos++) {
-    const IOp &u = *lin.iops[pos];
-    int start = u.op == Op::LOOP ? std::get<int>(u.arg) : 0;
-    if (next_stage < stages.size() &&
-        pos == lin.stage_specs[next_stage].instruction_begin) {
-      const auto &spec = lin.stage_specs[next_stage];
-      const StagePlan &stage = *stages[next_stage++];
-      if (stage.schedule.kind == ScheduleKind::CpuOutputBlock) {
-        int numel = static_cast<int>(spec.output_numel);
-        int full = numel / stage.schedule.output_block *
-                   stage.schedule.output_block;
-        if (full)
-          emit_blocks(lin, info, stage, spec, full);
-        // The scalar lowering of the same stage finishes the tail.
-        if (full == numel) {
-          pos = spec.instruction_end - 1;
-          continue;
-        }
-        start = full;
-      }
-    }
-    emit_op(info, u, start);
-  }
+  for (const auto &u : lin.iops)
+    emit_op(info, *u);
 
   emit("ret void");
   out << "}\n";
@@ -131,9 +108,9 @@ std::string CodegenLLVM::render(const Linearizer &lin, const KernelInfo &info,
   return out.str();
 }
 
-void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) {
+void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u) {
   std::string id = std::to_string(u.id);
-  std::string res = "%v" + id + lane_suffix;
+  std::string res = "%v" + id;
 
   switch (u.op) {
     case Op::DEFINE_GLOBAL:
@@ -147,7 +124,7 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       std::string i = "%i" + id;
       emit("br label %loop" + id);
       emit_label("loop" + id);
-      emit(i + " = phi i64 [ " + std::to_string(loop_start) +
+      emit(i + " = phi i64 [ " + std::to_string(std::get<int>(u.arg)) +
            ", %" + block + " ], [ " + i + ".next, %latch" + id + " ]");
       emit("%c" + id + " = icmp slt i64 " + i + ", " + get_val(*u.src[0]));
       emit("br i1 %c" + id + ", label %body" + id + ", label %exit" + id);
@@ -212,7 +189,7 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
 
     case Op::LOAD:
     case Op::STORE: {
-      std::string ptr = "%p" + id + lane_suffix;
+      std::string ptr = "%p" + id;
       emit(ptr + " = getelementptr inbounds float, ptr " + val_map.at(u.src[0]->id) +
            ", i64 " + get_val(*u.src[1]));
       if (u.op == Op::LOAD) {
@@ -352,132 +329,4 @@ void CodegenLLVM::emit_op(const KernelInfo &info, const IOp &u, int loop_start) 
       throw std::logic_error("LLVM: " + op_to_str(u.op) +
                              " is not a kernel instruction");
   }
-}
-
-// Each lane owns one matmul output and keeps the scalar schedule's ascending
-// recurrence and unflagged arithmetic; only independent outputs are
-// interleaved. Lane accumulators are phis of the recurrence loop.
-void CodegenLLVM::emit_blocks(const Linearizer &lin, const KernelInfo &info,
-                              const StagePlan &stage,
-                              const StageDescriptor &spec, int full) {
-  const IOp &compute = *stage.compute;
-  const auto layout = contiguous_layout(compute);
-  const int width = stage.schedule.output_block;
-  // Names derive from the stage's unique outer LOOP id.
-  const std::string tag = "o" + std::to_string(spec.loops.front()->id);
-  const std::string p = "%" + tag + ".";
-  auto buffer = [&](const IOpPtr &node) {
-    for (size_t i = 0; i < lin.buffer_specs.size(); i++)
-      if (lin.buffer_specs[i].source == node)
-        return "%" + param_name(info, i);
-    throw std::logic_error("LLVM: compute operand has no buffer");
-  };
-  auto index = [&](const std::string &name, const std::string &inst,
-                   const std::string &a, const std::string &b) {
-    emit(name + " = " + inst + " i64 " + a + ", " + b);
-    return name;
-  };
-  auto add = [&](const std::string &name, const std::string &a,
-                 const std::string &b) {
-    return a == "0" ? b : b == "0" ? a : index(name, "add nuw nsw", a, b);
-  };
-  auto mul = [&](const std::string &name, const std::string &a, std::int64_t b) {
-    return a == "0" || b == 1 ? a
-                              : index(name, "mul nuw nsw", a, std::to_string(b));
-  };
-  auto load = [&](const std::string &name, const std::string &ptr,
-                  const std::string &at) {
-    emit(name + ".p = getelementptr inbounds float, ptr " + ptr + ", i64 " + at);
-    emit(name + " = load float, ptr " + name + ".p, align 4");
-    return name;
-  };
-  // An operand may be read in place through a reshape or permute.
-  auto a_view = matmul_operand(lin.buffer_specs, compute.src[0]);
-  auto b_view = matmul_operand(lin.buffer_specs, compute.src[1]);
-  const std::string lhs = buffer(a_view.source), rhs = buffer(b_view.source);
-  const auto a_terms = matmul_terms(compute, 0, a_view.strides);
-  const auto b_terms = matmul_terms(compute, 1, b_view.strides);
-  // Where output o reads an operand, before its K step, in values named
-  // name + term index.
-  auto base = [&](const std::string &name, const std::string &o,
-                  const std::vector<MatmulTerm> &terms) {
-    std::string sum = "0";
-    for (size_t t = 0; t < terms.size(); t++) {
-      const std::string n = name + "." + std::to_string(t);
-      std::string term = terms[t].divisor == 1
-                             ? o
-                             : index(n + "q", "udiv", o, std::to_string(terms[t].divisor));
-      if (terms[t].extent)
-        term = index(n + "r", "urem", term, std::to_string(terms[t].extent));
-      sum = add(n + "s", sum, mul(n + "m", term, terms[t].stride));
-    }
-    return sum;
-  };
-
-  emit("br label %" + tag + ".outer");
-  emit_label(tag + ".outer");
-  emit(p + "q = phi i64 [ 0, %" + block + " ], [ " + p + "q.next, %" + tag +
-       ".done ]");
-  emit(p + "qc = icmp slt i64 " + p + "q, " + std::to_string(full));
-  emit("br i1 " + p + "qc, label %" + tag + ".lanes, label %" + tag + ".exit");
-  emit_label(tag + ".lanes");
-  std::vector<std::string> outs, a, b, results;
-  // q is a multiple of width, so when width divides N a block's lanes share
-  // lane 0's batch and row and take consecutive columns. Stating that lets
-  // clang vectorize the lanes' loads whatever the store steps read after the
-  // loop: without it, a fused bias's per-lane index made block8 1.6x slower.
-  const int rows = static_cast<int>(checked_numel(compute.shape) / layout.inner);
-  const bool one_row = rows != 1 && layout.inner != 1 && layout.inner % width == 0;
-  const std::int64_t column_stride = b_view.strides.back();
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j);
-    std::string o = j ? index(p + "t" + l, "add nuw nsw", p + "q", l) : p + "q";
-    outs.push_back(o);
-    if (one_row && j) {
-      a.push_back(a[0]);
-      b.push_back(add(p + "b" + l, b[0], std::to_string(j * column_stride)));
-      continue;
-    }
-    a.push_back(base(p + "a" + l, o, a_terms));
-    b.push_back(base(p + "b" + l, o, b_terms));
-  }
-  emit("br label %" + tag + ".loop");
-  emit_label(tag + ".loop");
-  emit(p + "r = phi i64 [ 0, %" + tag + ".lanes ], [ " + p + "r.next, %" + tag + ".body ]");
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j);
-    results.push_back(p + "s" + l);
-    emit(results[j] + " = phi float [ " + float_constant(0.0f) + ", %" + tag +
-         ".lanes ], [ " + p + "n" + l + ", %" + tag + ".body ]");
-  }
-  emit(p + "rc = icmp slt i64 " + p + "r, " + std::to_string(layout.extent));
-  emit("br i1 " + p + "rc, label %" + tag + ".body, label %" + tag + ".done");
-  emit_label(tag + ".body");
-  std::string step = mul(p + "d", p + "r", b_view.strides[b_view.strides.size() - 2]);
-  std::string a_step = mul(p + "e", p + "r", a_view.strides.back());
-  for (int j = 0; j < width; j++) {
-    std::string l = std::to_string(j), v = p + "v" + l;
-    std::string x = load(p + "x" + l, lhs, add(p + "xi" + l, a[j], a_step));
-    std::string y = load(p + "y" + l, rhs, add(p + "yi" + l, b[j], step));
-    emit(v + " = fmul float " + x + ", " + y);
-    emit(p + "n" + l + " = fadd float " + results[j] + ", " + v);
-  }
-  emit(p + "r.next = add nuw nsw i64 " + p + "r, 1");
-  emit("br label %" + tag + ".loop");
-  emit_label(tag + ".done");
-  // Each lane finishes as the scalar lowering does after its reduction loop,
-  // under its own value names.
-  const auto store = store_steps(lin, spec);
-  for (int j = 0; j < width; j++) {
-    lane_suffix = ".l" + std::to_string(j);
-    val_map[store.loop->id] = outs[j];
-    val_map[store.acc->id] = results[j];
-    for (const auto &u : store.steps)
-      emit_op(info, *u, 0);
-  }
-  lane_suffix.clear();
-  emit(p + "q.next = add nuw nsw i64 " + p + "q, " + std::to_string(width));
-  emit("br label %" + tag + ".outer");
-  emit_label(tag + ".exit");
-  block = tag + ".exit";
 }

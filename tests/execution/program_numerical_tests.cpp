@@ -140,9 +140,8 @@ void shared_blocked_matmul() {
           if (!stage.compute || stage.compute->op != Op::MATMUL) continue;
           ++matmuls;
           check((stage.value != stage.compute) == fused, "only an unshared matmul fuses");
-          const int width = mode == ScheduleMode::Baseline ? 0 : 4;
-          check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                    stage.schedule.output_block == width,
+          const int width = mode == ScheduleMode::Baseline ? 0 : 4; // 33 columns
+          check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}),
                 "shared matmul selects the automatic block");
         }
       }

@@ -188,7 +188,7 @@ static void verification() {
     {"rhs_buffer", [](auto &k) { k.launches[0].rhs_buffer = 1; }},
     {"lhs_shape", [](auto &k) { k.launches[0].lhs_shape = {37}; }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
-    {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuOutputBlock; }},
+    {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuScatter; }},
     {"tile_m", [](auto &k) { k.launches[0].schedule.tile_m = 16; }},
     {"tile_n", [](auto &k) { k.launches[0].schedule.tile_n = 16; }},
     {"tile_k", [](auto &k) { k.launches[0].schedule.tile_k = 16; }},

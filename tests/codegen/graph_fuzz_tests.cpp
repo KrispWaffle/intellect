@@ -227,10 +227,10 @@ int main(int argc, char **argv) {
             if (blocked) {
               check(generated.plan.stages.size() == 1, context + " one matmul stage");
               const auto &stage = generated.plan.stages[0];
+              // 8 columns take 8 lanes.
               const int width = schedule == ScheduleMode::Baseline ? 0 :
-                  backend == genType::C ? 4 : backend == genType::LLVM ? 8 : 0;
-              check(stage.schedule.kind == (width ? ScheduleKind::CpuOutputBlock : ScheduleKind::Scalar) &&
-                        stage.schedule.output_block == width,
+                  backend == genType::C || backend == genType::LLVM ? 8 : 0;
+              check(stage.schedule == (width ? unroll_flat(width) : StageSchedule{}),
                     context + " automatic matmul block");
             }
             write(directory / (name + ".source.txt"), generated.source);

@@ -210,8 +210,9 @@ public:
         }
       }
 
-    // Buffer-based forced block renderers do not support expression inputs.
-    // staged4096's loaders evaluate the fused producer per term instead.
+    // The buffer-based CUDA reduction kernels do not support expression
+    // inputs. staged4096's loaders evaluate the fused producer per term
+    // instead, as the lanes of a C or LLVM output block do.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
           ? std::vector<StageSchedule>{std::begin(cuda_reduction_layouts_under_test),
@@ -220,6 +221,11 @@ public:
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
         generated.plan.stages.front().schedule = schedule;
+        if (backend != genType::CUDA) {
+          validate_plan(generated.plan, backend);
+          render_test_plan(generated);
+          continue;
+        }
         if (schedule.output_block == 1) {
           validate_plan(generated.plan, backend);
           render_test_plan(generated);
