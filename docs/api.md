@@ -152,9 +152,14 @@ regeneration. Opt-in CUDA tuning may still select another verified implementatio
 
 `search_schedule(generated, options)` measures other schedules for a generated
 kernel's stages on the selected device and returns the fastest plan it found as
-another `GeneratedKernel`. A kernel generated under `Baseline` keeps its
-results bit for bit; one generated under `Default` may get its sums and means
-added in another order, within a rounding bound; see
+another `GeneratedKernel`. It searches
+[loop transformations](performance.md#loop-transformations): each move gives
+one stage one more, or a whole named recipe, and the search goes on from the
+fastest plans it measured, within a time budget. A kernel generated under
+`Baseline` keeps its results bit for bit; one generated under `Default` may
+get its sums and means added in another order, within a rounding bound.
+`schedule_moves(plan, stage, backend, sums)` lists the moves of one stage
+without compiling anything; see
 [schedule search](performance.md#schedule-search).
 
 `JitKernel` and `CudaJitKernel` remain available for compatibility and low-level

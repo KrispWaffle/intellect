@@ -250,17 +250,5 @@ bool reassociates(const StagePlan &stage);
 // orders of a sum of n terms of one sign round at most 2 n u of the sum apart
 // (u = 2^-24) while no partial sum overflows.
 std::uint64_t reordered_terms(const KernelPlan &plan, size_t stage);
-// The schedules plan.stages[stage] may take while every other stage keeps its
-// own: the stage's schedule first, then each other one from a fixed list per
-// backend and operation that validate_plan accepts. Partition and fusion do
-// not change. No WGSL stage has another candidate.
-// Under SumOrder::Strict no candidate reassociates, so each computes the same
-// bits, and a stage whose own schedule reassociates has no other candidate.
-// Under SumOrder::Reordered the list also holds the schedules that add a sum
-// or mean in another order: CUDA trees and tree row groups, C and LLVM split
-// sums, and the strict schedules of a stage that reassociates.
-std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t stage,
-                                               genType backend,
-                                               SumOrder sums = SumOrder::Strict);
 
 #endif

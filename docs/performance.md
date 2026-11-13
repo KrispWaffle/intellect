@@ -1,28 +1,37 @@
 # Performance schedules and benchmarks
 
-This guide covers stage plans, matmul and reduction epilogue fusion, strict
-16x16x16 and register-blocked 64x64x16 CUDA matmul tiles, the
-[loop transformations](#loop-transformations) behind the CPU schedules, and the explicit CUDA reduction
-schedule added in roadmap step 5, device residency and verified scratch
-sharing from step 6, bounded opt-in tuning from step 7, and CUDA tree
-reductions. Everything except the sums and means that `Default`
+This guide covers how a kernel's stages run: stage plans, the
+[loop transformations](#loop-transformations) a stage's schedule is a list
+of, [the default recipe](#the-default-recipe) that picks them, matmul and
+reduction epilogue fusion, CUDA row groups and scatters, device residency and
+verified scratch sharing,
+bounded opt-in tuning, and [schedule search](#schedule-search). Everything
+except the sums and means that `Default`
 [reorders](#graph-optimization-versus-schedules) keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
-`Default` picks each stage's transformations with one function,
-[the default recipe](#the-default-recipe), whose rules were each measured on
-one or two machines. Every schedule splits large C stages across
-[CPU threads](#cpu-threads). The lanes of a CPU block run fused matmul
-epilogues. The CUDA [reduction tile](#explicit-cuda-reduction-schedules) is
-explicit only.
+
+A fast kernel is a recipe: CPU output blocks and lanes, split sums, CUDA
+matmul tiles, reduction tiles, trees and output blocks are each a few
+transformations of the stage's loop nest, written by a function such as
+`unroll_flat`, `group_sum` or `shared_tile` and lowered by one linearizer.
+`Default` picks each stage's recipe with one function, whose rules were each
+measured on one or two machines, and the schedule search measures other
+recipes, and plans no function writes, on the machine at hand. Three things
+are [not transformations](#loop-transformations): CUDA row groups, scatters,
+and the fold of a tree reduction's partials. Every schedule splits large C
+stages across [CPU threads](#cpu-threads), and the lanes of a CPU block run
+fused matmul epilogues.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls upload the inputs whose bytes changed and
 download their output on every run. The explicit synchronous resident API does
 not change that host behavior.
 
-FMA, Tensor Cores and matmul tile sizes other than 16x16x16 and 64x64x16 are
-outside this work. Reassociated reductions exist only as CUDA tree sum/mean stages, the sums
-of CUDA row groups, CPU split sums and WebGPU workgroup sums.
+FMA and Tensor Cores are outside this work. `Default` picks matmul tiles of
+16x16 and 64x64 outputs and no reduction tile; other tiles are explicit plans
+or [seeds of the search](#moves). Reassociated reductions exist only as CUDA
+tree sum/mean stages, the sums of CUDA row groups, CPU split sums and WebGPU
+workgroup sums.
 
 ## Graph optimization versus schedules
 
@@ -294,17 +303,28 @@ of a sum or mean, which are `{Local, 0, 32}` on a reduction's nest: the scalar r
 neighboring outputs to a block instead of 256
 ([launch selection](#cuda-reduction-launch-selection)).
 
-`ScheduleKind` names what is not a transformation. None of its other kinds is
-a loop schedule, and a stage of one of them takes no transformation:
+Three things are not transformations. Two are the other kinds of
+`ScheduleKind`, none of which is a loop schedule; a stage of one takes no
+transformation:
 
-- `CudaTreeRow`, a [row group](#cuda-row-groups). It records a fusion
-  decision, which reductions and consumers share one stage, not a template for
-  one operation: the renderer writes the block for whatever the group holds,
-  and its sums fold as a `Group` of the block's threads does.
+- `CudaTreeRow`, a [row group](#cuda-row-groups). It is a fusion of several
+  reductions with their consumers in one stage, not a schedule of one
+  operation's loops: the renderer writes the block for whatever the group
+  holds, and its sums fold as a `Group` of the block's threads does. It
+  stays a kind by decision.
 - `CpuScatter` and `CudaScatter`, the [CPU](#cpu-scatters) and
-  [CUDA](#cuda-scatters) scatters. They stay separate lowerings by decision. A
-  scatter iterates over id positions by table slices, not over a loop nest of
-  its outputs, so the loop model is not extended to express it.
+  [CUDA](#cuda-scatters) scatters. A scatter iterates over id positions by
+  table slices, not over a loop nest of its outputs, so the loop model is not
+  extended to express it. They stay separate lowerings by decision.
+
+The third is the fold of a tree reduction. Dealing a reduction's steps
+across partials is the transformation `Group`, and the stage's IR names the
+reduction a GPU deals among its threads (`StageDescriptor::reduction`). But
+the code that combines those partials is not in the IR: the CUDA renderer
+writes the warp shuffles, the fold of a block's warps through shared memory
+and the split across blocks, and the WGSL renderer the fold through
+workgroup memory. On C and LLVM, where the partials are accumulators of one
+iteration, the fold is the stage's own instructions.
 
 ### Groups
 
@@ -1759,8 +1779,9 @@ fast as none or up to 2.9 times as fast on both, which the rule does not model.
 
 Sums over trailing axes take [split sums](#cpu-split-sums) or stay
 sequential: lanes along the rows of `sum(x * v, {1})`, `x` `[65536,16]`, ran
-6% to 19% slower than one sum. `Baseline`, assembly and CUDA never take
-lanes, and WebGPU takes [output blocks](webgpu.md#output-blocks) of its own.
+6% to 19% slower than one sum. `Baseline` and assembly never take lanes, and
+CUDA and WebGPU take output blocks of their own
+([CUDA](#cuda-output-blocks), [WebGPU](webgpu.md#output-blocks)).
 Nor do min and max, sums with no broadcast part, and axes that neither 4
 nor 8 divides. Lanes along an axis that shares nothing, such as the batch of
 `sum(a * b, {2})` of `[8,64,64,1]` and `[8,1,64,64]`, ran 1.4 to 1.7 times
@@ -1794,8 +1815,8 @@ or more that divides the axis is legal, along one axis or several, up to 64
 lanes a stage. Min and max seed each lane with its first term, as the scalar
 schedule does. `Default` picks only 4 or 8 lanes along one axis of a sum or
 mean, and gives a matmul an [output block](#cpu-matmul-selection), whose lanes
-run along the flat output. Validation rejects lanes on assembly and CUDA and
-on stages without a matmul or reduction.
+run along the flat output. Validation rejects lanes on assembly and on stages
+without a matmul or reduction.
 
 ### Output lane measurements
 
@@ -1962,8 +1983,8 @@ C, LLVM or assembly plan gives the per-element form back.
 
 ## CUDA scatters
 
-`CudaScatter` (`cuda_scatter`) is rendered from the stage plan, like a tiled
-matmul, and its linearized stage stays the scalar per-element program.
+`CudaScatter` (`cuda_scatter`) is rendered from the stage plan, like a row
+group, and its linearized stage stays the scalar per-element program.
 
 **Layout.** A table row is an index of the axes up to and including the
 scatter axis; its width is the product of the axes after it. Each row splits
@@ -2241,7 +2262,7 @@ other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
 of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
 the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
 terms and on the 64-term one-output sum, and lost elsewhere. The reduction
-tile is an explicit schedule and a [search candidate](#schedule-search), and
+tile is an explicit schedule and a [seed of the schedule search](#moves), and
 no mode selects it.
 
 The largest difference between a tree and the strict sum was 0.205 of the
@@ -2321,7 +2342,7 @@ its own output's terms from the tile, and a second barrier ends the chunk.
 Where `outputs` does not divide the output count, `{Pad, 0, outputs}` comes
 first: the threads past the last output copy and add as the others, from the
 operand's first row, and store nothing. No mode selects the tile; it is an
-explicit choice and a [search candidate](#schedule-search).
+explicit choice and a [seed of the schedule search](#moves).
 
 ```cpp
 #include "intellect.hpp"
@@ -2468,8 +2489,9 @@ each output's terms over 32 to 1024 lanes, folds them with warp shuffles, and
 can split a wide output across up to 32 blocks. The
 [CUDA guide](cuda.md#tree-reductions) has the groups, launch geometry and
 numerics, and [launch selection](#cuda-reduction-launch-selection) the
-automatic policy and its measurements. `Default` selects it for every kind: a
-min or max keeps `Baseline`'s bits, and a sum or mean reassociates. Request it
+automatic policy and its measurements. `Default` selects it for sums, means,
+minima and maxima: a min or max keeps `Baseline`'s bits, and a sum or mean
+reassociates. Request it
 explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
@@ -2634,14 +2656,17 @@ diagnostics, not as a representative benchmark capture.
 ## Schedule search
 
 `search_schedule` measures a kernel's plan against other schedules for its
-stages and returns the fastest one it found. It runs on the CPU (C and LLVM)
-and on CUDA, takes a time budget, and stores what it selects on disk. What a
-selected plan may compute follows the mode the kernel was planned under,
-which `GeneratedKernel::schedule` records: a `Baseline` kernel keeps every
-bit, and a `Default` kernel may come back with its sums and means added in
-another order, within the [bound below](#search-checks-and-timing). `generate`
-sets the field; a `GeneratedKernel` built by hand has `Baseline` there until
-it is set.
+stages and returns the fastest one it found. It searches
+[loop transformations](#loop-transformations): a move gives one stage one
+more transformation, and the search goes on from the fastest plans it has
+measured, so it reaches plans several transformations deep that no list
+names. It runs on the CPU (C and LLVM) and on CUDA, takes a time budget, and
+stores what it selects on disk. What a selected plan may compute follows the
+mode the kernel was planned under, which `GeneratedKernel::schedule` records:
+a `Baseline` kernel keeps every bit, and a `Default` kernel may come back
+with its sums and means added in another order, within the
+[bound below](#search-checks-and-timing). `generate` sets the field; a
+`GeneratedKernel` built by hand has `Baseline` there until it is set.
 
 ```cpp
 GenerateOptions options{Backend::C};
@@ -2672,41 +2697,127 @@ fusion among them and the buffers, and changes only each stage's
 generate with `ScheduleMode::Default`; to keep every bit, generate with
 `ScheduleMode::Baseline`, where every stage starts scalar.
 
-### Candidates
+### Moves
 
-`schedule_candidates(plan, stage, backend, sums)` lists the schedules one
-stage may take while the others keep theirs: the stage's own schedule first,
-then every entry of the table below that `validate_plan` accepts in that plan.
-It needs no compiler or device. `sums` is a `SumOrder`, `Strict` when omitted;
-the search passes `sum_order` of the requested kernel's mode and backend.
+`schedule_moves(plan, stage, backend, sums)`, in
+[compiler/moves.hpp](https://github.com/KrispWaffle/intellect/blob/main/src/compiler/moves.hpp),
+lists the schedules one move away from a stage's own while the other stages
+keep theirs. It needs no compiler or device. `sums` is a `SumOrder`, `Strict`
+when omitted; the search passes `sum_order` of the requested kernel's mode and
+backend. The stage's own schedule is not in the list, and no move repeats.
 
-| Stage | C and LLVM | CUDA |
-|---|---|---|
-| Matmul | scalar, output block of 4, 8, 16 or 32 lanes | scalar, and [`shared_tile`](#blocks-and-shared-tiles) of 1 and of 4 lanes, the 16x16x16 and 64x64x16 tiles, where the output has at least 2 rows and 2 columns |
-| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides, a [split sum](#cpu-split-sums) of 8 partials | scalar, [`reduction_tile`](#explicit-cuda-reduction-schedules) of 64 outputs by 32 terms on an unfused reduction over trailing axes, 32-thread blocks (`Local(0, 32)`), and trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
-| Scatter | scalar, by id position | scalar, by table row |
-| Row group | | 32, 64, 128 or 256 threads per block |
+A matmul or a reduction with a nonempty output and domain moves through
+transformations, on C, LLVM and CUDA. A **step** adds one to the stage's
+schedule, whatever that schedule is:
 
-Under `SumOrder::Strict`, which a `Baseline` kernel gets, no candidate
-reassociates: the split sum and the trees of a sum or mean are left out, and a
-stage whose own schedule reassociates has no other candidate;
-`reassociates(stage)` tells which those are. Trees stay candidates of a min or
-max, whose result they keep. Under `SumOrder::Reordered`, which a `Default`
-kernel gets on C, LLVM and CUDA, the list holds every row: a strict sum may
-become a tree or a split sum, a tree may take another size, a row group
-another thread count, and a stage whose own schedule reassociates may go back
-to a strict one. Assembly stages have only the scatter candidates, and WGSL
-stages none, so a WGSL kernel comes back unchanged.
+| Step | Takes | Amounts, in the order tried | Backends |
+|---|---|---|---|
+| `Share` | the `Reduce` axis of a nest with `Local` axes and no chunks yet | chunks of 16, 32, 64 steps | CUDA: a matmul, or an unfused reduction over trailing axes |
+| `Group` | the `Reduce` axis of a reduction | 8, 4, 16, 2, 32 partials | C and LLVM: one group, of a sum or mean. CUDA: 32, then a block's warps, then blocks ([groups](#groups)) |
+| `Unroll` | positions of a `Loop` axis | 8, 4, 16, 2, 32 lanes, to 64 lanes a stage | C, LLVM, CUDA |
+| `Local` | positions of a `Loop` axis | 32, 64, 16 threads, to 1024 a block | CUDA |
+
+An `Unroll` or a `Local` takes positions of a `Loop` axis in one of two
+places. The first is from where an output dimension starts in the axis, after
+a `Split` there if that is inside it: `split(0,64)+unroll(0,4)` is 4 lanes
+along the first axis of an `[M, 64]` output, each a row below the last. A nest with a [padded axis](#padded-axes)
+has no such places, since its index is no longer the output's. The second is
+the axis's own inner positions, as in lanes a block apart above a tile's
+`Local` axis, unless the axis below already holds lanes (for a `Local`,
+threads): 4 lanes above 8 lanes are 32 lanes, which is another amount of the
+same step. `Split` and `Pad` change nothing a stage computes faster, so they
+are no steps of their own: a `Split` comes with the `Unroll` or `Local` it
+makes room for, and a `Local` of the whole untransformed output pads it first
+where its amount does not divide, as in `pad(0,32)+local(0,32)` for 100
+outputs.
+
+A **seed** is a whole recipe, and a move only from the schedule without
+transformations. A tile is several transformations that are slow or illegal
+one at a time (a `Share` needs its `Local` axes, and a block without chunks
+gains little), so a search that could only add one step would not get through
+them:
+
+| Stage | Seeds, in the order tried |
+|---|---|
+| Any | the schedule [the default recipe](#the-default-recipe) gives the stage |
+| C or LLVM matmul | `unroll_flat` of 32, 16, 8 and 4 lanes |
+| CUDA matmul | [`shared_tile`](#blocks-and-shared-tiles) of 4, 1, 2, 8, 3, 6, 5 and 7 lanes, where the output has at least 2 rows and 2 columns |
+| CUDA reduction | [`reduction_tile`](#explicit-cuda-reduction-schedules) of 64x32, 64x64, 128x32 and 32x32 outputs by steps, on an unfused reduction over trailing axes; then `tree_reduction_schedule` of 32, 256 and 1024 threads, the last also over 8 and 32 blocks |
+
+From a schedule with transformations two moves lead **back**: the schedule
+without its last transformation, and without the `Split`s and `Pad`s then
+left at its end; and the schedule without any.
+
+The kinds that are [no transformation](#loop-transformations) keep simple
+moves: a CUDA row group moves to its other thread counts (32, 64, 128, 256),
+and an unfused scatter between its lowering and the scalar stage. An
+elementwise stage, a gather, and a stage with an empty output or domain have
+no move. Assembly lowers no transformation, so its stages have only the
+scatter's move, and WGSL stages have none: a WGSL kernel comes back
+unchanged.
+
+Every move is a plan `validate_plan` accepts and the backend lowers.
+`validate_plan` cannot tell whether a block has operand tiles to copy for a
+shared chunk, nor whether they fit a block's 48 KiB of shared memory: the
+stage's index arithmetic decides that when it is lowered. So a move with a
+`Share` is lowered before it is listed: `pad(0,32)+local(0,32)+share(2,16)`
+on a 15x15 matmul, whose blocks of the flat output have no tiles, is no move.
+
+Under `SumOrder::Strict`, which a `Baseline` kernel gets, no move
+reassociates: a `Group` of a sum or mean and the trees among the seeds are
+left out, and a stage whose own schedule reassociates has no move, since any
+other schedule would change its bits; `reassociates(stage)` tells which those
+are. On CUDA a `Group` stays a move of a min or max, whose result it keeps. Under
+`SumOrder::Reordered`, which a `Default` kernel gets on C, LLVM and CUDA, a
+sum may be grouped, a tree may take another group, a row group another thread
+count, and a stage whose schedule reassociates may go back to the scalar
+order.
+
+A budget can end a search before every move was tried, as it does for
+kernels of many stages, so the list is in the order to try them. Seeds come first, because they are the recipes
+with measurements behind them: the stage's own recipe, then each builder from
+the arguments `Default` uses. Steps follow: `Share`, which completes a tile;
+`Group`; `Unroll`, innermost dimension first; and `Local`, which without a
+`Share` only reshapes blocks. Each step's amounts start with the ones the
+recipe's rules pick. The two moves back come last; they pay off only when the
+schedule they leave was a mistake.
 
 ### Search, checks and timing
 
-The search is a beam search over the stages, in order of decreasing work
-(outputs times matmul K or reduction terms). For each stage it builds one batch:
-the requested plan, and every plan it kept so far under each candidate of that
-stage. It measures the batch together, keeps the `beam` fastest plans (2 by
-default) and moves to the next stage. A beam of 1 fixes each stage's fastest
-schedule before looking at the next. A wider beam also follows plans that
-were slower so far, at the cost of more trials per stage.
+The search is a beam search in rounds. A round visits the stages in order of
+decreasing work (outputs times matmul K or reduction terms). For each stage
+it moves every plan it has kept one move there, and measures the plans that
+are new, four to a batch, together with the requested plan and the kept
+ones. After each batch it keeps the `beam` fastest plans (2 by default), so
+the next stage, and the next round, go on from them. A plan that was
+measured and dropped lost to the plans kept then, and is not measured again.
+
+The first round also starts each stage from the schedule without
+transformations, where the seeds are. A `Default` kernel's recipe is one of
+those seeds or near one, and the scalar stage between two recipes is rarely
+fast enough to stay in the beam until the next round; so the 64x64 tile is
+compared with the other tiles in round one, not by way of a scalar matmul.
+
+A beam of 1 follows only the fastest plan. A wider beam also follows plans
+that were slower so far, at the cost of more trials: with the default of 2,
+a first step that is not the fastest can still lead to the plan that is.
+
+The search ends when:
+
+- a round left the fastest plan less than 2% further ahead of the requested
+  one than the round before, or had no new plan;
+- four rounds are done. That is a limit on the search, not on what is legal:
+  three steps build any tree (a nest groups at most three times) and fill a
+  stage's 64 lanes four at a time, and a seed takes one round, but a plan
+  five steps away exists and is not looked for;
+- the `budget` (10 s by default) is spent. It bounds the time spent compiling
+  and measuring and is checked before each batch, each compile and each
+  timing round, so a search overruns it by at most one of those. The
+  unfinished batch is dropped, the selection so far stands, and `complete`
+  is false. A budget of 0 returns the requested kernel without compiling
+  anything.
+
+`ScheduleSearch::rounds` counts the rounds that measured a plan.
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -2715,9 +2826,10 @@ sum in another order than the requested plan:
 
 - A plan that keeps every sum's order is rejected when any output element
   differs from the requested kernel's in any bit (two NaNs compare equal).
-  Every candidate of a `Baseline` kernel is such a plan.
-- A plan with a stage whose schedule differs from the requested one, where
-  either schedule reassociates, is accepted when every element is within
+  Every move of a `Baseline` kernel gives such a plan.
+- A plan with a stage that adds a sum in another order than the requested
+  one (other `Group` amounts, or a row group of other threads) is accepted
+  when every element is within
   `2 n u` of the requested kernel's, relative to the larger of that element's
   magnitude and the largest finite magnitude in the requested output. n is the
   most terms such a stage adds (`reordered_terms`: a reduction's count, or a
@@ -2728,24 +2840,21 @@ sum in another order than the requested plan:
 Either way the two runs must give the same bits, which catches an element the
 plan did not write: it holds another fill value in the second run. A plan that
 fails to render or compile is rejected too. Rejected plans are counted in
-`ScheduleSearch::rejected` and never selected. The requested kernel must pass
-the same two runs, or the search throws.
+`ScheduleSearch::rejected` and never selected or moved on from. The requested
+kernel must pass the same two runs, or the search throws.
 
 A batch is timed in three rounds, each visiting the plans in rotated order. A
-sample repeats a run until the fastest plan's sample lasts about 2 ms, and a
-plan's time is the median of its three samples. CPU plans are timed by the
+sample repeats a plan's run until it lasts about 2 ms, so a plan far slower
+than the others runs once a sample, and a plan's time is the median of its
+three samples. CPU plans are timed by the
 clock around `Kernel::run_into`, on the current
 [CPU thread count](#cpu-threads); CUDA plans by the GPU time of their launches
-on device buffers (`CudaTimings::execution_ms`), without transfers. The
-selection is the fastest plan of the last batch if it took at most 98% of the
-requested plan's time in that same batch, and the requested kernel otherwise.
-`requested_ms` and `selected_ms` report those two times.
-
-`budget` (10 s by default) bounds the time spent compiling and measuring. It
-is checked before each compile and each timing round, so a search overruns it
-by at most one of those. When it runs out, the unfinished batch is dropped, the
-selection so far stands, and `complete` is false. A budget of 0 returns the
-requested kernel without compiling anything.
+on device buffers (`CudaTimings::execution_ms`), without transfers. Times are
+compared only within a batch, which is why the requested and the kept plans
+are timed again with each one. The selection is the fastest plan of the last
+measured batch if it took at most 98% of the requested plan's time in that
+same batch, and the requested kernel otherwise. `requested_ms` and
+`selected_ms` report those two times.
 
 Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel
 compiled from the selection is captured as usual.
@@ -2765,44 +2874,107 @@ compiling or running anything and reports `cache_hit`. The key covers:
 - on CUDA, the device's name
 - the intellect version
 
-Input values are not part of the key. A record is applied only if every
-schedule in it is one of its stage's candidates, so a damaged or outdated record
-can never select a schedule the search would not have measured; such a record
-is searched again and replaced. An unfinished search stores nothing. An empty
-`cache_directory` disables the cache, and cache errors never fail a search.
+Input values are not part of the key. A record is text: the line
+`intellect-schedule-moves-1`, then one line per stage with the schedule's
+kind, its row group threads and its transformations.
+
+```text
+intellect-schedule-moves-1
+scalar 0 unroll(0,32)+split(0,16)+unroll(0,2)
+scalar 0
+```
+
+A record is applied only if the search could have measured its plan: each
+line must name the stage's requested schedule, or a schedule that at most
+four moves reach from it or from the schedule without transformations, the
+moves being `schedule_moves`' under the kernel's sum order. So a record never
+selects a schedule `validate_plan` rejects, one with a transformation or an
+amount no move makes, one more steps away than the search's rounds, or a
+reordered sum for a `Baseline` kernel. A record without the first line, a
+damaged one and one that fails this check are searched again and replaced.
+An unfinished search stores nothing. An empty `cache_directory` disables the
+cache, and cache errors never fail a search.
 
 ### Measured selections
 
 What the search selected on one machine, from
-[benchmarks/2026-11-12-schedule-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-schedule-search):
+[benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves):
 Ryzen 7 7800X3D, RTX 5070 (driver 595.99.02, CUDA 12.8), a Release build with
 GCC 15.2.0 compiling C kernels and clang 21.1.8 compiling LLVM kernels, cache
-off, nothing else running. Times are the search's own medians in ms per run,
-from the first of two runs. The second selected the same schedule in every
-row, and every time in this table differs by at most 3% between the runs.
+off, the default budget of 10 s, nothing else running. Times are the search's
+own medians in ms per run of the kernel, from the first of two runs. "Moves"
+is 0 where the search kept the requested plan, 1 where the selection is one
+move from the requested schedule or from the scalar stage (a seed or a single
+step), and 2+ where it is further away.
 
-| Requested plan | Requested | Selected | Requested ms | Selected ms |
-|---|---|---|---:|---:|
-| C `Baseline` matmul 512^3, 1 thread | scalar | block of 8 | 208.9 | 39.83 |
-| C `Baseline` matmul 512^3, 16 threads | scalar | block of 8 | 11.85 | 4.832 |
-| LLVM `Baseline` matmul 512^3 | scalar | block of 8 | 220.3 | 18.15 |
-| LLVM `Default` matmul 300x17x300 | block of 4 | scalar | 0.1308 | 0.0841 |
-| LLVM `Default` matmul 24^3 | block of 4 | block of 8 | 0.00137 | 0.00102 |
-| C `Baseline` conv2d [8,16,32,32], 3x3 to 32 channels, 1 thread | scalar | 8 output lanes | 14.66 | 4.653 |
-| CUDA `Baseline` matmul 1024^3 | scalar | 64x64x16 tile | 1.197 | 0.2764 |
-| CUDA `Default` matmul 256^3 | scalar | 16x16x16 tile | 0.0213 | 0.0173 |
-| CUDA `Baseline` max over rows of [4096, 1024] | scalar | tree of 32 threads | 0.0954 | 0.0108 |
-| CUDA `Baseline` matmul [12,256,64] x [12,64,256] | scalar | 64x64x16 tile | 0.0501 | 0.0152 |
+| Requested plan | Requested | Selected | Requested ms | Selected ms | Moves |
+|---|---|---|---:|---:|---|
+| C `Baseline` matmul 512^3, 1 thread | scalar | `unroll(0,32)+split(0,16)+unroll(0,2)` | 204.5 | 8.191 | 2+ |
+| C `Default` matmul 512^3, 1 thread | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 9.812 | 8.220 | 1 |
+| C `Default` matmul 512^3, 16 threads | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 1.259 | 1.005 | 1 |
+| LLVM `Baseline` matmul 512^3 | scalar | `unroll(0,16)+split(0,32)+unroll(0,2)` | 220.5 | 8.566 | 2+ |
+| LLVM `Default` matmul 512^3 | `unroll(0,32)` | `unroll(0,32)+split(0,16)+unroll(0,2)` | 9.895 | 9.410 | 1 |
+| LLVM `Default` matmul 300x17x300 | scalar | scalar | 0.0839 | 0.0839 | 0 |
+| C `Default` matmul 16x300x17x300 | scalar | `unroll(0,4)+split(0,75)+unroll(0,2)` | 7.097 | 1.623 | 2+ |
+| LLVM `Default` matmul 32x12x12x12 | scalar | `unroll(0,4)+split(0,3)+unroll(0,2)` | 0.01354 | 0.00309 | 2+ |
+| LLVM `Default` matmul 256x256x2 | `unroll(0,4)` | `unroll(0,32)` | 0.01896 | 0.00933 | 1 |
+| C `Default` conv2d [8,16,32,32], 3x3 to 32 channels, 1 thread | `split(0,900)+unroll(0,8)` | the same | 4.646 | 4.646 | 0 |
+| LLVM `Default` conv2d, the same | `split(0,900)+unroll(0,8)` | `split(0,900)+unroll(0,8)+unroll(2,4)` | 3.911 | 2.038 | 1 |
+| LLVM `Baseline` conv2d, the same | scalar | `split(0,900)+unroll(0,8)+unroll(2,4)` | 15.34 | 2.107 | 2+ |
+| C `Default` sum over rows of [4096, 1024], 1 thread | `group(1,8)` | `group(1,32)` | 0.2681 | 0.1520 | 1 |
+| CUDA `Default` matmul 256^3 | 16x16 tile | that tile and `unroll(0,8)`: 8 lanes a tile apart along the rows | 0.01739 | 0.01134 | 1 |
+| CUDA `Default` matmul 1024^3 | 64x64 tile | 80x80 tile: `shared_tile(stage, 5)`, padded | 0.2308 | 0.2220 | 1 |
+| CUDA `Default` `QK^T` [12,512,64] by [12,512,64] transposed | 64x64 tile | 128x128 tile: `shared_tile(stage, 8)` | 0.04406 | 0.03795 | 1 |
+| CUDA `Default` matmul [12,128,64] x [12,64,128] | scalar | 64x64 tile | 0.01531 | 0.00539 | 1 |
+| CUDA `Default` matmul [12,256,64] x [12,64,256] | 64x64 tile | the same | 0.01345 | 0.01345 | 0 |
+| CUDA `Baseline` max over rows of [4096, 1024] | scalar | `group(1,32)+group(1,2)` | 0.09542 | 0.00934 | 2+ |
+| CUDA `Default` max over rows of [4096, 1024] | `group(1,32)` | `group(1,32)+group(1,2)` | 0.01053 | 0.00926 | 1 |
+| CUDA `Default` max over rows of [65536, 64] | `group(1,32)` | `local(0,64)+share(2,32)`, the reduction tile | 0.02754 | 0.00929 | 1 |
+| CUDA `Default` sum over rows of [65536, 64] | `group(1,32)` | `local(0,64)+share(2,32)` | 0.01737 | 0.00923 | 1 |
+| CUDA `Baseline` conv2d, as above | scalar | `split(0,900)+unroll(0,4)+split(2,30)+unroll(2,2)` | 0.03577 | 0.01941 | 2+ |
+| CUDA `Default` conv2d, as above | `split(0,900)+unroll(0,4)+unroll(2,2)` | the same | 0.01977 | 0.01977 | 0 |
 
-Where `Default` already picks the schedule the search finds (C and LLVM matmul
-512^3, CUDA matmul 1024^3, the CUDA max and the batched matmul), the search
-returned the requested kernel. The three other `Default` rows requested what
-the selection of that commit gave them. [The default recipe](#the-default-recipe)
-gives each the schedule the search selected: the scalar stage for LLVM's
-300x17x300, 8 lanes for its 24^3, and the 16x16 tile for CUDA's 256^3. A search of one matmul stage took 0.02
-to 1.8 s, most of it running the scalar candidate. No row's search had a
-reordering candidate: the `Default` rows are matmuls, and a `Baseline` kernel
-has none.
+Of the 66 searches of the first run, 9 kept the requested plan, 39 selected a
+plan one move away and 18 one further away, and none rejected a plan. The
+plans further away are ones no builder writes: lanes along a matmul's rows
+and columns at once, on which the two rows share each load of the right
+operand; a convolution's lanes along two of its output axes; and a tree of 64
+threads, where the seeds have 32, 256 and 1024.
+
+The `Default` rows are measurements against
+[the default recipe](#the-default-recipe), whose rules they leave as they
+are. Its pick was the fastest plan the search found for LLVM's 300x17x300, for
+C's convolution and for the CUDA batches and convolution that keep their
+plans. Elsewhere the search found a faster one: 2 more lanes along a column
+on the 512^3 matmuls, at 0.80 to 0.95 of the 32 lanes' time; lanes for the
+small-K batches the recipe leaves scalar, at 0.23; a second lane axis for
+LLVM's convolution, at 0.52; 16 or 32 partials in place of 8 on a long row
+sum, at 0.57 on C and 0.80 on LLVM; a reduction tile in place of a tree on
+65,536 reductions of 64 terms, at 0.34 for a maximum and 0.53 for a sum; and
+matmul tiles of other shapes than 16x16 and 64x64, at 0.65 to 0.96.
+
+Every search of a kernel of one or two stages ended on its own, in 0.07 to
+6.8 s; the longest are the 512^3 matmuls searched from the scalar stage,
+which takes 0.2 s a run. A kernel of more stages reaches the budget: the loss
+of a two-layer perceptron, 4 stages under `Default` and 9 under `Baseline` on
+CUDA,
+measured 80 and 93 plans on CUDA in 10 s without finishing its first round and
+returned the fastest so far, 0.0131 against 0.0151 ms under `Default`. With
+60 s the same searches ended on their own after 211 plans and 21 to 25 s, at
+0.0113 against 0.0150 ms.
+
+The search is greedy within its beam, and the LLVM 512^3 rows show it. From
+`Default`'s 32 lanes it selected 2 more lanes along a column, 9.41 ms. The
+`Baseline` search of the same matmul found 16 lanes by 2, 8.57 ms: under
+`Default` the 16 lanes are a seed that did not stay in the beam of 2, so the
+step after them was never measured.
+
+The second run selected the same plan in 55 of the 66 searches, and where it
+did the times differ by at most 7.1% on the CPU and 2.6% on CUDA. Three of
+the others are near ties, such as 16 against 32 partials on C's row sum, and
+eight are the perceptron loss, whose small stages have several plans within
+noise of each other. `analysis-cpu.txt` and `analysis-cuda.txt` in the
+directory list every search.
 
 ### Limits
 
@@ -2810,12 +2982,17 @@ has none.
   resident training steps are not searched.
 - Partition and fusion are fixed by the requested plan; the search does not
   compare `Baseline` stages with `Default` stages.
-- A `Baseline` kernel's search never tries a candidate that reassociates, so
-  it does not choose between a strict and a split or tree sum. Generate with
+- A `Baseline` kernel's search never tries a move that reassociates, so it
+  does not choose between a strict and a split or tree sum. Generate with
   `Default` for that.
-- The tolerance of a reordering candidate assumes sums that do not cancel. A
+- The tolerance of a reordering plan assumes sums that do not cancel. A
   kernel whose sums cancel on the search's input values keeps its requested
   schedules for those stages.
+- The search is greedy within its beam. A plan behind two steps that each
+  lose to the kept plans is not found, and neither is one more than four
+  moves away.
+- A step pads only the whole untransformed output. Tiles padded along one
+  dimension are reached as seeds, with the amounts the builders take.
 - Times come from the input values present at the search. A kernel whose cost
   depends on its values, such as a scatter, may be measured on unrepresentative
   ones.
@@ -2919,7 +3096,7 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
   both modes.
 - `--self-test` needs no GPU. It checks the matmul reference bitwise, the
   reordered-sum check with cases it must reject, and the selection, legality
-  and canonical geometry of all five policies.
+  and canonical geometry of all four policies.
 
 Without CUDA the benchmark exits 77, or 1 with `--require`. Run it with no
 other GPU or build work active.

@@ -46,6 +46,7 @@ add_library(intellect_core STATIC
     src/compiler/loop_nest.cpp
     src/compiler/schedule.cpp
     src/compiler/recipe.cpp
+    src/compiler/moves.cpp
     src/compiler/linearize.cpp
     src/compiler/kernel.cpp
     src/compiler/program_plan.cpp
