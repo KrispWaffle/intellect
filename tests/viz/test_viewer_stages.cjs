@@ -111,7 +111,6 @@ function own(t, op, arg) {
   return t.nodes.length - 1;
 }
 split('a reason', (t, r) => { r.reason = 'tiled for reuse'; });
-split('a tile', (t, r) => { r.tile = [8, 8, 8]; });
 split('a CONST value', (t, r) => { const c = own(t, 'CONST', '3'); t.nodes[5].src = [4, c]; r.nodes = [6, 5, c]; });
 const streams = (a, b) => (t, r) => {
   const first = own(t, 'RAND', `stream=${a}`), second = own(t, 'RAND', `stream=${b}`);

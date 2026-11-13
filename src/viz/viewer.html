@@ -625,7 +625,7 @@ function stageKey(child) {
   });
   const code = child.steps.find(st => st.kind === 'code');
   const launches = code ? code.launches.map(l => [l.grid, l.block, l.shared, l.schedule]) : [];
-  return JSON.stringify([[row.schedule, row.tile, row.block, row.chunk, row.reason], graph, value.shape, launches]);
+  return JSON.stringify([[row.schedule, row.block, row.chunk, row.reason], graph, value.shape, launches]);
 }
 
 function mergeStages(children) {
@@ -1430,7 +1430,7 @@ function renderLinear(k, st, view) {
       const stage = schedule && schedule.stages[line.stage];
       const bits = [];
       if (stage) {
-        bits.push(`writes buf${stage.buffer}`, stage.schedule + (stage.tile ? ' ' + stage.tile.join('x') : ''));
+        bits.push(`writes buf${stage.buffer}`, stage.schedule);
         if (stage.reason) bits.push(stage.reason);
       }
       box.append(h('div', { class: 'stage-head' }, `Stage ${line.stage} `, h('span', { text: bits.join(' · ') })));
@@ -1700,7 +1700,7 @@ function scheduleCard(k, st) {
   box.append(h('p', { class: 'para', text: 'Each stage is one loop nest writing one buffer. Hover a row to emphasize its nodes; click to keep it.' }));
   const rows = st.stages.map(stage => {
     const value = k.nodes[stage.value];
-    const sched = stage.schedule + (stage.tile ? ' ' + stage.tile.join('x') : '') + (stage.block ? ` block ${stage.block}` : '') + (stage.chunk ? ` chunk ${stage.chunk}` : '');
+    const sched = stage.schedule + (stage.block ? ` block ${stage.block}` : '') + (stage.chunk ? ` chunk ${stage.chunk}` : '');
     const tr = h('tr', { class: 'clickable' + (S.stage === stage.index ? ' on' : ''), title: stage.reason },
       h('td', { class: 'mono', text: 'S' + stage.index }),
       h('td', { text: value ? `${value.op} ${shapeText(value.shape)}` : '' }),

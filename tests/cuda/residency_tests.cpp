@@ -676,7 +676,7 @@ static void qualified_inputs(bool retain, bool sharing) {
     if (path == 2 || path == 3)
       check(force_test_schedule(g,cuda_reduction_schedule()) == 1,"qualified tiled reduction selected");
     if (path == 1 || path == 4)
-      check(g.launches.back().schedule.kind == ScheduleKind::CudaMatmul,"qualified tiled matmul selected");
+      check(tiled_schedule(g.launches.back().schedule),"qualified tiled matmul selected");
     CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
     auto k = CudaJitKernel::compile(g,o);
     auto output = c.allocate(g.bindings.back().shape);

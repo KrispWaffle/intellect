@@ -149,7 +149,7 @@ static void semantics() {
   auto baseline = fixture(root), fused = fixture(root,ScheduleMode::Default);
   check(key(baseline).bytes != key(fused).bytes,"fixed fusion and stage partition");
   auto tiled = fused;
-  tiled.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16};
+  tiled.plan.stages[0].schedule = shared_tile(tiled.plan.stages[0], 1);
   check(key(fused).bytes != key(tiled).bytes,"complete original fallback schedule");
   auto data = std::make_shared<Tensor>(std::vector<int>{2,3,4},std::vector<float>(24,1));
   auto neg = fixture(sum(data,{-1,1},true));
@@ -193,7 +193,7 @@ static void semantics() {
   auto scalar256 = neg, blocks = neg, tile = neg;
   scalar256.plan.stages[0].schedule = {};
   blocks.plan.stages[0].schedule.transforms = {{TransformKind::Local,0,2}};
-  tile.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32};
+  tile.plan.stages[0].schedule = {ScheduleKind::CudaReduction,32,32};
   check(key(scalar256).bytes != key(blocks).bytes,"scalar reduction keys differ by their thread blocks");
   check(key(tile).bytes != key(scalar256).bytes && key(tile).bytes != key(blocks).bytes,
         "tiled reduction key differs from the scalar path's");
@@ -272,7 +272,7 @@ static void invalid_and_limits() {
   bad([](auto &q){q.plan.stages[0].destination_buffer++;},"stage destination");
   bad([](auto &q){q.plan.stages[0].read_buffers.clear();},"stage reads");
   bad([](auto &q){q.plan.stages[0].compute = q.plan.root;},"compute identity");
-  bad([](auto &q){q.plan.stages[0].schedule.tile_k = 1;},"noncanonical schedule");
+  bad([](auto &q){q.plan.stages[0].schedule.output_block = 1;},"noncanonical schedule");
   bad([](auto &q){q.plan.buffer_specs[0].role = BufferRole::Scratch;},"buffer role");
   bad([](auto &q){q.bindings[0].argument_index++;},"argument index");
   bad([](auto &q){q.bindings[0].numel++;},"binding numel");
@@ -352,8 +352,7 @@ static CudaDeviceIdentity device(uint32_t id) {
   return d;
 }
 static CudaTuneDecision decision(bool tile = false) {
-  return {tile ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
-      tile ? StageSchedule{ScheduleKind::CudaMatmul,16,16,16} : StageSchedule{},1,2,1};
+  return {tile ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,1,2,1};
 }
 static void put(CudaTuneCache &c, const CudaSemanticKey &k,
                 const CudaTuneDecision &d = decision()) {
@@ -405,12 +404,6 @@ static void cache_basics() {
   check(c.try_begin(cache_key(6),device(6)).has_value(),"exception unwinding releases reservation");
   std::vector<std::function<void(CudaTuneDecision &)>> bad = {
     [](auto &d){d.candidate = static_cast<CudaTuneCandidate>(99);},
-    [](auto &d){d.eligible_schedule.tile_m = 16;},
-    [](auto &d){d.eligible_schedule.tile_n = 16;},
-    [](auto &d){d.eligible_schedule.tile_k = 16;},
-    [](auto &d){d.eligible_schedule.kind = ScheduleKind::CudaMatmul;},
-    [](auto &d){d.eligible_schedule.output_block = 32;},
-    [](auto &d){d.eligible_schedule.reduction_chunk = 32;},
     [](auto &d){d.numerical_version++;},
     [](auto &d){d.scalar_ms = -1;}, [](auto &d){d.tile16_ms = -1;},
     [](auto &d){d.scalar_ms = std::numeric_limits<double>::infinity();},

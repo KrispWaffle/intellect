@@ -37,7 +37,7 @@ static void same_generated(const GeneratedKernel &a, const GeneratedKernel &b, c
     const auto &x = a.launches[i], &y = b.launches[i];
     check(x.entry_name == y.entry_name && x.grid_x == y.grid_x && x.block_x == y.block_x &&
           x.shared_bytes == y.shared_bytes && x.schedule.kind == y.schedule.kind &&
-          x.schedule.tile_k == y.schedule.tile_k && x.schedule.reduction_chunk == y.schedule.reduction_chunk &&
+          x.schedule.reduction_chunk == y.schedule.reduction_chunk &&
           x.read_buffers == y.read_buffers && x.destination_buffer == y.destination_buffer,
           what + " launch " + std::to_string(i));
   }
@@ -226,14 +226,14 @@ static void artifacts(bool reuse) {
   auto m = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
   auto n = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 2.0f));
   auto tiled = force_test_tiles(generate(matmul(m, n) + tensor(0.5f), cuda_options(true, ScheduleMode::Default)));
-  check(tiled.launches.size() == 1 && tiled.launches[0].schedule.kind == ScheduleKind::CudaMatmul, "forced tile fixture");
+  check(tiled.launches.size() == 1 && tiled_schedule(tiled.launches[0].schedule), "forced tile fixture");
   { auto k = Kernel::compile(tiled, on_gpu(reuse));
     same_generated(k.generated(), tiled, "forced tile preserved");
     equal_bits(k.run(), std::vector<float>(17 * 17, 34.5f), "forced tile values"); }
   auto planless = force_test_tiles(generate(matmul(m, m) + tensor(0.5f), {genType::CUDA}));
+  // A tile's blocks and threads follow its stage's nest, so it needs its plan.
   planless.plan = {};
-  equal_bits(Kernel::compile(planless, on_gpu(reuse)).run(), std::vector<float>(17 * 17, 17.5f),
-             "planless tiled metadata");
+  rejects_exactly<std::invalid_argument>([&] { Kernel::compile(planless, on_gpu(reuse)); }, "planless tiled metadata", "cuda jit:");
   size_t reductions = 0;
   for (const auto &c : strict_schedule_cases()) if (c.numeric.name == "strict_sum_specials_suffix") {
     auto inputs = host_inputs(c.numeric);

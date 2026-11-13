@@ -270,9 +270,10 @@ inline std::vector<ScheduleCase> schedule_cases() {
                      auto m = host_matmul(h[0], h[1]);
                      return host_binary('+', host_binary('+', m, h[2]), host_binary('-', m, h[2]));
                    }}, 1, true});
+  // A product of one column takes no tile.
   cases.push_back({{"schedule_shape_change", {random({17, 31}), random({31, 1}), random({17, 33})},
                    [](const Tensors &t) { return matmul(t[0], t[1]) + t[2]; },
-                   [](const Hosts &h) { return host_binary('+', host_matmul(h[0], h[1]), h[2]); }}, 1});
+                   [](const Hosts &h) { return host_binary('+', host_matmul(h[0], h[1]), h[2]); }}, 0});
   cases.push_back({{"schedule_epilogue_order", {random({17, 31}), random({31, 33}), random({33})},
                    [](const Tensors &t) { return t[2] - matmul(t[0], t[1]) / tensor(3.0f); },
                    [](const Hosts &h) {
@@ -431,14 +432,28 @@ inline KernelPlan unfused(KernelPlan plan, genType backend) {
   return plan;
 }
 
+// Whether a stage's matmul takes a tile: operands of rank 2 or more, a
+// nonempty output of at least 2 rows and 2 columns, and at least 1 step. Written out from shared_tile's contract, so
+// tests compare two answers.
+inline bool test_tile_legal(const StagePlan &stage) {
+  const auto &m = stage.compute;
+  return m && m->op == Op::MATMUL && m->src[0]->shape.size() >= 2 && m->src[1]->shape.size() >= 2 &&
+         m->src[0]->shape.back() > 0 && checked_numel(m->shape) > 0 && m->shape[m->shape.size() - 2] >= 2 &&
+         m->shape.back() >= 2;
+}
+// Whether a schedule is a matmul tile: blocks whose chunks of K are staged in
+// shared memory. A sum in 32-thread blocks has blocks too, but no chunks.
+inline bool tiled_schedule(const StageSchedule &s) {
+  return block_local(s) && std::any_of(s.transforms.begin(), s.transforms.end(), [](const Transform &t) {
+           return t.kind == TransformKind::Share;
+         });
+}
 // Exercise legal small and batched tiles without changing the measured auto policy.
 inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16) {
   for (auto &stage : generated.plan.stages) {
-    const auto &m = stage.compute;
-    if (m && m->op == Op::MATMUL && m->src[0]->shape.size() >= 2 &&
-        m->src[1]->shape.size() >= 2 && m->src[0]->shape.back() > 0 &&
-        checked_numel(m->shape) > 0) {
-      stage.schedule = {ScheduleKind::CudaMatmul, tile, tile, 16};
+    if (test_tile_legal(stage)) {
+      stage.schedule = {};
+      stage.schedule = shared_tile(stage, tile / 16);
       stage.reason = "test-selected strict tile";
     }
   }
@@ -670,12 +685,9 @@ inline std::vector<LaneCase> lane_cases() {
   return cases;
 }
 
-// The edge of the CUDA matmul tile a stage runs, 16 or 64, whether as the
-// handwritten kernel or as shared_tile's transformations; 0 for any other
-// schedule.
+// The edge of the CUDA matmul tile a stage runs, 16 or 64: the tile whose
+// transformations shared_tile writes for it; 0 for any other schedule.
 inline int cuda_tile_of(const StagePlan &stage) {
-  if (const int tile = cuda_matmul_tile(stage.schedule))
-    return tile;
   if (!block_local(stage.schedule) || !stage.compute || stage.compute->op != Op::MATMUL)
     return 0;
   StagePlan scalar = stage;
@@ -689,23 +701,17 @@ inline int cuda_tile_of(const StagePlan &stage) {
   }
   return 0;
 }
-// Default writes a tile as transformations where the tile divides M and N,
-// and keeps the handwritten kernel elsewhere. Written out from that rule, so
-// tests compare two answers.
-inline bool tile_is_recipe(int m, int n, int tile) {
-  return m % tile == 0 && n % tile == 0;
-}
 
 // An output block: width neighbors of the flat output side by side, written
 // out rather than built by unroll_flat so tests compare two answers.
 inline StageSchedule cpu_block_schedule(int width) {
-  return {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, width}}};
+  return {ScheduleKind::Scalar, 0, 0, {{TransformKind::Unroll, 0, width}}};
 }
 inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
   return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
          s.transforms[0].kind == TransformKind::Unroll && s.transforms[0].axis == 0 &&
          (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
-         !s.tile_m && !s.tile_n && !s.tile_k && !s.output_block && !s.reduction_chunk;
+         !s.output_block && !s.reduction_chunk;
 }
 // A schedule to try on any stage: a handwritten kernel's, which is the same
 // for every stage, or lanes along one or two output axes, whose
@@ -762,7 +768,7 @@ inline TestSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
 // The 32x32 shared tile of a CUDA reduction and its launch, written out rather
 // than read from the planner's table, so tests compare two answers.
 inline constexpr StageSchedule cuda_reduction_schedule() {
-  return {ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
+  return {ScheduleKind::CudaReduction, 32, 32};
 }
 struct ReductionGeometry {
   std::uint32_t block_x, shared_bytes;
@@ -773,7 +779,7 @@ inline ReductionGeometry expected_reduction_geometry(std::uint64_t outputs) {
 }
 // The scalar path with 32 neighbouring outputs to a block.
 inline StageSchedule cuda_thread_blocks() {
-  return {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Local, 0, 32}}};
+  return {ScheduleKind::Scalar, 0, 0, {{TransformKind::Local, 0, 32}}};
 }
 
 // One-output reductions. Default adds a sum or mean of 32 or more terms as a
@@ -1047,7 +1053,7 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
-  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0, 0, 0, 0,
+  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0,
                                       {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
     return cpu && sum;
   // A CUDA tree: exact for min and max, reassociating for sums.

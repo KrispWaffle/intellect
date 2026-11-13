@@ -225,12 +225,13 @@ def main():
         check([s["schedule"] for s in sched["stages"]] == ["group(1,32)+group(1,8)"],
               f"the CUDA tree's schedule is its groups: {sched['stages']}")
         check("grouped" in note(tree), "grouped stages carry the IR note")
-        template = by_scope.get("cuda template", [])
-        check(len(template) == 1 and "tiled" in note(template), "handwritten tiles carry the IR note")
-        if template:
-            stages = next(s for s in template[0]["steps"] if s["kind"] == "schedule")["stages"]
-            check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [64, 64, 16] for s in stages),
-                  "outputs that are no whole tiles keep the handwritten tile")
+        ragged = by_scope.get("cuda ragged", [])
+        check(len(ragged) == 1 and note(ragged) == "", "a padded tile is the program the renderer writes out")
+        if ragged:
+            stages = next(s for s in ragged[0]["steps"] if s["kind"] == "schedule")["stages"]
+            check(any(s["schedule"] == "split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)"
+                                       "+unroll(3,4)+share(6,16)" and "tile" not in s for s in stages),
+                  "a tile pads the rows and columns it does not divide")
         check(note(cuda) == "", "a tile of transformations is the program the renderer writes out")
         check(note(wgsl) == "", "a stage with lanes is the program the renderer consumes")
 

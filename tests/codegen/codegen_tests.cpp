@@ -1985,7 +1985,7 @@ static void test_unroll_tail() {
   check(plan.stages.size() == 1, "tail: the bias fuses into the matmul's stage");
   auto scalar_plan = plan;
   scalar_plan.stages[0].schedule = {};
-  plan.stages[0].schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, 4}}};
+  plan.stages[0].schedule = {ScheduleKind::Scalar, 0, 0, {{TransformKind::Unroll, 0, 4}}};
   for (bool nests : {false, true}) {
     Linearizer scalar, lin;
     scalar.linearize(scalar_plan, genType::C, nests);

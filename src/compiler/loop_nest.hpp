@@ -7,8 +7,9 @@
 // A stage runs a nest of loops: over the positions of its output and, inside
 // them, over the steps of its matmul or reduction, when it has one. An axis
 // is one loop of that nest. It runs one digit of the stage's flat output index
-// (Loop, Unroll) or of its step (Reduce, Group): the values
-// (index / stride) % extent.
+// (Loop, Local, Unroll) or of its step (Reduce, Group, Shared): the values
+// (index / stride) % extent. In a nest with padded axes (see
+// TransformKind::Pad) the output axes are the digits of the padded index.
 enum class AxisKind {
   // Output positions, one iteration each. The backend decides how iterations
   // run: CPU loops, or a GPU thread or invocation each.
@@ -69,6 +70,12 @@ enum class TransformKind {
   // Cuts the Reduce axis into chunks of `amount` steps, the last of them
   // short when `amount` does not divide the steps, and a Shared axis.
   Share,
+  // Rounds the extent of a Loop axis up to a multiple of `amount`, so that
+  // blocks, lanes and tiles divide an axis whatever its extent. The axis then
+  // runs positions past its end: an iteration or lane at one stores nothing,
+  // and reads at position 0 of the axis whatever it would have read at its
+  // own, so no read leaves a buffer.
+  Pad,
 };
 
 struct Transform {
@@ -87,9 +94,20 @@ inline constexpr int max_local_threads = 1024;
 // The steps of one shared chunk.
 inline constexpr int max_shared_steps = 1024;
 
+// A padded axis: digit (index / stride) % extent of the padded index, whose
+// values below `real` are positions of the output. Splitting the axis leaves
+// the digit as it is.
+struct PaddedDigit {
+  int stride, extent, real;
+  bool operator==(const PaddedDigit &) const = default;
+};
+
 // Outermost first: the output axes by falling stride, then the step axes.
 // outputs and steps count the values of each index; steps is 0 when the stage
-// has no matmul or reduction loop. The Reduce axis above the Group axes runs
+// has no matmul or reduction loop. The output axes run `positions` values of
+// the padded index, which is `outputs` unless an axis is padded: the padded
+// digits by rising stride are in pads, and every other digit of the padded
+// index is that digit of the output index. The Reduce axis above the Group axes runs
 // ceil(steps / partials) groups, the last of them short when the partials do
 // not divide steps.
 // With a tail, the first axis counts only the whole groups of the Unroll axis
@@ -99,6 +117,8 @@ struct LoopNest {
   std::vector<Axis> axes;
   int outputs = 0, steps = 0;
   int tail = 0;
+  int positions = 0;
+  std::vector<PaddedDigit> pads;
   // Outputs per iteration: the product of the Unroll extents.
   int lanes() const;
   // Partials per output: the product of the Group extents.
@@ -125,10 +145,13 @@ struct LoopNest {
 //  - a Local amount below 2 or that does not divide its axis, and more than
 //    max_local_threads threads;
 //  - a Share amount outside 2 to max_shared_steps, a second Share, and a
-//    Share together with a Group.
+//    Share together with a Group;
+//  - a Pad amount below 2 or that divides its axis already, a Pad of an axis
+//    inside a padded digit or of a nest with a tail, and padded positions
+//    beyond the int range.
 LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms);
 
-// "split(0,64)+unroll(0,8)"; empty for no transformations.
+// "split(0,64)+pad(1,16)+unroll(0,8)"; empty for no transformations.
 std::string transforms_text(const std::vector<Transform> &transforms);
 
 #endif

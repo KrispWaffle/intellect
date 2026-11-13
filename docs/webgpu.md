@@ -232,8 +232,8 @@ k.launches = std::move(code.launches);
 auto kernel = WebGpuKernel::compile(std::move(k));
 ```
 
-A blocked launch dispatches enough workgroups for `outputs / (tile_m * tile_n)`
-invocations.
+A blocked launch dispatches enough workgroups for one invocation per group of
+lanes, `outputs / lanes` of them.
 
 ## Export for the browser
 

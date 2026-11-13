@@ -115,11 +115,17 @@ static void expect_float(const IOp &u, const IOp &s) {
     fail(where(u) + " operand must be a float value, got " + where(s));
 }
 
-// index as the coefficient of each of loops, then a constant, when it only
-// adds loop indices and multiplies them by constants; nullopt otherwise.
+// index as the coefficient of each of loops, then of each of atoms, then a
+// constant, when it only adds loop indices and atoms and multiplies them by
+// constants; nullopt otherwise.
 static std::optional<std::vector<long long>> affine(const IOp &index,
-                                                    const std::vector<const IOp *> &loops) {
-  std::vector<long long> form(loops.size() + 1, 0);
+                                                    const std::vector<const IOp *> &loops,
+                                                    const std::vector<const IOp *> &atoms = {}) {
+  std::vector<long long> form(loops.size() + atoms.size() + 1, 0);
+  if (auto k = std::find(atoms.begin(), atoms.end(), &index); k != atoms.end()) {
+    form[loops.size() + static_cast<size_t>(k - atoms.begin())] = 1;
+    return form;
+  }
   if (index.op == Op::CONST && index.dtype == Dtype::INT) {
     form.back() = std::get<int>(index.arg);
     return form;
@@ -133,7 +139,7 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
   }
   if ((index.op != Op::IADD && index.op != Op::IMUL) || index.src.size() != 2)
     return std::nullopt;
-  auto a = affine(*index.src[0], loops), b = affine(*index.src[1], loops);
+  auto a = affine(*index.src[0], loops, atoms), b = affine(*index.src[1], loops, atoms);
   if (!a || !b)
     return std::nullopt;
   if (index.op == Op::IADD) {
@@ -153,72 +159,173 @@ static std::optional<std::vector<long long>> affine(const IOp &index,
   return form;
 }
 
-// Whether STOREs at indices, all inside loops, write each of the capacity
-// elements from base on exactly once. Every index is base plus a sum of
+// Whether digits, each a coefficient and how many values it takes, are those
+// of one mixed radix: sorted by coefficient, each coefficient is the product
+// of the extents below it. Returns that product for all of them, nullopt if
+// they are no mixed radix or the product passes limit.
+static std::optional<long long> mixed_radix(std::vector<std::pair<long long, long long>> digits,
+                                            long long limit) {
+  std::sort(digits.begin(), digits.end());
+  long long radix = 1;
+  for (const auto &[coefficient, extent] : digits) {
+    if (coefficient != radix || (radix && extent > limit / radix))
+      return std::nullopt;
+    radix *= extent;
+  }
+  return radix;
+}
+
+// How many elements the STOREs `stores`, all inside loops, write, when they
+// write each element of a run from base on exactly once and the run has at
+// most limit elements; nullopt otherwise. Every index is base plus a sum of
 // digits of one mixed radix: each loop's index times its coefficient, and the
 // lane's digits, where W lanes a stride S apart are a digit of W values with
 // coefficient S and may again be groups of lanes further apart: lane g * W + l
 // of V such groups a stride T apart adds g * T. Sorted by coefficient, each
-// coefficient must be the product of the extents below it, and all of them
-// together make capacity. Loops in row-major order with one STORE write base
-// plus the row-major position; a GPU block's stage orders its loops by block
-// and thread instead.
-static bool lane_positions(const std::vector<const IOp *> &indices,
-                           const std::vector<const IOp *> &loops, size_t capacity,
-                           size_t base = 0) {
+// coefficient must be the product of the extents below it. Loops in row-major
+// order with one STORE write base plus the row-major position; a GPU block's
+// stage orders its loops by block and thread instead.
+//
+// A masked STORE names INDEXes after its value. Each selects a padded digit:
+// INDEX(d, 0) with bound R is d where d < R and 0 elsewhere, and the STORE
+// runs only where every d < R. Such a d must itself be the digits of a mixed
+// radix over loops and lanes that no other digit and no term of the index
+// reads, so over its loops and lanes it takes each value below some P >= R
+// once, and the STOREs that run take each value below R once. The index reads
+// those loops and lanes only through the INDEX, which then is a digit of R
+// values: with the unpadded loops and lanes, the INDEXes must make the mixed
+// radix of the run.
+static std::optional<size_t> lane_positions(const std::vector<const IOp *> &stores,
+                                            const std::vector<const IOp *> &loops, size_t limit,
+                                            size_t base = 0) {
+  const size_t lanes = stores.size();
+  if (lanes == 0 || limit > static_cast<size_t>(LLONG_MAX))
+    return std::nullopt;
+  const size_t masks = stores[0]->src.size() - 3, nloops = loops.size();
+  // Per lane: the index over loops and its own INDEXes, and each padded digit
+  // over loops.
   std::vector<std::vector<long long>> forms;
-  for (const IOp *index : indices) {
-    auto form = affine(*index, loops);
+  std::vector<std::vector<std::vector<long long>>> digit_forms(lanes);
+  for (size_t l = 0; l < lanes; l++) {
+    const IOp &store = *stores[l];
+    if (store.src.size() != masks + 3)
+      return std::nullopt;
+    std::vector<const IOp *> selects;
+    for (size_t j = 0; j < masks; j++) {
+      const IOp *select = store.src[3 + j].get();
+      if (std::find(selects.begin(), selects.end(), select) != selects.end() ||
+          std::get<int>(select->arg) != std::get<int>(stores[0]->src[3 + j]->arg))
+        return std::nullopt;
+      selects.push_back(select);
+      auto digit = affine(*select->src[0], loops);
+      if (!digit)
+        return std::nullopt;
+      digit_forms[l].push_back(std::move(*digit));
+    }
+    auto form = affine(*store.src[1], loops, selects);
     if (!form)
-      return false;
+      return std::nullopt;
     form->back() -= static_cast<long long>(base);
     forms.push_back(std::move(*form));
   }
-  const size_t lanes = forms.size();
-  if (lanes == 0)
-    return false;
-  // The lane digits, innermost first: how many lanes, a stride apart.
-  std::vector<std::pair<long long, size_t>> digits;
+  // What a lane adds to the index and to each padded digit.
+  auto offsets = [&](size_t l) {
+    std::vector<long long> at{forms[l].back()};
+    for (const auto &digit : digit_forms[l])
+      at.push_back(digit.back());
+    return at;
+  };
+  // The lane digits, innermost first: how many lanes, and how far apart in
+  // the index (entry 0) or in one padded digit (entry 1 + its number).
+  struct LaneDigit {
+    size_t owner;
+    long long stride;
+    size_t count;
+  };
+  std::vector<LaneDigit> lane_digits;
   for (size_t block = 1; block < lanes;) {
-    const long long stride = forms[block].back();
+    const std::vector<long long> stride = offsets(block);
     size_t count = 1;
-    while (block * count < lanes &&
-           forms[block * count].back() == static_cast<long long>(count) * stride)
+    auto steps = [&](size_t n) {
+      const std::vector<long long> at = offsets(block * n);
+      for (size_t c = 0; c < at.size(); c++)
+        if (at[c] != static_cast<long long>(n) * stride[c])
+          return false;
+      return true;
+    };
+    while (block * count < lanes && steps(count))
       count++;
-    if (stride <= 0 || count < 2 || lanes % (block * count))
-      return false;
-    digits.push_back({stride, count});
+    const size_t owner =
+        static_cast<size_t>(std::find_if(stride.begin(), stride.end(), [](long long s) { return s != 0; }) -
+                            stride.begin());
+    if (owner == stride.size() || stride[owner] <= 0 ||
+        std::count(stride.begin(), stride.end(), 0) != static_cast<long long>(stride.size()) - 1 ||
+        count < 2 || lanes % (block * count))
+      return std::nullopt;
+    lane_digits.push_back({owner, stride[owner], count});
     block *= count;
   }
   for (size_t l = 0; l < lanes; l++) {
-    long long offset = 0;
+    std::vector<long long> expected(masks + 1, 0);
     size_t rest = l;
-    for (const auto &[stride, count] : digits) {
-      offset += static_cast<long long>(rest % count) * stride;
-      rest /= count;
+    for (const LaneDigit &d : lane_digits) {
+      expected[d.owner] += static_cast<long long>(rest % d.count) * d.stride;
+      rest /= d.count;
     }
-    if (forms[l].back() != offset ||
-        !std::equal(forms[l].begin(), forms[l].end() - 1, forms[0].begin()))
-      return false;
+    if (offsets(l) != expected || !std::equal(forms[l].begin(), forms[l].end() - 1, forms[0].begin()))
+      return std::nullopt;
+    for (size_t j = 0; j < masks; j++)
+      if (!std::equal(digit_forms[l][j].begin(), digit_forms[l][j].end() - 1, digit_forms[0][j].begin()))
+        return std::nullopt;
+  }
+  // The digits of the run (entry 0) and of each padded digit.
+  std::vector<std::vector<std::pair<long long, long long>>> digits(masks + 1);
+  // What a unit of each padded digit adds to the index.
+  std::vector<long long> unit{1};
+  for (size_t j = 0; j < masks; j++) {
+    unit.push_back(forms[0][nloops + j]);
+    // An INDEX of one value is 0 whatever its coefficient.
+    if (std::get<int>(stores[0]->src[3 + j]->arg) != 1 && unit.back() <= 0)
+      return std::nullopt;
   }
   // Lanes count their inner digit fastest, so each digit lies further apart.
-  for (size_t q = 1; q < digits.size(); q++)
-    if (digits[q].first <= digits[q - 1].first)
-      return false;
-  for (size_t k = 0; k < loops.size(); k++) {
+  long long last = 0;
+  for (const LaneDigit &d : lane_digits) {
+    digits[d.owner].push_back({d.stride, static_cast<long long>(d.count)});
+    if (d.owner && std::get<int>(stores[0]->src[2 + d.owner]->arg) == 1)
+      continue;
+    const long long apart = d.stride * unit[d.owner];
+    if (apart <= last)
+      return std::nullopt;
+    last = apart;
+  }
+  for (size_t k = 0; k < nloops; k++) {
     const int bound = std::get<int>(loops[k]->src[0]->arg);
     // A loop of one trip is always 0, whatever its coefficient.
-    if (bound != 1)
-      digits.push_back({forms[0][k], static_cast<size_t>(bound)});
+    if (bound == 1)
+      continue;
+    size_t owner = 0;
+    for (size_t j = 0; j < masks; j++)
+      if (digit_forms[0][j][k] != 0) {
+        // One padded digit reads the loop, and the index only through it.
+        if (owner || forms[0][k] != 0)
+          return std::nullopt;
+        owner = j + 1;
+      }
+    digits[owner].push_back({owner ? digit_forms[0][owner - 1][k] : forms[0][k], bound});
   }
-  std::sort(digits.begin(), digits.end());
-  long long radix = 1;
-  for (const auto &[coefficient, extent] : digits) {
-    if (coefficient != radix || radix > static_cast<long long>(capacity))
-      return false;
-    radix *= static_cast<long long>(extent);
+  for (size_t j = 0; j < masks; j++) {
+    const long long real = std::get<int>(stores[0]->src[3 + j]->arg);
+    const auto padded = mixed_radix(digits[j + 1], INT_MAX);
+    if (!padded || real > *padded)
+      return std::nullopt;
+    if (real != 1)
+      digits[0].push_back({unit[j + 1], real});
   }
-  return radix == static_cast<long long>(capacity);
+  const auto written = mixed_radix(digits[0], static_cast<long long>(limit));
+  if (!written)
+    return std::nullopt;
+  return static_cast<size_t>(*written);
 }
 
 // Whether each iteration of loops' outermost LOOP stores a slice of its own:
@@ -334,7 +441,7 @@ private:
   std::vector<const IOp *> loops;
   std::unordered_set<const IOp *> open;
   int stage_dest = -1;
-  std::vector<const IOp *> stage_nest, stage_indices; // the LOOPs and indices of its STOREs
+  std::vector<const IOp *> stage_nest, stage_stores; // the LOOPs of its STOREs, and those
   // Set once the stage's STORE nest has closed back to its outermost LOOP:
   // this iteration has written its slice of the destination, which later
   // accesses in the iteration may read and rewrite (a CPU scatter).
@@ -497,7 +604,7 @@ void Verifier::check_loop(const IOp &u) {
     }
     stages++;
     stage_dest = -1;
-    stage_indices.clear();
+    stage_stores.clear();
     slice_written = false;
   }
   bool dead = false;
@@ -521,21 +628,20 @@ void Verifier::check_endloop(const IOp &u) {
            std::to_string(loops.back()->id));
   }
   if (loops.size() == 1) {
-    if (stage_indices.empty())
+    if (stage_stores.empty())
       fail(where(*loops.back()) + " stage has no STORE");
-    // What this LOOP writes: one element per STORE and iteration of its nest.
-    size_t count = stage_indices.size();
-    for (const IOp *loop : stage_nest)
-      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+    // What this LOOP writes: one element per STORE and iteration of its nest,
+    // or fewer where its STOREs are masked.
     const size_t capacity = info.capacity[stage_dest], from = covered[stage_dest];
-    if (count > capacity - from || !lane_positions(stage_indices, stage_nest, count, from))
+    const auto count = lane_positions(stage_stores, stage_nest, capacity - from, from);
+    if (!count)
       fail(where(*loops.back()) + " stage's STOREs do not write each element of " +
            describe(stage_dest) + " once, at the lane positions of its loop nest");
-    covered[stage_dest] = from + count;
-    complete[stage_dest] = from + count == capacity;
+    covered[stage_dest] = from + *count;
+    complete[stage_dest] = from + *count == capacity;
     pending = complete[stage_dest] ? -1 : stage_dest;
   } else if (loops.size() == 2 && stage_nest.size() > 1 && loops.back() == stage_nest[1] &&
-             stage_indices.size() == 1) {
+             stage_stores.size() == 1 && stage_stores[0]->src.size() == 3) {
     // check_in_slice divides the whole buffer into the outer LOOP's slices,
     // so the nest must write all of it, each outer iteration its own slice:
     // a nest that a tail completes, or whose loops interleave the slices,
@@ -544,7 +650,7 @@ void Verifier::check_endloop(const IOp &u) {
     for (const IOp *loop : stage_nest)
       count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
     slice_written = covered[stage_dest] == 0 && count == info.capacity[stage_dest] &&
-                    outer_slices(*stage_indices[0], stage_nest, count);
+                    outer_slices(*stage_stores[0]->src[1], stage_nest, count);
   }
   open.erase(loops.back());
   loops.pop_back();
@@ -604,7 +710,20 @@ void Verifier::check_in_slice(const IOp &u, int buffer) {
 void Verifier::check_access(const IOp &u) {
   bool load = u.op == Op::LOAD;
   expect_dtype(u, Dtype::FLOAT);
-  expect_arity(u, load ? 2 : 3);
+  // A STORE may name, after its value, the INDEXes that mask it: it runs only
+  // where each of them, INDEX(d, 0), has d below its bound (see
+  // lane_positions).
+  const bool masked = !load && u.src.size() > 3;
+  if (!masked)
+    expect_arity(u, load ? 2 : 3);
+  for (size_t k = 3; k < u.src.size(); k++) {
+    const IOp &select = *u.src[k];
+    if (select.op != Op::INDEX || select.src.size() != 2 || select.src[1]->op != Op::CONST ||
+        select.src[1]->dtype != Dtype::INT || std::get<int>(select.src[1]->arg) != 0)
+      fail(where(u) + " mask operand must be an INDEX of an int value from 0, got " + where(select));
+  }
+  if (masked && (u.src[0]->op == Op::DEFINE_SHARED || slice_written))
+    fail(where(u) + " is masked; only the STOREs of a stage's loop nest are");
   if (u.src[0]->op == Op::DEFINE_SHARED) {
     // A block's own array. Its BARRIERs order the copies and the reads; the
     // index only has to stay inside it.
@@ -642,7 +761,7 @@ void Verifier::check_access(const IOp &u) {
       fail(where(u) + " must write a scratch or output buffer, not " +
            describe(b));
     expect_float(u, *u.src[2]);
-    if (stage_indices.empty()) {
+    if (stage_stores.empty()) {
       if (complete[b] || (covered[b] && b != pending))
         fail(where(u) + " writes " + describe(b) +
              ", which an earlier stage already wrote");
@@ -659,7 +778,7 @@ void Verifier::check_access(const IOp &u) {
       if (std::get<int>(loop->arg) != 0)
         fail(where(*loop) + " starts at " + std::to_string(std::get<int>(loop->arg)) +
              " but a stage's loop nest starts at 0");
-    stage_indices.push_back(&index);
+    stage_stores.push_back(&u);
   }
   Range r = ranges.at(&index);
   if (!r.empty() &&
@@ -1138,13 +1257,13 @@ KernelInfo validate_stages(const Linearizer &lin,
         if (i >= tail_first && !stage.tail.empty()) {
           if (open_loops != tail_nest)
             fail("stage_specs tail is not the nest its STOREs index");
-          tail_stores.push_back(u->src[1].get());
+          tail_stores.push_back(u.get());
           continue;
         }
         if (stores.empty())
           store_nest = open_loops;
         if (open_loops == store_nest)
-          stores.push_back(u->src[1].get());
+          stores.push_back(u.get());
         else
           rewrites = true;
       }
@@ -1158,11 +1277,12 @@ KernelInfo validate_stages(const Linearizer &lin,
     const size_t whole = stage.output_numel - tail_stores.size() * tail_count;
     if (((rewrites || store_nest != nest) &&
          (nest.size() != 1 || store_nest.empty() || store_nest[0] != nest[0] ||
-          !outer_slices(*stores[0], store_nest, whole))) ||
+          !outer_slices(*stores[0]->src[1], store_nest, whole))) ||
         tail_stores.size() * tail_count > stage.output_numel ||
-        !lane_positions(stores, store_nest, whole) ||
+        lane_positions(stores, store_nest, whole) != whole ||
         (!stage.tail.empty() &&
-         !lane_positions(tail_stores, tail_nest, tail_stores.size() * tail_count, whole)))
+         lane_positions(tail_stores, tail_nest, tail_stores.size() * tail_count, whole) !=
+             tail_stores.size() * tail_count))
       fail("stage_specs loops are not the nest the STOREs index");
     std::sort(dependencies.begin(), dependencies.end(),
               [&](const IOpPtr &a, const IOpPtr &b) {

@@ -1263,31 +1263,37 @@ constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
 // slower on either tile, hence the 16-row and 16-column floor.
 constexpr std::uint64_t cuda_batched_tile_min_products = std::uint64_t(1) << 24;
 
-// The tile of a stage's matmul, as transformations where they cover it:
-// shared_tile needs M and N to be multiples of the tile. On an RTX 5070 (CUDA 12.8,
-// benchmarks/2026-11-12-cuda-shared-tiles, two passes over 291 shapes within
-// 2.4%, every call compared bit for bit with the scalar stage) the recipe of
-// the 64x64 register tile took 0.76 to 0.97 of the handwritten tile's time
-// over the 163 shapes it covers, median 0.83, and the recipe of the 16x16
-// tile 0.86 to 1.03 over 231, median 1.00, and 0.97 to 0.99 on the four of
-// them where this rule picks that tile. With an operand read in place
-// through a transposed view, over 146 shapes, the 64x64 recipe took 0.66 to
-// 0.92 of the tile's time for the right operand and 0.75 to 0.99 for the
-// left, and the 16x16 recipe 0.95 to 1.03.
+// The tile of a stage's matmul: shared_tile's transformations, which pad M
+// and N up to multiples of the tile. On an RTX 5070 (CUDA 12.8), two passes
+// with every call compared bit for bit with the scalar stage, they were
+// measured against handwritten kernels of the same tiles. Where the tile
+// divides M and N (benchmarks/2026-11-12-cuda-shared-tiles, 291 shapes): the
+// 64x64 register tile took 0.76 to 0.97 of the kernel's time over the 163
+// shapes it covers, median 0.83, and the 16x16 tile 0.86 to 1.03 over 231,
+// median 1.00; with an operand read in place through a transposed view, over
+// 146 shapes, 0.66 to 0.92 for the right operand and 0.75 to 0.99 for the
+// left, and the 16x16 tile 0.95 to 1.03. Where it does not, or K leaves a
+// short last chunk (benchmarks/2026-11-13-cuda-ragged-tiles, 178 shapes):
+// on the shapes this rule gives each tile, 0.73 to 0.92 for the 64x64 tile,
+// median 0.85, and 0.96 to 0.98 for the 16x16 tile; through a transposed
+// view, over 132 shapes, 0.65 to 0.99 and 0.66 to 1.04.
 StageSchedule cuda_tile(const StagePlan &stage, std::uint64_t batches, std::uint64_t m,
                         std::uint64_t n, std::string &reason, const std::string &suffix) {
   const std::uint64_t blocks = batches * ((m + 63) / 64) * ((n + 63) / 64);
-  const bool registers = blocks >= cuda_register_tile_min_blocks;
-  const int tile = registers ? 64 : 16;
-  reason = (registers ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") + suffix;
-  if (m % tile == 0 && n % tile == 0)
-    return shared_tile(stage, tile / 16);
-  return {ScheduleKind::CudaMatmul, tile, tile, 16};
-}
-
-// Whether a schedule is one of those tiles, handwritten or as transformations.
-bool cuda_tiled(const StageSchedule &schedule) {
-  return schedule.kind == ScheduleKind::CudaMatmul || block_local(schedule);
+  // A tile pads M and N up to its multiples, and a nest's padded positions
+  // are int indices like its outputs. Many small matrices can fit the 16x16
+  // tile's padding where the 64x64 tile's is too large.
+  auto fits = [&](std::uint64_t tile) {
+    auto padded = [&](std::uint64_t extent) { return (extent + tile - 1) / tile * tile; };
+    return batches * padded(m) * padded(n) <= static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+  };
+  const std::uint64_t tile = blocks >= cuda_register_tile_min_blocks && fits(64) ? 64 : 16;
+  if (!fits(tile)) {
+    reason = "matmul whose padded tiles exceed the int index range";
+    return {};
+  }
+  reason = (tile == 64 ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") + suffix;
+  return shared_tile(stage, static_cast<int>(tile / 16));
 }
 
 // An unfused scatter with a nonempty result, lowered for a CPU backend.
@@ -1456,7 +1462,7 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
     StagePlan stage{};
     stage.value = stage.compute = matmul;
     std::string reason;
-    return !cuda_tiled(select_schedule(stage, backend, mode, true, {}, reason));
+    return !block_local(select_schedule(stage, backend, mode, true, {}, reason));
   });
   return views;
 }
@@ -1466,9 +1472,6 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
 // scalar schedule's constant lowering.
 void validate_blocked(const StagePlan &stage, const std::string &what,
                        bool epilogue = false) {
-  const auto &s = stage.schedule;
-  if (s.tile_m || s.tile_n || s.tile_k)
-    throw std::invalid_argument(what + " schedule must have zero tile dimensions");
   if (!stage.compute || (!epilogue && stage.compute != stage.value))
     throw std::invalid_argument(what + " schedule needs an unfused matmul or reduction");
   int count = stage.compute->op == Op::MATMUL
@@ -1521,8 +1524,12 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
     if (nest.partials() > 1)
       validate_groups(stage, nest, backend);
-    if ((nest.threads() || nest.shared_steps()) && backend != genType::CUDA)
-      throw std::invalid_argument("block-local axes and shared chunks need the CUDA backend");
+    if ((nest.threads() || nest.shared_steps() || !nest.pads.empty()) && backend != genType::CUDA)
+      throw std::invalid_argument(
+          "block-local axes, shared chunks and padded axes need the CUDA backend");
+    // A tree's threads are the partials of one output each.
+    if (!nest.pads.empty() && nest.partials() > 1)
+      throw std::invalid_argument("a grouped reduction takes no padded axis");
     // A grouped reduction's block is its partials' threads.
     if (nest.threads() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no block-local axes");
@@ -1535,8 +1542,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk)
-      throw std::invalid_argument("CPU scatter schedule must have zero tile, block and chunk fields");
+    if (s.output_block || s.reduction_chunk)
+      throw std::invalid_argument("CPU scatter schedule must have zero block and chunk fields");
     if (!is_cpu_scatter_stage(stage, backend))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -1545,8 +1552,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || s.reduction_chunk)
-      throw std::invalid_argument("CUDA scatter schedule must have zero tile, block and chunk fields");
+    if (s.output_block || s.reduction_chunk)
+      throw std::invalid_argument("CUDA scatter schedule must have zero block and chunk fields");
     if (!is_cuda_scatter_stage(stage, backend))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -1569,8 +1576,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
     const int t = s.reduction_chunk;
-    if (s.tile_m || s.tile_n || s.tile_k || s.output_block || t < 32 || t > 256 ||
-        (t & (t - 1)))
+    if (s.output_block || t < 32 || t > 256 || (t & (t - 1)))
       throw std::invalid_argument("unsupported CUDA row threads or fields");
     if (stage.compute)
       throw std::invalid_argument("CUDA row stage evaluates its reductions without a compute");
@@ -1578,32 +1584,8 @@ void validate_schedule(const StagePlan &stage, genType backend) {
   }
   if (s.output_block || s.reduction_chunk)
     throw std::invalid_argument("schedule must have zero block and chunk fields");
-  if (s.kind == ScheduleKind::Scalar) {
-    if (s.tile_m || s.tile_n || s.tile_k)
-      throw std::invalid_argument("scalar schedule must have zero tile dimensions");
-    return;
-  }
-  if (s.kind != ScheduleKind::CudaMatmul)
+  if (s.kind != ScheduleKind::Scalar)
     throw std::invalid_argument("unknown stage schedule kind");
-  if (backend != genType::CUDA || !stage.compute ||
-      stage.compute->op != Op::MATMUL)
-    throw std::invalid_argument("CUDA matmul schedule needs a CUDA matmul stage");
-  const int t = cuda_matmul_tile(s);
-  if (!t)
-    throw std::invalid_argument("unsupported CUDA matmul tile");
-  const auto &a = stage.compute->src[0]->shape;
-  const auto &b = stage.compute->src[1]->shape;
-  if (a.size() < 2 || b.size() < 2 || a.back() == 0 ||
-      checked_numel(stage.value->shape) == 0)
-    throw std::invalid_argument("CUDA matmul tile needs nonempty rank >= 2 operands");
-  const auto &out = stage.compute->shape;
-  std::uint64_t batches = 1;
-  for (size_t i = 0; i + 2 < out.size(); i++)
-    batches *= static_cast<std::uint64_t>(out[i]);
-  std::uint64_t grid = batches * ((std::uint64_t(a[a.size() - 2]) + t - 1) / t) *
-                       ((std::uint64_t(b.back()) + t - 1) / t);
-  if (grid == 0 || grid > std::numeric_limits<std::uint32_t>::max())
-    throw std::invalid_argument("CUDA matmul grid exceeds uint32 range");
 }
 
 // The members of nodes that value's stage evaluates: those reached from value
@@ -1806,7 +1788,7 @@ StageSchedule row_schedule(int columns, std::string &reason) {
   while (threads < 256 && threads < columns)
     threads *= 2;
   reason = "row group with tree sums";
-  return {ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads};
+  return {ScheduleKind::CudaTreeRow, 0, threads};
 }
 } // namespace
 
@@ -1884,10 +1866,12 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
                       stage.compute->src[0]->shape.size() >= 2 &&
                       stage.compute->src[1]->shape.size() >= 2;
   const int tile = 16 * lanes;
-  if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() == 0 ||
-      shape[shape.size() - 2] == 0 || shape.back() % tile || shape[shape.size() - 2] % tile)
-    throw std::invalid_argument("shared tile: needs a matmul whose M and N are multiples of " +
-                                std::to_string(tile));
+  // A matrix of one row or column has no axis along it to pad and block.
+  if (!matmul || lanes < 1 || lanes > 8 || shape.size() < 2 || shape.back() < 2 ||
+      shape[shape.size() - 2] < 2 || checked_numel(shape) == 0 ||
+      stage.compute->src[0]->shape.back() == 0)
+    throw std::invalid_argument("shared tile: needs 1 to 8 lanes and a matmul with a nonempty "
+                                "output of at least 2 rows and 2 columns and K of at least 1");
   const int m = shape[shape.size() - 2], n = shape.back();
   StagePlan staged = stage;
   staged.schedule = {};
@@ -1907,9 +1891,16 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   if (checked_numel(shape) > matrix)
     apply(TransformKind::Split, 1, static_cast<int>(matrix));
   apply(TransformKind::Split, 1, n);
-  apply(TransformKind::Local, n, 16);
+  // The tile divides the padded rows and columns. Padding the columns first
+  // leaves the row axis at the stride of the padded columns.
+  const long long columns = (n + tile - 1LL) / tile * tile;
+  if (n % tile)
+    apply(TransformKind::Pad, 1, tile);
+  if (m % tile)
+    apply(TransformKind::Pad, columns, tile);
+  apply(TransformKind::Local, columns, 16);
   if (lanes > 1)
-    apply(TransformKind::Unroll, 16LL * n, lanes);
+    apply(TransformKind::Unroll, 16 * columns, lanes);
   apply(TransformKind::Local, 1, 16);
   if (lanes > 1)
     apply(TransformKind::Unroll, 16, lanes);
@@ -2370,15 +2361,23 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
   std::vector<StageSchedule> menu;
   if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
     for (int threads : {32, 64, 128, 256})
-      menu.push_back({ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads});
+      menu.push_back({ScheduleKind::CudaTreeRow, 0, threads});
   } else if (stage.compute && stage.compute->op == Op::MATMUL) {
     menu.push_back({});
     if (cpu)
       for (int width : {4, 8, 16, 32})
         menu.push_back(unroll_flat(width));
-    if (cuda)
-      for (int tile : {16, 64})
-        menu.push_back({ScheduleKind::CudaMatmul, tile, tile, 16});
+    if (cuda) {
+      // The 16x16 tile and the 64x64 register tile.
+      StagePlan scalar = stage;
+      scalar.schedule = {};
+      for (int lanes : {1, 4}) {
+        try {
+          menu.push_back(shared_tile(scalar, lanes));
+        } catch (const std::invalid_argument &) {
+        }
+      }
+    }
   } else if (stage.compute && stage.compute->op == Op::REDUCE) {
     menu.push_back({});
     if (cpu) {
@@ -2395,8 +2394,7 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
     }
     if (cuda) {
       for (const auto &layout : cuda_reduction_layouts)
-        menu.push_back({ScheduleKind::CudaReduction, 0, 0, 0, layout.output_block,
-                        layout.reduction_chunk});
+        menu.push_back({ScheduleKind::CudaReduction, layout.output_block, layout.reduction_chunk});
       menu.push_back(thread_blocks(cuda_sum_block_threads));
       for (auto [threads, blocks] : {std::pair{32, 1}, {256, 1}, {1024, 1}, {1024, 8}, {1024, 32}})
         menu.push_back(tree_reduction_schedule(threads, blocks));
@@ -2447,8 +2445,6 @@ std::string schedule_name(ScheduleKind kind) {
   switch (kind) {
   case ScheduleKind::Scalar:
     return "scalar";
-  case ScheduleKind::CudaMatmul:
-    return "cuda_matmul";
   case ScheduleKind::CudaReduction:
     return "cuda_reduction";
   case ScheduleKind::CudaTreeRow:
@@ -2476,9 +2472,6 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
     out << " schedule=" << schedule_text(stage.schedule);
-    if (stage.schedule.kind == ScheduleKind::CudaMatmul)
-      out << " tile=" << stage.schedule.tile_m << "x" << stage.schedule.tile_n
-          << "x" << stage.schedule.tile_k;
     if (stage.schedule.output_block)
       out << " block=" << stage.schedule.output_block;
     if (stage.schedule.reduction_chunk)

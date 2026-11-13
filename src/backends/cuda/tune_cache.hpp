@@ -8,7 +8,6 @@
 namespace cuda_detail {
 struct CudaTuneDecision {
   CudaTuneCandidate candidate;
-  StageSchedule eligible_schedule;
   uint32_t numerical_version;
   double scalar_ms, tile16_ms;
 };

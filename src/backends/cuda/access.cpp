@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -20,8 +21,6 @@ bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
          a.block_x == b.block_x && a.output_numel == b.output_numel &&
          a.destination_buffer == b.destination_buffer &&
          a.read_buffers == b.read_buffers && a.schedule == b.schedule &&
-         a.lhs_buffer == b.lhs_buffer && a.rhs_buffer == b.rhs_buffer &&
-         a.lhs_shape == b.lhs_shape && a.rhs_shape == b.rhs_shape &&
          a.shared_bytes == b.shared_bytes;
 }
 void validate_launches(const GeneratedKernel &k, const CudaCode &expected) {
@@ -114,19 +113,7 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (stage.destination_buffer != d || stage.read_buffers != l.read_buffers ||
           stage.schedule != s)
         reject("plan and launch destination, reads or schedule disagree");
-      if (s.kind == ScheduleKind::CudaMatmul &&
-          (l.lhs_buffer >= k.plan.buffer_specs.size() ||
-           l.rhs_buffer >= k.plan.buffer_specs.size() ||
-           k.plan.buffer_specs[l.lhs_buffer].source !=
-               matmul_operand(k.plan.buffer_specs, stage.compute->src[0]).source ||
-           k.plan.buffer_specs[l.rhs_buffer].source !=
-               matmul_operand(k.plan.buffer_specs, stage.compute->src[1]).source ||
-           l.lhs_shape != stage.compute->src[0]->shape ||
-           l.rhs_shape != stage.compute->src[1]->shape))
-        reject("plan and launch matmul operand identities disagree");
     }
-    if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
-      reject("only a tiled matmul launch has operand shapes");
     if (s.kind != ScheduleKind::CudaReduction &&
         (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)))
       reject("unexpected reduction schedule fields");
@@ -153,8 +140,7 @@ bool validate_metadata(const GeneratedKernel &k) {
         reject("invalid grouped reduction");
       const CudaTree tree = *cuda_tree(s);
       const uint64_t outputs = static_cast<uint64_t>(tree.outputs_per_block());
-      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer || l.shared_bytes ||
-          l.block_x != outputs * static_cast<uint64_t>(tree.threads) ||
+      if (l.shared_bytes || l.block_x != outputs * static_cast<uint64_t>(tree.threads) ||
           (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs *
                   static_cast<uint64_t>(tree.blocks) != l.grid_x)
         reject("invalid grouped reduction schedule or grid");
@@ -174,8 +160,7 @@ bool validate_metadata(const GeneratedKernel &k) {
       } catch (const std::invalid_argument &) {
         reject("invalid block-local schedule");
       }
-      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer || l.block_x != threads ||
-          l.grid_x != blocks || l.shared_bytes % sizeof(float) || l.shared_bytes > 48 * 1024u ||
+      if (l.block_x != threads || l.grid_x != blocks || l.shared_bytes % sizeof(float) || l.shared_bytes > 48 * 1024u ||
           (!shares && l.shared_bytes))
         reject("invalid block-local schedule or grid");
     } else if (s.kind == ScheduleKind::Scalar) {
@@ -187,50 +172,34 @@ bool validate_metadata(const GeneratedKernel &k) {
             reject("invalid unrolled lanes");
           lanes *= static_cast<uint64_t>(t.amount);
         }
-      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
-          l.shared_bytes || l.block_x != 256 || l.output_numel % lanes ||
-          (static_cast<uint64_t>(l.output_numel) / lanes + 255) / 256 != l.grid_x)
+      // A padded nest runs the positions of its padded index.
+      uint64_t positions = l.output_numel;
+      if (std::any_of(s.transforms.begin(), s.transforms.end(),
+                      [](const Transform &t) { return t.kind == TransformKind::Pad; })) {
+        if (!has_plan)
+          reject("a padded stage requires its stage plan");
+        try {
+          positions = static_cast<uint64_t>(loop_nest(*planned[i]).positions);
+        } catch (const std::invalid_argument &) {
+          reject("invalid padded schedule");
+        }
+      }
+      if (l.shared_bytes || l.block_x != 256 || positions % lanes ||
+          (positions / lanes + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
-    } else if (s.kind == ScheduleKind::CudaMatmul) {
-      const uint64_t t = static_cast<uint64_t>(cuda_matmul_tile(s));
-      if (!t || l.shared_bytes != t * 16 * 2 * sizeof(float) || l.block_x != 256 ||
-          l.lhs_buffer >= k.bindings.size() ||
-          l.rhs_buffer >= k.bindings.size() ||
-          !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.lhs_buffer) ||
-          !std::binary_search(l.read_buffers.begin(), l.read_buffers.end(), l.rhs_buffer))
-        reject("invalid tiled matmul schedule, operands or shared memory");
-      // An operand read in place through a reshape or permute declares its
-      // shape; it must cover exactly the buffer it reads.
-      const auto &lhs_buffer = k.bindings[l.lhs_buffer], &rhs_buffer = k.bindings[l.rhs_buffer];
-      const auto &a = l.lhs_shape.empty() ? lhs_buffer.shape : l.lhs_shape;
-      const auto &rhs = l.rhs_shape.empty() ? rhs_buffer.shape : l.rhs_shape;
-      if (a.size() < 2 || rhs.size() < 2 ||
-          static_cast<size_t>(checked_numel(a)) != lhs_buffer.numel ||
-          static_cast<size_t>(checked_numel(rhs)) != rhs_buffer.numel ||
-          matmul_shape(a, rhs) != b.shape)
-        reject("invalid tiled matmul operand or destination shape");
-      uint64_t m = a[a.size() - 2], n = rhs.back(), inner = a.back();
-      if (!m || !n || !inner)
-        reject("tiled matmul requires nonempty matrices and K");
-      uint64_t batches = static_cast<uint64_t>(b.numel) / m / n;
-      uint64_t grid = batches * ((m + t - 1) / t) * ((n + t - 1) / t);
-      if (grid > std::numeric_limits<uint32_t>::max() || grid != l.grid_x)
-        reject("invalid tiled matmul grid");
     } else if (s.kind == ScheduleKind::CudaReduction) {
       // Layout is only derivable from the plan's REDUCE operand.
       if (!has_plan)
         reject("CUDA reduction schedule requires its stage plan");
       const auto *layout = cuda_reduction_layout(s);
-      if (!layout || s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
-          l.block_x != layout->threads || l.shared_bytes != layout->shared_bytes ||
+      if (!layout || l.block_x != layout->threads || l.shared_bytes != layout->shared_bytes ||
           layout->blocks(l.output_numel) != l.grid_x)
         reject("invalid CUDA reduction schedule or grid");
     } else if (s.kind == ScheduleKind::CudaScatter) {
       // One warp per chunk of a table row, eight to a block.
       if (!has_plan)
         reject("CUDA scatter schedule requires its stage plan");
-      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer ||
-          l.shared_bytes || l.block_x != 256 ||
+      if (l.shared_bytes || l.block_x != 256 ||
           (cuda_scatter_chunks(*planned[i]->compute).warps() + 7) / 8 != l.grid_x)
         reject("invalid CUDA scatter schedule or grid");
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
@@ -239,8 +208,7 @@ bool validate_metadata(const GeneratedKernel &k) {
         reject("CUDA row schedule requires its stage plan");
       const auto group = row_group(planned[i]->value, materialized);
       uint64_t t = s.reduction_chunk;
-      if (!group || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 || (t & (t - 1)) ||
-          l.lhs_buffer || l.rhs_buffer || l.shared_bytes || l.block_x != t ||
+      if (!group || t < 32 || t > 256 || (t & (t - 1)) || l.shared_bytes || l.block_x != t ||
           l.grid_x != static_cast<uint64_t>(group->rows))
         reject("invalid CUDA row schedule or grid");
     } else {
@@ -304,19 +272,18 @@ constexpr size_t candidate_source_limit = 2 * 1024 * 1024;
 constexpr size_t candidate_launch_limit = 64;
 constexpr size_t workspace_limit = 64 * 1024 * 1024;
 
-bool tile_eligible(const StagePlan &stage) {
-  const auto &m = stage.compute;
-  if (!m || m->op != Op::MATMUL || m->src[0]->shape.size() < 2 ||
-      m->src[1]->shape.size() < 2 || m->src[0]->shape.back() == 0 ||
-      checked_numel(stage.value->shape) == 0)
-    return false;
-  const auto &a = m->src[0]->shape, &b = m->src[1]->shape;
-  uint64_t batches = static_cast<uint64_t>(checked_numel(m->shape)) /
-                     static_cast<uint64_t>(a[a.size() - 2]) / b.back();
-  uint64_t grid = batches * ((uint64_t(a[a.size() - 2]) + 15) / 16) *
-                  ((uint64_t(b.back()) + 15) / 16);
-  return grid && grid <= std::numeric_limits<uint32_t>::max();
+// The 16x16 tile of a stage's matmul, where shared_tile writes one: a rank 2
+// or higher matmul of at least 2 rows, 2 columns and 1 step.
+std::optional<StageSchedule> tile16(const StagePlan &stage) {
+  StagePlan scalar = stage;
+  scalar.schedule = {};
+  try {
+    return shared_tile(scalar, 1);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
 }
+bool tile_eligible(const StagePlan &stage) { return tile16(stage).has_value(); }
 
 bool tuning_admitted(const GeneratedKernel &k) {
   if (k.launches.empty() || k.launches.size() > candidate_launch_limit ||
@@ -465,16 +432,14 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto plan = snapshot_plan(f.plan);
   bool schedules_match = true;
   for (auto &stage : plan.stages) if (tile_eligible(stage)) {
-    // The tiled candidate keeps a requested register tile, and a tile
-    // requested as transformations; tile16 replaces the rest.
-    const int t = cuda_matmul_tile(stage.schedule) == 64 ? 64 : 16;
+    // The tiled candidate keeps the blocks a stage was requested with, a
+    // register tile among them; tile16 replaces the rest.
     auto schedule = choice == CudaTuneCandidate::Scalar ? StageSchedule{} :
-                    block_local(stage.schedule) ? stage.schedule :
-                    StageSchedule{ScheduleKind::CudaMatmul,t,t,16,0,0};
+                    block_local(stage.schedule) ? stage.schedule : *tile16(stage);
     if (stage.schedule != schedule) {
       schedules_match = false;
       stage.reason = choice == CudaTuneCandidate::Scalar ? "tuning candidate scalar"
-                                                         : "tuning candidate tile" + std::to_string(t);
+                                                         : "tuning candidate tile16";
       if (stage.compute != stage.value) stage.reason += "; fused matmul epilogue";
     }
     stage.schedule = schedule;

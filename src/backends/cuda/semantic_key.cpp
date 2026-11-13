@@ -107,13 +107,12 @@ uint8_t reduction_tag(ReduceKind kind) {
 void schedule(Writer &out, const StageSchedule &s) {
   switch (s.kind) {
   case ScheduleKind::Scalar: out.u8(1); break;
-  case ScheduleKind::CudaMatmul: out.u8(2); break;
   case ScheduleKind::CudaReduction: out.u8(4); break;
   case ScheduleKind::CudaTreeRow: out.u8(7); break;
   case ScheduleKind::CudaScatter: out.u8(8); break;
   default: reject("unknown schedule kind");
   }
-  for (int n : {s.tile_m, s.tile_n, s.tile_k, s.output_block, s.reduction_chunk}) {
+  for (int n : {s.output_block, s.reduction_chunk}) {
     if (n < 0) reject("negative schedule field");
     out.u32(static_cast<uint32_t>(n));
   }

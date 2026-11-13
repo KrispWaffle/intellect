@@ -174,6 +174,8 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
     emit("float ", name, " = ", val(u.src[0]), "[", val(u.src[1]), "];");
     break;
   case Op::STORE:
+    if (u.src.size() != 3)
+      throw std::invalid_argument("CUDA: a masked STORE belongs to a stage of loop transformations");
     emit(val(u.src[0]), "[", val(u.src[1]), "] = ", val(u.src[2]), ";");
     return;
   case Op::DEFINE_ACC:
@@ -393,7 +395,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       } else if (std::find(stage.shared_steps.begin(), stage.shared_steps.end(), u) !=
                  stage.shared_steps.end()) {
         // The same stage took 0.228 ms with a chunk's 16 steps unrolled
-        // against 0.267 ms as a loop; the handwritten tile takes 0.273 ms.
+        // against 0.267 ms as a loop; a handwritten kernel of the tile took
+        // 0.273 ms.
         emit("#pragma unroll 16");
         emit("for (int ", index, " = ", int_literal(std::get<int>(u->arg)), "; ", index, " < ",
              val(u->src[0]), "; ", index, "++) {");
@@ -427,11 +430,17 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("if (lane != 0u) return;");
       }
       break;
-    case Op::STORE:
-      // After the combine only lane 0 holds the whole reduction.
-      emit(tree ? "if (lane == 0u) " : "", val(u->src[0]), "[", val(u->src[1]),
+    case Op::STORE: {
+      // After the combine only lane 0 holds the whole reduction. A masked
+      // STORE runs where each padded digit is a position of the output.
+      std::string when = tree ? "lane == 0u" : "";
+      for (size_t k = 3; k < u->src.size(); k++)
+        when += (when.empty() ? "" : " && ") + val(u->src[k]->src[0]) + " < " +
+                std::to_string(std::get<int>(u->src[k]->arg));
+      emit(when.empty() ? "" : "if (" + when + ") ", val(u->src[0]), "[", val(u->src[1]),
            "] = ", val(u->src[2]), ";");
       break;
+    }
     case Op::DEFINE_SHARED:
       val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
       shared_offset += static_cast<size_t>(std::get<int>(u->arg));
@@ -490,141 +499,6 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
     if (plan.buffer_specs[i].source == node)
       return i;
   throw std::invalid_argument("CUDA: stage operand has no buffer");
-}
-
-void batch_base(const std::vector<int> &shape, const std::vector<std::int64_t> &strides,
-                const std::vector<int> &output, CudaText &out) {
-  std::vector<int> batch(output.begin(), output.end() - 2);
-  auto batch_strides = contiguous_strides(batch);
-  size_t lead = output.size() - shape.size();
-  out << "0ull";
-  for (size_t d = 0; d + 2 < shape.size(); d++)
-    if (shape[d] != 1)
-      out << " + ((batch / " << batch_strides[d + lead]
-          << "ull) % " << output[d + lead] << "ull) * " << strides[d] << "ull";
-}
-
-void tiled_stage(const KernelPlan &plan, const KernelInfo &info,
-                  const StagePlan &stage, const KernelLaunch &launch,
-                  const Linearizer &lin, const StageDescriptor &scalar, CudaText &out) {
-  const auto &compute = stage.compute;
-  const auto &as = compute->src[0]->shape, &bs = compute->src[1]->shape;
-  const auto &shape = stage.value->shape;
-  uint64_t m = as[as.size() - 2], k = as.back(), n = bs.back();
-  // A block of 16x16 threads covers a t x t output tile. Each thread keeps
-  // r x r outputs in registers, at rows ty + 16i and columns tx + 16j, so one
-  // shared-memory read of A or B feeds r products. Every output still adds its
-  // products in ascending K, as the scalar schedule does.
-  const uint64_t t = stage.schedule.tile_m, r = t / 16;
-  uint64_t rows = (m + t - 1) / t, cols = (n + t - 1) / t;
-  auto name = [&](size_t index) { return param_name(info, index); };
-  const auto lhs = matmul_operand(plan.buffer_specs, compute->src[0]);
-  const auto rhs = matmul_operand(plan.buffer_specs, compute->src[1]);
-  const uint64_t a_row = lhs.strides[as.size() - 2], a_k = lhs.strides.back();
-  const uint64_t b_k = rhs.strides[bs.size() - 2], b_col = rhs.strides.back();
-  auto scaled = [](std::string term, uint64_t stride) {
-    if (stride == 1)
-      return term;
-    if (term.find(' ') != std::string::npos)
-      term = "(" + term + ")";
-    return term + " * " + std::to_string(stride) + "ull";
-  };
-  // Neighboring threads (tx) must read neighboring addresses. A transposed
-  // operand, unit stride across the other axis, loads with tx and ty swapped
-  // and stores transposed into the tile; the multiply order is unchanged.
-  // Its tile keeps element (i, j) at i * w + (j ^ (i % 16)) for a row width w:
-  // a plain transposed store puts 8 threads on each shared-memory bank, which
-  // cost more than the copy it replaced at attention N=512. The XOR changes
-  // only the low four bits, so each element stays in its 16-wide chunk.
-  const bool a_swap = a_k != 1 && a_row == 1, b_swap = b_col != 1 && b_k == 1;
-  const std::string a_k_lane = a_swap ? "ty" : "tx", b_k_lane = b_swap ? "tx" : "ty";
-  const std::string a_row_lane = a_swap ? "tx" : "ty", b_col_lane = b_swap ? "ty" : "tx";
-  const std::string a_store = a_swap ? "(16 * i + tx) * 16 + (ty ^ tx)" : "(16 * i + ty) * 16 + tx";
-  const std::string b_store = b_swap ? "tx * " + std::to_string(t) + " + 16 * i + (ty ^ tx)"
-                                     : "ty * " + std::to_string(t) + " + 16 * i + tx";
-  const std::string a_read = a_swap ? "a_tile[(16 * i + ty) * 16 + (p ^ ty)]"
-                                    : "a_tile[(16 * i + ty) * 16 + p]";
-  const std::string b_read = b_swap ? "b_tile[p * " + std::to_string(t) + " + 16 * i + (tx ^ p)]"
-                                    : "b_tile[p * " + std::to_string(t) + " + 16 * i + tx]";
-  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
-  parameters(info, out);
-  out << ") {\n"
-      << "  extern __shared__ float tile[];\n"
-      << "  float *a_tile = tile, *b_tile = tile + " << t * 16 << ";\n"
-      << "  const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;\n"
-      << "  const unsigned long long block = (unsigned long long)blockIdx.x;\n"
-      << "  const unsigned long long batch = block / " << rows * cols << "ull;\n"
-      << "  const unsigned long long row0 = (block / " << cols << "ull % " << rows
-      << "ull) * " << t << "ull;\n"
-      << "  const unsigned long long col0 = (block % " << cols << "ull) * " << t << "ull;\n"
-      << "  const unsigned long long a_base = ";
-  batch_base(as, lhs.strides, shape, out);
-  out << ";\n  const unsigned long long b_base = ";
-  batch_base(bs, rhs.strides, shape, out);
-  out << ";\n"
-      << "  float acc[" << r << "][" << r << "];\n"
-      << "#pragma unroll\n"
-      << "  for (int i = 0; i < " << r << "; i++)\n"
-      << "#pragma unroll\n"
-      << "    for (int j = 0; j < " << r << "; j++)\n"
-      << "      acc[i][j] = __uint_as_float(0u);\n"
-      << "  for (unsigned long long base = 0; base < " << k << "ull; base += 16ull) {\n"
-      << "#pragma unroll\n"
-      << "    for (int i = 0; i < " << r << "; i++) {\n"
-      << "      const unsigned long long row = row0 + 16 * i + " << a_row_lane << ";\n"
-      << "      a_tile[" << a_store << "] = (row < " << m << "ull && base + " << a_k_lane
-      << " < " << k << "ull) ? " << name(launch.lhs_buffer) << "[a_base + "
-      << scaled("row", a_row) << " + " << scaled("base + " + a_k_lane, a_k)
-      << "] : __uint_as_float(0u);\n"
-      << "      const unsigned long long col = col0 + 16 * i + " << b_col_lane << ";\n"
-      << "      b_tile[" << b_store << "] = (col < " << n << "ull && base + " << b_k_lane
-      << " < " << k << "ull) ? " << name(launch.rhs_buffer) << "[b_base + "
-      << scaled("base + " + b_k_lane, b_k) << " + " << scaled("col", b_col)
-      << "] : __uint_as_float(0u);\n"
-      << "    }\n"
-      << "    __syncthreads();\n";
-  // Products past K would add +0.0 and turn a -0.0 sum positive.
-  if (k % 16)
-    out << "    const int valid = (" << k << "ull - base < 16ull) ? (int)(" << k
-        << "ull - base) : 16;\n";
-  else
-    out << "    const int valid = 16;\n";
-  out << "    for (int p = 0; p < valid; p++) {\n"
-      << "      float a[" << r << "], b[" << r << "];\n"
-      << "#pragma unroll\n"
-      << "      for (int i = 0; i < " << r << "; i++) {\n"
-      << "        a[i] = " << a_read << ";\n"
-      << "        b[i] = " << b_read << ";\n"
-      << "      }\n"
-      << "#pragma unroll\n"
-      << "      for (int i = 0; i < " << r << "; i++)\n"
-      << "#pragma unroll\n"
-      << "        for (int j = 0; j < " << r << "; j++)\n"
-      << "          acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));\n"
-      << "    }\n"
-      << "    __syncthreads();\n"
-      << "  }\n"
-      << "#pragma unroll\n"
-      << "  for (int i = 0; i < " << r << "; i++)\n"
-      << "#pragma unroll\n"
-      << "    for (int j = 0; j < " << r << "; j++) {\n"
-      << "      const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;\n"
-      << "      if (row >= " << m << "ull || col >= " << n << "ull) continue;\n"
-      << "      const int o = (int)((batch * " << m << "ull + row) * " << n << "ull + col);\n";
-  // Each output finishes as the scalar lowering of the stage does after its K
-  // loop, with that loop's sum in acc[i][j] and its flat index in o.
-  const auto store = store_steps(lin, scalar);
-  Names names = bind_externals(lin, info, scalar);
-  names[store.loop->id] = "o";
-  names[store.acc->id] = "acc[i][j]";
-  auto emit = [&](const auto &...parts) {
-    out << "      ";
-    (out << ... << parts);
-    out << "\n";
-  };
-  for (const auto &u : store.steps)
-    emit_instruction(*u, names, emit);
-  out << "    }\n}\n";
 }
 
 // Loads a 32x32 tile of 32 outputs x 32 consecutive terms; each owner keeps
@@ -1025,27 +899,9 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
         (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)))
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
-    if (stage.schedule.kind == ScheduleKind::CudaMatmul) {
-      const auto &a = stage.compute->src[0]->shape, &b = stage.compute->src[1]->shape;
-      if (a.size() < 2 || b.size() < 2)
-        throw std::invalid_argument("CUDA: tiled matmul requires rank >= 2");
-      uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
-      const uint64_t t = static_cast<uint64_t>(cuda_matmul_tile(stage.schedule));
-      if (!m || !n || !k || !t)
-        throw std::invalid_argument("CUDA: unsupported tiled matmul shape or tile");
-      uint64_t batches = static_cast<uint64_t>(count) / m / n;
-      grid = batches * ((m + t - 1) / t) * ((n + t - 1) / t);
-      launch.lhs_buffer =
-          buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[0]).source);
-      launch.rhs_buffer =
-          buffer_index(plan, matmul_operand(plan.buffer_specs, stage.compute->src[1]).source);
-      launch.lhs_shape = stage.compute->src[0]->shape;
-      launch.rhs_shape = stage.compute->src[1]->shape;
-      launch.shared_bytes = static_cast<uint32_t>(t * 16 * 2 * sizeof(float));
-    } else if (s.kind == ScheduleKind::CudaReduction) {
+    if (s.kind == ScheduleKind::CudaReduction) {
       const auto &reduce = stage.compute;
-      if (!layout || !reduce || reduce->op != Op::REDUCE || stage.value != reduce ||
-          s.tile_m || s.tile_n || s.tile_k)
+      if (!layout || !reduce || reduce->op != Op::REDUCE || stage.value != reduce)
         throw std::invalid_argument("CUDA: unsupported reduction schedule");
       grid = layout->blocks(count);
       launch.block_x = layout->threads;
@@ -1071,8 +927,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     } else if (s.kind == ScheduleKind::CudaTreeRow) {
       group = row_group(stage.value, materialized);
       const int t = s.reduction_chunk;
-      if (!group || stage.compute || s.tile_m || s.tile_n || s.tile_k || t < 32 || t > 256 ||
-          (t & (t - 1)))
+      if (!group || stage.compute || t < 32 || t > 256 || (t & (t - 1)))
         throw std::invalid_argument("CUDA: unsupported row schedule");
       grid = static_cast<uint64_t>(group->rows);
       launch.block_x = static_cast<uint32_t>(t);
@@ -1084,9 +939,7 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     if (grid > std::numeric_limits<uint32_t>::max())
       throw std::overflow_error("CUDA stage grid exceeds uint32 range");
     launch.grid_x = static_cast<uint32_t>(grid);
-    if (s.kind == ScheduleKind::CudaMatmul)
-      tiled_stage(plan, info, stage, launch, lin, scalar, text);
-    else if (group)
+    if (group)
       row_stage(plan, info, stage, *group, materialized, launch, text);
     else if (layout)
       reduction_stage(plan, info, stage, launch, text);

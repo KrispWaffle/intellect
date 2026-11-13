@@ -494,10 +494,9 @@ void views() {
     auto root = matmul(operand, square);
     auto tiled = CudaJitKernel::compile(root, cuda(ScheduleMode::Default, true));
     const auto &launches = tiled.generated().launches;
-    // The copy is read in row-major order, by a tile of transformations, or
-    // through a transposed view, by the handwritten tile.
+    // The copy is read in row-major order by a tile.
     check(launches.size() == 2 && launches[0].schedule == StageSchedule{} &&
-              (cuda_matmul_tile(launches[1].schedule) == 64 || block_local(launches[1].schedule)) &&
+              block_local(launches[1].schedule) &&
               launches[1].shared_bytes == 2 * 1024 * sizeof(float),
           "a sliced matmul operand is copied, then tiled");
     equal_bits(tiled.run(), CudaJitKernel::compile(root, cuda(ScheduleMode::Baseline, true)).run(),

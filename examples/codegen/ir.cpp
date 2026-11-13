@@ -89,8 +89,8 @@ int main() {
                     {unroll_flat(4)});
   std::cout << "\n==== Explicit CPU output blocks, C ====\n" << pretty_print_plan(cpu);
   auto gpu = choose(plan_stages(root, genType::CUDA), genType::CUDA,
-                    {{ScheduleKind::CudaReduction, 0, 0, 0, 32, 32},
-                     {ScheduleKind::CudaReduction, 0, 0, 0, 32, 0}});
+                    {{ScheduleKind::CudaReduction, 32, 32},
+                     {ScheduleKind::CudaReduction, 32, 0}});
   std::cout << "\n==== Explicit CUDA reductions ====\n" << pretty_print_plan(gpu);
   for (const auto &launch : generate_cuda(gpu, "explicit").launches)
     std::cout << launch.entry_name << ": " << schedule_name(launch.schedule.kind)
