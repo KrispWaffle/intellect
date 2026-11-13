@@ -361,9 +361,9 @@ Stage `k` writes the `k`-th scratch or output binding that has elements, and
 `cpu_stage_outputs(k.bindings)[k]` is that binding's `numel`, `n`. The stage's
 function runs iterations `[begin, end)` of the stage, for
 `0 <= begin <= end <= k.cpu_stages[k].iterations`. Each iteration writes
-`n / iterations` outputs of that binding that no other iteration writes: one,
-or one per lane of a stage in
-[output lanes](performance.md#cpu-output-lanes). Each output's arithmetic does
+outputs of that binding that no other iteration writes: one, or one per lane
+of a stage in [output lanes](performance.md#cpu-output-lanes), whose last
+iteration writes the outputs left over when its lanes do not divide `n`. Each output's arithmetic does
 not depend on the range, so splitting a stage into disjoint ranges gives the
 same results as one call, apart from unspecified NaN payload bits. Ranges of one stage may run
 concurrently, but every range of a stage must finish before the next stage
@@ -462,7 +462,7 @@ A C source you supply must define the `cpu_stages` functions its
 `GeneratedKernel` lists, and each must be safe to call concurrently on
 disjoint ranges. `cpu_stages` must be empty or list one stage for each
 scratch or output binding that has elements, each with finite, nonnegative
-`work` and `iterations` that divide the binding's `numel`; the JIT rejects
+`work` and from 1 to the binding's `numel` `iterations`; the JIT rejects
 anything else. With stages listed, the JIT calls the stage functions and never
 the entry, so it also rejects a source that does not contain the entry exactly
 as the C renderer writes it, which runs each stage over its iterations. To run a source whose

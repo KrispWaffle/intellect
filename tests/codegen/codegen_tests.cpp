@@ -1967,6 +1967,129 @@ static void test_output_lanes() {
 // storing m x n outputs: lanes along two output axes. Every output still adds
 // its terms in the scalar order, so the blocked stage computes the scalar
 // plan's bits, here through the interpreter, which poisons unwritten outputs.
+// Lanes that do not divide the output: the stage's nest writes the whole
+// groups and a second nest, its tail, the outputs left over.
+static void test_unroll_tail() {
+  HostRandom rng(93);
+  auto host_a = host_random(rng, {3, 5}), host_b = host_random(rng, {5, 5}), host_c = host_random(rng, {5});
+  auto out = matmul(array(host_a.shape, host_a.values), array(host_b.shape, host_b.values)) +
+             array(host_c.shape, host_c.values);
+  const auto expected = host_binary('+', host_matmul(host_a, host_b), host_c);
+  ComputationGraph cg;
+  auto root = cg.lower(out);
+  cg.optimize(root);
+  auto plan = plan_stages(root, genType::C, ScheduleMode::Default);
+  check(plan.stages.size() == 1, "tail: the bias fuses into the matmul's stage");
+  auto scalar_plan = plan;
+  scalar_plan.stages[0].schedule = {};
+  plan.stages[0].schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, 4}}};
+  for (bool nests : {false, true}) {
+    Linearizer scalar, lin;
+    scalar.linearize(scalar_plan, nests);
+    lin.linearize(plan, nests);
+    validate_stages(lin, "k");
+    const auto &stage = lin.stage_specs.at(0);
+    check(lin.stage_specs.size() == 1 && stage.output_numel == 15 && stage.iterations == 4 &&
+              stage.loops.size() == 1 && stage.tail.size() == 1,
+          "tail: 15 outputs in 3 iterations of 4 lanes and 1 of 3");
+    auto count = [&](Op op) {
+      return std::count_if(lin.iops.begin(), lin.iops.end(), [&](const IOpPtr &u) { return u->op == op; });
+    };
+    check(count(Op::STORE) == 7 && count(Op::DEFINE_ACC) == 7,
+          "tail: one accumulator and one store per lane of each nest");
+    const auto got = interpret(lin, expected.values.size());
+    for (size_t i = 0; i < got.size(); i++)
+      check(host_matches(got[i], expected.values[i], 0.0f), "tail: value " + std::to_string(i));
+    check(got == interpret(scalar, expected.values.size()), "tail: the scalar stage's values");
+  }
+  // STOREs 0 to 3 are the nest's lanes and 4 to 6 the tail's, at 12, 13 and 14.
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a missing tail store", [](Linearizer &l) {
+       l.iops.erase(std::find(l.iops.begin(), l.iops.end(), find_op(l, Op::STORE, 6)));
+     }},
+    {"a tail store at a position of the nest",
+     [](Linearizer &l) { find_op(l, Op::STORE, 4)->src[1] = find_op(l, Op::STORE, 0)->src[1]; }},
+    {"two tail lanes at one position",
+     [](Linearizer &l) { find_op(l, Op::STORE, 6)->src[1] = find_op(l, Op::STORE, 5)->src[1]; }},
+    {"tail lanes out of order", [](Linearizer &l) {
+       std::swap(find_op(l, Op::STORE, 5)->src[1], find_op(l, Op::STORE, 6)->src[1]);
+     }},
+    {"a nest lane at a tail position",
+     [](Linearizer &l) { find_op(l, Op::STORE, 3)->src[1] = find_op(l, Op::STORE, 4)->src[1]; }},
+    {"no tail", [](Linearizer &l) {
+       const auto tail = std::find(l.iops.begin(), l.iops.end(), l.stage_specs[0].tail[0]);
+       l.iops.erase(tail, l.iops.end());
+     }},
+  };
+  for (const auto &[name, mutate] : mutations) {
+    Linearizer bad;
+    bad.linearize(plan, true);
+    validate_kernel(bad, "k");
+    mutate(bad);
+    expect_throw([&] { validate_kernel(bad, "k"); }, std::string("tail: verifier rejects ") + name);
+  }
+  // Only a nest that writes its whole buffer may read and rewrite its slices
+  // (a CPU scatter). Here a 2x2 nest writes 4 of 6 scratch elements, then
+  // reads element 3 * o + 2 and rewrites 3 * o, and a tail writes the last
+  // two: iteration 1 would read element 5 before the tail wrote it.
+  for (bool rewrites : {false, true}) {
+    Linearizer hand;
+    hand.buffer_specs = {{BufferRole::Scratch, {6}, nullptr}, {BufferRole::Output, {6}, nullptr}};
+    auto add = [&](Op op, Dtype dtype, Args arg, std::vector<IOpPtr> src) {
+      auto u = std::make_shared<IOp>();
+      u->op = op;
+      u->dtype = dtype;
+      u->arg = std::move(arg);
+      u->id = static_cast<int>(hand.iops.size());
+      u->src = std::move(src);
+      hand.iops.push_back(u);
+      return u;
+    };
+    auto integer = [&](int value) { return add(Op::CONST, Dtype::INT, value, {}); };
+    auto loop = [&](const IOpPtr &bound) { return add(Op::LOOP, Dtype::INT, 0, {bound}); };
+    auto store = [&](const IOpPtr &buffer, const IOpPtr &index, const IOpPtr &value) {
+      add(Op::STORE, Dtype::FLOAT, 0, {buffer, index, value});
+    };
+    auto one = [&] { return add(Op::CONST, Dtype::FLOAT, 1.0f, {}); };
+    const auto scratch = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 0, {});
+    const auto output = add(Op::DEFINE_GLOBAL, Dtype::FLOAT, 1, {});
+    const auto c1 = integer(1), c2 = integer(2), c3 = integer(3), c4 = integer(4), c5 = integer(5),
+               c6 = integer(6);
+    const auto o = loop(c2), i = loop(c2);
+    store(scratch, add(Op::IADD, Dtype::INT, 0, {add(Op::IMUL, Dtype::INT, 0, {o, c2}), i}), one());
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {i});
+    if (rewrites) {
+      const auto slice = add(Op::IMUL, Dtype::INT, 0, {o, c3});
+      const auto read = add(Op::LOAD, Dtype::FLOAT, 0, {scratch, add(Op::IADD, Dtype::INT, 0, {slice, c2})});
+      store(scratch, slice, read);
+    }
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {o});
+    const auto t = loop(c1);
+    store(scratch, c4, one());
+    store(scratch, c5, one());
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {t});
+    const auto j = loop(c6);
+    store(output, j, add(Op::LOAD, Dtype::FLOAT, 0, {scratch, j}));
+    add(Op::ENDLOOP, Dtype::FLOAT, 0, {j});
+    if (rewrites)
+      expect_throw([&] { validate_kernel(hand, "k"); },
+                   "tail: verifier rejects slice rewrites in a nest that a tail completes");
+    else
+      validate_kernel(hand, "k");
+  }
+
+  // The stage records must name both nests of the stage.
+  Linearizer lin;
+  lin.linearize(plan, true);
+  auto records = lin;
+  records.stage_specs[0].tail.clear();
+  expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without its tail");
+  records = lin;
+  records.stage_specs[0].iterations = 3;
+  expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without the tail's iteration");
+}
+
 static void test_wgsl_output_blocks() {
   HostRandom rng(90);
   auto host = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
@@ -2688,6 +2811,7 @@ int main(int argc, char **argv) {
       {"numeric_ir", test_numeric_ir},
       {"loop_nests", test_loop_nests},
       {"output_lanes", test_output_lanes},
+      {"unroll_tail", test_unroll_tail},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
       {"cpu_scatter", test_cpu_scatter},
       {"pad_bounds", test_pad_bounds},

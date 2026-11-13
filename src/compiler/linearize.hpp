@@ -23,6 +23,11 @@ struct StageDescriptor {
   // stores its slice [o * S, (o + 1) * S), S = output_numel / iterations,
   // from an inner loop nest, then reads and rewrites elements of that slice.
   std::vector<IOpPtr> loops;
+  // The stage's second LOOP nest, if its lanes do not divide its output (a
+  // loop nest's tail): after `loops` has written the whole groups of lanes,
+  // this nest's one iteration stores the outputs left over, a lane each, at
+  // the positions that follow. Empty otherwise.
+  std::vector<IOpPtr> tail;
   size_t destination_buffer;
   size_t output_numel;
   size_t iterations;
@@ -153,8 +158,10 @@ private:
   void accumulate(Op op, const IOpPtr &acc, const IOpPtr &value);
   void emit_stage(const StagePlan &stage, const IOpPtr &global);
   void emit_scatter_stage(const StagePlan &stage, const IOpPtr &global);
-  void finish_stage(std::vector<IOpPtr> loops, const IOpPtr &global, int numel, int iterations,
-                    size_t begin);
+  // Records the stage whose nests iops[begin, end) holds. It runs the
+  // iterations of loops, then those of tail.
+  void finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail, const IOpPtr &global,
+                    int numel, size_t begin);
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);

@@ -70,21 +70,35 @@ std::string CodegenC::generate(const Linearizer &lin,
   return render(lin, info, kernel_name, {});
 }
 
-// Instructions one iteration executes, each counted once per trip of its
-// enclosing inner loops.
-static double iteration_work(const Linearizer &lin, const StageDescriptor &stage) {
-  double work = 0;
+static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
+  size_t count = nest.empty() ? 0 : 1;
+  for (const IOpPtr &loop : nest)
+    count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+  return count;
+}
+
+// Instructions the stage executes: each one counted once per trip of its
+// enclosing inner loops, for every iteration of its nest.
+static double stage_work(const Linearizer &lin, const StageDescriptor &stage) {
+  double work = 0, iterations = 0;
   std::vector<double> trips{1};
   auto nested = [&](const IOp &loop) {
-    return std::any_of(stage.loops.begin(), stage.loops.end(),
-                       [&](const IOpPtr &l) { return l.get() == &loop; });
+    auto in = [&](const std::vector<IOpPtr> &nest) {
+      return std::any_of(nest.begin(), nest.end(),
+                         [&](const IOpPtr &l) { return l.get() == &loop; });
+    };
+    return in(stage.loops) || in(stage.tail);
   };
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const IOp &u = *lin.iops[pos];
+    if (&u == stage.loops.front().get())
+      iterations = static_cast<double>(nest_iterations(stage.loops));
+    else if (!stage.tail.empty() && &u == stage.tail.front().get())
+      iterations = static_cast<double>(nest_iterations(stage.tail));
     if (u.op == Op::LOOP && !nested(u))
       trips.push_back(trips.back() *
                       std::max(0, std::get<int>(u.src[0]->arg) - std::get<int>(u.arg)));
-    work += trips.back();
+    work += trips.back() * iterations;
     if (u.op == Op::ENDLOOP && !nested(*u.src[0]))
       trips.pop_back();
   }
@@ -116,8 +130,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   if (next != lin.stage_specs.size())
     throw std::logic_error("C: a stage writes no nonempty scratch or output buffer");
   for (const auto &stage : lin.stage_specs)
-    code.stages.push_back(
-        {iteration_work(lin, stage) * static_cast<double>(stage.iterations), stage.iterations});
+    code.stages.push_back({stage_work(lin, stage), stage.iterations});
   return code;
 }
 
@@ -192,45 +205,82 @@ void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
     // The scalar lowering of the same stage finishes the tail.
     start = "full";
   }
-  if (spec.loops.size() > 1)
+  // The stage's iterations are those of its nest, then those of its tail.
+  struct Nest {
+    const std::vector<IOpPtr> *loops;
+    std::string start, end;
+  };
+  std::vector<Nest> nests{{&spec.loops, start, "end"}};
+  if (!spec.tail.empty()) {
+    const std::string whole = std::to_string(nest_iterations(spec.loops));
+    emit("int main_end = end < " + whole + " ? end : " + whole + ";");
+    emit("int tail_begin = begin > " + whole + " ? begin - " + whole + " : 0;");
+    emit("int tail_end = end - " + whole + ";");
+    nests[0].end = "main_end";
+    nests.push_back({&spec.tail, "tail_begin", "tail_end"});
+  } else if (spec.loops.size() > 1) {
     emit("if (begin >= end) return;");
+  }
   // Each nest loop runs the blocks of its parent's block that meet
-  // [start, end); start<id> is the flat index where its current block begins.
-  int block = static_cast<int>(spec.iterations);
+  // [start, end); start<id> is the index where its current block begins.
+  const Nest *nest = nullptr;
+  bool guarded = false; // the nest sits in an if that skips an empty range
+  int block = 0;
   std::string parent;
   for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
     const IOp &u = *lin.iops[pos];
-    auto k = std::find_if(spec.loops.begin(), spec.loops.end(),
-                          [&](const IOpPtr &l) { return l.get() == &u; });
-    if (k == spec.loops.end()) {
+    const Nest *owner = nullptr;
+    for (const Nest &n : nests)
+      if (std::any_of(n.loops->begin(), n.loops->end(),
+                      [&](const IOpPtr &l) { return l.get() == &u; }))
+        owner = &n;
+    if (!owner) {
       emit_op(info, u);
+      if (guarded && u.op == Op::ENDLOOP && u.src[0] == nest->loops->front()) {
+        indent_level--;
+        emit("}");
+        guarded = false;
+      }
       continue;
     }
+    if (&u == owner->loops->front().get()) {
+      nest = owner;
+      block = static_cast<int>(nest_iterations(*nest->loops));
+      parent.clear();
+      // The loops below divide their range, which must not be empty.
+      if (nests.size() > 1 && nest->loops->size() > 1) {
+        emit("if (" + nest->start + " < " + nest->end + ") {");
+        indent_level++;
+        guarded = true;
+      }
+    }
+    const std::string &start = nest->start, &end = nest->end;
     const std::string id = std::to_string(u.id), index = "i" + id;
     val_map[u.id] = index;
-    if (spec.loops.size() == 1) {
-      emit("for (int " + index + " = " + start + "; " + index + " < end; " + index + "++) {");
+    if (nest->loops->size() == 1) {
+      emit("for (int " + index + " = " + start + "; " + index + " < " + end + "; " + index +
+           "++) {");
       indent_level++;
       continue;
     }
     const int bound = std::get<int>(u.src[0]->arg), stride = block / bound;
     const std::string t = int_literal(stride);
     if (parent.empty()) {
-      emit("for (int " + index + " = " + start + " / " + t + "; " + index + " <= (end - 1) / " +
-           t + "; " + index + "++) {");
+      emit("for (int " + index + " = " + start + " / " + t + "; " + index + " <= (" + end +
+           " - 1) / " + t + "; " + index + "++) {");
     } else {
       const std::string skipped = start + " - " + parent;
       emit("int lo" + id + " = " + start + " > " + parent + " ? " +
            (stride == 1 ? skipped : "(" + skipped + ") / " + t) + " : 0;");
-      emit("int hi" + id + " = end - " + parent + " < " + int_literal(block) + " ? " +
-           (stride == 1 ? "end - " + parent
-                        : "(end - " + parent + " - 1) / " + t + " + 1") +
+      emit("int hi" + id + " = " + end + " - " + parent + " < " + int_literal(block) + " ? " +
+           (stride == 1 ? end + " - " + parent
+                        : "(" + end + " - " + parent + " - 1) / " + t + " + 1") +
            " : " + int_literal(bound) + ";");
       emit("for (int " + index + " = lo" + id + "; " + index + " < hi" + id + "; " + index +
            "++) {");
     }
     indent_level++;
-    if (k + 1 != spec.loops.end()) {
+    if (&u != nest->loops->back().get()) {
       const std::string offset = index + " * " + t;
       emit("int start" + id + " = " + (parent.empty() ? offset : parent + " + " + offset) + ";");
       parent = "start" + id;

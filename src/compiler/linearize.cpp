@@ -947,7 +947,7 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
     close_nest(p);
   }
   close_nest(o);
-  finish_stage({loop}, global, numel, outer, begin);
+  finish_stage({loop}, {}, global, numel, begin);
 }
 
 // Writes every element of node's result to global; nothing for empty results.
@@ -970,145 +970,166 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     int lanes, stride;
   };
   const LoopNest nest = loop_nest(plan);
-  std::vector<Level> levels;
+  std::vector<Level> unrolled;
   for (const Axis &axis : nest.axes)
     if (axis.kind == AxisKind::Unroll)
-      levels.push_back({axis.extent, axis.stride});
-  const int lanes = nest.lanes();
-  // The loop variables: one above each Unroll axis, over the Loop axes
-  // between it and the Unroll axis before, and one below the last. With W
-  // lanes a stride S apart, the variable above them counts groups of W * S
-  // elements, so every position is a sum of loop indices and lane offsets.
-  std::vector<int> extents;
-  int span = numel;
-  for (const Level &l : levels) {
-    extents.push_back(span / (l.lanes * l.stride));
-    span = l.stride;
-  }
-  extents.push_back(span);
-  size_t begin = iops.size();
-  std::vector<IOpPtr> loops;
-  Index first_lane;
-  auto open = [&](int extent, int coef) {
-    const int v = open_nest(extent);
-    loops.insert(loops.end(), vars[v].nest.rbegin(), vars[v].nest.rend());
-    first_lane = add(first_lane, times(digit(v, 1, extent), coef));
-    return v;
-  };
-  auto position = [&](IOpPtr x, int v) {
-    for (auto it = vars[v].nest.rbegin(); it != vars[v].nest.rend(); ++it)
-      x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
-    return x;
-  };
-  // A variable of one position opens only when no other would.
-  const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
-  // The positions so far, one per combination of the lanes above.
-  std::vector<IOpPtr> positions{nullptr};
-  std::vector<int> opened;
-  for (size_t q = 0; q < extents.size(); q++) {
-    const int coef = q < levels.size() ? levels[q].lanes * levels[q].stride : 1;
-    const int v = extents[q] > 1 || (trivial && q == 0) ? open(extents[q], coef) : -1;
-    if (v >= 0)
-      opened.push_back(v);
-    std::vector<IOpPtr> next;
-    for (const IOpPtr &above : positions)
-      for (int l = 0; l < (q ? levels[q - 1].lanes : 1); l++) {
-        IOpPtr x = above;
-        if (q)
-          x = x ? add_term(scale(x, levels[q - 1].lanes), iconst(l)) : iconst(l);
-        next.push_back(v < 0 ? x : position(x, v));
+      unrolled.push_back({axis.extent, axis.stride});
+  // Emits one nest that writes `count` outputs from position `base` on, in
+  // lanes of `levels`, and returns its LOOPs, outermost first.
+  auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
+    int lanes = 1;
+    for (const Level &l : levels)
+      lanes *= l.lanes;
+    // The loop variables: one above each Unroll axis, over the Loop axes
+    // between it and the Unroll axis before, and one below the last. With W
+    // lanes a stride S apart, the variable above them counts groups of W * S
+    // elements, so every position is a sum of loop indices and lane offsets.
+    std::vector<int> extents;
+    int span = count;
+    for (const Level &l : levels) {
+      extents.push_back(span / (l.lanes * l.stride));
+      span = l.stride;
+    }
+    extents.push_back(span);
+    std::vector<IOpPtr> loops;
+    Index first_lane{{}, base};
+    auto open = [&](int extent, int coef) {
+      const int v = open_nest(extent);
+      loops.insert(loops.end(), vars[v].nest.rbegin(), vars[v].nest.rend());
+      first_lane = add(first_lane, times(digit(v, 1, extent), coef));
+      return v;
+    };
+    auto position = [&](IOpPtr x, int v) {
+      for (auto it = vars[v].nest.rbegin(); it != vars[v].nest.rend(); ++it)
+        x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
+      return x;
+    };
+    // A variable of one position opens only when no other would.
+    const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
+    // The positions so far, one per combination of the lanes above.
+    std::vector<IOpPtr> positions{nullptr};
+    std::vector<int> opened;
+    for (size_t q = 0; q < extents.size(); q++) {
+      const int coef = q < levels.size() ? levels[q].lanes * levels[q].stride : 1;
+      const int v = extents[q] > 1 || (trivial && q == 0) ? open(extents[q], coef) : -1;
+      if (v >= 0)
+        opened.push_back(v);
+      std::vector<IOpPtr> next;
+      for (const IOpPtr &above : positions)
+        for (int l = 0; l < (q ? levels[q - 1].lanes : 1); l++) {
+          IOpPtr x = above;
+          if (q)
+            x = x ? add_term(scale(x, levels[q - 1].lanes), iconst(l)) : iconst(l);
+          next.push_back(v < 0 ? x : position(x, v));
+        }
+      positions = std::move(next);
+    }
+    if (base)
+      for (IOpPtr &x : positions)
+        x = add_term(x, iconst(base));
+    std::vector<IndexContext> outputs;
+    for (int l = 0; l < lanes; l++) {
+      long long offset = 0;
+      int rest = l;
+      for (size_t q = levels.size(); q-- > 0; rest /= levels[q].lanes)
+        offset += static_cast<long long>(rest % levels[q].lanes) * levels[q].stride;
+      outputs.push_back({node->shape, add(first_lane, Index{{}, offset}), {}, {}, {}});
+    }
+    auto in_lane = [&](int l, const auto &work) {
+      swap_context(outputs[static_cast<size_t>(l)]);
+      work();
+      swap_context(outputs[static_cast<size_t>(l)]);
+    };
+
+    row_reductions.clear();
+    std::vector<IOpPtr> results(static_cast<size_t>(lanes));
+    in_lane(0, [&] {
+      if (is_row_kind(schedule.kind)) {
+        // Every read in a row group stays in its own row, so each reduction has
+        // one value for the whole element, including inside another reduction's
+        // loop. Dependency order defines each before any use. The CUDA renderer
+        // replaces this scalar form.
+        std::unordered_set<const IOp *> materialized;
+        for (const auto &entry : stage_global)
+          materialized.insert(entry.first);
+        const auto group = row_group(node, materialized);
+        for (const auto &reduce : group->reductions) {
+          enter(reduce->shape, broadcast_index(reduce->shape));
+          IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
+          leave();
+          row_reductions.emplace(reduce.get(), std::move(result));
+        }
       }
-    positions = std::move(next);
-  }
+      if (!plan.compute)
+        return;
+      switch (plan.compute->op) {
+      case Op::MATMUL:
+        break;
+      case Op::GATHER:
+        results[0] = emit_gather(plan.compute);
+        break;
+      case Op::SCATTER:
+      case Op::SCATTER_ADD:
+        results[0] = emit_scatter(plan.compute);
+        break;
+      case Op::REDUCE:
+        break;
+      default:
+        throw std::logic_error(op_to_str(plan.compute->op) + " id " +
+                               std::to_string(plan.compute->id) + " is not a compute node");
+      }
+    });
+    if (plan.compute && plan.compute->op == Op::MATMUL)
+      results = emit_matmul(plan.compute, outputs);
+    if (plan.compute && plan.compute->op == Op::REDUCE) {
+      std::vector<Index> bases(static_cast<size_t>(lanes));
+      for (int l = 0; l < lanes; l++)
+        in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });
+      results = emit_reduce(plan.compute, bases, nest.partials());
+    }
+    for (int l = 0; l < lanes; l++)
+      in_lane(l, [&] {
+        IOpPtr result = results[static_cast<size_t>(l)];
+        if (!plan.compute) {
+          result = emit_expr(node);
+        } else if (plan.compute != node) {
+          // Vector promotion changes matmul's coordinates, not the epilogue's.
+          dest_shape = node->shape;
+          coords.clear();
+          index_cache.clear();
+          expr_cache[plan.compute.get()] = result;
+          result = emit_expr(node);
+        }
+        auto store = emit(Op::STORE, Dtype::FLOAT);
+        store->src = {global, positions[static_cast<size_t>(l)], result};
+      });
+    for (auto v = opened.rbegin(); v != opened.rend(); ++v)
+      close_nest(*v);
+    return loops;
+  };
+  size_t begin = iops.size();
+  std::vector<IOpPtr> loops = emit_nest(unrolled, numel - nest.tail, 0);
   while (iops[begin] != loops[0])
     begin++;
-  std::vector<IndexContext> outputs;
-  for (int l = 0; l < lanes; l++) {
-    long long offset = 0;
-    int rest = l;
-    for (size_t q = levels.size(); q-- > 0; rest /= levels[q].lanes)
-      offset += static_cast<long long>(rest % levels[q].lanes) * levels[q].stride;
-    outputs.push_back({node->shape, add(first_lane, Index{{}, offset}), {}, {}, {}});
-  }
-  auto in_lane = [&](int l, const auto &work) {
-    swap_context(outputs[static_cast<size_t>(l)]);
-    work();
-    swap_context(outputs[static_cast<size_t>(l)]);
-  };
-
-  row_reductions.clear();
-  std::vector<IOpPtr> results(static_cast<size_t>(lanes));
-  in_lane(0, [&] {
-    if (is_row_kind(schedule.kind)) {
-      // Every read in a row group stays in its own row, so each reduction has
-      // one value for the whole element, including inside another reduction's
-      // loop. Dependency order defines each before any use. The CUDA renderer
-      // replaces this scalar form.
-      std::unordered_set<const IOp *> materialized;
-      for (const auto &entry : stage_global)
-        materialized.insert(entry.first);
-      const auto group = row_group(node, materialized);
-      for (const auto &reduce : group->reductions) {
-        enter(reduce->shape, broadcast_index(reduce->shape));
-        IOpPtr result = emit_reduce(reduce, {reduce_base(*reduce)}).front();
-        leave();
-        row_reductions.emplace(reduce.get(), std::move(result));
-      }
-    }
-    if (!plan.compute)
-      return;
-    switch (plan.compute->op) {
-    case Op::MATMUL:
-      break;
-    case Op::GATHER:
-      results[0] = emit_gather(plan.compute);
-      break;
-    case Op::SCATTER:
-    case Op::SCATTER_ADD:
-      results[0] = emit_scatter(plan.compute);
-      break;
-    case Op::REDUCE:
-      break;
-    default:
-      throw std::logic_error(op_to_str(plan.compute->op) + " id " +
-                             std::to_string(plan.compute->id) + " is not a compute node");
-    }
-  });
-  if (plan.compute && plan.compute->op == Op::MATMUL)
-    results = emit_matmul(plan.compute, outputs);
-  if (plan.compute && plan.compute->op == Op::REDUCE) {
-    std::vector<Index> bases(static_cast<size_t>(lanes));
-    for (int l = 0; l < lanes; l++)
-      in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });
-    results = emit_reduce(plan.compute, bases, nest.partials());
-  }
-  for (int l = 0; l < lanes; l++)
-    in_lane(l, [&] {
-      IOpPtr result = results[static_cast<size_t>(l)];
-      if (!plan.compute) {
-        result = emit_expr(node);
-      } else if (plan.compute != node) {
-        // Vector promotion changes matmul's coordinates, not the epilogue's.
-        dest_shape = node->shape;
-        coords.clear();
-        index_cache.clear();
-        expr_cache[plan.compute.get()] = result;
-        result = emit_expr(node);
-      }
-      auto store = emit(Op::STORE, Dtype::FLOAT);
-      store->src = {global, positions[static_cast<size_t>(l)], result};
-    });
-  for (auto v = opened.rbegin(); v != opened.rend(); ++v)
-    close_nest(*v);
-  finish_stage(std::move(loops), global, numel, numel / lanes, begin);
+  // The outputs past the last whole group: one iteration, a lane each.
+  std::vector<IOpPtr> tail;
+  if (nest.tail)
+    tail = emit_nest({{nest.tail, 1}}, nest.tail, numel - nest.tail);
+  finish_stage(std::move(loops), std::move(tail), global, numel, begin);
 }
 
 // Records the stage that iops[begin, end) holds. Its own destination, which a
 // CPU scatter reads back, is not one of the buffers it reads.
-void Linearizer::finish_stage(std::vector<IOpPtr> loops, const IOpPtr &global, int numel,
-                              int iterations, size_t begin) {
-  StageDescriptor stage{loops,          static_cast<size_t>(std::get<int>(global->arg)),
-                        static_cast<size_t>(numel), static_cast<size_t>(iterations),
+void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tail,
+                              const IOpPtr &global, int numel, size_t begin) {
+  auto trips = [](const std::vector<IOpPtr> &nest) {
+    size_t count = nest.empty() ? 0 : 1;
+    for (const IOpPtr &loop : nest)
+      count *= static_cast<size_t>(std::get<int>(loop->src[0]->arg));
+    return count;
+  };
+  StageDescriptor stage{loops,          tail, static_cast<size_t>(std::get<int>(global->arg)),
+                        static_cast<size_t>(numel), trips(loops) + trips(tail),
                         begin,          iops.size(), {}, {}};
   std::unordered_set<IOp *> dependencies;
   std::unordered_set<size_t> reads;

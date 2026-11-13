@@ -209,7 +209,7 @@ axes an earlier one added:
 | Transformation | Effect |
 |---|---|
 | `{TransformKind::Split, axis, n}` | Cuts a `Loop` axis in two: an inner axis of `n` positions and an outer one of the rest. On its own it changes nothing the stage computes; it gives a later transformation its axis. `n` divides the axis and is less than it. |
-| `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. |
+| `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. Applied to the untransformed axis over the whole output, as in `{Unroll, 0, n}` alone, `n` need not divide: the stage then runs whole groups of `n` lanes and one last iteration, its tail, with a lane for each output left over. |
 | `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partial sums, a power of two from 2 to 64. |
 
 These are the schedules the linearizer lowers from the nest, so the renderers
@@ -237,7 +237,8 @@ auto code = generate_c(generated.plan, generated.kernel_name);
   `WgslTreeReduction`); C, LLVM and WebGPU lower them on `Scalar` stages;
 - lanes or partial sums on a stage without a matmul or reduction, or with an
   empty output or domain;
-- partial sums on WebGPU, on a matmul, min or max, or together with lanes.
+- partial sums on WebGPU, on a matmul, min or max, or together with lanes;
+- a tail on WebGPU, where every invocation runs the same iteration.
 
 Lanes never change a result: each output still adds its own terms in the scalar
 order. A `Group` adds a sum's terms in another order, as CUDA and WebGPU tree
@@ -1019,7 +1020,8 @@ to 10.7 ms with LLVM, against 7.4 and 7.7 ms along output channels, though with
 16 threads and C they ran 0.65 ms against 0.87. A permuted view can make a plain
 lane part read strided memory, which the rule does not see either.
 
-A laned stage runs `numel / W` iterations, where `W` is its lane count. With
+A laned stage runs `numel / W` iterations, where `W` is its lane count, and
+one more when it has a [tail](#loop-transformations). With
 `S` the product of the output dims after the lane axis, iteration `p` writes lane
 `l` at `(p / S) * S * W + l * S + p % S`. Its loop nest runs `p` as two loop
 variables, below and above `S`, so every position is a sum of loop indices,
@@ -1264,8 +1266,8 @@ The method and every row are in
 
 A C kernel runs its stages in order, and a stage with enough work splits its
 iterations across threads ([API](api.md#cpu-threads)). An iteration writes one
-output, one per lane of a stage in [output lanes](#cpu-output-lanes), or one
-slice of a [CPU scatter](#cpu-scatters). Each range calls the
+output, one per lane of a stage in [output lanes](#cpu-output-lanes), the
+outputs a tail leaves over, or one slice of a [CPU scatter](#cpu-scatters). Each range calls the
 stage's generated function with its own `begin` and `end`. Plans, schedules
 and each output's arithmetic do not change, so every schedule keeps its bits.
 LLVM and assembly kernels run whole on the calling thread.

@@ -58,15 +58,16 @@ inline std::string stage_name(const std::string &kernel_name, size_t stage) {
 //   void stage_name(kernel_name, k)(float *buf0, ..., float *output,
 //                                   int begin, int end)
 // which runs iterations [begin, end) of the stage, for
-// 0 <= begin <= end <= iterations. Each iteration writes its own
-// n / iterations outputs: one, or one per lane of its Unroll axes. Calls on
+// 0 <= begin <= end <= iterations. Each iteration writes its own outputs: one,
+// or one per lane of its Unroll axes, with the outputs left over in a last
+// iteration when the lanes do not divide n (a loop nest's tail). Calls on
 // disjoint ranges of one stage may run concurrently. A stage reads earlier
 // stages' scratch, so every range of stage k must finish before stage k + 1
 // starts.
 struct CpuStage {
   // Estimated scalar instructions for the whole stage. Each instruction of one
-  // iteration counts once per trip of its enclosing inner loops, times
-  // iterations.
+  // iteration counts once per trip of its enclosing inner loops, times the
+  // iterations of its nest.
   double work;
   size_t iterations;
 };

@@ -19,7 +19,9 @@
 // make. With p the row-major position in the nest, one STORE writes p, and
 // lane l of W writes (p / S) * S * W + l * S + p % S, where S, lane 1's
 // position at p = 0, is a product of the innermost bounds. Each index is a
-// sum of loop indices times constants. A scratch buffer is read only by
+// sum of loop indices times constants. A stage may be two such nests in a
+// row: the first writes its destination from element 0 on and the second,
+// its tail, the elements that follow. A scratch buffer is read only by
 // stages after the one that writes it. With
 // Linearizer::buffer_specs empty (legacy IR) the program must be a single
 // elementwise loop whose accesses all use the loop index; every buffer is then

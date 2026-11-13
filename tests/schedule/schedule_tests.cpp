@@ -1062,6 +1062,10 @@ static void loop_nests() {
   check(block.axes == Axes{{A::Loop, 32, 3}, {A::Unroll, 8, 4}, {A::Unroll, 1, 8}, {A::Reduce, 1, 13}} &&
             block.lanes() == 32,
         "an unroll of a whole axis leaves no loop over it");
+  const auto ragged = nest(33, 13, {{T::Unroll, 0, 4}});
+  check(ragged.axes == Axes{{A::Loop, 4, 8}, {A::Unroll, 1, 4}, {A::Reduce, 1, 13}} &&
+            ragged.tail == 1 && ragged.lanes() == 4 && nest(32, 13, {{T::Unroll, 0, 4}}).tail == 0,
+        "lanes that do not divide the whole output leave a tail");
   const auto grouped = nest(96, 13, {{T::Group, 1, 8}});
   check(grouped.axes == Axes{{A::Loop, 1, 96}, {A::Reduce, 8, 2}, {A::Group, 1, 8}} &&
             grouped.partials() == 8 && grouped.lanes() == 1,
@@ -1301,7 +1305,15 @@ static void strict_tampering() {
     {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
     {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
     {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
-    {"lanes not dividing the axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 8}})},
+    {"more lanes than outputs", Op::REDUCE, transformed({{T::Unroll, 0, 8}}), transformed({{T::Unroll, 0, 24}})},
+    {"lanes not dividing an inner axis", Op::MATMUL, transformed({{T::Unroll, 0, 5}}),
+     transformed({{T::Split, 0, 13}, {T::Unroll, 1, 5}})},
+    {"lanes not dividing a split axis", Op::MATMUL, matmul_lanes4,
+     transformed({{T::Split, 0, 13}, {T::Unroll, 0, 5}})},
+    {"lanes above a tail", Op::REDUCE, transformed({{T::Unroll, 0, 5}}),
+     transformed({{T::Unroll, 0, 5}, {T::Unroll, 0, 2}})},
+    {"a split above a tail", Op::REDUCE, transformed({{T::Unroll, 0, 5}}),
+     transformed({{T::Unroll, 0, 5}, {T::Split, 0, 2}})},
     {"lanes along the reduce axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 1, 13}})},
     {"lanes along an unrolled axis", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 4}, {T::Unroll, 1, 2}})},
     {"lanes past the nest", Op::REDUCE, lanes4, transformed({{T::Unroll, 2, 4}})},
@@ -1864,6 +1876,49 @@ static void native_transformations(const JitOptions &cc, const JitOptions &clang
       cases.push_back({"max along two axes", (max)(input(x) * input(w), {1}),
                        host_reduce(host_binary('*', x, w), ReduceKind::Max, {1}, false), Op::REDUCE,
                        wgsl_block_schedule(2, 4, 0, 1)});
+    }
+    // Lanes that do not divide the output: whole groups, then a last
+    // iteration of the outputs left over. The larger matmul's 4095 outputs
+    // split across threads, which must agree with one thread.
+    struct Tail { const char *name; TensorPtr out; HostTensor want; int lanes; };
+    std::vector<Tail> tails;
+    {
+      const auto a = host({7, 5}), b = host({5, 9}), bias = host({9});
+      for (int lanes : {2, 4, 8, 62})
+        tails.push_back({"matmul with a bias", matmul(input(a), input(b)) + input(bias),
+                         host_binary('+', host_matmul(a, b), bias), lanes});
+      const auto x = host({7, 6, 1}), w = host({1, 6, 9});
+      tails.push_back({"sum of a product", sum(input(x) * input(w), {1}),
+                       host_reduce(host_binary('*', x, w), ReduceKind::Sum, {1}, false), 4});
+      tails.push_back({"min of a product", (min)(input(x) * input(w), {1}),
+                       host_reduce(host_binary('*', x, w), ReduceKind::Min, {1}, false), 8});
+      const auto p = host({65, 33}), q = host({33, 63});
+      tails.push_back({"matmul across threads", matmul(input(p), input(q)), host_matmul(p, q), 8});
+    }
+    for (const auto &c : tails) {
+      GenerateOptions fused{backend}; // Default fuses the bias into the matmul's stage
+      auto generated = generate(c.out, fused);
+      const std::string name = std::string(c.name) + " in " + std::to_string(c.lanes) + " lanes and a tail";
+      check(generated.plan.stages.size() == 1, name + " is one stage");
+      StagePlan &stage = generated.plan.stages[0];
+      stage.schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, c.lanes}}};
+      const size_t outputs = c.want.values.size();
+      check(loop_nest(stage).tail == static_cast<int>(outputs % c.lanes) && outputs % c.lanes != 0 &&
+                !reassociates(stage),
+            name + " has a tail and keeps the scalar order");
+      render_test_plan(generated);
+      if (backend == genType::C)
+        check(generated.cpu_stages.at(0).iterations == outputs / c.lanes + 1,
+              name + " runs one iteration per group and one for the tail");
+      auto kernel = JitKernel::compile(std::move(generated), options);
+      ++runs;
+      const unsigned threads = cpu_threads();
+      set_cpu_threads(1);
+      const auto got = run_poisoned(kernel, name);
+      equal_bits(got, c.want.values, name + " matches the host reference");
+      set_cpu_threads(8);
+      equal_bits(run_poisoned(kernel, name + " on eight threads"), got, name + " on eight threads");
+      set_cpu_threads(threads);
     }
     for (const auto &c : cases) {
       auto generated = generate(c.out, baseline);

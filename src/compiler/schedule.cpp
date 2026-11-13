@@ -1411,9 +1411,13 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const bool cpu = backend == genType::C || backend == genType::LLVM;
     if (!cpu && backend != genType::WGSL)
       throw std::invalid_argument("loop transformations need the C, LLVM or WGSL backend");
+    const LoopNest nest = loop_nest(stage);
     // WGSL sums across a workgroup instead (WgslTreeReduction).
-    if (loop_nest(stage).partials() > 1 && !cpu)
+    if (nest.partials() > 1 && !cpu)
       throw std::invalid_argument("partial sums need the C or LLVM backend");
+    // Every WGSL invocation runs the same iteration of one nest.
+    if (nest.tail && !cpu)
+      throw std::invalid_argument("lanes that do not divide the output need the C or LLVM backend");
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
