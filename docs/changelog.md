@@ -13,7 +13,137 @@ the public API. Links in parentheses point to the pull requests.
 ???+ release "<version> - <date>" block above the previous one, so it starts open.
 Then change the previous block's ???+ to ???, so it starts collapsed. -->
 
-???+ release "0.3.0 - 2026-11-10"
+???+ release "0.4.0 - 2026-11-13"
+
+    ### Breaking changes
+
+    - `ScheduleMode::Default` is the default of `GenerateOptions`,
+      `GraphCompileOptions` and `plan_stages`, so programs get the optimized plans
+      without asking. Set `schedule = ScheduleMode::Baseline` for the 0.3.0 plans.
+      ([#121](https://github.com/KrispWaffle/intellect/pull/121))
+    - `ScheduleMode::Fast` is removed. `Default` reorders sums and means on CUDA, as it
+      already did on C, LLVM and WebGPU: they may round differently from `Baseline`,
+      everything else matches it bit for bit, and repeated calls agree bit for bit.
+      `Baseline` is the only mode that keeps every bit. A long sum, or one whose terms
+      cancel, can differ visibly: one sum of 1,048,575 terms differed by about 1,400
+      ulps. ([#139](https://github.com/KrispWaffle/intellect/pull/139))
+    - A stage's schedule is a list of loop transformations, `StageSchedule::transforms`.
+      `ScheduleKind` keeps `Scalar`, `CudaTreeRow`, `CpuScatter` and `CudaScatter`. The
+      kinds `CudaMatmul`, `CpuOutputBlock`, `CudaReduction`, `CudaTreeReduction`,
+      `CudaRow`, `WgslTreeReduction`, `CpuSplitSum` and `CpuOutputLanes` are gone, with
+      `StageSchedule`'s tile, `output_block`, `reduction_blocks` and `lane_axis` fields
+      and the operand fields of `KernelLaunch`. Write an explicit plan with
+      `unroll_flat`, `unroll_axis`, `group_sum`, `shared_tile`, `reduction_tile` or
+      `tree_reduction_schedule`. ([#123](https://github.com/KrispWaffle/intellect/pull/123), [#133](https://github.com/KrispWaffle/intellect/pull/133), [#135](https://github.com/KrispWaffle/intellect/pull/135), [#139](https://github.com/KrispWaffle/intellect/pull/139), [#140](https://github.com/KrispWaffle/intellect/pull/140), [#142](https://github.com/KrispWaffle/intellect/pull/142))
+    - `cuda_bench --schedule` no longer takes `scalar32-reduction` or
+      `staged32-reduction`, and its `config.json` is schema 6. ([#139](https://github.com/KrispWaffle/intellect/pull/139), [#142](https://github.com/KrispWaffle/intellect/pull/142))
+    - `nn::dropout` takes its seeds from `default_generator()`, so masks differ from
+      0.3.0 for the same `manual_seed`. ([#132](https://github.com/KrispWaffle/intellect/pull/132))
+    - Examples live in topic folders (`basics/`, `codegen/`, `training/`, `webgpu/`,
+      `benchmarks/`) and run through the CLI, as in
+      `intellect examples/basics/simple.cpp`. Only the benchmark workers are still
+      CMake targets, and `examples/gpt2.cpp` is removed. ([#118](https://github.com/KrispWaffle/intellect/pull/118))
+
+    ### Added
+
+    - **Loop transformations:** a stage runs a nest of typed axes, which
+      `loop_nest(stage)` returns, and its schedule records the transformations applied
+      to it: `Split`, `Unroll`, `Group`, `Local`, `Share` and `Pad`. One lowering turns
+      the nest into code for C, LLVM, CUDA and WebGPU, and a plan prints its schedule
+      as `schedule=split(0,64)+unroll(0,8)`. They replace the handwritten CPU block,
+      CUDA tile and CUDA reduction kernels. ([#123](https://github.com/KrispWaffle/intellect/pull/123), [#128](https://github.com/KrispWaffle/intellect/pull/128), [#134](https://github.com/KrispWaffle/intellect/pull/134), [#135](https://github.com/KrispWaffle/intellect/pull/135), [#136](https://github.com/KrispWaffle/intellect/pull/136), [#140](https://github.com/KrispWaffle/intellect/pull/140),
+      [#142](https://github.com/KrispWaffle/intellect/pull/142))
+    - **The default recipe:** `default_recipe` in `src/compiler/recipe.cpp` picks every
+      transformation `Default` applies, as an ordered list of rules with each threshold
+      beside the measurement that set it. ([#141](https://github.com/KrispWaffle/intellect/pull/141))
+    - **Schedule search:** `search_schedule` measures a kernel's plan against other
+      schedules on C, LLVM and CUDA and returns the fastest it found, within a time
+      budget and with a cache on disk. It moves one transformation at a time, so it
+      reaches plans no rule names. A `Baseline` kernel keeps every bit, and a `Default`
+      kernel may come back with its sums reordered within a rounding bound. ([#122](https://github.com/KrispWaffle/intellect/pull/122),
+      [#143](https://github.com/KrispWaffle/intellect/pull/143))
+    - **WebGPU:** `FunctionOptions::resident` works on a WebGPU device, where a `jit()`
+      function runs as one program and keeps its state on the GPU ([#129](https://github.com/KrispWaffle/intellect/pull/129)).
+      `export_webgpu` takes state, so an exported page keeps it on the GPU too ([#131](https://github.com/KrispWaffle/intellect/pull/131)).
+      `examples/webgpu/smollm_chat.cpp` chats with SmolLM2-Instruct in the terminal and
+      the browser ([732c82d](https://github.com/KrispWaffle/intellect/commit/732c82d)) and decodes with a key and value cache ([#130](https://github.com/KrispWaffle/intellect/pull/130)).
+    - **Checkpoints:** `nn::Generator` and `nn::Batches` have `state_dict()` and
+      `load_state_dict()`. Saved with the model and optimizer, they let a resumed run
+      continue its dropout masks and shuffles bit for bit. ([#132](https://github.com/KrispWaffle/intellect/pull/132))
+    - **Examples:** an e-means training example under `examples/training/`. ([#118](https://github.com/KrispWaffle/intellect/pull/118))
+
+    ### Changed
+
+    - The CPU JIT compiles C with `-fno-math-errno`. Under clang, `pow(x, 0.5f)` then
+      compiles to a square root: it is 1 ulp from glibc's `powf` on some inputs and
+      gives `+NaN` where `powf` gave `-NaN`. Every JIT cache key changes. ([#117](https://github.com/KrispWaffle/intellect/pull/117))
+    - C and LLVM matmuls follow one rule in place of the per-backend tables: lanes
+      along a row wherever 8 divides N, else 4 lanes from K = 32. A 2D CUDA matmul
+      tiles from `M * N * K` of 2^24, as a batched one does. ([#141](https://github.com/KrispWaffle/intellect/pull/141))
+    - A `JitKernel` holds its scratch buffers from `compile` until it is destroyed,
+      instead of only during a run. ([#125](https://github.com/KrispWaffle/intellect/pull/125))
+    - WebGPU plans store an elementwise value that a reduction reads more than once per
+      element; a Stable Diffusion step's scratch grows from 3.42 to 3.46 GB. ([#119](https://github.com/KrispWaffle/intellect/pull/119))
+
+    ### Performance
+
+    - Scatters and gather's table gradient no longer compare every id with every table
+      element. An embedding gradient at `[8000, 64]` with 1024 ids went from 224.1 to
+      0.088 ms in C, and at `[50257, 768]` from 118.3 to 0.419 ms on CUDA. ([#115](https://github.com/KrispWaffle/intellect/pull/115))
+    - C and LLVM run batched and broadcast matmuls in output blocks: a
+      `[1,1024,1024]` matmul went from 2388-2751 to 312-317 ms in C on one thread,
+      and attention's `[12,512,64] x [12,64,512]` from 332 to 23-24 ms in LLVM. ([#116](https://github.com/KrispWaffle/intellect/pull/116))
+    - With `-fno-math-errno` clang vectorizes loops that call `sqrt`:
+      `m / (sqrt(v) + 1e-8)` over 2^20 elements went from 1.325 to 0.335 ms. GCC
+      gains nothing measurable. ([#117](https://github.com/KrispWaffle/intellect/pull/117))
+    - WebGPU computes matmuls and convolutions in output blocks of up to 8 by 4: a
+      Stable Diffusion step went from 1.31 to 0.30 s and the VAE decode from 2.04 to
+      0.37 s. ([#119](https://github.com/KrispWaffle/intellect/pull/119))
+    - `JitKernel::run_into` allocates nothing per call: `a * b + c` on 16 elements went
+      from 257 to 41 ns, and a `[4096, 4096]` softmax from 65.6 to 47.2 ms. ([#125](https://github.com/KrispWaffle/intellect/pull/125))
+    - After the first reply, the key and value cache takes SmolLM2-1.7B from 3.1-3.3
+      to 24-50 tokens/s per reply ([#130](https://github.com/KrispWaffle/intellect/pull/130)), and the SmolLM2-360M browser page from about 12 to
+      52-103 ([#131](https://github.com/KrispWaffle/intellect/pull/131)).
+    - CUDA `Default` folds sums and means as trees: one sum of 262,144 terms went from
+      617 to 2.15 us, and 1,024 sums of 1,024 terms from 17.29 to 2.47 us. ([#139](https://github.com/KrispWaffle/intellect/pull/139))
+    - CPU lanes replace the block kernels at a median 0.22 of their time on C and 0.63
+      on LLVM ([#133](https://github.com/KrispWaffle/intellect/pull/133)). CUDA convolutions and other strided sums of products take
+      output blocks, in 0.13 to 0.93 of the scalar stage's time ([#134](https://github.com/KrispWaffle/intellect/pull/134)).
+    - The CUDA matmul tile written as transformations takes a median 0.85 of the
+      handwritten 64x64 tile's time where `Default` picks it, and no shape is slower
+      ([#137](https://github.com/KrispWaffle/intellect/pull/137), [#138](https://github.com/KrispWaffle/intellect/pull/138), [#140](https://github.com/KrispWaffle/intellect/pull/140)). The reduction tile takes 65,536 sums of 64 terms from 12.0
+      to 7.7 us ([#142](https://github.com/KrispWaffle/intellect/pull/142)).
+    - The CPU matmul rule is never slower than the tables it replaces on 440 measured
+      shapes and faster on 151. ([#141](https://github.com/KrispWaffle/intellect/pull/141))
+    - A search from a C `Baseline` 512^3 matmul finds a plan that runs in 8.2 ms
+      instead of 204.5. ([#143](https://github.com/KrispWaffle/intellect/pull/143))
+
+    ### Fixed
+
+    - On CUDA, a reduction that fused a random draw (`stateless_uniform`,
+      `nn::dropout`) could compile into an endless loop under NVRTC 13.3. Every mode
+      stores the draw first. ([#113](https://github.com/KrispWaffle/intellect/pull/113))
+    - `jit()` threw `program partition did not produce one ordinary stage` when one
+      output was a constant and another gathered or scattered from a broadcast of an
+      equal constant, as gradients with an unused parameter do. ([#114](https://github.com/KrispWaffle/intellect/pull/114))
+    - A pointer from `kernels()` dangled after a call with new input shapes added a
+      plan. It now stays valid while its plan is cached, as pointers from
+      `cuda_graphs()` and `cuda_timings()` do. ([#126](https://github.com/KrispWaffle/intellect/pull/126))
+    - CPU JIT compiles and `intellect file.cpp` failed in a host that ignores SIGCHLD
+      or reaps every child. The compiler also inherits only the standard descriptors
+      on glibc 2.34 and later. ([#127](https://github.com/KrispWaffle/intellect/pull/127))
+    - A run resumed from a checkpoint replayed the dropout masks and shuffles of its
+      first steps. ([#132](https://github.com/KrispWaffle/intellect/pull/132))
+    - VIZ labelled WGSL source as CUDA and highlighted it as C. ([#120](https://github.com/KrispWaffle/intellect/pull/120))
+
+    ### Testing and CI
+
+    - `example.cpu_schedule_bench.corpus` checks the CPU benchmark's inventory against
+      a real capture; nothing ran that check before, and the inventory had drifted by
+      72 rows. ([#124](https://github.com/KrispWaffle/intellect/pull/124))
+    - Example tests run each source through the CLI, as a user does. ([#118](https://github.com/KrispWaffle/intellect/pull/118))
+
+??? release "0.3.0 - 2026-11-10"
 
     ### Breaking changes
 
