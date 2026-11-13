@@ -24,6 +24,10 @@ struct StageReduction {
   IOpPtr loop, acc, update;
 };
 
+// Without cuFuncSetAttribute a CUDA block gets at most 48 KiB of dynamic
+// shared memory, which bounds a stage's DEFINE_SHARED arrays.
+inline constexpr size_t max_shared_floats = 48 * 1024 / sizeof(float);
+
 struct StageDescriptor {
   // The stage's LOOP nest, outermost first, over iterations: the Loop axes
   // of its loop nest. Its innermost body holds one STORE per lane,
@@ -50,6 +54,19 @@ struct StageDescriptor {
   // Absent when the stage has no accumulator, several, or other loops inside
   // its nest than the one that updates it.
   std::optional<StageReduction> reduction;
+  // A stage whose nest has Local axes is the program of one thread of a GPU
+  // block. The last `local` entries of loops are those axes: the digits of
+  // the thread's index in its block, the first of them the highest, while
+  // the loops before them are the digits of the block's index. The threads of
+  // a block share the iterations of each loop in `dealt`: of T threads,
+  // thread t runs iterations t, t + T, t + 2T, ..., as a thread's own
+  // instructions do with what the threads share otherwise. The stage's DEFINE_SHARED
+  // arrays hold shared_floats floats in all, and each loop in shared_steps
+  // runs the steps of one shared chunk, reading its terms from them.
+  size_t local = 0;
+  std::vector<IOpPtr> dealt;
+  std::vector<IOpPtr> shared_steps;
+  size_t shared_floats = 0;
 };
 
 class Linearizer {
@@ -191,7 +208,19 @@ private:
   Index reduce_base(const IOp &node);
   std::vector<IOpPtr> emit_reduce(const IOpPtr &node, const std::vector<Index> &bases,
                                   int partials = 1);
-  std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes);
+  std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
+                                  int share = 0);
+  // While a stage with Local axes is emitted: their loop variables, the
+  // thread's index in its block (the Local digits, the first the highest)
+  // and the block's thread count, the loops its threads deal among
+  // themselves, and its shared floats so far.
+  std::unordered_set<int> block_vars;
+  Index block_thread;
+  long long block_threads = 0;
+  // Above this many copies of a tile per thread, its threads loop.
+  static constexpr long long max_thread_copies = 64;
+  std::vector<IOpPtr> stage_dealt, stage_shared_steps;
+  size_t stage_shared = 0;
   IOpPtr emit_gather(const IOpPtr &node);
   IOpPtr emit_scatter(const IOpPtr &node);
   bool stored(const IOpPtr &node) const;

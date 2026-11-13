@@ -1347,6 +1347,8 @@ static std::optional<size_t> value_arity(Op op) {
   case Op::IREM:
   case Op::READ_ACC:
   case Op::WRITE_ACC:
+  case Op::DEFINE_SHARED:
+  case Op::BARRIER:
   case Op::RESHAPE:
   case Op::PERMUTE:
   case Op::EXPAND:
@@ -2363,6 +2365,25 @@ static void test_cpu_scatter() {
      }},
     {"a rewrite at the values' index, which spans other slices", [](Linearizer &l) {
        find_op(l, Op::STORE, 1)->src[1] = find_op(l, Op::LOAD, 3)->src[1];
+     }},
+    // Copy position t of slice o to 3 * t + o: every element is still
+    // written once, but an iteration's rows are no longer in its own slice.
+    {"a copy that interleaves the slices", [](Linearizer &l) {
+       auto make = [](Op op, std::vector<IOpPtr> src) {
+         auto u = std::make_shared<IOp>();
+         u->op = op;
+         u->dtype = Dtype::INT;
+         u->src = std::move(src);
+         return u;
+       };
+       auto three = make(Op::CONST, {});
+       three->arg = 3;
+       auto scaled = make(Op::IMUL, {find_op(l, Op::LOOP, 1), three});
+       auto at = make(Op::IADD, {scaled, find_op(l, Op::LOOP)});
+       auto copy = find_op(l, Op::STORE);
+       l.iops.insert(std::find(l.iops.begin(), l.iops.end(), copy), {three, scaled, at});
+       copy->src[1] = at;
+       renumber(l);
      }},
   };
   for (const auto &[name, mutate] : mutations) {

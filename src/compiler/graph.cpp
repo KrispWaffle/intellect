@@ -34,6 +34,10 @@ std::string op_to_str(Op op) {
     return "ENDLOOP";
   case Op::DEFINE_ACC:
     return "DEFINE_ACC";
+  case Op::DEFINE_SHARED:
+    return "DEFINE_SHARED";
+  case Op::BARRIER:
+    return "BARRIER";
   case Op::REDUCE:
     return "REDUCE";
   case Op::MATMUL:

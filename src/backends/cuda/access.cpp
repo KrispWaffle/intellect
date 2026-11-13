@@ -158,6 +158,26 @@ bool validate_metadata(const GeneratedKernel &k) {
           (static_cast<uint64_t>(l.output_numel) + outputs - 1) / outputs *
                   static_cast<uint64_t>(tree.blocks) != l.grid_x)
         reject("invalid grouped reduction schedule or grid");
+    } else if (s.kind == ScheduleKind::Scalar && block_local(s)) {
+      // The blocks and their threads follow the stage's nest, so the plan is required.
+      if (!has_plan)
+        reject("a block-local stage requires its stage plan");
+      uint64_t threads = 1, blocks = 1;
+      bool shares = false;
+      try {
+        const LoopNest nest = loop_nest(*planned[i]);
+        threads = static_cast<uint64_t>(nest.threads());
+        shares = nest.shared_steps() != 0;
+        for (const Axis &axis : nest.axes)
+          if (axis.kind == AxisKind::Loop)
+            blocks *= static_cast<uint64_t>(axis.extent);
+      } catch (const std::invalid_argument &) {
+        reject("invalid block-local schedule");
+      }
+      if (s.tile_m || s.tile_n || s.tile_k || l.lhs_buffer || l.rhs_buffer || l.block_x != threads ||
+          l.grid_x != blocks || l.shared_bytes % sizeof(float) || l.shared_bytes > 48 * 1024u ||
+          (!shares && l.shared_bytes))
+        reject("invalid block-local schedule or grid");
     } else if (s.kind == ScheduleKind::Scalar) {
       // One thread per iteration, each writing an output per lane.
       uint64_t lanes = 1;

@@ -194,6 +194,38 @@ static void verification() {
       rejects([&] { prepare_cuda_access(bad,true); }, "launch with " + transforms_text(transforms));
     }
   }
+  {
+    // A block-local stage's blocks, threads and shared memory follow its nest.
+    GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
+    auto tile = generate(matmul(tensor({64,40},std::vector<float>(2560,1.0f)),
+                                tensor({40,128},std::vector<float>(5120,1.0f))),o);
+    tile.plan.stages.at(0).schedule = shared_tile(tile.plan.stages[0],4);
+    render_test_plan(tile);
+    check(tile.launches.at(0).grid_x == 2 && tile.launches[0].block_x == 256 &&
+          tile.launches[0].shared_bytes == 8192 && prepare_cuda_access(tile,true)->verified_access(),
+          "a shared tile launch");
+    using Mutation = std::function<void(GeneratedKernel &)>;
+    const std::pair<const char *, Mutation> tampers[] = {
+      {"no plan", [](auto &g) { g.plan = {}; }},
+      {"128 threads", [](auto &g) { g.launches[0].block_x = 128; }},
+      {"a block more", [](auto &g) { ++g.launches[0].grid_x; }},
+      {"shared bytes off a float", [](auto &g) { g.launches[0].shared_bytes += 2; }},
+      {"shared bytes above 48 KiB", [](auto &g) { g.launches[0].shared_bytes = 64 * 1024; }},
+      {"an operand buffer", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
+      {"a tile field", [](auto &g) { g.launches[0].schedule.tile_k = g.plan.stages[0].schedule.tile_k = 16; }},
+    };
+    for (const auto &[name, mutate] : tampers) {
+      auto bad = tile; mutate(bad);
+      rejects([&] { prepare_cuda_access(bad,true); }, std::string("shared tile launch with ") + name);
+    }
+    auto local = tile;
+    local.plan.stages[0].schedule.transforms = {{TransformKind::Local,0,256}};
+    render_test_plan(local);
+    check(local.launches.at(0).shared_bytes == 0 && prepare_cuda_access(local,true)->verified_access(),
+          "a block-local launch without shared tiles");
+    local.launches[0].shared_bytes = 4;
+    rejects([&] { prepare_cuda_access(local,true); }, "shared bytes without a shared chunk");
+  }
   auto zero = generate(tensor({0},{}),{genType::CUDA});
   auto z = prepare_cuda_access(zero,true);
   check(z->verified_access() && z->logical_bytes() == 0 && z->physical_bytes() == 0 &&

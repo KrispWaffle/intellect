@@ -399,6 +399,9 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
       break;
     }
 
+    case Op::DEFINE_SHARED:
+    case Op::BARRIER:
+      throw std::invalid_argument("x86: " + op_to_str(u->op) + " belongs to a stage of GPU blocks");
     case Op::BUFFER:
     case Op::ARRAY:
     case Op::REDUCE:

@@ -677,6 +677,18 @@ Tests compare non-NaN results bit for bit and accept any NaN against NaN.
 Constant-division tests use raw-bit equality against runtime division on the
 same GPU, with optimization on and off under all three schedule modes.
 
+## Blocks and shared memory from transformations
+
+A stage whose schedule has `Local` transformations launches the blocks its
+nest describes: one block per iteration of its `Loop` axes, of one thread per
+iteration of its `Local` axes, up to 1024. A `Share` transformation on such a
+matmul stage copies each chunk's operand tiles into dynamic shared memory,
+at most 48 KiB a block, between `__syncthreads()` barriers.
+`shared_tile(stage, lanes)` writes the 16x16 tile and the register tiles this
+way; [performance](performance.md#blocks-and-shared-tiles) has the model and
+the measurements against the handwritten tiles. The runtime requires the plan
+and checks the launch against the stage's nest.
+
 ## Tree reductions
 
 A reduction whose schedule has

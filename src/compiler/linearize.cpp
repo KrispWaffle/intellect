@@ -740,7 +740,15 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
 // Output elements of a MATMUL, one per lane context, inside the outer loop
 // over its result. One K loop serves them all: each starts from +0 and adds
 // a*b for k ascending, with separate multiply and add.
-std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes) {
+// With share steps to a chunk (see AxisKind::Shared), K runs in chunks. For
+// each operand, the elements a block reads in a chunk are a tile: its
+// coordinates are the block's Local digits and lanes that the operand's index
+// depends on, and the chunk's step, ordered by falling stride in the operand,
+// so the tile's neighbors are the operand's. Before a chunk, a loop the
+// block's threads deal among themselves copies each tile into a DEFINE_SHARED
+// array, and after a BARRIER the chunk's steps read their terms there.
+std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
+                                            int share) {
   auto lhs = matmul_operand(buffer_specs, node->src[0]);
   auto rhs = matmul_operand(buffer_specs, node->src[1]);
   // NumPy promotion: vector lhs is [1,K], vector rhs is [K,1]. The added axis
@@ -797,16 +805,187 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   std::vector<IOpPtr> accs;
   for (size_t l = 0; l < lanes.size(); l++)
     accs.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
-  const int r = open_nest(k);
-  const Index step = digit(r, 1, k);
-  for (size_t l = 0; l < lanes.size(); l++) {
-    IOpPtr x = read(lhs.source, lower(add(bases_a[l], times(step, lhs.strides[ra - 1]))));
-    IOpPtr y = read(rhs.source, lower(add(bases_b[l], times(step, rhs.strides[rb - 2]))));
-    auto product = emit(Op::MUL, Dtype::FLOAT);
-    product->src = {x, y};
-    accumulate(Op::ADD, accs[l], product);
+  const long long a_step = lhs.strides[ra - 1], b_step = rhs.strides[rb - 2];
+  if (!share) {
+    const int r = open_nest(k);
+    const Index step = digit(r, 1, k);
+    for (size_t l = 0; l < lanes.size(); l++) {
+      IOpPtr x = read(lhs.source, lower(add(bases_a[l], times(step, a_step))));
+      IOpPtr y = read(rhs.source, lower(add(bases_b[l], times(step, b_step))));
+      auto product = emit(Op::MUL, Dtype::FLOAT);
+      product->src = {x, y};
+      accumulate(Op::ADD, accs[l], product);
+    }
+    close_nest(r);
+    for (auto &acc : accs)
+      acc = read_acc(acc);
+    return accs;
   }
-  close_nest(r);
+
+  // One coordinate of a tile: a Local digit of the block (var), the lanes
+  // (lane_var) or the chunk's step (step_var). The operand moves by coef
+  // elements per unit of it.
+  constexpr int lane_var = -1, step_var = -2;
+  struct Coordinate {
+    long long coef;
+    int extent, var, stride;
+  };
+  struct Tile {
+    IOpPtr shared;
+    Index invariant;               // what neither the block nor the chunk changes
+    std::vector<Coordinate> layout; // outermost first
+    std::vector<int> lane;          // each lane's value of the lane coordinate
+  };
+  auto tile_of = [&](const std::vector<Index> &bases, long long step_coef) {
+    Tile tile;
+    std::vector<long long> offsets;
+    for (const Index &base : bases) {
+      offsets.push_back(base.offset);
+      const auto &a = base.terms, &b = bases[0].terms;
+      if (a.size() != b.size() ||
+          !std::equal(a.begin(), a.end(), b.begin(), [](const Term &x, const Term &y) {
+            return x.coef == y.coef && x.var == y.var && x.stride == y.stride && x.extent == y.extent;
+          }))
+        throw std::invalid_argument("shared matmul lanes must read one operand tile");
+    }
+    std::vector<long long> distinct = offsets;
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    const long long spacing = distinct.size() > 1 ? distinct[1] - distinct[0] : 0;
+    for (size_t u = 0; u < distinct.size(); u++)
+      if (distinct[u] != distinct[0] + static_cast<long long>(u) * spacing)
+        throw std::invalid_argument("shared matmul lanes must step an operand evenly");
+    for (long long offset : offsets)
+      tile.lane.push_back(spacing ? static_cast<int>((offset - distinct[0]) / spacing) : 0);
+    tile.invariant.offset = distinct[0];
+    for (const Term &term : bases[0].terms) {
+      // A digit the index algebra could not fold, as when a block's rows
+      // cross from one matrix of a batch into the next, may change inside
+      // the block without being one of its coordinates.
+      if (vars[static_cast<size_t>(term.var)].ordinal < 0)
+        throw std::invalid_argument(
+            "a shared matmul's blocks must divide the operand axes they run along");
+      if (block_vars.count(term.var))
+        tile.layout.push_back({term.coef, term.extent, term.var, term.stride});
+      else
+        tile.invariant.terms.push_back(term);
+    }
+    if (distinct.size() > 1)
+      tile.layout.push_back({spacing, static_cast<int>(distinct.size()), lane_var, 0});
+    tile.layout.push_back({step_coef, share, step_var, 0});
+    std::stable_sort(tile.layout.begin(), tile.layout.end(),
+                     [](const Coordinate &x, const Coordinate &y) { return x.coef > y.coef; });
+    long long size = 1;
+    for (const Coordinate &c : tile.layout)
+      size *= c.extent;
+    if (size > std::numeric_limits<int>::max())
+      throw std::invalid_argument("shared matmul tile exceeds the int index range");
+    tile.shared = emit(Op::DEFINE_SHARED, Dtype::FLOAT, static_cast<int>(size));
+    stage_shared += static_cast<size_t>(size);
+    return tile;
+  };
+  // An operand that is a constant has nothing to copy.
+  auto stored = [&](const IOpPtr &source) {
+    return (source->op == Op::ARRAY ? cache : stage_global).count(source.get()) != 0;
+  };
+  std::optional<Tile> tile_a, tile_b;
+  if (stored(lhs.source))
+    tile_a = tile_of(bases_a, a_step);
+  if (stored(rhs.source))
+    tile_b = tile_of(bases_b, b_step);
+  // Copies the tile of the `steps` steps from first_step on, the step's
+  // coordinate cut to `steps`. The block's T threads deal its elements among
+  // themselves, thread t taking elements t, t + T, ...: when T divides their
+  // count, as the thread's own few copies, else as a dealt loop. A 64x64
+  // register tile at 1024^3 took 0.228 ms with its own copies against
+  // 0.252 ms dealt in a loop
+  // (benchmarks/2026-11-12-cuda-shared-tiles/ablation.csv).
+  auto fill = [&](const Tile &tile, const IOpPtr &source, const Index &first_step,
+                  long long step_coef, int steps) {
+    long long count = 1, whole = 1;
+    for (const Coordinate &c : tile.layout) {
+      count *= c.var == step_var ? steps : c.extent;
+      whole *= c.extent;
+    }
+    // Copies element `element`, an index below count.
+    auto copy = [&](const Index &element) {
+      Index from = add(tile.invariant, times(first_step, step_coef)), to;
+      long long compact = 1, stride = 1;
+      for (auto c = tile.layout.rbegin(); c != tile.layout.rend(); ++c) {
+        const int extent = c->var == step_var ? steps : c->extent;
+        const Index value = mod(div(element, compact), extent);
+        from = add(from, times(value, c->coef));
+        to = add(to, times(value, stride));
+        compact *= extent;
+        stride *= c->extent;
+      }
+      if (count == whole)
+        to = element;
+      const IOpPtr at = lower(to), value = read(source, lower(from));
+      auto store = emit(Op::STORE, Dtype::FLOAT);
+      store->src = {tile.shared, at, value};
+    };
+    if (count % block_threads == 0 && count / block_threads <= max_thread_copies) {
+      for (long long first = 0; first < count; first += block_threads)
+        copy(add(block_thread, Index{{}, first}));
+      return;
+    }
+    const int f = open_nest(static_cast<int>(count));
+    stage_dealt.push_back(vars[static_cast<size_t>(f)].nest[0]);
+    copy(digit(f, 1, static_cast<int>(count)));
+    close_nest(f);
+  };
+  auto chunk = [&](const Index &first_step, int steps) {
+    if (tile_a)
+      fill(*tile_a, lhs.source, first_step, a_step, steps);
+    if (tile_b)
+      fill(*tile_b, rhs.source, first_step, b_step, steps);
+    emit(Op::BARRIER, Dtype::FLOAT);
+    const int p = open_nest(steps);
+    stage_shared_steps.push_back(vars[static_cast<size_t>(p)].nest[0]);
+    const Index step = digit(p, 1, steps);
+    // Lanes that read one element of a tile share its LOAD.
+    std::map<int, IOpPtr> loaded_a, loaded_b;
+    auto term = [&](const std::optional<Tile> &tile, std::map<int, IOpPtr> &loaded,
+                    const IOpPtr &source, const Index &base, long long step_coef, size_t l) {
+      if (!tile)
+        return read(source, lower(add(base, times(add(first_step, step), step_coef))));
+      IOpPtr &load = loaded[tile->lane[l]];
+      if (load)
+        return load;
+      Index at;
+      long long stride = 1;
+      for (auto c = tile->layout.rbegin(); c != tile->layout.rend(); ++c) {
+        const Index value = c->var == lane_var   ? Index{{}, tile->lane[l]}
+                            : c->var == step_var ? step
+                                                 : digit(c->var, c->stride, c->extent);
+        at = add(at, times(value, stride));
+        stride *= c->extent;
+      }
+      const IOpPtr index = lower(at);
+      load = emit(Op::LOAD, Dtype::FLOAT);
+      load->src = {tile->shared, index};
+      return load;
+    };
+    for (size_t l = 0; l < lanes.size(); l++) {
+      IOpPtr x = term(tile_a, loaded_a, lhs.source, bases_a[l], a_step, l);
+      IOpPtr y = term(tile_b, loaded_b, rhs.source, bases_b[l], b_step, l);
+      auto product = emit(Op::MUL, Dtype::FLOAT);
+      product->src = {x, y};
+      accumulate(Op::ADD, accs[l], product);
+    }
+    close_nest(p);
+    // The next chunk's copy must not overtake a thread still reading this one.
+    emit(Op::BARRIER, Dtype::FLOAT);
+  };
+  const int chunks = k / share, rest = k % share;
+  if (chunks) {
+    const int c = open_nest(chunks);
+    chunk(times(digit(c, 1, chunks), share), share);
+    close_nest(c);
+  }
+  if (rest)
+    chunk(Index{{}, static_cast<long long>(chunks) * share}, rest);
   for (auto &acc : accs)
     acc = read_acc(acc);
   return accs;
@@ -974,59 +1153,12 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   for (const Axis &axis : nest.axes)
     if (axis.kind == AxisKind::Unroll)
       unrolled.push_back({axis.extent, axis.stride});
-  // Emits one nest that writes `count` outputs from position `base` on, in
-  // lanes of `levels`, and returns its LOOPs, outermost first.
-  auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
-    int lanes = 1;
-    for (const Level &l : levels)
-      lanes *= l.lanes;
-    // The loop variables: one above each Unroll axis, over the Loop axes
-    // between it and the Unroll axis before, and one below the last. With W
-    // lanes a stride S apart, the variable above them counts groups of W * S
-    // elements, so every position is a sum of loop indices and lane offsets.
-    std::vector<int> extents;
-    int span = count;
-    for (const Level &l : levels) {
-      extents.push_back(span / (l.lanes * l.stride));
-      span = l.stride;
-    }
-    extents.push_back(span);
-    std::vector<IOpPtr> loops;
-    Index first_lane{{}, base};
-    auto open = [&](int extent, int coef) {
-      const int v = open_nest(extent);
-      loops.insert(loops.end(), vars[v].nest.rbegin(), vars[v].nest.rend());
-      first_lane = add(first_lane, times(digit(v, 1, extent), coef));
-      return v;
-    };
-    auto position = [&](IOpPtr x, int v) {
-      for (auto it = vars[v].nest.rbegin(); it != vars[v].nest.rend(); ++it)
-        x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
-      return x;
-    };
-    // A variable of one position opens only when no other would.
-    const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
-    // The positions so far, one per combination of the lanes above.
-    std::vector<IOpPtr> positions{nullptr};
-    std::vector<int> opened;
-    for (size_t q = 0; q < extents.size(); q++) {
-      const int coef = q < levels.size() ? levels[q].lanes * levels[q].stride : 1;
-      const int v = extents[q] > 1 || (trivial && q == 0) ? open(extents[q], coef) : -1;
-      if (v >= 0)
-        opened.push_back(v);
-      std::vector<IOpPtr> next;
-      for (const IOpPtr &above : positions)
-        for (int l = 0; l < (q ? levels[q - 1].lanes : 1); l++) {
-          IOpPtr x = above;
-          if (q)
-            x = x ? add_term(scale(x, levels[q - 1].lanes), iconst(l)) : iconst(l);
-          next.push_back(v < 0 ? x : position(x, v));
-        }
-      positions = std::move(next);
-    }
-    if (base)
-      for (IOpPtr &x : positions)
-        x = add_term(x, iconst(base));
+  // Computes and stores the outputs of one iteration: lane l, in the order
+  // of `levels`, writes position positions[l], which is first_lane plus the
+  // lane's offset.
+  auto emit_lanes = [&](const std::vector<Level> &levels, const Index &first_lane,
+                        const std::vector<IOpPtr> &positions) {
+    const int lanes = static_cast<int>(positions.size());
     std::vector<IndexContext> outputs;
     for (int l = 0; l < lanes; l++) {
       long long offset = 0;
@@ -1080,7 +1212,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       }
     });
     if (plan.compute && plan.compute->op == Op::MATMUL)
-      results = emit_matmul(plan.compute, outputs);
+      results = emit_matmul(plan.compute, outputs, nest.shared_steps());
     if (plan.compute && plan.compute->op == Op::REDUCE) {
       std::vector<Index> bases(static_cast<size_t>(lanes));
       for (int l = 0; l < lanes; l++)
@@ -1103,11 +1235,114 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
         auto store = emit(Op::STORE, Dtype::FLOAT);
         store->src = {global, positions[static_cast<size_t>(l)], result};
       });
+  };
+  // Emits one nest that writes `count` outputs from position `base` on, in
+  // lanes of `levels`, and returns its LOOPs, outermost first.
+  auto emit_nest = [&](const std::vector<Level> &levels, int count, int base) {
+    int lanes = 1;
+    for (const Level &l : levels)
+      lanes *= l.lanes;
+    // The loop variables: one above each Unroll axis, over the Loop axes
+    // between it and the Unroll axis before, and one below the last. With W
+    // lanes a stride S apart, the variable above them counts groups of W * S
+    // elements, so every position is a sum of loop indices and lane offsets.
+    std::vector<int> extents;
+    int span = count;
+    for (const Level &l : levels) {
+      extents.push_back(span / (l.lanes * l.stride));
+      span = l.stride;
+    }
+    extents.push_back(span);
+    std::vector<IOpPtr> loops;
+    Index first_lane{{}, base};
+    auto open = [&](int extent, int coef) {
+      const int v = open_nest(extent);
+      loops.insert(loops.end(), vars[v].nest.rbegin(), vars[v].nest.rend());
+      first_lane = add(first_lane, times(digit(v, 1, extent), coef));
+      return v;
+    };
+    auto position = [&](IOpPtr x, int v) {
+      for (auto it = vars[v].nest.rbegin(); it != vars[v].nest.rend(); ++it)
+        x = x ? add_term(scale(x, std::get<int>((*it)->src[0]->arg)), *it) : *it;
+      return x;
+    };
+    // A variable of one position opens only when no other would.
+    const bool trivial = std::all_of(extents.begin(), extents.end(), [](int e) { return e == 1; });
+    // The positions so far, one per combination of the lanes above.
+    std::vector<IOpPtr> positions{nullptr};
+    std::vector<int> opened;
+    for (size_t q = 0; q < extents.size(); q++) {
+      const int coef = q < levels.size() ? levels[q].lanes * levels[q].stride : 1;
+      const int v = extents[q] > 1 || (trivial && q == 0) ? open(extents[q], coef) : -1;
+      if (v >= 0)
+        opened.push_back(v);
+      std::vector<IOpPtr> next;
+      for (const IOpPtr &above : positions)
+        for (int l = 0; l < (q ? levels[q - 1].lanes : 1); l++) {
+          IOpPtr x = above;
+          if (q)
+            x = x ? add_term(scale(x, levels[q - 1].lanes), iconst(l)) : iconst(l);
+          next.push_back(v < 0 ? x : position(x, v));
+        }
+      positions = std::move(next);
+    }
+    if (base)
+      for (IOpPtr &x : positions)
+        x = add_term(x, iconst(base));
+    emit_lanes(levels, first_lane, positions);
     for (auto v = opened.rbegin(); v != opened.rend(); ++v)
       close_nest(*v);
     return loops;
   };
   size_t begin = iops.size();
+  if (nest.threads()) {
+    // One loop variable per Loop axis, then one per Local axis: a thread's
+    // block index gives the first their digits, its index in the block the
+    // others'.
+    std::vector<IOpPtr> loops;
+    std::vector<int> opened;
+    Index first_lane;
+    block_vars.clear();
+    stage_dealt.clear();
+    stage_shared_steps.clear();
+    stage_shared = 0;
+    block_thread = {};
+    block_threads = nest.threads();
+    size_t local = 0;
+    for (AxisKind kind : {AxisKind::Loop, AxisKind::Local})
+      for (const Axis &axis : nest.axes)
+        if (axis.kind == kind) {
+          const int v = open_nest(axis.extent);
+          loops.push_back(vars[static_cast<size_t>(v)].nest[0]);
+          first_lane = add(first_lane, times(digit(v, 1, axis.extent), axis.stride));
+          opened.push_back(v);
+          if (kind == AxisKind::Local) {
+            block_vars.insert(v);
+            block_thread = add(times(block_thread, axis.extent), digit(v, 1, axis.extent));
+            local++;
+          }
+        }
+    std::vector<IOpPtr> positions;
+    for (int l = 0; l < nest.lanes(); l++) {
+      long long offset = 0;
+      int rest = l;
+      for (size_t q = unrolled.size(); q-- > 0; rest /= unrolled[q].lanes)
+        offset += static_cast<long long>(rest % unrolled[q].lanes) * unrolled[q].stride;
+      positions.push_back(lower(add(first_lane, Index{{}, offset})));
+    }
+    emit_lanes(unrolled, first_lane, positions);
+    for (auto v = opened.rbegin(); v != opened.rend(); ++v)
+      close_nest(*v);
+    while (iops[begin] != loops[0])
+      begin++;
+    finish_stage(std::move(loops), {}, global, numel, begin);
+    stage_specs.back().local = local;
+    stage_specs.back().dealt = std::move(stage_dealt);
+    stage_specs.back().shared_steps = std::move(stage_shared_steps);
+    stage_specs.back().shared_floats = stage_shared;
+    block_vars.clear();
+    return;
+  }
   std::vector<IOpPtr> loops = emit_nest(unrolled, numel - nest.tail, 0);
   while (iops[begin] != loops[0])
     begin++;
@@ -1139,7 +1374,8 @@ void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tai
       if (s->id < loops[0]->id && dependencies.insert(s.get()).second)
         stage.external_dependencies.push_back(s);
     }
-    if (iops[i]->op == Op::LOAD && iops[i]->src[0] != global)
+    if (iops[i]->op == Op::LOAD && iops[i]->src[0] != global &&
+        iops[i]->src[0]->op == Op::DEFINE_GLOBAL)
       reads.insert(static_cast<size_t>(std::get<int>(iops[i]->src[0]->arg)));
   }
   std::sort(stage.external_dependencies.begin(), stage.external_dependencies.end(),
@@ -1190,7 +1426,8 @@ void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nes
   probe.lower(plan, nullptr);
   std::vector<StageCuts> cuts(plan.stages.size());
   for (size_t i = 0; i < plan.stages.size(); i++) {
-    if (plan.stages[i].schedule.kind != ScheduleKind::Scalar || deals_steps(plan.stages[i]))
+    if (plan.stages[i].schedule.kind != ScheduleKind::Scalar || deals_steps(plan.stages[i]) ||
+        block_local(plan.stages[i].schedule))
       continue;
     for (auto var : probe.probes[i]) {
       std::sort(var.strides.begin(), var.strides.end());
