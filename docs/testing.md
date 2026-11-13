@@ -457,8 +457,9 @@ to adjust the CTest budget. The executable also accepts these as `--cases`
 and `--steps`; the bounds are 1..128 cases and 1..16 steps. CTest limits the
 run to 600 seconds, and each JIT compilation has a 20-second timeout.
 
-`execution.function` replays `[8,64] * [64,N]` at N=7 and N=8 to cross the C
-scalar/block boundary and revisit both cached specializations.
+`execution.function` replays `[8,16] * [16,N]` at N=7 and N=8 to cross the C
+boundary between a scalar matmul and one in 8 lanes, and to revisit both
+cached specializations.
 `execution.program_numerical` checks both a single matmul-plus-bias root and a
 shared matmul exported as a second root. Only the unshared matmul fuses its add,
 in the same automatic CPU block.

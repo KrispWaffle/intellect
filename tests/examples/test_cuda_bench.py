@@ -161,9 +161,8 @@ def must_tile(stage, policy):
     # A tile blocks and pads the row and the column axis, so it needs both.
     if policy == 'tile16':
         return m >= 2 and n >= 2
-    if len(a) > 2 or len(b) > 2:
-        return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
-    return m >= 16 and n >= 16 and k >= 128 and m * n * k >= 2 ** 27
+    # One size threshold for 2D and batched matmuls: batches * M * N * K.
+    return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
 
 
 def validate_plan(plan, policy, version=2):
@@ -1054,7 +1053,7 @@ def schedule_plan(name, policy, a, b, bias=None, version=2):
     if policy == 'tile16' and not tiled:
         stage['reason'] = 'vector matmul uses scalar promotion; tile16 not legal: vector operand'
     elif policy == 'default' and not tiled:
-        stage['reason'] = 'matmul below measured conservative tile threshold'
+        stage['reason'] = 'matmul below measured tile threshold'
     stages = [stage]
     if bias and policy == 'baseline':
         stages.append({'value_op': 'ADD', 'output_shape': out, 'compute_op': None, 'fused': False,
@@ -1250,6 +1249,10 @@ class ScheduleArtifactTests(ArtifactTests):
     def test_default_policy_tiles_batched_matmuls(self):
         for a, b, out, tiled in (([4, 256, 64], [4, 64, 256], [4, 256, 256], True),
                                  ([4, 256, 63], [4, 63, 256], [4, 256, 256], False),
+                                 ([256, 256], [256, 256], [256, 256], True),
+                                 ([256, 255], [255, 256], [256, 256], False),
+                                 ([4096, 64], [64, 4096], [4096, 4096], True),
+                                 ([15, 4096], [4096, 1024], [15, 1024], False),
                                  ([64, 1, 512], [512, 512], [64, 1, 512], False),
                                  ([2, 1, 128, 256], [3, 256, 128], [2, 3, 128, 128], True)):
             stage = {'compute_op': 'MATMUL', 'lhs_shape': a, 'rhs_shape': b, 'output_shape': out}

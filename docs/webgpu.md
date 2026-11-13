@@ -124,7 +124,8 @@ the buffers it reads, in argument order, then the one it writes.
 it calls.
 
 Most stages use 256 invocations per workgroup, one per output.
-`ScheduleMode::Default` gives two kinds of stage another shape:
+`ScheduleMode::Default` gives two kinds of stage another shape, by the WebGPU
+rules of [the default recipe](performance.md#the-default-recipe):
 
 - A matmul, or a sum or mean of a product over axes other than the trailing
   ones, as `nn::conv2d` is, takes an [output block](#output-blocks): each

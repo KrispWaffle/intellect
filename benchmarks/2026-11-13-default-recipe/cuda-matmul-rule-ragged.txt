@@ -1,0 +1,115 @@
+178 shapes in all 2 passes
+
+the rule at 02ca0f5
+  178 shapes scored, 0 not timed on its pick; not the fastest on 84 (76 by more than 5%), largest loss 5.14 at 4000x64x4000
+  against 02ca0f5: 0 shapes differ, worst 1.00 at 4000x64x4000
+
+one threshold: batches M N K >= 2^20
+  178 shapes scored, 0 not timed on its pick; not the fastest on 56 (45 by more than 5%), largest loss 1.67 at 64x80x80
+  against 02ca0f5: 54 shapes differ, worst 1.11 at 4x127x129x65
+
+one threshold: batches M N K >= 2^22
+  178 shapes scored, 0 not timed on its pick; not the fastest on 68 (57 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 37 shapes differ, worst 1.11 at 4x127x129x65
+
+one threshold: batches M N K >= 2^24
+  178 shapes scored, 0 not timed on its pick; not the fastest on 82 (74 by more than 5%), largest loss 2.33 at 12x200x32x200
+  against 02ca0f5: 15 shapes differ, worst 1.00 at 2000x2000x2000
+
+64x64 tile from 16 blocks, else scalar
+  178 shapes scored, 0 not timed on its pick; not the fastest on 57 (47 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 53 shapes differ, worst 1.89 at 4x65x97x81
+
+64x64 tile from 16 blocks, else 16x16 tile from batches M N K >= 2^22
+  178 shapes scored, 0 not timed on its pick; not the fastest on 54 (44 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 52 shapes differ, worst 1.89 at 4x65x97x81
+
+64x64 tile from 16 blocks, else 16x16 tile from batches M N K >= 2^23
+  178 shapes scored, 0 not timed on its pick; not the fastest on 55 (45 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 51 shapes differ, worst 1.89 at 4x65x97x81
+
+64x64 tile from 16 blocks, else 16x16 tile from batches M N K >= 2^24
+  178 shapes scored, 0 not timed on its pick; not the fastest on 55 (45 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 51 shapes differ, worst 1.89 at 4x65x97x81
+
+64x64 tile from 24 blocks, else scalar
+  178 shapes scored, 0 not timed on its pick; not the fastest on 65 (53 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 32 shapes differ, worst 1.29 at 2x64x784x256
+
+64x64 tile from 24 blocks, else 16x16 tile from batches M N K >= 2^22
+  178 shapes scored, 0 not timed on its pick; not the fastest on 61 (48 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 42 shapes differ, worst 1.11 at 4x127x129x65
+
+64x64 tile from 24 blocks, else 16x16 tile from batches M N K >= 2^23
+  178 shapes scored, 0 not timed on its pick; not the fastest on 62 (49 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 38 shapes differ, worst 1.02 at 4x90x33x150
+
+64x64 tile from 24 blocks, else 16x16 tile from batches M N K >= 2^24
+  178 shapes scored, 0 not timed on its pick; not the fastest on 62 (51 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 36 shapes differ, worst 1.02 at 4x90x33x150
+
+64x64 tile from 32 blocks, else scalar
+  178 shapes scored, 0 not timed on its pick; not the fastest on 73 (63 by more than 5%), largest loss 2.39 at 300x3000x300
+  against 02ca0f5: 21 shapes differ, worst 1.54 at 300x3000x300
+
+64x64 tile from 32 blocks, else 16x16 tile from batches M N K >= 2^22
+  178 shapes scored, 0 not timed on its pick; not the fastest on 67 (56 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 38 shapes differ, worst 1.11 at 4x127x129x65
+
+64x64 tile from 32 blocks, else 16x16 tile from batches M N K >= 2^23
+  178 shapes scored, 0 not timed on its pick; not the fastest on 70 (59 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 31 shapes differ, worst 1.01 at 16x65x97x81
+
+64x64 tile from 32 blocks, else 16x16 tile from batches M N K >= 2^24
+  178 shapes scored, 0 not timed on its pick; not the fastest on 70 (61 by more than 5%), largest loss 2.06 at 4x50x200x70
+  against 02ca0f5: 29 shapes differ, worst 1.01 at 16x65x97x81
+
+Every shape that "one threshold: batches M N K >= 2^24" decides differently (ms; * marks the fastest timed):
+shape | 64x64 blocks | 02ca0f5 -> rule | scalar | shared16 | shared64 | rule/02ca0f5
+257x256x256 | 20 | scalar -> shared16 | 0.01953 | 0.01564 | 0.01338* | 0.80
+256x256x257 | 20 | scalar -> shared16 | 0.02108 | 0.01562 | 0.01377* | 0.74
+257x256x257 | 25 | scalar -> shared16 | 0.02112 | 0.01764 | 0.01320* | 0.84
+264x256x256 | 20 | scalar -> shared16 | 0.01942 | 0.01566 | 0.01339* | 0.81
+256x256x264 | 20 | scalar -> shared16 | 0.02089 | 0.01566 | 0.01354* | 0.75
+264x256x264 | 25 | scalar -> shared16 | 0.02072 | 0.01772 | 0.01301* | 0.86
+273x256x256 | 20 | scalar -> shared16 | 0.01947 | 0.01565 | 0.01338* | 0.80
+256x256x273 | 20 | scalar -> shared16 | 0.02103 | 0.01562 | 0.01377* | 0.74
+273x256x273 | 25 | scalar -> shared16 | 0.02328 | 0.01786 | 0.01434* | 0.77
+319x256x256 | 20 | scalar -> shared16 | 0.02371 | 0.01794 | 0.01338* | 0.76
+256x256x319 | 20 | scalar -> shared16 | 0.02347 | 0.01785 | 0.01377* | 0.76
+319x256x319 | 25 | scalar -> shared16 | 0.03003 | 0.02233 | 0.01433* | 0.74
+300x300x300 | 25 | scalar -> shared16 | 0.03130 | 0.02346 | 0.01557* | 0.75
+1000x64x1000 | 256 | scalar -> shared64 | 0.06457 | 0.04812 | 0.01651* | 0.26
+4000x64x4000 | 3969 | scalar -> shared64 | 1.06663 | 0.74127 | 0.20747* | 0.19
+
+Every shape that "64x64 tile from 32 blocks, else 16x16 tile from batches M N K >= 2^24" decides differently (ms; * marks the fastest timed):
+shape | 64x64 blocks | 02ca0f5 -> rule | scalar | shared16 | shared64 | rule/02ca0f5
+257x256x256 | 20 | scalar -> shared16 | 0.01953 | 0.01564 | 0.01338* | 0.80
+256x256x257 | 20 | scalar -> shared16 | 0.02108 | 0.01562 | 0.01377* | 0.74
+257x256x257 | 25 | scalar -> shared16 | 0.02112 | 0.01764 | 0.01320* | 0.84
+264x256x256 | 20 | scalar -> shared16 | 0.01942 | 0.01566 | 0.01339* | 0.81
+256x256x264 | 20 | scalar -> shared16 | 0.02089 | 0.01566 | 0.01354* | 0.75
+264x256x264 | 25 | scalar -> shared16 | 0.02072 | 0.01772 | 0.01301* | 0.86
+273x256x256 | 20 | scalar -> shared16 | 0.01947 | 0.01565 | 0.01338* | 0.80
+256x256x273 | 20 | scalar -> shared16 | 0.02103 | 0.01562 | 0.01377* | 0.74
+273x256x273 | 25 | scalar -> shared16 | 0.02328 | 0.01786 | 0.01434* | 0.77
+319x256x256 | 20 | scalar -> shared16 | 0.02371 | 0.01794 | 0.01338* | 0.76
+256x256x319 | 20 | scalar -> shared16 | 0.02347 | 0.01785 | 0.01377* | 0.76
+319x256x319 | 25 | scalar -> shared16 | 0.03003 | 0.02233 | 0.01433* | 0.74
+300x300x300 | 25 | scalar -> shared16 | 0.03130 | 0.02346 | 0.01557* | 0.75
+1000x64x1000 | 256 | scalar -> shared64 | 0.06457 | 0.04812 | 0.01651* | 0.26
+4000x64x4000 | 3969 | scalar -> shared64 | 1.06663 | 0.74127 | 0.20747* | 0.19
+12x100x32x100 | 48 | scalar -> shared64 | 0.00484 | 0.00462 | 0.00261* | 0.54
+4x200x32x200 | 64 | scalar -> shared64 | 0.00608 | 0.00515 | 0.00409* | 0.67
+4x300x17x300 | 100 | scalar -> shared64 | 0.00697 | 0.00671 | 0.00362* | 0.52
+16x90x33x150 | 96 | scalar -> shared64 | 0.00804 | 0.00737 | 0.00443* | 0.55
+12x100x64x100 | 48 | scalar -> shared64 | 0.00893 | 0.00812 | 0.00418* | 0.47
+16x65x97x81 | 64 | scalar -> shared64 | 0.00934* | 0.00952 | 0.00944 | 1.01
+4x200x64x200 | 64 | scalar -> shared64 | 0.01161 | 0.00926 | 0.00660* | 0.57
+16x50x200x70 | 32 | scalar -> shared64 | 0.01503 | 0.01441 | 0.01112* | 0.74
+4x300x32x300 | 100 | scalar -> shared64 | 0.01219 | 0.00990 | 0.00543* | 0.45
+16x63x127x95 | 32 | scalar -> shared64 | 0.01322 | 0.01059 | 0.00750* | 0.57
+12x200x32x200 | 192 | scalar -> shared64 | 0.01593 | 0.01348 | 0.00685* | 0.43
+12x200x200x32 | 48 | scalar -> shared64 | 0.01820 | 0.01439 | 0.00850* | 0.47
+16x100x100x100 | 64 | scalar -> shared64 | 0.01748 | 0.01597 | 0.00971* | 0.56
+8x127x127x127 | 32 | scalar -> shared64 | 0.01766 | 0.01392 | 0.00771* | 0.44

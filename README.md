@@ -153,12 +153,13 @@ CUDA explicitly: there is no automatic GPU selection or silent fallback. Pass
 `Device::cpu()` instead to run the same expression natively.
 
 `ScheduleMode::Default` computes same-shape reduction epilogues once per output
-and selects [CPU matmul blocks](docs/performance.md#cpu-matmul-selection) using
-separate C and LLVM shape rules. On every backend it evaluates
+and gives each stage the loop transformations of
+[the default recipe](docs/performance.md#the-default-recipe), such as the
+lanes of a [CPU matmul block](docs/performance.md#cpu-matmul-selection). On every backend it evaluates
 [matmul epilogues](docs/performance.md#matmul-epilogues) such as
 `relu(matmul + bias)` in the matmul's stage, including CPU blocks and CUDA
-tiles. On CUDA, `Default` also tiles large 2D matmuls
-and those of at least 32x32 outputs that read a transposed operand in place, runs
+tiles. On CUDA, `Default` also tiles large 2D and batched matmuls
+and 2D ones of at least 32x32 outputs that read a transposed operand in place, runs
 [row groups](docs/performance.md#cuda-row-groups) such as layer normalization
 and softmax in one launch, reduces 32 or more terms with parallel
 [tree kernels](docs/cuda.md#tree-reductions), and runs shorter sums and means

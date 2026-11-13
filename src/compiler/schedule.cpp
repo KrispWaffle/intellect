@@ -1,4 +1,5 @@
 #include "compiler/schedule.hpp"
+#include "compiler/recipe.hpp"
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -9,10 +10,61 @@
 #include <unordered_set>
 #include <utility>
 
-namespace {
+namespace schedule_detail {
 bool is_leaf(const IOp &node) {
   return node.op == Op::ARRAY || node.op == Op::CONST;
 }
+
+bool is_elementwise(const IOp &node) {
+  switch (node.op) {
+  case Op::EXP: case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF:
+  case Op::SIN: case Op::COS:
+  case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::MINIMUM:
+  case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::POW: case Op::WHERE:
+  case Op::RAND:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool contiguous_reduction(const IOp &reduce) {
+  const auto &shape = reduce.src[0]->shape;
+  const auto &axes = reduce.reduction.axes;
+  if (axes.empty()) return false;
+  for (size_t q = 1; q < axes.size(); q++)
+    if (axes[q] != axes[q - 1] + 1) return false;
+  for (size_t d = axes.back() + 1; d < shape.size(); d++)
+    if (shape[d] != 1) return false;
+  return true;
+}
+
+bool transposed_view(const IOpPtr &operand) {
+  const auto view = strided_view(operand);
+  if (!view)
+    return false;
+  const auto dense = contiguous_strides(operand->shape);
+  for (size_t d = 0; d < dense.size(); d++)
+    if (operand->shape[d] != 1 && view->strides[d] != dense[d])
+      return true;
+  return false;
+}
+
+bool is_scatter_stage(const StagePlan &stage) {
+  return stage.compute && stage.compute == stage.value &&
+         (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
+         checked_numel(stage.value->shape) > 0;
+}
+
+StageSchedule thread_blocks(int threads) {
+  StageSchedule schedule;
+  schedule.transforms.push_back({TransformKind::Local, 0, threads});
+  return schedule;
+}
+} // namespace schedule_detail
+
+namespace {
+using namespace schedule_detail;
 
 // RESHAPE and PERMUTE are index remaps that fuse into their consumer.
 bool needs_stage(const IOp &node) {
@@ -36,19 +88,6 @@ bool is_movement(const IOp &node) {
 // a context of its own.
 bool is_remap(const IOp &node) {
   return is_movement(node) || node.op == Op::SLICE || node.op == Op::PAD;
-}
-
-bool is_elementwise(const IOp &node) {
-  switch (node.op) {
-  case Op::EXP: case Op::LOG: case Op::SQRT: case Op::ABS: case Op::TANH: case Op::ERF:
-  case Op::SIN: case Op::COS:
-  case Op::ADD: case Op::SUB: case Op::MUL: case Op::DIV: case Op::MINIMUM:
-  case Op::MAXIMUM: case Op::CMPLT: case Op::CMPEQ: case Op::POW: case Op::WHERE:
-  case Op::RAND:
-    return true;
-  default:
-    return false;
-  }
 }
 
 // An unmeasured envelope around the prototype, which measured one block per
@@ -267,23 +306,6 @@ using Fusions = std::unordered_map<const IOp *, IOpPtr>;
 using Prologues = std::unordered_set<const IOp *>;
 // Matmul operand read in place -> the matmul that reads it.
 using Views = std::unordered_map<const IOp *, IOpPtr>;
-// Measured on an RTX 5070 (benchmarks/2026-11-12-cuda-strict-sums). A tree
-// needs 32 terms; below that every layout runs at the cost of one launch.
-constexpr std::uint64_t cuda_tree_min_terms = 32;
-// Over other than trailing axes a tree's lanes read addresses a row apart.
-// Past 1,024 outputs the scalar path, whose threads read neighbours, won:
-// 4.6 against 10.0 us for 4,096 sums of 256 terms.
-constexpr std::uint64_t cuda_strided_tree_output_limit = 1024;
-// A 32-lane tree holds 8 outputs in a block, whose warps read neighbouring
-// addresses. From 256 outputs it took 0.45 to 0.65 of a wider tree's time
-// over other than trailing axes; at 128 outputs the wider tree won.
-constexpr std::uint64_t cuda_strided_narrow_tree_outputs = 256;
-// A sum the scalar path keeps runs in blocks of 32 threads up to this many
-// outputs: 1.23 against 1.54 us for 1,024 and 4,096 sums of 16 terms, and
-// 3.8 against 4.5 us for 2,048 sums of 256 terms over the leading axis. At
-// 65,536 sums of 4 terms the 256-thread blocks won, 1.23 against 1.77 us.
-constexpr std::uint64_t cuda_sum_block_output_limit = 4096;
-constexpr int cuda_sum_block_threads = 32;
 constexpr std::uint64_t cuda_scalar_prologue_output_cutoff = 4096;
 constexpr std::uint64_t cuda_scalar_prologue_min_terms = 256;
 constexpr std::uint64_t cuda_minmax_scalar_prologue_output_cutoff = 1024;
@@ -663,384 +685,6 @@ StageSchedule grouped(std::initializer_list<int> amounts) {
   return schedule;
 }
 
-bool contiguous_reduction(const IOp &reduce) {
-  const auto &shape = reduce.src[0]->shape;
-  const auto &axes = reduce.reduction.axes;
-  if (axes.empty()) return false;
-  for (size_t q = 1; q < axes.size(); q++)
-    if (axes[q] != axes[q - 1] + 1) return false;
-  for (size_t d = axes.back() + 1; d < shape.size(); d++)
-    if (shape[d] != 1) return false;
-  return true;
-}
-
-// The scalar path with `threads` neighbouring outputs to a block.
-StageSchedule thread_blocks(int threads) {
-  StageSchedule schedule;
-  schedule.transforms.push_back({TransformKind::Local, 0, threads});
-  return schedule;
-}
-
-// A CUDA reduction outside Baseline: a tree where its lanes pay, else the
-// scalar path, in 32-thread blocks for a small enough sum or mean.
-StageSchedule select_reduction(const StagePlan &stage, std::string &reason) {
-  const auto &reduce = *stage.compute;
-  ReduceKind kind = reduce.reduction.kind;
-  bool exact = kind == ReduceKind::Min || kind == ReduceKind::Max;
-  const auto &shape = reduce.src[0]->shape;
-  const auto &axes = reduce.reduction.axes;
-  std::uint64_t outputs = checked_numel(stage.value->shape);
-  std::uint64_t count = reduction_size(shape, axes);
-  const bool contiguous = contiguous_reduction(reduce);
-  const bool strided = !contiguous && outputs > cuda_strided_tree_output_limit;
-  if (!outputs || count < cuda_tree_min_terms || strided) {
-    reason = strided ? "strided reduction keeps coalesced scalar loads"
-                     : "reduction below tree threshold";
-    // Local needs whole blocks.
-    if (exact || !outputs || !count || outputs > cuda_sum_block_output_limit ||
-        outputs % cuda_sum_block_threads)
-      return {};
-    reason += ", in 32-thread blocks";
-    return thread_blocks(cuda_sum_block_threads);
-  }
-  // Aim for about 64K threads in flight, with at least 8 terms per thread.
-  int threads = 32, blocks = 1;
-  const bool narrow = !contiguous && outputs >= cuda_strided_narrow_tree_outputs;
-  while (!narrow && threads < 1024 && outputs * threads * 2 <= 65536 &&
-         std::uint64_t(threads) * 16 <= count)
-    threads *= 2;
-  while (threads == 1024 && blocks < 32 && outputs * threads * blocks * 2 <= 65536 &&
-         std::uint64_t(threads) * blocks * 16 <= count)
-    blocks *= 2;
-  reason = exact ? "exact tree min/max" : "reassociated tree sum";
-  return tree_reduction_schedule(threads, blocks);
-}
-
-// When a C or LLVM matmul unrolls its outputs: when it reaches the minimum M,
-// K and N of a row and that row's multiple divides N. The rows were calibrated
-// for the handwritten block kernels that lanes replaced.
-struct CpuMatmulBlockThreshold {
-  int min_m, min_k, min_n, n_multiple;
-};
-constexpr CpuMatmulBlockThreshold c_matmul_block_thresholds[] = {
-    {8, 64, 8, 1},
-};
-constexpr CpuMatmulBlockThreshold llvm_matmul_block_thresholds[] = {
-    {8, 64, 8, 8},
-    {8, 8, 16, 1},
-};
-
-// A batched or broadcast matmul blocks by the tables above for one of its
-// matrices, from this K. In a 196-shape batched sweep on a Ryzen 7 7800X3D
-// with clang 23.1.4, every LLVM block the tables chose ran 0.54-0.95x scalar's speed at K = 8 to 24 and
-// 1.09-16x from 32; the C table starts at 64.
-constexpr int cpu_batched_block_min_k = 32;
-
-// The lanes of a C or LLVM matmul's output block (see unroll_flat), or 0 for
-// a scalar stage: the widest of 32, 16 and 8 that divides N, so the lanes lie
-// along a row and share its element of the left operand, else 4, whose groups
-// cross rows. Against the handwritten block4 and block8 kernels, over the 110
-// C and 143 LLVM shapes of a 220-shape sweep that the tables select (Ryzen 7
-// 7800X3D, GCC 15.2 for C and clang 21.1 for LLVM, one thread, medians of
-// four passes; benchmarks/2026-11-12-cpu-matmul-lanes):
-//  - these lanes took 0.16 to 0.99 times the kernel's time on C, median 0.22,
-//    and 0.23 to 1.06 times on LLVM, median 0.63. The two LLVM shapes above
-//    1.05, 127x129x65 alone and in a batch of 16, take 4 lanes;
-//  - lanes of the kernel's own width matched it on LLVM (0.91 to 1.07, median
-//    1.00: clang compiles both to the same inner loop) but not on C, where
-//    the kernel won by up to 1.19 at columns a 2 or 4 KiB stride apart
-//    (512-column attention, 1024^3), because every load misses there and
-//    wider lanes make fewer;
-//  - 8 or more lanes that cross rows lost on LLVM by 1.07 to 1.18 on odd N.
-int cpu_matmul_block_width(const IOp &compute, genType backend) {
-  if ((backend != genType::C && backend != genType::LLVM) || compute.op != Op::MATMUL)
-    return 0;
-  const auto &a = compute.src[0]->shape, &b = compute.src[1]->shape;
-  if (a.size() < 2 || b.size() < 2 || !checked_numel(compute.shape) || !a.back())
-    return 0;
-  const int m = a[a.size() - 2], k = a.back(), n = b.back();
-  if ((a.size() > 2 || b.size() > 2) && k < cpu_batched_block_min_k)
-    return 0;
-  const std::span<const CpuMatmulBlockThreshold> thresholds =
-      backend == genType::C ? std::span<const CpuMatmulBlockThreshold>(c_matmul_block_thresholds)
-                            : std::span<const CpuMatmulBlockThreshold>(llvm_matmul_block_thresholds);
-  for (const auto &threshold : thresholds)
-    if (m >= threshold.min_m && k >= threshold.min_k && n >= threshold.min_n &&
-        n % threshold.n_multiple == 0) {
-      for (int lanes : {32, 16, 8})
-        if (n % lanes == 0)
-          return lanes;
-      return 4;
-    }
-  return 0;
-}
-
-// On an Intel Core i7-12700, a row sum split into 8 lanes ran faster than one
-// sequential sum from 24 terms with GCC 13.3 and clang 18, and no faster at 16.
-constexpr int cpu_split_sum_min_terms = 32;
-
-// Only a sum over trailing axes, whose terms are neighbors in memory, gained:
-// a column sum ran no faster split, and a convolution's sum over channels and
-// kernel taps ran 1.5 to 4 times slower, because its step stops folding into
-// loop indices once term r goes to partial sum r % 8.
-bool cpu_split_sum(const StagePlan &stage) {
-  const auto &reduce = *stage.compute;
-  const auto kind = reduce.reduction.kind;
-  return (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
-         checked_numel(stage.value->shape) != 0 && contiguous_reduction(reduce) &&
-         reduction_size(reduce.src[0]->shape, reduce.reduction.axes) >= cpu_split_sum_min_terms;
-}
-
-// Below this, lanes lost on one thread: a sum over 1 to 3 input channels, each
-// term adding a 3x3 window's products, ran up to 1.1 times slower in lanes with
-// C and 1.2 to 1.3 times with LLVM. Over 4 it ran as fast with C and 1.17 times
-// slower with LLVM, and over 6 2.8 to 2.9 times as fast.
-constexpr int cpu_output_lanes_min_terms = 4;
-
-bool calls_math_library(const IOp &node) {
-  switch (node.op) {
-  case Op::EXP: case Op::LOG: case Op::TANH: case Op::ERF:
-  case Op::POW: case Op::SIN: case Op::COS:
-    return true;
-  default:
-    return false;
-  }
-}
-
-// How well output lanes along operand dim `dim` of a reduction's operand fit
-// it, worst first. The lanes share the part broadcast along dim; constants
-// cost nothing, so lanes need some other shared part. The rest, the lane part,
-// is evaluated per lane, down to the materialized values. A fused PAD there
-// rules lanes out: each lane would test its own coordinates and load
-// conditionally. A math library call there runs once per lane, so such an axis
-// ranks below one without.
-enum class LaneFit { None, MathCalls, Plain };
-
-LaneFit lane_fit(const IOpPtr &operand, size_t dim,
-                 const std::unordered_set<const IOp *> &materialized) {
-  const size_t rank = operand->shape.size();
-  // Below a view no dim of a node is the lane axis's, so all of it is lane part.
-  struct Visit {
-    const IOp *node;
-    bool below_view;
-  };
-  std::vector<Visit> pending{{operand.get(), false}};
-  std::unordered_set<const IOp *> seen[2];
-  bool shares = false, math = false;
-  while (!pending.empty()) {
-    const auto [node, below_view] = pending.back();
-    pending.pop_back();
-    if (!seen[below_view].insert(node).second)
-      continue;
-    if (!below_view) {
-      const size_t lead = rank - node->shape.size();
-      if (dim < lead || node->shape[dim - lead] == 1) {
-        shares |= node->op != Op::CONST && !broadcast_constant(*node);
-        continue;
-      }
-    }
-    if (is_leaf(*node) || materialized.count(node))
-      continue;
-    if (node->op == Op::PAD)
-      return LaneFit::None;
-    math |= calls_math_library(*node);
-    const bool view = !is_elementwise(*node) && node->op != Op::EXPAND;
-    for (const auto &source : node->src)
-      pending.push_back({source.get(), below_view || view});
-  }
-  return !shares ? LaneFit::None : math ? LaneFit::MathCalls : LaneFit::Plain;
-}
-
-// The widest of 8, 4 and 2 lanes, at most `most`, that divides extent; 1 when
-// none does.
-int gpu_lanes(int extent, int most) {
-  for (int lanes = most; lanes > 1; lanes /= 2)
-    if (extent % lanes == 0)
-      return lanes;
-  return 1;
-}
-
-// On an RTX 5070 (Dawn on Vulkan), against one invocation per output, 8 lanes
-// along the outer axis by 4 along the inner ran matmuls 2.8 to 4.8 times as
-// fast (2048x1280x1280: 3.82 to 0.80 ms) and convolutions 3.3 to 5.1 times
-// (3x3 over 320 channels at 64x64: 7.08 to 1.54 ms). 4 by 8 ran the 3x3
-// convolutions of 16x16 to 64x64 outputs 10 to 14% faster than that, but 1x1
-// convolutions and matmuls half as fast; 8 by 8 and 4 by 4 ran no faster. A
-// workgroup-memory tile like CUDA's 64x64 ran matmuls 12 to 17% faster than 4
-// by 4 lanes, slower than 8 by 4, and convolutions 1.4 to 1.9 times slower.
-// With fewer invocations than 2^14 the GPU idles: a 3x3 convolution to
-// [2,1280,8,8] took 1.48 ms in 5,120 invocations of 8 by 4 and 0.87 ms in
-// 20,480 of 2 by 4, and a 128x1280x1280 matmul 0.19 ms against 0.13 ms.
-// CUDA takes the same block for sums of products; see cuda_block_min_lanes.
-constexpr int gpu_block_outer_lanes = 8;
-constexpr int gpu_block_inner_lanes = 4;
-constexpr std::uint64_t gpu_block_min_invocations = 1 << 14;
-
-// The block of stage's output along its axes outer < inner: lanes along each;
-// an axis of -1 takes none. Empty when no lanes are left.
-std::optional<StageSchedule> gpu_block(StagePlan stage, int outer, int inner) {
-  const auto &shape = stage.value->shape;
-  int m = outer < 0 ? 1 : gpu_lanes(shape[static_cast<size_t>(outer)], gpu_block_outer_lanes);
-  int n = inner < 0 ? 1 : gpu_lanes(shape[static_cast<size_t>(inner)], gpu_block_inner_lanes);
-  const std::uint64_t outputs = checked_numel(shape);
-  while (m * n > 1 && outputs / static_cast<std::uint64_t>(m * n) < gpu_block_min_invocations)
-    (m >= n ? m : n) /= 2;
-  if (m * n == 1)
-    return std::nullopt;
-  if (m > 1)
-    stage.schedule = unroll_axis(stage, outer, m);
-  if (n > 1)
-    stage.schedule = unroll_axis(stage, inner, n);
-  return stage.schedule;
-}
-
-// An output block for a sum of a product f * g: lanes along the innermost
-// output axis only g varies over, which share each load of f, times lanes
-// along the innermost axis only f varies over, which share each load of g. A
-// convolution's window varies over output positions and its taps over output
-// channels, so its block is output channels by output columns. lane_fit rules
-// out an axis whose lanes would each test a fused pad.
-std::optional<StageSchedule> gpu_reduction_block(
-    const StagePlan &stage, const std::unordered_set<const IOp *> &materialized) {
-  const auto &reduce = *stage.compute;
-  const auto kind = reduce.reduction.kind;
-  const auto &operand = reduce.src[0];
-  const auto &out = stage.value->shape;
-  if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) || checked_numel(out) == 0 ||
-      reduction_size(operand->shape, reduce.reduction.axes) == 0 || operand->op != Op::MUL)
-    return std::nullopt;
-  const size_t rank = operand->shape.size();
-  auto varies = [&](const IOpPtr &factor, size_t dim) {
-    const size_t lead = rank - factor->shape.size();
-    return dim >= lead && factor->shape[dim - lead] != 1;
-  };
-  std::vector<bool> reduced(rank, false);
-  for (int a : reduce.reduction.axes)
-    reduced[static_cast<size_t>(a)] = true;
-  // The innermost output axis whose lanes share f, and the one for g; -1 if none.
-  int shares[2] = {-1, -1};
-  int axis = 0;
-  for (size_t dim = 0; dim < rank; dim++) {
-    if (reduced[dim]) {
-      axis += reduce.reduction.keepdims;
-      continue;
-    }
-    const bool f = varies(operand->src[0], dim), g = varies(operand->src[1], dim);
-    if (f != g && out[static_cast<size_t>(axis)] % 2 == 0 &&
-        lane_fit(operand, dim, materialized) != LaneFit::None)
-      shares[f] = axis;
-    axis++;
-  }
-  if (shares[0] < 0 || shares[1] < 0)
-    return gpu_block(stage, std::max(shares[0], shares[1]), -1);
-  return gpu_block(stage, std::min(shares[0], shares[1]), std::max(shares[0], shares[1]));
-}
-
-// A CUDA sum of a product that would keep one thread per output takes the
-// output block WebGPU does, from this many lanes. On an RTX 5070, against the
-// scalar stage and with the output of every call compared bit for bit
-// (benchmarks/2026-11-12-cuda-lanes, two passes that agree within 1%), the
-// block ran eleven convolutions and batched sums of 4 to 32 lanes in 0.13 to
-// 0.93 of the time: 3x3 over 320 channels at 64x64 in 2.13 ms against 16.57,
-// its 1x1 in 0.226 against 0.939, and 3x3 over 8 channels at 64x64 in 0.0085
-// against 0.0114. The one block of 2 lanes, sum(a * b, {2}) of [8,64,64,1] and
-// [8,1,64,64], ran 9% to 13% slower, 0.0035 ms against 0.0031 to 0.0032.
-constexpr int cuda_block_min_lanes = 4;
-
-// One invocation per output reads a contiguous row with a stride between
-// neighbors, which defeats coalescing; a workgroup per output reads the row's
-// terms side by side. Strided reductions keep one invocation per block of
-// outputs or per output, whose neighbors already read neighboring addresses.
-StageSchedule select_wgsl_reduction(const StagePlan &stage,
-                                    const std::unordered_set<const IOp *> &materialized,
-                                    std::string &reason) {
-  const auto &reduce = *stage.compute;
-  const std::uint64_t count = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
-  if (!contiguous_reduction(reduce) && count) {
-    if (auto block = gpu_reduction_block(stage, materialized)) {
-      reason = "WGSL output block";
-      return *block;
-    }
-    reason = "strided reduction keeps coalesced scalar loads";
-    return {};
-  }
-  if (!checked_numel(stage.value->shape) || count < 64) {
-    reason = "reduction below WGSL tree threshold";
-    return {};
-  }
-  // At least 16 terms per invocation.
-  int threads = 64;
-  while (threads < 256 && std::uint64_t(threads) * 32 <= count)
-    threads *= 2;
-  reason = "WGSL workgroup tree reduction";
-  return grouped({threads});
-}
-
-// On an AMD Ryzen 7 7800X3D with clang 23 and the library's 16 threads, lanes
-// ran a convolution's sum over the window taps of 32 or 64 input channels 4.0
-// to 4.5 times as fast as the C sums before them, a window-sum convolution over
-// a stored padded input 1.1 to 4.7 times and batched and column sums of
-// products 3.0 to 8.5 times. The innermost candidate reads neighbors in
-// memory. Lanes along a batch axis, which shares nothing, ran 1.4 to 1.7 times
-// slower, and a sum over trailing axes is left to split sums: lanes along its
-// rows ran 6% to 19% slower at 16 terms. With a math library call in every
-// candidate's lane part, lanes still ran 1.9 times as fast with LLVM and 7% to
-// 10% faster with C, while 8 lanes over a fused PAD ran a padded window sum 1.1
-// to 1.6 times slower than one sum with C. The rule does not model how often
-// each lane re-reads its inputs: on one thread, a 1x1 convolution ran 1.2 to
-// 1.4 times slower along columns, which it takes, than along output channels.
-std::optional<StageSchedule> cpu_output_lanes(const StagePlan &stage,
-                                              const std::unordered_set<const IOp *> &materialized) {
-  const auto &reduce = *stage.compute;
-  const auto kind = reduce.reduction.kind;
-  const auto &operand = reduce.src[0];
-  const auto &out = stage.value->shape;
-  if ((kind != ReduceKind::Sum && kind != ReduceKind::Mean) || checked_numel(out) == 0 ||
-      reduction_size(operand->shape, reduce.reduction.axes) < cpu_output_lanes_min_terms ||
-      contiguous_reduction(reduce))
-    return std::nullopt;
-  std::vector<bool> reduced(operand->shape.size(), false);
-  for (int a : reduce.reduction.axes)
-    reduced[static_cast<size_t>(a)] = true;
-  std::optional<StageSchedule> best;
-  LaneFit best_fit = LaneFit::None;
-  size_t axis = 0;
-  for (size_t dim = 0; dim < operand->shape.size(); dim++) {
-    if (reduced[dim]) {
-      axis += reduce.reduction.keepdims;
-      continue;
-    }
-    const int width = out[axis] % 8 == 0 ? 8 : out[axis] % 4 == 0 ? 4 : 0;
-    const LaneFit fit = width ? lane_fit(operand, dim, materialized) : LaneFit::None;
-    if (fit != LaneFit::None && fit >= best_fit) {
-      best = unroll_axis(stage, static_cast<int>(axis), width);
-      best_fit = fit;
-    }
-    axis++;
-  }
-  return best;
-}
-
-// Whether evaluating node, down to the materialized values, calls the C math
-// library. Each call clobbers every vector register, so a split sum of such
-// terms spills its lanes around every call: a sum of 512 exp terms per row ran
-// 19% slower in C and 3% slower in LLVM split than sequential.
-bool calls_math_library(const IOpPtr &node, const std::unordered_set<const IOp *> &materialized) {
-  std::vector<const IOp *> pending{node.get()};
-  std::unordered_set<const IOp *> seen;
-  while (!pending.empty()) {
-    const IOp *n = pending.back();
-    pending.pop_back();
-    if (!seen.insert(n).second || is_leaf(*n) || materialized.count(n))
-      continue;
-    if (calls_math_library(*n))
-      return true;
-    for (const auto &source : n->src)
-      pending.push_back(source.get());
-  }
-  return false;
-}
-
 // A matmul re-reads each operand element once per output row or column, so it
 // reads a RESHAPE/PERMUTE chain in place only over stored data: an input or a
 // compute result, never an expression it would recompute.
@@ -1131,8 +775,11 @@ class ReductionPrologue {
            graph.consumers.at(source.get()) == 1;
   }
 
+  // `stored` are the values the plan stores without any fusion, the
+  // reduction's operand among them.
   static bool profitable(const IOpPtr &node, genType backend, ScheduleMode mode,
-                         const std::unordered_set<const IOp *> &pads) {
+                         const std::unordered_set<const IOp *> &pads,
+                         const std::unordered_set<const IOp *> &stored) {
     if (backend != genType::CUDA)
       return true;
     // NVRTC 13.3 for compute_100 and compute_120 compiles a scalar loop that
@@ -1143,8 +790,11 @@ class ReductionPrologue {
     StagePlan stage{};
     stage.value = stage.compute = node;
     std::string reason;
-    const auto layout =
-        mode == ScheduleMode::Baseline ? StageSchedule{} : select_reduction(stage, reason);
+    // The reduction's own schedule: fusing its producer never makes or
+    // unmakes a tree.
+    const auto layout = mode == ScheduleMode::Baseline
+                            ? StageSchedule{}
+                            : default_recipe(stage, backend, stored, reason);
     // Measured on an RTX 5070: a fused sum(transpose(d*d),{0}), d=[256,16384],
     // took 1.49 ms against 0.30 ms copied first. Tree lanes walk the reduced
     // axis instead: fused permuted trees measured up to 13x faster than
@@ -1184,6 +834,7 @@ public:
                           genType backend, ScheduleMode mode,
                           const std::unordered_set<const IOp *> &pads) {
     Selection result;
+    const auto boundaries = boundary_set(baseline);
     if (mode != ScheduleMode::Baseline) {
       std::unordered_set<const IOp *> matmuls;
       for (const auto &node : graph.order)
@@ -1192,7 +843,6 @@ public:
       result.epilogues = longest_epilogues(graph, legal_epilogues(graph, baseline, matmuls));
       // A reduction epilogue that would evaluate a node of a matmul epilogue
       // yields to it.
-      const auto boundaries = boundary_set(baseline);
       std::unordered_set<const IOp *> taken;
       for (const auto &[value, compute] : result.epilogues)
         for (const auto *node : fused_nodes(value, boundaries))
@@ -1205,7 +855,7 @@ public:
       }
     }
     for (const auto &node : graph.order) {
-      if (!eligible(*node, graph) || !profitable(node, backend, mode, pads))
+      if (!eligible(*node, graph) || !profitable(node, backend, mode, pads, boundaries))
         continue;
       auto epilogue = result.epilogues.find(node->src[0].get());
       if (epilogue != result.epilogues.end()) {
@@ -1234,223 +884,13 @@ public:
   }
 };
 
-// True when a view a matmul reads in place does not walk its source in
-// row-major order, such as `k` in matmul(q, transpose(k)).
-bool transposed_view(const IOpPtr &operand) {
-  const auto strides = strided_view(operand)->strides;
-  const auto dense = contiguous_strides(operand->shape);
-  for (size_t d = 0; d < dense.size(); d++)
-    if (operand->shape[d] != 1 && strides[d] != dense[d])
-      return true;
-  return false;
-}
-
-// On an RTX 5070, square attention at N = 32 to 256 with K = N ran no slower
-// with QK^T tiled over K in place than with a copy of K^T and a scalar QK^T.
-// Outputs with fewer rows or columns, and K beyond N, are unmeasured, so a
-// matmul reading a transposed view below this extent keeps the size threshold.
-constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
-
-// On an RTX 5070 (48 SMs), the 64x64 register tile ran 0.82-0.89x the speed of
-// the 16x16 tile with 6-16 of its blocks, 1.24-1.36x with 24-25, 1.4-1.8x with
-// 32-49 and 2-3x with 100 or more. Fewer blocks leave SMs idle.
-constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
-
-// In a 283-shape RTX 5070 sweep, batched matmuls from batches * M * N * K =
-// 2^24 ran at least 5% faster tiled than scalar in every sample but one that
-// other GPU work disturbed, and attention at T >= 512 1.7-5x. Below it, a tile
-// could win in one run and lose in the next. Outputs of one row ran about 3x
-// slower on either tile, hence the 16-row and 16-column floor.
-constexpr std::uint64_t cuda_batched_tile_min_products = std::uint64_t(1) << 24;
-
-// The tile of a stage's matmul: shared_tile's transformations, which pad M
-// and N up to multiples of the tile. On an RTX 5070 (CUDA 12.8), two passes
-// with every call compared bit for bit with the scalar stage, they were
-// measured against handwritten kernels of the same tiles. Where the tile
-// divides M and N (benchmarks/2026-11-12-cuda-shared-tiles, 291 shapes): the
-// 64x64 register tile took 0.76 to 0.97 of the kernel's time over the 163
-// shapes it covers, median 0.83, and the 16x16 tile 0.86 to 1.03 over 231,
-// median 1.00; with an operand read in place through a transposed view, over
-// 146 shapes, 0.66 to 0.92 for the right operand and 0.75 to 0.99 for the
-// left, and the 16x16 tile 0.95 to 1.03. Where it does not, or K leaves a
-// short last chunk (benchmarks/2026-11-13-cuda-ragged-tiles, 178 shapes):
-// on the shapes this rule gives each tile, 0.73 to 0.92 for the 64x64 tile,
-// median 0.85, and 0.96 to 0.98 for the 16x16 tile; through a transposed
-// view, over 132 shapes, 0.65 to 0.99 and 0.66 to 1.04.
-StageSchedule cuda_tile(const StagePlan &stage, std::uint64_t batches, std::uint64_t m,
-                        std::uint64_t n, std::string &reason, const std::string &suffix) {
-  const std::uint64_t blocks = batches * ((m + 63) / 64) * ((n + 63) / 64);
-  // A tile pads M and N up to its multiples, and a nest's padded positions
-  // are int indices like its outputs. Many small matrices can fit the 16x16
-  // tile's padding where the 64x64 tile's is too large.
-  auto fits = [&](std::uint64_t tile) {
-    auto padded = [&](std::uint64_t extent) { return (extent + tile - 1) / tile * tile; };
-    return batches * padded(m) * padded(n) <= static_cast<std::uint64_t>(std::numeric_limits<int>::max());
-  };
-  const std::uint64_t tile = blocks >= cuda_register_tile_min_blocks && fits(64) ? 64 : 16;
-  if (!fits(tile)) {
-    reason = "matmul whose padded tiles exceed the int index range";
-    return {};
-  }
-  reason = (tile == 64 ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") + suffix;
-  return shared_tile(stage, static_cast<int>(tile / 16));
-}
-
-// An unfused scatter with a nonempty result, lowered for a CPU backend.
-bool is_cpu_scatter_stage(const StagePlan &stage, genType backend) {
-  return (backend == genType::C || backend == genType::LLVM || backend == genType::ASM) &&
-         stage.compute && stage.compute == stage.value &&
-         (stage.compute->op == Op::SCATTER || stage.compute->op == Op::SCATTER_ADD) &&
-         checked_numel(stage.value->shape) > 0;
-}
-// The same stage on CUDA, which renders it as warps over table row chunks.
-bool is_cuda_scatter_stage(const StagePlan &stage, genType backend) {
-  return backend == genType::CUDA && is_cpu_scatter_stage(stage, genType::C);
-}
-
-// Whether a CUDA scatter beats the per-element stage. Over 2^20-element
-// tables with 16 to 1024 ids on an RTX 3060 Ti (benchmarks/2026-11-10-
-// embedding-backward/scatter_sweep.cpp), it ran in 0.77x the time or less
-// from rows of 8 elements up, and from width * ids of 256 on rows of 2 and 4.
-// With 16 ids it was 2.8x slower on rows of 2 and 1.5x on rows of 4; rows of 2
-// with 64 ids, which the rule also leaves scalar, ran in 0.89x, too close to
-// call. On rows of 1 a warp compares as many ids as the per-element threads
-// and copies less coalesced, so it lost 1.8x with 64 ids and 1.5x with 1024.
-constexpr std::uint64_t cuda_scatter_min_width = 8;
-constexpr std::uint64_t cuda_scatter_min_compares = 256;
-bool cuda_scatter_wins(const IOp &scatter) {
-  const auto &shape = scatter.shape;
-  const auto width = static_cast<std::uint64_t>(
-      element_count(std::vector<int>(shape.begin() + scatter.axis + 1, shape.end())));
-  const auto ids = static_cast<std::uint64_t>(element_count(scatter.src[0]->shape));
-  return width >= cuda_scatter_min_width ||
-         (width >= 2 && width * ids >= cuda_scatter_min_compares);
-}
-
-// `transposed` says the stage's matmul reads a transposed view in place.
-StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleMode mode,
-                               bool transposed,
-                               const std::unordered_set<const IOp *> &materialized,
-                               std::string &reason) {
-  // Matches the scalar schedule bit for bit, so Baseline takes it too.
-  if (is_cpu_scatter_stage(stage, backend)) {
-    reason = "CPU scatter by id position";
-    return {ScheduleKind::CpuScatter};
-  }
-  if (is_cuda_scatter_stage(stage, backend)) {
-    if (cuda_scatter_wins(*stage.compute)) {
-      reason = "CUDA scatter by table row";
-      return {ScheduleKind::CudaScatter};
-    }
-    reason = "scalar scatter: rows below the CUDA scatter threshold";
-    return {};
-  }
-  if (mode == ScheduleMode::Baseline) {
-    reason = "baseline scalar schedule";
-    return {};
-  }
-  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::CUDA) {
-    StageSchedule chosen = select_reduction(stage, reason);
-    if (chosen == StageSchedule{} && !contiguous_reduction(*stage.compute))
-      if (auto block = gpu_reduction_block(stage, materialized)) {
-        StagePlan blocked = stage;
-        blocked.schedule = *block;
-        if (loop_nest(blocked).lanes() >= cuda_block_min_lanes) {
-          reason = "CUDA output block";
-          return *block;
-        }
-      }
-    return chosen;
-  }
-  if (stage.compute && stage.compute->op == Op::REDUCE && backend == genType::WGSL)
-    return select_wgsl_reduction(stage, materialized, reason);
-  if (stage.compute && has_axis(stage.compute->op)) {
-    reason = "scalar gather or scatter stage";
-    return {};
-  }
-  if (stage.compute && stage.compute->op == Op::REDUCE &&
-      (backend == genType::C || backend == genType::LLVM) &&
-      sum_order(mode, backend) == SumOrder::Reordered && cpu_split_sum(stage)) {
-    if (calls_math_library(stage.compute->src[0], materialized)) {
-      reason = "sequential sum of math library calls";
-      return {};
-    }
-    reason = "split CPU sum";
-    return group_sum(stage);
-  }
-  if (stage.compute && stage.compute->op == Op::REDUCE &&
-      (backend == genType::C || backend == genType::LLVM))
-    if (auto lanes = cpu_output_lanes(stage, materialized)) {
-      reason = "CPU output lanes";
-      return *lanes;
-    }
-  if (backend == genType::WGSL) {
-    if (stage.compute && stage.compute->op == Op::MATMUL &&
-        stage.compute->src[0]->shape.size() >= 2 && stage.compute->src[1]->shape.size() >= 2 &&
-        checked_numel(stage.value->shape) && stage.compute->src[0]->shape.back()) {
-      // Rows share each load of the right operand and columns each of the left.
-      const int rank = static_cast<int>(stage.value->shape.size());
-      if (auto block = gpu_block(stage, rank - 2, rank - 1)) {
-        reason = "WGSL output block";
-        return *block;
-      }
-    }
-    reason = "WGSL renders other stages as scalar loops";
-    return {};
-  }
-  if (!stage.compute || stage.compute->op != Op::MATMUL) {
-    reason = "scalar elementwise or reduction stage";
-    return {};
-  }
-  if (backend == genType::ASM) {
-    reason = "scalar backend";
-    return {};
-  }
-  const auto &a = stage.compute->src[0]->shape;
-  const auto &b = stage.compute->src[1]->shape;
-  if (a.size() < 2 || b.size() < 2) {
-    reason = "vector matmul uses scalar promotion";
-    return {};
-  }
-  if (checked_numel(stage.value->shape) == 0 || a.back() == 0) {
-    reason = "empty output or zero K";
-    return {};
-  }
-  const std::uint64_t m = a[a.size() - 2], k = a.back(), n = b.back();
-  if (backend == genType::C || backend == genType::LLVM) {
-    if (int width = cpu_matmul_block_width(*stage.compute, backend)) {
-      reason = "CPU matmul block threshold";
-      return unroll_flat(width);
-    }
-    reason = "matmul below CPU block thresholds";
-    return {};
-  }
-  if (a.size() != 2 || b.size() != 2) {
-    const std::uint64_t outputs = checked_numel(stage.compute->shape);
-    if (m < 16 || n < 16 || outputs * k < cuda_batched_tile_min_products) {
-      reason = "batched matmul below measured tile threshold";
-      return {};
-    }
-    return cuda_tile(stage, outputs / (m * n), m, n, reason, "");
-  }
-  if (transposed && m >= cuda_transposed_tile_min_extent && n >= cuda_transposed_tile_min_extent)
-    return cuda_tile(stage, 1, m, n, reason, " reads a transposed operand in place");
-  if (m < 16 || n < 16 || k < 128 || m * n * k < (std::uint64_t(1) << 27)) {
-    reason = "matmul below measured conservative tile threshold";
-    return {};
-  }
-  return cuda_tile(stage, 1, m, n, reason, "");
-}
-
 // Every schedule reads a contiguous reshape in place. Only a CUDA tile, which
 // loads a transposed operand coalesced, reads a transposed view in place. A
-// view stays in place only where select_schedule tiles its matmul: an ordinary
-// 2D CUDA matmul of at least cuda_transposed_tile_min_extent output rows and
-// columns, which saves the copy's launch, or a 2D or batched matmul above its
-// size threshold. Batched in-place tiles and tiles over a copy are unmeasured
-// below that threshold, so they keep it. An LLVM output-block matmul with a
-// transposed left operand measured 26-42% slower than copying it first at
-// n=512-1024.
+// view stays in place only where the default recipe tiles the matmul that
+// reads it so: an ordinary 2D CUDA matmul of at least 32 output rows and
+// columns, which saves the copy's launch, or any matmul from its size
+// threshold. An LLVM output-block matmul with a transposed left operand
+// measured 26-42% slower than copying it first at n=512-1024.
 // Baseline never tiles, so it copies every transposed view on every backend.
 Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode) {
   auto views = select_views(graph);
@@ -1459,10 +899,12 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
     const auto &node = matmul->src[0].get() == operand ? matmul->src[0] : matmul->src[1];
     if (!transposed_view(node))
       return false;
+    // The matmul's stage with the view read in place: nothing is stored.
     StagePlan stage{};
     stage.value = stage.compute = matmul;
     std::string reason;
-    return !block_local(select_schedule(stage, backend, mode, true, {}, reason));
+    return mode == ScheduleMode::Baseline ||
+           !block_local(default_recipe(stage, backend, {}, reason));
   });
   return views;
 }
@@ -1544,7 +986,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
     if (s.output_block || s.reduction_chunk)
       throw std::invalid_argument("CPU scatter schedule must have zero block and chunk fields");
-    if (!is_cpu_scatter_stage(stage, backend))
+    if (!is_scatter_stage(stage))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
   }
@@ -1554,7 +996,7 @@ void validate_schedule(const StagePlan &stage, genType backend) {
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
     if (s.output_block || s.reduction_chunk)
       throw std::invalid_argument("CUDA scatter schedule must have zero block and chunk fields");
-    if (!is_cuda_scatter_stage(stage, backend))
+    if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
   }
@@ -1783,13 +1225,6 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   }
 }
 
-StageSchedule row_schedule(int columns, std::string &reason) {
-  int threads = 32;
-  while (threads < 256 && threads < columns)
-    threads *= 2;
-  reason = "row group with tree sums";
-  return {ScheduleKind::CudaTreeRow, 0, threads};
-}
 } // namespace
 
 SumOrder sum_order(ScheduleMode mode, genType backend) {
@@ -2139,26 +1574,16 @@ KernelPlan plan_stages(const IOpPtr &root, genType backend, ScheduleMode mode) {
     plan.buffer_specs.push_back({value == root ? BufferRole::Output
                                                : BufferRole::Scratch,
                                  value->shape, value});
-    if (!selected.rows.empty() && !reached(value, materialized, selected.rows).empty()) {
-      stage.schedule = row_schedule(row_group(value, materialized)->columns, stage.reason);
-      plan.stages.push_back(std::move(stage));
-      continue;
+    // A row group evaluates its reductions itself and has no compute.
+    const bool rows = !selected.rows.empty() && !reached(value, materialized, selected.rows).empty();
+    if (!rows) {
+      stage.compute = needs_stage(*value) ? value : nullptr;
+      if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
+        stage.compute = fused->second;
     }
-    stage.compute = needs_stage(*value) ? value : nullptr;
-    if (auto fused = selected.epilogues.find(value.get()); fused != selected.epilogues.end())
-      stage.compute = fused->second;
-    const bool transposed =
-        stage.compute && std::any_of(stage.compute->src.begin(), stage.compute->src.end(),
-                                     [&](const IOpPtr &s) {
-                                       return selected.views.count(s.get()) && transposed_view(s);
-                                     });
-    stage.schedule = select_schedule(stage, backend, mode, transposed, materialized, stage.reason);
-    if (selected.prologues.count(stage.compute.get()) && backend == genType::CUDA &&
-        block_local(stage.schedule)) {
-      // The 32-thread blocks were measured on stored operands only.
-      stage.schedule = {};
-      stage.reason = "scalar reduction of a fused producer";
-    }
+    stage.schedule = mode == ScheduleMode::Baseline
+                         ? baseline_recipe(stage, backend, stage.reason)
+                         : default_recipe(stage, backend, materialized, stage.reason);
     if (stage.compute && stage.compute != stage.value)
       stage.reason += stage.compute->op == Op::REDUCE
                           ? "; fused reduction epilogue" : "; fused matmul epilogue";
