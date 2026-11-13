@@ -687,8 +687,7 @@ iteration of its `Local` axes, up to 1024. A `Share` transformation on such a
 matmul stage copies each chunk's operand tiles into dynamic shared memory,
 at most 48 KiB a block, between `__syncthreads()` barriers.
 `shared_tile(stage, lanes)` writes the 16x16 tile and the register tiles this
-way, and `Default` picks them where the tile divides M and N and the matmul
-reads no transposed view; [performance](performance.md#blocks-and-shared-tiles) has the model and
+way, and `Default` picks them where the tile divides M and N; [performance](performance.md#blocks-and-shared-tiles) has the model and
 the measurements against the handwritten tiles. The runtime requires the plan
 and checks the launch against the stage's nest.
 

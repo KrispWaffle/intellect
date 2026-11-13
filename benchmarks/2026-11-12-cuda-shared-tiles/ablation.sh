@@ -1,6 +1,7 @@
 #!/bin/sh
 # ablation.sh: times five ways to write the 64x64 register tile's copies and
-# steps and writes ablation.csv. register-tile-dealt-copies.cu is the kernel
+# steps and writes ablation.csv, then two ways to store a transposed operand's
+# tile and writes ablation-transposed.csv. register-tile-dealt-copies.cu is the kernel
 # the lowering generated while it dealt every copy in a loop; the other
 # variants are that source and today's with their unroll pragmas added or
 # removed. INTELLECT names the release build's intellect when it is not on PATH.
@@ -26,3 +27,14 @@ run "unrolled loop" "unrolled" "$WORK/dealt-unrolled.cu"
 run "own instructions" "loop" "$WORK/own-looped.cu"
 run "own instructions" "unrolled" "$WORK/own-unrolled.cu"
 cat ablation.csv
+# The same matmul with its right operand read in place through transpose:
+# transposed-tile-operand-order.cu is the kernel the lowering generated while
+# it stored that operand's tile in the operand's order.
+echo "tile_storage,tile64_ms,variant_ms" > ablation-transposed.csv
+view() {
+  times=$(flock /tmp/intellect-gpu.lock "$INTELLECT" ablation.cpp --transposed $2) || exit 1
+  echo "$1,$times" >> ablation-transposed.csv
+}
+view "operand order" transposed-tile-operand-order.cu
+view "column innermost and turned by the step"
+cat ablation-transposed.csv

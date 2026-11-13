@@ -833,8 +833,39 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   struct Tile {
     IOpPtr shared;
     Index invariant;               // what neither the block nor the chunk changes
-    std::vector<Coordinate> layout; // outermost first
+    std::vector<Coordinate> layout; // in the operand's order, outermost first
     std::vector<int> lane;          // each lane's value of the lane coordinate
+    // The coordinate the shared array keeps innermost instead of the
+    // layout's last, turned by that last one's value; -1 to keep the
+    // layout's order. The threads of a warp differ in the lowest Local digit,
+    // so when its coordinate would lie an even number of floats apart, as
+    // the columns of a transposed operand do, their reads would share banks
+    // of shared memory and conflict. Innermost, they read neighbors; and
+    // turned by the step, the copies, which neighbors make along the step,
+    // land on different banks too. A 1024x1024x1024 matmul of a transposed
+    // right operand took 0.358 ms in the operand's order and 0.235 ms so,
+    // against 0.279 ms for the handwritten tile, which also keeps the column
+    // innermost and mixes the step into it, by exclusive or
+    // (benchmarks/2026-11-12-cuda-shared-tiles/ablation-transposed.csv).
+    int inner = -1;
+  };
+  // The shared array's index of the element with these coordinate values,
+  // one per layout entry.
+  auto slot = [&](const Tile &tile, const std::vector<Index> &values) {
+    Index at;
+    long long stride = 1;
+    if (tile.inner >= 0) {
+      const Coordinate &c = tile.layout[static_cast<size_t>(tile.inner)];
+      at = mod(add(values[static_cast<size_t>(tile.inner)], values.back()), c.extent);
+      stride = c.extent;
+    }
+    for (size_t k = tile.layout.size(); k-- > 0;) {
+      if (static_cast<int>(k) == tile.inner)
+        continue;
+      at = add(at, times(values[k], stride));
+      stride *= tile.layout[k].extent;
+    }
+    return at;
   };
   auto tile_of = [&](const std::vector<Index> &bases, long long step_coef) {
     Tile tile;
@@ -875,9 +906,14 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     tile.layout.push_back({step_coef, share, step_var, 0});
     std::stable_sort(tile.layout.begin(), tile.layout.end(),
                      [](const Coordinate &x, const Coordinate &y) { return x.coef > y.coef; });
-    long long size = 1;
-    for (const Coordinate &c : tile.layout)
+    long long size = 1, apart = 1;
+    for (size_t k = tile.layout.size(); k-- > 0;) {
+      const Coordinate &c = tile.layout[k];
+      if (c.var == block_low_var && c.stride == 1 && k + 1 < tile.layout.size() && apart % 2 == 0)
+        tile.inner = static_cast<int>(k);
+      apart *= c.extent;
       size *= c.extent;
+    }
     if (size > std::numeric_limits<int>::max())
       throw std::invalid_argument("shared matmul tile exceeds the int index range");
     tile.shared = emit(Op::DEFINE_SHARED, Dtype::FLOAT, static_cast<int>(size));
@@ -909,18 +945,17 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     }
     // Copies element `element`, an index below count.
     auto copy = [&](const Index &element) {
-      Index from = add(tile.invariant, times(first_step, step_coef)), to;
-      long long compact = 1, stride = 1;
-      for (auto c = tile.layout.rbegin(); c != tile.layout.rend(); ++c) {
-        const int extent = c->var == step_var ? steps : c->extent;
-        const Index value = mod(div(element, compact), extent);
-        from = add(from, times(value, c->coef));
-        to = add(to, times(value, stride));
+      Index from = add(tile.invariant, times(first_step, step_coef));
+      std::vector<Index> values(tile.layout.size());
+      long long compact = 1;
+      for (size_t k = tile.layout.size(); k-- > 0;) {
+        const Coordinate &c = tile.layout[k];
+        const int extent = c.var == step_var ? steps : c.extent;
+        values[k] = mod(div(element, compact), extent);
+        from = add(from, times(values[k], c.coef));
         compact *= extent;
-        stride *= c->extent;
       }
-      if (count == whole)
-        to = element;
+      const Index to = count == whole && tile.inner < 0 ? element : slot(tile, values);
       const IOpPtr at = lower(to), value = read(source, lower(from));
       auto store = emit(Op::STORE, Dtype::FLOAT);
       store->src = {tile.shared, at, value};
@@ -953,16 +988,12 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       IOpPtr &load = loaded[tile->lane[l]];
       if (load)
         return load;
-      Index at;
-      long long stride = 1;
-      for (auto c = tile->layout.rbegin(); c != tile->layout.rend(); ++c) {
-        const Index value = c->var == lane_var   ? Index{{}, tile->lane[l]}
-                            : c->var == step_var ? step
-                                                 : digit(c->var, c->stride, c->extent);
-        at = add(at, times(value, stride));
-        stride *= c->extent;
-      }
-      const IOpPtr index = lower(at);
+      std::vector<Index> values;
+      for (const Coordinate &c : tile->layout)
+        values.push_back(c.var == lane_var   ? Index{{}, tile->lane[l]}
+                         : c.var == step_var ? step
+                                             : digit(c.var, c.stride, c.extent));
+      const IOpPtr index = lower(slot(*tile, values));
       load = emit(Op::LOAD, Dtype::FLOAT);
       load->src = {tile->shared, index};
       return load;
@@ -1318,6 +1349,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
           opened.push_back(v);
           if (kind == AxisKind::Local) {
             block_vars.insert(v);
+            block_low_var = v;
             block_thread = add(times(block_thread, axis.extent), digit(v, 1, axis.extent));
             local++;
           }

@@ -215,6 +215,7 @@ private:
   // and the block's thread count, the loops its threads deal among
   // themselves, and its shared floats so far.
   std::unordered_set<int> block_vars;
+  int block_low_var = -1; // the last Local axis's: the thread index's lowest digit
   Index block_thread;
   long long block_threads = 0;
   // Above this many copies of a tile per thread, its threads loop.

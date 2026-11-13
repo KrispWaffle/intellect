@@ -13,6 +13,9 @@
 //   python analyze_shared.py shared-pass1.csv shared-pass2.csv
 // --set is all, attention, square, irregular, table or smoke. Run it with
 // nothing else on the GPU; run_gpu_passes.sh holds the machine's GPU lock.
+// --view right or left stores that operand transposed and reads it in place
+// through transpose (permute for a batch), as attention's QK^T reads K; a
+// shape whose view Default copies instead is left out.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include <algorithm>
@@ -96,7 +99,7 @@ double median(std::vector<double> v) {
 } // namespace
 
 int main(int argc, char **argv) {
-  std::string set = "all", out_path;
+  std::string set = "all", out_path, view = "none";
   int samples = 7;
   double target_ms = 3.0;
   for (int i = 1; i + 1 < argc; i += 2) {
@@ -105,6 +108,7 @@ int main(int argc, char **argv) {
     else if (o == "--samples") samples = std::stoi(argv[i + 1]);
     else if (o == "--target-ms") target_ms = std::stod(argv[i + 1]);
     else if (o == "--out") out_path = argv[i + 1];
+    else if (o == "--view") view = argv[i + 1];
     else { std::cerr << "unknown option " << o << '\n'; return 2; }
   }
   if (!CudaJitKernel::availability(0).available) { std::cerr << "no CUDA\n"; return 77; }
@@ -117,13 +121,20 @@ int main(int argc, char **argv) {
   for (const auto &s : shapes(set)) {
     nn::manual_seed(42);
     const bool flat = s.family == "2d";
-    const std::vector<int> a_shape = flat ? std::vector<int>{s.m, s.k} : std::vector<int>{s.b, s.m, s.k};
-    const std::vector<int> b_shape = flat ? std::vector<int>{s.k, s.n} : std::vector<int>{s.b, s.k, s.n};
+    // The shapes the operands are stored in: the last two axes swapped under a view.
+    std::vector<int> a_shape = flat ? std::vector<int>{s.m, s.k} : std::vector<int>{s.b, s.m, s.k};
+    std::vector<int> b_shape = flat ? std::vector<int>{s.k, s.n} : std::vector<int>{s.b, s.k, s.n};
+    if (view == "left") std::swap(a_shape[a_shape.size() - 2], a_shape.back());
+    if (view == "right") std::swap(b_shape[b_shape.size() - 2], b_shape.back());
     auto a = nn::uniform(a_shape, -1.0f, 1.0f);
     auto b = nn::uniform(b_shape, -1.0f, 1.0f);
+    auto turned = [](const std::shared_ptr<Tensor> &t) {
+      return t->shape.size() == 3 ? permute(t, {0, 2, 1}) : transpose(t);
+    };
     GenerateOptions options{genType::CUDA};
     options.schedule = ScheduleMode::Default;
-    GeneratedKernel g = generate(matmul(a, b), options);
+    GeneratedKernel g = generate(matmul(view == "left" ? turned(a) : a, view == "right" ? turned(b) : b), options);
+    if (view != "none" && g.plan.stages.size() != 1) continue;
     std::string reason;
     for (const auto &st : g.plan.stages) if (st.compute && st.compute->op == Op::MATMUL) reason = st.reason;
     std::vector<CudaJitKernel> kernels;

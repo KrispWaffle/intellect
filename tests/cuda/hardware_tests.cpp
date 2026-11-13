@@ -919,6 +919,52 @@ static void shared_tiles(bool reuse) {
       equal_bits(kernel.run(), expected[call % 2], std::string(c.name) + " call " + std::to_string(call));
     }
   }
+  // Operands read in place through a transposed or permuted view. A transposed right operand's
+  // columns lie K floats apart, so its tile is stored with the thread's column innermost and
+  // turned by the step; a transposed left operand's tile keeps the operand's order.
+  struct View { const char *name; std::vector<int> a, b; bool left, right; int lanes, steps; };
+  const View views[] = {
+    {"transposed right operand, 64x64 tile", {128, 40}, {64, 40}, false, true, 4, 16},
+    {"transposed right operand, 16x16 tile, ragged K", {32, 21}, {48, 21}, false, true, 1, 16},
+    {"transposed right operand, chunks of 5", {64, 23}, {64, 23}, false, true, 2, 5},
+    {"transposed left operand, 64x64 tile", {40, 128}, {40, 64}, true, false, 4, 16},
+    {"both operands transposed", {37, 64}, {64, 37}, true, true, 4, 16},
+    {"permuted right operand of a batch", {4, 256, 64}, {4, 256, 64}, false, true, 4, 16},
+  };
+  for (const auto &c : views) {
+    const HostTensor a[2] = {random(c.a), random(c.a)}, b[2] = {random(c.b), random(c.b)};
+    const std::shared_ptr<const Tensor> sets[2][2] = {
+      {std::make_shared<Tensor>(a[0].shape, a[0].values), std::make_shared<Tensor>(b[0].shape, b[0].values)},
+      {std::make_shared<Tensor>(a[1].shape, a[1].values), std::make_shared<Tensor>(b[1].shape, b[1].values)}};
+    auto x = std::make_shared<Tensor>(a[0].shape, a[0].values), y = std::make_shared<Tensor>(b[0].shape, b[0].values);
+    auto turned = [](const TensorPtr &t) { return t->shape.size() == 3 ? permute(t, {0, 2, 1}) : transpose(t); };
+    const TensorPtr out = matmul(c.left ? turned(x) : x, c.right ? turned(y) : y);
+    GenerateOptions in_place{genType::CUDA};
+    auto generated = generate(out, in_place);
+    check(generated.plan.stages.size() == 1 && generated.plan.stages[0].read_buffers == std::vector<size_t>{0, 1},
+          std::string(c.name) + " reads its views in place");
+    generated.plan.stages[0].schedule = {};
+    generated.plan.stages[0].schedule = shared_tile(generated.plan.stages[0], c.lanes, c.steps);
+    render_test_plan(generated);
+    auto kernel = CudaJitKernel::compile(generated, shared_options(reuse));
+    auto reference = CudaJitKernel::compile(generate(out, scalar_cuda), shared_options(reuse));
+    auto bind = [&](CudaJitKernel &k) { return [&](int set) {
+      for (const auto &binding : k.generated().bindings) {
+        if (binding.role != BufferRole::Input || (binding.input != x && binding.input != y)) continue;
+        k.bind_input(binding.argument_index, sets[set][binding.input == y]);
+      }
+    }; };
+    std::vector<float> expected[2];
+    for (int set : {0, 1}) {
+      bind(reference)(set);
+      expected[set] = reference.run();
+    }
+    check(expected[0] != expected[1], std::string(c.name) + " input sets differ");
+    for (int call = 0; call < 3; ++call) {
+      bind(kernel)(call % 2);
+      equal_bits(kernel.run(), expected[call % 2], std::string(c.name) + " call " + std::to_string(call));
+    }
+  }
   // Local axes alone give a block its outputs and change no result: a matmul and a row sum.
   auto x = std::make_shared<Tensor>(std::vector<int>{32, 20}, random({32, 20}).values);
   auto y = std::make_shared<Tensor>(std::vector<int>{20, 64}, random({20, 64}).values);
