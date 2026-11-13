@@ -314,9 +314,9 @@ or metadata-only source without a plan, slots stay distinct, `verified_access`
 is false, and the source still compiles unchanged. This is an optimization
 fallback, not a sandbox; invalid metadata is still an error. Planless `Scalar`
 programs without transformations that set their blocks keep their
-compatibility path. A stage with `Local` axes or a padded axis, a matmul tile
-among them, takes its blocks and threads from its plan, and `CudaReduction`
-always requires a complete plan.
+compatibility path. A stage with `Local` axes or a padded axis, a matmul or
+reduction tile among them, takes its blocks and threads from its plan, which
+it therefore requires.
 
 `kernel.scratch_info()` reports:
 
@@ -639,18 +639,20 @@ terms cancel or n is large; see the
 
 ### Explicit reduction plans
 
-`ScheduleKind::CudaReduction` has one layout, the 32x32 tile. It has zero
-matmul tile fields, launches `ceil(output_numel / 32)` blocks, and does not
-reassociate. No mode selects it:
+`reduction_tile(stage)` from `compiler/schedule.hpp` writes a reduction's
+tile as loop transformations: blocks of 64 neighboring outputs, a thread
+each, that copy chunks of 32 terms into shared memory and add them in index
+order, so the stage does not reassociate. No mode selects it:
 
-| `output_block` | `reduction_chunk` | Accepts | Threads per block | Shared memory |
-|---|---|---|---|---|
-| `32` | `32` | Unfused reductions with a nonempty output, a positive count and a materialized input, over adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | 256 | 4224 bytes, a padded `float tile[32][33]` |
+| Accepts | Blocks | Threads per block | Shared memory |
+|---|---|---|---|
+| Unfused reductions of any kind with a nonempty output and domain and a materialized input, over adjacent axes with trailing dimension product 1: suffix reductions, or axes followed only by size-1 dimensions. | `ceil(output_numel / 64)` | 64 | 8,192 bytes, 64 outputs by 32 terms |
 
-Up to 32 owners consume the loaded terms sequentially in ascending
-order, skipping padding. Every thread reaches every barrier.
+Where 64 does not divide the output count, the stage pads it: the threads
+past the last output run as the others and store nothing. Every thread
+reaches every barrier.
 
-To use it, mutate the plan and call `generate_cuda(plan, name)` from
+To use it, set the stage's schedule and call `generate_cuda(plan, name)` from
 `backends/cuda/render.hpp`, which regenerates source and launches together. There
 is no `GenerateOptions` knob. Leave unsupported shapes `Scalar`: an illegal
 explicit plan is rejected, never silently replaced. The runtime requires the plan
@@ -694,7 +696,10 @@ iteration of its `Local` axes, up to 1024. A `Share` transformation on such a
 matmul stage copies each chunk's operand tiles into dynamic shared memory,
 at most 48 KiB a block, between `__syncthreads()` barriers.
 `shared_tile(stage, lanes)` writes the 16x16 tile and the register tiles this
-way, and `Default` picks them for every matmul it tiles. A `Pad`
+way, and `Default` picks them for every matmul it tiles. On an unfused
+reduction over trailing axes, `Share` copies each chunk of every output's
+terms the same way, which `reduction_tile(stage)` writes
+([explicit reduction plans](#explicit-reduction-plans)). A `Pad`
 transformation rounds an axis up to whole blocks, lanes or tiles: a tile of
 an output it does not divide launches a block per tile of the padded output,
 whose threads past the output store nothing and read row or column 0 of
@@ -778,7 +783,7 @@ needed.
 | Option | Values |
 |---|---|
 | `--mode` | `allocate` (`reuse_device_buffers=false`), `reuse` (API default), or `both` (default) |
-| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar-reduction,staged32-reduction`; or a comma-separated list |
+| `--schedule` | `baseline` (default); `all` = `baseline,default,tile16`; `reductions` = `default,scalar-reduction`; or a comma-separated list |
 
 These benchmark policies do not change automatic scheduling. Multiple schedules
 run in rotating paired order. Independent host references are computed first, and

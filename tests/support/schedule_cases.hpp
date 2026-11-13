@@ -441,12 +441,15 @@ inline bool test_tile_legal(const StagePlan &stage) {
          m->src[0]->shape.back() > 0 && checked_numel(m->shape) > 0 && m->shape[m->shape.size() - 2] >= 2 &&
          m->shape.back() >= 2;
 }
-// Whether a schedule is a matmul tile: blocks whose chunks of K are staged in
-// shared memory. A sum in 32-thread blocks has blocks too, but no chunks.
+// Whether a schedule is a matmul tile: blocks of two Local digits, rows and
+// columns, whose chunks of K are staged in shared memory. A sum in 32-thread
+// blocks has blocks too, but no chunks, and a reduction tile one Local digit.
 inline bool tiled_schedule(const StageSchedule &s) {
-  return block_local(s) && std::any_of(s.transforms.begin(), s.transforms.end(), [](const Transform &t) {
-           return t.kind == TransformKind::Share;
-         });
+  const auto count = [&](TransformKind kind) {
+    return std::count_if(s.transforms.begin(), s.transforms.end(),
+                         [&](const Transform &t) { return t.kind == kind; });
+  };
+  return count(TransformKind::Local) == 2 && count(TransformKind::Share) == 1;
 }
 // Exercise legal small and batched tiles without changing the measured auto policy.
 inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16) {
@@ -467,7 +470,7 @@ inline GeneratedKernel force_test_tiles(GeneratedKernel generated, int tile = 16
 struct StrictCase {
   NumericCase numeric;
   size_t cpu_blocks;
-  size_t cuda_tiles; // stages the 32x32 reduction tile is legal on
+  size_t cuda_tiles; // stages the reduction tile is legal on
 };
 
 // 37 values cross a 32-value chunk. Rows: a sum only ascending order cancels to +0; all -0, which
@@ -705,22 +708,36 @@ inline int cuda_tile_of(const StagePlan &stage) {
 // An output block: width neighbors of the flat output side by side, written
 // out rather than built by unroll_flat so tests compare two answers.
 inline StageSchedule cpu_block_schedule(int width) {
-  return {ScheduleKind::Scalar, 0, 0, {{TransformKind::Unroll, 0, width}}};
+  return {ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, width}}};
 }
 inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
   return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
          s.transforms[0].kind == TransformKind::Unroll && s.transforms[0].axis == 0 &&
          (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
-         !s.output_block && !s.reduction_chunk;
+         !s.reduction_chunk;
 }
-// A schedule to try on any stage: a handwritten kernel's, which is the same
-// for every stage, or lanes along one or two output axes, whose
-// transformations depend on the stage's shape.
+// The CUDA reduction tile of a stage with `outputs` outputs, written out
+// rather than built by reduction_tile so tests compare two answers: blocks of
+// 64 neighboring outputs, over an output count padded to a multiple of 64,
+// and shared chunks of 32 terms.
+inline StageSchedule cuda_tile_transforms(int outputs) {
+  StageSchedule s;
+  if (outputs % 64)
+    s.transforms.push_back({TransformKind::Pad, 0, 64});
+  s.transforms.push_back({TransformKind::Local, 0, 64});
+  // One block leaves no loop over blocks above its threads.
+  s.transforms.push_back({TransformKind::Share, outputs <= 64 ? 1 : 2, 32});
+  return s;
+}
+// A schedule to try on any stage: one that is the same for every stage, or
+// one whose transformations depend on the stage's shape, lanes along one or
+// two output axes or the CUDA reduction tile.
 struct TestSchedule {
   StageSchedule fixed;
   // Lanes along output axis axes[0] times lanes along the later axes[1]; a
   // count of 1 takes no lanes along its axis.
   int lanes[2] = {1, 1}, axes[2] = {0, 0};
+  bool tile = false;
   TestSchedule(const StageSchedule &s) : fixed(s) {}
   TestSchedule(int m, int axis_m, int n, int axis_n) : lanes{m, n}, axes{axis_m, axis_n} {}
   bool unrolls() const { return lanes[0] != 1 || lanes[1] != 1; }
@@ -738,6 +755,8 @@ struct TestSchedule {
   // The transformations, written out rather than built by unroll_axis so
   // tests compare two answers. The lanes must divide their axes.
   StageSchedule of(const StagePlan &stage) const {
+    if (tile)
+      return cuda_tile_transforms(checked_numel(stage.value->shape));
     if (!unrolls())
       return fixed;
     const auto &shape = stage.value->shape;
@@ -765,21 +784,24 @@ inline TestSchedule cpu_lanes_schedule(int width, int axis) { return {width, axi
 inline TestSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
   return {m, axis_m, n, axis_n};
 }
-// The 32x32 shared tile of a CUDA reduction and its launch, written out rather
-// than read from the planner's table, so tests compare two answers.
-inline constexpr StageSchedule cuda_reduction_schedule() {
-  return {ScheduleKind::CudaReduction, 32, 32};
+// The CUDA reduction tile, on whichever stage takes it, and its launch: a
+// block of 64 threads per 64 outputs, whose tile of 64 outputs by 32 terms is
+// 8,192 bytes of shared memory.
+inline TestSchedule cuda_reduction_tile() {
+  TestSchedule s{StageSchedule{}};
+  s.tile = true;
+  return s;
 }
 struct ReductionGeometry {
   std::uint32_t block_x, shared_bytes;
   std::uint64_t grid_x;
 };
 inline ReductionGeometry expected_reduction_geometry(std::uint64_t outputs) {
-  return {256, 32 * 33 * 4, (outputs + 31) / 32};
+  return {64, 64 * 32 * 4, (outputs + 63) / 64};
 }
 // The scalar path with 32 neighbouring outputs to a block.
 inline StageSchedule cuda_thread_blocks() {
-  return {ScheduleKind::Scalar, 0, 0, {{TransformKind::Local, 0, 32}}};
+  return {ScheduleKind::Scalar, 0, {{TransformKind::Local, 0, 32}}};
 }
 
 // One-output reductions. Default adds a sum or mean of 32 or more terms as a
@@ -941,7 +963,7 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
     const int outputs = checked_numel(stage.value->shape);
     return backend == genType::CUDA && outputs > 0 && outputs % 32 == 0;
   }
-  // CPU lanes run a fused epilogue; the 32x32 tile runs none.
+  // CPU lanes run a fused epilogue; the reduction tile runs none.
   if (!c || (c != stage.value && !lanes) || checked_numel(c->shape) == 0) return false;
   const auto &in = c->src[0]->shape;
   bool reduction = c->op == Op::REDUCE && reduction_size(in, c->reduction.axes) > 0;
@@ -970,10 +992,12 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
   if (groups_steps(s))
     return backend == genType::CUDA && reduction &&
            checked_numel(c->shape) <= 65536 / cuda_tree(s)->blocks;
-  if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
+  // The reduction tile, asked for by name or as its transformations.
+  const bool tile = choice.tile || s == cuda_tile_transforms(checked_numel(stage.value->shape));
+  if (!tile || backend != genType::CUDA || !reduction) return false;
   int inner = 1;
   for (size_t d = static_cast<size_t>(axes.back()) + 1; d < in.size(); ++d) inner *= in[d];
-  return s.output_block == 32 && s.reduction_chunk == 32 && adjacent && inner == 1;
+  return adjacent && inner == 1;
 }
 
 // Re-renders source, launches and CPU stages from generated.plan through the public plan entry points.
@@ -1053,7 +1077,7 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
-  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0,
+  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0,
                                       {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
     return cpu && sum;
   // A CUDA tree: exact for min and max, reassociating for sums.
@@ -1079,8 +1103,7 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
 inline void scalar_reductions(GeneratedKernel &generated) {
   bool changed = false;
   for (auto &stage : generated.plan.stages)
-    if (groups_steps(stage.schedule) || stage.schedule == cuda_thread_blocks() ||
-        stage.schedule.kind == ScheduleKind::CudaReduction) {
+    if (groups_steps(stage.schedule) || stage.schedule == cuda_thread_blocks()) {
       stage.schedule = {};
       changed = true;
     }

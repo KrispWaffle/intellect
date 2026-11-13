@@ -91,7 +91,7 @@ static void scratch_reuse_qualifiers() {
   check(access->verified_access() && access->physical_bytes() < access->logical_bytes(),
         "qualifier fixture actually shares scratch slots");
   input_qualifiers(g);
-  check(force_test_schedule(g,cuda_reduction_schedule()) > 0,
+  check(force_test_schedule(g,cuda_reduction_tile()) > 0,
         "scratch qualifier fixture uses tiled reductions");
   input_qualifiers(g);
 }
@@ -140,7 +140,7 @@ static size_t occurrences(const std::string &text, const std::string &needle) {
 }
 static void reduction_sources() {
   size_t tiled = 0;
-  const auto tile = cuda_reduction_schedule();
+  const auto tile = cuda_reduction_tile();
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool optimize : {false, true}) for (const auto &c : strict_schedule_cases()) {
       const auto &name = c.numeric.name;
@@ -169,18 +169,21 @@ static void reduction_sources() {
       check(forced == expected, name + " forced CUDA reductions");
       check(g.launches.size() == base.launches.size(), name + " launch count");
       size_t seen = 0;
+      std::vector<const StagePlan *> launched;
+      for (const auto &stage : g.plan.stages)
+        if (checked_numel(stage.value->shape)) launched.push_back(&stage);
+      check(launched.size() == g.launches.size(), name + " one launch per nonempty stage");
       for (size_t i = 0; i < g.launches.size(); ++i) {
         const auto &l = g.launches[i], &old = base.launches[i];
         check(l.entry_name == old.entry_name && l.output_numel == old.output_numel &&
               l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
               name + " launch identity");
-        if (l.schedule.kind != ScheduleKind::CudaReduction) {
+        if (l.schedule != cuda_tile_transforms(static_cast<int>(l.output_numel))) {
           check(l.schedule == old.schedule && l.grid_x == old.grid_x &&
                 l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
           continue;
         }
         ++seen;
-        check(l.schedule == tile, name + " reduction schedule fields");
         const auto geometry = expected_reduction_geometry(l.output_numel);
         check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
               l.grid_x == geometry.grid_x, name + " reduction geometry");
@@ -188,9 +191,13 @@ static void reduction_sources() {
         check(body.find("fma") == std::string::npos && body.find("atomic") == std::string::npos &&
               body.find("__shfl") == std::string::npos, name + " no fused or reassociated arithmetic");
         ++tiled;
-        check(body.find("extern __shared__ float tile[]") != std::string::npos &&
-              body.find(" * 33u") != std::string::npos, name + " padded dynamic tile");
-        check(occurrences(body, "__syncthreads();") == 2, name + " load and reuse barriers");
+        check(body.find("extern __shared__ float shared[]") != std::string::npos, name + " dynamic tile");
+        // One barrier after a chunk's copies and one after its steps, for
+        // the loop over whole chunks of 32 terms and for a last short chunk.
+        const auto &reduce = *launched[i]->compute;
+        const int terms = reduction_size(reduce.src[0]->shape, reduce.reduction.axes);
+        check(occurrences(body, "__syncthreads();") == 2u * ((terms >= 32) + (terms % 32 != 0)),
+              name + " load and reuse barriers");
         check(body.find("return") == std::string::npos, name + " no early exit around barriers");
       }
       check(seen == forced, name + " one launch per forced stage");

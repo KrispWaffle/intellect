@@ -73,8 +73,8 @@ public:
   }
 
   static std::vector<StageSchedule> schedules() {
-    return {StageSchedule{}, cuda_reduction_schedule(), tree_reduction_schedule(32),
-            tree_reduction_schedule(64), tree_reduction_schedule(64, 4)};
+    return {StageSchedule{}, cuda_tile_transforms(static_cast<int>(values().size())),
+            tree_reduction_schedule(32), tree_reduction_schedule(64), tree_reduction_schedule(64, 4)};
   }
 
   static GeneratedKernel mean(int columns, const StageSchedule &schedule,
@@ -83,7 +83,7 @@ public:
     auto data = values();
     std::vector<float> rows(data.size() * columns, 0.0f);
     // One nonzero term per row makes the sum independent of tree association.
-    // 35 rows exercise the final partial block of the tiled reduction.
+    // 35 rows leave the reduction tile's one block padded.
     for (size_t row = 0; row < data.size(); ++row)
       if (columns) rows[row * columns + row % columns] = data[row];
     auto input = tensor({static_cast<int>(data.size()), columns}, rows);

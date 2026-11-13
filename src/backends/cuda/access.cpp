@@ -114,8 +114,7 @@ bool validate_metadata(const GeneratedKernel &k) {
           stage.schedule != s)
         reject("plan and launch destination, reads or schedule disagree");
     }
-    if (s.kind != ScheduleKind::CudaReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)))
+    if (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
@@ -187,14 +186,6 @@ bool validate_metadata(const GeneratedKernel &k) {
       if (l.shared_bytes || l.block_x != 256 || positions % lanes ||
           (positions / lanes + 255) / 256 != l.grid_x)
         reject("invalid scalar schedule or grid");
-    } else if (s.kind == ScheduleKind::CudaReduction) {
-      // Layout is only derivable from the plan's REDUCE operand.
-      if (!has_plan)
-        reject("CUDA reduction schedule requires its stage plan");
-      const auto *layout = cuda_reduction_layout(s);
-      if (!layout || l.block_x != layout->threads || l.shared_bytes != layout->shared_bytes ||
-          layout->blocks(l.output_numel) != l.grid_x)
-        reject("invalid CUDA reduction schedule or grid");
     } else if (s.kind == ScheduleKind::CudaScatter) {
       // One warp per chunk of a table row, eight to a block.
       if (!has_plan)

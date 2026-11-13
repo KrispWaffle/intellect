@@ -58,28 +58,25 @@ def invoke(exe, *args, timeout=100):
 
 
 SCHEDULES = ('baseline', 'default', 'tile16')
-# Overrides of Default's REDUCE stages: every one scalar, or every legal one the 32x32 tile.
-REDUCTION_POLICIES = ('scalar-reduction', 'staged32-reduction')
+# The override of Default's REDUCE stages: every one scalar.
+REDUCTION_POLICIES = ('scalar-reduction',)
 POLICIES = SCHEDULES + REDUCTION_POLICIES
-# Schema 5 gives every stage and launch a reduction layout in these fields.
+# Schema 6 gives every stage and launch a reduction layout in these fields.
 REDUCTION_FIELDS = ('output_block', 'reduction_chunk', 'reduction_blocks')
 SCALAR = ('scalar', 0, 0, 0)
-# cuda_reduction's one layout: 256 threads stage 32 terms of each of 32 outputs in 4224 shared bytes.
-STAGED32 = ('cuda_reduction', 32, 32, 0)
 
 
-# Schema 5 fused matmul stages end at any of these operations; schema 2 fuses only a bias ADD.
+# Schema 6 fused matmul stages end at any of these operations; schema 2 fuses only a bias ADD.
 FUSED_MATMUL_OPS = ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM', 'CMPLT', 'CMPEQ', 'WHERE', 'EXP', 'LOG',
                     'SQRT', 'ABS', 'TANH', 'ERF', 'POW', 'SIN', 'COS')
 
 
 def stage_text(stage, version):
     detail = {'cuda_matmul': lambda: 'x'.join(map(str, stage['tile'])),
-              'cuda_reduction': lambda: f"{stage['output_block']}x{stage['reduction_chunk']}",
               'cuda_tree_reduction': lambda: 'x'.join(str(stage[k]) for k in REDUCTION_FIELDS),
               'cuda_tree_row': lambda: str(stage['reduction_chunk'])}
     return (stage['schedule'] + detail.get(stage['schedule'], str)() +
-            (('+epilogue' if version >= 5 else '+bias') if stage['fused'] else '') +
+            (('+epilogue' if version >= 6 else '+bias') if stage['fused'] else '') +
             ('' if stage['launched'] else '(empty)'))
 
 
@@ -100,13 +97,6 @@ def suffix_reduction(stage):
     return all(b == a + 1 for a, b in zip(axes, axes[1:])) and all(d == 1 for d in shape[axes[-1] + 1:])
 
 
-def must_stage(stage):
-    """Whether staged32-reduction has to tile this REDUCE stage: an unfused suffix reduction of a
-    stored operand with a nonempty output and domain."""
-    return not stage['fused'] and not stage['prologue'] and elements(stage['output_shape']) > 0 and \
-        reduce_count(stage) > 0 and suffix_reduction(stage)
-
-
 def reduction_schedule(stage, policy):
     """What the policy gives a REDUCE stage, recomputed from its recorded shapes, kind and fusion:
     (schedule, *REDUCTION_FIELDS), its launch (block_x, grid_x, shared_bytes), and the text the
@@ -115,8 +105,6 @@ def reduction_schedule(stage, policy):
     scalar = (256, -(-outputs // 256), 0)
     if policy in ('baseline', 'scalar-reduction'):
         return SCALAR, scalar, None
-    if policy == 'staged32-reduction' and must_stage(stage):
-        return STAGED32, (256, -(-outputs // 32), 4224), None
     summed, trailing = stage['reduce_kind'] in (0, 1), suffix_reduction(stage)
     # Over other than trailing axes a tree's lanes read addresses a row apart: none past 1,024
     # outputs, and from 256 outputs only the 32 lanes whose block holds 8 neighbouring outputs.
@@ -180,16 +168,16 @@ def validate_plan(plan, policy, version=2):
         assert isinstance(stage['reason'], str) and stage['reason'], 'missing schedule reason'
         assert type(stage['fused']) is bool, 'invalid fused flag'
         schedule, tiled = stage['schedule'], stage['schedule'] == 'cuda_matmul'
-        known = ('scalar', 'cuda_matmul', 'cuda_reduction', 'cuda_tree_reduction', 'cuda_tree_row') \
-            if version >= 5 else ('scalar', 'cuda_matmul')
+        known = ('scalar', 'cuda_matmul', 'cuda_tree_reduction', 'cuda_tree_row') \
+            if version >= 6 else ('scalar', 'cuda_matmul')
         assert schedule in known, 'unknown stage schedule'
         # Default picks the 64x64 register tile for large outputs; tile16 forces 16x16.
         tiles = [[16, 16, 16]] if policy == 'tile16' else [[16, 16, 16], [64, 64, 16]]
         assert (stage['tile'] in tiles) if tiled else stage['tile'] == [0, 0, 0], 'tile does not match schedule'
-        if version >= 5:
+        if version >= 6:
             fields = tuple(stage.get(k) for k in REDUCTION_FIELDS)
             assert all(type(f) is int for f in fields), 'invalid reduction fields'
-        if version >= 5 and stage['compute_op'] == 'REDUCE':
+        if version >= 6 and stage['compute_op'] == 'REDUCE':
             assert type(stage.get('reduce_kind')) is int and stage['reduce_kind'] in (0, 1, 2, 3), \
                 'invalid reduction kind'
             assert type(stage.get('prologue')) is bool, 'invalid prologue flag'
@@ -197,10 +185,7 @@ def validate_plan(plan, policy, version=2):
             assert (schedule, *fields) == expected, \
                 f'stage reduction does not match its policy: {policy} gives {expected}, plan has {(schedule, *fields)}'
             assert reason is None or reason in stage['reason'], f'Default reduction without its reason: {reason}'
-            if policy == 'staged32-reduction' and expected != STAGED32:
-                assert 'staged32-reduction not legal' in stage['reason'], \
-                    'reduction fallback without a recorded reason'
-        elif version >= 5:
+        elif version >= 6:
             assert 'prologue' not in stage, 'prologue outside a reduction'
             assert not schedule.endswith('_reduction'), 'reduction schedule outside a REDUCE stage'
             if schedule == 'cuda_tree_row':
@@ -219,21 +204,21 @@ def validate_plan(plan, policy, version=2):
             assert a[-1] == b[0 if len(b) == 1 else -2], 'matmul operands do not agree'
             assert len(a) < 2 or len(b) < 2 or out[-2:] == [a[-2], b[-1]], 'matmul output does not match operands'
         if stage['fused']:
-            if version >= 5 and stage['compute_op'] == 'REDUCE':
+            if version >= 6 and stage['compute_op'] == 'REDUCE':
                 assert stage['value_op'] in ('ADD', 'SUB', 'MUL', 'DIV', 'MINIMUM', 'MAXIMUM',
                                               'CMPLT', 'CMPEQ', 'EXP', 'LOG', 'SQRT', 'ABS', 'TANH',
                                               'ERF', 'POW', 'SIN', 'COS'), \
                     'invalid fused reduction epilogue'
             else:
-                assert stage['value_op'] in (FUSED_MATMUL_OPS if version >= 5 else ('ADD',)) and \
+                assert stage['value_op'] in (FUSED_MATMUL_OPS if version >= 6 else ('ADD',)) and \
                     stage['compute_op'] == 'MATMUL', 'invalid fused stage'
             assert policy != 'baseline', 'baseline schedule reports fusion'
         assert tiled == must_tile(stage, policy), 'stage schedule does not match its policy'
         if policy == 'tile16' and stage['compute_op'] == 'MATMUL' and not tiled:
             assert 'tile16 not legal' in stage['reason'], 'scalar fallback without a recorded reason'
-    keys = ('destination', 'reads', 'schedule', 'tile') + (REDUCTION_FIELDS if version >= 5 else ())
+    keys = ('destination', 'reads', 'schedule', 'tile') + (REDUCTION_FIELDS if version >= 6 else ())
     for stage, launch in zip(launched, launches):
-        if version >= 5:
+        if version >= 6:
             assert all(type(launch.get(k)) is int for k in (
                 *REDUCTION_FIELDS, 'output_numel', 'block_x', 'grid_x', 'shared_bytes', 'lhs', 'rhs')), \
                 'invalid launch fields'
@@ -246,21 +231,20 @@ def validate_plan(plan, policy, version=2):
                 'tiled launch operands'
             continue
         assert launch['lhs'] == launch['rhs'] == 0, 'launch operands outside a tile'
-        if version < 5:
+        if version < 6:
             assert launch['shared_bytes'] == 0, 'scalar launch is not canonical'
         elif stage['schedule'] == 'cuda_tree_row':
             assert geometry == (stage['reduction_chunk'], n // stage['output_shape'][-1], 0), 'row launch geometry'
         elif stage['compute_op'] == 'REDUCE':
             expected = reduction_schedule(stage, policy)[1]
-            label = {'cuda_reduction': 'staged reduction', 'cuda_tree_reduction': 'tree reduction'}.get(
+            label = {'cuda_tree_reduction': 'tree reduction'}.get(
                 stage['schedule'], '32-thread block' if expected[0] == 32 else 'scalar reduction')
             assert geometry == expected, f'{label} launch geometry: expected {expected}, launched {geometry}'
         else:
             assert geometry == (256, -(-n // 256), 0), 'scalar launch is not canonical'
     assert plan['tiled_stages'] == sum(s['schedule'] == 'cuda_matmul' for s in launched), 'tiled stage count'
-    if version >= 5:
-        assert plan['reduction_stages'] == sum(s['schedule'] == 'cuda_reduction' for s in launched), \
-            'reduction stage count'
+    if version >= 6:
+        assert 'reduction_stages' not in plan, 'plan counts stages of a schedule no plan has'
     assert plan['fused_stages'] == sum(s['fused'] for s in stages), 'fused stage count'
     assert plan['logical_scratch_bytes'] == sum(b['bytes'] for b in bindings if b['role'] == 'scratch')
     assert plan['stage_schedules'] == ';'.join(stage_text(s, version) for s in stages), 'stage schedule summary'
@@ -275,8 +259,9 @@ def validate(directory, *, require_manifest=False):
     _capture.verify_capture_artifacts(directory, require_manifest=require_manifest)
     config = json.loads((directory / 'config.json').read_text())
     version = config['schema_version']
-    # Schema 5 plans follow the Default reduction rules of reduction_schedule; schemas 3 and 4 follow others.
-    assert version in (1, 2, 5), 'unsupported schema version'
+    # Schema 6 plans follow the Default reduction rules of reduction_schedule and its policies; schemas 3
+    # to 5 follow others.
+    assert version in (1, 2, 6), 'unsupported schema version'
     assert config['status'] == 'passed'
     assert isinstance(config['schedule'], str) and config['schedule']
     assert type(config['warmups']) is int and 0 <= config['warmups'] <= 100
@@ -358,8 +343,8 @@ def validate(directory, *, require_manifest=False):
             assert (row['stage_schedules'], row['tiled_stages'], row['fused_stages']) == \
                 (plan['stage_schedules'], str(plan['tiled_stages']), str(plan['fused_stages'])), \
                 'summary stage metadata does not match plan'
-        if version >= 5:
-            assert row['reduction_stages'] == str(plan['reduction_stages']), 'summary stage metadata does not match plan'
+        if version >= 6:
+            assert 'reduction_stages' not in row, 'summary counts stages of a schedule no plan has'
         source_path = (directory / plan['source_file']).resolve()
         assert source_path.is_relative_to(directory.resolve()), 'source outside artifact directory'
         assert len(source_path.read_bytes()) == int(row['source_bytes'])
@@ -400,14 +385,9 @@ def validate(directory, *, require_manifest=False):
                 tiles[row['schedule']] += int(row['tiled_stages'])
             assert tiles.get('baseline', 0) == 0, 'baseline corpus launched a tile'
             assert tiles.get('tile16', 1) > 0, 'tile16 corpus never launched a tile'
-        if version >= 5:
-            reduced = {policy: 0 for policy in schedules}
-            for row in corpus:
-                assert row['reduction_stages'].isdigit(), 'invalid corpus reduction count'
-                reduced[row['schedule']] += int(row['reduction_stages'])
-            # Only staged32-reduction launches a cuda_reduction, and the corpus has stages it takes.
-            for policy, count in reduced.items():
-                assert (count > 0) == (policy == 'staged32-reduction'), f'{policy} corpus reduction count: {count}'
+        if version >= 6:
+            assert all('reduction_stages' not in row for row in corpus), \
+                'corpus counts stages of a schedule no plan has'
     else:
         assert config['corpus_configurations'] == 0
     return len(summary), len(raw)
@@ -1060,7 +1040,7 @@ def schedule_plan(name, policy, a, b, bias=None, version=2):
                        'schedule': 'scalar', 'tile': [0, 0, 0], 'reads': [2, 3], 'launched': True,
                        'reason': 'baseline scalar schedule'})
     elif bias:
-        suffix = '; fused matmul epilogue' if version >= 5 else '; fused matmul bias'
+        suffix = '; fused matmul epilogue' if version >= 6 else '; fused matmul bias'
         stage.update(value_op='ADD', fused=True, reads=[0, 1, 2], reason=stage['reason'] + suffix)
     for index, s in enumerate(stages):
         s['destination'] = len(inputs) + index
@@ -1080,7 +1060,7 @@ def schedule_plan(name, policy, a, b, bias=None, version=2):
 
 
 def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue=False, keep=False):
-    """Schema 5 plan metadata in the shape cuda_bench writes for one reduction of one input over axes."""
+    """Schema 6 plan metadata in the shape cuda_bench writes for one reduction of one input over axes."""
     out = [1 if i in axes else d for i, d in enumerate(shape)] if keep else \
         [d for i, d in enumerate(shape) if i not in axes]
     n, count = elements(out), math.prod(shape[a] for a in axes)
@@ -1092,16 +1072,10 @@ def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue
         reason = 'baseline scalar schedule'
     elif policy == 'scalar-reduction':
         reason = 'forced strict 256-thread scalar reduction'
-    elif schedule == 'cuda_reduction':
-        reason = 'forced strict 32x32 staged suffix reduction'
     else:
         reason = {None: 'reduction below tree threshold',
                   ', in 32-thread blocks': 'reduction below tree threshold, in 32-thread blocks'}.get(chosen, chosen)
         reason += '; fused reduction epilogue' * (epilogue is not None) + '; fused reduction prologue' * prologue
-        if policy == 'staged32-reduction':
-            illegal = 'fused stage' if epilogue else 'fused prologue' if prologue else 'empty output' if not n else \
-                'empty reduction' if not count else 'not a contiguous suffix reduction'
-            reason += f'; staged32-reduction not legal: {illegal}'
     layout = dict(zip(REDUCTION_FIELDS, fields), schedule=schedule)
     stage.update(layout, reason=reason)
     launches = [{'entry': 'kernel_stage_0', 'grid_x': grid_x, 'block_x': block_x, 'output_numel': n, 'destination': 1,
@@ -1111,19 +1085,17 @@ def reduction_plan(name, policy, shape, axes, *, kind=0, epilogue=None, prologue
                 {'argument': 1, 'role': 'output', 'shape': out, 'bytes': n * 4}]
     return {'source_file': f'{name}.{policy}.cu', 'launch_count': len(launches), 'logical_scratch_bytes': 0,
             'tiled_stages': 0, 'fused_stages': int(epilogue is not None),
-            'reduction_stages': int(schedule == 'cuda_reduction' and n > 0),
-            'stage_schedules': stage_text(stage, 5), 'bindings': bindings, 'stages': [stage], 'launches': launches}
+            'stage_schedules': stage_text(stage, 6), 'bindings': bindings, 'stages': [stage], 'launches': launches}
 
 
-def schema5_plan(name, policy, a, b, bias=None):
-    """schedule_plan with the schema 5 reduction fields and canonical scalar grids."""
-    plan = schedule_plan(name, policy, a, b, bias, version=5)
+def schema6_plan(name, policy, a, b, bias=None):
+    """schedule_plan with the schema 6 reduction fields and canonical scalar grids."""
+    plan = schedule_plan(name, policy, a, b, bias, version=6)
     for item in plan['stages'] + plan['launches']:
         item.update(dict.fromkeys(REDUCTION_FIELDS, 0))
     for launch in plan['launches']:
         if launch['schedule'] == 'scalar':
             launch['grid_x'] = -(-launch['output_numel'] // 256)
-    plan['reduction_stages'] = 0
     return plan
 
 
@@ -1136,7 +1108,7 @@ class ScheduleArtifactTests(ArtifactTests):
     def make(self, name, policy, spec):
         if spec[0] == 'reduce':
             return reduction_plan(name, policy, *spec[1:])
-        return schema5_plan(name, policy, *spec) if self.version >= 5 else schedule_plan(name, policy, *spec)
+        return schema6_plan(name, policy, *spec) if self.version >= 6 else schedule_plan(name, policy, *spec)
 
     def setUp(self):
         super().setUp()
@@ -1165,8 +1137,6 @@ class ScheduleArtifactTests(ArtifactTests):
                            **{key: '0.1' for key in SUMMARY_TIMINGS}, 'compile_wall_ms': '1', 'first_wall_ms': '1',
                            'wall_ms': '1.5', 'correctness': 'passed', 'stage_schedules': plan['stage_schedules'],
                            'tiled_stages': str(plan['tiled_stages']), 'fused_stages': str(plan['fused_stages'])}
-                    if self.version >= 5:
-                        row['reduction_stages'] = str(plan['reduction_stages'])
                     self.summary.append(row)
                     for sample in range(2):
                         self.raw.append({'case': name, 'path': policy, 'mode': mode, 'sample': str(sample),
@@ -1181,9 +1151,6 @@ class ScheduleArtifactTests(ArtifactTests):
                             'output_elements': '1', 'checked_runs': '2',
                             'tiled_stages': str(int(policy == 'tile16' and name.startswith('matmul_'))),
                             'correctness': 'passed'})
-                        if self.version >= 5:
-                            reduced = policy == 'staged32-reduction' and name.startswith('reduce_')
-                            self.corpus[-1]['reduction_stages'] = str(int(reduced))
         self.config['corpus_configurations'] = len(self.corpus)
 
     def check(self, change=None):
@@ -1195,7 +1162,7 @@ class ScheduleArtifactTests(ArtifactTests):
             elif change:
                 change(config, summary, raw, corpus)
             with (self.directory / 'corpus.csv').open('w', newline='') as stream:
-                writer = csv.DictWriter(stream, fieldnames=list(self.corpus[0]))
+                writer = csv.DictWriter(stream, fieldnames=list(corpus[0] if corpus else self.corpus[0]))
                 writer.writeheader()
                 writer.writerows(corpus)
         return super().check(wrapped)
@@ -1329,36 +1296,34 @@ class ScheduleArtifactTests(ArtifactTests):
 
 
 class ReductionArtifactTests(ScheduleArtifactTests):
-    """Schema 5: Default's trees and 32-thread blocks, the forced scalar and 32x32 reductions, and
-    fused stages that end in +epilogue."""
-    version, policies = 5, POLICIES
+    """Schema 6: Default's trees and 32-thread blocks, the forced scalar reductions, and fused stages
+    that end in +epilogue."""
+    version, policies = 6, POLICIES
     shapes = {**ScheduleArtifactTests.shapes, 'suffix': ('reduce', [33, 70], [1]),
               'prefix': ('reduce', [70, 33], [0]), 'short': ('reduce', [64, 16], [1]),
               'strided': ('reduce', [2, 40, 1024], [1]), 'empty': ('reduce', [0, 3], [1])}
     # Layouts written out by hand: schedule, the reduction fields, block_x, outputs per block, shared bytes.
     SCALAR256 = ('scalar', 0, 0, 0, 256, 256, 0)
     BLOCK32 = ('scalar', 0, 0, 0, 32, 32, 0)
-    STAGED = ('cuda_reduction', 32, 32, 0, 256, 32, 4224)
     TREE32 = ('cuda_tree_reduction', 8, 32, 1, 256, 8, 0)
 
     def test_valid_artifacts_and_schedule_labels(self):
-        self.assertEqual(self.check(), (90, 180))
+        self.assertEqual(self.check(), (72, 144))
         self.assertEqual(self.plan(self.config, 'bias', 'tile16')['stage_schedules'], 'cuda_matmul16x16x16+epilogue')
-        tree, staged = 'cuda_tree_reduction8x32x1', 'cuda_reduction32x32'
+        tree = 'cuda_tree_reduction8x32x1'
         labels = {name: [self.plan(self.config, name, policy)['stage_schedules'] for policy in POLICIES]
                   for name in ('suffix', 'prefix', 'short', 'strided', 'empty')}
-        self.assertEqual(labels, {'suffix': ['scalar', tree, tree, 'scalar', staged],
-                                  'prefix': ['scalar', tree, tree, 'scalar', tree],
-                                  'short': ['scalar', 'scalar', 'scalar', 'scalar', staged],
-                                  'strided': ['scalar'] * 5, 'empty': ['scalar(empty)'] * 5})
+        self.assertEqual(labels, {'suffix': ['scalar', tree, tree, 'scalar'],
+                                  'prefix': ['scalar', tree, tree, 'scalar'],
+                                  'short': ['scalar'] * 4, 'strided': ['scalar'] * 4,
+                                  'empty': ['scalar(empty)'] * 4})
         for (name, policy), geometry in {('suffix', 'baseline'): (256, 1, 0), ('suffix', 'default'): (256, 5, 0),
-                                         ('suffix', 'staged32-reduction'): (256, 2, 4224),
-                                         ('prefix', 'staged32-reduction'): (256, 5, 0),
+                                         ('suffix', 'scalar-reduction'): (256, 1, 0),
+                                         ('prefix', 'tile16'): (256, 5, 0),
                                          ('short', 'default'): (32, 2, 0), ('short', 'tile16'): (32, 2, 0),
                                          ('short', 'scalar-reduction'): (256, 1, 0),
-                                         ('short', 'staged32-reduction'): (256, 2, 4224),
                                          ('strided', 'baseline'): (256, 8, 0), ('strided', 'default'): (32, 64, 0),
-                                         ('strided', 'staged32-reduction'): (32, 64, 0)}.items():
+                                         ('strided', 'scalar-reduction'): (256, 8, 0)}.items():
             launch = self.plan(self.config, name, policy)['launches'][0]
             self.assertEqual((launch['block_x'], launch['grid_x'], launch['shared_bytes']), geometry, (name, policy))
         for policy in REDUCTION_POLICIES:
@@ -1412,7 +1377,7 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                     stage, launch = plan['stages'][0], plan['launches'][0]
                     self.assertEqual((stage['schedule'], *(stage[k] for k in REDUCTION_FIELDS)), layout)
                     self.assertEqual((launch['block_x'], launch['grid_x'], launch['shared_bytes']), geometry)
-                    validate_plan(plan, policy, 5)
+                    validate_plan(plan, policy, 6)
 
     def force(self, name, policy, layout):
         """Rewrites one plan's stage, launch, counts and labels to one of the layouts written out above."""
@@ -1424,70 +1389,55 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             plan['stages'][0].update(fields)
             for launch in plan['launches']:
                 launch.update(fields, block_x=threads, grid_x=-(-n // per_block), shared_bytes=shared)
-            plan['reduction_stages'] = int(schedule == 'cuda_reduction' and n > 0)
             plan['stage_schedules'] = stage_text(plan['stages'][0], self.version)
             for row in s:
                 if row['case'] == name and row['path'] == policy:
-                    row.update(reduction_stages=str(plan['reduction_stages']), stage_schedules=plan['stage_schedules'])
+                    row.update(stage_schedules=plan['stage_schedules'])
         return change
 
     def test_reduction_policy_requires_actual_schedule(self):
         scalar, tree = r"\('scalar', 0, 0, 0\)", r"\('cuda_tree_reduction', 8, 32, 1\)"
-        staged = r"\('cuda_reduction', 32, 32, 0\)"
         for name, policy, layout, gives in (
-                ('suffix', 'baseline', self.TREE32, scalar), ('suffix', 'baseline', self.STAGED, scalar),
-                ('suffix', 'scalar-reduction', self.TREE32, scalar), ('suffix', 'scalar-reduction', self.STAGED, scalar),
-                ('suffix', 'default', self.SCALAR256, tree), ('suffix', 'default', self.STAGED, tree),
-                ('suffix', 'tile16', self.STAGED, tree), ('short', 'default', self.TREE32, scalar),
-                ('short', 'default', self.STAGED, scalar), ('strided', 'tile16', self.TREE32, scalar),
-                ('suffix', 'staged32-reduction', self.SCALAR256, staged),
-                ('suffix', 'staged32-reduction', self.TREE32, staged),
-                ('short', 'staged32-reduction', self.BLOCK32, staged),
-                # A stage the tile does not take keeps Default's schedule, not scalar.
-                ('prefix', 'staged32-reduction', self.STAGED, tree),
-                ('prefix', 'staged32-reduction', self.SCALAR256, tree),
-                ('strided', 'staged32-reduction', self.STAGED, scalar)):
+                ('suffix', 'baseline', self.TREE32, scalar), ('suffix', 'scalar-reduction', self.TREE32, scalar),
+                ('suffix', 'default', self.SCALAR256, tree), ('suffix', 'tile16', self.SCALAR256, tree),
+                ('prefix', 'default', self.SCALAR256, tree), ('short', 'default', self.TREE32, scalar),
+                ('strided', 'tile16', self.TREE32, scalar)):
             with self.subTest(name=name, policy=policy, layout=layout[:4]):
                 self.rejects(f'stage reduction does not match its policy: {policy} gives {gives}',
                              self.force(name, policy, layout))
         # 32-thread and 256-thread blocks report the same stage, so their launches tell them apart.
         for name, policy, layout, message in (
                 ('short', 'default', self.SCALAR256, '32-thread block launch geometry'),
-                ('strided', 'staged32-reduction', self.SCALAR256, '32-thread block launch geometry'),
+                ('strided', 'tile16', self.SCALAR256, '32-thread block launch geometry'),
                 ('short', 'baseline', self.BLOCK32, 'scalar reduction launch geometry'),
                 ('short', 'scalar-reduction', self.BLOCK32, 'scalar reduction launch geometry')):
             with self.subTest(name=name, policy=policy, launch=layout[4]):
                 self.rejects(message, self.force(name, policy, layout))
 
-    def test_staged32_takes_only_legal_stages(self):
-        """The 32x32 tile takes every unfused suffix reduction of a stored operand with a nonempty output and
-        domain, whatever Default gave it; any other stage keeps Default's schedule with a reason."""
-        staged, tree = 'cuda_reduction32x32', 'cuda_tree_reduction8x32x1'
-        for shape, axes, options, label in (
-                ([33, 70], [1], {}, staged), ([33, 70], [1], {'kind': 3}, staged), ([7, 11], [1], {}, staged),
-                ([64, 16], [1], {'kind': 1}, staged), ([5, 6, 7], [1, 2], {'kind': 1, 'keep': True}, staged),
-                ([5, 70, 1], [1], {}, staged), ([1023, 1025], [0, 1], {}, staged),
-                ([70, 33], [0], {}, tree), ([5, 70, 2], [1], {}, tree), ([3, 70, 11], [0, 2], {}, tree),
-                ([33, 70], [1], {'prologue': True}, tree), ([33, 70], [1], {'epilogue': 'ADD'}, tree + '+epilogue'),
-                ([64, 16], [1], {'prologue': True}, 'scalar'), ([33, 0], [1], {}, 'scalar'),
-                ([0, 70], [1], {}, 'scalar(empty)')):
-            with self.subTest(shape=shape, axes=axes, options=options):
-                plan = reduction_plan('staged', 'staged32-reduction', shape, axes, **options)
-                self.assertEqual(plan['stage_schedules'], label)
-                self.assertEqual(plan['reduction_stages'], int(label == staged))
-                self.assertEqual('staged32-reduction not legal' in plan['stages'][0]['reason'], label != staged)
-                validate_plan(plan, 'staged32-reduction', 5)
+    def test_removed_tile_names(self):
+        """The 32x32 reduction tile, its policy and its counts are gone: no artifact may name them."""
+        staged = ('cuda_reduction', 32, 32, 0, 256, 32, 4224)
+        for name, policy in (('suffix', 'default'), ('suffix', 'scalar-reduction'), ('short', 'tile16')):
+            with self.subTest(name=name, policy=policy):
+                self.rejects('unknown stage schedule', self.force(name, policy, staged))
+        def staged_policy(c, s, r, k):
+            c['schedules'][3] = 'staged32-reduction'
+            c['schedule'] = ','.join(c['schedules'])
+        self.rejects('invalid schedule list', staged_policy)
+        def fifth_policy(c, s, r, k):
+            c['schedules'].append('staged32-reduction')
+            c['schedule'] = ','.join(c['schedules'])
+        self.rejects('invalid schedule list', fifth_policy)
+        self.rejects('unsupported schema version', lambda c, s, r, k: c.__setitem__('schema_version', 5))
+        self.rejects('plan counts stages of a schedule no plan has', lambda c, s, r, k:
+                     self.plan(c, 'suffix', 'default').__setitem__('reduction_stages', 0))
+        self.rejects('summary counts stages of a schedule no plan has', lambda c, s, r, k:
+                     [row.__setitem__('reduction_stages', '0') for row in s])
+        self.rejects('corpus counts stages of a schedule no plan has', lambda c, s, r, k:
+                     [row.__setitem__('reduction_stages', '0') for row in k])
 
     def test_reduction_layouts(self):
-        """cuda_reduction has the 32x32 layout only, and a tree the lanes and blocks the rules give its shape."""
-        for block, chunk, blocks in ((32, 0, 0), (1, 4096, 0), (32, 16, 0), (16, 32, 0), (32, 32, 1), (8, 32, 0)):
-            with self.subTest(block=block, chunk=chunk, blocks=blocks):
-                plan = reduction_plan('staged', 'staged32-reduction', [33, 70], [1])
-                for item in plan['stages'] + plan['launches']:
-                    item.update(output_block=block, reduction_chunk=chunk, reduction_blocks=blocks)
-                plan['stage_schedules'] = stage_text(plan['stages'][0], 5)
-                with self.assertRaisesRegex(AssertionError, r"gives \('cuda_reduction', 32, 32, 0\)"):
-                    validate_plan(plan, 'staged32-reduction', 5)
+        """A tree has the lanes and blocks the rules give its shape."""
         for shape, block, lanes, blocks in (([33, 70], 1, 64, 1), ([33, 70], 8, 32, 2), ([33, 70], 1, 32, 1),
                                             ([33, 70], 8, 16, 1), ([64, 8192], 1, 512, 1), ([64, 8192], 1, 1024, 2),
                                             ([64, 8192], 8, 1024, 1), ([1, 65536], 1, 1024, 4),
@@ -1498,9 +1448,9 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 for item in plan['stages'] + plan['launches']:
                     item.update(output_block=block, reduction_chunk=lanes, reduction_blocks=blocks)
                 plan['launches'][0].update(block_x=block * lanes, grid_x=-(-shape[0] // block) * blocks)
-                plan['stage_schedules'] = stage_text(plan['stages'][0], 5)
+                plan['stage_schedules'] = stage_text(plan['stages'][0], 6)
                 with self.assertRaisesRegex(AssertionError, r"default gives \('cuda_tree_reduction', "):
-                    validate_plan(plan, 'default', 5)
+                    validate_plan(plan, 'default', 6)
         # No tree below 32 terms, or over other than trailing axes past 1,024 outputs.
         for shape, axes, kind in (([33, 31], [1], 0), ([33, 31], [1], 3), ([40, 2048], [0], 0), ([40, 2048], [0], 2),
                                   ([33, 0], [1], 0)):
@@ -1513,24 +1463,19 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 plan['launches'][0].update(block_x=256, grid_x=-(-n // 8))
                 plan['stage_schedules'] = 'cuda_tree_reduction8x32x1'
                 with self.assertRaisesRegex(AssertionError, r"default gives \('scalar', 0, 0, 0\)"):
-                    validate_plan(plan, 'default', 5)
+                    validate_plan(plan, 'default', 6)
         self.rejects('reduction schedule outside a REDUCE stage', lambda c, s, r, k: self.plan(c, 'small', 'default')
                      ['stages'][0].update(schedule='cuda_tree_reduction', output_block=8, reduction_chunk=32,
                                           reduction_blocks=1))
 
     def test_reduction_fields_and_reasons(self):
-        self.rejects('stage reduction does not match', lambda c, s, r, k: self.plan(c, 'suffix', 'staged32-reduction')
+        self.rejects('stage reduction does not match', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
                      ['stages'][0].__setitem__('reduction_chunk', 0))
         self.rejects('reduction fields do not match schedule', lambda c, s, r, k:
                      self.plan(c, 'small', 'scalar-reduction')['stages'][0].__setitem__('output_block', 32))
-        for name, reason in (('prefix', 'reassociated tree sum'), ('strided', 'sum, in 32-thread blocks'),
-                             ('empty', 'reduction below tree threshold')):
-            with self.subTest(fallback=name):
-                self.rejects('reduction fallback without a recorded reason', lambda c, s, r, k:
-                             self.plan(c, name, 'staged32-reduction')['stages'][0].__setitem__('reason', reason))
         for name, policy, reason in (('suffix', 'default', 'exact tree min/max'),
                                      ('suffix', 'tile16', 'reduction below tree threshold'),
-                                     ('prefix', 'staged32-reduction', 'staged32-reduction not legal: not a suffix'),
+                                     ('prefix', 'default', 'reduction below tree threshold'),
                                      ('short', 'default', 'reduction below tree threshold'),
                                      ('strided', 'tile16', 'strided reduction keeps coalesced scalar loads')):
             with self.subTest(name=name, policy=policy):
@@ -1540,11 +1485,12 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                      ['stages'][0].__setitem__('axes', [0]))
 
     def test_invalid_reduction_fields(self):
-        stage = lambda c: self.plan(c, 'suffix', 'staged32-reduction')['stages'][0]
+        # The suffix sum's tree: 8 outputs to a block, 32 lanes, 1 block an output.
+        stage = lambda c: self.plan(c, 'suffix', 'default')['stages'][0]
         for key, values, message in (
-                ('output_block', (0, 16, 256, None, True, 32.0), 'reduction fields|stage reduction does not match'),
-                ('reduction_chunk', (-1, 16, None, False, 0.0), 'reduction fields|stage reduction does not match'),
-                ('reduction_blocks', (1, None, False), 'reduction fields|stage reduction does not match'),
+                ('output_block', (0, 16, 256, None, True, 8.0), 'reduction fields|stage reduction does not match'),
+                ('reduction_chunk', (-1, 16, None, False, 32.0), 'reduction fields|stage reduction does not match'),
+                ('reduction_blocks', (0, 2, None, True), 'reduction fields|stage reduction does not match'),
                 ('reduce_kind', (-1, 4, None, False, 0.0), 'reduction kind'),
                 ('prologue', (None, 0, 'false'), 'invalid prologue flag'),
                 ('axes', ([], [True], [1.0], [-1], [2], [1, 1]), 'reduction axes'),
@@ -1565,33 +1511,25 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                                ([33, 70], {'epilogue': 'ADD', 'prologue': True}), ([33, 70], {'kind': 3})):
             with self.subTest(shape=shape, options=options):
                 plan = reduction_plan('scalar', 'scalar-reduction', shape, [1], **options)
-                validate_plan(plan, 'scalar-reduction', 5)
-                self.assertEqual(plan['reduction_stages'], 0)
+                validate_plan(plan, 'scalar-reduction', 6)
                 self.assertTrue(all(launch['block_x'] == 256 for launch in plan['launches']))
 
     def test_reduction_epilogues(self):
         tree = 'cuda_tree_reduction8x32x1+epilogue'
-        for policy, expected in (('default', tree), ('tile16', tree), ('scalar-reduction', 'scalar+epilogue'),
-                                 ('staged32-reduction', tree)):
+        for policy, expected in (('default', tree), ('tile16', tree), ('scalar-reduction', 'scalar+epilogue')):
             with self.subTest(policy=policy):
                 plan = reduction_plan('epilogue', policy, [33, 70], [1], epilogue='SQRT')
-                validate_plan(plan, policy, 5)
+                validate_plan(plan, policy, 6)
                 self.assertEqual(plan['stage_schedules'], expected)
         with self.assertRaisesRegex(AssertionError, 'baseline schedule reports fusion'):
-            validate_plan(reduction_plan('epilogue', 'baseline', [33, 70], [1], epilogue='SQRT'), 'baseline', 5)
+            validate_plan(reduction_plan('epilogue', 'baseline', [33, 70], [1], epilogue='SQRT'), 'baseline', 6)
         for value_op in ('ABS', 'TANH', 'ERF', 'POW', 'SIN', 'COS'):
             with self.subTest(value_op=value_op):
-                validate_plan(reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op), 'default', 5)
+                validate_plan(reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op), 'default', 6)
         for value_op in ('MATMUL', 'REDUCE', 'RESHAPE', 'WHERE'):
             plan = reduction_plan('epilogue', 'default', [33, 70], [1], epilogue=value_op)
             with self.subTest(value_op=value_op), self.assertRaisesRegex(AssertionError, 'invalid fused reduction epilogue'):
-                validate_plan(plan, 'default', 5)
-        # The 32x32 tile takes no fused stage.
-        plan = reduction_plan('epilogue', 'staged32-reduction', [33, 70], [1])
-        plan['stages'][0].update(fused=True, value_op='ADD')
-        with self.assertRaisesRegex(AssertionError, r"gives \('cuda_tree_reduction', 8, 32, 1\)"):
-            validate_plan(plan, 'staged32-reduction', 5)
-
+                validate_plan(plan, 'default', 6)
     def test_epilogue_labels_and_operations(self):
         def relabel(c, s, r, k):
             self.plan(c, 'bias', 'tile16')['stage_schedules'] = 'cuda_matmul16x16x16+bias'
@@ -1599,14 +1537,14 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 if row['case'] == 'bias' and row['path'] == 'tile16':
                     row['stage_schedules'] = 'cuda_matmul16x16x16+bias'
         self.rejects('stage schedule summary', relabel)
-        relu = schema5_plan('bias', 'default', [17, 31], [31, 33], [33])
+        relu = schema6_plan('bias', 'default', [17, 31], [31, 33], [33])
         relu['stages'][0]['value_op'] = 'MAXIMUM'
-        validate_plan(relu, 'default', 5)
+        validate_plan(relu, 'default', 6)
         with self.assertRaisesRegex(AssertionError, 'invalid fused stage'):
             validate_plan(relu, 'default', 2)
         relu['stages'][0]['value_op'] = 'RESHAPE'
         with self.assertRaisesRegex(AssertionError, 'invalid fused stage'):
-            validate_plan(relu, 'default', 5)
+            validate_plan(relu, 'default', 6)
 
     def test_tree_reductions_follow_default(self):
         """A tree is Default's choice: the policies built on Default keep it, and no other reports one."""
@@ -1618,18 +1556,14 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                 plan = reduction_plan('tree', 'default', [33, 70], [1], kind=kind, epilogue='SQRT')
                 self.assertEqual(plan['stage_schedules'], 'cuda_tree_reduction8x32x1+epilogue')
                 for policy in ('default', 'tile16'):
-                    validate_plan(plan, policy, 5)
+                    validate_plan(plan, policy, 6)
                 for policy in ('baseline', 'scalar-reduction'):
                     with self.assertRaisesRegex(AssertionError, policy + r" gives \('scalar', 0, 0, 0\), plan has "
                                                                          r"\('cuda_tree_reduction', 8, 32, 1\)"):
-                        validate_plan(plan, policy, 5)
-                with self.assertRaisesRegex(AssertionError, 'reduction fallback without a recorded reason'):
-                    validate_plan(plan, 'staged32-reduction', 5)
-                plan['stages'][0]['reason'] = f'{reason}; fused reduction epilogue; staged32-reduction not legal: fused stage'
-                validate_plan(plan, 'staged32-reduction', 5)
-                plan['stages'][0]['reason'] = f'{other}; staged32-reduction not legal: fused stage'
+                        validate_plan(plan, policy, 6)
+                plan['stages'][0]['reason'] = f'{other}; fused reduction epilogue'
                 with self.assertRaisesRegex(AssertionError, 'Default reduction without its reason: ' + reason):
-                    validate_plan(plan, 'staged32-reduction', 5)
+                    validate_plan(plan, 'default', 6)
 
     def test_thread_block_legality(self):
         """32-thread blocks need a sum or mean of a stored operand, a nonempty domain, and at most 4,096
@@ -1645,19 +1579,19 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                     plan['launches'][0].update(block_x=32, grid_x=-(-n // 32))
                     with self.assertRaisesRegex(AssertionError, 'scalar reduction launch geometry: expected '
                                                                 rf'\(256, {-(-n // 256)}, 0\), launched \(32, '):
-                        validate_plan(plan, policy, 5)
+                        validate_plan(plan, policy, 6)
         # A fused producer keeps the 256-thread blocks under a reason of its own.
         plan = reduction_plan('blocks', 'default', [64, 16], [1], prologue=True)
         self.assertEqual(plan['stages'][0]['reason'], 'scalar reduction of a fused producer; fused reduction prologue')
-        validate_plan(plan, 'default', 5)
+        validate_plan(plan, 'default', 6)
         plan['stages'][0]['reason'] = 'reduction below tree threshold; fused reduction prologue'
         with self.assertRaisesRegex(AssertionError, 'Default reduction without its reason: scalar reduction of a fused'):
-            validate_plan(plan, 'default', 5)
+            validate_plan(plan, 'default', 6)
         for policy in ('baseline', 'scalar-reduction'):
             plan = reduction_plan('blocks', policy, [64, 16], [1])
             plan['launches'][0].update(block_x=32, grid_x=2)
             with self.subTest(policy=policy), self.assertRaisesRegex(AssertionError, 'scalar reduction launch geometry'):
-                validate_plan(plan, policy, 5)
+                validate_plan(plan, policy, 6)
 
     def test_row_group_geometry(self):
         # x - mean(x, -1, keepdims) as one row stage: one block per row, of 128 threads for 70 columns.
@@ -1669,22 +1603,22 @@ class ReductionArtifactTests(ScheduleArtifactTests):
         stage.update(row, value_op='SUB', output_shape=[33, 70], compute_op=None, reason='row group with tree sums')
         launch.update(row, block_x=128, grid_x=33, output_numel=33 * 70)
         plan['bindings'][1].update(shape=[33, 70], bytes=33 * 70 * 4)
-        plan.update(reduction_stages=0, stage_schedules='cuda_tree_row128')
+        plan.update(stage_schedules='cuda_tree_row128')
         for policy in POLICIES[1:]:
-            validate_plan(plan, policy, 5)
+            validate_plan(plan, policy, 6)
         with self.assertRaisesRegex(AssertionError, 'row group outside'):
-            validate_plan(plan, 'baseline', 5)
+            validate_plan(plan, 'baseline', 6)
         bad = copy.deepcopy(plan)
         for item in bad['stages'] + bad['launches']:
             item['schedule'] = 'cuda_row'
         bad['stage_schedules'] = 'cuda_row128'
         with self.assertRaisesRegex(AssertionError, 'unknown stage schedule'):
-            validate_plan(bad, 'default', 5)
+            validate_plan(bad, 'default', 6)
         for key, value in (('grid_x', 3), ('block_x', 32), ('shared_bytes', 256)):
             bad = copy.deepcopy(plan)
             bad['launches'][0][key] = value
             with self.subTest(launch=key), self.assertRaisesRegex(AssertionError, 'row launch geometry'):
-                validate_plan(bad, 'default', 5)
+                validate_plan(bad, 'default', 6)
         for key, value, message in (('reduction_chunk', 48, 'row group fields'), ('reduction_chunk', 64, 'row group fields'),
                                     ('reduction_chunk', 256, 'row group fields'), ('output_block', 1, 'row group fields'),
                                     ('reduction_blocks', 1, 'row group fields'), ('fused', True, 'row group outside'),
@@ -1695,23 +1629,13 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             if key == 'output_shape':
                 bad['bindings'][1]['shape'] = value
             with self.subTest(stage=key, value=value), self.assertRaisesRegex(AssertionError, message):
-                validate_plan(bad, 'default', 5)
+                validate_plan(bad, 'default', 6)
 
-    def test_prologue_keeps_default_schedule(self):
-        # sum(a*a, {1}) has the same binding shapes as sum(a, {1}), but the 32x32 tile cannot read
-        # its unstored operand.
+    def test_prologue_flag(self):
+        # sum(a*a, {1}) has the same binding shapes as sum(a, {1}) and takes the same tree.
         plan = reduction_plan('prologue', 'default', [1025, 37], [1], prologue=True)
         self.assertEqual(plan['stage_schedules'], 'cuda_tree_reduction8x32x1')
-        stage = plan['stages'][0]
-        stage['reason'] += '; staged32-reduction not legal: fused prologue'
-        validate_plan(plan, 'staged32-reduction', 5)
-        stage['prologue'] = False
-        with self.assertRaisesRegex(AssertionError, r"gives \('cuda_reduction', 32, 32, 0\)"):
-            validate_plan(plan, 'staged32-reduction', 5)
-        forced = reduction_plan('prologue', 'staged32-reduction', [1025, 37], [1])
-        forced['stages'][0]['prologue'] = True
-        with self.assertRaisesRegex(AssertionError, r"gives \('cuda_tree_reduction', 8, 32, 1\)"):
-            validate_plan(forced, 'staged32-reduction', 5)
+        validate_plan(plan, 'default', 6)
         self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'baseline')
                      ['stages'][0].__setitem__('prologue', True))
         self.rejects('prologue outside', lambda c, s, r, k: self.plan(c, 'small', 'default')
@@ -1721,24 +1645,21 @@ class ReductionArtifactTests(ScheduleArtifactTests):
 
     def test_reduction_launch_geometry(self):
         for name, policy, key, value, message in (
-                ('suffix', 'staged32-reduction', 'shared_bytes', 0, 'staged reduction launch geometry'),
-                ('suffix', 'staged32-reduction', 'block_x', 32, 'staged reduction launch geometry'),
-                ('suffix', 'staged32-reduction', 'grid_x', 1, 'staged reduction launch geometry'),
                 ('suffix', 'default', 'block_x', 32, 'tree reduction launch geometry'),
                 ('suffix', 'default', 'grid_x', 33, 'tree reduction launch geometry'),
                 ('suffix', 'tile16', 'shared_bytes', 4224, 'tree reduction launch geometry'),
-                ('prefix', 'staged32-reduction', 'grid_x', 2, 'tree reduction launch geometry'),
+                ('prefix', 'tile16', 'grid_x', 2, 'tree reduction launch geometry'),
                 ('short', 'default', 'block_x', 256, '32-thread block launch geometry'),
                 ('short', 'default', 'block_x', 64, '32-thread block launch geometry'),
                 ('short', 'default', 'grid_x', 1, '32-thread block launch geometry'),
                 ('short', 'tile16', 'grid_x', 3, '32-thread block launch geometry'),
                 ('short', 'default', 'shared_bytes', 4224, '32-thread block launch geometry'),
-                ('strided', 'staged32-reduction', 'grid_x', 8, '32-thread block launch geometry'),
+                ('strided', 'tile16', 'grid_x', 8, '32-thread block launch geometry'),
                 ('suffix', 'baseline', 'grid_x', 99, 'scalar reduction launch geometry'),
                 ('suffix', 'baseline', 'block_x', 32, 'scalar reduction launch geometry'),
                 ('suffix', 'scalar-reduction', 'grid_x', 99, 'scalar reduction launch geometry'),
                 ('suffix', 'scalar-reduction', 'block_x', 32, 'scalar reduction launch geometry'),
-                ('prefix', 'staged32-reduction', 'lhs', 1, 'launch operands outside a tile'),
+                ('prefix', 'default', 'lhs', 1, 'launch operands outside a tile'),
                 ('short', 'default', 'rhs', 1, 'launch operands outside a tile')):
             with self.subTest(name=name, policy=policy, key=key, value=value):
                 self.rejects(message, lambda c, s, r, k:
@@ -1749,8 +1670,8 @@ class ReductionArtifactTests(ScheduleArtifactTests):
             plan['launches'][0][key] = value
             with self.subTest(split=key, value=value), \
                  self.assertRaisesRegex(AssertionError, r'tree reduction launch geometry: expected \(1024, 32, 0\)'):
-                validate_plan(plan, 'default', 5)
-        self.rejects('launch differs', lambda c, s, r, k: self.plan(c, 'suffix', 'staged32-reduction')
+                validate_plan(plan, 'default', 6)
+        self.rejects('launch differs', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
                      ['launches'][0].__setitem__('reduction_chunk', 0))
         self.rejects('launch differs', lambda c, s, r, k: self.plan(c, 'suffix', 'default')
                      ['launches'][0].__setitem__('reduction_blocks', 2))
@@ -1758,37 +1679,21 @@ class ReductionArtifactTests(ScheduleArtifactTests):
                            ('block_x', 32.0), ('grid_x', None)):
             with self.subTest(field=key):
                 self.rejects('invalid launch fields', lambda c, s, r, k:
-                             self.plan(c, 'suffix', 'staged32-reduction')['launches'][0].__setitem__(key, value))
+                             self.plan(c, 'suffix', 'default')['launches'][0].__setitem__(key, value))
         self.rejects('invalid launch fields', lambda c, s, r, k:
                      self.plan(c, 'suffix', 'default')['launches'][0].pop('reduction_blocks'))
-
-    def test_reduction_counts(self):
-        self.rejects('reduction stage count', lambda c, s, r, k:
-                     self.plan(c, 'suffix', 'staged32-reduction').__setitem__('reduction_stages', 0))
-        self.rejects('reduction stage count', lambda c, s, r, k:
-                     self.plan(c, 'suffix', 'default').__setitem__('reduction_stages', 1))
-        row = next(i for i, x in enumerate(self.summary) if x['case'] == 'suffix' and x['path'] == 'staged32-reduction')
-        self.rejects('summary stage metadata', lambda c, s, r, k: s[row].__setitem__('reduction_stages', '0'))
-        def unreduced(c, s, r, k):
-            for row in k:
-                if row['schedule'] == 'staged32-reduction':
-                    row['reduction_stages'] = '0'
-        self.rejects('staged32-reduction corpus reduction count', unreduced)
-        for policy in ('baseline', 'default', 'tile16', 'scalar-reduction'):
-            row = next(i for i, x in enumerate(self.corpus) if x['schedule'] == policy)
-            self.rejects(f'{policy} corpus reduction count', lambda c, s, r, k: k[row].__setitem__('reduction_stages', '1'))
 
     def test_reduction_policy_keeps_default_matmul_plan(self):
         def unfused(c, s, r, k):
             case = next(x for x in c['cases'] if x['name'] == 'bias')
-            plan = schema5_plan('bias', 'baseline', [17, 31], [31, 33], [33])
+            plan = schema6_plan('bias', 'baseline', [17, 31], [31, 33], [33])
             plan['source_file'] = case['plans']['scalar-reduction']['source_file']
             case['plans']['scalar-reduction'] = plan
         self.rejects('changed the default partition', unfused)
 
     def test_schema_versions(self):
         self.rejects('invalid schedule list', lambda c, s, r, k: c.__setitem__('schema_version', 2))
-        for version in (0, 3, 4, 6, '5', None):
+        for version in (0, 3, 4, 5, 7, '6', None):
             with self.subTest(version=version):
                 self.rejects('unsupported schema version', lambda c, s, r, k: c.__setitem__('schema_version', version))
         def unknown_policy(c, s, r, k):
@@ -1803,9 +1708,9 @@ class CaptureArtifactTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.directory = Path(self.temporary.name)
 
-    def fixture(self, cpu=False, version=5):
+    def fixture(self, cpu=False, version=6):
         fixture = (CpuArtifactTests if cpu else {1: ArtifactTests, 2: ScheduleArtifactTests,
-                                               5: ReductionArtifactTests}[version])()
+                                               6: ReductionArtifactTests}[version])()
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         source = b'float out = a + b;\n' if cpu else b'float out = __fadd_rn(a, b);\n'
@@ -1857,7 +1762,7 @@ class CaptureArtifactTests(unittest.TestCase):
         self.source_tamper(False)
 
     def test_captured_cpu_and_cuda_versions(self):
-        for cpu, version in ((True, 1), (False, 1), (False, 2), (False, 5)):
+        for cpu, version in ((True, 1), (False, 1), (False, 2), (False, 6)):
             with self.subTest(cpu=cpu, version=version):
                 directory, validator, counts = self.fixture(cpu, version)
                 self.assertEqual(validator(directory), counts)
@@ -2458,6 +2363,7 @@ def main():
                         ('--schedule', 'tile16,tile16'), ('--schedule', 'scalar-reduction,scalar-reduction'),
                         ('--schedule', 'baseline,'),
                         ('--schedule', 'reductions,tile16'), ('--schedule', 'staged32'),
+                        ('--schedule', 'staged32-reduction'), ('--schedule', 'default,staged32-reduction'),
                         ('--schedule', 'scalar32-reduction'), ('--schedule', 'default,scalar32-reduction'),
                         ('--self-test', '--inject-failure', 'other'), ('--self-test', '--verbose'),
                         ('--require', '--self-test')]:
@@ -2482,7 +2388,7 @@ def main():
         config = json.loads((directory / 'config.json').read_text())
         assert config['warmups'] == 0 and config['samples'] == 2
         assert config['suite'] == 'smoke' and config['mode'] == 'both'
-        assert config['schema_version'] == 5 and config['schedules'] == list(POLICIES)
+        assert config['schema_version'] == 6 and config['schedules'] == list(POLICIES)
         expected_rows = len(config['cases']) * len(POLICIES) * 2
         assert not config['verify_corpus'] and (rows, samples) == (expected_rows, expected_rows * 2)
         assert {p['kind'] for p in config['cases']} >= {'elementwise', 'matmul', 'batched_matmul',
@@ -2503,13 +2409,11 @@ def main():
         assert not any(p['tiled_stages'] for p in plans['baseline'] + plans['default'])
         assert sum(p['tiled_stages'] for p in plans['tile16']) >= 4
         assert any(p['fused_stages'] for p in plans['default'])
-        # Only staged32-reduction launches a cuda_reduction. Of the original smoke's reductions it takes the
-        # suffix sum and the composed suffix sum after a fused matmul; the prefix sum keeps Default's schedule.
-        assert sum(p['reduction_stages'] for p in plans['staged32-reduction']) == 2
-        assert any('staged32-reduction not legal' in s['reason'] for p in plans['staged32-reduction']
-                   for s in p['stages'])
-        assert not any(p['reduction_stages'] for policy in POLICIES if policy != 'staged32-reduction'
-                       for p in plans[policy])
+        # scalar-reduction keeps Default's partition and runs every reduction on the scalar path.
+        assert all(s['schedule'] == 'scalar' for p in plans['scalar-reduction'] for s in p['stages']
+                   if s['compute_op'] == 'REDUCE')
+        assert any(s['schedule'] == 'cuda_tree_reduction' for c in config['cases']
+                   for s in c['plans']['default']['stages'])
         # Default's layouts for catalog workloads, written out by hand: trees over trailing and other axes,
         # one of them split over 32 blocks, and scalar sums in 256-thread and 32-thread blocks.
         default = {c['name']: c['plans']['default'] for c in config['cases']}

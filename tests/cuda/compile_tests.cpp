@@ -79,7 +79,7 @@ int main(int argc, char **argv) {
     const size_t strict = reductions.size();
     if (!schedule_only) for (auto &c : numeric_cases()) reductions.push_back(std::move(c));
     {
-      const auto tile = cuda_reduction_schedule();
+      const auto tile = cuda_reduction_tile();
       size_t strict_entries = 0;
       for (size_t i = 0; i < reductions.size(); ++i) for (bool optimize : {false, true}) {
         const auto &c = reductions[i];
@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
         size_t forced = force_test_schedule(generated, tile);
         size_t entries = 0;
         for (const auto &launch : generated.launches)
-          entries += launch.schedule.kind == ScheduleKind::CudaReduction &&
+          entries += launch.schedule == cuda_tile_transforms(static_cast<int>(launch.output_numel)) &&
                      launch.shared_bytes == expected_reduction_geometry(launch.output_numel).shared_bytes;
         if (entries != forced)
           throw std::runtime_error(c.name + ": did not compile expected tiled reduction path");

@@ -10,14 +10,16 @@
 #include <string_view>
 #include <vector>
 
-// Tuning must keep whatever reduction schedule the plan holds: every listed
-// layout, and the scalar path with the stage's `outputs` in one block.
+// The reduction tile of a stage with at most 64 outputs, written out: one
+// block of 64 threads over the outputs padded to 64, and chunks of 32 terms.
+static StageSchedule reduction_tile_of_one_block() {
+  return {ScheduleKind::Scalar, 0,
+          {{TransformKind::Pad,0,64},{TransformKind::Local,0,64},{TransformKind::Share,1,32}}};
+}
+// Tuning must keep whatever reduction schedule the plan holds: the reduction
+// tile, and the scalar path with the stage's `outputs` in one block.
 static std::vector<StageSchedule> reduction_layouts(int outputs) {
-  std::vector<StageSchedule> layouts;
-  for (const auto &l : cuda_reduction_layouts)
-    layouts.push_back({ScheduleKind::CudaReduction,l.output_block,l.reduction_chunk});
-  layouts.push_back({ScheduleKind::Scalar,0,0,{{TransformKind::Local,0,outputs}}});
-  return layouts;
+  return {reduction_tile_of_one_block(), {ScheduleKind::Scalar, 0, {{TransformKind::Local,0,outputs}}}};
 }
 
 using namespace cuda_detail;
@@ -359,7 +361,7 @@ static void limits() {
     rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tile16,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
   }
   g = chain();
-  auto bad = g; bad.plan.stages[0].schedule.output_block = 7;
+  auto bad = g; bad.plan.stages[0].schedule.reduction_chunk = 7;
   rejects<std::invalid_argument>([&] { generate_cuda(bad.plan,"bad",0); }, "invalid metadata is not a source limit skip");
   rejects<std::runtime_error>([&] { generate_cuda(g.plan,"bad name",0); }, "bad name is not a source limit skip");
   rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,std::string(65536,'x'),10); }, "entry helper bounded before growth");
@@ -422,9 +424,9 @@ static void compatibility() {
   tile.plan = {};
   rejects<std::invalid_argument>([&] { prepare_cuda_access(tile,CudaAccessRequest{true,true}); }, "planless tile rejection");
   auto reduction = kernel(sum(input({2,37}),{1},true));
-  reduction.plan.stages[0].schedule = {ScheduleKind::CudaReduction,32,32}; render(reduction);
+  reduction.plan.stages[0].schedule = reduction_tile_of_one_block(); render(reduction);
   reduction.plan = {};
-  rejects<std::invalid_argument>([&] { prepare_cuda_access(reduction,CudaAccessRequest{true,true}); }, "planless CudaReduction rejection");
+  rejects<std::invalid_argument>([&] { prepare_cuda_access(reduction,CudaAccessRequest{true,true}); }, "planless reduction tile rejection");
   for (int n = 0; n < 5; ++n) {
     auto bad = chain();
     if (n == 0) ++bad.launches[0].grid_x;

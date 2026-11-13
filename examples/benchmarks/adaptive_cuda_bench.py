@@ -357,7 +357,7 @@ class AdaptiveRunner:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--exe", type=Path, required=True, help="candidate cuda_bench executable")
         parser.add_argument("--baseline-exe", type=Path, help="defaults to --exe for a schedule comparison")
-        schedules = ("baseline", "default", "tile16", "scalar-reduction", "staged32-reduction")
+        schedules = ("baseline", "default", "tile16", "scalar-reduction")
         parser.add_argument("--schedule", choices=schedules, default="default")
         parser.add_argument("--baseline-schedule", choices=schedules,
                             help="default baseline, or match --schedule in A/A calibration")

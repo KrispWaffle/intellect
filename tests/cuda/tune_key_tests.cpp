@@ -189,11 +189,12 @@ static void semantics() {
   auto stream = [&](uint32_t s) { return key(fixture(stateless_uniform(seed,{4},s))).bytes; };
   check(stream(1) != stream(2) && stream(0x80000000U) != stream(0),"random stream");
   // The reduction's two outputs on the scalar path, in a block of their own
-  // threads, and in the 32x32 tile.
+  // threads, and in the reduction tile.
   auto scalar256 = neg, blocks = neg, tile = neg;
   scalar256.plan.stages[0].schedule = {};
   blocks.plan.stages[0].schedule.transforms = {{TransformKind::Local,0,2}};
-  tile.plan.stages[0].schedule = {ScheduleKind::CudaReduction,32,32};
+  tile.plan.stages[0].schedule.transforms = {{TransformKind::Pad,0,64},{TransformKind::Local,0,64},
+                                             {TransformKind::Share,1,32}};
   check(key(scalar256).bytes != key(blocks).bytes,"scalar reduction keys differ by their thread blocks");
   check(key(tile).bytes != key(scalar256).bytes && key(tile).bytes != key(blocks).bytes,
         "tiled reduction key differs from the scalar path's");
@@ -272,7 +273,7 @@ static void invalid_and_limits() {
   bad([](auto &q){q.plan.stages[0].destination_buffer++;},"stage destination");
   bad([](auto &q){q.plan.stages[0].read_buffers.clear();},"stage reads");
   bad([](auto &q){q.plan.stages[0].compute = q.plan.root;},"compute identity");
-  bad([](auto &q){q.plan.stages[0].schedule.output_block = 1;},"noncanonical schedule");
+  bad([](auto &q){q.plan.stages[0].schedule.reduction_chunk = 1;},"noncanonical schedule");
   bad([](auto &q){q.plan.buffer_specs[0].role = BufferRole::Scratch;},"buffer role");
   bad([](auto &q){q.bindings[0].argument_index++;},"argument index");
   bad([](auto &q){q.bindings[0].numel++;},"binding numel");

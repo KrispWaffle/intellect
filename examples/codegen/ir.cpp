@@ -1,35 +1,28 @@
 // Prints the internal graph and linearized instructions before and after
 // optimization. Matmul and reduction lower to loops and accumulators.
-// The last section selects the explicit CPU block and CUDA reduction schedules.
+// The last section selects explicit CPU output blocks and CUDA reduction tiles.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
 
-// Explicit schedules are opt-in; Default never selects them. A candidate is
-// kept only if validate_plan accepts it, otherwise the stage stays scalar and
-// its reason records the first rejection.
+// Explicit schedules are opt-in. `schedule` writes a stage's; it is kept only
+// if validate_plan accepts it, otherwise the stage keeps its own schedule and
+// its reason records the rejection.
 static KernelPlan choose(KernelPlan plan, genType backend,
-                         const std::vector<StageSchedule> &candidates) {
+                         const std::function<StageSchedule(const StagePlan &)> &schedule) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
-    std::string rejected;
-    for (const auto &s : candidates) {
-      auto trial = plan;
-      trial.stages[i].schedule = s;
-      try {
-        validate_plan(trial, backend);
-        plan.stages[i].schedule = s;
-        plan.stages[i].reason = "explicit " + schedule_text(s);
-        rejected.clear();
-        break;
-      } catch (const std::invalid_argument &e) {
-        if (rejected.empty())
-          rejected = e.what();
-      }
+    auto trial = plan;
+    try {
+      trial.stages[i].schedule = schedule(plan.stages[i]);
+      validate_plan(trial, backend);
+      plan.stages[i].schedule = trial.stages[i].schedule;
+      plan.stages[i].reason = "explicit " + schedule_text(plan.stages[i].schedule);
+    } catch (const std::invalid_argument &e) {
+      plan.stages[i].reason += std::string("; explicit schedule rejected: ") + e.what();
     }
-    if (!rejected.empty())
-      plan.stages[i].reason += "; explicit schedule rejected: " + rejected;
   }
   return plan;
 }
@@ -72,9 +65,9 @@ int main() {
     }
   }
 
-  // Suffix, prefix and nonadjacent reductions plus an ordinary matmul. CUDA
-  // stages only suffix reductions. A CPU output block of 4 lanes fits every
-  // stage with 4 or more outputs.
+  // Suffix, prefix and nonadjacent reductions plus an ordinary matmul. A CUDA
+  // reduction tile takes only an unfused suffix reduction. A CPU output block
+  // of 4 lanes fits every stage with 4 or more outputs.
   auto x = tensor({2, 4, 3}, {1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12,
                               13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24});
   auto w = tensor({4, 3}, {1, 0, -1, 2, 1, 0, 0.5f, 0.25f, 2, -1, 3, 1});
@@ -86,14 +79,13 @@ int main() {
   ComputationGraph graph;
   auto root = graph.lower(explicit_expr);
   auto cpu = choose(plan_stages(root, genType::C), genType::C,
-                    {unroll_flat(4)});
+                    [](const StagePlan &) { return unroll_flat(4); });
   std::cout << "\n==== Explicit CPU output blocks, C ====\n" << pretty_print_plan(cpu);
   auto gpu = choose(plan_stages(root, genType::CUDA), genType::CUDA,
-                    {{ScheduleKind::CudaReduction, 32, 32},
-                     {ScheduleKind::CudaReduction, 32, 0}});
-  std::cout << "\n==== Explicit CUDA reductions ====\n" << pretty_print_plan(gpu);
+                    [](const StagePlan &stage) { return reduction_tile(stage); });
+  std::cout << "\n==== Explicit CUDA reduction tiles ====\n" << pretty_print_plan(gpu);
   for (const auto &launch : generate_cuda(gpu, "explicit").launches)
-    std::cout << launch.entry_name << ": " << schedule_name(launch.schedule.kind)
+    std::cout << launch.entry_name << ": " << schedule_text(launch.schedule)
               << " grid=" << launch.grid_x << " block=" << launch.block_x
               << " shared_bytes=" << launch.shared_bytes << "\n";
   return 0;

@@ -519,13 +519,13 @@ static void numeric_residency(bool retain, bool sharing) {
   };
   for (const auto &test : strict_schedule_cases()) {
     if (!expected.count(test.numeric.name)) continue;
-    // Baseline's scalar stages, then the 32x32 tile wherever it is legal.
+    // Baseline's scalar stages, then the reduction tile wherever it is legal.
     for (bool tile : {false, true}) {
       auto tensors = host_inputs(test.numeric);
       GenerateOptions scalar{genType::CUDA}; scalar.schedule = ScheduleMode::Baseline;
       auto g = generate(test.numeric.build(tensors),scalar);
       if (tile)
-        check(force_test_schedule(g,cuda_reduction_schedule()) == test.cuda_tiles,
+        check(force_test_schedule(g,cuda_reduction_tile()) == test.cuda_tiles,
               test.numeric.name + " forced tiled reductions");
       run(test.numeric,g);
     }
@@ -674,7 +674,7 @@ static void qualified_inputs(bool retain, bool sharing) {
     if (path == 3) g = kernel_detail::render_plan(unfused(g.plan,genType::CUDA),{genType::CUDA});
     if (path == 1 || path == 4) g = force_test_tiles(std::move(g));
     if (path == 2 || path == 3)
-      check(force_test_schedule(g,cuda_reduction_schedule()) == 1,"qualified tiled reduction selected");
+      check(force_test_schedule(g,cuda_reduction_tile()) == 1,"qualified tiled reduction selected");
     if (path == 1 || path == 4)
       check(tiled_schedule(g.launches.back().schedule),"qualified tiled matmul selected");
     CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
