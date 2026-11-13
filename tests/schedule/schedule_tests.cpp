@@ -4,6 +4,7 @@
 #include "runtime/jit.hpp"
 #include "compiler/program_plan.hpp"
 #include "render/cstyle.hpp"
+#include "render/asm.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1182,6 +1183,53 @@ static void loop_nests() {
     rejects([&] { nest(65536, 1000, bad); }, "the nest takes " + transforms_text(bad));
   check(transforms_text({{T::Local, 0, 16}, {T::Share, 2, 16}}) == "local(0,16)+share(2,16)",
         "local and share print");
+  // A pad rounds a loop axis up: 10 positions to 12, of which 10 are outputs.
+  using Pads = std::vector<PaddedDigit>;
+  const auto flat = nest(10, 5, {{T::Pad, 0, 4}});
+  check(flat.axes == Axes{{A::Loop, 1, 12}, {A::Reduce, 1, 5}} && flat.pads == Pads{{1, 12, 10}} &&
+            flat.positions == 12 && flat.outputs == 10 && flat.tail == 0 &&
+            nest(10, 5, {}).pads.empty() && nest(10, 5, {}).positions == 10,
+        "a pad rounds a loop axis up and records the digit it padded");
+  check(nest(10, 5, {{T::Pad, 0, 4}, {T::Unroll, 0, 4}}).axes ==
+            Axes{{A::Loop, 4, 3}, {A::Unroll, 1, 4}, {A::Reduce, 1, 5}} &&
+            nest(10, 5, {{T::Pad, 0, 4}, {T::Unroll, 0, 4}}).tail == 0,
+        "lanes divide a padded axis and leave no tail");
+  // Rows of 10 columns: padding the columns to 16 moves the row digit, padded
+  // before or after, to stride 16.
+  const auto rows_first = nest(60, 0, {{T::Split, 0, 10}, {T::Pad, 0, 4}, {T::Pad, 1, 16}});
+  check(rows_first.axes == Axes{{A::Loop, 16, 8}, {A::Loop, 1, 16}} &&
+            rows_first.pads == Pads{{1, 16, 10}, {16, 8, 6}} && rows_first.positions == 128 &&
+            rows_first.outputs == 60 &&
+            nest(60, 0, {{T::Split, 0, 10}, {T::Pad, 1, 16}, {T::Pad, 0, 4}}).axes == rows_first.axes &&
+            nest(60, 0, {{T::Split, 0, 10}, {T::Pad, 1, 16}, {T::Pad, 0, 4}}).pads == rows_first.pads,
+        "a pad moves every digit above its axis, padded ones too");
+  // The 64x64 register tile of a [520, 517] output: both axes pad to 576.
+  const auto ragged_tile = nest(520 * 517, 40, {{T::Split, 0, 517}, {T::Pad, 1, 64}, {T::Pad, 0, 64},
+                                                {T::Local, 0, 16}, {T::Unroll, 0, 4}, {T::Local, 3, 16},
+                                                {T::Unroll, 3, 4}, {T::Share, 6, 16}});
+  check(ragged_tile.axes == Axes{{A::Loop, 36864, 9}, {A::Unroll, 9216, 4}, {A::Local, 576, 16},
+                                 {A::Loop, 64, 9}, {A::Unroll, 16, 4}, {A::Local, 1, 16},
+                                 {A::Reduce, 16, 3}, {A::Shared, 1, 16}} &&
+            ragged_tile.pads == Pads{{1, 576, 517}, {576, 576, 520}} && ragged_tile.positions == 331776 &&
+            ragged_tile.outputs == 268840 && ragged_tile.threads() == 256 && ragged_tile.lanes() == 16,
+        "a tile divides padded rows and columns");
+  struct BadPad { int outputs; std::vector<Transform> transforms; };
+  for (const auto &bad : std::vector<BadPad>{
+           {96, {{T::Pad, 0, 16}}},                                    // 16 divides 96 already
+           {10, {{T::Pad, 0, 1}}},
+           {10, {{T::Pad, 0, 0}}},
+           {10, {{T::Pad, 1, 4}}},                                     // the reduce axis
+           {10, {{T::Pad, 2, 4}}},
+           {10, {{T::Pad, 0, 4}, {T::Pad, 0, 5}}},                     // padded twice
+           {10, {{T::Pad, 0, 4}, {T::Split, 0, 4}, {T::Pad, 0, 2}}},   // an axis inside a padded digit
+           {10, {{T::Pad, 0, 4}, {T::Split, 0, 4}, {T::Pad, 1, 3}}},
+           {10, {{T::Pad, 0, 4}, {T::Unroll, 0, 5}}},                  // a padded axis leaves no tail
+           {33, {{T::Unroll, 0, 4}, {T::Pad, 0, 3}}},                  // nor does a tail take a pad
+           {40, {{T::Local, 0, 8}, {T::Pad, 1, 3}}},                   // a local axis
+           {40, {{T::Unroll, 0, 8}, {T::Pad, 1, 3}}},                  // lanes
+           {std::numeric_limits<int>::max() - 7, {{T::Pad, 0, 1 << 20}}}})
+    rejects([&] { nest(bad.outputs, 5, bad.transforms); }, "the nest takes " + transforms_text(bad.transforms));
+  check(transforms_text({{T::Split, 0, 517}, {T::Pad, 1, 64}}) == "split(0,517)+pad(1,64)", "a pad prints");
   for (const auto &bad : std::vector<std::vector<Transform>>{
            {{T::Group, 1, 2 * max_group}},
            {{T::Group, 1, 48}},
@@ -3023,6 +3071,391 @@ static void shared_tile_plans() {
   stage.schedule = scalar;
 }
 
+// Padded axes on a stage: the tile shared_tile writes for an output its tile
+// does not divide, where a pad is legal, the masked stores and selected
+// copies the linearizer makes of it, and what the verifier rejects.
+static void padded_plans() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan_of = [&](const TensorPtr &out, genType backend) {
+    return plan_stages(graph.lower(out), backend, ScheduleMode::Baseline);
+  };
+  auto with = [](std::vector<Transform> transforms) {
+    StageSchedule s;
+    s.transforms = std::move(transforms);
+    return s;
+  };
+  using T = TransformKind;
+  using S = std::vector<Transform>;
+  // Columns pad first, so the row axis is the one above the padded columns.
+  auto plan = plan_of(matmul(t({520, 500}), t({500, 517})), genType::CUDA);
+  StagePlan &stage = plan.stages.at(0);
+  check(shared_tile(stage, 4).transforms ==
+                S{{T::Split, 0, 517}, {T::Pad, 1, 64}, {T::Pad, 0, 64}, {T::Local, 0, 16}, {T::Unroll, 0, 4},
+                  {T::Local, 3, 16}, {T::Unroll, 3, 4}, {T::Share, 6, 16}} &&
+            schedule_text(shared_tile(stage, 4)) ==
+                "split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)",
+        "a tile pads the rows and columns it does not divide");
+  check(shared_tile(plan_of(matmul(t({100, 40}), t({40, 64})), genType::CUDA).stages.at(0), 1).transforms ==
+            S{{T::Split, 0, 64}, {T::Pad, 0, 16}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Share, 4, 16}},
+        "a tile that divides N pads M alone");
+  check(shared_tile(plan_of(matmul(t({64, 40}), t({40, 100})), genType::CUDA).stages.at(0), 2).transforms ==
+            S{{T::Split, 0, 100}, {T::Pad, 1, 32}, {T::Local, 0, 16}, {T::Unroll, 0, 2}, {T::Local, 3, 16},
+              {T::Unroll, 3, 2}, {T::Share, 6, 16}},
+        "a tile that divides M pads N alone");
+  check(shared_tile(plan_of(matmul(t({3, 20, 7}), t({7, 70})), genType::CUDA).stages.at(0), 1).transforms ==
+            S{{T::Split, 0, 1400}, {T::Split, 1, 70}, {T::Pad, 2, 16}, {T::Pad, 1, 16}, {T::Local, 1, 16},
+              {T::Local, 3, 16}, {T::Share, 5, 16}},
+        "a batch pads each matrix's rows and columns");
+  check(shared_tile(plan_of(matmul(t({5, 3}), t({3, 2})), genType::CUDA).stages.at(0), 4).transforms ==
+            S{{T::Split, 0, 2}, {T::Pad, 1, 64}, {T::Pad, 0, 64}, {T::Local, 0, 16}, {T::Unroll, 0, 4},
+              {T::Local, 2, 16}, {T::Unroll, 2, 4}, {T::Share, 4, 16}},
+        "an output smaller than a tile pads to one block");
+  for (int lanes : {0, 9})
+    rejects([&] { shared_tile(stage, lanes); }, "a shared tile of " + std::to_string(lanes) + " lanes");
+  rejects([&] { shared_tile(plan_of(matmul(t({1, 40}), t({40, 64})), genType::CUDA).stages.at(0), 1); },
+          "a shared tile of one row");
+  rejects([&] { shared_tile(plan_of(matmul(t({64, 40}), t({40, 1})), genType::CUDA).stages.at(0), 1); },
+          "a shared tile of one column");
+
+  // 9 by 9 blocks of 256 threads. Each of a thread's 16 stores is masked by
+  // its column's and its row's INDEX, 4 of each. K = 500 is 31 chunks, whose
+  // tiles of 1024 floats a thread copies 4 elements of, and one of 4 steps,
+  // whose tiles of 256 it copies one of: 10 copies, each through an INDEX.
+  stage.schedule = shared_tile(stage, 4);
+  validate_plan(plan, genType::CUDA, SumOrder::Strict);
+  check(!reassociates(stage), "a padded tile keeps the scalar order");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
+    rejects([&] { validate_plan(plan, backend); },
+            "a padded tile on backend " + std::to_string(static_cast<int>(backend)));
+  const auto launch = generate_cuda(plan, "tile").launches.at(0);
+  check(launch.grid_x == 81 && launch.block_x == 256 && launch.shared_bytes == 2 * 1024 * sizeof(float) &&
+            launch.output_numel == 520 * 517,
+        "a padded tile launches a block per tile of the padded output");
+  auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
+  {
+    Linearizer lin;
+    lin.linearize(plan, genType::CUDA);
+    validate_stages(lin, "tile");
+    const auto &spec = lin.stage_specs.at(0);
+    size_t stores = 0, copies = 0, selects = 0;
+    std::set<const IOp *> columns, rows;
+    bool masked = true, selected = true;
+    for (size_t i = spec.instruction_begin; i < spec.instruction_end; i++) {
+      const IOp &u = *lin.iops[i];
+      selects += u.op == Op::INDEX;
+      if (u.op != Op::STORE)
+        continue;
+      if (u.src[0]->op == Op::DEFINE_SHARED) {
+        ++copies;
+        // The copied element is loaded at an index that reads an INDEX.
+        std::vector<const IOp *> pending{u.src[2]->src[1].get()};
+        bool found = false;
+        while (!pending.empty()) {
+          const IOp *x = pending.back();
+          pending.pop_back();
+          found = found || x->op == Op::INDEX;
+          for (const auto &operand : x->src) pending.push_back(operand.get());
+        }
+        selected = selected && u.src[2]->op == Op::LOAD && found;
+        continue;
+      }
+      ++stores;
+      masked = masked && u.src.size() == 5 && u.src[3]->op == Op::INDEX && std::get<int>(u.src[3]->arg) == 517 &&
+               u.src[4]->op == Op::INDEX && std::get<int>(u.src[4]->arg) == 520;
+      if (u.src.size() == 5) {
+        columns.insert(u.src[3].get());
+        rows.insert(u.src[4].get());
+      }
+    }
+    check(spec.loops.size() == 4 && spec.local == 2 && bound(spec.loops[0]) == 9 && bound(spec.loops[1]) == 9 &&
+              bound(spec.loops[2]) == 16 && bound(spec.loops[3]) == 16 && spec.iterations == 81 * 256 &&
+              spec.output_numel == 520 * 517,
+          "a padded tile's stage loops are the blocks of the padded output and two local digits");
+    check(stores == 16 && masked && columns.size() == 4 && rows.size() == 4,
+          "each lane's store is masked by its column's and its row's INDEX");
+    check(copies == 10 && selected && selects == 8 + 10 && spec.dealt.empty() && spec.shared_floats == 2048,
+          "each copy into a padded tile loads through an INDEX");
+  }
+  // A tile padded along M alone masks by the row, and only the left
+  // operand's copies select: one in the loop over chunks and one for the last
+  // chunk of 8 steps, whose 128 elements the block's threads deal.
+  {
+    auto rows_only = plan_of(matmul(t({100, 40}), t({40, 64})), genType::CUDA);
+    rows_only.stages.at(0).schedule = shared_tile(rows_only.stages.at(0), 1);
+    Linearizer lin;
+    lin.linearize(rows_only, genType::CUDA);
+    validate_stages(lin, "tile");
+    const auto &spec = lin.stage_specs.at(0);
+    size_t selects = 0, operands = 0;
+    for (size_t i = spec.instruction_begin; i < spec.instruction_end; i++) {
+      selects += lin.iops[i]->op == Op::INDEX;
+      if (lin.iops[i]->op == Op::STORE && lin.iops[i]->src[0]->op == Op::DEFINE_GLOBAL)
+        operands = lin.iops[i]->src.size();
+    }
+    check(operands == 4 && selects == 3 && spec.dealt.size() == 2 && bound(spec.dealt[0]) == 128 &&
+              spec.iterations == 7 * 4 * 256 && generate_cuda(rows_only, "tile").launches.at(0).grid_x == 28,
+          "a tile padded along M selects rows only");
+  }
+  stage.schedule = {};
+
+  // A pad is a transformation of any CUDA stage, with or without blocks and
+  // lanes. An elementwise [6, 10] output as blocks of 4 rows by 16 columns:
+  // the loops are 2 blocks, 4 rows and 16 columns, the column digit is the
+  // column loop and the row digit the block's index times 4 plus the row
+  // loop, and the store is at INDEX(column) + 10 * INDEX(row).
+  auto sum_plan = plan_of(t({6, 10}) + t({6, 10}), genType::CUDA);
+  const StageSchedule blocks = with({{T::Split, 0, 10}, {T::Pad, 1, 16}, {T::Pad, 0, 4}, {T::Local, 0, 4},
+                                     {T::Local, 2, 16}});
+  sum_plan.stages.at(0).schedule = blocks;
+  validate_plan(sum_plan, genType::CUDA);
+  const auto sum_launch = generate_cuda(sum_plan, "padded").launches.at(0);
+  check(sum_launch.grid_x == 2 && sum_launch.block_x == 64 && sum_launch.shared_bytes == 0 &&
+            sum_launch.output_numel == 60,
+        "a padded elementwise stage launches the blocks of its padded output");
+  sum_plan.stages[0].schedule = with({{T::Pad, 0, 256}});
+  check(generate_cuda(sum_plan, "padded").launches.at(0).grid_x == 1 &&
+            loop_nest(sum_plan.stages[0]).positions == 256,
+        "a pad alone runs the padded positions in the default blocks");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL}) {
+    auto other = plan_of(t({6, 10}) + t({6, 10}), backend);
+    other.stages.at(0).schedule = with({{T::Pad, 0, 256}});
+    rejects([&] { validate_plan(other, backend); },
+            "a padded axis on backend " + std::to_string(static_cast<int>(backend)));
+  }
+  auto tree = plan_of(sum(t({15, 2048}), {1}), genType::CUDA);
+  tree.stages.at(0).schedule = with({{T::Group, 1, 32}});
+  validate_plan(tree, genType::CUDA);
+  tree.stages[0].schedule = with({{T::Pad, 0, 4}, {T::Group, 1, 32}});
+  rejects([&] { validate_plan(tree, genType::CUDA); }, "a padded tree");
+  // A shared chunk's tiles run along rows and columns: a padded batch axis is
+  // neither.
+  auto batch = plan_of(matmul(t({3, 16, 8}), t({8, 16})), genType::CUDA);
+  batch.stages.at(0).schedule = with({{T::Split, 0, 256}, {T::Pad, 0, 2}, {T::Local, 1, 256}, {T::Share, 2, 8}});
+  rejects([&] { generate_cuda(batch, "tile"); }, "a shared chunk with a padded batch axis");
+  batch.stages[0].schedule = with({{T::Split, 0, 256}, {T::Pad, 0, 2}, {T::Local, 1, 256}});
+  check(generate_cuda(batch, "tile").launches.at(0).grid_x == 4, "blocks without a shared chunk pad any axis");
+
+  // Columns of 6 padded to 8 and unrolled by 4, without blocks: each lane's
+  // store is masked by its own column.
+  auto lanes_plan = plan_of(matmul(t({5, 7}), t({7, 6})), genType::CUDA);
+  lanes_plan.stages.at(0).schedule = with({{T::Split, 0, 6}, {T::Pad, 1, 4}, {T::Unroll, 1, 4}});
+  check(generate_cuda(lanes_plan, "lanes").launches.at(0).grid_x == 1 &&
+            loop_nest(lanes_plan.stages[0]).positions == 40 && loop_nest(lanes_plan.stages[0]).lanes() == 4,
+        "lanes divide a padded axis");
+
+  // What the verifier makes of masked stores. The fixtures: the elementwise
+  // blocks above, whose one STORE both pads mask, and the lanes.
+  sum_plan.stages[0].schedule = blocks;
+  auto make = [](Op op, Dtype dtype, std::vector<IOpPtr> src, int arg = 0) {
+    auto u = std::make_shared<IOp>();
+    u->op = op;
+    u->dtype = dtype;
+    u->src = std::move(src);
+    u->arg = arg;
+    return u;
+  };
+  // Handcrafted instructions go in before `before`, inside the stage.
+  auto insert = [](Linearizer &l, const IOpPtr &before, std::vector<IOpPtr> ops) {
+    l.iops.insert(std::find(l.iops.begin(), l.iops.end(), before), ops.begin(), ops.end());
+    l.stage_specs[0].instruction_end += ops.size();
+    for (size_t i = 0; i < l.iops.size(); i++) l.iops[i]->id = static_cast<int>(i);
+  };
+  auto integer = [&](int value) { return make(Op::CONST, Dtype::INT, {}, value); };
+  auto binary = [&](Op op, const IOpPtr &x, const IOpPtr &y) { return make(op, Dtype::INT, {x, y}); };
+  // The stage's STOREs to its destination, and its first LOAD of an input.
+  auto stores_of = [](Linearizer &l) {
+    std::vector<IOpPtr> stores;
+    for (auto &u : l.iops)
+      if (u->op == Op::STORE && u->src[0]->op == Op::DEFINE_GLOBAL) stores.push_back(u);
+    return stores;
+  };
+  auto load_of = [](Linearizer &l) {
+    for (auto &u : l.iops)
+      if (u->op == Op::LOAD) return u;
+    throw std::logic_error("the fixture has no LOAD");
+  };
+  // INDEX(column) + 10 * INDEX(row) without the INDEXes: it reaches 15 + 70.
+  auto unselected = [&](Linearizer &l, const IOpPtr &before) {
+    const IOpPtr store = stores_of(l).at(0);
+    auto ten = integer(10);
+    auto row = binary(Op::IMUL, store->src[4]->src[0], ten);
+    auto index = binary(Op::IADD, store->src[3]->src[0], row);
+    insert(l, before, {ten, row, index});
+    return index;
+  };
+  // An INDEX of `digit` from 0 with this bound, before the stage's STORE.
+  auto select = [&](Linearizer &l, const IOpPtr &digit, int bound, int start = 0) {
+    auto from = integer(start);
+    auto index = make(Op::INDEX, Dtype::INT, {digit, from}, bound);
+    insert(l, stores_of(l).at(0), {from, index});
+    return index;
+  };
+  {
+    Linearizer lin;
+    lin.linearize(sum_plan, genType::CUDA);
+    validate_stages(lin, "padded");
+    const auto &spec = lin.stage_specs.at(0);
+    const IOpPtr store = stores_of(lin).at(0);
+    check(stores_of(lin).size() == 1 && store->src.size() == 5 && spec.loops.size() == 3 && spec.local == 2 &&
+              spec.iterations == 128 && spec.output_numel == 60 &&
+              std::get<int>(store->src[3]->arg) == 10 && store->src[3]->src[0] == spec.loops[2] &&
+              std::get<int>(store->src[4]->arg) == 6 && load_of(lin)->src[1] == store->src[1],
+          "a padded stage stores and loads at the position its INDEXes select");
+    for (const char *renderer : {"C", "LLVM", "x86"}) {
+      const std::string name = renderer;
+      std::string message;
+      try {
+        if (name == "C") CodegenC().generate(lin, "padded");
+        else if (name == "LLVM") CodegenLLVM().generate(lin, "padded");
+        else CodegenX86().generate(lin, "padded");
+      } catch (const std::invalid_argument &e) {
+        message = e.what();
+      }
+      check(message.find("masked STORE") != std::string::npos, name + " renders no masked STORE: " + message);
+    }
+  }
+  using Mutation = std::function<void(Linearizer &)>;
+  struct Broken { const char *name, *message; Mutation mutate; };
+  const char *once = "do not write each element", *operand = "mask operand must be an INDEX";
+  const Broken broken[] = {
+      // Rows 6 and 7 select row 0, so without the row's mask two rows write it.
+      {"a store that only its column masks", once, [&](Linearizer &l) { stores_of(l).at(0)->src.pop_back(); }},
+      {"a store without masks", once, [&](Linearizer &l) { stores_of(l).at(0)->src.resize(3); }},
+      // Masked to 9 of its 10 columns, the store leaves column 9 unwritten:
+      // by a mask of its own, or with the index selecting the same 9.
+      {"a mask of fewer columns than the index selects", once,
+       [&](Linearizer &l) {
+         const IOpPtr store = stores_of(l).at(0);
+         store->src[3] = select(l, store->src[3]->src[0], 9);
+       }},
+      {"a store that selects and masks 9 of 10 columns", once,
+       [&](Linearizer &l) { stores_of(l).at(0)->src[3]->arg = 9; }},
+      {"a store that selects 11 of 10 columns", "spans",
+       [&](Linearizer &l) { stores_of(l).at(0)->src[3]->arg = 11; }},
+      // A third mask on the row loop, which the row's digit reads already,
+      // skips rows 2 and 3 of every block.
+      {"a mask on a loop another digit reads", once,
+       [&](Linearizer &l) {
+         stores_of(l).at(0)->src.push_back(select(l, l.stage_specs[0].loops[1], 2));
+       }},
+      {"the same mask twice", once,
+       [&](Linearizer &l) { stores_of(l).at(0)->src.push_back(stores_of(l).at(0)->src[4]); }},
+      // The block's index times 2 plus the row loop takes rows 2 and 3 twice.
+      {"a padded digit that is no mixed radix", once,
+       [&](Linearizer &l) {
+         const IOpPtr store = stores_of(l).at(0);
+         auto two = integer(2);
+         auto block = binary(Op::IMUL, l.stage_specs[0].loops[0], two);
+         auto digit = binary(Op::IADD, block, l.stage_specs[0].loops[1]);
+         insert(l, store->src[4], {two, block, digit});
+         store->src[4]->src[0] = digit;
+       }},
+      // Masked or not, a store's index stays in its buffer, and so does a load's.
+      {"a masked store at the unselected position", "spans",
+       [&](Linearizer &l) {
+         const IOpPtr store = stores_of(l).at(0);
+         store->src[1] = unselected(l, store);
+       }},
+      {"a load at the unselected position", "spans",
+       [&](Linearizer &l) {
+         const IOpPtr load = load_of(l);
+         load->src[1] = unselected(l, load);
+       }},
+      {"a mask that is a loop index", operand,
+       [&](Linearizer &l) { stores_of(l).at(0)->src[3] = l.stage_specs[0].loops[2]; }},
+      {"a mask that selects from 1", operand,
+       [&](Linearizer &l) {
+         const IOpPtr store = stores_of(l).at(0);
+         store->src[3] = select(l, store->src[3]->src[0], 10, 1);
+       }},
+  };
+  for (const auto &b : broken) {
+    Linearizer bad;
+    bad.linearize(sum_plan, genType::CUDA);
+    validate_stages(bad, "padded");
+    b.mutate(bad);
+    std::string message;
+    try {
+      validate_stages(bad, "padded");
+    } catch (const std::exception &e) {
+      message = e.what();
+    }
+    check(message.find(b.message) != std::string::npos, std::string(b.name) + " is rejected: " + message);
+  }
+  const Broken broken_lanes[] = {
+      // Lanes 2 and 3 of the last group lie past column 5 and select column 0.
+      {"one lane without its mask", once, [&](Linearizer &l) { stores_of(l).at(3)->src.resize(3); }},
+      {"a lane masked by another lane's column", once,
+       [&](Linearizer &l) { stores_of(l).at(3)->src[3] = stores_of(l).at(1)->src[3]; }},
+      {"a lane that stores at another lane's column", once,
+       [&](Linearizer &l) {
+         stores_of(l).at(3)->src[1] = stores_of(l).at(1)->src[1];
+         stores_of(l).at(3)->src[3] = stores_of(l).at(1)->src[3];
+       }},
+  };
+  for (const auto &b : broken_lanes) {
+    Linearizer bad;
+    bad.linearize(lanes_plan, genType::CUDA);
+    validate_stages(bad, "lanes");
+    check(stores_of(bad).size() == 4 && stores_of(bad).at(3)->src.size() == 4, "each lane has its mask");
+    b.mutate(bad);
+    std::string message;
+    try {
+      validate_stages(bad, "lanes");
+    } catch (const std::exception &e) {
+      message = e.what();
+    }
+    check(message.find(b.message) != std::string::npos, std::string(b.name) + " is rejected: " + message);
+  }
+  // Only a stage's own stores are masked: not a copy into a shared tile. And
+  // a copy that loads its element without the INDEX reads past the operand.
+  const Broken broken_tile[] = {
+      {"a masked copy into a shared tile", "is masked",
+       [&](Linearizer &l) {
+         IOpPtr copy;
+         for (auto &u : l.iops)
+           if (!copy && u->op == Op::STORE && u->src[0]->op == Op::DEFINE_SHARED) copy = u;
+         copy->src.push_back(stores_of(l).at(0)->src[3]);
+       }},
+      {"a copy that loads the unselected row", "spans",
+       [&](Linearizer &l) {
+         IOpPtr copy;
+         for (auto &u : l.iops)
+           if (!copy && u->op == Op::STORE && u->src[0]->op == Op::DEFINE_SHARED) copy = u;
+         // The INDEX in the index of the element the first copy loads.
+         IOpPtr chosen;
+         std::vector<IOpPtr> pending{copy->src[2]->src[1]};
+         while (!pending.empty()) {
+           const IOpPtr x = pending.back();
+           pending.pop_back();
+           if (x->op == Op::INDEX) chosen = x;
+           pending.insert(pending.end(), x->src.begin(), x->src.end());
+         }
+         for (auto &user : l.iops)
+           for (auto &x : user->src)
+             if (x == chosen) x = chosen->src[0];
+       }},
+  };
+  auto tile_plan = plan_of(matmul(t({100, 40}), t({40, 64})), genType::CUDA);
+  tile_plan.stages.at(0).schedule = shared_tile(tile_plan.stages.at(0), 1);
+  for (const auto &b : broken_tile) {
+    Linearizer bad;
+    bad.linearize(tile_plan, genType::CUDA);
+    validate_stages(bad, "tile");
+    b.mutate(bad);
+    std::string message;
+    try {
+      validate_stages(bad, "tile");
+    } catch (const std::exception &e) {
+      message = e.what();
+    }
+    check(message.find(b.message) != std::string::npos, std::string(b.name) + " is rejected: " + message);
+  }
+}
+
 // Each group or field away from a legal CUDA tree, and groups on other kinds.
 static void tree_tampering() {
   HostRandom rng(13);
@@ -3381,6 +3814,7 @@ int main(int argc, char **argv) {
       row_fusion();
       tree_tampering();
       shared_tile_plans();
+      padded_plans();
       matmul_views();
       shared_views();
     }

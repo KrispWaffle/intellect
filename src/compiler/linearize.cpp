@@ -1009,13 +1009,20 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     tile_a = tile_of(bases_a, a_step);
   if (stored(rhs.source))
     tile_b = tile_of(bases_b, b_step);
-  // Copies the tile of the `steps` steps from first_step on, the step's
-  // coordinate cut to `steps`. The block's T threads deal its elements among
-  // themselves, thread t taking elements t, t + T, ...: when T divides their
-  // count, as the thread's own few copies, else as a dealt loop. A 64x64
-  // register tile at 1024^3 took 0.228 ms with its own copies against
-  // 0.252 ms dealt in a loop
+  // Copies the tile of the `steps` steps from first_step on. The block's T
+  // threads deal its elements among themselves, thread t taking elements t,
+  // t + T, ...: when T divides their count, as the thread's own few copies,
+  // else as a dealt loop. A 64x64 register tile at 1024^3 took 0.228 ms with
+  // its own copies against 0.252 ms dealt in a loop
   // (benchmarks/2026-11-12-cuda-shared-tiles/ablation.csv).
+  // A last chunk of fewer steps keeps the whole tile's deal where T divides
+  // that, and a copy past its steps loads the chunk's first step instead:
+  // nothing reads that element, and every thread loads next to its
+  // neighbors as in a whole chunk. With the step's coordinate cut to `steps`
+  // the few elements left fall to the first threads, one warp loading a
+  // column of the left operand, 16 rows apart: a 64x65x80 matmul's 16x16
+  // tile then took 0.00197 ms against 0.00137 for the handwritten tile
+  // (benchmarks/2026-11-13-cuda-ragged-tiles/short-chunks-before.csv).
   auto fill = [&](const Tile &tile, const IOpPtr &source, const Index &first_step,
                   long long step_coef, int steps) {
     long long count = 1, whole = 1;
@@ -1023,6 +1030,10 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       count *= c.var == step_var ? steps : c.extent;
       whole *= c.extent;
     }
+    const bool uncut =
+        count != whole && whole % block_threads == 0 && whole / block_threads <= max_thread_copies;
+    if (uncut)
+      count = whole;
     // Copies element `element`, an index below count.
     auto copy = [&](const Index &element) {
       Index from = add(tile.crop ? tile.crop->rest : tile.invariant, times(first_step, step_coef));
@@ -1031,12 +1042,18 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       long long compact = 1;
       for (size_t k = tile.layout.size(); k-- > 0;) {
         const Coordinate &c = tile.layout[k];
-        const int extent = c.var == step_var ? steps : c.extent;
+        const int extent = c.var == step_var && !uncut ? steps : c.extent;
         values[k] = mod(div(element, compact), extent);
-        if (tile.crop && tile.crop->weight[k])
+        if (tile.crop && tile.crop->weight[k]) {
           digit = add(digit, times(values[k], tile.crop->weight[k]));
-        else
+        } else if (c.var == step_var && uncut) {
+          const IOpPtr step = lower(values[k]), zero = iconst(0);
+          auto select = emit(Op::INDEX, Dtype::INT, steps);
+          select->src = {step, zero};
+          from = add(from, times(opaque(select, steps), c.coef));
+        } else {
           from = add(from, times(values[k], c.coef));
+        }
         compact *= extent;
       }
       // Past the operand's rows or columns the copy takes row or column 0:

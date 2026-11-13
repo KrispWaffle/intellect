@@ -11,7 +11,7 @@
 // other family is rank 3.
 //   intellect ragged_sweep.cpp --set all --out ragged-pass1.csv
 //   python analyze_ragged.py ragged-pass1.csv ragged-pass2.csv
-// --set is all, small, edges, large, batched, cited or smoke. Run it with
+// --set is all, small, edges, large, batched, cited, chunks or smoke. Run it with
 // nothing else on the GPU; run_gpu_passes.sh holds the machine's GPU lock.
 // --view right or left stores that operand transposed and reads it in place
 // through transpose (permute for a batch), as attention's QK^T reads K; a
@@ -77,6 +77,16 @@ std::vector<Shape> shapes(const std::string &set) {
     for (auto [b, m, k, n] : std::vector<std::tuple<int, int, int, int>>{
              {8, 127, 127, 127}, {4, 127, 129, 65}, {2, 64, 784, 256}, {16, 300, 17, 300}})
       r.push_back({b, m, k, n, "cited"});
+  }
+  // A last chunk of 1 step and none, on an output the 16x16 tile divides and
+  // on one it does not, and K below one chunk.
+  if (set == "chunks" || set == "all") {
+    for (int k : {64, 65, 80, 81, 96, 97, 112, 113, 128, 129}) {
+      r.push_back({1, 64, k, 80, "chunks-2d"});
+      r.push_back({1, 65, k, 81, "chunks-2d"});
+    }
+    for (int k : {1, 2, 5, 13, 17, 18, 24, 31, 66, 72})
+      r.push_back({1, 65, k, 81, "chunks-2d"});
   }
   if (set == "smoke") {
     r.push_back({1, 520, 500, 517, "large-2d"});
