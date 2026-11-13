@@ -206,11 +206,11 @@ void parallel_kernels(const JitOptions &opts, const fs::path &root) {
       set_cpu_threads(8);
       equal(run_poisoned(k, tag + " on eight threads"), serial);
       const bool split = std::any_of(g.plan.stages.begin(), g.plan.stages.end(), [](const auto &s) {
-        return s.schedule.kind == ScheduleKind::CpuSplitSum;
+        return loop_nest(s).partials() > 1;
       });
       if (c.name == "sum of products in output lanes")
         check((mode != ScheduleMode::Baseline) ==
-                  (g.plan.stages.back().schedule.kind == ScheduleKind::CpuOutputLanes &&
+                  (loop_nest(g.plan.stages.back()).lanes() == 8 &&
                    g.cpu_stages.back().iterations == 8 * 96 * 72 / 8),
               tag + ": lanes outside Baseline");
       if (const auto &reference = split ? split_cases[n].reference : c.reference) {

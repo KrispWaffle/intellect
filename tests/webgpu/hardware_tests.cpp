@@ -108,9 +108,9 @@ static size_t force_blocks(GeneratedKernel &g) {
     for (int axis = 0; axis < static_cast<int>(shape.size()); ++axis)
       if (shape[axis] % 2 == 0) even.push_back(axis);
     if (even.empty() || terms == 0 || checked_numel(shape) == 0) continue;
-    stage.schedule = even.size() == 1
-                         ? StageSchedule{ScheduleKind::WgslOutputBlock, 2, 1, 0, 0, 0, 0, even[0], 0}
-                         : StageSchedule{ScheduleKind::WgslOutputBlock, 2, 2, 0, 0, 0, 0, even.front(), even.back()};
+    stage.schedule = {};
+    stage.schedule = unroll_axis(stage, even.front(), 2);
+    if (even.size() > 1) stage.schedule = unroll_axis(stage, even.back(), 2);
     ++forced;
   }
   if (forced) {
@@ -244,14 +244,20 @@ static void output_blocks() {
     options.graph->schedule = ScheduleMode::Default;
     auto kernel = Kernel::compile(c.out, options);
     size_t found = 0;
-    for (const auto &launch : kernel.generated().launches)
-      if (launch.schedule.kind == ScheduleKind::WgslOutputBlock) {
-        ++found;
-        check(launch.schedule.tile_m == c.lanes_m && launch.schedule.tile_n == c.lanes_n,
-              c.name + " takes " + std::to_string(c.lanes_m) + " by " + std::to_string(c.lanes_n) +
-                  " lanes, not " + std::to_string(launch.schedule.tile_m) + " by " +
-                  std::to_string(launch.schedule.tile_n));
-      }
+    // The lanes of each unrolled axis, outermost first.
+    std::vector<int> want;
+    for (int lanes : {c.lanes_m, c.lanes_n})
+      if (lanes != 1) want.push_back(lanes);
+    for (const auto &launch : kernel.generated().launches) {
+      std::vector<int> lanes;
+      for (const Transform &t : launch.schedule.transforms)
+        if (t.kind == TransformKind::Unroll) lanes.push_back(t.amount);
+      if (lanes.empty()) continue;
+      ++found;
+      check(lanes == want, c.name + " takes " + std::to_string(c.lanes_m) + " by " +
+                               std::to_string(c.lanes_n) + " lanes, not " +
+                               transforms_text(launch.schedule.transforms));
+    }
     check(found == 1, c.name + " has one output block stage");
     const auto got = run_poisoned(kernel, c.name);
     check(got.size() == c.want.values.size(), c.name + " output size");

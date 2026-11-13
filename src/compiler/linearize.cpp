@@ -951,10 +951,10 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
 }
 
 // Writes every element of node's result to global; nothing for empty results.
-// With lanes (CpuOutputLanes, WgslOutputBlock), an iteration writes one output
-// per lane: the lanes of each lane axis a stride of that axis apart. Each
-// output has a context of its own, because an index that divides by a lane
-// axis's stride is the lane's own.
+// Lowers the stage's loop nest: with Unroll axes, an iteration writes one
+// output per lane, the lanes of each axis its stride apart. Each output has a
+// context of its own, because an index that divides by an Unroll axis's
+// stride is the lane's own.
 void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &node = plan.value;
   int numel = checked_numel(node->shape);
@@ -965,31 +965,20 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
   const auto &schedule = plan.schedule;
   if (schedule.kind == ScheduleKind::CpuScatter)
     return emit_scatter_stage(plan, global);
-  // The lane axes, outermost first: how many lanes each has and its stride.
+  // The Unroll axes, outermost first: how many lanes each has and its stride.
   struct Level {
     int lanes, stride;
   };
+  const LoopNest nest = loop_nest(plan);
   std::vector<Level> levels;
-  auto level = [&](int count, int axis) {
-    int stride = 1;
-    for (size_t d = static_cast<size_t>(axis) + 1; d < node->shape.size(); d++)
-      stride *= node->shape[d];
-    if (count > 1)
-      levels.push_back({count, stride});
-  };
-  if (schedule.kind == ScheduleKind::CpuOutputLanes)
-    level(schedule.output_block, schedule.lane_axis);
-  if (schedule.kind == ScheduleKind::WgslOutputBlock) {
-    level(schedule.tile_m, schedule.lane_axis);
-    level(schedule.tile_n, schedule.lane_axis_n);
-  }
-  int lanes = 1;
-  for (const Level &l : levels)
-    lanes *= l.lanes;
-  // The loop variables: one above each lane axis, over the positions between
-  // it and the lane axis before, and one below the last. With W lanes a
-  // stride S apart, the variable above them counts groups of W * S elements,
-  // so every position is a sum of loop indices and lane offsets.
+  for (const Axis &axis : nest.axes)
+    if (axis.kind == AxisKind::Unroll)
+      levels.push_back({axis.extent, axis.stride});
+  const int lanes = nest.lanes();
+  // The loop variables: one above each Unroll axis, over the Loop axes
+  // between it and the Unroll axis before, and one below the last. With W
+  // lanes a stride S apart, the variable above them counts groups of W * S
+  // elements, so every position is a sum of loop indices and lane offsets.
   std::vector<int> extents;
   int span = numel;
   for (const Level &l : levels) {
@@ -1091,8 +1080,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     std::vector<Index> bases(static_cast<size_t>(lanes));
     for (int l = 0; l < lanes; l++)
       in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });
-    results = emit_reduce(plan.compute, bases,
-                          schedule.kind == ScheduleKind::CpuSplitSum ? cpu_split_sum_lanes : 1);
+    results = emit_reduce(plan.compute, bases, nest.partials());
   }
   for (int l = 0; l < lanes; l++)
     in_lane(l, [&] {
@@ -1150,10 +1138,9 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   if (!loop_nests)
     return lower(plan, nullptr);
   // The nested pass opens the same loop variables in the same order as this
-  // flat probe, because folding never reads cuts. Split sums and output lanes
-  // render as scalar stages. CPU output blocks stay flat because their
-  // renderers start the scalar tail at a flat index, unless the whole output
-  // is tail.
+  // flat probe, because folding never reads cuts. CPU output blocks stay flat
+  // because their renderers start the scalar tail at a flat index, unless the
+  // whole output is tail.
   Linearizer probe;
   probe.probing = true;
   probe.lower(plan, nullptr);
@@ -1161,9 +1148,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   for (size_t i = 0; i < plan.stages.size(); i++) {
     const auto &schedule = plan.stages[i].schedule;
     const int numel = checked_numel(plan.stages[i].value->shape);
-    if (schedule.kind != ScheduleKind::Scalar && schedule.kind != ScheduleKind::CpuSplitSum &&
-        schedule.kind != ScheduleKind::CpuOutputLanes &&
-        schedule.kind != ScheduleKind::WgslOutputBlock &&
+    if (schedule.kind != ScheduleKind::Scalar &&
         !(schedule.kind == ScheduleKind::CpuOutputBlock && numel < schedule.output_block))
       continue;
     for (auto var : probe.probes[i]) {
@@ -1189,9 +1174,9 @@ void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cut
                                    stage.schedule.kind == ScheduleKind::CudaScatter ||
                                    is_row_kind(stage.schedule.kind);
                           });
+  // C also takes every transformation WGSL does.
   bool wgsl = std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
-    return stage.schedule.kind == ScheduleKind::WgslTreeReduction ||
-           stage.schedule.kind == ScheduleKind::WgslOutputBlock;
+    return stage.schedule.kind == ScheduleKind::WgslTreeReduction;
   });
   validate_plan(plan, wgsl ? genType::WGSL : cuda ? genType::CUDA : genType::C);
   lowered_plan = {};
@@ -1326,14 +1311,9 @@ std::vector<const StagePlan *> lowered_stages(const KernelPlan &plan,
   for (size_t i = 0; i < plan.stages.size(); i++) {
     const auto &stage = plan.stages[i];
     const auto &expected = original.stages[i];
-    const auto &s = stage.schedule, &e = expected.schedule;
     if (stage.value != expected.value || stage.compute != expected.compute ||
         stage.destination_buffer != expected.destination_buffer ||
-        stage.read_buffers != expected.read_buffers || s.kind != e.kind ||
-        s.tile_m != e.tile_m || s.tile_n != e.tile_n || s.tile_k != e.tile_k ||
-        s.output_block != e.output_block || s.reduction_chunk != e.reduction_chunk ||
-        s.reduction_blocks != e.reduction_blocks || s.lane_axis != e.lane_axis ||
-        s.lane_axis_n != e.lane_axis_n)
+        stage.read_buffers != expected.read_buffers || stage.schedule != expected.schedule)
       throw std::logic_error("scalar lowering has a different stage source or schedule");
     auto count = static_cast<size_t>(checked_numel(stage.value->shape));
     if (!count)

@@ -37,8 +37,10 @@ std::string encode(const StageSchedule &s) {
   std::ostringstream out;
   out << schedule_name(s.kind);
   for (int field : {s.tile_m, s.tile_n, s.tile_k, s.output_block, s.reduction_chunk,
-                    s.reduction_blocks, s.lane_axis, s.lane_axis_n})
+                    s.reduction_blocks})
     out << ' ' << field;
+  if (!s.transforms.empty())
+    out << ' ' << transforms_text(s.transforms);
   return out.str();
 }
 

@@ -674,12 +674,57 @@ inline std::vector<LaneCase> lane_cases() {
 inline constexpr StageSchedule cpu_block_schedule(int width) {
   return {ScheduleKind::CpuOutputBlock, 0, 0, 0, width, 0};
 }
-inline constexpr StageSchedule cpu_lanes_schedule(int width, int axis) {
-  return {ScheduleKind::CpuOutputLanes, 0, 0, 0, width, 0, 0, axis};
-}
+// A schedule to try on any stage: a handwritten kernel's, which is the same
+// for every stage, or lanes along one or two output axes, whose
+// transformations depend on the stage's shape.
+struct TestSchedule {
+  StageSchedule fixed;
+  // Lanes along output axis axes[0] times lanes along the later axes[1]; a
+  // count of 1 takes no lanes along its axis.
+  int lanes[2] = {1, 1}, axes[2] = {0, 0};
+  TestSchedule(const StageSchedule &s) : fixed(s) {}
+  TestSchedule(int m, int axis_m, int n, int axis_n) : lanes{m, n}, axes{axis_m, axis_n} {}
+  bool unrolls() const { return lanes[0] != 1 || lanes[1] != 1; }
+  // Whether the lanes divide axes the stage's nonempty output has.
+  bool fits(const StagePlan &stage) const {
+    const auto &shape = stage.value->shape;
+    if (unrolls() && checked_numel(shape) == 0)
+      return false;
+    for (int q : {0, 1})
+      if (lanes[q] != 1 && (lanes[q] < 2 || axes[q] < 0 || axes[q] >= static_cast<int>(shape.size()) ||
+                            shape[axes[q]] % lanes[q]))
+        return false;
+    return true;
+  }
+  // The transformations, written out rather than built by unroll_axis so
+  // tests compare two answers. The lanes must divide their axes.
+  StageSchedule of(const StagePlan &stage) const {
+    if (!unrolls())
+      return fixed;
+    const auto &shape = stage.value->shape;
+    StageSchedule s;
+    // The nest axis that still loops over the positions inside the lanes
+    // placed so far, and how many positions it has.
+    int loop = 0, extent = checked_numel(shape);
+    for (int q : {0, 1}) {
+      if (lanes[q] == 1)
+        continue;
+      int stride = 1;
+      for (size_t d = static_cast<size_t>(axes[q]) + 1; d < shape.size(); d++)
+        stride *= shape[d];
+      if (stride > 1)
+        s.transforms.push_back({TransformKind::Split, loop, stride});
+      s.transforms.push_back({TransformKind::Unroll, loop, lanes[q]});
+      loop += lanes[q] == extent / stride ? 1 : 2;
+      extent = stride;
+    }
+    return s;
+  }
+};
+inline TestSchedule cpu_lanes_schedule(int width, int axis) { return {width, axis, 1, 0}; }
 // m lanes along output axis axis_m times n along axis_n; an axis without lanes is 0.
-inline constexpr StageSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
-  return {ScheduleKind::WgslOutputBlock, m, n, 0, 0, 0, 0, axis_m, axis_n};
+inline TestSchedule wgsl_block_schedule(int m, int n, int axis_m, int axis_n) {
+  return {m, axis_m, n, axis_n};
 }
 inline constexpr StageSchedule cuda_reduction_schedule(int chunk) {
   return {ScheduleKind::CudaReduction, 0, 0, 0, 32, chunk};
@@ -814,14 +859,15 @@ inline std::vector<OneOutputCase> one_output_cases() {
 // of the planner so the matrix tests compare two independent answers.
 // Without a plan this checks the original, materialized shape inventory. With
 // a plan it also checks that buffer-based schedules still have an operand.
-inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const StageSchedule &s,
-                                  const KernelPlan *plan = nullptr) {
+inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
+                                  const TestSchedule &choice, const KernelPlan *plan = nullptr) {
+  const StageSchedule &s = choice.fixed;
   const auto &c = stage.compute;
   const bool staged = s.kind == ScheduleKind::CudaReduction && s.output_block == 1 &&
                       s.reduction_chunk == 4096;
   const bool scalar = staged || (s.kind == ScheduleKind::CudaReduction && s.output_block == 32 &&
                                  s.reduction_chunk == 0);
-  const bool lanes = s.kind == ScheduleKind::CpuOutputLanes;
+  const bool lanes = choice.unrolls();
   // CPU blocks run a fused matmul epilogue, and CPU lanes and the scalar CUDA reduction
   // layouts a fused reduction epilogue; the 32x32 tile runs neither.
   const bool epilogue =
@@ -841,10 +887,10 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend, const
     return (backend == genType::C || backend == genType::LLVM) && c->op == Op::MATMUL &&
            in.size() >= 2 && c->src[1]->shape.size() >= 2 && in.back() > 0;
   if (lanes) {
-    const auto &out = stage.value->shape;
-    return (backend == genType::C || backend == genType::LLVM) && reduction &&
-           (s.output_block == 4 || s.output_block == 8) && !s.reduction_chunk && s.lane_axis >= 0 &&
-           s.lane_axis < static_cast<int>(out.size()) && out[s.lane_axis] % s.output_block == 0;
+    const bool matmul = c->op == Op::MATMUL && in.back() > 0;
+    if ((backend != genType::C && backend != genType::LLVM) || (!reduction && !matmul))
+      return false;
+    return choice.fits(stage);
   }
   // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
   // partials in module memory bounded at 65536 slots.
@@ -888,8 +934,8 @@ inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
     for (int axis = 0; stage.value && axis < static_cast<int>(stage.value->shape.size()); ++axis)
       if (strict_schedule_legal(stage, generated.backend, cpu_lanes_schedule(width, axis),
                                 &generated.plan)) {
-        stage.schedule = cpu_lanes_schedule(width, axis);
-        stage.reason = "test-selected " + schedule_name(stage.schedule.kind);
+        stage.schedule = cpu_lanes_schedule(width, axis).of(stage);
+        stage.reason = "test-selected lanes";
         ++forced;
         break;
       }
@@ -898,12 +944,12 @@ inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
 }
 
 // Explicitly selects s wherever the contract allows it; automatic policy stays untouched.
-inline size_t force_test_schedule(GeneratedKernel &generated, const StageSchedule &s) {
+inline size_t force_test_schedule(GeneratedKernel &generated, const TestSchedule &s) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages)
     if (strict_schedule_legal(stage, generated.backend, s, &generated.plan)) {
-      stage.schedule = s;
-      stage.reason = "test-selected " + schedule_name(s.kind);
+      stage.schedule = s.of(stage);
+      stage.reason = "test-selected " + schedule_name(stage.schedule.kind);
       ++forced;
     }
   if (forced) render_test_plan(generated);
@@ -915,12 +961,20 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   if (mode == ScheduleMode::Baseline || !c || c->op != Op::REDUCE)
     return false;
   auto kind = c->reduction.kind;
-  if (stage.schedule.kind == ScheduleKind::CpuSplitSum)
-    return (backend == genType::C || backend == genType::LLVM) &&
-           (kind == ReduceKind::Sum || kind == ReduceKind::Mean);
-  if (stage.schedule.kind == ScheduleKind::CpuOutputLanes)
-    return (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
-           strict_schedule_legal(stage, backend, stage.schedule);
+  const bool cpu = backend == genType::C || backend == genType::LLVM;
+  const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
+  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0,
+                                      {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
+    return cpu && sum;
+  // Automatic lanes are 4 or 8 along one output axis.
+  if (!stage.schedule.transforms.empty()) {
+    for (int width : {4, 8})
+      for (int axis = 0; axis < static_cast<int>(stage.value->shape.size()); ++axis)
+        if (strict_schedule_legal(stage, backend, cpu_lanes_schedule(width, axis)) &&
+            stage.schedule == cpu_lanes_schedule(width, axis).of(stage))
+          return sum;
+    return false;
+  }
   if (backend != genType::CUDA)
     return false;
   if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)

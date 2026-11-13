@@ -116,14 +116,23 @@ void candidates() {
   // A split sum reassociates, so it is neither offered nor replaced.
   auto x = random(rng, {8, 64});
   const auto split = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Default));
-  check(split.plan.stages[0].schedule.kind == ScheduleKind::CpuSplitSum && reassociates(split.plan.stages[0]),
+  check(loop_nest(split.plan.stages[0]).partials() == 8 && reassociates(split.plan.stages[0]),
         "Default splits this sum");
   check(schedule_candidates(split.plan, 0, Backend::C).size() == 1, "a split sum has no other candidate");
   const auto strict = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Baseline));
   const auto lanes = schedule_candidates(strict.plan, 0, Backend::C);
-  check(lanes == std::vector<StageSchedule>{{}, {ScheduleKind::CpuOutputLanes, 0, 0, 0, 4},
-                                            {ScheduleKind::CpuOutputLanes, 0, 0, 0, 8}},
+  const StagePlan &sum_stage = strict.plan.stages[0];
+  check(lanes == std::vector<StageSchedule>{{}, cpu_lanes_schedule(4, 0).of(sum_stage),
+                                            cpu_lanes_schedule(8, 0).of(sum_stage)},
         "a strict C sum may take output lanes but not a split");
+
+  // A split sum elsewhere in the plan leaves another stage its candidates.
+  const auto mixed = generate(sum(matmul(random(rng, {64, 64}), random(rng, {64, 64})), {1}),
+                              options(Backend::C, ScheduleMode::Default));
+  check(mixed.plan.stages.size() == 2 && reassociates(mixed.plan.stages[1]) &&
+            schedule_candidates(mixed.plan, 0, Backend::C).size() == 3 &&
+            schedule_candidates(mixed.plan, 1, Backend::C).size() == 1,
+        "a matmul beside a split sum keeps its scalar and block candidates");
 
   // Tree sums reassociate; tree minima and maxima do not.
   auto has_tree = [](const std::vector<StageSchedule> &list) {
@@ -440,10 +449,10 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   // A record is applied only if each line is a candidate of its stage.
   const auto record = records(cache).at(0);
   const auto key = record.filename().string();
-  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0 0 0 0\n";
+  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0 0\n";
   const std::pair<const char *, std::string> unusable[] = {
-      {"a record with a schedule that is no candidate", "cpu_split_sum 0 0 0 0 0 0 0 0\n"},
-      {"a record with an unknown schedule", "warp_drive 0 0 0 0 0 0 0 0\n"},
+      {"a record with a schedule that is no candidate", "scalar 0 0 0 0 0 0 group(1,8)\n"},
+      {"a record with an unknown schedule", "warp_drive 0 0 0 0 0 0\n"},
       {"a record with too many stages", own + own},
       {"a record with no stage", "\n"},
   };

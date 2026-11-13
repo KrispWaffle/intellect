@@ -130,7 +130,7 @@ static std::vector<NumericCase> all_numeric_cases() {
 
 static bool has_split_sum(const KernelPlan &plan) {
   return std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
-    return stage.schedule.kind == ScheduleKind::CpuSplitSum;
+    return loop_nest(stage).partials() > 1;
   });
 }
 
@@ -481,8 +481,8 @@ static Tensors built_arrays(const TensorPtr &root, const Tensors &inputs) {
   return found;
 }
 
-// width > 0 forces CpuOutputBlock, or CpuOutputLanes with lanes, wherever
-// legal and emits nothing if no stage qualifies.
+// width > 0 forces CpuOutputBlock, or with lanes that many unrolled lanes,
+// wherever legal and emits nothing if no stage qualifies.
 static void emit_kernel(Group &g, const NumericCase &c, const References &references,
                         bool optimize, const std::filesystem::path &root, int width,
                         bool lanes = false) {
@@ -1911,14 +1911,14 @@ static void test_output_lanes() {
   auto root = cg.lower(out);
   cg.optimize(root);
   auto plan = plan_stages(root, genType::C, ScheduleMode::Default);
-  check(plan.stages.size() == 1 && plan.stages[0].schedule.kind == ScheduleKind::CpuOutputLanes &&
-            plan.stages[0].schedule.output_block == 8 && plan.stages[0].schedule.lane_axis == 0,
+  check(plan.stages.size() == 1 &&
+            plan.stages[0].schedule == cpu_lanes_schedule(8, 0).of(plan.stages[0]),
         "lanes: Default takes 8 lanes along the axis the factor is broadcast along");
   auto unlaned = plan;
   unlaned.stages[0].schedule = {};
   Linearizer scalar;
   scalar.linearize(unlaned, true);
-  plan.stages[0].schedule = cpu_lanes_schedule(4, 0);
+  plan.stages[0].schedule = cpu_lanes_schedule(4, 0).of(plan.stages[0]);
   Linearizer lin;
   lin.linearize(plan, true);
   const auto &stage = lin.stage_specs.at(0);
@@ -1976,7 +1976,7 @@ static void test_wgsl_output_blocks() {
     TensorPtr out;
     HostTensor expected;
     Op compute;
-    StageSchedule block;
+    TestSchedule block;
   };
   std::vector<Case> cases;
   {
@@ -2033,13 +2033,14 @@ static void test_wgsl_output_blocks() {
       if (plan.stages[i].compute && plan.stages[i].compute->op == c.compute)
         stage = i;
     check(stage < plan.stages.size(), tag + "has its compute stage");
-    const int lanes = c.block.tile_m * c.block.tile_n;
+    const int lanes = c.block.lanes[0] * c.block.lanes[1];
     const size_t numel = host_count(plan.stages[stage].value->shape);
     for (bool nests : {false, true}) {
       Linearizer scalar;
       scalar.linearize(plan, nests);
       auto blocked = plan;
-      blocked.stages[stage].schedule = c.block;
+      blocked.stages[stage].schedule = c.block.of(plan.stages[stage]);
+      check(loop_nest(blocked.stages[stage]).lanes() == lanes, tag + "its lanes in the nest");
       Linearizer lin;
       lin.linearize(blocked, nests);
       validate_stages(lin, "k");
@@ -2070,7 +2071,7 @@ static void test_wgsl_output_blocks() {
   auto root = cg.lower(matmul(input(a), input(b)));
   cg.optimize(root);
   auto plan = plan_stages(root, genType::WGSL, ScheduleMode::Baseline);
-  plan.stages[0].schedule = wgsl_block_schedule(4, 4, 1, 2);
+  plan.stages[0].schedule = wgsl_block_schedule(4, 4, 1, 2).of(plan.stages[0]);
   using Mutation = std::function<void(Linearizer &)>;
   const std::pair<const char *, Mutation> mutations[] = {
     {"a missing lane store", [](Linearizer &l) {
@@ -2307,7 +2308,7 @@ static void test_cpu_schedules() {
             for (const auto &stage : forced.plan.stages)
               if (const size_t numel = checked_numel(stage.value->shape))
                 check(forced.cpu_stages.at(next++).iterations ==
-                          numel / (stage.schedule.kind == ScheduleKind::CpuOutputLanes ? width : 1),
+                          numel / loop_nest(stage).lanes(),
                       wtag + ": stage iterations");
           }
           auto src = lower_case(forced.source);
@@ -2343,7 +2344,9 @@ static void test_cpu_schedules() {
   const size_t expected_blocked = 780;
   check(blocked == expected_blocked, "blocks: " + std::to_string(blocked) +
         " forced kernels with full blocks, expected " + std::to_string(expected_blocked));
-  const size_t expected_laned = 280;
+  // A matmul or reduction with an output axis that the width divides takes
+  // lanes: 280 kernels of reductions and 104 of matmuls.
+  const size_t expected_laned = 384;
   check(laned == expected_laned, "lanes: " + std::to_string(laned) + " forced kernels with lanes, expected " +
         std::to_string(expected_laned));
   // Every scatter case, optimized or not, on C and LLVM.

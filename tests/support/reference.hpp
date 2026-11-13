@@ -158,14 +158,15 @@ struct HostSplitSums {
   HostSplitSums &operator=(const HostSplitSums &) = delete;
 };
 
-// Term r adds into lane r % 8 from +0; lane j + half then adds into lane j
-// for half = 4, 2 and 1 (docs/operations.md#reductions).
-inline float host_split_sum(const std::vector<float> &terms) {
-  float lanes[8] = {};
+// Term r adds into partial sum r % partials from +0; partial j + half then
+// adds into partial j for half = partials / 2, ..., 2 and 1
+// (docs/operations.md#reductions). partials is a power of two.
+inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8) {
+  std::vector<float> lanes(partials, 0.0f);
   for (size_t r = 0; r < terms.size(); r++)
-    lanes[r % 8] = lanes[r % 8] + terms[r];
-  for (int half = 4; half > 0; half /= 2)
-    for (int j = 0; j < half; j++)
+    lanes[r % partials] = lanes[r % partials] + terms[r];
+  for (size_t half = partials / 2; half > 0; half /= 2)
+    for (size_t j = 0; j < half; j++)
       lanes[j] = lanes[j] + lanes[j + half];
   return lanes[0];
 }

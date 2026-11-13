@@ -73,6 +73,13 @@ modes are:
   it does not inherit Default's scalar32 or staged launch for those shapes. On C,
   LLVM and assembly it equals `Default`.
 
+`sum_order(mode, backend)` states the one difference in results: whether the
+mode may combine a sum's terms in another order than the scalar loop on that
+backend. It is `SumOrder::Strict` under `Baseline` everywhere, under `Default`
+on CUDA, and always on assembly, and `SumOrder::Reordered` otherwise. A plan
+from `plan_stages` reorders a sum only where it is `Reordered`; see
+[loop transformations](#loop-transformations).
+
 ```cpp
 GenerateOptions options{genType::CUDA};
 options.schedule = ScheduleMode::Default;
@@ -83,7 +90,8 @@ std::cout << pretty_print_plan(k.plan);
 The `intellect` command line has no schedule option. Built-in graphs and
 `intellect_kernel()` files use `Default`; ordinary programs choose schedules
 through the C++ API.
-There is no new `GenerateOptions` setting for output blocks or reduction chunks.
+There is no `GenerateOptions` setting for a stage's transformations, output
+blocks or reduction chunks.
 To request them, edit `GeneratedKernel::plan` and regenerate with `generate_c`,
 `generate_llvm` or `generate_cuda`. Source generation still needs no compiler,
 toolkit or device. Leave stages outside a schedule's supported shapes `Scalar`;
@@ -135,7 +143,9 @@ stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=64x64x16 comput
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
 gather or scatter (different from `value` only when fused; empty for a CUDA
 row group, which evaluates its reductions itself), the destination buffer, the exact
-sorted buffers it reads, its `StageSchedule` and a `reason`. The reason says
+sorted buffers it reads, its `StageSchedule` and a `reason`. A stage whose
+schedule has [loop transformations](#loop-transformations) prints them as its
+schedule, as in `schedule=split(0,64)+unroll(0,8)`. The reason says
 why a stage is scalar:
 
 | Reason | Meaning |
@@ -157,9 +167,9 @@ why a stage is scalar:
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
 | `CPU matmul block threshold` | CPU block4 or block8 selected automatically |
-| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums) |
-| `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes) |
-| `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks) |
+| `split CPU sum` | a C or LLVM [split sum](#cpu-split-sums): `group(1,8)` |
+| `CPU output lanes` | a C or LLVM sum in [output lanes](#cpu-output-lanes): an `unroll` |
+| `WGSL output block` | a WebGPU matmul or sum of a product in [output blocks](webgpu.md#output-blocks): one or two `unroll`s |
 | `sequential sum of math library calls` | a C or LLVM sum of 32 or more terms over trailing axes that call `exp`, `log` or another math function |
 | `strict row group` | a `Default` [CUDA row group](#cuda-row-groups) |
 | `row group with tree sums` | a `Fast` CUDA row group |
@@ -173,6 +183,74 @@ fields, `lhs_buffer`, `rhs_buffer` and `shared_bytes`. Tiled launches cover a
 T x T output tile, T = 16 or 64, with a physical block of `(256,1,1)` threads,
 `shared_bytes = 128 * T` and a grid of `batches * ceil(M/T) * ceil(N/T)` blocks,
 and name their operand buffers.
+
+## Loop transformations
+
+A stage runs a nest of loops: over the positions of its output and, inside
+them, over the steps of its matmul (K) or reduction (the reduced elements in
+row-major order), when it has one. `loop_nest(stage)` returns that nest as a
+list of axes, outermost first. An axis runs one digit of the stage's flat
+output index or of its step, the values `(index / stride) % extent`, and has a
+kind:
+
+| Axis | Runs |
+|---|---|
+| `Loop` | output positions, one iteration each: CPU loops, or one WebGPU invocation each |
+| `Unroll` | output positions side by side in one iteration (lanes), each in its own accumulator, which adds its terms in the scalar order |
+| `Reduce` | steps in order, each output in one accumulator |
+| `Group` | steps dealt across partial sums: step `r` adds into partial `r % extent`, and the partials fold after the loop |
+
+A stage starts with one `Loop` axis over its whole output and, with a matmul
+or reduction, one `Reduce` axis over its steps. `StageSchedule::transforms`
+lists the transformations applied to that nest, in order. Each names an axis
+by its index in the nest it applies to, so a later transformation counts the
+axes an earlier one added:
+
+| Transformation | Effect |
+|---|---|
+| `{TransformKind::Split, axis, n}` | Cuts a `Loop` axis in two: an inner axis of `n` positions and an outer one of the rest. On its own it changes nothing the stage computes; it gives a later transformation its axis. `n` divides the axis and is less than it. |
+| `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. |
+| `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partial sums, a power of two from 2 to 64. |
+
+These are the schedules the linearizer lowers from the nest, so the renderers
+need nothing new for them, and one schedule can hold several:
+`{Split, 0, 64}, {Unroll, 0, 8}, {Unroll, 2, 4}` on a `[N, 8, 64]` output is 8
+lanes along its second axis by 4 along its third. Two helpers write the common
+cases:
+
+- `unroll_axis(stage, axis, lanes)` returns the stage's schedule plus the
+  transformations for `lanes` neighbors along output axis `axis`.
+- `group_sum(stage, partials = 8)` returns it plus the `Group` of its sum.
+
+```cpp
+auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
+auto &stage = generated.plan.stages.at(0);
+stage.schedule = {};
+stage.schedule = unroll_axis(stage, 2, 8); // 8 lanes along the columns
+auto code = generate_c(generated.plan, generated.kernel_name);
+```
+
+`validate_plan` rejects a transformation its nest does not allow, and:
+
+- any transformation on CUDA or assembly, or on a stage whose schedule is one
+  of the handwritten kinds (`CpuOutputBlock`, the CUDA kinds,
+  `WgslTreeReduction`); C, LLVM and WebGPU lower them on `Scalar` stages;
+- lanes or partial sums on a stage without a matmul or reduction, or with an
+  empty output or domain;
+- partial sums on WebGPU, on a matmul, min or max, or together with lanes.
+
+Lanes never change a result: each output still adds its own terms in the scalar
+order. A `Group` adds a sum's terms in another order, as CUDA and WebGPU tree
+sums and `Fast` row groups do, and `reassociates(stage)` is true for exactly
+these schedules. That is the one rule on sum order:
+`validate_plan(plan, backend, SumOrder::Strict)` rejects a plan with such a
+stage, and `plan_stages` validates its plan under `sum_order(mode, backend)`.
+The default, `SumOrder::Reordered`, lets an explicit plan reorder any sum.
+
+`ScheduleKind` names the kernels that are still written by hand, in a renderer
+or the linearizer: CPU output blocks, the CUDA tiles, reduction layouts, trees,
+row groups and scatters, and WebGPU tree reductions. A stage of one of those
+kinds takes no transformations.
 
 ## Matmul epilogues
 
@@ -708,7 +786,7 @@ builds alternated, each call compared bit for bit with `Baseline`;
 
 `ScheduleKind::CpuOutputBlock` interleaves 4 or 8 independent output
 recurrences of a matmul in C or LLVM. Set `output_block` to 4 or 8, with all
-tile fields, `reduction_chunk` and `lane_axis` zero. It accepts a matmul whose
+tile fields and `reduction_chunk` zero and no transformations. It accepts a matmul whose
 operands both have rank 2 or more, including batch dimensions that broadcast,
 with or without an epilogue, with a nonempty output and positive K. A
 reduction takes [output lanes](#cpu-output-lanes) instead.
@@ -772,9 +850,9 @@ A sequential sum waits for each addition before starting the next, and the
 native compiler may not reorder float additions to use vector registers.
 `Default` and `Fast` therefore give a C or LLVM sum or mean stage of 32 or more
 terms over a run of trailing axes, such as a row sum, the
-`ScheduleKind::CpuSplitSum` schedule, which adds the terms into 8
-partial sums and combines them in the fixed order given under
-[reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
+[transformation](#loop-transformations) `{TransformKind::Group, 1, 8}`, which
+adds the terms into 8 partial sums and combines them in the fixed order given
+under [reductions](operations.md#reductions). On x86-64, GCC keeps the partial sums in
 two SSE registers of four floats, and clang in four of two. The split is part of the stage's scalar lowering, so the
 renderers need nothing new, and a split stage still nests its loops and splits
 its outputs across [CPU threads](#cpu-threads). Prologues and epilogues fuse as
@@ -800,10 +878,12 @@ N floats apart, so splitting K does not let the compiler use vector registers,
 while [CPU output blocks](#explicit-cpu-output-blocks) already run independent
 outputs side by side.
 
-An explicit plan may set `CpuSplitSum`, with every other schedule field zero,
-on a C or LLVM stage whose compute is a nonempty sum or mean, of any length and
-with or without a fused prologue or epilogue. Validation rejects it on other
-backends, on min, max and matmul stages, and on empty outputs or domains.
+An explicit plan may group the sum of a C or LLVM stage whose compute is a
+nonempty sum or mean, of any length and with or without a fused prologue or
+epilogue: `stage.schedule = group_sum(stage)`, or with another power of two
+from 2 to 64 partial sums, `group_sum(stage, 16)`. Validation rejects partial
+sums on other backends, on min, max and matmul stages, on empty outputs or
+domains, and together with lanes. Only 8 partial sums are measured below.
 
 ### Split sum measurements
 
@@ -877,9 +957,9 @@ A sum of products often has a factor that is the same for every output along
 one axis. A convolution's window of the input is the same for every output
 channel, and in `sum(a * b, {2})` of `[B,M,K,1]` and `[B,1,K,N]`, `a` is the
 same for every column. `Default` and `Fast` give such a C or LLVM sum or mean
-`ScheduleKind::CpuOutputLanes`: one step loop computes `output_block`
-neighboring outputs, or lanes, along output axis `lane_axis`, 8 where 8
-divides that axis and else 4. Each lane keeps its own accumulator, starts from
+an [`Unroll`](#loop-transformations) along one output axis: one step loop
+computes 8 neighboring outputs, or lanes, along that axis where 8 divides it,
+and else 4. Each lane keeps its own accumulator, starts from
 +0 and adds its terms in the scalar order, so its bits equal `Baseline`'s. The
 native compiler evaluates the part of the operand the lanes share once and
 keeps their accumulators in vector registers.
@@ -939,21 +1019,24 @@ to 10.7 ms with LLVM, against 7.4 and 7.7 ms along output channels, though with
 16 threads and C they ran 0.65 ms against 0.87. A permuted view can make a plain
 lane part read strided memory, which the rule does not see either.
 
-A laned stage runs `numel / W` iterations, where `W` is `output_block`. With
-`S` the product of the output dims after `lane_axis`, iteration `p` writes lane
+A laned stage runs `numel / W` iterations, where `W` is its lane count. With
+`S` the product of the output dims after the lane axis, iteration `p` writes lane
 `l` at `(p / S) * S * W + l * S + p % S`. Its loop nest runs `p` as two loop
 variables, below and above `S`, so every position is a sum of loop indices,
 and the kernel verifier requires exactly these `W` stores. The C stage
 function's `[begin, end)`, `CpuStage::iterations` and the
 [CPU threads](#cpu-threads) count iterations.
 
-An explicit plan may set `CpuOutputLanes` on a C or LLVM stage whose compute is
-a nonempty sum, mean, min or max, with or without a fused prologue or epilogue.
-`output_block` must be 4 or 8 and divide output axis `lane_axis`, and the tile
-fields, `reduction_chunk` and `reduction_blocks` must be zero. Min and max seed
-each lane with its first term, as the scalar schedule does. Validation rejects
-lanes on other backends and stages, and a nonzero `lane_axis` on any other
-schedule but a WebGPU [output block](webgpu.md#output-blocks).
+An explicit plan may unroll lanes on a C or LLVM stage whose compute is a
+nonempty sum, mean, min, max or matmul, with or without a fused prologue or
+epilogue: `stage.schedule = unroll_axis(stage, axis, lanes)`. Any count of 2
+or more that divides the axis is legal, along one axis or several, up to 64
+lanes a stage. Min and max seed each lane with its first term, as the scalar
+schedule does. `Default` picks only 4 or 8 lanes along one axis of a sum or
+mean; lanes on a CPU matmul are legal and match `Baseline` bit for bit, but
+[CPU output blocks](#explicit-cpu-output-blocks) are what `Default` gives a
+matmul, and no measurement compares the two yet. Validation rejects lanes on
+assembly and CUDA and on stages without a matmul or reduction.
 
 ### Output lane measurements
 
@@ -1674,7 +1757,7 @@ compiler or device.
 | Stage | C and LLVM | CUDA |
 |---|---|---|
 | Matmul | scalar, output block of 4 or 8 | scalar, 16x16x16 tile, 64x64x16 tile |
-| Reduction | scalar, 4 or 8 output lanes along each output axis | scalar, the scalar32, tile32 and staged4096 layouts, and for min and max trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
+| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides | scalar, the scalar32, tile32 and staged4096 layouts, and for min and max trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
 | Scatter | scalar, by id position | scalar, by table row |
 | Row group | | 32, 64, 128 or 256 threads per block |
 

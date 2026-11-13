@@ -105,6 +105,7 @@ uint8_t reduction_tag(ReduceKind kind) {
   }
 }
 void schedule(Writer &out, const StageSchedule &s) {
+  if (!s.transforms.empty()) reject("loop transformations on a CUDA stage");
   switch (s.kind) {
   case ScheduleKind::Scalar: out.u8(1); break;
   case ScheduleKind::CudaMatmul: out.u8(2); break;

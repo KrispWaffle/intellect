@@ -132,7 +132,10 @@ order from +0, and the partial sums then add as
 `((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))`. Mean divides that total
 by the reduction size. A sum whose terms call `exp`, `log`, `tanh`, `erf`,
 `pow`, `sin` or `cos` keeps the sequential order, because each call would spill
-the partial sums. Split sums round differently from `Baseline` but give the same
+the partial sums. An explicit plan may ask for another power of two `n` of
+partial sums ([loop transformations](performance.md#loop-transformations)):
+term `r` adds into `s[r % n]`, and `s[j + h]` then adds into `s[j]` for
+`h = n/2, n/4, ..., 1`. Split sums round differently from `Baseline` but give the same
 bits on every call, and a sum of `-0` terms is still +0. On CUDA only `Fast`
 reassociates sums, in [tree reductions](cuda.md#tree-reductions); assembly
 keeps the sequential order. [CPU split sums](performance.md#cpu-split-sums) has

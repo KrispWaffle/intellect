@@ -1,0 +1,95 @@
+#include "compiler/loop_nest.hpp"
+#include <stdexcept>
+
+namespace {
+const char *transform_name(TransformKind kind) {
+  switch (kind) {
+  case TransformKind::Split:
+    return "split";
+  case TransformKind::Unroll:
+    return "unroll";
+  case TransformKind::Group:
+    return "group";
+  }
+  throw std::invalid_argument("unknown loop transformation");
+}
+
+std::string text(const Transform &t) {
+  return std::string(transform_name(t.kind)) + "(" + std::to_string(t.axis) + "," +
+         std::to_string(t.amount) + ")";
+}
+
+void apply(LoopNest &nest, const Transform &t) {
+  auto reject = [&](const std::string &why) {
+    throw std::invalid_argument(text(t) + ": " + why);
+  };
+  if (t.axis < 0 || static_cast<size_t>(t.axis) >= nest.axes.size())
+    reject("the nest has " + std::to_string(nest.axes.size()) + " axes");
+  const auto at = nest.axes.begin() + t.axis;
+  const Axis axis = *at;
+  switch (t.kind) {
+  case TransformKind::Split:
+  case TransformKind::Unroll: {
+    const bool unroll = t.kind == TransformKind::Unroll;
+    if (axis.kind != AxisKind::Loop)
+      reject("needs a loop axis over output positions");
+    if (t.amount < 2 || axis.extent % t.amount)
+      reject("needs an amount of 2 or more that divides the axis's " +
+             std::to_string(axis.extent) + " positions");
+    if (unroll && nest.lanes() > max_unrolled_lanes / t.amount)
+      reject("leaves more than " + std::to_string(max_unrolled_lanes) + " lanes");
+    const Axis inner{unroll ? AxisKind::Unroll : AxisKind::Loop, axis.stride, t.amount};
+    if (t.amount == axis.extent) {
+      if (!unroll)
+        reject("needs an amount below the axis's " + std::to_string(axis.extent) + " positions");
+      *at = inner;
+      return;
+    }
+    *at = {AxisKind::Loop, axis.stride * t.amount, axis.extent / t.amount};
+    nest.axes.insert(at + 1, inner);
+    return;
+  }
+  case TransformKind::Group:
+    if (axis.kind != AxisKind::Reduce || nest.partials() != 1)
+      reject("needs the reduce axis of a nest with no group axis");
+    if (t.amount < 2 || t.amount > max_partial_sums || (t.amount & (t.amount - 1)))
+      reject("needs a power of two from 2 to " + std::to_string(max_partial_sums) +
+             " partial sums");
+    *at = {AxisKind::Reduce, t.amount, nest.steps / t.amount + (nest.steps % t.amount != 0)};
+    nest.axes.insert(at + 1, {AxisKind::Group, 1, t.amount});
+    return;
+  }
+  reject("unknown loop transformation");
+}
+} // namespace
+
+int LoopNest::lanes() const {
+  int count = 1;
+  for (const Axis &axis : axes)
+    if (axis.kind == AxisKind::Unroll)
+      count *= axis.extent;
+  return count;
+}
+
+int LoopNest::partials() const {
+  for (const Axis &axis : axes)
+    if (axis.kind == AxisKind::Group)
+      return axis.extent;
+  return 1;
+}
+
+LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms) {
+  LoopNest nest{{{AxisKind::Loop, 1, outputs}}, outputs, steps};
+  if (steps)
+    nest.axes.push_back({AxisKind::Reduce, 1, steps});
+  for (const Transform &t : transforms)
+    apply(nest, t);
+  return nest;
+}
+
+std::string transforms_text(const std::vector<Transform> &transforms) {
+  std::string result;
+  for (const Transform &t : transforms)
+    result += (result.empty() ? "" : "+") + text(t);
+  return result;
+}
