@@ -1017,7 +1017,7 @@ inline size_t force_test_lanes(GeneratedKernel &generated, int width) {
 }
 
 // Explicitly selects an output block of width on every matmul stage of rank 2
-// or more operands that holds one, as Default's block tables do.
+// or more operands that holds one.
 inline size_t force_test_blocks(GeneratedKernel &generated, int width) {
   size_t forced = 0;
   for (auto &stage : generated.plan.stages) {

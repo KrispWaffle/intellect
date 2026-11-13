@@ -449,20 +449,22 @@ void artifacts() {
   check(fixtures.size() == 2, "forced schedule fixtures found");
   for (const auto &c : fixtures) {
     const bool lanes = c.name.starts_with("lanes_");
+    // Default gives the 13x37x11 matmul 4 lanes, so force a block of 8.
+    const int width = lanes ? 4 : 8;
     for (auto backend : blocked) {
       auto inputs = host_inputs(c);
       auto generated = generate(c.build(inputs), gen(backend));
       auto baseline = generated.source;
-      check((lanes ? force_test_lanes(generated, 4)
-                   : force_test_blocks(generated, 4)) == 1,
+      check((lanes ? force_test_lanes(generated, width)
+                   : force_test_blocks(generated, width)) == 1,
             c.name + " forced schedule");
       check(generated.source != baseline, c.name + " forced source differs");
       auto k = Kernel::compile(generated, for_generated(backend));
       same_generated(k.generated(), generated, c.name + " forced schedule preserved");
       size_t forced = 0;
       for (const auto &stage : k.generated().plan.stages)
-        forced += lanes ? loop_nest(stage).lanes() == 4
-                        : is_cpu_block(stage.schedule, 4);
+        forced += lanes ? loop_nest(stage).lanes() == width
+                        : is_cpu_block(stage.schedule, width);
       check(forced == 1, c.name + " executed forced schedule");
       exercise_inputs(k, c, inputs, equal_bits, check);
     }

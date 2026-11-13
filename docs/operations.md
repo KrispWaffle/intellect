@@ -503,9 +503,9 @@ result in place on every schedule. Only a CUDA tile also reads a transposed
 operand in place, such as `k` in `matmul(q, transpose(k))`; other schedules copy
 it first, because their strided reads measured slower than the copy. CUDA
 `Default` tiles an ordinary 2D matmul with at least 32 output rows
-and columns, and a batched matmul above its
-[size threshold](performance.md#batched-matmuls), to read such an operand in
-place. A
+and columns, and any matmul from the
+[size threshold](performance.md#the-tile-size-threshold), to read such an
+operand in place. A
 `reshape` of a transposed operand, even one that only adds a size-1 axis, is
 copied, and so is a chain over any other expression, because a matmul reads
 each operand element many times. Reduction operands outside a
