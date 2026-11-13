@@ -160,19 +160,20 @@ separate C and LLVM shape rules. On every backend it evaluates
 tiles. On CUDA, `Default` also tiles large 2D matmuls
 and those of at least 32x32 outputs that read a transposed operand in place, runs
 [row groups](docs/performance.md#cuda-row-groups) such as layer normalization
-and softmax in one launch, gives min/max reductions parallel tree kernels, uses
-32-thread blocks for strict sums and means with few outputs on any axis, and sums
-a nonempty one-output strict sum or mean such as a loss in one block whose other
-threads load or compute the terms while thread 0 adds them in order.
+and softmax in one launch, reduces 32 or more terms with parallel
+[tree kernels](docs/cuda.md#tree-reductions), and runs shorter sums and means
+with few outputs in 32-thread blocks.
 On C and LLVM, `Default` also splits sums and means of 32 or more terms over
-trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), which
-round differently from `ScheduleMode::Baseline`, and computes
+trailing axes into 8 partial sums ([CPU split sums](docs/performance.md#cpu-split-sums)), and computes
 neighboring outputs of other sums of a broadcast product together in
-[output lanes](docs/performance.md#cpu-output-lanes). Other results, and all
-CUDA `Default` results, are bit-identical to `Baseline`.
-`ScheduleMode::Fast` adds CUDA tree sums and means, row groups included, which
-reassociate additions: results are deterministic but round differently from
-`Baseline`. [schedule.cpp](examples/basics/schedule.cpp) times both on
+[output lanes](docs/performance.md#cpu-output-lanes).
+The trees, row groups and split sums add a sum's terms in another order, so
+under `Default` sums and means may round differently from
+`ScheduleMode::Baseline` on every backend but assembly. Min, max, matmuls and
+every other operation keep `Baseline`'s bits, and repeated calls agree bit for
+bit. `Baseline` is the mode that keeps the sequential order everywhere; see
+the [mode contract](docs/performance.md#graph-optimization-versus-schedules).
+[schedule.cpp](examples/basics/schedule.cpp) times both on
 a 4096x4096 matmul.
 
 For explicit LLVM or assembly execution, use `CompileOptions` with

@@ -1,0 +1,6 @@
+strict-sums pass 1: exit 0 rows 71 load 0.98 1.71 2.30
+strict-sums pass 2: exit 0 rows 71 load 1.02 1.49 2.14
+row-groups pass 1: exit 0 rows 10 load 1.02 1.46 2.12
+row-groups pass 2: exit 0 rows 10 load 1.02 1.45 2.11
+tree-lanes pass 1: exit 0 rows 145 load 1.05 1.00 1.58
+tree-lanes pass 2: exit 0 rows 145 load 1.04 1.05 1.45

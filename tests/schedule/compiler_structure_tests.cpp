@@ -85,7 +85,7 @@ int main() {
       }
     }
     for (auto backend : {genType::C, genType::ASM, genType::LLVM, genType::CUDA}) {
-      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+      for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
         GenerateOptions options{backend};
         options.schedule = schedule;
         const std::string context = "backend=" +
@@ -123,26 +123,23 @@ int main() {
       nn::MultiheadAttention mha(E, H);
       auto q = input({L, E});
       const auto causal = mha.forward(q, q, q, nullptr, true), open = mha.forward(q, q, q, nullptr, false);
-      for (auto schedule : {ScheduleMode::Default, ScheduleMode::Fast}) {
-        GenerateOptions options{genType::CUDA};
-        options.schedule = schedule;
-        const auto context = std::string("causal attention schedule=") + std::to_string(static_cast<int>(schedule));
-        const auto generated = generate(causal, options);
-        within_budget(generated, {19, 9537024}, context);
-        check(std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(), [&](const StagePlan &s) {
-                return is_row_kind(s.schedule.kind) && s.value->shape == std::vector<int>{H, L, L};
-              }), context + ": the [H,L,S] attention weights are a row group");
-        std::vector<std::shared_ptr<const Tensor>> open_inputs;
-        for (const auto &b : generate(open, options).bindings)
-          if (b.role == BufferRole::Input) open_inputs.push_back(b.input);
-        size_t mask_input_bytes = 0;
-        for (const auto &b : generated.bindings)
-          if (b.role == BufferRole::Input &&
-              std::find(open_inputs.begin(), open_inputs.end(), b.input) == open_inputs.end())
-            mask_input_bytes += b.byte_size;
-        check(mask_input_bytes <= 2 * L * sizeof(float),
-              context + ": mask input bytes exceed the index-vector budget");
-      }
+      const GenerateOptions options{genType::CUDA};
+      const std::string context = "causal attention";
+      const auto generated = generate(causal, options);
+      within_budget(generated, {19, 9537024}, context);
+      check(std::any_of(generated.plan.stages.begin(), generated.plan.stages.end(), [&](const StagePlan &s) {
+              return s.schedule.kind == ScheduleKind::CudaTreeRow && s.value->shape == std::vector<int>{H, L, L};
+            }), context + ": the [H,L,S] attention weights are a row group");
+      std::vector<std::shared_ptr<const Tensor>> open_inputs;
+      for (const auto &b : generate(open, options).bindings)
+        if (b.role == BufferRole::Input) open_inputs.push_back(b.input);
+      size_t mask_input_bytes = 0;
+      for (const auto &b : generated.bindings)
+        if (b.role == BufferRole::Input &&
+            std::find(open_inputs.begin(), open_inputs.end(), b.input) == open_inputs.end())
+          mask_input_bytes += b.byte_size;
+      check(mask_input_bytes <= 2 * L * sizeof(float),
+            context + ": mask input bytes exceed the index-vector budget");
     }
     // Embedding backward (#41): on CPU backends a scatter applies each id to
     // its row, so the C work estimate grows with V*D + N*D. The scalar form
@@ -229,7 +226,7 @@ int main() {
         std::string name = "scatter boundary";
         for (int d : b.table) name += " " + std::to_string(d);
         name += " axis " + std::to_string(b.axis) + " ids " + std::to_string(b.ids);
-        for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default, ScheduleMode::Fast}) {
+        for (auto schedule : {ScheduleMode::Baseline, ScheduleMode::Default}) {
           for (auto backend : {genType::CUDA, genType::C}) {
             GenerateOptions options{backend};
             options.schedule = schedule;

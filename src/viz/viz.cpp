@@ -1124,9 +1124,7 @@ static std::unique_ptr<KernelRecord> new_record(const GenerateOptions &options,
   record->name = std::move(name);
   record->scope = scope_path();
   record->backend = options.backend;
-  record->schedule = options.schedule == ScheduleMode::Default ? "Default"
-                     : options.schedule == ScheduleMode::Fast  ? "Fast"
-                                                               : "Baseline";
+  record->schedule = options.schedule == ScheduleMode::Default ? "Default" : "Baseline";
   record->optimize = options.optimize;
   return record;
 }

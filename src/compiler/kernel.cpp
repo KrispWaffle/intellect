@@ -66,6 +66,7 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
   kernel.kernel_name = options.kernel_name;
   kernel.backend = options.backend;
   kernel.x86_abi = options.x86_abi;
+  kernel.schedule = options.schedule;
   for (const auto &spec : plan.buffer_specs) {
     std::shared_ptr<const Tensor> input;
     if (spec.role == BufferRole::Input) {

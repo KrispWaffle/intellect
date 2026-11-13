@@ -579,7 +579,7 @@ The Release build compiles only the two benchmark targets, with tests and
 sanitizers off. The jobs run sequentially:
 
 - CPU C and LLVM JIT, with scalar, block4 and block8 schedules.
-- CUDA baseline, default, tile16, scalar32-reduction and staged32-reduction,
+- CUDA baseline, default, tile16 and staged32-reduction,
   each with fresh allocation and buffer reuse.
 
 Every measured result is checked against the reference implementation. The
@@ -963,16 +963,17 @@ matmuls and reduction cases. The nightly representative suite includes
 `product-sum-64x65536-axis1` (`sum(r*r2,{1})`) to track the cost of moving
 elementwise work into reductions with few outputs. It measures two independent axes:
 
-- `--schedule baseline|default|tile16|scalar-reduction|scalar32-reduction|staged32-reduction|all|reductions|LIST`
-  selects plans. `baseline` remains the default. `all` still means only
+- `--schedule baseline|default|tile16|scalar-reduction|staged32-reduction|all|reductions|LIST`
+  selects plans. `baseline` remains the default. `all` means
   `baseline,default,tile16`; `reductions` means
-  `default,scalar-reduction,scalar32-reduction,staged32-reduction`. `LIST` is comma-separated.
+  `default,scalar-reduction,staged32-reduction`. `LIST` is comma-separated.
   The reduction policies keep `Default` partitioning and matmul choices, then
-  force the 256-thread scalar block, the 32-thread scalar block or the 32x32
-  shared-staged suffix reduction. When staging is unsupported, staged32 retains
-  an existing `Default` min/max tree. Other unsupported stages use scalar256.
-  Each fallback records its reason. Scalar and staged updates stay sequential;
-  the min/max tree fallback is exact.
+  force the 256-thread scalar block or the 32x32
+  shared-staged suffix reduction. A stage the 32x32 tile does not take keeps
+  its `Default` schedule, with a recorded reason. Scalar and staged updates
+  stay sequential, so those stages keep `Baseline`'s bits; a `default` plan,
+  and a stage that keeps its `Default` tree sum, reorders sums and is checked
+  within the rounding bound of the reordered sum instead of bit for bit.
 - `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
   with the default true mode. Allocate mode uploads every input on every run.
   The inputs do not change, so reuse mode uploads them only on the first run;
@@ -989,26 +990,28 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 Explicit tile16 covers legal batched and broadcast matmuls of any size;
 `Default` tiles them above the
 [batched threshold](performance.md#batched-matmuls). The 32x32 shared
-tile remains an explicit plan choice. `Default` selects staged4096 for a
-strict sum/mean with one output, such as `mse-4194304-all`, and
-scalar32 for other materialized strict sum/mean using layout, output count and
-reduction length. The policy adopts
-candidates from perf scout's completed sweep on lyrica; see
+tile remains an explicit plan choice. `Default` reduces 32 or more terms as a
+tree where its lanes pay, such as `mse-4194304-all`, whose fused producer runs
+in a tree of 1024 lanes split over 32 blocks, and keeps other sums and means
+on the scalar path, in 32-thread blocks for few outputs; see
 [launch selection](performance.md#cuda-reduction-launch-selection) for the
-thresholds and evidence limits.
+rule and its measurements.
 
 For an isolated launch comparison, use `--schedule reductions`. `baseline`
 also changes fusion, so it is not an isolated scalar launch control. The saved
 plan records which stages use each variant and why a forced layout is illegal.
 To force a tree in a custom scout, assign
 `tree_reduction_schedule(threads, blocks)` to the stage and regenerate with
-`generate_cuda`; tree sums and means require the existing relaxed tolerances.
+`generate_cuda`; tree sums and means reorder additions, so compare them within
+the rounding bound, as the benchmark does.
 
-Every schedule keeps strict float32 arithmetic, and every result is checked
-bit-for-bit against an independent host reference outside the timed call.
+No schedule enables FMA or fast math, and every result is checked against an
+independent strict host reference outside the timed call: bit for bit, or
+within the rounding bound of the reordered sum for a plan that reorders one.
 The benchmark prints NVRTC, module load, allocation, upload, GPU-event
-execution, download and whole-call timings. CUDA result format 3 records
-reduction fields and counts; retained formats 1 and 2 still validate. Saved
+execution, download and whole-call timings. CUDA result format 5 is current;
+formats 1 and 2 still validate, and formats 3 and 4, which recorded the strict
+`Default` reduction layouts, are rejected. Saved
 captures enforce their parent manifest's artifact hashes; bare results without
 a manifest receive structural checks only. Use `require_manifest=True` for
 saved captures, as shown in [capture validation](performance.md#saved-captures-and-bare-results).

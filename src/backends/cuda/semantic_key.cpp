@@ -109,7 +109,6 @@ void schedule(Writer &out, const StageSchedule &s) {
   case ScheduleKind::Scalar: out.u8(1); break;
   case ScheduleKind::CudaMatmul: out.u8(2); break;
   case ScheduleKind::CudaReduction: out.u8(4); break;
-  case ScheduleKind::CudaRow: out.u8(6); break;
   case ScheduleKind::CudaTreeRow: out.u8(7); break;
   case ScheduleKind::CudaScatter: out.u8(8); break;
   default: reject("unknown schedule kind");

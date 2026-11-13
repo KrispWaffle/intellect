@@ -86,11 +86,15 @@ Nondefault settings for the inactive executor are rejected rather than ignored.
 For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
 Strict float32 rules are unchanged. Graph optimization, scheduling, and tuning
-remain separate controls; `ScheduleMode::Fast` and tuning require opt-in.
-`ScheduleMode::Default` and `Fast` split C and LLVM sums and means of 32 or
+remain separate controls; tuning requires opt-in.
+`ScheduleMode::Default` splits C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
-`Fast` adds tree sum/mean reductions. Both reassociate additions, so those
-sums round differently from `Baseline`.
+it folds sums and means as [trees](cuda.md#tree-reductions) and in
+[row groups](performance.md#cuda-row-groups). These reassociate additions, so
+under `Default` sums and means may round differently from `Baseline` on every
+backend but assembly; everything else keeps `Baseline`'s bits, and repeated
+calls agree bit for bit. `ScheduleMode::Baseline` is the mode that keeps the
+sequential order everywhere.
 
 ```cpp
 CompileOptions options{Device::cpu()};
@@ -148,7 +152,9 @@ regeneration. Opt-in CUDA tuning may still select another verified implementatio
 
 `search_schedule(generated, options)` measures other schedules for a generated
 kernel's stages on the selected device and returns the fastest plan it found as
-another `GeneratedKernel`, with the same results bit for bit; see
+another `GeneratedKernel`. A kernel generated under `Baseline` keeps its
+results bit for bit; one generated under `Default` may get its sums and means
+added in another order, within a rounding bound; see
 [schedule search](performance.md#schedule-search).
 
 `JitKernel` and `CudaJitKernel` remain available for compatibility and low-level

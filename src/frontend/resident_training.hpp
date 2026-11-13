@@ -20,7 +20,7 @@ struct ResidentProgramInfo {
 // optimizer's targets, plus the optimizer metadata that must match that state.
 // Calls are not concurrent. Supports exact SGD/Adam/AdamW/RMSprop instances with C
 // or CUDA.
-// Default is the default schedule; Baseline and Fast are explicit choices.
+// Default is the default schedule; Baseline is an explicit choice.
 // Existing Tensor::values() continues to expose host data.
 //
 // Construction uploads the host checkpoint. Each call reads fresh batch inputs

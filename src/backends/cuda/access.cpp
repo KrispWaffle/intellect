@@ -128,7 +128,7 @@ bool validate_metadata(const GeneratedKernel &k) {
     if (s.kind != ScheduleKind::CudaMatmul && (!l.lhs_shape.empty() || !l.rhs_shape.empty()))
       reject("only a tiled matmul launch has operand shapes");
     if (s.kind != ScheduleKind::CudaReduction &&
-        (s.output_block || (s.reduction_chunk && !is_row_kind(s.kind))))
+        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)))
       reject("unexpected reduction schedule fields");
     if (s.kind != ScheduleKind::Scalar && !s.transforms.empty())
       reject("only a scalar schedule takes loop transformations");
@@ -233,7 +233,7 @@ bool validate_metadata(const GeneratedKernel &k) {
           l.shared_bytes || l.block_x != 256 ||
           (cuda_scatter_chunks(*planned[i]->compute).warps() + 7) / 8 != l.grid_x)
         reject("invalid CUDA scatter schedule or grid");
-    } else if (is_row_kind(s.kind)) {
+    } else if (s.kind == ScheduleKind::CudaTreeRow) {
       // The row count comes from the plan's row group.
       if (!has_plan)
         reject("CUDA row schedule requires its stage plan");
@@ -409,9 +409,10 @@ struct CudaAccessPlan::Impl {
     const std::string source;
     const std::vector<KernelLaunch> launches;
     const X86ABI x86_abi;
+    const ScheduleMode schedule;
     FrozenCudaSemantics(KernelPlan plan, const GeneratedKernel &k)
         : plan(std::move(plan)), bindings(k.bindings), source(k.source),
-          launches(k.launches), x86_abi(k.x86_abi) {}
+          launches(k.launches), x86_abi(k.x86_abi), schedule(k.schedule) {}
   };
   std::unique_ptr<const FrozenCudaSemantics> frozen;
   std::unique_ptr<const VerifiedCudaAccess> verified;
@@ -486,7 +487,7 @@ CudaCandidateCode CudaAccessPlan::candidate(CudaTuneCandidate choice,
   auto p = std::make_unique<Impl>();
   p->allocate(f.bindings, &code.launches, reuse_scratch);
   GeneratedKernel generated{std::move(code.source), name, genType::CUDA, f.x86_abi,
-                            f.bindings, std::move(code.launches), {}, std::move(plan)};
+                            f.bindings, std::move(code.launches), {}, std::move(plan), f.schedule};
   auto access = std::shared_ptr<const CudaAccessPlan>(new CudaAccessPlan(std::move(p)));
   return {std::move(generated), std::move(access), matches};
 }

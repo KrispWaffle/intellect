@@ -1207,7 +1207,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
     row_reductions.clear();
     std::vector<IOpPtr> results(static_cast<size_t>(lanes));
     in_lane(0, [&] {
-      if (is_row_kind(schedule.kind)) {
+      if (schedule.kind == ScheduleKind::CudaTreeRow) {
         // Every read in a row group stays in its own row, so each reduction has
         // one value for the whole element, including inside another reduction's
         // loop. Dependency order defines each before any use. The CUDA renderer

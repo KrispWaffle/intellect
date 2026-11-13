@@ -3,6 +3,7 @@
 #include "support/check.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/strict_sums.hpp"
 #include "backends/cuda/driver_compat.hpp"
 #include "compiler/kernel_internal.hpp"
 #include "frontend/resident_training.hpp"
@@ -502,9 +503,9 @@ static void numeric_residency(bool retain, bool sharing) {
   std::map<std::string,size_t> expected;
   for (const char *kind : {"sum","mean","min","max"})
     for (const char *layout : {"suffix","prefix","middle_keepdims"})
-      expected[std::string("strict_") + kind + "_specials_" + layout] = 3;
+      expected[std::string("strict_") + kind + "_specials_" + layout] = 2;
   for (const char *name : {"strict_matmul_order_specials","strict_mixed_matmul_reductions",
-                           "strict_reduce_of_reduce","strict_mean_empty_domain"}) expected[name] = 3;
+                           "strict_reduce_of_reduce","strict_mean_empty_domain"}) expected[name] = 2;
   for (const char *name : {"schedule_no_fma","schedule_cancellation","schedule_subnormal","schedule_signed_zero",
                            "schedule_nonfinite","schedule_k0_bias_right","schedule_batch_bias_left"}) expected[name] = 1;
   std::map<std::string,size_t> ran;
@@ -518,12 +519,14 @@ static void numeric_residency(bool retain, bool sharing) {
   };
   for (const auto &test : strict_schedule_cases()) {
     if (!expected.count(test.numeric.name)) continue;
-    for (const auto &layout : cuda_reduction_layouts_under_test) {
+    // Baseline's scalar stages, then the 32x32 tile wherever it is legal.
+    for (bool tile : {false, true}) {
       auto tensors = host_inputs(test.numeric);
       GenerateOptions scalar{genType::CUDA}; scalar.schedule = ScheduleMode::Baseline;
       auto g = generate(test.numeric.build(tensors),scalar);
-      check(force_test_schedule(g,layout) == expected_forced(test,layout),
-            test.numeric.name + " forced reductions " + layout_label(layout));
+      if (tile)
+        check(force_test_schedule(g,cuda_reduction_schedule()) == test.cuda_tiles,
+              test.numeric.name + " forced tiled reductions");
       run(test.numeric,g);
     }
   }
@@ -564,19 +567,21 @@ static void one_output_residency() {
     for (const auto &l : baseline.launches)
       check(l.schedule.kind == ScheduleKind::Scalar && l.block_x == 256,name + " Baseline scalar256");
     go.schedule = ScheduleMode::Default;
-    auto staged = generate(root,go);
-    if (test.default_staged)
-      check(staged.plan.stages.back().reason.starts_with("strict sequential sum staged by one 256-thread block"),
-            name + " Default stages the one-output sum");
-    else
-      check(force_test_schedule(staged,cuda_staged_schedule()) == 1,name + " one forced staged stage");
-    const auto &l = staged.launches.back();
-    check(l.output_numel == 1 && l.schedule.kind == ScheduleKind::CudaReduction &&
-          l.schedule.output_block == 1 && l.schedule.reduction_chunk == 4096 &&
-          l.grid_x == 1 && l.block_x == 256 && l.shared_bytes == 32768,name + " staged launch");
+    auto selected = generate(root,go);
+    check(groups_steps(selected.plan.stages.back().schedule) == test.tree &&
+          selected.launches.back().output_numel == 1,name + " Default folds 32 or more terms as a tree");
     const auto want = run(baseline,name + " Baseline");
     equal_bits(want,test.numeric.ref(test.numeric.inputs).values,name + " Baseline host reference");
-    equal_bits(run(staged,name + " staged"),want,name + " staged versus Baseline");
+    // Default's partition and fusion with the terms back in index order.
+    equal_bits(run(strict_sums(selected),name + " strict sums"),want,name + " strict sums versus Baseline");
+    const auto got = run(selected,name + " Default");
+    check(got.size() == 1 && want.size() == 1,name + " one output");
+    if (test.reorder == 0 || !std::isfinite(want[0]))
+      equal_bits(got,want,name + " Default versus Baseline");
+    else
+      // 4 ulp for the division and epilogue rounding of the moved sum.
+      check(std::fabs(double(got[0]) - want[0]) <= test.reorder + 4 * 0x1p-24 * std::fabs(double(want[0])),
+            name + " Default within its reordering bound of Baseline");
     ++ran[name];
   }
   check(ran.size() == expected.size(),"one-output cases are all listed");
@@ -665,11 +670,11 @@ static void qualified_inputs(bool retain, bool sharing) {
                     path == 1 || path == 4 ? host_matmul(h,h) :
                     host_reduce(path == 2 ? h : host_binary('+',h,h),ReduceKind::Sum,{1},false);
     auto g = generate(graph,{genType::CUDA});
-    // The staged tile reads a stored a + b, not a fused prologue.
+    // The tile reads a stored a + b, not a fused prologue.
     if (path == 3) g = kernel_detail::render_plan(unfused(g.plan,genType::CUDA),{genType::CUDA});
     if (path == 1 || path == 4) g = force_test_tiles(std::move(g));
     if (path == 2 || path == 3)
-      check(force_test_schedule(g,cuda_reduction_schedule(32)) == 1,"qualified staged reduction selected");
+      check(force_test_schedule(g,cuda_reduction_schedule()) == 1,"qualified tiled reduction selected");
     if (path == 1 || path == 4)
       check(g.launches.back().schedule.kind == ScheduleKind::CudaMatmul,"qualified tiled matmul selected");
     CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
