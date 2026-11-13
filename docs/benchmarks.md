@@ -859,8 +859,9 @@ Use `--cc FILE` and `--clang FILE` to select the native compilers. Single-config
 builds omit `Release/`. `--matmul` cannot be combined with `--case`; `--suite`
 still chooses the untimed special-value checks. This is a local experiment,
 separate from the official nightly benchmark. The
-[automatic CPU policy](performance.md#cpu-matmul-selection) uses separate C and
-LLVM tables informed by the calibration below.
+[automatic CPU rule](performance.md#cpu-matmul-selection) comes from a later
+sweep of lanes; the calibration below measured the block kernels that lanes
+replaced.
 
 Defaults are three warmups, fifteen rotating paired samples and a scalar-calibrated
 batch targeting 10 ms, capped at 4096 calls. Reported milliseconds are per public
@@ -879,8 +880,10 @@ directions. Final CPU and CUDA code checks passed.
 
 ### CPU matmul calibration on lyrica
 
-The October 29 and 30, 2026 sweep informed `c_matmul_block_thresholds` and
-`llvm_matmul_block_thresholds` in `src/compiler/schedule.cpp`. It compared forced scalar,
+The October 29 and 30, 2026 sweep calibrated a table of minimum M, K and N
+per backend for the handwritten block4 and block8 kernels. Lanes replaced the
+kernels, and [one rule](performance.md#when-a-matmul-takes-lanes) the tables.
+The sweep compared forced scalar,
 block4, and block8 plans with `Default` at PR25 head
 `3cb8440b7c13cc2920f0db98e8485e4b4cd21b2f`. These are calibration measurements
 of that revision. The new automatic policy implementation was not timed.
@@ -989,8 +992,8 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 
 Explicit tile16 covers batched and broadcast matmuls of any size with at
 least 2 output rows and 2 columns;
-`Default` tiles them above the
-[batched threshold](performance.md#batched-matmuls). The 32x32 shared
+`Default` tiles them from the
+[size threshold](performance.md#the-tile-size-threshold). The 32x32 shared
 tile remains an explicit plan choice. `Default` reduces 32 or more terms as a
 tree where its lanes pay, such as `mse-4194304-all`, whose fused producer runs
 in a tree of 1024 lanes split over 32 blocks, and keeps other sums and means

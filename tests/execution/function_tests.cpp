@@ -181,7 +181,8 @@ void matmul_selection_boundary() {
   Compiled compiled;
   int iteration = 0;
   for (int n : {7, 8, 7, 8}) {
-    auto a = zeros({8, 64}), b = zeros({64, n});
+    // With K = 16, 7 columns stay scalar and 8 take 8 lanes.
+    auto a = zeros({8, 16}), b = zeros({16, n});
     for (size_t i = 0; i < a->values().size(); ++i)
       a->values()[i] = static_cast<float>(static_cast<int>((i + iteration) % 17) - 8) / 7.0f;
     for (size_t i = 0; i < b->values().size(); ++i)

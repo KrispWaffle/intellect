@@ -1,0 +1,56 @@
+48 shapes with two or more quiet rows; 0 unmeasured
+
+the tables
+  c: 24 shapes, 15 take lanes; picks the slower on 9 (9 by more than 5%), largest loss 6.81 at 2d b1 256x48x256
+    against the tables: 0 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 21 take lanes; picks the slower on 4 (4 by more than 5%), largest loss 22.14 at 2d b1 1x512x512
+    against the tables: 0 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+
+the tables with #89's K >= 32 on the LLVM row
+  c: 24 shapes, 15 take lanes; picks the slower on 9 (9 by more than 5%), largest loss 6.81 at 2d b1 256x48x256
+    against the tables: 0 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 17 take lanes; picks the slower on 6 (6 by more than 5%), largest loss 22.14 at 2d b1 1x512x512
+    against the tables: 4 shapes differ, worst 1.14 at 2d b1 16x16x16
+
+always lanes
+  c: 24 shapes, 24 take lanes; picks the slower on 0 (0 by more than 5%), largest loss 1.00
+    against the tables: 9 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 24 take lanes; picks the slower on 1 (1 by more than 5%), largest loss 1.37 at 2d b1 300x17x300
+    against the tables: 3 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+
+lanes along a row (8 divides N), or 4 lanes where K >= 32
+  c: 24 shapes, 22 take lanes; picks the slower on 2 (2 by more than 5%), largest loss 2.37 at 2d b1 300x17x300
+    against the tables: 7 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 22 take lanes; picks the slower on 1 (1 by more than 5%), largest loss 1.08 at 2d b1 9x21x13
+    against the tables: 3 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+
+lanes along a row (8 divides N), or 4 lanes where K >= 16
+  c: 24 shapes, 24 take lanes; picks the slower on 0 (0 by more than 5%), largest loss 1.00
+    against the tables: 9 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 24 take lanes; picks the slower on 1 (1 by more than 5%), largest loss 1.37 at 2d b1 300x17x300
+    against the tables: 3 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+
+lanes along a row only (8 divides N)
+  c: 24 shapes, 19 take lanes; picks the slower on 5 (5 by more than 5%), largest loss 2.37 at 2d b1 300x17x300
+    against the tables: 8 shapes differ, worst 1.22 at 2d b1 63x127x95
+  llvm: 24 shapes, 19 take lanes; picks the slower on 4 (4 by more than 5%), largest loss 3.44 at 2d b1 512x512x1
+    against the tables: 4 shapes differ, worst 1.78 at 2d b1 127x129x65
+
+lanes where K >= 32
+  c: 24 shapes, 19 take lanes; picks the slower on 5 (5 by more than 5%), largest loss 4.40 at 2d b1 16x16x16
+    against the tables: 4 shapes differ, worst 1.00 at 2d b1 1024x1024x1024
+  llvm: 24 shapes, 19 take lanes; picks the slower on 4 (4 by more than 5%), largest loss 1.14 at 2d b1 16x16x16
+    against the tables: 6 shapes differ, worst 1.14 at 2d b1 16x16x16
+
+Every shape the chosen rule decides differently from the tables (ms; * marks the faster):
+backend family batch MxKxN lanes | tables -> rule | scalar | lanes | rule/tables | rows where the rule is slower
+c    2d         1 1x512x512 32 | scalar -> lanes | 0.04509 | 0.01358* | 0.30 | 0 of 2
+c    2d         1 8x8x16 16 | scalar -> lanes | 0.00048 | 0.00021* | 0.44 | 0 of 2
+c    2d         1 16x16x16 16 | scalar -> lanes | 0.00159 | 0.00036* | 0.23 | 0 of 2
+c    2d         1 24x24x24 8 | scalar -> lanes | 0.00469 | 0.00180* | 0.38 | 0 of 2
+c    2d         1 32x32x32 32 | scalar -> lanes | 0.01329 | 0.00654* | 0.49 | 0 of 2
+c    2d         1 256x48x256 32 | scalar -> lanes | 0.22745 | 0.03338* | 0.15 | 0 of 2
+c    2d         1 512x512x1 4 | scalar -> lanes | 0.02087 | 0.01465* | 0.70 | 0 of 2
+llvm 2d         1 1x512x512 32 | scalar -> lanes | 0.43070 | 0.01946* | 0.05 | 0 of 2
+llvm 2d         1 300x17x300 4 | lanes -> scalar | 0.08651* | 0.11883 | 0.73 | 0 of 2
+llvm 2d         1 512x512x1 4 | scalar -> lanes | 0.14389 | 0.04181* | 0.29 | 0 of 2

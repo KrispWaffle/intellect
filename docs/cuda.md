@@ -602,7 +602,7 @@ need a launch plan.
 | Mode | CUDA stages | Same bits as `Baseline` |
 |---|---|---|
 | `Baseline` | All scalar: one output per thread, with reduction and matmul inner loops in row-major order. A reduction evaluates an eligible elementwise input in its loop ([reduction prologues](performance.md#reduction-prologues)). A scatter, including a gather's table gradient, with rows of 8 or more elements (or narrower rows with enough ids) runs warps over table row chunks ([CUDA scatters](performance.md#cuda-scatters)), with the same bits. | — |
-| `Default` (default) | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, uses a strict shared-memory tile for large ordinary 2D and batched matmuls and for ordinary 2D matmuls of at least 32 output rows and columns that read a transposed operand in place (64x64 with 4x4 outputs per thread when the output covers at least 32 such tiles across its batches, otherwise 16x16; see [strict tiled matmul](performance.md#strict-tiled-matmul)), fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)), computes large sums of products over other axes than the trailing ones, such as convolutions, in [output blocks](performance.md#cuda-output-blocks) of several outputs per thread, uses a [tree reduction](#tree-reductions) for most reductions of 32 or more terms, and runs a sum or mean of few outputs that keeps the scalar path in 32-thread blocks ([launch selection](performance.md#cuda-reduction-launch-selection)). | Except sums and means: a tree and a row group add their terms in another order. Min, max, matmuls, elementwise operations, random draws, gathers and scatters keep `Baseline`'s bits, and repeated calls agree bit for bit. |
+| `Default` (default) | Fuses [matmul epilogues](performance.md#matmul-epilogues) such as `relu(matmul + bias)` into the matmul's stage, fuses same-shape elementwise chains after reductions ([reduction epilogues](performance.md#reduction-epilogues)), and runs per-row reductions over the last axis together with their consumers in one block per row ([row groups](performance.md#cuda-row-groups)). Each stage then takes the CUDA transformations of [the default recipe](performance.md#the-default-recipe): a strict shared-memory [tile](performance.md#strict-tiled-matmul) for a matmul of 2^24 or more products and for an ordinary 2D matmul of at least 32 output rows and columns that reads a transposed operand in place, an [output block](performance.md#cuda-output-blocks) of several outputs per thread for a large sum of products over other axes than the trailing ones, such as a convolution, a [tree](#tree-reductions) for most reductions of 32 or more terms, and 32-thread blocks for a sum or mean of few outputs that keeps the scalar path ([launch selection](performance.md#cuda-reduction-launch-selection)). | Except sums and means: a tree and a row group add their terms in another order. Min, max, matmuls, elementwise operations, random draws, gathers and scatters keep `Baseline`'s bits, and repeated calls agree bit for bit. |
 
 Reduction epilogues run row operations such as `sqrt(mean + eps)` and `log(sum)`
 once per row before broadcasting. A row group (`ScheduleKind::CudaTreeRow`)
@@ -613,9 +613,9 @@ for bit and its sums and means round differently. Tiles accumulate each output
 in ascending K, so they match scalar results bit for
 bit. Explicit tile plans also accept batched and broadcast matmuls with rank
 >= 2 operands, positive K and a nonempty output of at least 2 rows and 2
-columns; `Default` selects them for
-[batched matmuls](performance.md#batched-matmuls) of at least 2^24 products
-with 16 or more output rows and columns. A tile reads a transposed or reshaped
+columns; `Default` selects them for matmuls of at least 2^24 products with
+16 or more output rows and columns
+([the tile size threshold](performance.md#the-tile-size-threshold)). A tile reads a transposed or reshaped
 operand in place from its source buffer, which the stage's `read_buffers`
 name; a tile of a transposed right operand keeps the thread's column
 innermost in shared memory so that neighboring threads read neighboring
@@ -748,8 +748,9 @@ NaN and it is better or ties at a later index; NaN against NaN keeps the earlier
 index. This reproduces the sequential result exactly, including NaN propagation
 and signed-zero ties.
 
-Automatic selection, used by `Default` for every kind, so that its sums and
-means reassociate:
+`Default` selects a tree by the first CUDA reduction rule of
+[the default recipe](performance.md#the-default-recipe), for sums, means,
+minima and maxima alike, so its sums and means reassociate:
 
 | Condition | Schedule |
 |---|---|
