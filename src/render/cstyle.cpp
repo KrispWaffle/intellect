@@ -109,7 +109,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::C);
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::C, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
   CCode code{codegen.render(lin, info, kernel_name), {}};

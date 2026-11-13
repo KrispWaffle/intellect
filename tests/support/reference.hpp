@@ -158,17 +158,35 @@ struct HostSplitSums {
   HostSplitSums &operator=(const HostSplitSums &) = delete;
 };
 
-// Term r adds into partial sum r % partials from +0; partial j + half then
-// adds into partial j for half = partials / 2, ..., 2 and 1
-// (docs/operations.md#reductions). partials is a power of two.
-inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8) {
-  std::vector<float> lanes(partials, 0.0f);
+// A sum whose steps Group transformations of these amounts deal across
+// partials (docs/performance.md#groups): with P the product of groups, term r
+// adds into partial r % P from +0. The partials then fold along one group
+// after another, the first given first: among each n neighbors, partial
+// j + half adds into partial j for half = n / 2, ..., 2 and 1, and the first
+// neighbor carries on. Each group is a power of two.
+inline float host_group_sum(const std::vector<float> &terms, const std::vector<size_t> &groups) {
+  size_t total = 1;
+  for (size_t n : groups)
+    total *= n;
+  std::vector<float> partials(total, 0.0f);
   for (size_t r = 0; r < terms.size(); r++)
-    lanes[r % partials] = lanes[r % partials] + terms[r];
-  for (size_t half = partials / 2; half > 0; half /= 2)
-    for (size_t j = 0; j < half; j++)
-      lanes[j] = lanes[j] + lanes[j + half];
-  return lanes[0];
+    partials[r % total] = partials[r % total] + terms[r];
+  for (size_t n : groups) {
+    std::vector<float> folded(partials.size() / n);
+    for (size_t g = 0; g < folded.size(); g++) {
+      for (size_t half = n / 2; half > 0; half /= 2)
+        for (size_t j = 0; j < half; j++)
+          partials[g * n + j] = partials[g * n + j] + partials[g * n + j + half];
+      folded[g] = partials[g * n];
+    }
+    partials = std::move(folded);
+  }
+  return partials[0];
+}
+
+// One group (docs/operations.md#reductions): a C or LLVM split sum.
+inline float host_split_sum(const std::vector<float> &terms, size_t partials = 8) {
+  return host_group_sum(terms, {partials});
 }
 
 // axes must be sorted, unique and nonnegative. The reduced coordinates are

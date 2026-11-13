@@ -182,7 +182,7 @@ void scheduled_forests() {
     size_t trees = 0;
     for (const auto &stage : device.stages)
       for (const auto &local : stage.kernel.plan.stages)
-        trees += local.schedule.kind == ScheduleKind::CudaTreeReduction;
+        trees += groups_steps(local.schedule);
     check(trees == (mode == ScheduleMode::Fast ? 1u : 0u),
           "shared CUDA program selects tree sums only in Fast");
     check(count_op(device, Op::REDUCE) == 1, "scheduled CUDA shared reduction is not duplicated");

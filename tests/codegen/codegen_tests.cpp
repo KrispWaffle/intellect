@@ -765,7 +765,7 @@ static Linearizer linearize_tensor(const TensorPtr &t, bool optimize = true,
     cg.optimize(root);
   Linearizer lin;
   auto planned = plan_stages(root, genType::C, test_schedule);
-  lin.linearize(planned, loop_nests);
+  lin.linearize(planned, genType::C, loop_nests);
   if (plan)
     *plan = std::move(planned);
   return lin;
@@ -1840,7 +1840,7 @@ static void test_loop_nests() {
     auto root = cg.lower(out);
     cg.optimize(root);
     Linearizer lin;
-    lin.linearize(plan_stages(root, genType::C, ScheduleMode::Default), nests);
+    lin.linearize(plan_stages(root, genType::C, ScheduleMode::Default), genType::C, nests);
     auto got = interpret(lin, expected.values.size());
     for (size_t i = 0; i < got.size(); i++)
       check(host_matches(got[i], expected.values[i], 0.0f),
@@ -1918,10 +1918,10 @@ static void test_output_lanes() {
   auto unlaned = plan;
   unlaned.stages[0].schedule = {};
   Linearizer scalar;
-  scalar.linearize(unlaned, true);
+  scalar.linearize(unlaned, genType::C, true);
   plan.stages[0].schedule = cpu_lanes_schedule(4, 0).of(plan.stages[0]);
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::C, true);
   const auto &stage = lin.stage_specs.at(0);
   check(stage.iterations == 6 && stage.output_numel == 24, "lanes: 24 outputs in 6 iterations");
   check(std::count_if(lin.iops.begin(), lin.iops.end(), [](const IOpPtr &u) { return u->op == Op::STORE; }) == 4 &&
@@ -1953,12 +1953,12 @@ static void test_output_lanes() {
   };
   for (const auto &[name, mutate] : mutations) {
     Linearizer bad;
-    bad.linearize(plan, true);
+    bad.linearize(plan, genType::C, true);
     mutate(bad);
     expect_throw([&] { validate_kernel(bad, "k"); }, std::string("lanes: verifier rejects ") + name);
   }
   Linearizer miscounted;
-  miscounted.linearize(plan, true);
+  miscounted.linearize(plan, genType::C, true);
   miscounted.stage_specs[0].iterations = 24;
   expect_throw([&] { CodegenC().generate(miscounted, "k"); },
                "lanes: C rejects stage_specs that count outputs as iterations");
@@ -1983,11 +1983,11 @@ static void test_unroll_tail() {
   check(plan.stages.size() == 1, "tail: the bias fuses into the matmul's stage");
   auto scalar_plan = plan;
   scalar_plan.stages[0].schedule = {};
-  plan.stages[0].schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, 4}}};
+  plan.stages[0].schedule = {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, 4}}};
   for (bool nests : {false, true}) {
     Linearizer scalar, lin;
-    scalar.linearize(scalar_plan, nests);
-    lin.linearize(plan, nests);
+    scalar.linearize(scalar_plan, genType::C, nests);
+    lin.linearize(plan, genType::C, nests);
     validate_stages(lin, "k");
     const auto &stage = lin.stage_specs.at(0);
     check(lin.stage_specs.size() == 1 && stage.output_numel == 15 && stage.iterations == 4 &&
@@ -2025,7 +2025,7 @@ static void test_unroll_tail() {
   };
   for (const auto &[name, mutate] : mutations) {
     Linearizer bad;
-    bad.linearize(plan, true);
+    bad.linearize(plan, genType::C, true);
     validate_kernel(bad, "k");
     mutate(bad);
     expect_throw([&] { validate_kernel(bad, "k"); }, std::string("tail: verifier rejects ") + name);
@@ -2082,7 +2082,7 @@ static void test_unroll_tail() {
 
   // The stage records must name both nests of the stage.
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::C, true);
   auto records = lin;
   records.stage_specs[0].tail.clear();
   expect_throw([&] { validate_stages(records, "k"); }, "tail: a stage record without its tail");
@@ -2161,12 +2161,12 @@ static void test_wgsl_output_blocks() {
     const size_t numel = host_count(plan.stages[stage].value->shape);
     for (bool nests : {false, true}) {
       Linearizer scalar;
-      scalar.linearize(plan, nests);
+      scalar.linearize(plan, genType::WGSL, nests);
       auto blocked = plan;
       blocked.stages[stage].schedule = c.block.of(plan.stages[stage]);
       check(loop_nest(blocked.stages[stage]).lanes() == lanes, tag + "its lanes in the nest");
       Linearizer lin;
-      lin.linearize(blocked, nests);
+      lin.linearize(blocked, genType::WGSL, nests);
       validate_stages(lin, "k");
       size_t at = 0; // the stage's descriptor: empty stages have none
       for (size_t i = 0; i < stage; i++)
@@ -2211,11 +2211,104 @@ static void test_wgsl_output_blocks() {
   };
   for (const auto &[name, mutate] : mutations) {
     Linearizer bad;
-    bad.linearize(plan, true);
+    bad.linearize(plan, genType::C, true);
     validate_kernel(bad, "k");
     mutate(bad);
     expect_throw([&] { validate_kernel(bad, "k"); }, std::string("output block: verifier rejects ") + name);
   }
+}
+
+// One schedule, {Group, 1, 32} on a sum, lowers by backend: C keeps the 32
+// partials in accumulators of one iteration, so the linearizer unrolls the
+// sum across them. CUDA and WGSL keep one in each thread of a block, so the
+// stage is the scalar sum, whose step loop the descriptor names for the
+// renderer to deal among the threads.
+static void test_group_placement() {
+  auto ones = [](std::vector<int> shape) {
+    return array(shape, std::vector<float>(static_cast<size_t>(checked_numel(shape)), 1.0f));
+  };
+  ComputationGraph cg;
+  auto root = cg.lower(sum(ones({4, 100}), {1}));
+  auto planned = [&](const IOpPtr &node, genType backend, std::vector<Transform> transforms) {
+    auto plan = plan_stages(node, backend, ScheduleMode::Baseline);
+    check(plan.stages.size() == 1, "groups: the fixture is one stage");
+    plan.stages[0].schedule.transforms = std::move(transforms);
+    return plan;
+  };
+  auto count = [](const Linearizer &lin, Op op) {
+    const auto &stage = lin.stage_specs.at(0);
+    size_t n = 0;
+    for (size_t i = stage.instruction_begin; i < stage.instruction_end; i++)
+      n += lin.iops[i]->op == op;
+    return n;
+  };
+  auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
+  const std::vector<Transform> group{{TransformKind::Group, 1, 32}};
+
+  for (bool nests : {false, true}) {
+    Linearizer c;
+    c.linearize(planned(root, genType::C, group), genType::C, nests);
+    validate_stages(c, "k");
+    check(count(c, Op::DEFINE_ACC) == 32 && !c.stage_specs[0].reduction,
+          "groups: C keeps 32 accumulators, which no thread deals");
+  }
+  Linearizer scalar, cuda;
+  scalar.linearize(planned(root, genType::CUDA, {}), genType::CUDA);
+  cuda.linearize(planned(root, genType::CUDA, group), genType::CUDA);
+  validate_stages(cuda, "k");
+  check(cuda.pretty_print() == scalar.pretty_print(), "groups: a CUDA stage is the scalar reduction");
+  const auto &dealt = cuda.stage_specs[0].reduction;
+  check(dealt && dealt->loop && dealt->loop->op == Op::LOOP && bound(dealt->loop) == 100 &&
+            dealt->acc->op == Op::DEFINE_ACC && dealt->update->op == Op::ADD &&
+            count(cuda, Op::DEFINE_ACC) == 1 && cuda.stage_specs[0].loops.size() == 1 &&
+            cuda.stage_specs[0].loops[0] != dealt->loop,
+        "groups: the descriptor names the step loop, its accumulator and its update");
+
+  // With loop nests, a scalar sum over [4, 25] steps whose second factor
+  // changes every 25 steps runs two step loops; a stage that deals its steps
+  // keeps one.
+  auto grid = cg.lower(sum(ones({4, 4, 25}) * ones({4, 1}), {1, 2}));
+  Linearizer nested, wgsl;
+  nested.linearize(planned(grid, genType::WGSL, {}), genType::WGSL, true);
+  wgsl.linearize(planned(grid, genType::WGSL, {{TransformKind::Group, 1, 64}}), genType::WGSL, true);
+  check(count(nested, Op::LOOP) == 3 && !nested.stage_specs[0].reduction,
+        "groups: a scalar WGSL sum over two axes nests its steps");
+  check(count(wgsl, Op::LOOP) == 2 && wgsl.stage_specs[0].reduction &&
+            bound(wgsl.stage_specs[0].reduction->loop) == 100,
+        "groups: a grouped WGSL sum keeps one step loop");
+
+  // A min over one term is its accumulator's first value: no steps to deal.
+  Linearizer one, maxima, elementwise;
+  one.linearize(planned(cg.lower((min)(ones({4, 1}), {1})), genType::CUDA, {}), genType::CUDA);
+  check(one.stage_specs[0].reduction && !one.stage_specs[0].reduction->loop &&
+            !one.stage_specs[0].reduction->update,
+        "groups: a one-term min has an accumulator and no step loop");
+  maxima.linearize(planned(cg.lower((max)(ones({4, 100}), {1})), genType::CUDA, {}), genType::CUDA);
+  check(maxima.stage_specs[0].reduction && maxima.stage_specs[0].reduction->update->op == Op::MAXIMUM,
+        "groups: a max updates with MAXIMUM");
+  elementwise.linearize(planned(cg.lower(ones({4, 100}) * ones({4, 100})), genType::CUDA, {}),
+                        genType::CUDA);
+  check(!elementwise.stage_specs[0].reduction, "groups: an elementwise stage has no reduction");
+
+  // The groups a backend does not take are rejected before it lowers them.
+  expect_error<std::invalid_argument>(
+      [&] {
+        Linearizer l;
+        l.linearize(planned(root, genType::CUDA, {{TransformKind::Group, 1, 8}}), genType::CUDA);
+      },
+      "groups: 8 partials on CUDA");
+  expect_error<std::invalid_argument>(
+      [&] {
+        Linearizer l;
+        l.linearize(planned(root, genType::C, group), genType::ASM);
+      },
+      "groups: a group on assembly");
+  expect_error<std::invalid_argument>(
+      [&] {
+        Linearizer l;
+        l.linearize(planned(cg.lower((max)(ones({4, 100}), {1})), genType::C, group), genType::C);
+      },
+      "groups: partial maxima on C");
 }
 
 // A CPU scatter stage (#41) runs one iteration per slice before the scatter
@@ -2240,9 +2333,9 @@ static void test_cpu_scatter() {
   auto per_element = plan;
   per_element.stages[0].schedule = {};
   Linearizer scalar;
-  scalar.linearize(per_element, true);
+  scalar.linearize(per_element, genType::C, true);
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::C, true);
   const auto &stage = lin.stage_specs.at(0);
   check(stage.loops.size() == 1 && stage.iterations == 3 && stage.output_numel == 30 &&
             stage.read_buffers == std::vector<size_t>{0, 1, 2},
@@ -2274,12 +2367,12 @@ static void test_cpu_scatter() {
   };
   for (const auto &[name, mutate] : mutations) {
     Linearizer bad;
-    bad.linearize(plan, true);
+    bad.linearize(plan, genType::C, true);
     mutate(bad);
     expect_throw([&] { validate_kernel(bad, "k"); }, std::string("cpu scatter: verifier rejects ") + name);
   }
   Linearizer two_loops;
-  two_loops.linearize(plan, true);
+  two_loops.linearize(plan, genType::C, true);
   auto &copy_nest = two_loops.stage_specs[0];
   copy_nest.loops.push_back(find_op(two_loops, Op::LOOP, 1));
   copy_nest.iterations = 30;
@@ -2298,8 +2391,8 @@ static void test_cpu_scatter() {
   auto rows_plan = cuda_per_element;
   rows_plan.stages[0].schedule = {ScheduleKind::CudaScatter};
   Linearizer rows, cuda_scalar;
-  rows.linearize(rows_plan);
-  cuda_scalar.linearize(cuda_per_element);
+  rows.linearize(rows_plan, genType::CUDA);
+  cuda_scalar.linearize(cuda_per_element, genType::CUDA);
   check(rows.pretty_print() == cuda_scalar.pretty_print(),
         "cuda scatter: the stage's IR is the per-element program");
   auto cuda = generate(out, options_for(genType::CUDA, "k"));
@@ -2363,7 +2456,7 @@ static void test_cpu_schedules() {
         for (auto &stage : scalar.plan.stages) stage.schedule = {};
         render_test_plan(scalar);
         Linearizer lin;
-        lin.linearize(scalar.plan, true);
+        lin.linearize(scalar.plan, backend, true);
         auto legacy = backend == genType::C ? CodegenC().generate(lin, "blk")
                                             : CodegenLLVM().generate(lin, "blk");
         check(scalar.source == legacy, tag + ": scalar plan keeps legacy source");
@@ -2377,7 +2470,7 @@ static void test_cpu_schedules() {
           const auto want = interpret(lin, expected.values.size());
           for (bool nests : {false, true}) {
             Linearizer semantic;
-            semantic.linearize(k.plan, nests);
+            semantic.linearize(k.plan, backend, nests);
             const auto got = interpret(semantic, expected.values.size());
             const std::string stag = tag + (nests ? "/scatter" : "/scatter/flat");
             for (size_t i = 0; i < got.size(); i++) {
@@ -2412,7 +2505,7 @@ static void test_cpu_schedules() {
           if (backend == genType::LLVM)
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
           Linearizer semantic;
-          semantic.linearize(forced.plan);
+          semantic.linearize(forced.plan, backend);
           auto got = interpret(semantic, expected.values.size());
           for (size_t i = 0; i < got.size(); i++)
             check(host_matches(got[i], expected.values[i], c.tolerance()),
@@ -2440,7 +2533,7 @@ static void test_cpu_schedules() {
             check(strict_llvm_arithmetic(forced.source), wtag + ": flagged LLVM float operation");
           for (bool nests : {false, true}) {
             Linearizer semantic;
-            semantic.linearize(forced.plan, nests);
+            semantic.linearize(forced.plan, backend, nests);
             auto got = interpret(semantic, expected.values.size());
             for (size_t i = 0; i < got.size(); i++)
               check(host_matches(got[i], expected.values[i], c.tolerance()),
@@ -2812,6 +2905,7 @@ int main(int argc, char **argv) {
       {"output_lanes", test_output_lanes},
       {"unroll_tail", test_unroll_tail},
       {"wgsl_output_blocks", test_wgsl_output_blocks},
+      {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},

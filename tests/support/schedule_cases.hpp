@@ -674,14 +674,13 @@ inline std::vector<LaneCase> lane_cases() {
 // An output block: width neighbors of the flat output side by side, written
 // out rather than built by unroll_flat so tests compare two answers.
 inline StageSchedule cpu_block_schedule(int width) {
-  return {ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, width}}};
+  return {ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Unroll, 0, width}}};
 }
 inline bool is_cpu_block(const StageSchedule &s, int width = 0) {
   return s.kind == ScheduleKind::Scalar && s.transforms.size() == 1 &&
          s.transforms[0].kind == TransformKind::Unroll && s.transforms[0].axis == 0 &&
          (width ? s.transforms[0].amount == width : s.transforms[0].amount >= 2) &&
-         !s.tile_m && !s.tile_n && !s.tile_k && !s.output_block && !s.reduction_chunk &&
-         !s.reduction_blocks;
+         !s.tile_m && !s.tile_n && !s.tile_k && !s.output_block && !s.reduction_chunk;
 }
 // A schedule to try on any stage: a handwritten kernel's, which is the same
 // for every stage, or lanes along one or two output axes, whose
@@ -888,7 +887,7 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
   const auto &axes = c->reduction.axes;
   bool adjacent = reduction && axes.back() - axes.front() + 1 == static_cast<int>(axes.size());
   // Trees, staged4096 and lanes evaluate a fused producer per term; the others read a buffer.
-  if (plan && reduction && s.kind != ScheduleKind::CudaTreeReduction && !staged && !lanes &&
+  if (plan && reduction && !groups_steps(s) && !staged && !lanes &&
       c->src[0]->op != Op::CONST &&
       std::none_of(plan->buffer_specs.begin(), plan->buffer_specs.end(),
                    [&](const auto &buffer) { return buffer.source == c->src[0]; }))
@@ -907,9 +906,9 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
   }
   // Tree lanes stride the scalar reduction loop, so any layout qualifies; a split keeps its
   // partials in module memory bounded at 65536 slots.
-  if (s.kind == ScheduleKind::CudaTreeReduction)
+  if (groups_steps(s))
     return backend == genType::CUDA && reduction &&
-           checked_numel(c->shape) <= 65536 / std::max(1, s.reduction_blocks);
+           checked_numel(c->shape) <= 65536 / cuda_tree(s)->blocks;
   if (s.kind != ScheduleKind::CudaReduction || backend != genType::CUDA || !reduction) return false;
   int inner = 1;
   for (size_t d = static_cast<size_t>(axes.back()) + 1; d < in.size(); ++d) inner *= in[d];
@@ -993,9 +992,12 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   auto kind = c->reduction.kind;
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   const bool sum = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
-  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0, 0, 0, 0, 0,
+  if (stage.schedule == StageSchedule{ScheduleKind::Scalar, 0, 0, 0, 0, 0,
                                       {{TransformKind::Group, 1, cpu_split_sum_lanes}}})
     return cpu && sum;
+  // A CUDA tree: exact for min and max, reassociating for the sums Fast gives it.
+  if (backend == genType::CUDA && groups_steps(stage.schedule))
+    return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
   // Automatic lanes are 4 or 8 along one output axis.
   if (!stage.schedule.transforms.empty()) {
     for (int width : {4, 8})
@@ -1007,8 +1009,6 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
   }
   if (backend != genType::CUDA)
     return false;
-  if (stage.schedule.kind == ScheduleKind::CudaTreeReduction)
-    return kind == ReduceKind::Min || kind == ReduceKind::Max || mode == ScheduleMode::Fast;
   const bool one = checked_numel(stage.value->shape) == 1;
   return stage.schedule.kind == ScheduleKind::CudaReduction && mode == ScheduleMode::Default &&
          (kind == ReduceKind::Sum || kind == ReduceKind::Mean) &&
@@ -1019,7 +1019,7 @@ inline bool automatic_reduction_allowed(const StagePlan &stage, genType backend,
 inline void scalar_reductions(GeneratedKernel &generated) {
   bool changed = false;
   for (auto &stage : generated.plan.stages)
-    if (stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
+    if (groups_steps(stage.schedule) ||
         stage.schedule.kind == ScheduleKind::CudaReduction) {
       stage.schedule = {};
       changed = true;

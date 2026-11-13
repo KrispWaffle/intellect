@@ -389,7 +389,7 @@ static void automatic_reduction_case(const NumericCase &c, bool reuse, bool scal
         c.name + " reduction output shape");
   check(stage.schedule.kind == kind && launch.schedule.kind == kind &&
         launch.schedule.output_block == (scalar32 ? 32 : 0) &&
-        launch.schedule.reduction_chunk == 0 && launch.schedule.reduction_blocks == 0,
+        launch.schedule.reduction_chunk == 0 && launch.schedule.transforms.empty(),
         c.name + " Default strict schedule");
   check(launch.block_x == threads && launch.shared_bytes == 0 &&
         launch.grid_x == (expected.values.size() + threads - 1) / threads,
@@ -712,7 +712,7 @@ static const StageSchedule tree_configs[] = {
   tree_reduction_schedule(32), tree_reduction_schedule(64), tree_reduction_schedule(1024),
   tree_reduction_schedule(128, 4), tree_reduction_schedule(1024, 32)};
 static std::string tree_label(const StageSchedule &s) {
-  return "tree " + std::to_string(s.reduction_chunk) + "x" + std::to_string(s.reduction_blocks);
+  return "tree " + std::to_string(cuda_tree(s)->threads) + "x" + std::to_string(cuda_tree(s)->blocks);
 }
 // Forces s on legal reductions, or only on min/max, whose trees must stay exact.
 static size_t force_tree(GeneratedKernel &generated, const StageSchedule &s, bool exact_only) {
@@ -802,6 +802,41 @@ static void automatic_output_blocks(bool reuse) {
     equal_bits(kernel.run(), std::vector<float>(4 * 128 * 128, fill), name);
   }
 }
+// A tree sum's rounding is its groups': each thread adds its partial's terms from +0, and the
+// partials fold within each warp, then across a block's warps, then across blocks. Rows of
+// 3000 terms leave the 1024-lane trees partials with no term and the split ones whole blocks.
+// A kernel keeps its device output between calls, so each call reads the other of two input
+// sets than the call before it: one that launched nothing would return the other set's sums.
+static void tree_sum_order(bool reuse) {
+  HostRandom rng(193);
+  const HostTensor hosts[2] = {host_random(rng, {5, 3000}), host_random(rng, {5, 3000})};
+  const std::shared_ptr<const Tensor> sets[2] = {std::make_shared<Tensor>(hosts[0].shape, hosts[0].values),
+                                                 std::make_shared<Tensor>(hosts[1].shape, hosts[1].values)};
+  auto x = std::make_shared<Tensor>(hosts[0].shape, hosts[0].values);
+  for (const auto &s : tree_configs)
+    for (bool mean_of : {false, true}) {
+      auto generated = generate(mean_of ? mean(x, {1}) : sum(x, {1}), scalar_cuda);
+      check(force_tree(generated, s, false) == 1, tree_label(s) + " sum order fixture");
+      std::vector<size_t> groups;
+      for (const Transform &t : s.transforms) groups.push_back(static_cast<size_t>(t.amount));
+      std::vector<float> expected[2];
+      for (int set : {0, 1})
+        for (size_t row = 0; row < 5; ++row) {
+          const auto first = hosts[set].values.begin() + row * 3000;
+          const float total = host_group_sum(std::vector<float>(first, first + 3000), groups);
+          expected[set].push_back(mean_of ? total / 3000.0f : total);
+        }
+      check(expected[0] != expected[1], tree_label(s) + " sum order sets differ");
+      const size_t argument = generated.bindings.at(0).argument_index;
+      check(generated.bindings.at(0).role == BufferRole::Input, tree_label(s) + " sum order input binding");
+      auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+      for (int call = 0; call < 3; ++call) {
+        kernel.bind_input(argument, sets[call % 2]);
+        equal_bits(kernel.run(), expected[call % 2],
+                   tree_label(s) + (mean_of ? " mean" : " sum") + " order call " + std::to_string(call));
+      }
+    }
+}
 // Min/max trees on the corpus and the special rows (NaN at chunk edges, signed-zero ties won by
 // the last value) must equal the sequential reference bit for bit, call after call.
 static size_t tree_exact(bool reuse) {
@@ -854,7 +889,7 @@ static size_t tree_sums(bool reuse) {
     GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
     auto automatic = generate(reduce(x, c.kind, c.axes, c.keepdims), fast);
     check(automatic.launches.size() == 1, std::string(c.name) + " one launch");
-    check((automatic.launches[0].schedule.kind == ScheduleKind::CudaTreeReduction) == c.tree,
+    check((groups_steps(automatic.launches[0].schedule)) == c.tree,
           std::string(c.name) + " Fast tree policy");
     std::vector<std::pair<std::string, GeneratedKernel>> variants{{"automatic", automatic}};
     for (const auto &s : tree_configs) {
@@ -876,7 +911,8 @@ static size_t tree_sums(bool reuse) {
   auto x = std::make_shared<Tensor>(values.shape, values.values);
   GenerateOptions fast{genType::CUDA}; fast.schedule = ScheduleMode::Fast;
   auto kernel = CudaJitKernel::compile(sum(x), fast, shared_options(true));
-  check(kernel.generated().plan.stages[0].schedule.reduction_blocks > 1, "rounded full sum splits");
+  check(cuda_tree(kernel.generated().plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
+        "rounded full sum splits");
   auto first = kernel.run();
   double exact = 0, magnitude = 0;
   for (float v : values.values) { exact += v; magnitude += std::fabs(v); }
@@ -960,7 +996,7 @@ static void tree_epilogues(bool reuse) {
   check(generated.plan.stages.size() == 1 && generated.launches.size() == 1 &&
         generated.plan.stages[0].compute->op == Op::REDUCE &&
         generated.plan.stages[0].value->op == Op::LOG &&
-        generated.plan.stages[0].schedule.reduction_blocks > 1,
+        cuda_tree(generated.plan.stages[0].schedule).value_or(CudaTree{}).blocks > 1,
         "split reduction and row log share one launch");
   auto kernel = CudaJitKernel::compile(std::move(generated), runtime);
   auto first = kernel.run();
@@ -986,12 +1022,12 @@ static void tree_metadata() {
   size_t split_at = 0, warp_at = 0;
   for (size_t i = 0; i < generated.launches.size(); ++i) {
     const auto &s = generated.launches[i].schedule;
-    if (s.kind != ScheduleKind::CudaTreeReduction) continue;
-    if (s.reduction_blocks > 1 && !split) { split = &s; split_at = i; }
-    if (s.reduction_chunk == 32 && generated.launches[i].output_numel == 40) { warp = &s; warp_at = i; }
+    if (!groups_steps(s)) continue;
+    if (cuda_tree(s)->blocks > 1 && !split) { split = &s; split_at = i; }
+    if (cuda_tree(s)->threads == 32 && generated.launches[i].output_numel == 40) { warp = &s; warp_at = i; }
   }
   check(split && warp, "tree metadata fixture has a split and a one-warp launch");
-  check(generated.launches[split_at].grid_x == static_cast<unsigned>(split->reduction_blocks) &&
+  check(generated.launches[split_at].grid_x == static_cast<unsigned>(cuda_tree(*split)->blocks) &&
         generated.launches[split_at].block_x == 1024 && generated.launches[warp_at].block_x == 256 &&
         generated.launches[warp_at].grid_x == 5 && !generated.launches[warp_at].shared_bytes,
         "tree launch geometry");
@@ -1011,20 +1047,22 @@ static void tree_metadata() {
     {"missing tree plan", [](auto &g) { g.plan = {}; }},
     {"split grid +1", [s](auto &g) { ++g.launches[s].grid_x; }},
     {"split grid without split", [s](auto &g) { g.launches[s].grid_x = 1; }},
-    {"split launch blocks", [s](auto &g) { g.launches[s].schedule.reduction_blocks /= 2; }},
+    {"split launch blocks", [s](auto &g) { g.launches[s].schedule.transforms.at(2).amount /= 2; }},
     {"split launch blocks 64", [s](auto &g) {
-       g.launches[s].schedule.reduction_blocks = 64; g.launches[s].grid_x = 64; }},
+       g.launches[s].schedule.transforms.at(2).amount = 64; g.launches[s].grid_x = 64; }},
     {"split block 512", [s](auto &g) { g.launches[s].block_x = 512; }},
     {"split shared bytes", [s](auto &g) { g.launches[s].shared_bytes = 4; }},
-    {"warp lanes 64", [w](auto &g) { g.launches[w].schedule.reduction_chunk = 64; }},
+    {"warp lanes 64", [w](auto &g) { g.launches[w].schedule.transforms.at(0).amount = 64; }},
+    {"warp chunk field", [w](auto &g) { g.launches[w].schedule.reduction_chunk = 32; }},
     {"warp output block 1", [w](auto &g) { g.launches[w].schedule.output_block = 1; }},
-    {"warp split 2", [w](auto &g) { g.launches[w].schedule.reduction_blocks = 2; }},
+    {"warp of 2 warps", [w](auto &g) {
+       g.launches[w].schedule.transforms.push_back({TransformKind::Group, 1, 2}); }},
     {"warp grid -1", [w](auto &g) { --g.launches[w].grid_x; }},
     {"warp block 32", [w](auto &g) { g.launches[w].block_x = 32; }},
     {"warp kind scalar", [w](auto &g) { g.launches[w].schedule = {}; }},
-    {"scalar split", [](auto &g) {
+    {"scalar launch with a group", [](auto &g) {
        for (auto &l : g.launches)
-         if (l.schedule.kind == ScheduleKind::Scalar) { l.schedule.reduction_blocks = 1; return; }
+         if (l.schedule == StageSchedule{}) { l.schedule.transforms = {{TransformKind::Group, 1, 32}}; return; }
        throw std::runtime_error("tree metadata fixture has no scalar launch"); }},
   };
   for (const auto &[name, mutate] : mutations) {
@@ -1548,7 +1586,7 @@ int main(int argc,char **argv) {
         for (const auto &stage : generated.plan.stages) {
           if (stage.schedule.kind == ScheduleKind::CudaReduction && stage.schedule.output_block == 1)
             automatic_staged.insert(c.numeric.name);
-          if (stage.schedule.kind != ScheduleKind::CudaTreeReduction) continue;
+          if (!groups_steps(stage.schedule)) continue;
           auto kind = stage.compute->reduction.kind;
           check(kind == ReduceKind::Min || kind == ReduceKind::Max,
                 c.numeric.name + " Default tree only for min/max");
@@ -1571,6 +1609,7 @@ int main(int argc,char **argv) {
                                                 " stages of the corpus, expected " +
                                                 std::to_string(expected_laned_stages));
       automatic_output_blocks(reuse);
+      tree_sum_order(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }

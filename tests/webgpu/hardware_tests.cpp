@@ -329,7 +329,8 @@ static void trig_range() {
 
 // Workgroup tree reductions: rows not a multiple of the workgroup, NaN and
 // -inf in min/max, fused prologues and epilogues, and several axes. Sums
-// reassociate, so they must land within float32 rounding of the exact sum.
+// reassociate, so they must land within float32 rounding of the exact sum,
+// and a sum of stored terms must have the bits of its group's fold order.
 static void tree_reductions() {
   HostRandom rng(7);
   using K = ReduceKind;
@@ -361,7 +362,7 @@ static void tree_reductions() {
       options.graph->schedule = ScheduleMode::Default;
       auto kernel = Kernel::compile(out, options);
       const std::string name = std::string(c.name) + (variant ? " with prologue and epilogue" : "");
-      check(kernel.generated().launches.at(0).schedule.kind == ScheduleKind::WgslTreeReduction,
+      check(groups_steps(kernel.generated().launches.at(0).schedule),
             name + " uses a tree");
       auto squared = host;
       if (variant) for (float &v : squared.values) v = v * v;
@@ -382,6 +383,17 @@ static void tree_reductions() {
         else if (c.kind == K::Max || c.kind == K::Min)
           check(variant ? std::fabs(got[i] - w) <= 4e-7 * std::fabs(w) : got[i] == static_cast<float>(w), at);
         else check(std::fabs(got[i] - w) <= 1e-6 * terms * bound.values[i] + 1e-6, at);
+      }
+      // A mean's division may round by an ulp on a GPU, so only sums pin the order.
+      if (variant || c.kind != K::Sum) continue;
+      // Every case reduces trailing axes, so an output's terms are one run.
+      const size_t count = host.values.size() / got.size();
+      const auto partials = static_cast<size_t>(kernel.generated().launches.at(0).schedule.transforms.at(0).amount);
+      for (size_t i = 0; i < got.size(); ++i) {
+        const std::vector<float> run(host.values.begin() + i * count, host.values.begin() + (i + 1) * count);
+        const float folded = host_group_sum(run, {partials});
+        check(std::memcmp(&got[i], &folded, sizeof(float)) == 0,
+              name + " output " + std::to_string(i) + " adds in its group's order");
       }
     }
   }

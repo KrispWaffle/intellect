@@ -60,13 +60,15 @@ void apply(LoopNest &nest, const Transform &t) {
     return;
   }
   case TransformKind::Group:
-    if (axis.kind != AxisKind::Reduce || nest.partials() != 1)
-      reject("needs the reduce axis of a nest with no group axis");
-    if (t.amount < 2 || t.amount > max_partial_sums || (t.amount & (t.amount - 1)))
-      reject("needs a power of two from 2 to " + std::to_string(max_partial_sums) +
-             " partial sums");
-    *at = {AxisKind::Reduce, t.amount, nest.steps / t.amount + (nest.steps % t.amount != 0)};
-    nest.axes.insert(at + 1, {AxisKind::Group, 1, t.amount});
+    if (axis.kind != AxisKind::Reduce)
+      reject("needs the reduce axis");
+    if (nest.groups().size() == static_cast<size_t>(max_group_axes))
+      reject("the nest has " + std::to_string(max_group_axes) + " group axes already");
+    if (t.amount < 2 || t.amount > max_group || (t.amount & (t.amount - 1)))
+      reject("needs a power of two from 2 to " + std::to_string(max_group) + " partials");
+    *at = {AxisKind::Reduce, axis.stride * t.amount,
+           axis.extent / t.amount + (axis.extent % t.amount != 0)};
+    nest.axes.insert(at + 1, {AxisKind::Group, axis.stride, t.amount});
     return;
   }
   reject("unknown loop transformation");
@@ -82,10 +84,19 @@ int LoopNest::lanes() const {
 }
 
 int LoopNest::partials() const {
+  int count = 1;
   for (const Axis &axis : axes)
     if (axis.kind == AxisKind::Group)
-      return axis.extent;
-  return 1;
+      count *= axis.extent;
+  return count;
+}
+
+std::vector<int> LoopNest::groups() const {
+  std::vector<int> extents;
+  for (const Axis &axis : axes)
+    if (axis.kind == AxisKind::Group)
+      extents.push_back(axis.extent);
+  return extents;
 }
 
 LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms) {

@@ -440,22 +440,30 @@ size_t scratch_bytes(const GeneratedKernel &g) {
 }
 bool launched(const StagePlan &s) { return checked_numel(s.value->shape) > 0; }
 bool fused(const StagePlan &s) { return s.compute && s.compute != s.value; }
-bool same(const StageSchedule &a, const StageSchedule &b) {
-  return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n && a.tile_k == b.tile_k &&
-         a.output_block == b.output_block && a.reduction_chunk == b.reduction_chunk &&
-         a.reduction_blocks == b.reduction_blocks;
+// How the report names a schedule. Its schema calls a reduction whose nest
+// has Group axes, a tree on CUDA, "cuda_tree_reduction" and gives the tree in
+// the reduction fields: outputs per block, threads per output and blocks per
+// output.
+struct ReportedSchedule {
+  std::string name;
+  int output_block, reduction_chunk, reduction_blocks;
+};
+ReportedSchedule reported(const StageSchedule &s) {
+  if (const auto tree = cuda_tree(s))
+    return {"cuda_tree_reduction", tree->outputs_per_block(), tree->threads, tree->blocks};
+  return {schedule_name(s.kind), s.output_block, s.reduction_chunk, 0};
 }
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
   for (const auto &s : plan.stages) {
-    result += (result.empty() ? "" : ";") + schedule_name(s.schedule.kind);
+    const ReportedSchedule r = reported(s.schedule);
+    result += (result.empty() ? "" : ";") + r.name;
     if (s.schedule.kind == ScheduleKind::CudaReduction)
       result += std::to_string(s.schedule.output_block) + "x" +
                 std::to_string(s.schedule.reduction_chunk);
-    else if (s.schedule.kind == ScheduleKind::CudaTreeReduction)
-      result += std::to_string(s.schedule.output_block) + "x" +
-                std::to_string(s.schedule.reduction_chunk) + "x" +
-                std::to_string(s.schedule.reduction_blocks);
+    else if (groups_steps(s.schedule))
+      result += std::to_string(r.output_block) + "x" + std::to_string(r.reduction_chunk) + "x" +
+                std::to_string(r.reduction_blocks);
     else if (is_row_kind(s.schedule.kind))
       result += std::to_string(s.schedule.reduction_chunk);
     else if (s.schedule.kind != ScheduleKind::Scalar)
@@ -541,7 +549,7 @@ public:
                             : reduction_size(r->src[0]->shape, r->reduction.axes) == 0 ? "empty reduction"
                             : chunk && !suffix_reduction(*r) ? "not a contiguous suffix reduction" : nullptr;
       if (illegal) {
-        if (chunk && stage.schedule.kind == ScheduleKind::CudaTreeReduction) {
+        if (chunk && groups_steps(stage.schedule)) {
           stage.reason += "; " + policy + " not legal: " + illegal;
         } else {
           stage.schedule = {};
@@ -575,12 +583,15 @@ void launched_stages(Variant &v, const std::string &name) {
     if (next == g.launches.size()) throw std::runtime_error(name + ": missing stage launch");
     const auto &l = g.launches[next++];
     if (l.destination_buffer != stage.destination_buffer || l.read_buffers != stage.read_buffers ||
-        !same(l.schedule, stage.schedule))
+        l.schedule != stage.schedule)
       throw std::runtime_error(name + ": launch differs from its stage schedule");
     const auto &s = stage.schedule;
     const uint64_t n = l.output_numel;
-    if (s.kind == ScheduleKind::Scalar &&
-        (l.block_x != 256 || l.grid_x != (n + 255) / 256 || l.shared_bytes))
+    // One thread per iteration of the stage's nest, an output per lane.
+    if (s.kind == ScheduleKind::Scalar && !groups_steps(s) &&
+        (l.block_x != 256 ||
+         l.grid_x != (n / static_cast<uint64_t>(loop_nest(stage).lanes()) + 255) / 256 ||
+         l.shared_bytes))
       throw std::runtime_error(name + ": scalar launch geometry is not canonical");
     if (s.kind == ScheduleKind::CudaReduction) {
       // Written out rather than read from the planner's table, so a wrong table
@@ -594,9 +605,10 @@ void launched_stages(Variant &v, const std::string &name) {
           l.grid_x != (n + row->block - 1) / row->block || l.lhs_buffer || l.rhs_buffer)
         throw std::runtime_error(name + ": reduction launch geometry is not canonical");
     }
-    if (s.kind == ScheduleKind::CudaTreeReduction &&
-        (l.block_x != uint64_t(s.output_block) * s.reduction_chunk ||
-         l.grid_x != (n + s.output_block - 1) / s.output_block * s.reduction_blocks ||
+    const ReportedSchedule tree = reported(s);
+    if (groups_steps(s) &&
+        (l.block_x != uint64_t(tree.output_block) * tree.reduction_chunk ||
+         l.grid_x != (n + tree.output_block - 1) / tree.output_block * tree.reduction_blocks ||
          l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": tree reduction launch geometry is not canonical");
     // One block per row; a row stage writes full rows or one value per row.
@@ -684,7 +696,7 @@ void schedule_self_test(std::string_view inject) {
       if (automatic.g.launches.size() != 1 || fallback.g.launches.size() != 1)
         throw std::runtime_error("schedule self-test: " + c.name + " min/max fallback launch count");
       const auto &tree = automatic.g.launches[0], &actual = fallback.g.launches[0];
-      if (tree.schedule.kind != ScheduleKind::CudaTreeReduction || !same(actual.schedule, tree.schedule) ||
+      if (!groups_steps(tree.schedule) || actual.schedule != tree.schedule ||
           actual.block_x != tree.block_x || actual.grid_x != tree.grid_x ||
           actual.shared_bytes != tree.shared_bytes || fallback.g.source != automatic.g.source ||
           fallback.forced || fallback.reduced ||
@@ -849,10 +861,11 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
           << ",\"prologue\":" << (ReductionPolicy::prologue(g.plan, s) ? "true" : "false")
           << ",\"input_shape\":" << shape_text(m->src[0]->shape)
           << ",\"axes\":" << shape_text(m->reduction.axes);
-    out << ",\"schedule\":" << json_string(schedule_name(s.schedule.kind))
-        << ",\"tile\":" << tile_text(s.schedule) << ",\"output_block\":" << s.schedule.output_block
-        << ",\"reduction_chunk\":" << s.schedule.reduction_chunk
-        << ",\"reduction_blocks\":" << s.schedule.reduction_blocks << ",\"reads\":" << index_text(s.read_buffers)
+    const ReportedSchedule schedule = reported(s.schedule);
+    out << ",\"schedule\":" << json_string(schedule.name)
+        << ",\"tile\":" << tile_text(s.schedule) << ",\"output_block\":" << schedule.output_block
+        << ",\"reduction_chunk\":" << schedule.reduction_chunk
+        << ",\"reduction_blocks\":" << schedule.reduction_blocks << ",\"reads\":" << index_text(s.read_buffers)
         << ",\"launched\":" << (launched(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
@@ -863,10 +876,10 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
         << ",\"grid_x\":" << l.grid_x << ",\"block_x\":" << l.block_x
         << ",\"output_numel\":" << l.output_numel << ",\"destination\":" << l.destination_buffer
         << ",\"reads\":" << index_text(l.read_buffers)
-        << ",\"schedule\":" << json_string(schedule_name(l.schedule.kind))
-        << ",\"tile\":" << tile_text(l.schedule) << ",\"output_block\":" << l.schedule.output_block
-        << ",\"reduction_chunk\":" << l.schedule.reduction_chunk
-        << ",\"reduction_blocks\":" << l.schedule.reduction_blocks << ",\"lhs\":" << l.lhs_buffer
+        << ",\"schedule\":" << json_string(reported(l.schedule).name)
+        << ",\"tile\":" << tile_text(l.schedule) << ",\"output_block\":" << reported(l.schedule).output_block
+        << ",\"reduction_chunk\":" << reported(l.schedule).reduction_chunk
+        << ",\"reduction_blocks\":" << reported(l.schedule).reduction_blocks << ",\"lhs\":" << l.lhs_buffer
         << ",\"rhs\":" << l.rhs_buffer << ",\"shared_bytes\":" << l.shared_bytes << '}';
   }
   out << "]}";

@@ -202,7 +202,7 @@ kind:
 | `Loop` | output positions, one iteration each: CPU loops, or one CUDA thread or WebGPU invocation each |
 | `Unroll` | output positions side by side in one iteration (lanes), each in its own accumulator, which adds its terms in the scalar order |
 | `Reduce` | steps in order, each output in one accumulator |
-| `Group` | steps dealt across partial sums: step `r` adds into partial `r % extent`, and the partials fold after the loop |
+| `Group` | steps dealt across partials, which fold after the loop; see [groups](#groups) |
 
 A stage starts with one `Loop` axis over its whole output and, with a matmul
 or reduction, one `Reduce` axis over its steps. `StageSchedule::transforms`
@@ -214,11 +214,12 @@ axes an earlier one added:
 |---|---|
 | `{TransformKind::Split, axis, n}` | Cuts a `Loop` axis in two: an inner axis of `n` positions and an outer one of the rest. On its own it changes nothing the stage computes; it gives a later transformation its axis. `n` divides the axis and is less than it. |
 | `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. Applied to the untransformed axis over the whole output, as in `{Unroll, 0, n}` alone, `n` need not divide: the stage then runs whole groups of `n` lanes and one last iteration, its tail, with a lane for each output left over. |
-| `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partial sums, a power of two from 2 to 64. |
+| `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partials, a power of two from 2 to 1024. Applied again, it deals those groups in turn, up to three times; each [backend](#groups) takes its own sizes. |
 
-These are the schedules the linearizer lowers from the nest, so the renderers
-need nothing new for them: a GPU renderer only maps the nest's loops to the
-digits of its thread or invocation index. One schedule can hold several:
+The linearizer lowers lanes, splits and a CPU's groups from the nest, so the
+renderers need nothing new for them: a GPU renderer only maps the nest's loops
+to the digits of its thread or invocation index, and deals a grouped
+reduction's steps among the threads of a block. One schedule can hold several:
 `{Split, 0, 64}, {Unroll, 0, 8}, {Unroll, 2, 4}` on a `[N, 8, 64]` output is 8
 lanes along its second axis by 4 along its third. Three helpers write the
 common cases:
@@ -227,7 +228,9 @@ common cases:
   [output block](#explicit-cpu-output-blocks) of neighbors of the flat output.
 - `unroll_axis(stage, axis, lanes)` returns the stage's schedule plus the
   transformations for `lanes` neighbors along output axis `axis`.
-- `group_sum(stage, partials = 8)` returns it plus the `Group` of its sum.
+- `group_sum(stage, partials = 8)` returns it plus one `Group` of its
+  reduction, and `tree_reduction_schedule(threads, blocks)` the groups of a
+  [CUDA tree](#cuda-tree-reductions).
 
 ```cpp
 auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
@@ -240,27 +243,52 @@ auto code = generate_c(generated.plan, generated.kernel_name);
 `validate_plan` rejects a transformation its nest does not allow, and:
 
 - any transformation on assembly, or on a stage whose schedule is one
-  of the handwritten kinds (the CUDA kinds, `WgslTreeReduction` and
-  `CpuScatter`); C, LLVM, CUDA and WebGPU lower them on `Scalar` stages;
-- lanes or partial sums on a stage without a matmul or reduction, or with an
+  of the handwritten kinds (the CUDA kinds and `CpuScatter`); C, LLVM, CUDA
+  and WebGPU lower them on `Scalar` stages;
+- lanes or partials on a stage without a matmul or reduction, or with an
   empty output or domain;
-- partial sums on CUDA or WebGPU, on a matmul, min or max, or together with
-  lanes;
+- partials on a matmul or together with lanes, and groups of other sizes than
+  the [backend takes](#groups);
 - a tail on CUDA or WebGPU, where every thread or invocation runs the same
   iteration.
 
 Lanes never change a result: each output still adds its own terms in the scalar
-order. A `Group` adds a sum's terms in another order, as CUDA and WebGPU tree
-sums and `Fast` row groups do, and `reassociates(stage)` is true for exactly
-these schedules. That is the one rule on sum order:
+order. A `Group` adds a sum's or mean's terms in another order, as `Fast` row
+groups do, and `reassociates(stage)` is true for exactly these schedules; a
+grouped min or max keeps the scalar result. That is the one rule on sum order:
 `validate_plan(plan, backend, SumOrder::Strict)` rejects a plan with such a
 stage, and `plan_stages` validates its plan under `sum_order(mode, backend)`.
 The default, `SumOrder::Reordered`, lets an explicit plan reorder any sum.
 
 `ScheduleKind` names the kernels that are still written by hand, in a renderer
-or the linearizer: the CUDA tiles, reduction layouts, trees, row groups and
-scatters, CPU scatters, and WebGPU tree reductions. A stage of one of those
-kinds takes no transformations.
+or the linearizer: the CUDA tiles, reduction layouts, row groups and scatters,
+and CPU scatters. A stage of one of those kinds takes no transformations.
+
+### Groups
+
+A `Group` deals a reduction's steps across partials. With P the product of the
+nest's `Group` extents, step `r` of a sum adds into partial `r % P`, each from
++0 in ascending `r`. The partials then fold along one `Group` axis after
+another, the innermost first: along an axis of `n` partials, partial
+`j + half` adds into partial `j` for `half` = `n / 2`, `n / 4`, ..., 1. One
+group of 8 gives `((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))`. So the
+recipe fixes a sum's rounding, on every backend that takes it, and a min or
+max folds to the result of the scalar loop.
+
+Where the partials live is the backend's choice, and decides the groups it
+takes:
+
+| Backend | Partials | Groups it takes | Reductions |
+|---|---|---|---|
+| C, LLVM | accumulators of one iteration, each a copy of the stage's body | one of 2 to 64: a [split sum](#cpu-split-sums) | sum, mean |
+| WebGPU | the invocations of one workgroup, folded through workgroup memory | one of 64, 128 or 256 | sum, mean, min, max |
+| CUDA | threads: a [tree](#cuda-tree-reductions) | 32, the lanes of a warp, folded with shuffles; then 2 to 32 of those, a block's warps, folded through shared memory; then 2 to 32 of those, blocks, folded by the last to finish | sum, mean, min, max |
+
+`group(1,32)+group(1,8)` is therefore a CUDA tree of 256 threads per output,
+and `group(1,128)` a WebGPU workgroup of 128. Each GPU thread runs the scalar
+reduction over its own steps: the linearizer emits that loop once and names it
+in the stage's descriptor (`StageDescriptor::reduction`), and the renderer
+starts each thread at its partial's first step and strides by P.
 
 ## Matmul epilogues
 
@@ -1697,17 +1725,18 @@ constant lowering. An empty min/max reduction domain remains an error.
 
 ## CUDA tree reductions
 
-`ScheduleKind::CudaTreeReduction` spreads each output's terms over 32 to 1024
-lanes, folds them with warp shuffles, and can split a wide output across up to
-32 blocks. The [CUDA guide](cuda.md#tree-reductions) has the fields, launch
-geometry, numerics and automatic policy. `Default` selects it for min/max, whose
+A CUDA reduction whose nest has [`Group` axes](#groups) is a tree: it spreads
+each output's terms over 32 to 1024 lanes, folds them with warp shuffles, and
+can split a wide output across up to 32 blocks. The
+[CUDA guide](cuda.md#tree-reductions) has the groups, launch geometry, numerics
+and automatic policy. `Default` selects it for min/max, whose
 result stays bit-identical; `Fast` also selects it for sum and mean. Request it
 explicitly with `tree_reduction_schedule(threads, blocks)` from `compiler/schedule.hpp`:
 
 ```cpp
 auto generated = generate(sum(x), {genType::CUDA});
 auto &stage = generated.plan.stages.at(0);
-stage.schedule = tree_reduction_schedule(1024, 8); // 8 blocks of 1024 lanes
+stage.schedule = tree_reduction_schedule(1024, 8); // group(1,32)+group(1,32)+group(1,8)
 stage.reason = "explicit split tree sum";
 auto code = generate_cuda(generated.plan, generated.kernel_name);
 generated.source = std::move(code.source);

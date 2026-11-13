@@ -132,9 +132,10 @@ Most stages use 256 invocations per workgroup, one per output.
   [transformation](performance.md#loop-transformations) `Unroll` adds.
   Every output still adds its terms in the sequential order.
 - A reduction of 64 or more contiguous terms gets one workgroup of 64, 128, or
-  256 invocations per output (`ScheduleKind::WgslTreeReduction`). The
-  invocations read neighboring terms and add their partial results in a tree,
-  so a sum rounds differently from the sequential loop.
+  256 invocations per output: the [transformation](performance.md#groups)
+  `{Group, 1, n}`. The invocations read neighboring terms and add their
+  partial results in a tree, so a sum rounds differently from the sequential
+  loop.
 
 `ScheduleMode::Baseline` keeps every stage at one invocation per output.
 

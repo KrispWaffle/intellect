@@ -1085,7 +1085,7 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       std::vector<Index> bases(static_cast<size_t>(lanes));
       for (int l = 0; l < lanes; l++)
         in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });
-      results = emit_reduce(plan.compute, bases, nest.partials());
+      results = emit_reduce(plan.compute, bases, deals_steps(plan) ? 1 : nest.partials());
     }
     for (int l = 0; l < lanes; l++)
       in_lane(l, [&] {
@@ -1146,16 +1146,39 @@ void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tai
             [](const IOpPtr &a, const IOpPtr &b) { return a->id < b->id; });
   stage.read_buffers.assign(reads.begin(), reads.end());
   std::sort(stage.read_buffers.begin(), stage.read_buffers.end());
+  StageReduction r;
+  bool single = true;
+  for (size_t i = begin; i < iops.size(); i++) {
+    const IOpPtr &u = iops[i];
+    if (u->op == Op::LOOP && std::find(stage.loops.begin(), stage.loops.end(), u) == stage.loops.end() &&
+        std::find(stage.tail.begin(), stage.tail.end(), u) == stage.tail.end()) {
+      single = single && !r.loop;
+      r.loop = u;
+    } else if (u->op == Op::DEFINE_ACC) {
+      single = single && !r.acc;
+      r.acc = u;
+    } else if (u->op == Op::WRITE_ACC) {
+      single = single && !r.update;
+      r.update = u->src[1];
+    }
+  }
+  const bool folds = r.update &&
+                     (r.update->op == Op::ADD || r.update->op == Op::MINIMUM ||
+                      r.update->op == Op::MAXIMUM) &&
+                     r.update->src[0]->op == Op::READ_ACC && r.update->src[0]->src[0] == r.acc;
+  if (single && r.acc && (r.loop ? folds : !r.update))
+    stage.reduction = std::move(r);
   stage_specs.push_back(std::move(stage));
   vars.clear();
   flat = {};
 }
 
 void Linearizer::linearize(IOpPtr root) {
-  linearize(plan_stages(root, genType::C, ScheduleMode::Baseline));
+  linearize(plan_stages(root, genType::C, ScheduleMode::Baseline), genType::C);
 }
 
-void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
+void Linearizer::linearize(const KernelPlan &plan, genType target, bool loop_nests) {
+  backend = target;
   if (!loop_nests)
     return lower(plan, nullptr);
   // The nested pass opens the same loop variables in the same order as this
@@ -1163,10 +1186,11 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
   // stages nest: a renderer's kernel maps the flat loop itself.
   Linearizer probe;
   probe.probing = true;
+  probe.backend = backend;
   probe.lower(plan, nullptr);
   std::vector<StageCuts> cuts(plan.stages.size());
   for (size_t i = 0; i < plan.stages.size(); i++) {
-    if (plan.stages[i].schedule.kind != ScheduleKind::Scalar)
+    if (plan.stages[i].schedule.kind != ScheduleKind::Scalar || deals_steps(plan.stages[i]))
       continue;
     for (auto var : probe.probes[i]) {
       std::sort(var.strides.begin(), var.strides.end());
@@ -1182,20 +1206,7 @@ void Linearizer::linearize(const KernelPlan &plan, bool loop_nests) {
 }
 
 void Linearizer::lower(const KernelPlan &plan, const std::vector<StageCuts> *cuts) {
-  // C takes every transformation LLVM does, so C stands for both.
-  bool cuda = std::any_of(plan.stages.begin(), plan.stages.end(),
-                          [](const StagePlan &stage) {
-                            return stage.schedule.kind == ScheduleKind::CudaMatmul ||
-                                   stage.schedule.kind == ScheduleKind::CudaReduction ||
-                                   stage.schedule.kind == ScheduleKind::CudaTreeReduction ||
-                                   stage.schedule.kind == ScheduleKind::CudaScatter ||
-                                   is_row_kind(stage.schedule.kind);
-                          });
-  // C also takes every transformation WGSL does.
-  bool wgsl = std::any_of(plan.stages.begin(), plan.stages.end(), [](const StagePlan &stage) {
-    return stage.schedule.kind == ScheduleKind::WgslTreeReduction;
-  });
-  validate_plan(plan, wgsl ? genType::WGSL : cuda ? genType::CUDA : genType::C);
+  validate_plan(plan, backend);
   lowered_plan = {};
   lowered_iops.clear();
   lowered_sources.clear();

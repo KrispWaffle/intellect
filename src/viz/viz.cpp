@@ -466,10 +466,6 @@ struct KernelRecord {
         put_key(out, "chunk");
         out += std::to_string(s.schedule.reduction_chunk);
       }
-      if (s.schedule.reduction_blocks > 1) {
-        put_key(out, "split");
-        out += std::to_string(s.schedule.reduction_blocks);
-      }
       put_key(out, "reads");
       put_ints(out, s.read_buffers);
       put_key(out, "reason");
@@ -612,7 +608,7 @@ struct KernelRecord {
 
   void add_linear(const KernelPlan &plan) {
     Linearizer lin;
-    lin.linearize(plan);
+    lin.linearize(plan, backend);
     Step step{"linear", "linearized IR"};
     std::vector<int> stage_of(lin.iops.size(), -1);
     for (size_t s = 0; s < lin.stage_specs.size(); s++) {
@@ -654,14 +650,18 @@ struct KernelRecord {
         depth++;
     }
     out += ']';
+    // A GPU renderer deals a grouped reduction's steps among a block's
+    // threads and folds their partials, which the scalar program leaves out.
+    const bool threads = backend == genType::CUDA || backend == genType::WGSL;
     bool scalar = std::all_of(plan.stages.begin(), plan.stages.end(),
-                              [](const StagePlan &s) {
-                                return s.schedule.kind == ScheduleKind::Scalar ||
+                              [&](const StagePlan &s) {
+                                return (s.schedule.kind == ScheduleKind::Scalar &&
+                                        !(threads && groups_steps(s.schedule))) ||
                                        s.schedule.kind == ScheduleKind::CpuScatter;
                               });
     if (!scalar) {
       put_key(out, "note");
-      put_string(out, "Stages with a tiled or blocked schedule are rendered "
+      put_string(out, "Stages with a tiled, blocked or grouped schedule are rendered "
                       "from the stage plan; this is their scalar program.");
     }
     steps.push_back(std::move(step));

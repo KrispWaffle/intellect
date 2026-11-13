@@ -173,6 +173,27 @@ static void verification() {
     manual.launches[0].schedule.transforms.assign(32, {TransformKind::Unroll, 0, amount});
     rejects([&] { prepare_cuda_access(manual,true); }, "planless lanes of " + std::to_string(amount));
   }
+  {
+    // A split changes no source and no launch, beside a tree's groups too.
+    GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
+    auto tree = generate(sum(tensor({8,100},std::vector<float>(800,1.0f)),{1}),o), split = tree;
+    tree.plan.stages.at(0).schedule = tree_reduction_schedule(32);
+    split.plan.stages.at(0).schedule.transforms = {{TransformKind::Split,0,4},{TransformKind::Group,2,32}};
+    render_test_plan(tree); render_test_plan(split);
+    check(split.source == tree.source && split.launches.at(0).grid_x == 1 && split.launches[0].block_x == 256 &&
+          prepare_cuda_access(tree,true)->verified_access() && prepare_cuda_access(split,true)->verified_access(),
+          "a split beside a tree's groups");
+    auto bad = split; bad.plan = {};
+    rejects([&] { prepare_cuda_access(bad,true); }, "a planless tree");
+    for (const auto &transforms : std::vector<std::vector<Transform>>{
+           {{TransformKind::Group,1,16}}, {{TransformKind::Group,1,32},{TransformKind::Group,1,64}},
+           {{TransformKind::Split,0,4},{TransformKind::Group,2,32},{TransformKind::Group,2,2},
+            {TransformKind::Group,2,2},{TransformKind::Group,2,2}}}) {
+      bad = split;
+      bad.plan.stages[0].schedule.transforms = bad.launches[0].schedule.transforms = transforms;
+      rejects([&] { prepare_cuda_access(bad,true); }, "launch with " + transforms_text(transforms));
+    }
+  }
   auto zero = generate(tensor({0},{}),{genType::CUDA});
   auto z = prepare_cuda_access(zero,true);
   check(z->verified_access() && z->logical_bytes() == 0 && z->physical_bytes() == 0 &&

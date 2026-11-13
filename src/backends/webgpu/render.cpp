@@ -89,8 +89,15 @@ public:
       : lin(lin), info(info), spec(spec), launch(launch), index(index), out(out), used(used) {}
 
   void render() {
-    if (launch.schedule.kind == ScheduleKind::WgslTreeReduction)
-      find_reduction();
+    if (groups_steps(launch.schedule)) {
+      // A min or max over one term has no steps to deal.
+      if (!spec.reduction || !spec.reduction->loop)
+        throw std::invalid_argument(
+            "WGSL: a grouped reduction needs one step loop that updates one accumulator");
+      tree_loop = spec.reduction->loop;
+      tree_acc = spec.reduction->acc;
+      tree_op = spec.reduction->update->op;
+    }
     const auto bindings = wgsl_stage_bindings(launch);
     for (size_t b = 0; b < bindings.size(); b++) {
       const size_t global = bindings[b];
@@ -138,33 +145,14 @@ private:
   std::ostringstream &out;
   bool (&used)[HelperCount];
   std::unordered_map<size_t, std::string> globals;
-  // A tree reduction's loop, its accumulator, and the operation folding a term in.
+  // The step loop a workgroup's invocations deal among themselves when the
+  // stage's nest has a Group axis, the accumulator each keeps, and the
+  // operation that folds a term in.
   IOpPtr tree_loop, tree_acc;
   Op tree_op = Op::ADD;
 
   std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
   static int bound(const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); }
-
-  void find_reduction() {
-    for (size_t pos = spec.instruction_begin; pos < spec.instruction_end; pos++) {
-      const auto &u = lin.iops[pos];
-      if (u->op == Op::LOOP && u != spec.loops.front()) {
-        if (tree_loop) throw std::invalid_argument("WGSL: a tree reduction needs one inner loop");
-        tree_loop = u;
-      } else if (u->op == Op::DEFINE_ACC) {
-        if (tree_acc) throw std::invalid_argument("WGSL: a tree reduction needs one accumulator");
-        tree_acc = u;
-      } else if (u->op == Op::WRITE_ACC) {
-        const auto &update = u->src[1];
-        if ((update->op != Op::ADD && update->op != Op::MINIMUM && update->op != Op::MAXIMUM) ||
-            update->src[0]->op != Op::READ_ACC || update->src[0]->src[0] != u->src[0])
-          throw std::invalid_argument("WGSL: a tree reduction needs a sum, min or max accumulator");
-        tree_op = update->op;
-      }
-    }
-    if (!tree_loop || !tree_acc)
-      throw std::invalid_argument("WGSL: a tree reduction needs a loop and an accumulator");
-  }
 
   // Each invocation stored its partial; halve the live partials until slot 0
   // holds the whole reduction, which every invocation then reads.
@@ -427,7 +415,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
     throw std::runtime_error("codegen: kernel name '_' cannot name a WGSL entry point");
   validate_plan(plan, genType::WGSL);
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::WGSL, true);
   const auto info = validate_stages(lin, kernel_name);
   const auto stages = lowered_stages(plan, lin);
   WgslCode code;
@@ -443,11 +431,12 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
   for (size_t k = 0; k < stages.size(); k++) {
     const StagePlan &stage = *stages[k];
     const StageDescriptor &spec = lin.stage_specs[k];
-    const bool tree = stage.schedule.kind == ScheduleKind::WgslTreeReduction;
-    if (!tree && stage.schedule.kind != ScheduleKind::Scalar)
+    if (stage.schedule.kind != ScheduleKind::Scalar)
       throw std::invalid_argument("WGSL: unsupported stage schedule " +
                                   schedule_name(stage.schedule.kind));
-    const std::uint32_t size = tree ? static_cast<std::uint32_t>(stage.schedule.reduction_chunk)
+    // A workgroup holds an output's partials, one to an invocation.
+    const bool tree = groups_steps(stage.schedule);
+    const std::uint32_t size = tree ? static_cast<std::uint32_t>(loop_nest(stage).partials())
                                     : wgsl_workgroup_size;
     const uint64_t groups = tree ? spec.iterations : (static_cast<uint64_t>(spec.iterations) + size - 1) / size;
     if (groups > std::numeric_limits<uint32_t>::max())

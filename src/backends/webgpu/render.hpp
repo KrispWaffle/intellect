@@ -17,7 +17,7 @@ struct WgslCode {
 // at bindings 0, 1, ...: wgsl_stage_bindings(launch) lists them. A launch
 // dispatches grid_x workgroups of block_x invocations, one invocation per
 // iteration of the stage, which writes one output per lane of its Unroll axes,
-// or one workgroup per output of a WgslTreeReduction stage; a runtime may spread
+// or one workgroup per output of a stage whose nest has a Group axis; a runtime may spread
 // them over the x and y dimensions, since the entry point reads its linear
 // workgroup index from workgroup_id and num_workgroups.
 WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name = "kernel");

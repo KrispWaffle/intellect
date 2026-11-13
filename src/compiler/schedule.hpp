@@ -22,9 +22,9 @@ struct BufferDescriptor {
 };
 
 // Baseline keeps the scalar evaluation order bit for bit. Default also keeps
-// it, except where sum_order lets it reorder sums: C and LLVM split sums and
-// WGSL tree sums. Fast is Default plus CUDA tree sum/mean reductions, inside
-// row groups too.
+// it, except where sum_order lets it reorder sums: C, LLVM and WGSL group
+// sums into partials. Fast is Default plus CUDA grouped sum/mean reductions,
+// and tree sums inside row groups.
 enum class ScheduleMode { Baseline, Default, Fast };
 
 // Whether a stage may combine a sum's terms in another order than its scalar
@@ -40,10 +40,8 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // schedule's transformations (see loop_nest.hpp). Every other kind is a
 // handwritten kernel and takes no transformations.
 // CudaRow and CudaTreeRow are row groups (see RowGroup). CudaRow sums each row
-// on one thread in index order; CudaTreeRow sums across the block, as
-// CudaTreeReduction does. WgslTreeReduction gives each output one workgroup
-// of reduction_chunk invocations that stride its terms and combine them in a
-// tree, reassociating sums.
+// on one thread in index order; CudaTreeRow sums across the block, as a
+// grouped CUDA reduction does (see tree_reduction_schedule).
 // CpuScatter runs a C, LLVM or assembly SCATTER or SCATTER_ADD by id position
 // instead of by output element: each iteration copies one slice of the table
 // along the axes before the scatter axis, then applies the ids to it in
@@ -54,9 +52,11 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaTreeReduction, CudaRow,
-                          CudaTreeRow, WgslTreeReduction, CpuScatter, CudaScatter };
+enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaRow, CudaTreeRow, CpuScatter,
+                          CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
+// Every partial sum of a C or LLVM stage repeats the stage's body in its source.
+inline constexpr int max_cpu_partial_sums = 64;
 
 inline bool is_row_kind(ScheduleKind kind) {
   return kind == ScheduleKind::CudaRow || kind == ScheduleKind::CudaTreeRow;
@@ -68,8 +68,7 @@ struct StageSchedule {
   int tile_n = 0;
   int tile_k = 0;
   int output_block = 0;
-  int reduction_chunk = 0;  // row kinds: threads per block
-  int reduction_blocks = 0; // CudaTreeReduction only
+  int reduction_chunk = 0; // row kinds: threads per block
   // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
   std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;
@@ -188,12 +187,23 @@ struct RowGroup {
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
 
-// A CUDA tree reduction gives each output reduction_chunk threads, a power of
-// two from 32 to 1024. One-warp outputs pack output_block = 8 to a block; wider
-// outputs own their block (output_block = 1) and may split their terms across
-// reduction_blocks blocks, a power of two up to 32, whose partials the last
-// block to finish folds in a fixed order. Min/max keep the scalar result bit
+// How CUDA runs a reduction whose nest has Group axes: a tree. Each output
+// gets `threads` threads, a power of two from 32 to 1024, one partial each.
+// One-warp outputs pack 8 to a block; wider outputs own their block and may
+// split their terms across `blocks` blocks, a power of two up to 32, whose
+// partials the last block to finish folds. Min/max keep the scalar result bit
 // for bit; sum/mean reassociate the additions.
+struct CudaTree {
+  int threads = 0, blocks = 1;
+  int outputs_per_block() const { return threads == 32 ? 8 : 1; }
+};
+// The tree of a schedule's Group transformations: the first groups the 32
+// lanes of a warp, the second a block's warps, the third the blocks. nullopt
+// without a Group; validate_plan rejects other amounts on CUDA.
+std::optional<CudaTree> cuda_tree(const StageSchedule &schedule);
+// {Group 32}, {Group threads / 32} when threads is above 32 and {Group blocks}
+// when blocks is above 1, on the reduce axis of an untransformed nest. Throws
+// std::invalid_argument for other threads or blocks than a CudaTree has.
 StageSchedule tree_reduction_schedule(int threads, int blocks = 1);
 
 // How a CudaScatter splits a nonempty scatter's table: rows are the indices of
@@ -225,10 +235,12 @@ std::string pretty_print_plan(const KernelPlan &plan);
 // Reduce axis over K or the reduced elements, transformed in order. Throws
 // std::invalid_argument for a transformation the nest does not allow (see
 // loop_nest.hpp) or the stage cannot run:
-//  - lanes or partial sums on a stage without a matmul or reduction, or with
-//    an empty output or domain, which keep the scalar constant lowering;
-//  - partial sums on anything but a sum or mean, or together with lanes.
+//  - lanes or partials on a stage without a matmul or reduction, or with an
+//    empty output or domain, which keep the scalar constant lowering;
+//  - partials on anything but a reduction, or together with lanes.
 LoopNest loop_nest(const StagePlan &stage);
+// Whether the schedule groups its reduction's steps into partials.
+bool groups_steps(const StageSchedule &schedule);
 // stage's schedule plus the transformations that compute `lanes` neighbors
 // along output axis `axis` side by side, each in the scalar order. Throws
 // std::invalid_argument when the stage's nest has no loop axis that holds
@@ -240,13 +252,15 @@ StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
 // share every read it does not change; otherwise a group may cross into the
 // next row, and each lane reads its own.
 StageSchedule unroll_flat(int width);
-// stage's schedule plus the transformation that adds its sum's terms into
-// `partials` partial sums.
+// stage's schedule plus the transformation that deals its reduction's steps
+// across `partials` partials. C and LLVM take one such group of up to 64
+// partial sums of a sum or mean; WGSL one of 64 to 256, a workgroup's
+// invocations, of any reduction; CUDA those of tree_reduction_schedule.
 StageSchedule group_sum(const StagePlan &stage, int partials = cpu_split_sum_lanes);
 
 // Whether the stage's schedule may add a sum's terms in another order than
-// the scalar schedule: a sum or mean in partial sums or a tree, and any tree
-// row group. SumOrder::Strict forbids exactly these.
+// the scalar schedule: a grouped sum or mean, and any tree row group.
+// SumOrder::Strict forbids exactly these.
 bool reassociates(const StagePlan &stage);
 // The schedules plan.stages[stage] may take while every other stage keeps its
 // own: the stage's schedule first, then each other one from a fixed list per

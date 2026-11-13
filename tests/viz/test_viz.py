@@ -211,6 +211,19 @@ def main():
     wgsl = by_scope.get("wgsl", [])
     check(len(wgsl) == 1 and wgsl[0]["backend"] == "WGSL", "one WGSL kernel")
 
+    # The IR step says when a renderer adds what the scalar program leaves out:
+    # a tile, or the fold of a tree's groups. Lanes are in the program itself.
+    def note(kernels):
+        return next(s for s in kernels[0]["steps"] if s["kind"] == "linear").get("note", "")
+    tree = by_scope.get("cuda tree", [])
+    check(len(tree) == 1, "one CUDA tree kernel")
+    if tree and cuda and wgsl:
+        sched = next(s for s in tree[0]["steps"] if s["kind"] == "schedule")
+        check([s["schedule"] for s in sched["stages"]] == ["group(1,32)+group(1,8)"],
+              f"the CUDA tree's schedule is its groups: {sched['stages']}")
+        check("grouped" in note(tree) and "tiled" in note(cuda), "tiled and grouped stages carry the IR note")
+        check(note(wgsl) == "", "a stage with lanes is the program the renderer consumes")
+
     empty = by_scope.get("empty stage", [])
     check(len(empty) == 1, "one kernel with an empty stage")
     if empty:

@@ -67,7 +67,7 @@ std::string generate_llvm(const KernelPlan &plan, const std::string &kernel_name
   validate_kernel_name(kernel_name);
   validate_plan(plan, genType::LLVM);
   Linearizer lin;
-  lin.linearize(plan, true);
+  lin.linearize(plan, genType::LLVM, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenLLVM codegen;
   return codegen.render(lin, info, kernel_name);
