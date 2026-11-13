@@ -1278,11 +1278,16 @@ StageSchedule cuda_tile(const StagePlan &stage, std::uint64_t batches, std::uint
                         std::uint64_t n, std::string &reason, const std::string &suffix) {
   const std::uint64_t blocks = batches * ((m + 63) / 64) * ((n + 63) / 64);
   const bool registers = blocks >= cuda_register_tile_min_blocks;
-  const int tile = registers ? 64 : 16;
+  const std::uint64_t tile = registers ? 64 : 16;
+  // The tile pads M and N up to its multiples, and a nest's padded positions
+  // are int indices like its outputs.
+  auto padded = [&](std::uint64_t extent) { return (extent + tile - 1) / tile * tile; };
+  if (batches * padded(m) * padded(n) > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+    reason = "matmul whose padded tiles exceed the int index range";
+    return {};
+  }
   reason = (registers ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") + suffix;
-  if (m % tile == 0 && n % tile == 0)
-    return shared_tile(stage, tile / 16);
-  return {ScheduleKind::CudaMatmul, tile, tile, 16};
+  return shared_tile(stage, static_cast<int>(tile / 16));
 }
 
 // Whether a schedule is one of those tiles, handwritten or as transformations.
