@@ -255,7 +255,13 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
 // not divide is padded up to a multiple of it (Pad). Throws
 // std::invalid_argument for another stage, an empty output or domain, or
 // fewer than 2 outputs to a block.
-StageSchedule reduction_tile(const StagePlan &stage, int outputs = 32, int steps = 32);
+// Of blocks of 32 to 256 outputs and chunks of 16 to 64 steps, 64 by 32 was
+// the fastest on eight of ten reductions of 32 to 1,024 terms and within 2%
+// on a ninth; on 4,096 sums of 64 terms a chunk of 64 steps took 0.81 of its
+// time (RTX 5070, benchmarks/2026-11-13-cuda-reduction-tile/probe.csv).
+inline constexpr int reduction_tile_outputs = 64, reduction_tile_steps = 32;
+StageSchedule reduction_tile(const StagePlan &stage, int outputs = reduction_tile_outputs,
+                             int steps = reduction_tile_steps);
 // The schedule that computes `width` neighbors of a stage's flat output side
 // by side, {Unroll, 0, width}, with a tail when width does not divide the
 // output. Where width divides the last output axis the lanes lie along it and

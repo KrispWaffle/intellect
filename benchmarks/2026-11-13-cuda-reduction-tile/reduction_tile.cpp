@@ -16,7 +16,7 @@
 // a tree must repeat its own first result bit for bit and stay within the
 // rounding bound of two orders of one sum, 2 n u sum|x| with u = 2^-24.
 //   intellect reduction_tile.cpp > tile-pass1.csv
-//   intellect reduction_tile.cpp --set probe   a few shapes, to pick the recipe
+//   intellect reduction_tile.cpp --set probe   ten shapes, to pick the recipe's block and chunk
 // Compiles at the commit README.md names, which has both tiles.
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
@@ -85,8 +85,14 @@ Build tile(int outputs, int steps) {
 
 int main(int argc, char **argv) {
   if (!CudaJitKernel::availability(0).available) { std::cerr << "no CUDA\n"; return 77; }
-  const bool probe = argc == 3 && std::string(argv[1]) == "--set" && std::string(argv[2]) == "probe";
-  if (argc != 1 && !probe) { std::cerr << "usage: reduction_tile [--set probe]\n"; return 2; }
+  const std::string set = argc == 3 && std::string(argv[1]) == "--set" ? argv[2] : "all";
+  const bool probe = set == "probe";
+  if ((argc != 1 && argc != 3) || (set != "all" && set != "probe" && set != "none")) {
+    std::cerr << "usage: reduction_tile [--set probe|none]\n";
+    return 2;
+  }
+  // run_passes.sh compiles the program with this.
+  if (set == "none") return 0;
   nn::manual_seed(7);
   const std::vector<int> all{0, 1};
   std::vector<Case> cases;
