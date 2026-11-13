@@ -107,17 +107,12 @@ uint8_t reduction_tag(ReduceKind kind) {
 void schedule(Writer &out, const StageSchedule &s) {
   switch (s.kind) {
   case ScheduleKind::Scalar: out.u8(1); break;
-  case ScheduleKind::CudaReduction: out.u8(4); break;
   case ScheduleKind::CudaTreeRow: out.u8(7); break;
   case ScheduleKind::CudaScatter: out.u8(8); break;
   default: reject("unknown schedule kind");
   }
-  for (int n : {s.output_block, s.reduction_chunk}) {
-    if (n < 0) reject("negative schedule field");
-    out.u32(static_cast<uint32_t>(n));
-  }
-  // Only a transformed schedule encodes its transformations, so the others
-  // keep their bytes.
+  if (s.reduction_chunk < 0) reject("negative schedule field");
+  out.u32(static_cast<uint32_t>(s.reduction_chunk));
   for (const Transform &t : s.transforms) {
     if (t.axis < 0 || t.amount < 0) reject("negative transformation field");
     out.u8(static_cast<uint8_t>(0x80 + static_cast<int>(t.kind)));

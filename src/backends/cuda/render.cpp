@@ -501,66 +501,6 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   throw std::invalid_argument("CUDA: stage operand has no buffer");
 }
 
-// Loads a 32x32 tile of 32 outputs x 32 consecutive terms; each owner keeps
-// its scalar order.
-void reduction_stage(const KernelPlan &plan, const KernelInfo &info,
-                      const StagePlan &stage, const KernelLaunch &launch,
-                      CudaText &out) {
-  const auto &reduce = stage.compute;
-  ReduceKind kind = reduce->reduction.kind;
-  bool select = kind == ReduceKind::Min || kind == ReduceKind::Max;
-  auto layout = contiguous_layout(*reduce);
-  if (layout.inner != 1 || layout.extent <= 0 ||
-      static_cast<size_t>(layout.outer) != launch.output_numel)
-    throw std::invalid_argument("CUDA: tiled reduction needs contiguous suffix axes");
-  uint64_t count = layout.extent, outputs = layout.outer;
-  std::string r = std::to_string(count) + "ull", o = std::to_string(outputs) + "ull";
-  auto x = param_name(info, buffer_index(plan, reduce->src[0]));
-  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
-  parameters(info, out);
-  out << ") {\n"
-      << "  extern __shared__ float tile[];\n"
-      << "  const unsigned t = threadIdx.x;\n"
-      << "  const unsigned long long first = (unsigned long long)blockIdx.x * 32ull;\n"
-      << "  const bool owner = t < 32u && first + t < " << o << ";\n"
-      << "  float acc = __uint_as_float(0u);\n"
-      << "  for (unsigned long long base = 0; base < " << r << "; base += 32ull) {\n"
-      << "    for (unsigned j = t; j < 1024u; j += 256u) {\n"
-      << "      const unsigned long long row = first + j / 32u, col = base + j % 32u;\n"
-      << "      tile[j / 32u * 33u + j % 32u] = (row < " << o << " && col < " << r
-      << ") ? " << x << "[row * " << r << " + col] : __uint_as_float(0u);\n"
-      << "    }\n"
-      << "    __syncthreads();\n"
-      << "    const int valid = (" << r << " - base < 32ull) ? (int)(" << r
-      << " - base) : 32;\n"
-      << "    if (owner) {\n";
-  if (select) {
-    // Seeded with the first element, so NaN and ties follow the scalar order.
-    const char *less = kind == ReduceKind::Min ? " < " : " > ";
-    out << "      int p = 0;\n"
-        << "      if (base == 0ull) {\n"
-        << "        acc = tile[t * 33u];\n"
-        << "        p = 1;\n"
-        << "      }\n"
-        << "      for (; p < valid; p++) {\n"
-        << "        float v = tile[t * 33u + p];\n"
-        << "        acc = (acc" << less << "v || acc != acc) ? acc : v;\n"
-        << "      }\n";
-  } else {
-    out << "      for (int p = 0; p < valid; p++)\n"
-        << "        acc = __fadd_rn(acc, tile[t * 33u + p]);\n";
-  }
-  out << "    }\n"
-      << "    __syncthreads();\n"
-      << "  }\n";
-  std::string value = "acc";
-  if (kind == ReduceKind::Mean)
-    value = ConstantDivision::expression("acc", static_cast<float>(count));
-  out << "  if (owner)\n"
-      << "    " << param_name(info, stage.destination_buffer) << "[first + t] = "
-      << value << ";\n}\n";
-}
-
 // A scatter operand's element at index: its buffer's, or a broadcast constant.
 std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, const IOpPtr &node,
                             const std::string &index) {
@@ -894,19 +834,10 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
                         stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     const auto &s = stage.schedule;
-    const auto *layout = cuda_reduction_layout(s);
-    if (s.kind != ScheduleKind::CudaReduction &&
-        (s.output_block || (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)))
+    if (s.reduction_chunk && s.kind != ScheduleKind::CudaTreeRow)
       throw std::invalid_argument("CUDA: unexpected reduction schedule fields");
     std::optional<RowGroup> group;
-    if (s.kind == ScheduleKind::CudaReduction) {
-      const auto &reduce = stage.compute;
-      if (!layout || !reduce || reduce->op != Op::REDUCE || stage.value != reduce)
-        throw std::invalid_argument("CUDA: unsupported reduction schedule");
-      grid = layout->blocks(count);
-      launch.block_x = layout->threads;
-      launch.shared_bytes = layout->shared_bytes;
-    } else if (scalar.local) {
+    if (scalar.local) {
       // One block per iteration of the loops over blocks, of one thread per
       // iteration of the Local loops.
       uint64_t threads = 1;
@@ -941,8 +872,6 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
     launch.grid_x = static_cast<uint32_t>(grid);
     if (group)
       row_stage(plan, info, stage, *group, materialized, launch, text);
-    else if (layout)
-      reduction_stage(plan, info, stage, launch, text);
     else if (s.kind == ScheduleKind::CudaScatter)
       scatter_stage(plan, info, stage, launch, text);
     else

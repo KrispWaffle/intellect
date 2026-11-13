@@ -84,13 +84,13 @@ static void tree_schedules() {
   };
   auto rows = zeros({4, 2048});
   const auto tree = kind(sum(rows, {1}), ScheduleMode::Default);
-  check(tree == StageSchedule{ScheduleKind::Scalar, 0, 0, {{TransformKind::Group, 1, 128}}},
+  check(tree == StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, 128}}},
         "2048-term rows sum in a 128-invocation tree");
   check(kind(sum(rows, {1}), ScheduleMode::Baseline) == StageSchedule{}, "Baseline stays scalar");
   check(kind(sum(zeros({4, 63}), {1}), ScheduleMode::Default) == StageSchedule{}, "short rows stay scalar");
   check(kind(sum(rows, {0}), ScheduleMode::Default) == StageSchedule{}, "strided sums stay scalar");
   check(kind(max(zeros({2, 100000}), {1}), ScheduleMode::Default) ==
-            StageSchedule{ScheduleKind::Scalar, 0, 0, {{TransformKind::Group, 1, 256}}},
+            StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, 256}}},
         "very long rows use 256");
 }
 
@@ -206,8 +206,8 @@ static void block_plans() {
       {block(stage, 4, 8, 1, 2), 32}, {block(stage, 1, 2, 0, 2), 2},  {block(stage, 2, 1, 1, 0), 2},
       {block(stage, 1, 4, 0, 1), 4},  {block(stage, 2, 2, 1, 2), 4},  {block(stage, 3, 8, 0, 2), 24},
       // 6 lanes across the batch and row axes, and a split no lanes use.
-      {{ScheduleKind::Scalar, 0, 0, {{T::Split, 0, 48}, {T::Unroll, 0, 6}}}, 6},
-      {{ScheduleKind::Scalar, 0, 0, {{T::Split, 0, 8}}}, 1},
+      {{ScheduleKind::Scalar, 0, {{T::Split, 0, 48}, {T::Unroll, 0, 6}}}, 6},
+      {{ScheduleKind::Scalar, 0, {{T::Split, 0, 8}}}, 1},
   };
   for (const auto &[schedule, lanes] : good) {
     auto g = with(schedule);
@@ -219,29 +219,28 @@ static void block_plans() {
     check(g.launches.at(0).grid_x == (3 * 12 * 8 / lanes + 255) / 256, "an explicit block's workgroups");
   }
   const std::pair<const char *, StageSchedule> bad[] = {
-      {"an output block", {ScheduleKind::Scalar, 4, 0, {{T::Unroll, 0, 8}}}},
-      {"a reduction chunk", {ScheduleKind::Scalar, 0, 64, {{T::Unroll, 0, 8}}}},
-      {"one lane", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 1}}}},
-      {"negative lanes", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, -4}}}},
-      {"lanes that leave a tail", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 5}}}},
+      {"a reduction chunk", {ScheduleKind::Scalar, 64, {{T::Unroll, 0, 8}}}},
+      {"one lane", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 1}}}},
+      {"negative lanes", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, -4}}}},
+      {"lanes that leave a tail", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 5}}}},
       {"lanes that do not divide an inner axis",
-       {ScheduleKind::Scalar, 0, 0, {{T::Split, 0, 8}, {T::Unroll, 1, 5}}}},
-      {"more than 64 lanes", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 96}}}},
+       {ScheduleKind::Scalar, 0, {{T::Split, 0, 8}, {T::Unroll, 1, 5}}}},
+      {"more than 64 lanes", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 96}}}},
       {"more than 64 lanes on two axes",
-       {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 8}, {T::Unroll, 0, 12}}}},
-      {"an axis past the nest", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 2, 8}}}},
-      {"a negative axis", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, -1, 8}}}},
+       {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 8}, {T::Unroll, 0, 12}}}},
+      {"an axis past the nest", {ScheduleKind::Scalar, 0, {{T::Unroll, 2, 8}}}},
+      {"a negative axis", {ScheduleKind::Scalar, 0, {{T::Unroll, -1, 8}}}},
       {"lanes along an unrolled axis",
-       {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 8}, {T::Unroll, 1, 2}}}},
-      {"lanes along the reduce axis", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 1, 5}}}},
-      {"a split of the whole axis", {ScheduleKind::Scalar, 0, 0, {{T::Split, 0, 288}}}},
-      {"a split that does not divide the axis", {ScheduleKind::Scalar, 0, 0, {{T::Split, 0, 7}}}},
-      {"32 partials", {ScheduleKind::Scalar, 0, 0, {{T::Group, 1, 32}}}},
-      {"512 partials", {ScheduleKind::Scalar, 0, 0, {{T::Group, 1, 512}}}},
-      {"96 partials", {ScheduleKind::Scalar, 0, 0, {{T::Group, 1, 96}}}},
-      {"groups of groups", {ScheduleKind::Scalar, 0, 0, {{T::Group, 1, 64}, {T::Group, 1, 2}}}},
-      {"partials with lanes", {ScheduleKind::Scalar, 0, 0, {{T::Unroll, 0, 2}, {T::Group, 2, 64}}}},
-      {"partials of the output axis", {ScheduleKind::Scalar, 0, 0, {{T::Group, 0, 64}}}},
+       {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 8}, {T::Unroll, 1, 2}}}},
+      {"lanes along the reduce axis", {ScheduleKind::Scalar, 0, {{T::Unroll, 1, 5}}}},
+      {"a split of the whole axis", {ScheduleKind::Scalar, 0, {{T::Split, 0, 288}}}},
+      {"a split that does not divide the axis", {ScheduleKind::Scalar, 0, {{T::Split, 0, 7}}}},
+      {"32 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 32}}}},
+      {"512 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 512}}}},
+      {"96 partials", {ScheduleKind::Scalar, 0, {{T::Group, 1, 96}}}},
+      {"groups of groups", {ScheduleKind::Scalar, 0, {{T::Group, 1, 64}, {T::Group, 1, 2}}}},
+      {"partials with lanes", {ScheduleKind::Scalar, 0, {{T::Unroll, 0, 2}, {T::Group, 2, 64}}}},
+      {"partials of the output axis", {ScheduleKind::Scalar, 0, {{T::Group, 0, 64}}}},
   };
   for (const auto &[name, schedule] : bad) {
     const auto g = with(schedule);

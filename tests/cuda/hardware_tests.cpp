@@ -338,7 +338,7 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse) {
   // Default's partition and fusion with every reduction on the scalar
   // schedule, so the kernel keeps the host reference's bits.
   scalar_reductions(generated);
-  const auto tile = cuda_reduction_schedule();
+  const auto tile = cuda_reduction_tile();
   size_t forced = force_test_schedule(generated, tile);
   size_t expected = test.cuda_tiles;
   // Subtract fused stages from the Baseline inventory: the tile runs neither
@@ -357,7 +357,7 @@ static size_t strict_case(const StrictCase &test, bool optimize, bool reuse) {
   size_t dispatched = 0;
   for (const auto &launch : generated.launches) {
     const auto geometry = expected_reduction_geometry(launch.output_numel);
-    dispatched += launch.schedule.kind == ScheduleKind::CudaReduction &&
+    dispatched += launch.schedule == cuda_tile_transforms(static_cast<int>(launch.output_numel)) &&
                   launch.block_x == geometry.block_x && launch.shared_bytes == geometry.shared_bytes &&
                   launch.grid_x == geometry.grid_x;
   }
@@ -611,7 +611,7 @@ static size_t corpus_reductions(const std::vector<NumericCase> &cases, bool reus
     auto inputs = host_inputs(c);
     GenerateOptions go{genType::CUDA}; go.kernel_name = "corpus"; go.schedule = ScheduleMode::Baseline;
     auto generated = generate(c.build(inputs), go);
-    if (!force_test_schedule(generated, cuda_reduction_schedule())) continue;
+    if (!force_test_schedule(generated, cuda_reduction_tile())) continue;
     auto options = shared_options(reuse);
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     auto expected = c.ref(c.inputs).values;
@@ -631,15 +631,17 @@ static GeneratedKernel mixed_reductions() {
   auto generated = generate(graph, scalar_cuda);
   for (auto &stage : generated.plan.stages)
     if (stage.compute && stage.compute->op == Op::REDUCE)
-      stage.schedule = stage.compute->reduction.kind == ReduceKind::Sum ? cuda_reduction_schedule()
+      stage.schedule = stage.compute->reduction.kind == ReduceKind::Sum ? cuda_tile_transforms(64)
                                                                         : cuda_thread_blocks();
   render_test_plan(generated);
   return generated;
 }
 static void reduction_metadata() {
   auto generated = mixed_reductions();
-  check(generated.launches.size() == 3 && generated.launches[0].shared_bytes == 4224 &&
-        generated.launches[0].grid_x == 2 && generated.launches[1].schedule == cuda_thread_blocks() &&
+  // The sum's 64 outputs are one block of the tile: 64 threads, 64 by 32 floats.
+  check(generated.launches.size() == 3 && generated.launches[0].shared_bytes == 8192 &&
+        generated.launches[0].block_x == 64 &&
+        generated.launches[0].grid_x == 1 && generated.launches[1].schedule == cuda_thread_blocks() &&
         generated.launches[1].block_x == 32 && generated.launches[1].grid_x == 2 &&
         generated.launches[2].schedule == StageSchedule{}, "mixed reduction fixture");
   {
@@ -656,15 +658,16 @@ static void reduction_metadata() {
     {"missing reduction plan", [](auto &g) { g.plan = {}; }},
     {"plan schedule cleared", [](auto &g) { g.plan.stages[0].schedule = {}; }},
     {"plan tiled nonadjacent", [](auto &g) {
-       g.plan.stages[1].schedule = g.launches[1].schedule = cuda_reduction_schedule();
-       g.launches[1].block_x = 256; g.launches[1].shared_bytes = 4224; }},
-    {"launch kind scalar", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::Scalar; }},
+       g.plan.stages[1].schedule = g.launches[1].schedule = cuda_tile_transforms(64);
+       g.launches[1].block_x = 64; g.launches[1].grid_x = 1; g.launches[1].shared_bytes = 8192; }},
+    {"launch kind row", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::CudaTreeRow; }},
     {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuScatter; }},
     {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
-    {"tile chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
+    {"tile chunk field", [](auto &g) { g.launches[0].schedule.reduction_chunk = 32; }},
+    {"tile chunks of 16 beside the plan's 32", [](auto &g) { g.launches[0].schedule.transforms.back().amount = 16; }},
+    {"tile launch without its shared chunk", [](auto &g) {
+       g.launches[0].schedule.transforms.pop_back(); g.launches[0].shared_bytes = 0; }},
     {"thread blocks chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
-    {"output block 64", [](auto &g) { g.launches[0].schedule.output_block = 64; }},
-    {"scalar output block", [](auto &g) { g.launches[2].schedule.output_block = 32; }},
     {"scalar chunk", [](auto &g) { g.launches[2].schedule.reduction_chunk = 32; }},
     {"tile grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
     {"tile grid -1", [](auto &g) { --g.launches[0].grid_x; }},
@@ -673,8 +676,8 @@ static void reduction_metadata() {
     {"tile block 128", [](auto &g) { g.launches[0].block_x = 128; }},
     {"thread blocks block 256", [](auto &g) { g.launches[1].block_x = 256; }},
     {"tile shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
-    {"tile shared 4228", [](auto &g) { g.launches[0].shared_bytes = 4228; }},
-    {"thread blocks shared", [](auto &g) { g.launches[1].shared_bytes = 4224; }},
+    {"tile shared 8196", [](auto &g) { g.launches[0].shared_bytes = 8196; }},
+    {"thread blocks shared", [](auto &g) { g.launches[1].shared_bytes = 8192; }},
     {"tile missing read", [](auto &g) { g.launches[0].read_buffers.clear(); }},
     {"thread blocks extra read", [](auto &g) { g.launches[1].read_buffers.insert(g.launches[1].read_buffers.begin(), 0); }},
     {"tile destination", [](auto &g) { g.launches[0].destination_buffer = g.launches[1].destination_buffer; }},
@@ -716,26 +719,29 @@ static void reduction_metadata() {
     }
     fails_with([&] { CudaJitKernel::compile(bad, shared_options(true)); }, "loaded-function limits");
   };
-  limited(0, "__launch_bounds__(128) ", "");
+  limited(0, "__launch_bounds__(32) ", "");
   limited(1, "__launch_bounds__(16) ", "");
   limited(0, "  __shared__ float pad[11264];\n  ((volatile float *)pad)[threadIdx.x] = 0.0f;\n",
-          "extern __shared__ float tile[];\n");
+          "extern __shared__ float shared[];\n");
 }
-// Value mutants of the tiled source must miscompare on the rows designed to expose them.
+// Value mutants of the tiled source must miscompare on the rows designed to
+// expose them. A mutant rewrites every match of its pattern, so both the
+// loop over whole chunks and the last short chunk change.
 static void reduction_negative_controls() {
-  struct Mutant { const char *name, *before, *after; };
+  struct Mutant { const char *name, *pattern, *replacement; };
   const Mutant mutants[] = {
-    {"strict_sum_specials_suffix", "for (int p = 0; p < valid; p++)\n        acc = __fadd_rn(",
-                                   "for (int p = valid - 1; p >= 0; p--)\n        acc = __fadd_rn("},
-    {"strict_sum_specials_suffix", "float acc = __uint_as_float(0u);", "float acc = __uint_as_float(0x80000000u);"},
-    {"strict_sum_specials_suffix", "acc = __fadd_rn(acc, tile[t * 33u + p]);",
-                                   "acc = __fadd_rn(acc, test_ftz(tile[t * 33u + p]));"},
-    {"strict_max_specials_suffix", " || acc != acc) ? acc : v;", ") ? acc : v;"},
-    {"strict_min_specials_suffix", "(acc < v || acc != acc)", "(acc <= v || acc != acc)"},
-    {"strict_min_specials_suffix", "        acc = tile[t * 33u];\n", ""},
-    {"strict_max_specials_suffix", "(int)(37ull - base) : 32;", "32 : 32;"},
-    {"strict_mean_suffix_keepdims", "__fdiv_rn(acc, __uint_as_float(0x42140000u))",
-                                    "__fdiv_rn(acc, __uint_as_float(0x42100000u))"},
+    // The steps of every chunk, and the chunks, in falling order.
+    {"strict_sum_specials_suffix", R"(for \(int (i\d+) = 0; \1 < (\d+); \1\+\+\) \{)",
+                                   "for (int r$1 = 0; r$1 < $2; r$1++) { const int $1 = $2 - 1 - r$1;"},
+    {"strict_sum_specials_suffix", R"(__uint_as_float\(0x00000000u\))", "__uint_as_float(0x80000000u)"},
+    {"strict_sum_specials_suffix", R"(__fadd_rn\()", "test_ftz_add("},
+    // No store: the output keeps what the device buffer held.
+    {"strict_sum_specials_suffix", R"(output\[)", "if (false) output["},
+    {"strict_max_specials_suffix", R"( \|\| (v\d+) != \1\) \?)", ") ?"},
+    {"strict_min_specials_suffix", R"(\((v\d+) < (v\d+) \|\|)", "($1 <= $2 ||"},
+    // A seed of +0 in place of each row's first term.
+    {"strict_min_specials_suffix", R"(= buf0\[v\d+\];(\n\s*float v\d+ = v\d+;))", "= __uint_as_float(0x00000000u);$1"},
+    {"strict_mean_suffix_keepdims", R"(__uint_as_float\(0x42140000u\))", "__uint_as_float(0x42100000u)"},
   };
   for (const auto &m : mutants) {
     bool found = false;
@@ -743,12 +749,13 @@ static void reduction_negative_controls() {
       found = true;
       auto inputs = host_inputs(c.numeric);
       auto generated = generate(c.numeric.build(inputs), scalar_cuda);
-      check(force_test_schedule(generated, cuda_reduction_schedule()) == 1, c.numeric.name + " tiled mutant fixture");
-      auto pos = generated.source.find(m.before);
-      check(pos != std::string::npos, c.numeric.name + " mutant anchor " + m.before);
-      generated.source.replace(pos, std::string(m.before).size(), m.after);
+      check(force_test_schedule(generated, cuda_reduction_tile()) == 1, c.numeric.name + " tiled mutant fixture");
+      const std::string mutated = std::regex_replace(generated.source, std::regex(m.pattern), m.replacement);
+      check(mutated != generated.source, c.numeric.name + " mutant anchor " + m.pattern);
       generated.source = "__device__ float test_ftz(float x) { unsigned b = __float_as_uint(x); "
-                         "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n" + generated.source;
+                         "return __uint_as_float((b & 0x7f800000u) ? b : b & 0x80000000u); }\n"
+                         "__device__ float test_ftz_add(float a, float b) { return __fadd_rn(a, test_ftz(b)); }\n" +
+                         mutated;
       auto wrong = CudaJitKernel::compile(std::move(generated), shared_options(true));
       auto expected = c.numeric.ref(c.numeric.inputs).values;
       fails_with([&] { equal_bits(wrong.run(), expected, c.numeric.name + " mutant"); },
@@ -756,6 +763,133 @@ static void reduction_negative_controls() {
     }
     check(found, std::string(m.name) + " reduction negative case found");
   }
+}
+// The reduction tile, reduction_tile(stage): blocks of 64 outputs, a thread
+// each, that copy chunks of 32 terms to shared memory and add them in index
+// order. Its results equal Baseline's and the host reference's bit for bit
+// for every kind: below, at and above one chunk and two, over output counts
+// that 64 does and does not divide, rank-3 inputs and kept dimensions. Each
+// call reads the other input set than the call before it, so a launch that
+// writes nothing leaves the other set's result. silent makes every kernel
+// skip its stores.
+static size_t reduction_tiles(bool reuse, bool silent = false) {
+  HostRandom rng(641);
+  using T = TransformKind;
+  struct Case {
+    const char *name;
+    std::vector<int> shape, axes;
+    bool keepdims;
+    // Written out by hand: the tile's transformations and its launch.
+    std::vector<Transform> transforms;
+    uint32_t grid;
+  };
+  const std::vector<Transform> one_block{{T::Local, 0, 64}, {T::Share, 1, 32}},
+      blocks{{T::Local, 0, 64}, {T::Share, 2, 32}},
+      padded_block{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}},
+      padded_blocks{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 2, 32}};
+  const Case cases[] = {
+    {"128 rows of 10 terms", {128, 10}, {1}, false, blocks, 2},
+    {"64 rows of 32 terms", {64, 32}, {1}, false, one_block, 1},
+    {"128 rows of 33 terms", {128, 33}, {1}, false, blocks, 2},
+    {"192 rows of 64 terms", {192, 64}, {1}, false, blocks, 3},
+    {"64 rows of 100 terms", {64, 100}, {1}, false, one_block, 1},
+    {"1 row of 70 terms", {1, 70}, {1}, false, padded_block, 1},
+    {"all 77 terms", {7, 11}, {0, 1}, false, padded_block, 1},
+    {"33 rows of 70 terms", {33, 70}, {1}, false, padded_block, 1},
+    {"65 rows of 32 terms", {65, 32}, {1}, false, padded_blocks, 2},
+    {"257 rows of 40 terms, kept", {257, 40}, {1}, true, padded_blocks, 5},
+    {"rank 3 over the last axis", {4, 32, 40}, {2}, false, blocks, 2},
+    {"rank 3 over the last axis, ragged", {5, 13, 34}, {2}, false, padded_blocks, 2},
+    {"rank 3 over the last two axes", {70, 5, 9}, {1, 2}, false, padded_blocks, 2},
+    {"rank 3 over the last two axes, kept", {64, 8, 8}, {1, 2}, true, one_block, 1},
+    {"rank 3 before an axis of 1", {3, 44, 1}, {1}, false, padded_block, 1},
+  };
+  size_t runs = 0;
+  for (const auto &c : cases)
+    for (auto kind : {ReduceKind::Sum, ReduceKind::Mean, ReduceKind::Min, ReduceKind::Max}) {
+      const char *kinds[] = {"sum", "mean", "min", "max"};
+      const std::string name = std::string("reduction tile, ") + c.name + ", " + kinds[static_cast<int>(kind)];
+      HostTensor hosts[2] = {host_random(rng, c.shape), host_random(rng, c.shape)};
+      // The first set's leading rows hold the values a min or max must keep
+      // the bits of: a NaN first, in the middle and last, two NaNs of which
+      // the first wins, both infinities, and zeros of both signs.
+      size_t terms = 1;
+      for (int axis : c.axes) terms *= static_cast<size_t>(c.shape[axis]);
+      const size_t rows = hosts[0].values.size() / terms;
+      auto term = [&](size_t row, size_t at) -> float & { return hosts[0].values[row * terms + at]; };
+      constexpr float inf = std::numeric_limits<float>::infinity();
+      term(0, 0) = std::bit_cast<float>(0x7fc01234u);
+      if (rows > 1) term(1, terms / 2) = std::bit_cast<float>(0xffc00042u);
+      if (rows > 2) term(2, terms - 1) = std::bit_cast<float>(0x7fc0beefu);
+      if (rows > 3) { term(3, 1) = std::bit_cast<float>(0x7fd00001u); term(3, 2) = std::bit_cast<float>(0xffe00002u); }
+      if (rows > 4) { term(4, 0) = inf; term(4, terms - 1) = -inf; }
+      if (rows > 5) for (size_t at = 0; at < terms; ++at) term(5, at) = at % 2 ? -0.0f : 0.0f;
+      const std::shared_ptr<const Tensor> sets[2] = {std::make_shared<Tensor>(hosts[0].shape, hosts[0].values),
+                                                     std::make_shared<Tensor>(hosts[1].shape, hosts[1].values)};
+      auto x = std::make_shared<Tensor>(hosts[0].shape, hosts[0].values);
+      TensorPtr root = reduce(x, kind, c.axes, c.keepdims);
+      std::vector<float> expected[2];
+      for (int set : {0, 1}) expected[set] = host_reduce(hosts[set], kind, c.axes, c.keepdims).values;
+      check(expected[0] != expected[1], name + " sets differ");
+      auto generated = generate(root, scalar_cuda);
+      check(generated.plan.stages.size() == 1, name + " is one stage");
+      generated.plan.stages[0].schedule = reduction_tile(generated.plan.stages[0]);
+      render_test_plan(generated);
+      const size_t outputs = expected[0].size();
+      check(generated.plan.stages[0].schedule.transforms == c.transforms &&
+            generated.plan.stages[0].schedule.kind == ScheduleKind::Scalar &&
+            generated.launches.size() == 1 && generated.launches[0].block_x == 64 &&
+            generated.launches[0].grid_x == c.grid && generated.launches[0].shared_bytes == 8192 &&
+            generated.launches[0].output_numel == outputs,
+            name + " plans " + schedule_text(generated.plan.stages[0].schedule));
+      if (silent) {
+        const std::string stored = std::regex_replace(generated.source, std::regex(R"(output\[)"), "if (false) output[");
+        check(stored != generated.source, name + " silent fixture");
+        generated.source = stored;
+      }
+      auto baseline = CudaJitKernel::compile(root, scalar_cuda, shared_options(reuse));
+      auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+      auto bind = [&](CudaJitKernel &k, int set) {
+        const auto &binding = k.generated().bindings.at(0);
+        check(binding.role == BufferRole::Input, name + " input binding");
+        k.bind_input(binding.argument_index, sets[set]);
+      };
+      for (int call = 0; call < 4; ++call) {
+        bind(kernel, call % 2);
+        bind(baseline, call % 2);
+        const auto got = kernel.run(), strict = baseline.run();
+        equal_bits(got, expected[call % 2], name + " host reference call " + std::to_string(call));
+        equal_bits(got, strict, name + " versus Baseline call " + std::to_string(call));
+        // A min or max selects a term, so it keeps that term's bits, a NaN's
+        // payload and sign included.
+        if (kind == ReduceKind::Min || kind == ReduceKind::Max)
+          for (size_t i = 0; i < got.size(); ++i)
+            check(std::bit_cast<uint32_t>(got[i]) == std::bit_cast<uint32_t>(strict[i]),
+                  name + " Baseline's bits at " + std::to_string(i) + " call " + std::to_string(call));
+      }
+      ++runs;
+    }
+  // One row of ones behind a quiet NaN: a min or max seeded from an infinity
+  // instead of the row's first term returned 0x7fffffff here.
+  for (int terms : {17, 31})
+    for (auto kind : {ReduceKind::Min, ReduceKind::Max}) {
+      const std::string name = "reduction tile, a NaN before " + std::to_string(terms - 1) + " ones, " +
+                               (kind == ReduceKind::Min ? "min" : "max");
+      std::vector<float> values(static_cast<size_t>(terms), 1.0f);
+      values[0] = std::bit_cast<float>(0x7fc00000u);
+      TensorPtr root = reduce(std::make_shared<Tensor>(std::vector<int>{1, terms}, values), kind, std::vector<int>{1}, false);
+      auto generated = generate(root, scalar_cuda);
+      generated.plan.stages.at(0).schedule = reduction_tile(generated.plan.stages[0]);
+      render_test_plan(generated);
+      auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+      const auto got = kernel.run();
+      const auto strict = CudaJitKernel::compile(root, scalar_cuda, shared_options(reuse)).run();
+      check(got.size() == 1 && strict.size() == 1 && std::bit_cast<uint32_t>(strict[0]) == 0x7fc00000u &&
+                std::bit_cast<uint32_t>(got[0]) == 0x7fc00000u,
+            name + " keeps the NaN's bits");
+      ++runs;
+    }
+  return runs;
 }
 // One warp per output, wider single-block outputs, and splits: 4 blocks of 128 lanes leave many
 // lanes without terms on short rows, and 32 blocks of 1024 lanes reach the widest fold.
@@ -1315,7 +1449,6 @@ static void tree_metadata() {
     {"split shared bytes", [s](auto &g) { g.launches[s].shared_bytes = 4; }},
     {"warp lanes 64", [w](auto &g) { g.launches[w].schedule.transforms.at(0).amount = 64; }},
     {"warp chunk field", [w](auto &g) { g.launches[w].schedule.reduction_chunk = 32; }},
-    {"warp output block 1", [w](auto &g) { g.launches[w].schedule.output_block = 1; }},
     {"warp of 2 warps", [w](auto &g) {
        g.launches[w].schedule.transforms.push_back({TransformKind::Group, 1, 2}); }},
     {"warp grid -1", [w](auto &g) { --g.launches[w].grid_x; }},
@@ -1750,7 +1883,6 @@ static void tiled_metadata() {
   using Mutation = std::function<void(GeneratedKernel &)>;
   std::vector<std::pair<std::string, Mutation>> mutations = {
     {"unknown launch schedule", [](auto &g) { g.launches[0].schedule.kind = static_cast<ScheduleKind>(99); }},
-    {"launch output block", [](auto &g) { g.launches[0].schedule.output_block = 8; }},
     {"launch plan mismatch", [](auto &g) { g.launches[0].schedule = {}; }},
     {"shared memory bytes", [](auto &g) { ++g.launches[0].shared_bytes; }},
     {"missing shared memory", [](auto &g) { g.launches[0].shared_bytes = 0; }},
@@ -1850,6 +1982,7 @@ int main(int argc,char **argv) {
       if (!schedule_only) runs += corpus_reductions(cases, reuse);
       runs += automatic_reductions(reuse);
       thread_block_reductions(reuse);
+      runs += reduction_tiles(reuse);
       // Default folds 32 or more terms as a tree, such as the special rows of
       // 37, unforced: 10 outputs take 32 lanes over any axes.
       size_t exact_trees = 0, sum_trees = 0, automatic_specials = 0;
@@ -1921,6 +2054,8 @@ int main(int argc,char **argv) {
     reduction_negative_controls();
     for (bool reuse : {false, true})
       fails_with([&] { thread_block_reductions(reuse, true); }, "32-thread blocks, 16-term rows sum host reference");
+    for (bool reuse : {false, true})
+      fails_with([&] { reduction_tiles(reuse, true); }, "reduction tile, 128 rows of 10 terms, sum host reference");
     tree_metadata();
     tree_negative_controls();
     unwritten_output_control();

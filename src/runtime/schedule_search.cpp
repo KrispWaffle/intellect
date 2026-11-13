@@ -35,9 +35,7 @@ namespace {
 
 std::string encode(const StageSchedule &s) {
   std::ostringstream out;
-  out << schedule_name(s.kind);
-  for (int field : {s.output_block, s.reduction_chunk})
-    out << ' ' << field;
+  out << schedule_name(s.kind) << ' ' << s.reduction_chunk;
   if (!s.transforms.empty())
     out << ' ' << transforms_text(s.transforms);
   return out.str();

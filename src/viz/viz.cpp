@@ -453,10 +453,6 @@ struct KernelRecord {
       out += std::to_string(s.compute ? node_of(s.compute) : -1);
       put_key(out, "schedule");
       put_string(out, schedule_text(s.schedule));
-      if (s.schedule.output_block) {
-        put_key(out, "block");
-        out += std::to_string(s.schedule.output_block);
-      }
       if (s.schedule.reduction_chunk) {
         put_key(out, "chunk");
         out += std::to_string(s.schedule.reduction_chunk);

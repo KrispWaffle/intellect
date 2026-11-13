@@ -239,11 +239,11 @@ static void artifacts(bool reuse) {
     auto inputs = host_inputs(c.numeric);
     auto generated = generate(c.numeric.build(inputs), {genType::CUDA});
     auto baseline = generated.source;
-    check(force_test_schedule(generated, cuda_reduction_schedule()) == 1 && generated.source != baseline,
+    check(force_test_schedule(generated, cuda_reduction_tile()) == 1 && generated.source != baseline,
           "forced reduction fixture");
     auto k = Kernel::compile(generated, on_gpu(reuse));
     same_generated(k.generated(), generated, "forced reduction preserved");
-    check(k.generated().launches[0].shared_bytes == 4224 && k.generated().launches[0].block_x == 256,
+    check(k.generated().launches[0].shared_bytes == 8192 && k.generated().launches[0].block_x == 64,
           "forced reduction launch");
     exercise_inputs(k, c.numeric, inputs, equal_bits, check);
     ++reductions;

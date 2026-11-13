@@ -579,7 +579,7 @@ The Release build compiles only the two benchmark targets, with tests and
 sanitizers off. The jobs run sequentially:
 
 - CPU C and LLVM JIT, with scalar, block4 and block8 schedules.
-- CUDA baseline, default, tile16 and staged32-reduction,
+- CUDA baseline, default, tile16 and scalar-reduction,
   each with fresh allocation and buffer reuse.
 
 Every measured result is checked against the reference implementation. The
@@ -966,16 +966,14 @@ matmuls and reduction cases. The nightly representative suite includes
 `product-sum-64x65536-axis1` (`sum(r*r2,{1})`) to track the cost of moving
 elementwise work into reductions with few outputs. It measures two independent axes:
 
-- `--schedule baseline|default|tile16|scalar-reduction|staged32-reduction|all|reductions|LIST`
+- `--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST`
   selects plans. `baseline` remains the default. `all` means
   `baseline,default,tile16`; `reductions` means
-  `default,scalar-reduction,staged32-reduction`. `LIST` is comma-separated.
-  The reduction policies keep `Default` partitioning and matmul choices, then
-  force the 256-thread scalar block or the 32x32
-  shared-staged suffix reduction. A stage the 32x32 tile does not take keeps
-  its `Default` schedule, with a recorded reason. Scalar and staged updates
-  stay sequential, so those stages keep `Baseline`'s bits; a `default` plan,
-  and a stage that keeps its `Default` tree sum, reorders sums and is checked
+  `default,scalar-reduction`. `LIST` is comma-separated.
+  `scalar-reduction` keeps `Default` partitioning and matmul choices, then
+  forces every reduction to the 256-thread scalar block. Scalar updates
+  stay sequential, so those stages keep `Baseline`'s bits; a `default` plan
+  reorders sums and is checked
   within the rounding bound of the reordered sum instead of bit for bit.
 - `--mode both|allocate|reuse` compares explicit `reuse_device_buffers=false`
   with the default true mode. Allocate mode uploads every input on every run.
@@ -993,8 +991,9 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
 Explicit tile16 covers batched and broadcast matmuls of any size with at
 least 2 output rows and 2 columns;
 `Default` tiles them from the
-[size threshold](performance.md#the-tile-size-threshold). The 32x32 shared
-tile remains an explicit plan choice. `Default` reduces 32 or more terms as a
+[size threshold](performance.md#the-tile-size-threshold). The
+[reduction tile](performance.md#explicit-cuda-reduction-schedules) is an
+explicit plan choice, which no policy here forces. `Default` reduces 32 or more terms as a
 tree where its lanes pay, such as `mse-4194304-all`, whose fused producer runs
 in a tree of 1024 lanes split over 32 blocks, and keeps other sums and means
 on the scalar path, in 32-thread blocks for few outputs; see

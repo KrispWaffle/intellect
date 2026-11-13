@@ -909,21 +909,6 @@ Views automatic_views(const GraphInfo &graph, genType backend, ScheduleMode mode
   return views;
 }
 
-// Blocked schedules cover one compute with a nonempty recurrence, and an
-// epilogue where the schedule allows one; empty outputs and domains keep the
-// scalar schedule's constant lowering.
-void validate_blocked(const StagePlan &stage, const std::string &what,
-                       bool epilogue = false) {
-  if (!stage.compute || (!epilogue && stage.compute != stage.value))
-    throw std::invalid_argument(what + " schedule needs an unfused matmul or reduction");
-  int count = stage.compute->op == Op::MATMUL
-                  ? stage.compute->src[0]->shape.back()
-                  : reduction_size(stage.compute->src[0]->shape,
-                                   stage.compute->reduction.axes);
-  if (checked_numel(stage.value->shape) == 0 || count == 0)
-    throw std::invalid_argument(what + " schedule needs a nonempty output and domain");
-}
-
 // Where a backend keeps a reduction's partials decides the groups it takes.
 void validate_groups(const StagePlan &stage, const LoopNest &nest, genType backend) {
   const std::vector<int> groups = nest.groups();
@@ -975,17 +960,36 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     // A grouped reduction's block is its partials' threads.
     if (nest.threads() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no block-local axes");
-    // A chunk's tiles are shared by the threads of a block, and only a
-    // matmul's operands are copied into them.
-    if (nest.shared_steps() && (!nest.threads() || stage.compute->op != Op::MATMUL))
-      throw std::invalid_argument("a shared chunk needs a matmul stage with block-local axes");
+    // A chunk's tiles are shared by the threads of a block. They are copied
+    // from a matmul's operands, or from a reduction's operand where the stage
+    // stores the reduction itself and the operand holds each output's terms
+    // side by side: an output's position then is its row of the operand.
+    if (nest.shared_steps()) {
+      const IOp &compute = *stage.compute;
+      const bool rows = compute.op == Op::REDUCE && stage.compute == stage.value &&
+                        contiguous_reduction(compute) && nest.pads.size() <= 1;
+      if (!nest.threads() || (compute.op != Op::MATMUL && !rows))
+        throw std::invalid_argument(
+            "a shared chunk needs block-local axes and a matmul, or an unfused reduction over "
+            "trailing axes with at most one padded axis");
+      // A copy of a reduction's tile rebuilds an element's padded digit from
+      // the block's threads and lanes, so every lane lies inside that digit.
+      if (rows && !nest.pads.empty())
+        for (const Axis &axis : nest.axes) {
+          const PaddedDigit &pad = nest.pads[0];
+          if (axis.kind == AxisKind::Unroll &&
+              (axis.stride < pad.stride || static_cast<long long>(axis.stride) * axis.extent >
+                                               static_cast<long long>(pad.stride) * pad.extent))
+            throw std::invalid_argument("a padded reduction tile's lanes must lie along its padded axis");
+        }
+    }
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
     if (backend != genType::C && backend != genType::LLVM && backend != genType::ASM)
       throw std::invalid_argument("CPU scatter needs the C, LLVM or assembly backend");
-    if (s.output_block || s.reduction_chunk)
-      throw std::invalid_argument("CPU scatter schedule must have zero block and chunk fields");
+    if (s.reduction_chunk)
+      throw std::invalid_argument("CPU scatter schedule must have a zero chunk field");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CPU scatter schedule needs a nonempty unfused scatter stage");
     return;
@@ -994,38 +998,25 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     const auto &s = stage.schedule;
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA scatter needs the CUDA backend");
-    if (s.output_block || s.reduction_chunk)
-      throw std::invalid_argument("CUDA scatter schedule must have zero block and chunk fields");
+    if (s.reduction_chunk)
+      throw std::invalid_argument("CUDA scatter schedule must have a zero chunk field");
     if (!is_scatter_stage(stage))
       throw std::invalid_argument("CUDA scatter schedule needs a nonempty unfused scatter stage");
     return;
   }
   const auto &s = stage.schedule;
-  if (s.kind == ScheduleKind::CudaReduction) {
-    if (backend != genType::CUDA)
-      throw std::invalid_argument("CUDA reduction schedule needs the CUDA backend");
-    const auto *layout = cuda_reduction_layout(s);
-    if (!layout)
-      throw std::invalid_argument("unsupported CUDA reduction block or chunk");
-    validate_blocked(stage, "CUDA reduction", false);
-    if (stage.compute->op != Op::REDUCE)
-      throw std::invalid_argument("CUDA reduction schedule needs a reduction stage");
-    if (contiguous_layout(*stage.compute).inner != 1)
-      throw std::invalid_argument("tiled CUDA reduction needs contiguous suffix axes");
-    return;
-  }
   if (s.kind == ScheduleKind::CudaTreeRow) {
     if (backend != genType::CUDA)
       throw std::invalid_argument("CUDA row schedule needs the CUDA backend");
     const int t = s.reduction_chunk;
-    if (s.output_block || t < 32 || t > 256 || (t & (t - 1)))
-      throw std::invalid_argument("unsupported CUDA row threads or fields");
+    if (t < 32 || t > 256 || (t & (t - 1)))
+      throw std::invalid_argument("unsupported CUDA row threads");
     if (stage.compute)
       throw std::invalid_argument("CUDA row stage evaluates its reductions without a compute");
     return;
   }
-  if (s.output_block || s.reduction_chunk)
-    throw std::invalid_argument("schedule must have zero block and chunk fields");
+  if (s.reduction_chunk)
+    throw std::invalid_argument("schedule must have a zero chunk field");
   if (s.kind != ScheduleKind::Scalar)
     throw std::invalid_argument("unknown stage schedule kind");
 }
@@ -1339,6 +1330,26 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   apply(TransformKind::Local, 1, 16);
   if (lanes > 1)
     apply(TransformKind::Unroll, 16, lanes);
+  const LoopNest nest = loop_nest(staged);
+  for (size_t a = 0; a < nest.axes.size(); a++)
+    if (nest.axes[a].kind == AxisKind::Reduce)
+      staged.schedule.transforms.push_back({TransformKind::Share, static_cast<int>(a), steps});
+  loop_nest(staged);
+  return staged.schedule;
+}
+
+StageSchedule reduction_tile(const StagePlan &stage, int outputs, int steps) {
+  const IOp *reduce = stage.compute.get();
+  if (!reduce || stage.compute != stage.value || reduce->op != Op::REDUCE ||
+      !contiguous_reduction(*reduce) || outputs < 2 || checked_numel(stage.value->shape) == 0 ||
+      reduction_size(reduce->src[0]->shape, reduce->reduction.axes) == 0)
+    throw std::invalid_argument("reduction tile: needs 2 or more outputs to a block and an unfused "
+                                "reduction over trailing axes with a nonempty output and domain");
+  StagePlan staged = stage;
+  staged.schedule = {};
+  if (checked_numel(stage.value->shape) % outputs)
+    staged.schedule.transforms.push_back({TransformKind::Pad, 0, outputs});
+  staged.schedule.transforms.push_back({TransformKind::Local, 0, outputs});
   const LoopNest nest = loop_nest(staged);
   for (size_t a = 0; a < nest.axes.size(); a++)
     if (nest.axes[a].kind == AxisKind::Reduce)
@@ -1719,8 +1730,11 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
             !inline_operand(*stage.compute, *s))
           throw std::invalid_argument("compute operand has no preceding materialization");
       }
-      if (prologues.count(stage.compute.get()) && stage.schedule.kind != ScheduleKind::Scalar)
-        throw std::invalid_argument("reduction prologue needs a scalar schedule");
+      // A shared chunk copies stored elements; it evaluates no producer.
+      if (prologues.count(stage.compute.get()) &&
+          std::any_of(stage.schedule.transforms.begin(), stage.schedule.transforms.end(),
+                      [](const Transform &t) { return t.kind == TransformKind::Share; }))
+        throw std::invalid_argument("a shared chunk needs a stored reduction operand");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -1786,7 +1800,7 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
   std::vector<StageSchedule> menu;
   if (stage.schedule.kind == ScheduleKind::CudaTreeRow) {
     for (int threads : {32, 64, 128, 256})
-      menu.push_back({ScheduleKind::CudaTreeRow, 0, threads});
+      menu.push_back({ScheduleKind::CudaTreeRow, threads});
   } else if (stage.compute && stage.compute->op == Op::MATMUL) {
     menu.push_back({});
     if (cpu)
@@ -1818,8 +1832,12 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
       menu.push_back(grouped({cpu_split_sum_lanes}));
     }
     if (cuda) {
-      for (const auto &layout : cuda_reduction_layouts)
-        menu.push_back({ScheduleKind::CudaReduction, layout.output_block, layout.reduction_chunk});
+      StagePlan scalar = stage;
+      scalar.schedule = {};
+      try {
+        menu.push_back(reduction_tile(scalar));
+      } catch (const std::invalid_argument &) {
+      }
       menu.push_back(thread_blocks(cuda_sum_block_threads));
       for (auto [threads, blocks] : {std::pair{32, 1}, {256, 1}, {1024, 1}, {1024, 8}, {1024, 32}})
         menu.push_back(tree_reduction_schedule(threads, blocks));
@@ -1870,8 +1888,6 @@ std::string schedule_name(ScheduleKind kind) {
   switch (kind) {
   case ScheduleKind::Scalar:
     return "scalar";
-  case ScheduleKind::CudaReduction:
-    return "cuda_reduction";
   case ScheduleKind::CudaTreeRow:
     return "cuda_tree_row";
   case ScheduleKind::CpuScatter:
@@ -1897,8 +1913,6 @@ std::string pretty_print_plan(const KernelPlan &plan) {
       out << op_to_str(stage.value->op) << " %" << stage.value->id << " "
           << shape_to_str(stage.value->shape);
     out << " schedule=" << schedule_text(stage.schedule);
-    if (stage.schedule.output_block)
-      out << " block=" << stage.schedule.output_block;
     if (stage.schedule.reduction_chunk)
       out << " chunk=" << stage.schedule.reduction_chunk;
     if (stage.compute && stage.compute != stage.value)

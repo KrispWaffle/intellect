@@ -218,7 +218,7 @@ StageSchedule cuda_row_group(int columns, std::string &reason) {
   while (threads < 256 && threads < columns)
     threads *= 2;
   reason = "row group with tree sums";
-  return {ScheduleKind::CudaTreeRow, 0, threads};
+  return {ScheduleKind::CudaTreeRow, threads};
 }
 
 // All measured on an RTX 5070. Below 32 terms every layout ran at the cost of

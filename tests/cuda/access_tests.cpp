@@ -211,7 +211,6 @@ static void verification() {
       {"a block more", [](auto &g) { ++g.launches[0].grid_x; }},
       {"shared bytes off a float", [](auto &g) { g.launches[0].shared_bytes += 2; }},
       {"shared bytes above 48 KiB", [](auto &g) { g.launches[0].shared_bytes = 64 * 1024; }},
-      {"a block field", [](auto &g) { g.launches[0].schedule.output_block = g.plan.stages[0].schedule.output_block = 16; }},
     };
     for (const auto &[name, mutate] : tampers) {
       auto bad = tile; mutate(bad);
@@ -243,7 +242,6 @@ static void verification() {
     {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
     {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuScatter; }},
-    {"output_block", [](auto &k) { k.launches[0].schedule.output_block = 32; }},
     {"reduction_chunk", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
     {"missing launch", [](auto &k) { k.launches.pop_back(); }},
     {"missing plan stage", [](auto &k) { k.plan.stages.pop_back(); }},
@@ -260,24 +258,31 @@ static void verification() {
     rejects([&] { prepare_cuda_access(bad,reuse); }, "launch/binding agreement " + name);
   }
   {
-    // Four stages of four outputs: every launch is one block of the 32x32 tile.
+    // Four stages of four outputs: every launch is one block of the
+    // reduction tile, its 4 outputs padded to the block's 64 threads.
     auto reduction = chain();
-    check(force_test_schedule(reduction,cuda_reduction_schedule()) == 4 && reduction.launches[1].grid_x == 1 &&
-          reduction.launches[0].block_x == 256 && reduction.launches[0].shared_bytes == 32 * 33 * sizeof(float),
+    using T = TransformKind;
+    check(force_test_schedule(reduction,cuda_reduction_tile()) == 4 && reduction.launches[1].grid_x == 1 &&
+          reduction.launches[0].schedule.transforms ==
+              std::vector<Transform>{{T::Pad,0,64},{T::Local,0,64},{T::Share,1,32}} &&
+          reduction.launches[0].block_x == 64 && reduction.launches[0].shared_bytes == 64 * 32 * sizeof(float),
           "tiled reduction fixture");
     check(prepare_cuda_access(reduction,true)->verified_access(), "verified tiled reduction");
     const std::vector<std::pair<std::string, Mutation>> reduction_mutations = {
       {"planless", [](auto &k) { k.plan = {}; }},
       {"block 32", [](auto &k) { k.launches[0].block_x = 32; }},
-      {"block 128", [](auto &k) { k.launches[0].block_x = 128; }},
+      {"block 256", [](auto &k) { k.launches[0].block_x = 256; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes -= 4; }},
       {"no shared bytes", [](auto &k) { k.launches[0].shared_bytes = 0; }},
       {"grid", [](auto &k) { ++k.launches[1].grid_x; }},
       {"grid of one-output blocks", [](auto &k) { k.launches[1].grid_x = 4; }},
-      {"output block 1", [](auto &k) { k.launches[0].schedule.output_block = 1; }},
-      {"output block 64", [](auto &k) { k.launches[0].schedule.output_block = 64; }},
-      {"chunk 0", [](auto &k) { k.launches[0].schedule.reduction_chunk = 0; }},
-      {"chunk 4096", [](auto &k) { k.launches[0].schedule.reduction_chunk = 4096; }},
+      {"a chunk field", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
+      {"chunks of 16 beside the plan's 32", [](auto &k) { k.launches[0].schedule.transforms[2].amount = 16; }},
+      {"32 threads beside the plan's 64", [](auto &k) {
+         k.launches[0].schedule.transforms[0].amount = k.launches[0].schedule.transforms[1].amount = 32;
+         k.launches[0].block_x = 32; }},
+      {"no shared chunk beside the plan's", [](auto &k) {
+         k.launches[0].schedule.transforms.pop_back(); k.launches[0].shared_bytes = 0; }},
     };
     for (const auto &[name, mutate] : reduction_mutations) {
       auto bad = reduction; mutate(bad);
@@ -302,8 +307,6 @@ static void verification() {
          k.launches[0].schedule.transforms[0].amount = 64; k.launches[0].block_x = 64; k.launches[0].grid_x = 1; }},
       {"no transformation beside the plan's", [](auto &k) {
          k.launches[0].schedule = {}; k.launches[0].block_x = 256; k.launches[0].grid_x = 1; }},
-      {"an output block field", [](auto &k) {
-         k.launches[0].schedule.output_block = k.plan.stages[0].schedule.output_block = 32; }},
     };
     for (const auto &[name, mutate] : block_mutations) {
       auto bad = blocks; mutate(bad);
@@ -322,7 +325,7 @@ static void verification() {
       {"block", [](auto &k) { k.launches[0].block_x = 32; }},
       {"shared bytes", [](auto &k) { k.launches[0].shared_bytes = 4; }},
       {"threads", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; k.launches[0].block_x = 32; }},
-      {"kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CudaReduction; }},
+      {"kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CudaScatter; }},
     };
     for (const auto &[name, mutate] : row_mutations) {
       auto bad = rows; mutate(bad);

@@ -105,7 +105,7 @@ static void structure() {
       }
     }
   }
-  check(schedule_name(ScheduleKind::Scalar) != schedule_name(ScheduleKind::CudaReduction), "schedule names differ");
+  check(schedule_name(ScheduleKind::Scalar) != schedule_name(ScheduleKind::CudaTreeRow), "schedule names differ");
   auto a = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 0.0f));
   auto b = std::make_shared<Tensor>(std::vector<int>{512, 512}, std::vector<float>(512 * 512, 0.0f));
   ComputationGraph graph;
@@ -228,9 +228,9 @@ static void invalid_plans() {
     {"wrong capacity", [](auto &p) { ++p.buffer_specs[p.stages[0].destination_buffer].shape.back(); }},
     {"wrong buffer source", [](auto &p) { p.buffer_specs[p.stages[0].destination_buffer].source = p.root; }},
     {"unknown schedule", [](auto &p) { p.stages[0].schedule.kind = static_cast<ScheduleKind>(99); }},
-    {"scalar block metadata", [](auto &p) { p.stages[0].schedule.output_block = 32; }},
-    {"a shared chunk of a reduction", [](auto &p) {
-       p.stages.back().schedule.transforms = {{TransformKind::Local, 0, 17}, {TransformKind::Share, 1, 16}};
+    {"scalar chunk metadata", [](auto &p) { p.stages[0].schedule.reduction_chunk = 32; }},
+    {"a shared chunk of a reduction without a block", [](auto &p) {
+       p.stages.back().schedule.transforms = {{TransformKind::Share, 1, 16}};
      }},
     {"missing stage", [](auto &p) { p.stages.erase(p.stages.begin()); }},
     {"extra stage", [](auto &p) { p.stages.push_back(p.stages.back()); }},
@@ -564,16 +564,17 @@ static void legal_epilogue_rejections() {
 
 static const TestSchedule strict_candidates[] = {
   cpu_block_schedule(4), cpu_block_schedule(8), cpu_lanes_schedule(4, 0), cpu_lanes_schedule(8, 0),
-  cpu_lanes_schedule(4, 1), cpu_lanes_schedule(8, 1), cuda_reduction_schedule(),
+  cpu_lanes_schedule(4, 1), cpu_lanes_schedule(8, 1), cuda_reduction_tile(),
   cuda_thread_blocks()};
 static std::string schedule_label(const TestSchedule &choice) {
   const StageSchedule &s = choice.fixed;
+  if (choice.tile)
+    return "reduction tile";
   if (choice.unrolls())
     return "lanes{" + std::to_string(choice.lanes[0]) + "," + std::to_string(choice.axes[0]) + "}";
   if (!s.transforms.empty())
     return transforms_text(s.transforms);
-  return schedule_name(s.kind) + "{" + std::to_string(s.output_block) + "," +
-         std::to_string(s.reduction_chunk) + "}";
+  return schedule_name(s.kind) + "{" + std::to_string(s.reduction_chunk) + "}";
 }
 static const char *backend_label(genType backend) {
   switch (backend) {
@@ -898,7 +899,7 @@ static void cpu_split_sum_policy() {
           const bool cpu = (backend == genType::C || backend == genType::LLVM) &&
                            mode != ScheduleMode::Baseline;
           // The split, written out: the reduce axis follows the one output axis.
-          const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0,
+          const StageSchedule split_sum{ScheduleKind::Scalar, 0,
                                         {{TransformKind::Group, 1, 8}}};
           const auto splits = std::count_if(plan.stages.begin(), plan.stages.end(), [&](const auto &s) {
             return s.schedule == split_sum;
@@ -935,7 +936,6 @@ static void cpu_split_sum_policy() {
             "split sum on backend " + std::to_string(static_cast<int>(backend)));
   using Mutation = std::function<void(StageSchedule &)>;
   const std::pair<const char *, Mutation> fields[] = {
-    {"block", [](auto &s) { s.output_block = 8; }},
     {"chunk", [](auto &s) { s.reduction_chunk = 8; }},
   };
   for (const auto &[name, mutate] : fields) {
@@ -1109,7 +1109,7 @@ static size_t nonempty_before(const KernelPlan &plan, size_t stage) {
 }
 // Every canonical launch field of the forced stage, and no change to its neighbours.
 static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size_t stage,
-                          const StageSchedule &s, const std::string &what) {
+                          const std::string &what) {
   auto before = generate_cuda(plan, "matrix").launches;
   auto after = generate_cuda(forced, "matrix").launches;
   check(before.size() == after.size(), what + " launch count");
@@ -1131,7 +1131,7 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
             what + " launch runs one block per 32 outputs");
       continue;
     }
-    if (!st.schedule.transforms.empty()) {
+    if (st.schedule != cuda_tile_transforms(static_cast<int>(numel))) {
       // One thread per iteration, in blocks of 256, each writing a lane's output.
       const size_t lanes = static_cast<size_t>(loop_nest(st).lanes());
       check(l.schedule == st.schedule && l.block_x == 256 && !l.shared_bytes &&
@@ -1140,8 +1140,7 @@ static void forced_launch(const KernelPlan &plan, const KernelPlan &forced, size
       continue;
     }
     const auto geometry = expected_reduction_geometry(numel);
-    check(l.schedule.kind == ScheduleKind::CudaReduction && l.schedule.output_block == s.output_block &&
-          l.schedule.reduction_chunk == s.reduction_chunk, what + " launch schedule fields");
+    check(l.schedule == st.schedule, what + " launch schedule");
     check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
           l.grid_x == geometry.grid_x, what + " launch geometry");
     check(l.output_numel == numel && l.destination_buffer == st.destination_buffer &&
@@ -1395,11 +1394,17 @@ static void strict_legality() {
                 ++rejected;
                 continue;
               }
+              // On a CUDA matmul the reduction tile's transformations are a
+              // block of a shared matmul, whose legality shared_tile_plans
+              // covers; this model knows them as a reduction's.
+              if (s.tile && backend == genType::CUDA && plan.stages[i].compute &&
+                  plan.stages[i].compute->op == Op::MATMUL)
+                continue;
               forced.stages[i].schedule = s.of(plan.stages[i]);
               if (strict_schedule_legal(plan.stages[i], backend, s, &plan)) {
                 validate_plan(forced, backend);
                 render_plan(forced, backend);
-                if (backend == genType::CUDA) forced_launch(plan, forced, i, s.fixed, what);
+                if (backend == genType::CUDA) forced_launch(plan, forced, i, what);
                 ++accepted;
               } else {
                 rejects([&] { validate_plan(forced, backend); }, what);
@@ -1434,7 +1439,7 @@ static void strict_legality() {
       check(count(genType::C, cpu_block_schedule(4), true) == c.cpu_blocks &&
             count(genType::LLVM, cpu_block_schedule(8), true) == c.cpu_blocks,
             name + " expected CPU blocks");
-      check(count(genType::CUDA, cuda_reduction_schedule()) == c.cuda_tiles, name + " expected tiled reductions");
+      check(count(genType::CUDA, cuda_reduction_tile()) == c.cuda_tiles, name + " expected tiled reductions");
       check(count(genType::ASM, cpu_block_schedule(4)) == 0, name + " ASM stays scalar");
     }
   }
@@ -1481,11 +1486,15 @@ static void strict_tampering() {
   struct Tamper { const char *name; Op stage; StageSchedule good, bad; };
   using SK = ScheduleKind;
   const StageSchedule scalar{};
-  const auto cpu4 = cpu_block_schedule(4), cuda32 = cuda_reduction_schedule();
+  const auto cpu4 = cpu_block_schedule(4);
   using T = TransformKind;
   auto transformed = [](std::vector<Transform> transforms) {
-    return StageSchedule{SK::Scalar, 0, 0, std::move(transforms)};
+    return StageSchedule{SK::Scalar, 0, std::move(transforms)};
   };
+  // The reduction tile of the [12] outputs: one block of 64 threads over the
+  // outputs padded to 64, and the 13 terms as one short chunk of 32.
+  const std::vector<Transform> reduction_tile_transforms{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}};
+  const StageSchedule rtile = transformed(reduction_tile_transforms);
   // The 16x16 tile of the [12, 13] matmul: one block of its padded output.
   const std::vector<Transform> tile_transforms{{T::Split, 0, 13}, {T::Pad, 1, 16}, {T::Pad, 0, 16},
                                                {T::Local, 0, 16}, {T::Local, 1, 16}, {T::Share, 2, 16}};
@@ -1496,13 +1505,11 @@ static void strict_tampering() {
   const auto blocks4 = transformed({{T::Local, 0, 4}});
   std::vector<std::pair<genType, std::vector<Tamper>>> sets;
   std::vector<Tamper> cpu = {
-    {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 4, 0}},
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 0, 32}},
-    {"scalar elementwise output block", Op::ADD, scalar, {SK::Scalar, 8, 0}},
+    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 8}},
     {"block wider than the output", Op::MATMUL, cpu4, transformed({{T::Unroll, 0, 157}})},
     {"block elementwise stage", Op::ADD, scalar, cpu4},
-    {"lanes output block", Op::REDUCE, lanes4, {SK::Scalar, 4, 0, {{T::Unroll, 0, 4}}}},
-    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 0, 32, {{T::Unroll, 0, 4}}}},
+    {"lanes reduction chunk", Op::REDUCE, lanes4, {SK::Scalar, 32, {{T::Unroll, 0, 4}}}},
     {"lanes width 0", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 0}})},
     {"lanes width 1", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 1}})},
     {"lanes width negative", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, -4}})},
@@ -1531,7 +1538,7 @@ static void strict_tampering() {
     {"partial sums of partial sums", Op::REDUCE, lanes4, transformed({{T::Group, 1, 8}, {T::Group, 2, 8}})},
     {"partial sums with lanes", Op::REDUCE, lanes4, transformed({{T::Unroll, 0, 4}, {T::Group, 2, 8}})},
     {"partial sums of a matmul", Op::MATMUL, matmul_lanes4, transformed({{T::Group, 1, 8}})},
-    {"CUDA reduction on CPU", Op::REDUCE, lanes4, cuda32},
+    {"CUDA reduction tile on CPU", Op::REDUCE, lanes4, rtile},
     {"thread blocks on CPU", Op::REDUCE, lanes4, blocks4},
     {"CUDA tile on CPU", Op::MATMUL, cpu4, tile},
   };
@@ -1541,49 +1548,55 @@ static void strict_tampering() {
     {"block on ASM reduction", Op::REDUCE, scalar, cpu4},
     {"lanes on ASM reduction", Op::REDUCE, scalar, lanes4},
     {"block on ASM matmul", Op::MATMUL, scalar, cpu_block_schedule(8)},
-    {"CUDA reduction on ASM", Op::REDUCE, scalar, cuda32},
+    {"CUDA reduction tile on ASM", Op::REDUCE, scalar, rtile},
     {"thread blocks on ASM", Op::REDUCE, scalar, blocks4},
-    {"ASM scalar output block", Op::REDUCE, scalar, {SK::Scalar, 4, 0}},
+    {"ASM scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 4}},
   }});
   sets.push_back({genType::CUDA, {
-    {"scalar output block", Op::REDUCE, scalar, {SK::Scalar, 32, 0}},
-    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 0, 32}},
-    {"scalar both reduction fields", Op::ADD, scalar, {SK::Scalar, 32, 32}},
-    {"tile output block", Op::MATMUL, tile, {SK::Scalar, 32, 0, tile_transforms}},
-    {"tile reduction chunk", Op::MATMUL, tile, {SK::Scalar, 0, 32, tile_transforms}},
-    {"tile both reduction fields", Op::MATMUL, tile, {SK::Scalar, 4, 32, tile_transforms}},
+    {"scalar reduction chunk", Op::REDUCE, scalar, {SK::Scalar, 32}},
+    {"scalar elementwise reduction chunk", Op::ADD, scalar, {SK::Scalar, 32}},
+    {"tile reduction chunk", Op::MATMUL, tile, {SK::Scalar, 32, tile_transforms}},
     {"tile without its row pad", Op::MATMUL, tile,
      transformed({{T::Split, 0, 13}, {T::Pad, 1, 16}, {T::Local, 0, 16}, {T::Local, 1, 16}, {T::Share, 2, 16}})},
-    {"tile on the reduction", Op::REDUCE, cuda32, tile},
-    {"reduction output block 0", Op::REDUCE, cuda32, {SK::CudaReduction, 0, 32}},
-    {"reduction output block 1", Op::REDUCE, cuda32, {SK::CudaReduction, 1, 32}},
-    {"reduction output block 16", Op::REDUCE, cuda32, {SK::CudaReduction, 16, 32}},
-    {"reduction output block 64", Op::REDUCE, cuda32, {SK::CudaReduction, 64, 32}},
-    {"reduction output block 256", Op::REDUCE, cuda32, {SK::CudaReduction, 256, 32}},
-    {"reduction output block negative", Op::REDUCE, cuda32, {SK::CudaReduction, -32, 32}},
-    {"reduction chunk 0", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 0}},
-    {"reduction chunk 16", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 16}},
-    {"reduction chunk 31", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 31}},
-    {"reduction chunk 33", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 33}},
-    {"reduction chunk 64", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 64}},
-    {"reduction chunk 256", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 256}},
-    {"reduction chunk 4096", Op::REDUCE, cuda32, {SK::CudaReduction, 32, 4096}},
-    {"reduction chunk negative", Op::REDUCE, cuda32, {SK::CudaReduction, 32, -32}},
-    {"reduction block of one output", Op::REDUCE, cuda32, {SK::CudaReduction, 1, 4096}},
-    {"reduction on matmul", Op::MATMUL, tile, cuda32},
-    {"reduction on elementwise", Op::ADD, scalar, cuda32},
-    {"CUDA reduction with a transformation", Op::REDUCE, cuda32,
-     {SK::CudaReduction, 32, 32, {{T::Unroll, 0, 4}}}},
+    {"matmul tile on the reduction", Op::REDUCE, rtile, tile},
+    // The reduction tile: each transformation away from the accepted one.
+    {"reduction tile without a block", Op::REDUCE, rtile, transformed({{T::Share, 1, 32}})},
+    {"reduction tile without its pad", Op::REDUCE, rtile, transformed({{T::Local, 0, 64}, {T::Share, 1, 32}})},
+    {"reduction tile padded to another multiple than its block", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 48}, {T::Local, 0, 64}, {T::Share, 1, 32}})},
+    {"reduction tile of 2048 threads", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 2048}, {T::Local, 0, 2048}, {T::Share, 1, 32}})},
+    {"reduction tile chunk of 1 step", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 1}})},
+    {"reduction tile chunk of 2048 steps", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 2048}})},
+    {"reduction tile chunk of the output axis", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 0, 32}})},
+    {"reduction tile shared twice", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}, {T::Share, 1, 4}})},
+    {"reduction tile with partials", Op::REDUCE, rtile,
+     transformed({{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}, {T::Group, 1, 32}})},
+    // 12 outputs as 3 by 4, one axis padded to 4 by 4 and then both to 8 by 8.
+    {"reduction tile with two padded axes", Op::REDUCE,
+     transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Local, 1, 4}, {T::Share, 2, 32}}),
+     transformed({{T::Split, 0, 4}, {T::Pad, 1, 8}, {T::Pad, 0, 8}, {T::Local, 0, 8}, {T::Local, 1, 8},
+                  {T::Share, 2, 32}})},
+    // Lanes 4 outputs apart inside the padded axis, then lanes along the
+    // axis below a padded one.
+    {"reduction tile with lanes outside its padded axis", Op::REDUCE,
+     transformed({{T::Pad, 0, 16}, {T::Local, 0, 4}, {T::Unroll, 0, 4}, {T::Share, 2, 32}}),
+     transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Unroll, 1, 4}, {T::Share, 2, 32}})},
+    {"reduction tile chunk field", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
+    {"reduction tile on the matmul", Op::MATMUL, tile, rtile},
+    {"reduction tile on elementwise", Op::ADD, scalar, rtile},
     // Thread blocks: 4 of the reduction's 12 outputs to a block.
     {"thread blocks not dividing the outputs", Op::REDUCE, blocks4, transformed({{T::Local, 0, 5}})},
     {"thread blocks of one output", Op::REDUCE, blocks4, transformed({{T::Local, 0, 1}})},
     {"thread blocks along the reduce axis", Op::REDUCE, blocks4, transformed({{T::Local, 1, 13}})},
     {"thread blocks past the nest", Op::REDUCE, blocks4, transformed({{T::Local, 2, 4}})},
     {"thread blocks with partials", Op::REDUCE, blocks4, transformed({{T::Local, 0, 4}, {T::Group, 2, 32}})},
-    {"thread blocks output block", Op::REDUCE, blocks4, {SK::Scalar, 32, 0, {{T::Local, 0, 4}}}},
-    {"thread blocks reduction chunk", Op::REDUCE, blocks4, {SK::Scalar, 0, 32, {{T::Local, 0, 4}}}},
-    {"thread blocks on a CUDA reduction kind", Op::REDUCE, blocks4,
-     {SK::CudaReduction, 32, 32, {{T::Local, 0, 4}}}},
+    {"thread blocks reduction chunk", Op::REDUCE, blocks4, {SK::Scalar, 32, {{T::Local, 0, 4}}}},
+    {"thread blocks on a row kind", Op::REDUCE, blocks4, {SK::CudaTreeRow, 32, {{T::Local, 0, 4}}}},
     {"a tail on CUDA", Op::MATMUL, matmul_lanes4, cpu_block_schedule(8)},
     {"8 partials on CUDA", Op::REDUCE, transformed({{T::Group, 1, 32}}), transformed({{T::Group, 1, 8}})},
   }});
@@ -1597,16 +1610,33 @@ static void strict_tampering() {
       accepted_and_rejected(good, bad, backend, std::string(backend_label(backend)) + " " + t.name);
       ++count;
     }
-  // The tile loads consecutive terms, so it takes trailing axes only.
-  auto prefix = [] {
-    auto x = std::make_shared<Tensor>(std::vector<int>{37, 10}, std::vector<float>(370, 1.0f));
-    ComputationGraph graph;
-    return plan_stages(graph.lower(sum(x, {0})), genType::CUDA, ScheduleMode::Baseline);
+  // The tile's rows are the operand's, so it takes trailing axes only, of an
+  // unfused reduction that reads a stored operand: [10] outputs from [37, 10]
+  // over the leading axis, [37] with an epilogue, and [37] of a product.
+  auto x = std::make_shared<Tensor>(std::vector<int>{37, 10}, std::vector<float>(370, 1.0f));
+  const std::pair<const char *, std::shared_ptr<Tensor>> others[] = {
+    {"tiled prefix reduction", sum(x, {0})},
+    {"tiled reduction with an epilogue", sum(x, {1}) * tensor(2.0f)},
+    {"tiled reduction of a fused producer", sum(x * x, {1})},
   };
-  auto good = prefix(), bad = prefix();
-  bad.stages[0].schedule = cuda32;
-  accepted_and_rejected(good, bad, genType::CUDA, "tiled prefix reduction");
-  std::cout << "Strict tampering: " << count + 1 << " single-field rejections\n";
+  for (const auto &[name, out] : others) {
+    ComputationGraph graph;
+    auto good = plan_stages(graph.lower(out), genType::CUDA, ScheduleMode::Default);
+    check(good.stages.size() == 1, std::string(name) + " is one stage");
+    auto bad = good;
+    bad.stages[0].schedule = rtile;
+    accepted_and_rejected(good, bad, genType::CUDA, name);
+    ++count;
+  }
+  // The same tile on the unfused sum over the trailing axis is legal.
+  {
+    ComputationGraph graph;
+    auto plan = plan_stages(graph.lower(sum(x, {1})), genType::CUDA, ScheduleMode::Baseline);
+    plan.stages[0].schedule = rtile;
+    validate_plan(plan, genType::CUDA);
+    render_plan(plan, genType::CUDA);
+  }
+  std::cout << "Strict tampering: " << count << " single-field rejections\n";
 }
 
 // Native C/LLVM execution of forced blocks: rebinding plus source mutants that must miscompare.
@@ -2100,7 +2130,7 @@ static void native_transformations(const JitOptions &cc, const JitOptions &clang
       const std::string name = std::string(c.name) + " in " + std::to_string(c.lanes) + " lanes and a tail";
       check(generated.plan.stages.size() == 1, name + " is one stage");
       StagePlan &stage = generated.plan.stages[0];
-      stage.schedule = {ScheduleKind::Scalar, 0, 0, {{TransformKind::Unroll, 0, c.lanes}}};
+      stage.schedule = {ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, c.lanes}}};
       const size_t outputs = c.want.values.size();
       check(loop_nest(stage).tail == static_cast<int>(outputs % c.lanes) && outputs % c.lanes != 0 &&
                 !reassociates(stage),
@@ -2154,7 +2184,7 @@ static void thread_block_legality() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
   };
-  const StageSchedule blocks32{ScheduleKind::Scalar, 0, 0, {{TransformKind::Local, 0, 32}}};
+  const StageSchedule blocks32{ScheduleKind::Scalar, 0, {{TransformKind::Local, 0, 32}}};
   struct Case { std::vector<int> shape; int axis; bool whole; };
   const Case cases[] = {
     {{32, 16}, 1, true},  {{64, 16}, 1, true},  {{4096, 16}, 1, true}, {{8192, 3}, 1, true},
@@ -2232,13 +2262,15 @@ static void reordered_term_counts() {
     const bool row = plan.stages[c.stage].schedule.kind == ScheduleKind::CudaTreeRow;
     check(reassociates(plan.stages[c.stage]) == (c.terms != 0 || row), std::string(c.name) + " reassociates");
   }
-  // A forced schedule counts as a planned one does: the 32x32 tile and lanes
-  // keep the scalar order, a tree on the same sum does not.
+  // A forced schedule counts as a planned one does: the reduction tile and
+  // lanes keep the scalar order, a tree on the same sum does not.
   ComputationGraph graph;
   auto plan = plan_stages(graph.lower(sum(t({8, 100}), {1})), genType::CUDA, M::Baseline);
   for (const auto &[schedule, terms] :
-       {std::pair{StageSchedule{ScheduleKind::CudaReduction, 32, 32}, 0},
-        {StageSchedule{ScheduleKind::Scalar, 0, 0, {{TransformKind::Unroll, 0, 4}}}, 0},
+       {std::pair{StageSchedule{ScheduleKind::Scalar, 0,
+                                {{TransformKind::Pad, 0, 64}, {TransformKind::Local, 0, 64},
+                                 {TransformKind::Share, 1, 32}}}, 0},
+        {StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Unroll, 0, 4}}}, 0},
         {tree_reduction_schedule(64), 100},
         {tree_reduction_schedule(1024, 8), 100}}) {
     plan.stages[0].schedule = schedule;
@@ -2354,9 +2386,10 @@ static void reduction_launch_policy() {
     check(generated.plan.stages.size() == 1 && stage.compute != stage.value &&
               stage.schedule == (tree ? stage.schedule : blocks32) && groups_steps(stage.schedule) == tree,
           "a tree and a 32-thread block retain the fused epilogue");
-    generated.plan.stages[0].schedule = {ScheduleKind::CudaReduction, 32, 32};
+    generated.plan.stages[0].schedule =
+        cuda_tile_transforms(checked_numel(generated.plan.stages[0].value->shape));
     rejects([&] { generate_cuda(generated.plan, generated.kernel_name); },
-            "shared-tile reduction still rejects fused epilogues");
+            "the reduction tile rejects fused epilogues");
   }
   // The 32-thread blocks were measured on stored operands, so a sum that
   // fuses its producer keeps 256-thread blocks.
@@ -2749,7 +2782,6 @@ static void row_fusion() {
     {"16 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 16; }},
     {"48 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 48; }},
     {"512 threads", [](auto &p) { p.stages[0].schedule.reduction_chunk = 512; }},
-    {"output block", [](auto &p) { p.stages[0].schedule.output_block = 1; }},
     {"reduction compute", [&](auto &p) { p.stages[0].compute = reduction; }},
     {"scalar inline reductions", [](auto &p) { p.stages[0].schedule = {}; }},
   };
@@ -2765,7 +2797,7 @@ static void row_fusion() {
   for (size_t i = 0; i < narrow.stages.size(); ++i) {
     auto bad = narrow;
     bad.stages[i].compute.reset();
-    bad.stages[i].schedule = {ScheduleKind::CudaTreeRow, 0, 32};
+    bad.stages[i].schedule = {ScheduleKind::CudaTreeRow, 32};
     rejects([&] { validate_plan(bad, genType::CUDA); }, "row schedule without inline reductions");
   }
 }
@@ -3134,8 +3166,15 @@ static void shared_tile_plans() {
   auto reduction = plan_of(sum(t({64, 40}), {1}), genType::CUDA);
   reduction.stages.at(0).schedule = with({{T::Local, 0, 16}});
   validate_plan(reduction, genType::CUDA);
+  // A sum over its trailing axis takes shared chunks; one over its leading
+  // axis, whose tile would not be rows of its operand, takes none.
   reduction.stages[0].schedule = with({{T::Local, 0, 16}, {T::Share, 2, 16}});
-  rejects([&] { validate_plan(reduction, genType::CUDA); }, "a shared chunk of a sum");
+  validate_plan(reduction, genType::CUDA);
+  auto leading = plan_of(sum(t({40, 64}), {0}), genType::CUDA);
+  leading.stages.at(0).schedule = with({{T::Local, 0, 16}, {T::Share, 2, 16}});
+  rejects([&] { validate_plan(leading, genType::CUDA); }, "a shared chunk of a sum over its leading axis");
+  rejects([&] { generate_cuda(leading, "tile"); },
+          "the CUDA renderer on a shared chunk of a sum over its leading axis");
   // A tree's block is its partials' threads, so it takes no Local axes.
   reduction.stages[0].schedule = with({{T::Local, 0, 16}, {T::Group, 2, 32}});
   rejects([&] { validate_plan(reduction, genType::CUDA); }, "a tree with block-local axes");
@@ -3143,6 +3182,203 @@ static void shared_tile_plans() {
   stage.schedule = scalar;
 }
 
+// The CUDA reduction tile written as transformations: what reduction_tile
+// returns, the stage the linearizer lowers it to, its launch, and the
+// malformed tiles the planner and the verifier reject.
+static void reduction_tile_plans() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan_of = [&](const TensorPtr &out, ScheduleMode mode = ScheduleMode::Baseline) {
+    return plan_stages(graph.lower(out), genType::CUDA, mode);
+  };
+  using T = TransformKind;
+  using S = std::vector<Transform>;
+  auto tile_of = [&](const TensorPtr &out) { return reduction_tile(plan_of(out).stages.at(0)).transforms; };
+  // Blocks of 64 outputs and chunks of 32 terms: 128 outputs are two blocks,
+  // 64 are one, which leaves no loop over blocks, and 65 pad to 128.
+  check(tile_of(sum(t({128, 40}), {1})) == S{{T::Local, 0, 64}, {T::Share, 2, 32}} &&
+            tile_of((max)(t({64, 40}), {1})) == S{{T::Local, 0, 64}, {T::Share, 1, 32}} &&
+            tile_of(mean(t({65, 40}), {1})) == S{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 2, 32}} &&
+            tile_of(sum(t({7, 11}))) == S{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}} &&
+            tile_of((min)(t({4, 32, 5, 8}), {2, 3}, true)) == S{{T::Local, 0, 64}, {T::Share, 2, 32}} &&
+            tile_of(sum(t({3, 44, 1}), {1})) == S{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 1, 32}},
+        "a reduction tile is a block of outputs, padded where it does not divide them, and a shared chunk");
+  auto plan = plan_of(mean(t({65, 40}), {1}));
+  StagePlan &stage = plan.stages.at(0);
+  check(reduction_tile(stage, 32, 16).transforms == S{{T::Pad, 0, 32}, {T::Local, 0, 32}, {T::Share, 2, 16}} &&
+            reduction_tile(stage, 13, 100).transforms == S{{T::Local, 0, 13}, {T::Share, 2, 100}} &&
+            reduction_tile(stage, 256, 8).transforms == S{{T::Pad, 0, 256}, {T::Local, 0, 256}, {T::Share, 1, 8}},
+        "a reduction tile takes its block and its chunk");
+  const std::pair<const char *, TensorPtr> others[] = {
+      {"a sum over its leading axis", sum(t({40, 64}), {0})},
+      {"a sum over a middle axis", sum(t({4, 40, 16}), {1})},
+      {"a sum over nonadjacent axes", sum(t({4, 5, 6}), {0, 2})},
+      {"a matmul", matmul(t({64, 40}), t({40, 64}))},
+      {"an elementwise stage", t({64, 40}) + t({64, 40})},
+      {"a sum without outputs", sum(t({0, 40}), {1})},
+      {"a sum without terms", sum(t({64, 0}), {1})},
+  };
+  for (const auto &[name, out] : others)
+    rejects([&] { reduction_tile(plan_of(out).stages.at(0)); }, std::string("a reduction tile of ") + name);
+  // Default fuses the product and the scaling into their sums' stages.
+  for (const auto &out : {sum(t({64, 40}), {1}) * tensor(2.0f), sum(t({64, 40}) * t({64, 40}), {1})}) {
+    auto fused = plan_of(out, ScheduleMode::Default);
+    check(fused.stages.size() == 1, "the fused fixture is one stage");
+    const bool epilogue = fused.stages[0].compute != fused.stages[0].value;
+    if (epilogue) {
+      rejects([&] { reduction_tile(fused.stages[0]); }, "a reduction tile of a fused epilogue");
+      continue;
+    }
+    // Only the plan knows that the operand is not stored.
+    fused.stages[0].schedule = reduction_tile(fused.stages[0]);
+    rejects([&] { validate_plan(fused, genType::CUDA); }, "a reduction tile of a fused producer");
+    rejects([&] { generate_cuda(fused, "tile"); }, "the CUDA renderer on a reduction tile of a fused producer");
+  }
+  rejects([&] { reduction_tile(stage, 1); }, "a reduction tile of one output to a block");
+  rejects([&] { reduction_tile(stage, 2048); }, "a reduction tile of 2048 threads");
+  rejects([&] { reduction_tile(stage, 64, 1); }, "a reduction tile in chunks of one term");
+
+  // 65 outputs of 40 terms: 2 blocks of 64 threads over 128 padded
+  // positions, the terms as one chunk of 32 and one of 8.
+  stage.schedule = reduction_tile(stage);
+  const LoopNest nest = loop_nest(stage);
+  check(nest.axes == std::vector<Axis>{{AxisKind::Loop, 64, 2}, {AxisKind::Local, 1, 64},
+                                       {AxisKind::Reduce, 32, 2}, {AxisKind::Shared, 1, 32}} &&
+            nest.outputs == 65 && nest.positions == 128 && nest.steps == 40 &&
+            nest.pads == std::vector<PaddedDigit>{{1, 128, 65}} && nest.threads() == 64 &&
+            nest.shared_steps() == 32 && nest.lanes() == 1 && nest.partials() == 1 && nest.tail == 0,
+        "a reduction tile's nest");
+  validate_plan(plan, genType::CUDA, SumOrder::Strict);
+  check(!reassociates(stage) && reordered_terms(plan, 0) == 0, "a reduction tile keeps the scalar order");
+  for (auto backend : {genType::C, genType::LLVM, genType::ASM, genType::WGSL})
+    rejects([&] { validate_plan(plan, backend); },
+            "a reduction tile on backend " + std::to_string(static_cast<int>(backend)));
+  const auto launch = generate_cuda(plan, "tile").launches.at(0);
+  check(launch.grid_x == 2 && launch.block_x == 64 && launch.shared_bytes == 64 * 32 * sizeof(float) &&
+            launch.output_numel == 65 && launch.schedule == stage.schedule,
+        "a reduction tile launches a block of 64 threads per 64 outputs with its tile shared");
+
+  auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
+  auto count = [](const Linearizer &l, Op op) {
+    const auto &s = l.stage_specs.at(0);
+    size_t n = 0;
+    for (size_t i = s.instruction_begin; i < s.instruction_end; i++) n += l.iops[i]->op == op;
+    return n;
+  };
+  auto stores = [](const Linearizer &l, bool shared) {
+    const auto &s = l.stage_specs.at(0);
+    size_t n = 0;
+    for (size_t i = s.instruction_begin; i < s.instruction_end; i++)
+      n += l.iops[i]->op == Op::STORE && (l.iops[i]->src[0]->op == Op::DEFINE_SHARED) == shared;
+    return n;
+  };
+  // One thread's program: the loop over blocks, then the Local loop. A tile
+  // is 64 by 32 floats, so a thread copies 32 elements itself, for the whole
+  // chunk and for the chunk of 8 steps, which keeps the whole tile's deal.
+  // Its one accumulator adds a chunk's steps after a barrier, and one masked
+  // store writes the output.
+  {
+    Linearizer whole;
+    whole.linearize(plan, genType::CUDA);
+    validate_stages(whole, "tile");
+    const auto &s = whole.stage_specs.at(0);
+    check(s.loops.size() == 2 && s.local == 1 && bound(s.loops[0]) == 2 && bound(s.loops[1]) == 64 &&
+              s.iterations == 128 && s.output_numel == 65,
+          "a reduction tile's stage loops are its blocks and its local digit");
+    const IOpPtr *output = nullptr;
+    for (size_t i = s.instruction_begin; i < s.instruction_end; i++)
+      if (whole.iops[i]->op == Op::STORE && whole.iops[i]->src[0]->op != Op::DEFINE_SHARED)
+        output = &whole.iops[i];
+    check(s.dealt.empty() && stores(whole, true) == 2 * 32 && stores(whole, false) == 1 && output &&
+              (*output)->src.size() == 4 && s.shared_steps.size() == 2 && bound(s.shared_steps[0]) == 32 &&
+              bound(s.shared_steps[1]) == 8 && s.shared_floats == 2048 && count(whole, Op::DEFINE_SHARED) == 1 &&
+              count(whole, Op::BARRIER) == 4 && count(whole, Op::DEFINE_ACC) == 1 && count(whole, Op::DIV) == 1,
+          "a reduction tile copies each chunk's tile and adds its steps in one accumulator");
+  }
+  // Chunks of 100 terms are 6,400 floats a tile, 100 a thread: more than a
+  // thread copies in its own instructions, so the block deals the tile in a
+  // loop. 250 terms are two such chunks in a loop and one of 50, cut to its
+  // steps, whose 50 elements a thread copies itself. The verifier's fixture.
+  auto wide = plan_of(sum(t({128, 250}), {1}));
+  wide.stages.at(0).schedule = reduction_tile(wide.stages[0], 64, 100);
+  Linearizer lin;
+  lin.linearize(wide, genType::CUDA);
+  validate_stages(lin, "tile");
+  const auto &spec = lin.stage_specs.at(0);
+  check(spec.dealt.size() == 1 && bound(spec.dealt[0]) == 6400 && stores(lin, true) == 1 + 50 &&
+            spec.shared_steps.size() == 2 && bound(spec.shared_steps[0]) == 100 &&
+            bound(spec.shared_steps[1]) == 50 && spec.shared_floats == 6400 && count(lin, Op::BARRIER) == 4 &&
+            count(lin, Op::INDEX) == 0,
+        "a block that copies more than its threads' own instructions deals its tile in a loop");
+  auto nth = [](Linearizer &l, Op op, size_t skip, bool shared_store = false) {
+    for (auto &u : l.iops)
+      if (u->op == op && (!shared_store || u->src[0]->op == Op::DEFINE_SHARED) && skip-- == 0)
+        return u;
+    throw std::logic_error("the reduction tile fixture has no such instruction");
+  };
+  // An instruction that does nothing, in place of one removed.
+  auto blank = [](const IOpPtr &u) {
+    u->op = Op::CONST;
+    u->dtype = Dtype::FLOAT;
+    u->arg = 0.0f;
+    u->src.clear();
+  };
+  auto insert_before = [](Linearizer &l, const IOpPtr &before, const IOpPtr &u) {
+    l.iops.insert(std::find(l.iops.begin(), l.iops.end(), before), u);
+    l.stage_specs[0].instruction_end++;
+    for (size_t i = 0; i < l.iops.size(); i++) l.iops[i]->id = static_cast<int>(i);
+  };
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> broken[] = {
+      {"a shared array one float short", [&](Linearizer &l) { nth(l, Op::DEFINE_SHARED, 0)->arg = 6399; }},
+      {"no barrier between the copies and the steps", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 0)); }},
+      {"no barrier before the next chunk's copies", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 1)); }},
+      {"no barrier before the last chunk's steps", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 2)); }},
+      {"a tile nobody copies", [&](Linearizer &l) { blank(nth(l, Op::STORE, 0, true)); }},
+      {"a tile copied in part", [&](Linearizer &l) {
+         // The first dealt loop copies 6,336 of its tile's 6,400 elements.
+         auto fewer = std::make_shared<IOp>();
+         fewer->op = Op::CONST;
+         fewer->dtype = Dtype::INT;
+         fewer->arg = 6336;
+         const IOpPtr f = l.stage_specs[0].dealt.at(0);
+         insert_before(l, f, fewer);
+         f->src[0] = fewer;
+       }},
+      {"a chunk's steps dealt among the threads",
+       [](Linearizer &l) { l.stage_specs[0].dealt.push_back(l.stage_specs[0].shared_steps[0]); }},
+      {"a copy indexed by the loop over blocks",
+       [&](Linearizer &l) { nth(l, Op::STORE, 0, true)->src[1] = l.stage_specs[0].loops[0]; }},
+      {"a term read at the loop over blocks", [&](Linearizer &l) {
+         for (auto &u : l.iops)
+           if (u->op == Op::LOAD && u->src[0]->op == Op::DEFINE_SHARED) {
+             u->src[1] = l.stage_specs[0].loops[0];
+             return;
+           }
+         throw std::logic_error("the reduction tile fixture reads no shared term");
+       }},
+      {"a dealt loop that starts at 1", [](Linearizer &l) { l.stage_specs[0].dealt.at(0)->arg = 1; }},
+      {"shared floats the descriptor does not count", [](Linearizer &l) { l.stage_specs[0].shared_floats = 0; }},
+      {"a shared tile in a stage without blocks", [](Linearizer &l) { l.stage_specs[0].local = 0; }},
+  };
+  for (const auto &[name, mutate] : broken) {
+    Linearizer bad;
+    bad.linearize(wide, genType::CUDA);
+    validate_stages(bad, "tile");
+    mutate(bad);
+    rejects([&] { validate_stages(bad, "tile"); }, std::string("a reduction tile with ") + name);
+  }
+  // The padded tile's output store runs only where its position is an output.
+  {
+    Linearizer bad;
+    bad.linearize(plan, genType::CUDA);
+    for (auto &u : bad.iops)
+      if (u->op == Op::STORE && u->src[0]->op != Op::DEFINE_SHARED) u->src.resize(3);
+    rejects([&] { validate_stages(bad, "tile"); }, "a padded reduction tile whose store has no mask");
+  }
+}
 // Padded axes on a stage: the tile shared_tile writes for an output its tile
 // does not divide, where a pad is legal, the masked stores and selected
 // copies the linearizer makes of it, and what the verifier rejects.
@@ -3579,17 +3815,17 @@ static void tree_tampering() {
     {"3 blocks", reduce, groups({32, 2, 3})},
     {"64 blocks", reduce, groups({32, 2, 64})},
     {"a fourth group", reduce, groups({32, 2, 2, 2})},
-    {"groups of the output axis", reduce, {SK::Scalar, 0, 0, {{TransformKind::Group, 0, 32}}}},
+    {"groups of the output axis", reduce, {SK::Scalar, 0, {{TransformKind::Group, 0, 32}}}},
     {"groups with lanes", reduce,
-     {SK::Scalar, 0, 0, {{TransformKind::Unroll, 0, 3}, {TransformKind::Group, 2, 32}}}},
-    {"output block field", reduce, fielded(groups({32}), &StageSchedule::output_block, 8)},
+     {SK::Scalar, 0, {{TransformKind::Unroll, 0, 3}, {TransformKind::Group, 2, 32}}}},
     {"chunk field", reduce, fielded(groups({32, 2}), &StageSchedule::reduction_chunk, 64)},
     {"split over 65536 slots", wide, tree_reduction_schedule(1024, 32)},
     {"tree matmul", matmul_stage, tree_reduction_schedule(64)},
     {"tiled reduction with a group", reduce,
-     {SK::CudaReduction, 32, 32, {{TransformKind::Group, 1, 32}}}},
+     {SK::Scalar, 0, {{TransformKind::Pad, 0, 64}, {TransformKind::Local, 0, 64},
+                      {TransformKind::Share, 1, 32}, {TransformKind::Group, 1, 32}}}},
     {"blocks of a matmul with a group", matmul_stage,
-     {SK::Scalar, 0, 0, {{TransformKind::Local, 0, 2}, {TransformKind::Group, 2, 32}}}},
+     {SK::Scalar, 0, {{TransformKind::Local, 0, 2}, {TransformKind::Group, 2, 32}}}},
   };
   for (const auto &b : bad) {
     auto good = base, forced = base;
@@ -3887,6 +4123,7 @@ int main(int argc, char **argv) {
       row_fusion();
       tree_tampering();
       shared_tile_plans();
+      reduction_tile_plans();
       padded_plans();
       matmul_views();
       shared_views();

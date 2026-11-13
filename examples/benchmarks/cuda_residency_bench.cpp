@@ -168,7 +168,7 @@ std::vector<Workload> workloads(const Options &o) {
   cases.push_back({{"row-sum", {host_random(rng, {rows, width})},
       [](const Tensors &t) { return sum(t[0], {1}); },
       [](const Hosts &h) { return host_reduce(h[0], ReduceKind::Sum, {1}, false); }},
-      false, false, {"baseline", "staged32"}});
+      false, false, {"baseline", "reduction-tile"}});
   const std::vector<int> shape = o.smoke ? std::vector<int>{5, 7, 9, 11}
                                         : std::vector<int>{17, 19, 23, 29};
   cases.push_back({{"nested-sums", {host_random(rng, shape)},
@@ -209,9 +209,9 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
       p.schedule = shared_tile(p, 1);
       p.reason = "explicit strict tile16; fused matmul epilogue";
       ++tiled;
-    } else if (policy == "staged32" && p.compute && p.compute->op == Op::REDUCE) {
-      p.schedule = {ScheduleKind::CudaReduction, 32, 32};
-      p.reason = "explicit strict staged suffix reduction";
+    } else if (policy == "reduction-tile" && p.compute && p.compute->op == Op::REDUCE) {
+      p.schedule = reduction_tile(p);
+      p.reason = "explicit strict reduction tile";
       ++reduced;
     } else {
       p.schedule = {};
@@ -225,7 +225,7 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
     throw std::runtime_error(name + ": independent reference shape mismatch");
   if ((policy == "baseline" && fused) || (policy == "fused-scalar" && fused != 1) ||
       (policy == "tile16" && (tiled != 1 || fused != 1)) ||
-      (policy == "staged32" && reduced != 1))
+      (policy == "reduction-tile" && reduced != 1))
     throw std::runtime_error(c.name + "/" + policy + ": requested schedule or fusion was not selected");
   size_t next = 0;
   for (const auto &p : s.generated.plan.stages) {
@@ -581,7 +581,6 @@ int main(int argc, char **argv) {
           for (const auto &l : p.generated.launches)
             plan << l.entry_name << " grid=" << l.grid_x << " block=" << l.block_x
                  << " shared=" << l.shared_bytes << " schedule=" << schedule_text(l.schedule)
-                 << " output_block=" << l.schedule.output_block
                  << " reduction_chunk=" << l.schedule.reduction_chunk << '\n';
           for (const auto &life : lifetimes(p.generated))
             lives_file << work.numeric.name << ',' << policy << ',' << i << ',' << life.argument

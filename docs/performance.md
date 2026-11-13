@@ -12,7 +12,8 @@ contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
 [the default recipe](#the-default-recipe), whose rules were each measured on
 one or two machines. Every schedule splits large C stages across
 [CPU threads](#cpu-threads). The lanes of a CPU block run fused matmul
-epilogues. The 32x32 tiled CUDA reduction remains explicit only.
+epilogues. The CUDA [reduction tile](#explicit-cuda-reduction-schedules) is
+explicit only.
 
 Tuning stays disabled by default and is separate from source generation and
 schedule policy. Host CUDA calls upload the inputs whose bytes changed and
@@ -234,7 +235,7 @@ renderers need nothing new for them: a GPU renderer only maps the nest's loops
 to the digits of its thread or invocation index, and deals a grouped
 reduction's steps among the threads of a block. One schedule can hold several:
 `{Split, 0, 64}, {Unroll, 0, 8}, {Unroll, 2, 4}` on a `[N, 8, 64]` output is 8
-lanes along its second axis by 4 along its third. Three helpers write the
+lanes along its second axis by 4 along its third. These helpers write the
 common cases:
 
 - `unroll_flat(lanes)` returns `{Unroll, 0, lanes}` alone: an
@@ -247,6 +248,9 @@ common cases:
 - `shared_tile(stage, lanes, steps = 16)` returns a CUDA matmul's
   [tile](#blocks-and-shared-tiles), padded where it does not divide the
   output.
+- `reduction_tile(stage, outputs = 64, steps = 32)` returns a CUDA
+  reduction's [tile](#explicit-cuda-reduction-schedules), padded where its
+  block does not divide the output count.
 
 ```cpp
 auto generated = generate(sum(x * w, {2}), {genType::C}); // [8, 64, 64] outputs
@@ -258,16 +262,18 @@ auto code = generate_c(generated.plan, generated.kernel_name);
 
 `validate_plan` rejects a transformation its nest does not allow, and:
 
-- any transformation on assembly, or on a stage whose schedule is one
-  of the handwritten kinds (the CUDA kinds and `CpuScatter`); C, LLVM, CUDA
-  and WebGPU lower them on `Scalar` stages;
+- any transformation on assembly, or on a stage whose schedule is another
+  kind than `Scalar`, a row group or a scatter; C, LLVM, CUDA and WebGPU
+  lower them on `Scalar` stages;
 - a padded axis off CUDA, or on a grouped reduction;
 - lanes or partials on a stage without a matmul or reduction, or with an
   empty output or domain;
 - partials on a matmul or together with lanes, and groups of other sizes than
   the [backend takes](#groups);
-- `Local` axes or a shared chunk off CUDA, and a shared chunk on anything but
-  a matmul stage with `Local` axes;
+- `Local` axes or a shared chunk off CUDA; a shared chunk without `Local`
+  axes, or on anything but a matmul or an unfused reduction over trailing
+  axes that reads a stored operand; and on such a reduction more than one
+  padded axis, or lanes outside it;
 - a tail on CUDA or WebGPU, where every thread or invocation runs the same
   iteration.
 
@@ -281,18 +287,16 @@ which is `Strict` under `Baseline`.
 The default, `SumOrder::Reordered`, lets an explicit plan reorder any sum.
 
 On CUDA these are transformations of a `Scalar` stage: output lanes
-(`Unroll`), tree reductions (`Group`), the matmul tiles (`Local`, `Share`
-and, where the tile does not divide M or N, `Pad`), and the 32-thread blocks
+(`Unroll`), tree reductions (`Group`), the matmul tiles and the
+[reduction tile](#explicit-cuda-reduction-schedules) (`Local`, `Share` and,
+where the tile does not divide its axes, `Pad`), and the 32-thread blocks
 of a sum or mean, which are `{Local, 0, 32}` on a reduction's nest: the scalar reduction with 32
 neighboring outputs to a block instead of 256
 ([launch selection](#cuda-reduction-launch-selection)).
 
-`ScheduleKind` names what is not a transformation, and a stage of one of those
-kinds takes none:
+`ScheduleKind` names what is not a transformation. None of its other kinds is
+a loop schedule, and a stage of one of them takes no transformation:
 
-- `CudaReduction`, the
-  [32x32 reduction tile](#explicit-cuda-reduction-schedules), a template in
-  the CUDA renderer.
 - `CudaTreeRow`, a [row group](#cuda-row-groups). It records a fusion
   decision, which reductions and consumers share one stage, not a template for
   one operation: the renderer writes the block for whatever the group holds,
@@ -385,6 +389,14 @@ shared arrays are instructions of the stage (`DEFINE_SHARED`, `BARRIER`, a
 dealt loop), which the IR verifier checks and the renderer writes out as they
 are. Every output still adds its products in ascending K, so a shared tile
 matches `Baseline` bit for bit.
+
+`Share` runs a reduction's terms in chunks the same way, where the stage
+stores the reduction itself and the operand is stored and holds each output's
+terms side by side: a reduction over trailing axes. The one operand's tile is
+then the block's outputs by a chunk's terms, rows of the operand, so the
+copies of a warp load neighbors that one thread per output would read a row
+apart. `reduction_tile(stage)` writes it; see
+[explicit CUDA reduction schedules](#explicit-cuda-reduction-schedules).
 
 `shared_tile(stage, lanes, steps)` writes a matmul's tile: `Local` digits of
 16 rows and 16 columns, `lanes` lanes 16 apart above each, and chunks of
@@ -879,7 +891,7 @@ the input is a reduction epilogue, only its elementwise suffix moves into the
 consuming loop; the earlier reduction stays materialized. A matmul epilogue that
 ends at the reduction's input keeps priority over the prologue. Prologues
 compose with reduction epilogues, CPU output lanes and CUDA tree/split
-schedules; the [32x32 CUDA reduction tile](#explicit-cuda-reduction-schedules)
+schedules; the [CUDA reduction tile](#explicit-cuda-reduction-schedules)
 requires a materialized input.
 Every schedule preserves the rounded operations, and min/max retain their NaN
 and tie selection. `Baseline` also keeps the strict sum order, and `Default`
@@ -913,7 +925,8 @@ Scalar reductions, including CUDA's 32-thread blocks, and CUDA
 tree reductions support these epilogues. In a tree, only the final result lane
 evaluates the epilogue after all partials are combined. CPU output lanes
 evaluate it for each lane.
-The 32x32 tiled CUDA reduction remains unfused.
+The CUDA [reduction tile](#explicit-cuda-reduction-schedules) runs no
+epilogue.
 
 Training selects a schedule through `CompileOptions::graph->schedule`
 for both `Optimizer::compile()` and `nn::compile_resident()`. Both default to
@@ -2200,7 +2213,9 @@ of it. The programs, CSVs and `analyze.py`, which prints every row, are in
 They need the deleted layouts, so they compile only at `d0403cb`.
 
 **Trees against the strict layouts.** "Tree" is the tree the lane rule above
-selects; the 32x32 tile is the [explicit schedule](#explicit-cuda-reduction-schedules).
+selects; the 32x32 tile is a handwritten kernel of the
+[reduction tile](#explicit-cuda-reduction-schedules), which that section
+measures against the tile of transformations.
 
 | Sum | Outputs | Terms | 256-thread scalar | scalar32 | 32x32 tile | staged4096 | Tree |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -2225,9 +2240,9 @@ other at the cost of one launch, 1.2. Over trailing axes the tree took 0.02 to
 0.74 of the time of the layout it replaced from 64 terms up, and ran within 3%
 of scalar32 on 1,024 sums of 32 and 63 terms. The 32x32 tile beat the tree on
 the two 64-term sums of 65,536 and 131,072 outputs, ran within 4% of it at 32
-terms and on the 64-term one-output sum, and lost elsewhere. So it stays an
-explicit schedule and a [search candidate](#schedule-search), and no mode
-selects it.
+terms and on the 64-term one-output sum, and lost elsewhere. The reduction
+tile is an explicit schedule and a [search candidate](#schedule-search), and
+no mode selects it.
 
 The largest difference between a tree and the strict sum was 0.205 of the
 bound `2 n u sum|x|`. The 1,048,575-term sum differed by 1,423 ulps of its
@@ -2296,27 +2311,17 @@ tree wins there, 1.99 against 2.15.
 
 ## Explicit CUDA reduction schedules
 
-`ScheduleKind::CudaReduction` has one layout, the 32x32 tile:
-`output_block = 32` and `reduction_chunk = 32`. No mode
-selects it; it is an explicit choice and a
-[search candidate](#schedule-search). It takes an unfused REDUCE stage of any
-of the four kinds with a nonempty output, a positive reduction count, a
-materialized input, and adjacent reduction axes followed only by dimensions of
-1. Prefix or middle reductions with a larger trailing product are not legal.
-
-| `output_block` | `reduction_chunk` | Physical threads per block | Dynamic shared bytes | Execution |
-|---:|---:|---:|---:|---|
-| `32` | `32` | 256 | 4224 | Load 32 outputs by 32 consecutive terms into `float tile[32][33]`, then update each output sequentially |
-
-It launches `ceil(output_numel / 32)` blocks. All 256 physical threads
-cooperate in loading; at most 32 owner threads perform the arithmetic. Each owner
-consumes valid terms in ascending order across chunks. Padding is never
-accumulated, and all threads reach both barriers. There is no parallel
-reduction tree, shuffle sum or cross-thread accumulation, so the tile keeps
-`Baseline`'s bits. The [measurements](#measurements-behind-the-selection)
-compare it with trees.
-
-For a known suffix reduction, generate source and launch metadata together:
+`reduction_tile(stage, outputs = 64, steps = 32)` writes a reduction's tile
+as [transformations](#blocks-and-shared-tiles). `{Local, 0, outputs}` makes
+`outputs` neighboring outputs the threads of a block, and `Share` runs the
+terms in chunks of `steps`. Before a chunk the block's threads copy its tile,
+`outputs` rows of `steps` terms of the operand, into shared memory, each
+element once and a warp loading neighbors. After a barrier each thread adds
+its own output's terms from the tile, and a second barrier ends the chunk.
+Where `outputs` does not divide the output count, `{Pad, 0, outputs}` comes
+first: the threads past the last output copy and add as the others, from the
+operand's first row, and store nothing. No mode selects the tile; it is an
+explicit choice and a [search candidate](#schedule-search).
 
 ```cpp
 #include "intellect.hpp"
@@ -2327,11 +2332,11 @@ For a known suffix reduction, generate source and launch metadata together:
 #include <vector>
 
 int main() {
-    auto x = std::make_shared<Tensor>(std::vector<int>{33, 65}, std::vector<float>(33 * 65, 1.0f));
+    auto x = std::make_shared<Tensor>(std::vector<int>{65, 40}, std::vector<float>(65 * 40, 1.0f));
     auto generated = generate(sum(x, std::vector<int>{1}), {genType::CUDA});
     auto &stage = generated.plan.stages.at(0);
-    stage.schedule = {ScheduleKind::CudaReduction, 32, 32};
-    stage.reason = "explicit 32x32 tile suffix reduction";
+    stage.schedule = reduction_tile(stage); // pad(0,64)+local(0,64)+share(2,32)
+    stage.reason = "explicit reduction tile";
     auto code = generate_cuda(generated.plan, generated.kernel_name);
     generated.source = std::move(code.source);
     generated.launches = std::move(code.launches);
@@ -2339,14 +2344,122 @@ int main() {
 }
 ```
 
-Do not edit `launches` by hand. `generate_cuda` rejects illegal layouts,
-other block and chunk values, and noncanonical fields. For the scalar path in
+The stage launches `ceil(output count / outputs)` blocks of `outputs`
+threads, each with `outputs * steps` floats of dynamic shared memory: 2
+blocks of 64 threads and 8,192 bytes above. `generate_cuda` rejects a tile
+past 48 KiB.
+
+The tile takes an unfused REDUCE stage of any of the four kinds with a
+nonempty output and domain, whose operand is stored and holds each output's
+terms side by side: adjacent reduction axes followed only by dimensions of 1.
+`reduction_tile` throws for any other stage, and `validate_plan` rejects a
+shared chunk on a reduction over leading or middle axes, with a fused
+epilogue or with a fused producer, as well as a reduction tile with two
+padded axes or with lanes outside its padded axis. For the scalar path in
 32-thread blocks, set the stage's `transforms` to
-`{{TransformKind::Local, 0, 32}}` instead, on any reduction whose output count
-32 divides. To execute, pass the regenerated `GeneratedKernel` to
-`CudaJitKernel::compile`; the runtime requires its plan for `CudaReduction` and
-checks launch geometry against it. Empty-domain sums/means retain their scalar
-constant lowering. An empty min/max reduction domain remains an error.
+`{{TransformKind::Local, 0, 32}}` instead, on any reduction whose output
+count 32 divides.
+
+Each output keeps one accumulator and adds its terms in ascending order,
+chunk after chunk: no tree, shuffle or accumulation across threads. A sum
+starts from +0 and a mean divides as the scalar stage does. A min or max
+starts from its first term, read from the operand, as the scalar stage does;
+the first chunk folds that term once more, which changes neither a NaN nor a
+tie. So the tile keeps `Baseline`'s bits for all four kinds, a NaN's payload
+and sign included.
+
+Do not edit `launches` by hand. To execute, pass the regenerated
+`GeneratedKernel` to `CudaJitKernel::compile`; the runtime requires the plan
+of a stage with `Local` axes and checks the launch against its nest.
+Empty-domain sums and means keep their scalar constant lowering. An empty
+min/max reduction domain remains an error.
+
+### The tile against a handwritten kernel
+
+The tile was measured against a handwritten kernel of it, which the CUDA
+renderer wrote as text for a `ScheduleKind` of its own: a block of 256
+threads loaded 32 outputs by 32 terms into `float tile[32][33]`, and 32 of
+its threads added. The benchmark directory names the commit that has both.
+Measured on an RTX 5070 (CUDA 12.8, Release): GPU events, medians of 7
+samples after one warm-up with the variant order rotating, every call
+compared bit for bit with the 256-thread scalar stage over alternating input
+sets, two passes with the rounds fixed beforehand, which agree within 5.3%.
+The 119 reductions are the sums the earlier
+[strict-layout sweep](#measurements-behind-the-selection) measured the
+handwritten tile on; 32 and 64 terms at 1,024 to 262,144 outputs; 33, 63, 65,
+100 and 256 terms; output counts 32 and 64 do not divide; rank-3 inputs over
+the last axis and the last two; and mean, min and max. Ratios are the
+recipe's time over the handwritten tile's:
+
+| Reductions | Count | Median | Range | More than 3% slower |
+|---|---:|---:|---|---:|
+| all | 119 | 0.92 | 0.46 to 1.55 | 18 |
+| where the handwritten tile was the fastest of the scalar stage in 256- and 32-thread blocks, itself and the tree `Default` plans | 42 | 0.64 | 0.49 to 1.05 | 2 |
+| sum | 93 | 0.96 | 0.46 to 1.55 | 16 |
+| mean | 10 | 0.70 | 0.61 to 1.19 | 2 |
+| min and max | 16 | 0.54 | 0.49 to 0.99 | 0 |
+| output count 64 does not divide | 34 | 1.00 | 0.56 to 1.55 | 12 |
+
+Times in microseconds, the means of the two passes. "Tree" is the tree
+`Default` plans:
+
+| Reduction | Outputs | Terms | 256-thread scalar | `local(0,32)` | Handwritten tile | Recipe | Tree | Recipe / handwritten |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `sum` `[4096,32]`, axis 1 | 4,096 | 32 | 3.71 | 1.90 | 1.32 | 1.22 | 1.38 | 0.92 |
+| `sum` `[262144,32]`, axis 1 | 262,144 | 32 | 65.93 | 63.65 | 24.94 | 13.54 | 43.35 | 0.54 |
+| `sum` `[4096,64]`, axis 1 | 4,096 | 64 | 6.58 | 2.95 | 1.98 | 2.10 | 1.67 | 1.06 |
+| `sum` `[8192,64]`, axis 1 | 8,192 | 64 | 6.61 | 5.14 | 2.20 | 2.29 | 2.68 | 1.04 |
+| `sum` `[65536,64]`, axis 1 | 65,536 | 64 | 36.03 | 34.41 | 12.01 | 7.65 | 15.43 | 0.64 |
+| `sum` `[131072,64]`, axis 1 | 131,072 | 64 | 65.59 | 64.41 | 22.66 | 13.74 | 30.01 | 0.61 |
+| `sum` `[65536,100]`, axis 1 | 65,536 | 100 | 24.57 | 22.43 | 24.31 | 13.44 | 18.17 | 0.55 |
+| `sum` `[16384,256]`, axis 1 | 16,384 | 256 | 47.16 | 32.80 | 11.96 | 8.61 | 8.11 | 0.72 |
+| `sum` `[65536,256]`, axis 1 | 65,536 | 256 | 258.19 | 242.30 | 116.73 | 108.11 | 107.84 | 0.93 |
+| `sum` `[1024,1024]`, axis 1 | 1,024 | 1,024 | 93.53 | 17.26 | 21.15 | 18.80 | 2.47 | 0.89 |
+| `sum` `[1000,64]`, axis 1 | 1,000 | 64 | 6.58 | | 1.88 | 2.55 | 1.23 | 1.35 |
+| `sum` `[4097,64]`, axis 1 | 4,097 | 64 | 6.60 | | 1.99 | 2.63 | 1.67 | 1.32 |
+| `sum` `[65537,64]`, axis 1 | 65,537 | 64 | 36.25 | | 12.06 | 8.30 | 15.51 | 0.69 |
+| `sum` `[257,513]`, axis 1 | 257 | 513 | 15.16 | | 11.48 | 17.77 | 1.61 | 1.55 |
+| `sum` `[512,512]`, all axes | 1 | 262,144 | 1,633 | | 2,471 | 2,933 | 2.16 | 1.19 |
+| `sum` `[256,256,64]`, axis 2 | 65,536 | 64 | 36.14 | 34.52 | 12.05 | 7.67 | 15.48 | 0.64 |
+| `sum` `[65537,4,16]`, axes 1 and 2 | 65,537 | 64 | 36.25 | | 12.07 | 8.30 | 15.51 | 0.69 |
+| `mean` `[65536,64]`, axis 1 | 65,536 | 64 | 36.19 | 34.76 | 12.04 | 7.67 | 15.52 | 0.64 |
+| `min` `[65536,64]`, axis 1 | 65,536 | 64 | 35.91 | 33.36 | 15.10 | 7.88 | 25.27 | 0.52 |
+| `max` `[65536,64]`, axis 1 | 65,536 | 64 | 35.90 | 33.34 | 15.10 | 7.87 | 25.25 | 0.52 |
+
+Where the handwritten tile was the fastest variant, the recipe took 0.49 to
+0.97 of its time on 40 of the 42 reductions. The other two are 8,192 sums of
+64 terms, 4% slower, and one sum of 64 terms, 5% slower at 1.27 against 1.21
+microseconds, where every variant costs one launch.
+
+Every thread of the recipe's block adds, where 32 of the handwritten block's
+256 did, which is what the recipe gains once the blocks fill the GPU. It
+loses where few blocks run and the time is a chunk's latency, because a
+thread of the recipe copies 32 elements a chunk and a thread of the
+handwritten kernel 4: 4,096 sums of 64 to 100 terms ran 6% to 15% slower, and
+one-output sums of 256 terms or more 17% to 19%. A padded block's copies
+select their row, which cost 32% and 35% on 4,097 and 1,000 sums of 64 terms
+and 55% on 257 sums of 513; at 65,537 sums of 64 terms the recipe took 0.69
+of the handwritten tile's time, against 0.64 at 65,536. On each of those
+slower reductions a tree, or the scalar stage in 32-thread blocks, was the
+fastest variant.
+
+Blocks of 32 to 256 outputs and chunks of 16 to 64 terms, against the
+handwritten tile on the same 119 reductions:
+
+| `reduction_tile(stage, outputs, steps)` | Median | Range | More than 3% slower | Median where the handwritten tile was fastest |
+|---|---:|---|---:|---:|
+| 32, 32 | 0.93 | 0.47 to 1.65 | 28 | 0.70 |
+| 64, 32 | 0.92 | 0.46 to 1.55 | 18 | 0.64 |
+| 128, 32 | 0.94 | 0.46 to 1.60 | 29 | 0.67 |
+| 256, 32 | 1.00 | 0.48 to 1.74 | 45 | 0.73 |
+| 64, 16 | 0.98 | 0.31 to 1.47 | 43 | 0.71 |
+| 64, 64 | 0.91 | 0.56 to 1.49 | 35 | 0.69 |
+
+The recipe was also more than 3% faster than the tree `Default` plans on 50
+of the 93 reductions it plans one for: sums and means of 32 terms from 4,096
+outputs and of 33 to 100 terms from 8,192, and min and max. The programs, both passes
+and their analysis are in
+[benchmarks/2026-11-13-cuda-reduction-tile](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-reduction-tile).
 
 ## CUDA tree reductions
 
@@ -2570,7 +2683,7 @@ the search passes `sum_order` of the requested kernel's mode and backend.
 | Stage | C and LLVM | CUDA |
 |---|---|---|
 | Matmul | scalar, output block of 4, 8, 16 or 32 lanes | scalar, and [`shared_tile`](#blocks-and-shared-tiles) of 1 and of 4 lanes, the 16x16x16 and 64x64x16 tiles, where the output has at least 2 rows and 2 columns |
-| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides, a [split sum](#cpu-split-sums) of 8 partials | scalar, the [32x32 tile](#explicit-cuda-reduction-schedules), 32-thread blocks (`Local(0, 32)`), and trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
+| Reduction | scalar, 4 or 8 output lanes along each output axis that count divides, a [split sum](#cpu-split-sums) of 8 partials | scalar, [`reduction_tile`](#explicit-cuda-reduction-schedules) of 64 outputs by 32 terms on an unfused reduction over trailing axes, 32-thread blocks (`Local(0, 32)`), and trees of 32, 256 and 1024 threads, the last also split over 8 and 32 blocks |
 | Scatter | scalar, by id position | scalar, by table row |
 | Row group | | 32, 64, 128 or 256 threads per block |
 
@@ -2767,11 +2880,11 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule all --outpu
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/reduction-results
 ```
 
-- `--schedule baseline|default|tile16|scalar-reduction|staged32-reduction|all|reductions|LIST`
+- `--schedule baseline|default|tile16|scalar-reduction|all|reductions|LIST`
   defaults to `baseline`, so an unqualified run measures the scalar schedule.
   `LIST` is comma-separated. Unknown, duplicate or empty names exit 2.
   `all` means `baseline,default,tile16`; use `reductions` for
-  `default,scalar-reduction,staged32-reduction`.
+  `default,scalar-reduction`.
 - `--mode both|allocate|reuse` defaults to `both`. `allocate` sets
   `reuse_device_buffers=false`; `reuse` is the API default.
 - `default` is `ScheduleMode::Default`. `tile16` starts from the `Default`
@@ -2779,16 +2892,11 @@ build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions 
   stage: rank >= 2 operands, K > 0 and a nonempty output of at least 2 rows
   and 2 columns. Illegal stages stay scalar and their reason gains
   `; tile16 not legal: ...`.
-- `scalar-reduction` and `staged32-reduction` start from
-  `Default`, leaving partitioning and matmul choices unchanged.
-  `scalar-reduction` forces every REDUCE stage to the 256-thread scalar path,
-  which supports every shape, fused prologues and empty domains.
-  `staged32-reduction` forces every legal REDUCE stage to the
-  [32x32 tile](#explicit-cuda-reduction-schedules): an unfused reduction over
-  trailing axes with a nonempty output and domain. Any other stage keeps its
-  `Default` schedule, and its reason gains `; staged32-reduction not legal: ...`.
-  An unexpected renderer
-  rejection fails the benchmark instead of silently relabelling a fallback.
+- `scalar-reduction` starts from `Default`, leaving partitioning and matmul
+  choices unchanged, and forces every REDUCE stage to the 256-thread scalar
+  path, which supports every shape, fused prologues and empty domains. An
+  unexpected renderer rejection fails the benchmark instead of silently
+  relabelling a fallback.
 - The representative suite has 40 workloads: the earlier 33 elementwise,
   broadcast, reduction, composed and matmul cases, plus 7 reduction cases for
   long rows, many outputs, prefix/middle layouts, min, mean and max. Matmul
@@ -2842,7 +2950,7 @@ The cases are finite and deterministic:
 |---|---|---|
 | `elementwise` | Three arrays of 65537 elements | Baseline scalar `a*b+bias`, with signed zero, subnormal, NaN and separate-rounding probes |
 | `matmul-bias` | 65x129 by 129x81, bias 81 | Separate Baseline stages, fused scalar, explicit strict tile16 plus fused bias |
-| `row-sum` | 257x513 | Baseline scalar and explicit strict staged32 reduction |
+| `row-sum` | 257x513 | Baseline scalar and the explicit [reduction tile](#explicit-cuda-reduction-schedules) (`reduction-tile`) |
 | `nested-sums` | 17x19x23x29 | Baseline, three nested suffix sums followed by multiplication |
 | `device-chain` | 257x513 and broadcast multiplier 513 | Two separately compiled Baseline kernels, elementwise then row sum |
 
@@ -2859,7 +2967,7 @@ run through both APIs in the *same explicit context* with identical inputs and
 schedules. Host/resident order rotates by sample. Policy and allocation-combination
 order is fixed, so this does not isolate every clock/cache effect. Baseline versus
 fused scalar isolates fusion, fused scalar versus tile16 isolates tiling, and
-scalar versus staged32 isolates the reduction schedule. Residency and scratch
+scalar versus the reduction tile isolates the reduction schedule. Residency and scratch
 sharing each have their own explicit false baseline.
 
 The host chain binds its second kernel to the actual host output of the first
@@ -2978,15 +3086,19 @@ The benchmark writes `results/` inside the capture directory with
 - Version 4 has `+epilogue` instead of `+bias` as a fused stage's
   `stage_schedules` suffix, and a fused matmul stage's value may be any
   [matmul epilogue](#matmul-epilogues) operation.
-- Version 5 is the current CUDA format. Its policies are `baseline`, `default`,
-  `tile16`, `scalar-reduction` and `staged32-reduction`, a `Default` plan may
-  hold tree sums and 32-thread blocks, and `comparison` records the tolerance
-  of a variant that reorders a sum. CPU results use their
+- Version 5 has the policies `baseline`, `default`, `tile16`,
+  `scalar-reduction` and `staged32-reduction`. A `Default` plan may hold tree
+  sums and 32-thread blocks, and `comparison` records the tolerance of a
+  variant that reorders a sum.
+- Version 6 is the current CUDA format. Its policies are `baseline`,
+  `default`, `tile16` and `scalar-reduction`; no stage has a `cuda_reduction`
+  schedule, and plans, summary and corpus rows have no `reduction_stages`
+  count. CPU results use their
   separate schema version 1; the outer capture manifest also remains version 1.
 
 `validate()` in `tests/examples/test_cuda_bench.py` accepts CUDA versions 1, 2
-and 5. Versions 3 and 4 recorded the strict `Default` reduction layouts, which
-no longer exist, so their captures are rejected.
+and 6. Versions 3 to 5 recorded reduction layouts and a policy that the
+benchmark does not have, so their captures are rejected.
 `validate_cpu()` checks CPU results. Schedule-aware records check policy
 legality from recorded shapes, stage/launch identity, counts and rotation order. The
 `example.cuda_bench` test retains its `--schedule all` smoke comparison of the
@@ -3120,15 +3232,14 @@ estimator; neither supports a robust win for that case.
 ### CUDA reduction observations
 
 These rows use allocation reuse. Times are forward-order median GPU-event
-milliseconds from the 2026-10-18 captures, for the two reduction policies of
-those captures that still exist: the 256-thread scalar path, which
-`scalar-reduction` forces, and the
-[32x32 tile](#explicit-cuda-reduction-schedules), which `staged32-reduction`
-forces. `Default` selects neither for these shapes; the
-[RTX 5070 measurements](#measurements-behind-the-selection) compare both with
-the trees it selects.
+milliseconds from the 2026-10-18 captures, for the 256-thread scalar path,
+which `scalar-reduction` forces, and a handwritten 32x32 kernel of the
+[reduction tile](#explicit-cuda-reduction-schedules), which those captures
+forced with a policy of its own. `Default` selects neither for these shapes;
+the [RTX 5070 measurements](#measurements-behind-the-selection) compare both
+with the trees it selects.
 
-| Reduction | 256-thread scalar | 32x32 tile |
+| Reduction | 256-thread scalar | Handwritten 32x32 tile |
 |---|---:|---:|
 | sum [1024,1024], axis 1 | 0.162816 | 0.040960 |
 | mean [1024,1024], axis 1 | 0.162816 | 0.039936 |

@@ -110,9 +110,9 @@ void candidates() {
   check(schedule_candidates(cuda.plan, 0, Backend::CUDA) ==
             std::vector<StageSchedule>{
                 {},
-                {ScheduleKind::Scalar, 0, 0,
+                {ScheduleKind::Scalar, 0,
                  {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Share, 4, 16}}},
-                {ScheduleKind::Scalar, 0, 0,
+                {ScheduleKind::Scalar, 0,
                  {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Unroll, 0, 4}, {T::Local, 2, 16}, {T::Unroll, 2, 4},
                   {T::Share, 4, 16}}}},
         "a CUDA matmul may be scalar or either tile");
@@ -146,7 +146,7 @@ void candidates() {
   // The reordered order offers the split to a strict sum, and to a split sum
   // its strict schedules.
   auto x = random(rng, {8, 64});
-  const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, {{TransformKind::Group, 1, 8}}};
+  const StageSchedule split_sum{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, 8}}};
   const auto split = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Default));
   check(split.plan.stages[0].schedule == split_sum && reassociates(split.plan.stages[0]),
         "Default splits this sum");
@@ -174,16 +174,21 @@ void candidates() {
             schedule_candidates(mixed.plan, 1, Backend::C).size() == 1,
         "a matmul beside a split sum keeps its scalar and block candidates");
 
-  // CUDA reductions: the 32x32 tile, 32-thread blocks where the outputs fill
-  // them, and trees. A tree keeps a minimum or maximum and reorders a sum, so
+  // CUDA reductions: the reduction tile, 32-thread blocks where the outputs
+  // fill them, and trees. A tree keeps a minimum or maximum and reorders a sum, so
   // only the reordered order offers a sum its trees.
   auto tree = [](std::vector<int> groups) {
     StageSchedule s;
     for (int amount : groups) s.transforms.push_back({TransformKind::Group, 1, amount});
     return s;
   };
-  const StageSchedule tile{ScheduleKind::CudaReduction, 32, 32};
-  const StageSchedule blocks32{ScheduleKind::Scalar, 0, 0, {{TransformKind::Local, 0, 32}}};
+  // The tile of x's 8 outputs, padded to its block of 64, and of 64 outputs.
+  const StageSchedule tile{ScheduleKind::Scalar, 0,
+                           {{TransformKind::Pad, 0, 64}, {TransformKind::Local, 0, 64},
+                            {TransformKind::Share, 1, 32}}};
+  const StageSchedule tile64{ScheduleKind::Scalar, 0,
+                             {{TransformKind::Local, 0, 64}, {TransformKind::Share, 1, 32}}};
+  const StageSchedule blocks32{ScheduleKind::Scalar, 0, {{TransformKind::Local, 0, 32}}};
   using List = std::vector<StageSchedule>;
   auto with_trees = [&](List list, bool own_tree = false) {
     for (const auto &groups : {std::vector<int>{32}, {32, 8}, {32, 32}, {32, 32, 8}, {32, 32, 32}})
@@ -208,13 +213,13 @@ void candidates() {
         "under the reordered order a tree sum may take its strict schedules and other trees");
   // 64 sums of 16 terms: Default's 32-thread blocks keep the scalar order.
   const auto short_sum = generate(sum(random(rng, {64, 16}), {1}), options(Backend::CUDA, ScheduleMode::Default));
-  check(schedule_candidates(short_sum.plan, 0, Backend::CUDA) == List{blocks32, {}, tile} &&
+  check(schedule_candidates(short_sum.plan, 0, Backend::CUDA) == List{blocks32, {}, tile64} &&
             schedule_candidates(short_sum.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
-                with_trees({blocks32, {}, tile}),
+                with_trees({blocks32, {}, tile64}),
         "a CUDA sum in 32-thread blocks may leave them under either order");
   // A row group adds its sums across the block at every thread count.
   const auto rows = generate(nn::softmax(random(rng, {16, 64}), 1), options(Backend::CUDA, ScheduleMode::Default));
-  auto row = [](int threads) { return StageSchedule{ScheduleKind::CudaTreeRow, 0, threads}; };
+  auto row = [](int threads) { return StageSchedule{ScheduleKind::CudaTreeRow, threads}; };
   check(rows.plan.stages.size() == 1 && schedule_candidates(rows.plan, 0, Backend::CUDA) == List{row(64)} &&
             schedule_candidates(rows.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
                 List{row(64), row(32), row(128), row(256)},
@@ -707,10 +712,11 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   // A record is applied only if each line is a candidate of its stage.
   const auto record = records(cache).at(0);
   const auto key = record.filename().string();
-  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0\n";
+  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0\n";
   const std::pair<const char *, std::string> unusable[] = {
-      {"a record with a schedule that is no candidate", "scalar 0 0 group(1,8)\n"},
-      {"a record with an unknown schedule", "warp_drive 0 0\n"},
+      {"a record with a schedule that is no candidate", "scalar 0 group(1,8)\n"},
+      {"a record with an unknown schedule", "warp_drive 0\n"},
+      {"a record with a field no schedule has", "scalar 0 0\n"},
       {"a record with too many stages", own + own},
       {"a record with no stage", "\n"},
   };
@@ -811,7 +817,7 @@ void sum_order_searches(Backend backend, const CompileOptions &compile, const fs
       reordered_key = record.filename().string();
 
   // A Default record that selects the split sum is a hit for Default only.
-  const std::string split = schedule_name(ScheduleKind::Scalar) + " 0 0 group(1,8)\n";
+  const std::string split = schedule_name(ScheduleKind::Scalar) + " 0 group(1,8)\n";
   module_cache::store_bytes(cache, reordered_key, split);
   const auto hit = search_schedule(selected, compile, search);
   check(hit.cache_hit && reorders(hit.kernel), tag + ": a Default search takes its cached split sum");

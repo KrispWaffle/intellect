@@ -215,16 +215,16 @@ public:
         }
       }
 
-    // The tiled CUDA reduction loads its operand from a buffer, so it takes
+    // The CUDA reduction tile copies its operand from a buffer, so it takes
     // no fused producer. The lanes of a C or LLVM output block evaluate one
     // per term.
     for (auto backend : {genType::C, genType::LLVM, genType::CUDA}) {
       const auto schedules = backend == genType::CUDA
-          ? std::vector<StageSchedule>{cuda_reduction_schedule()}
-          : std::vector<StageSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
+          ? std::vector<TestSchedule>{cuda_reduction_tile()}
+          : std::vector<TestSchedule>{cpu_block_schedule(4), cpu_block_schedule(8)};
       for (const auto &schedule : schedules) {
         auto generated = generate(roots.front(), options(backend, ScheduleMode::Default));
-        generated.plan.stages.front().schedule = schedule;
+        generated.plan.stages.front().schedule = schedule.of(generated.plan.stages.front());
         if (backend != genType::CUDA) {
           validate_plan(generated.plan, backend);
           render_test_plan(generated);
@@ -399,7 +399,7 @@ public:
       const auto &stage = selected.plan.stages.back();
       check(selected.plan.stages.size() == 1 && !materialized(selected.plan, stage.compute->src[0]) &&
             groups_steps(stage.schedule), "Default fuses a one-output producer into its tree");
-      selected.plan.stages.back().schedule = cuda_reduction_schedule();
+      selected.plan.stages.back().schedule = cuda_tile_transforms(checked_numel(stage.value->shape));
       rejects([&] { validate_plan(selected.plan, genType::CUDA); }, "the tile rejects a fused producer");
     }
     auto columns = generate(sum(p * target, {0}), options(genType::CUDA, ScheduleMode::Default));
