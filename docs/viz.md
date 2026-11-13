@@ -134,6 +134,11 @@ stages and shows the groups that match. The URL names a recorded entry by its
 ID (`#k=21`) and a stage cut from a kernel by the kernel's ID and the stage
 number (`#k=1.13`).
 
+Click the selected entry's title to close it: the list hides its steps and
+stages, and the view keeps showing the selected step. Click it again, or move
+to another step, to reopen it. With one of its stages selected, the first
+click returns to the entry's own steps.
+
 Graphs flow left to right, from inputs to the output. Node colors group ops:
 memory (inputs, buffers, loads, stores), reductions and matmuls, and movement
 (reshape, permute, expand); everything else is gray. Click a node for its

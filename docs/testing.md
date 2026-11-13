@@ -22,7 +22,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/codegen/` | API, IR and renderer checks, deep graphs, generated kernels run natively | `unit`, `deep.*`, `c`, `asm-windows`, `asm-sysv`, `llvm`, `cli` |
 | `tests/jit/` | Native JIT compilation, loading, timeouts, CPU threads | `jit`, `jit.*` |
 | `tests/nn/` | Math and shape ops, gradients, nn modules | `nn` |
-| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking and stage entries | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
+| `tests/viz/` | VIZ traces, the exit-time server, and the viewer's layout, profile ranking, stage entries and kernel list | `viz`, `viz.layout`, `viz.profile`, `viz.stages` |
 | `tests/schedule/` | Kernel plans, forced CPU blocks and lanes, numeric cases under the default schedule, schedule candidates and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API and the CLI on top of it | `execution`, `execution.cli`, `execution.cuda` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
@@ -318,8 +318,8 @@ that the helpers reject bad registrations and set the documented properties.
   `viz.profile` its mapping and ranking of profile rows. `viz.download` checks
   downloaded trace round trips, script escaping and the default profiler view.
   `viz.stages` checks stage entries and their merging, with a rejection case
-  per rule, and that merged stages in the trace `viz` writes have the same
-  code. `example.viz` writes the viewer page.
+  per rule, that merged stages in the trace `viz` writes have the same
+  code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
 - `schedule.search.plan`, `schedule.search.native`, `schedule.search.cuda`:
   [schedule search](performance.md#schedule-search). Without a compiler, the
   [move](performance.md#moves) lists of hand-written stages on each backend

@@ -112,6 +112,8 @@ main { min-height: 0; }
 .ktitle { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--border-strong); color: var(--text-2); white-space: nowrap; }
 .pill.failed { border-color: var(--critical); color: var(--critical); }
+.ktoggle { color: var(--text-3); }
+.kernel-head:hover .ktoggle { color: var(--text-1); }
 .ksub { color: var(--text-2); font-size: 12px; padding-left: calc(2.6em + 6px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .steps { padding: 2px 6px 8px calc(2.6em + 8px); }
 .step { display: flex; width: 100%; gap: 6px; text-align: left; border: 0; background: none; padding: 2px 8px; border-radius: 5px; cursor: pointer; color: var(--text-2); }
@@ -657,6 +659,7 @@ function parseTraceText(text) {
 // ---------------------------------------------------------------- state
 const S = {
   tab: 'kernels', kernel: 0, step: 0, filter: '',
+  closed: false,             // the selected card hides its steps and stages
   node: null, stage: null,   // selection in the current step
   view: null,                // graph transform {kernel, k, x, y}
 };
@@ -690,6 +693,7 @@ function selectKernel(index, stepIndex = 0) {
   S.kernel = index;
   S.step = Math.max(0, Math.min(stepIndex, T.kernels[index].steps.length - 1));
   S.node = S.stage = null;
+  S.closed = false;
   renderSidebar();
   renderStep();
 }
@@ -698,6 +702,7 @@ function selectStep(index) {
   if (!k || index < 0 || index >= k.steps.length) return;
   S.step = index;
   S.node = S.stage = null;
+  if (S.closed) { S.closed = false; renderSidebar(); }
   updateSidebarSteps();
   renderStep();
 }
@@ -718,6 +723,14 @@ function moveKernel(delta) {
   if (other) selectKernel(other.index, 0);
 }
 const familyOf = k => k.parentEntry || k;
+// A click on a card's head. The selected card closes and reopens, keeping the
+// selection; with one of its stages selected, the click first returns to it.
+function clickCard(k) {
+  const current = kernel();
+  if (k !== familyOf(current) || (k !== current && !S.closed)) return selectKernel(k.index, 0);
+  S.closed = !S.closed;
+  renderSidebar();
+}
 const filterText = () => S.filter.trim().toLowerCase();
 function visibleRoots() {
   const f = filterText();
@@ -761,23 +774,24 @@ function renderSidebar() {
   }
   const current = kernel(), family = current && familyOf(current);
   for (const k of roots) {
-    const active = k === current;
+    const active = k === current, open = k === family && !S.closed;
     const item = h('div', { class: 'kernel' + (k === family ? ' active' : '') });
     const sub = [k.backend, k.root_op === 'program' ? 'program' : `${k.root_op} ${shapeText(k.shape)}`];
     if (k.stages) sub.push(plural(k.stages, 'stage'));
     if (k.rewrites) sub.push(plural(k.rewrites, 'rewrite'));
     if (k.compiled_ids.length) sub.push(`kernel ${k.compiled_ids.join(', ')}`);
-    item.append(h('button', { class: 'kernel-head', title: k.scope || k.name, onclick: () => selectKernel(k.index, active ? S.step : 0) },
+    item.append(h('button', { class: 'kernel-head', title: k.scope || k.name, 'aria-expanded': String(open), onclick: () => clickCard(k) },
       h('div', { class: 'kline' },
         h('span', { class: 'kid', text: '#' + k.id }),
         h('span', { class: 'ktitle', text: k.title }),
         k.status !== 'ok' ? h('span', { class: 'pill failed', text: k.status }) : null,
-        k.profileTotal != null ? h('span', { class: 'pill time', title: 'Profiled time', text: fmtUs(k.profileTotal) }) : null),
+        k.profileTotal != null ? h('span', { class: 'pill time', title: 'Profiled time', text: fmtUs(k.profileTotal) }) : null,
+        k === family ? h('span', { class: 'ktoggle', title: open ? 'Close' : 'Open', text: open ? '▾' : '▸' }) : null),
       k.path ? h('div', { class: 'ksub', text: k.path }) : null,
       k.where ? h('div', { class: 'ksub mono', text: k.where }) : null,
       h('div', { class: 'ksub', text: sub.join(' · ') })));
-    if (active) item.append(stepList(k));
-    if (k === family && k.groups) item.append(groupList(k, visibleGroups(k)));
+    if (active && open) item.append(stepList(k));
+    if (open && k.groups) item.append(groupList(k, visibleGroups(k)));
     list.append(item);
   }
   const at = $('.sg.active', list) || $('.kernel.active', list);
@@ -2225,7 +2239,7 @@ function load(trace) {
   // prepare() adds circular links between kernels, profile rows and events.
   savedPage.querySelector('#trace').textContent = JSON.stringify(trace).replace(/</g, '\\u003c');
   T = prepare(trace);
-  S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null;
+  S.kernel = 0; S.step = 0; S.node = S.stage = null; S.view = null; S.closed = false;
   prof.ready = false; prof.selected = prof.hover = null; prof.focusKernel = null;
   readHash();
   $('#summary').textContent = summaryText();

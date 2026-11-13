@@ -16,14 +16,17 @@ function section(from, to) {
   return html.slice(start, end);
 }
 const location = { hash: '' };
+let redraws = 0;
 const context = vm.createContext({ location, URLSearchParams, prof: {},
-  shapeText: shape => '[' + (shape || []).join(',') + ']', renderSidebar() {}, renderStep() {} });
+  shapeText: shape => '[' + (shape || []).join(',') + ']', renderSidebar() { redraws++; }, renderStep() {},
+  updateSidebarSteps() {} });
 const code = section('// ---------------------------------------------------------------- trace',
                      '// ---------------------------------------------------------------- state') +
   section('const S = {', 'function writeHash') +
   section('function selectKernel', '// ---------------------------------------------------------------- sidebar') +
-  '\n({ prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, setTrace: t => { T = t; } })';
-const { prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, setTrace } = vm.runInContext(code, context);
+  '\n({ prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, clickCard, selectKernel, selectStep, setTrace: t => { T = t; } })';
+const { prepare, S, readHash, visibleKernels, visibleRoots, visibleGroups, clickCard, selectKernel, selectStep, setTrace } =
+  vm.runInContext(code, context);
 const copy = value => JSON.parse(JSON.stringify(value));
 // Values the viewer builds come from the vm's realm; compare them as data.
 const eq = (actual, expected, message) => assert.deepEqual(copy(actual), expected, message);
@@ -201,6 +204,33 @@ S.kernel = 0; S.step = 0;
 location.hash = '#k=7.9&s=0';
 readHash();
 assert.equal(S.kernel, 0, 'an unknown id falls back to the first entry');
+
+// Closing a card hides its steps and stages in the list and keeps the selection.
+const at = () => [S.kernel, S.step, S.closed];
+selectKernel(parent.index, 1);
+redraws = 0;
+clickCard(parent);
+eq(at(), [parent.index, 1, true], 'a click on the selected card closes it where it is');
+assert.equal(redraws, 1, 'and redraws the list');
+clickCard(parent);
+eq(at(), [parent.index, 1, false], 'a second click reopens it on the same step');
+clickCard(parent);
+selectStep(2);
+eq(at(), [parent.index, 2, false], 'moving to a step reopens a closed card');
+assert.equal(redraws, 4, 'and redraws the list to show its steps');
+selectKernel(s1.index, 1);
+clickCard(parent);
+eq(at(), [parent.index, 0, false], 'with a stage selected, a click returns to the card\'s own steps');
+selectKernel(s1.index, 1);
+S.closed = true;
+clickCard(parent);
+eq(at(), [s1.index, 1, false], 'a closed card reopens on the stage it had selected');
+setTrace(before);
+S.kernel = 0; S.step = 1; S.closed = true;
+clickCard(before.kernels[1]);
+eq(at(), [1, 0, false], 'a click on another card selects and opens it');
+setTrace(trace);
+S.kernel = 0; S.step = 0;
 
 // A program graph is a forest, so its output, the last stage, can sit left of
 // its rightmost node; a readable fit still opens with the output on screen.
