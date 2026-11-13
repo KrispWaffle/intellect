@@ -203,7 +203,10 @@ def main():
     check(len(cuda) == 1, "one CUDA kernel")
     if cuda:
         sched = next(s for s in cuda[0]["steps"] if s["kind"] == "schedule")
-        check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [64, 64, 16]
+        # 512x512 outputs are whole 64x64 tiles, so the tile is its transformations.
+        check(any(s["schedule"].startswith("split(0,512)+local(0,16)+unroll(0,4)") and
+                  s["schedule"].endswith("share(6,16)") and
+                  s["reason"].startswith("strict 64x64x16 register-tiled matmul")
                   for s in sched["stages"]), "the CUDA plan has a tiled matmul stage")
         code = next(s for s in cuda[0]["steps"] if s["kind"] == "code")
         check(code["lang"] == "cuda" and code["launches"], "CUDA source has launches")
@@ -221,7 +224,14 @@ def main():
         sched = next(s for s in tree[0]["steps"] if s["kind"] == "schedule")
         check([s["schedule"] for s in sched["stages"]] == ["group(1,32)+group(1,8)"],
               f"the CUDA tree's schedule is its groups: {sched['stages']}")
-        check("grouped" in note(tree) and "tiled" in note(cuda), "tiled and grouped stages carry the IR note")
+        check("grouped" in note(tree), "grouped stages carry the IR note")
+        template = by_scope.get("cuda template", [])
+        check(len(template) == 1 and "tiled" in note(template), "handwritten tiles carry the IR note")
+        if template:
+            stages = next(s for s in template[0]["steps"] if s["kind"] == "schedule")["stages"]
+            check(any(s["schedule"] == "cuda_matmul" and s.get("tile") == [64, 64, 16] for s in stages),
+                  "a transposed view keeps the handwritten tile")
+        check(note(cuda) == "", "a tile of transformations is the program the renderer writes out")
         check(note(wgsl) == "", "a stage with lanes is the program the renderer consumes")
 
     empty = by_scope.get("empty stage", [])

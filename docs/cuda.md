@@ -409,7 +409,9 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
 
 Off by default. Set `CudaJitOptions::tune.enabled = true` to compare the strict
 scalar and tiled schedules for eligible matmul stages on the first run (tile16,
-or the 64x64 tile where the requested plan has it). The
+or the 64x64 tile or the tile of
+[transformations](performance.md#blocks-and-shared-tiles) where the requested
+plan has it). The
 requested plan is the fallback. Tuning is not a `GenerateOptions` setting and does
 not change fusion, stage partitioning, fixed reduction schedules, shape
 specialization, numerical policy, or `Baseline` and `Default` behavior.
@@ -685,7 +687,8 @@ iteration of its `Local` axes, up to 1024. A `Share` transformation on such a
 matmul stage copies each chunk's operand tiles into dynamic shared memory,
 at most 48 KiB a block, between `__syncthreads()` barriers.
 `shared_tile(stage, lanes)` writes the 16x16 tile and the register tiles this
-way; [performance](performance.md#blocks-and-shared-tiles) has the model and
+way, and `Default` picks them where the tile divides M and N and the matmul
+reads no transposed view; [performance](performance.md#blocks-and-shared-tiles) has the model and
 the measurements against the handwritten tiles. The runtime requires the plan
 and checks the launch against the stage's nest.
 

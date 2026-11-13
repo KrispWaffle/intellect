@@ -1232,7 +1232,8 @@ static void automatic_tile(bool reuse) {
   auto bias = std::make_shared<Tensor>(std::vector<int>{512}, std::vector<float>(512, -0.5f));
   GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
   auto generated = generate(matmul(a, b) + bias, go);
-  check(generated.launches.size() == 1 && generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul,
+  check(generated.launches.size() == 1 && cuda_tile_of(generated.plan.stages.at(0)) == 64 &&
+            block_local(generated.launches[0].schedule),
         "automatic tiled fused dispatch");
   auto dot = host_matmul({{1, 512}, std::vector<float>(512, 1.0f)},
                         {{512, 1}, std::vector<float>(512, 1.0f)});
@@ -1289,8 +1290,11 @@ static void automatic_batched_tiles(bool reuse) {
     const std::string tag = "automatic batched tile " + c.name;
     GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
     auto g = generate(c.root, go);
-    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
-          g.launches[0].schedule.tile_m == c.tile, tag + " selects its tile without a copy");
+    // QK^T and PV read permuted views in place and keep the handwritten tile;
+    // the broadcast batch's 128x128 outputs are whole tiles of transformations.
+    check(g.launches.size() == 1 && cuda_tile_of(g.plan.stages.at(0)) == c.tile &&
+              block_local(g.launches[0].schedule) == (c.name == "broadcast"),
+          tag + " selects its tile without a copy");
     auto context = CudaContext::create();
     CudaJitOptions options; options.context = context; options.reuse_device_buffers = reuse;
     auto kernel = CudaJitKernel::compile(g, options);

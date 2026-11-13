@@ -448,15 +448,43 @@ struct ReportedSchedule {
   std::string name;
   int output_block, reduction_chunk, reduction_blocks;
 };
-ReportedSchedule reported(const StageSchedule &s) {
+// The tile of a stage whose schedule is what shared_tile writes: Local digits
+// of 16 rows and 16 columns, `edge / 16` lanes above each and shared chunks
+// of `steps`. The report calls it "cuda_matmul" with tile [edge, edge,
+// steps], as it does the handwritten tile. All 0 for any other schedule,
+// other blocks of Local axes among them.
+struct RecipeTile {
+  int edge = 0, steps = 0;
+};
+RecipeTile recipe_tile(const StagePlan &stage) {
+  if (!block_local(stage.schedule))
+    return {};
+  int steps = 0;
+  for (const Transform &t : stage.schedule.transforms)
+    if (t.kind == TransformKind::Share) steps = t.amount;
+  StagePlan scalar = stage;
+  scalar.schedule = {};
+  for (int lanes = 1; steps && lanes <= 8; lanes++) {
+    try {
+      if (stage.schedule == shared_tile(scalar, lanes, steps))
+        return {16 * lanes, steps};
+    } catch (const std::invalid_argument &) {
+    }
+  }
+  return {};
+}
+ReportedSchedule reported(const StagePlan &stage) {
+  const StageSchedule &s = stage.schedule;
   if (const auto tree = cuda_tree(s))
     return {"cuda_tree_reduction", tree->outputs_per_block(), tree->threads, tree->blocks};
+  if (recipe_tile(stage).edge)
+    return {schedule_name(ScheduleKind::CudaMatmul), 0, 0, 0};
   return {schedule_name(s.kind), s.output_block, s.reduction_chunk, 0};
 }
 std::string stage_schedules(const KernelPlan &plan) {
   std::string result;
   for (const auto &s : plan.stages) {
-    const ReportedSchedule r = reported(s.schedule);
+    const ReportedSchedule r = reported(s);
     result += (result.empty() ? "" : ";") + r.name;
     if (s.schedule.kind == ScheduleKind::CudaReduction)
       result += std::to_string(s.schedule.output_block) + "x" +
@@ -466,6 +494,8 @@ std::string stage_schedules(const KernelPlan &plan) {
                 std::to_string(r.reduction_blocks);
     else if (is_row_kind(s.schedule.kind))
       result += std::to_string(s.schedule.reduction_chunk);
+    else if (const RecipeTile tile = recipe_tile(s); tile.edge)
+      result += std::to_string(tile.edge) + "x" + std::to_string(tile.edge) + "x" + std::to_string(tile.steps);
     else if (s.schedule.kind != ScheduleKind::Scalar)
       result += std::to_string(s.schedule.tile_m) + "x" + std::to_string(s.schedule.tile_n) +
                 "x" + std::to_string(s.schedule.tile_k);
@@ -474,8 +504,10 @@ std::string stage_schedules(const KernelPlan &plan) {
   }
   return result;
 }
-std::string tile_text(const StageSchedule &s) {
-  return shape_text({s.tile_m, s.tile_n, s.tile_k});
+std::string tile_text(const StagePlan &stage) {
+  if (const RecipeTile tile = recipe_tile(stage); tile.edge)
+    return shape_text({tile.edge, tile.edge, tile.steps});
+  return shape_text({stage.schedule.tile_m, stage.schedule.tile_n, stage.schedule.tile_k});
 }
 std::string index_text(const std::vector<size_t> &values) {
   std::string result = "[";
@@ -587,8 +619,15 @@ void launched_stages(Variant &v, const std::string &name) {
       throw std::runtime_error(name + ": launch differs from its stage schedule");
     const auto &s = stage.schedule;
     const uint64_t n = l.output_numel;
+    // A tile of transformations: a block of 256 threads per tile, with both
+    // operand tiles of each chunk in shared memory.
+    const RecipeTile tile = recipe_tile(stage);
+    if (tile.edge &&
+        (l.block_x != 256 || l.grid_x != n / (uint64_t(tile.edge) * tile.edge) ||
+         l.shared_bytes != 2ull * tile.edge * tile.steps * sizeof(float)))
+      throw std::runtime_error(name + ": tile launch geometry is not canonical");
     // One thread per iteration of the stage's nest, an output per lane.
-    if (s.kind == ScheduleKind::Scalar && !groups_steps(s) &&
+    if (s.kind == ScheduleKind::Scalar && !groups_steps(s) && !block_local(s) &&
         (l.block_x != 256 ||
          l.grid_x != (n / static_cast<uint64_t>(loop_nest(stage).lanes()) + 255) / 256 ||
          l.shared_bytes))
@@ -605,7 +644,7 @@ void launched_stages(Variant &v, const std::string &name) {
           l.grid_x != (n + row->block - 1) / row->block || l.lhs_buffer || l.rhs_buffer)
         throw std::runtime_error(name + ": reduction launch geometry is not canonical");
     }
-    const ReportedSchedule tree = reported(s);
+    const ReportedSchedule tree = reported(stage);
     if (groups_steps(s) &&
         (l.block_x != uint64_t(tree.output_block) * tree.reduction_chunk ||
          l.grid_x != (n + tree.output_block - 1) / tree.output_block * tree.reduction_blocks ||
@@ -616,7 +655,7 @@ void launched_stages(Variant &v, const std::string &name) {
         (l.block_x != uint64_t(s.reduction_chunk) || l.grid_x != n / stage.value->shape.back() ||
          l.shared_bytes || l.lhs_buffer || l.rhs_buffer))
       throw std::runtime_error(name + ": row launch geometry is not canonical");
-    v.tiled += s.kind == ScheduleKind::CudaMatmul;
+    v.tiled += s.kind == ScheduleKind::CudaMatmul || tile.edge;
     v.reduced += s.kind == ScheduleKind::CudaReduction;
     v.rows += is_row_kind(s.kind);
   }
@@ -662,6 +701,38 @@ void schedule_self_test(std::string_view inject) {
           std::vector<std::string>{"default", "scalar-reduction", "scalar32-reduction", "staged32-reduction"} ||
       schedule_list("all") != std::vector<std::string>{"baseline", "default", "tile16"})
     throw std::runtime_error("schedule self-test: schedule groups");
+  {
+    // A tile of transformations is recognized by its whole recipe: other
+    // blocks of Local axes, such as 16 rows by 64 columns, are no tile.
+    auto t = [](std::vector<int> shape) {
+      return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+    };
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Baseline;
+    StagePlan stage = generate(matmul(t({64, 40}), t({40, 64})), options).plan.stages.at(0);
+    auto tile_of = [&](StageSchedule schedule) {
+      stage.schedule = std::move(schedule);
+      const RecipeTile tile = recipe_tile(stage);
+      return std::pair{tile.edge, tile.steps};
+    };
+    using T = TransformKind;
+    StageSchedule rows_by_columns;
+    rows_by_columns.transforms = {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Unroll, 2, 4},
+                                  {T::Share, 4, 16}};
+    StageSchedule whole_rows;
+    whole_rows.transforms = {{T::Local, 0, 256}, {T::Share, 2, 16}};
+    if (tile_of(shared_tile(stage, 1)) != std::pair{16, 16} || tile_of(shared_tile(stage, 4)) != std::pair{64, 16} ||
+        tile_of(shared_tile(stage, 2, 8)) != std::pair{32, 8} || tile_of(rows_by_columns) != std::pair{0, 0} ||
+        tile_of(whole_rows) != std::pair{0, 0} || tile_of({}) != std::pair{0, 0} ||
+        tile_of({ScheduleKind::CudaMatmul, 64, 64, 16}) != std::pair{0, 0})
+      throw std::runtime_error("schedule self-test: tiles of transformations");
+    stage.schedule = rows_by_columns;
+    if (reported(stage).name != "scalar" || tile_text(stage) != "[0,0,0]")
+      throw std::runtime_error("schedule self-test: a block that is no tile is reported as one");
+    stage.schedule = shared_tile(stage, 4);
+    if (reported(stage).name != "cuda_matmul" || tile_text(stage) != "[64,64,16]")
+      throw std::runtime_error("schedule self-test: a tile of transformations is not reported as a tile");
+  }
   HostRandom rng(11);
   auto biased = strict_product("bias", rng, {17, 31}, {31, 33}, {33});
   auto vector = matrix("vector", rng, {31}, {31, 33});
@@ -861,14 +932,27 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
           << ",\"prologue\":" << (ReductionPolicy::prologue(g.plan, s) ? "true" : "false")
           << ",\"input_shape\":" << shape_text(m->src[0]->shape)
           << ",\"axes\":" << shape_text(m->reduction.axes);
-    const ReportedSchedule schedule = reported(s.schedule);
+    const ReportedSchedule schedule = reported(s);
     out << ",\"schedule\":" << json_string(schedule.name)
-        << ",\"tile\":" << tile_text(s.schedule) << ",\"output_block\":" << schedule.output_block
+        << ",\"tile\":" << tile_text(s) << ",\"output_block\":" << schedule.output_block
         << ",\"reduction_chunk\":" << schedule.reduction_chunk
         << ",\"reduction_blocks\":" << schedule.reduction_blocks << ",\"reads\":" << index_text(s.read_buffers)
         << ",\"launched\":" << (launched(s) ? "true" : "false")
         << ",\"reason\":" << json_string(s.reason) << '}';
   }
+  // A tile of transformations names no operand buffers in its launch; the
+  // report gives the matmul's, as a handwritten tile's launch does.
+  std::vector<const StagePlan *> launched_stages;
+  for (const auto &s : g.plan.stages)
+    if (launched(s)) launched_stages.push_back(&s);
+  auto operand = [&](size_t launch, size_t side, size_t named) {
+    const StagePlan &s = *launched_stages.at(launch);
+    if (!recipe_tile(s).edge) return named;
+    const auto source = matmul_operand(g.plan.buffer_specs, s.compute->src[side]).source;
+    for (size_t b = 0; b < g.plan.buffer_specs.size(); ++b)
+      if (g.plan.buffer_specs[b].source == source) return b;
+    throw std::runtime_error("a tile's operand has no buffer");
+  };
   out << "],\"launches\":[";
   for (size_t i = 0; i < g.launches.size(); ++i) {
     const auto &l = g.launches[i];
@@ -876,11 +960,13 @@ void plan_json(std::ostream &out, const Variant &v, const std::string &source) {
         << ",\"grid_x\":" << l.grid_x << ",\"block_x\":" << l.block_x
         << ",\"output_numel\":" << l.output_numel << ",\"destination\":" << l.destination_buffer
         << ",\"reads\":" << index_text(l.read_buffers)
-        << ",\"schedule\":" << json_string(reported(l.schedule).name)
-        << ",\"tile\":" << tile_text(l.schedule) << ",\"output_block\":" << reported(l.schedule).output_block
-        << ",\"reduction_chunk\":" << reported(l.schedule).reduction_chunk
-        << ",\"reduction_blocks\":" << reported(l.schedule).reduction_blocks << ",\"lhs\":" << l.lhs_buffer
-        << ",\"rhs\":" << l.rhs_buffer << ",\"shared_bytes\":" << l.shared_bytes << '}';
+        << ",\"schedule\":" << json_string(reported(*launched_stages.at(i)).name)
+        << ",\"tile\":" << tile_text(*launched_stages.at(i))
+        << ",\"output_block\":" << reported(*launched_stages.at(i)).output_block
+        << ",\"reduction_chunk\":" << reported(*launched_stages.at(i)).reduction_chunk
+        << ",\"reduction_blocks\":" << reported(*launched_stages.at(i)).reduction_blocks
+        << ",\"lhs\":" << operand(i, 0, l.lhs_buffer) << ",\"rhs\":" << operand(i, 1, l.rhs_buffer)
+        << ",\"shared_bytes\":" << l.shared_bytes << '}';
   }
   out << "]}";
 }

@@ -1258,15 +1258,27 @@ constexpr std::uint64_t cuda_register_tile_min_blocks = 32;
 // slower on either tile, hence the 16-row and 16-column floor.
 constexpr std::uint64_t cuda_batched_tile_min_products = std::uint64_t(1) << 24;
 
-StageSchedule cuda_tile(std::uint64_t batches, std::uint64_t m, std::uint64_t n,
-                        std::string &reason, const std::string &suffix) {
+// The tile of a stage's matmul, as transformations where they cover it:
+// shared_tile needs M and N to be multiples of the tile, and lays an
+// operand's tile out in the operand's order, where the handwritten tile
+// stores one read through a transposed view so that its threads do not meet
+// on a shared-memory bank. On an RTX 5070 (CUDA 12.8,
+// benchmarks/2026-11-12-cuda-shared-tiles, two passes over 291 shapes within
+// 2.4%, every call compared bit for bit with the scalar stage) the recipe of
+// the 64x64 register tile took 0.76 to 0.97 of the handwritten tile's time
+// over the 163 shapes it covers, median 0.83, and the recipe of the 16x16
+// tile 0.86 to 1.03 over 231, median 1.00, and 0.97 to 0.99 on the four of
+// them where this rule picks that tile.
+StageSchedule cuda_tile(const StagePlan &stage, bool transposed, std::uint64_t batches,
+                        std::uint64_t m, std::uint64_t n, std::string &reason,
+                        const std::string &suffix) {
   const std::uint64_t blocks = batches * ((m + 63) / 64) * ((n + 63) / 64);
-  if (blocks >= cuda_register_tile_min_blocks) {
-    reason = "strict 64x64x16 register-tiled matmul" + suffix;
-    return {ScheduleKind::CudaMatmul, 64, 64, 16};
-  }
-  reason = "strict 16x16x16 matmul" + suffix;
-  return {ScheduleKind::CudaMatmul, 16, 16, 16};
+  const bool registers = blocks >= cuda_register_tile_min_blocks;
+  const int tile = registers ? 64 : 16;
+  reason = (registers ? "strict 64x64x16 register-tiled matmul" : "strict 16x16x16 matmul") + suffix;
+  if (!transposed && m % tile == 0 && n % tile == 0)
+    return shared_tile(stage, tile / 16);
+  return {ScheduleKind::CudaMatmul, tile, tile, 16};
 }
 
 // An unfused scatter with a nonempty result, lowered for a CPU backend.
@@ -1404,15 +1416,15 @@ StageSchedule select_schedule(const StagePlan &stage, genType backend, ScheduleM
       reason = "batched matmul below measured tile threshold";
       return {};
     }
-    return cuda_tile(outputs / (m * n), m, n, reason, "");
+    return cuda_tile(stage, transposed, outputs / (m * n), m, n, reason, "");
   }
   if (transposed && m >= cuda_transposed_tile_min_extent && n >= cuda_transposed_tile_min_extent)
-    return cuda_tile(1, m, n, reason, " reads a transposed operand in place");
+    return cuda_tile(stage, transposed, 1, m, n, reason, " reads a transposed operand in place");
   if (m < 16 || n < 16 || k < 128 || m * n * k < (std::uint64_t(1) << 27)) {
     reason = "matmul below measured conservative tile threshold";
     return {};
   }
-  return cuda_tile(1, m, n, reason, "");
+  return cuda_tile(stage, transposed, 1, m, n, reason, "");
 }
 
 // Every schedule reads a contiguous reshape in place. Only a CUDA tile, which

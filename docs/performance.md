@@ -140,7 +140,7 @@ Baseline:
 stage 0 -> buffer 3 MATMUL %6 [1024,1024] schedule=scalar reads=[0,1] baseline scalar schedule
 stage 1 -> buffer 4 ADD %7 [1024,1024] schedule=scalar reads=[2,3] baseline scalar schedule
 Default:
-stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=cuda_matmul tile=64x64x16 compute=%6 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul epilogue
+stage 0 -> buffer 3 ADD %7 [1024,1024] schedule=split(0,1024)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16) compute=%6 reads=[0,1,2] strict 64x64x16 register-tiled matmul; fused matmul epilogue
 ```
 
 Each `StagePlan` holds the stored `value`, the `compute` matmul, reduction,
@@ -164,8 +164,8 @@ why a stage is scalar:
 | `empty output or zero K` | nothing to tile |
 | `batched matmul below measured tile threshold` | rank > 2 operands, too small or with fewer than 16 output rows or columns |
 | `matmul below measured conservative tile threshold` | ordinary 2D, too small |
-| `strict 16x16x16 matmul` | tiled automatically |
-| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches |
+| `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) where 16 divides M and N, else `cuda_matmul` with `tile=16x16x16` |
+| `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 32 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` where 64 divides M and N, else `cuda_matmul` with `tile=64x64x16` |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled below the size threshold to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 32 tiles of 64x64 outputs |
 | `matmul below CPU block thresholds` | CPU shape misses both entries for its backend |
@@ -336,9 +336,10 @@ auto code = generate_cuda(generated.plan, generated.kernel_name);
 
 M and N must be multiples of 16 times the lanes, and each block's tiles must
 fit 48 KiB of shared memory. A block need not be a tile: any run of the output
-that its operands' axes divide will do, such as two whole rows. No mode picks
-these schedules yet; `Default` keeps the handwritten tiles, which also cover
-other shapes and operands read through a transposed view.
+that its operands' axes divide will do, such as two whole rows. `Default` and
+`Fast` write a matmul's tile this way where the tile divides M and N and the
+matmul reads no transposed view, and keep the
+[handwritten tile](#strict-tiled-matmul) elsewhere.
 
 Where a thread's share of a tile is a whole number of elements, the copy is
 that thread's own few instructions; otherwise the block's threads deal the
@@ -382,8 +383,26 @@ The three slower shapes are batches of 4 64x64x64 matmuls, at 0.0019 ms, each
 
 So the 4-lane recipe beats the register tile on every shape it covers, and
 the 1-lane recipe runs within 3% of the 16x16 tile, faster on some shapes and
-slower on others. The templates stay until a recipe also covers what they
-cover and the recipes do not: M or N that 16 times the lanes does not divide, where the templates mask
+slower on others. `Default` therefore writes a tile as transformations
+wherever the recipe covers it. Before and after that change, on the same
+machine and method (`default_tiles.cpp`; ms, the means of two passes that
+agree within 0.4%):
+
+| `Default` plan | Handwritten tile | Tile of transformations | Ratio |
+|---|---:|---:|---:|
+| `matmul` 512x512x512 | 0.0506 | 0.0420 | 0.83 |
+| `matmul` 1024x1024x1024 | 0.2747 | 0.2292 | 0.83 |
+| `matmul` 2048x2048x2048 | 1.9438 | 1.6349 | 0.84 |
+| `matmul` 1024x128x1024 | 0.0358 | 0.0311 | 0.87 |
+| `relu(x @ w + b)` 512x1024x1024 | 0.1461 | 0.1198 | 0.82 |
+| `relu(x @ w + b)` 4096x256x256 | 0.0705 | 0.0588 | 0.83 |
+| batched `matmul` 12x512x64x512 | 0.0475 | 0.0413 | 0.87 |
+| batched `matmul` 12x512x512x64 | 0.0505 | 0.0441 | 0.87 |
+| batched `matmul` 2x64x784x256, a 16x16 tile | 0.0260 | 0.0255 | 0.98 |
+
+A 520x500x517 matmul and a 512x512x512 one that reads a transposed view keep
+the handwritten tile and their times, 0.0524 and 0.0504 ms. The templates
+stay until a recipe also covers what they cover and the recipes do not: M or N that 16 times the lanes does not divide, where the templates mask
 the rows and columns past the edge, and operands read in place through a
 transposed view, whose tile the template stores so that its threads do not
 meet on one shared-memory bank. The program and both passes are in
@@ -804,6 +823,12 @@ transpose that is copied anyway, such as one with two consumers, leaves its
 matmul under the size threshold. A batched matmul, such as attention's
 per-head `QK^T`, reads a transposed or permuted view in place only above its
 size threshold.
+
+Where the tile divides M and N and the matmul reads no transposed view, the
+tile is [written as transformations](#blocks-and-shared-tiles), which run it
+in a median 0.83 of the handwritten 64x64 tile's time; elsewhere it is the
+handwritten kernel (`cuda_matmul`). The measurements in the rest of this
+section were taken on the handwritten kernels.
 
 A tiled matmul uses the 64x64x16 register tile when its output covers at least
 32 tiles of 64x64 (`cuda_register_tile_min_blocks`), counting every batch,
@@ -1874,7 +1899,9 @@ schedules remain exactly as requested.
 
 The two candidates set every eligible matmul stage to scalar or a strict tile.
 The tiled candidate keeps a 64x64 register tile where the requested plan has
-one, and uses tile16 for every other eligible stage.
+one, keeps a tile the requested plan writes
+[as transformations](#blocks-and-shared-tiles), whatever its size, and uses
+tile16 for every other eligible stage.
 Eligibility follows explicit tile legality, not the automatic crossover threshold.
 It includes small, batched and broadcast rank-at-least-two matmuls with positive
 K and nonempty output. Vector, zero-K and empty matmuls remain as requested.

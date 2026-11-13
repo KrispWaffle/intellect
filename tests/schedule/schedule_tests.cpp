@@ -109,7 +109,8 @@ static void structure() {
   ComputationGraph graph;
   auto root = graph.lower(matmul(a, b));
   auto selected = plan_stages(root, genType::CUDA, ScheduleMode::Default);
-  check(selected.stages.size() == 1 && selected.stages[0].schedule.kind == ScheduleKind::CudaMatmul,
+  check(selected.stages.size() == 1 && cuda_tile_of(selected.stages[0]) == 64 &&
+            block_local(selected.stages[0].schedule),
         "measured large matmul selects tiled CUDA");
   // Default takes the 64x64 register tile from 32 of its blocks, as in plain
   // and transposed-in-place matmuls; fewer blocks keep the 16x16 tile.
@@ -125,7 +126,8 @@ static void structure() {
     const auto &s = plan.stages.back().schedule;
     const std::string name = std::to_string(m) + "x" + std::to_string(k) + "x" + std::to_string(n) +
                              (transposed ? " transposed" : "");
-    check(s.kind == ScheduleKind::CudaMatmul && s.tile_m == tile && s.tile_n == tile && s.tile_k == 16,
+    check(cuda_tile_of(plan.stages.back()) == tile &&
+              block_local(s) == tile_is_recipe(m, n, tile, transposed),
           name + " selects the " + std::to_string(tile) + " tile");
     check(plan.stages.back().reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
                                                            : "strict 16x16x16 matmul"),
@@ -151,8 +153,10 @@ static void structure() {
     for (auto mode : {ScheduleMode::Default, ScheduleMode::Fast}) {
       const auto plan = plan_stages(product, genType::CUDA, mode);
       const auto &stage = plan.stages.back();
-      check(plan.stages.size() == 1 && stage.schedule.tile_m == tile && stage.schedule.tile_n == tile &&
-            stage.schedule.kind == (tile ? ScheduleKind::CudaMatmul : ScheduleKind::Scalar),
+      const int rows = stage.value->shape[stage.value->shape.size() - 2], columns = stage.value->shape.back();
+      check(plan.stages.size() == 1 && cuda_tile_of(stage) == tile &&
+                (tile ? block_local(stage.schedule) == tile_is_recipe(rows, columns, tile, false)
+                      : stage.schedule == StageSchedule{}),
             name + " selects the " + (tile ? std::to_string(tile) + " tile" : "scalar schedule"));
       check(tile ? stage.reason.starts_with(tile == 64 ? "strict 64x64x16 register-tiled matmul"
                                                       : "strict 16x16x16 matmul")
@@ -1018,7 +1022,7 @@ static void cuda_output_block_policy() {
   // A matmul keeps its tile: a register block a thread lost to it.
   GenerateOptions options{genType::CUDA};
   const auto matmul_plan = generate(matmul(t({1024, 1024}), t({1024, 1024})), options).plan;
-  check(matmul_plan.stages.at(0).schedule.kind == ScheduleKind::CudaMatmul, "a CUDA matmul keeps its tile");
+  check(cuda_tile_of(matmul_plan.stages.at(0)) == 64, "a CUDA matmul keeps its tile");
 }
 // On every backend and in every mode, a pad that a reduction reads more than
 // once per element is stored. A pad a reduction reads once, one in an
@@ -1276,7 +1280,7 @@ static void strict_legality() {
           auto plan = plan_stages(root, backend, mode);
           std::string tag = c.name + " " + backend_label(backend) + (optimize ? " opt" : " noopt");
           for (const auto &stage : plan.stages)
-            check(stage.schedule == StageSchedule{} || stage.schedule.kind == ScheduleKind::CudaMatmul ||
+            check(stage.schedule == StageSchedule{} || cuda_tile_of(stage) ||
                   (mode != ScheduleMode::Baseline && stage.compute && stage.compute->op == Op::MATMUL &&
                    is_cpu_block(stage.schedule) &&
                    strict_schedule_legal(stage, backend, stage.schedule, &plan)) ||
