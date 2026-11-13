@@ -764,14 +764,8 @@ std::vector<IOpPtr> Linearizer::emit_reduce(const IOpPtr &node, const std::vecto
 
 // Output elements of a MATMUL, one per lane context, inside the outer loop
 // over its result. One K loop serves them all: each starts from +0 and adds
-// a*b for k ascending, with separate multiply and add.
-// With share steps to a chunk (see AxisKind::Shared), K runs in chunks. For
-// each operand, the elements a block reads in a chunk are a tile: its
-// coordinates are the block's Local digits and lanes that the operand's index
-// depends on, and the chunk's step, ordered by falling stride in the operand,
-// so the tile's neighbors are the operand's. Before a chunk, a loop the
-// block's threads deal among themselves copies each tile into a DEFINE_SHARED
-// array, and after a BARRIER the chunk's steps read their terms there.
+// a*b for k ascending, with separate multiply and add. With share steps to a
+// chunk, K runs in shared chunks (see emit_shared).
 std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                             int share, const std::vector<PaddedDigit> &pads) {
   auto lhs = matmul_operand(buffer_specs, node->src[0]);
@@ -818,14 +812,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   const size_t ra = sa.size(), rb = sb.size();
   // Each lane's operand indices at step 0: the batch's offset, the same for
   // every lane of a block, plus the lane's row or column times its stride.
-  struct Bases {
-    std::vector<Index> at, digit;
-    Index rest;
-    long long unit;
-    int real, padded;
-  };
-  Bases bases_a{{}, {}, {}, lhs.strides[ra - 2], m, rows};
-  Bases bases_b{{}, {}, {}, rhs.strides[rb - 1], n, columns};
+  SharedOperand a{lhs.source, lhs.strides[ra - 1], {}, {}, {}, lhs.strides[ra - 2], m, rows};
+  SharedOperand b{rhs.source, rhs.strides[rb - 2], {}, {}, {}, rhs.strides[rb - 1], n, columns};
   for (auto &lane : lanes) {
     swap_context(lane);
     // The dropped dimensions have extent 1, so the flat output index is the
@@ -834,41 +822,50 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     dest_shape.push_back(rows);
     dest_shape.push_back(columns);
     coords.clear();
-    auto base = [&](Bases &bases, const std::vector<int> &dims,
+    auto base = [&](SharedOperand &operand, const std::vector<int> &dims,
                     const std::vector<std::int64_t> &strides, size_t dim) {
-      bases.rest = batch_offset(dims, strides);
-      bases.digit.push_back(bases.padded != 1 ? coordinate_index(dim) : Index{});
-      bases.at.push_back(add(bases.rest, times(bases.digit.back(), bases.unit)));
+      operand.rest = batch_offset(dims, strides);
+      operand.digit.push_back(operand.padded != 1 ? coordinate_index(dim) : Index{});
+      operand.at.push_back(add(operand.rest, times(operand.digit.back(), operand.unit)));
       // A padded tile's positions index no operand until a copy selects
-      // them (see fill).
+      // them (see emit_shared's fill).
       if (pads.empty())
-        lower(bases.at.back());
+        lower(operand.at.back());
     };
-    base(bases_a, batch_a, lhs.strides, batch.size());
-    base(bases_b, batch_b, rhs.strides, batch.size() + 1);
+    base(a, batch_a, lhs.strides, batch.size());
+    base(b, batch_b, rhs.strides, batch.size() + 1);
     swap_context(lane);
   }
 
   std::vector<IOpPtr> accs;
   for (size_t l = 0; l < lanes.size(); l++)
     accs.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT, 0.0f)));
-  const long long a_step = lhs.strides[ra - 1], b_step = rhs.strides[rb - 2];
+  auto add_product = [&](size_t l, const IOpPtr &x, const IOpPtr &y) {
+    auto product = emit(Op::MUL, Dtype::FLOAT);
+    product->src = {x, y};
+    accumulate(Op::ADD, accs[l], product);
+  };
   if (!share) {
     const int r = open_nest(k);
     const Index step = digit(r, 1, k);
     for (size_t l = 0; l < lanes.size(); l++) {
-      IOpPtr x = read(lhs.source, lower(add(bases_a.at[l], times(step, a_step))));
-      IOpPtr y = read(rhs.source, lower(add(bases_b.at[l], times(step, b_step))));
-      auto product = emit(Op::MUL, Dtype::FLOAT);
-      product->src = {x, y};
-      accumulate(Op::ADD, accs[l], product);
+      IOpPtr x = read(lhs.source, lower(add(a.at[l], times(step, a.step))));
+      IOpPtr y = read(rhs.source, lower(add(b.at[l], times(step, b.step))));
+      add_product(l, x, y);
     }
     close_nest(r);
-    for (auto &acc : accs)
-      acc = read_acc(acc);
-    return accs;
+  } else {
+    emit_shared({a, b}, k, share, [&](size_t l, const std::vector<IOpPtr> &terms) {
+      add_product(l, terms[0], terms[1]);
+    });
   }
+  for (auto &acc : accs)
+    acc = read_acc(acc);
+  return accs;
+}
 
+void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
+                             const std::function<void(size_t, const std::vector<IOpPtr> &)> &body) {
   // One coordinate of a tile: a Local digit of the block (var), the lanes
   // (lane_var) or the chunk's step (step_var). The operand moves by coef
   // elements per unit of it.
@@ -894,7 +891,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     // against 0.279 ms for a handwritten kernel of the tile
     // (benchmarks/2026-11-12-cuda-shared-tiles/ablation-transposed.csv).
     int inner = -1;
-    // Set when the operand's row or column is padded: an element's digit
+    // Set when the operand is read along a padded axis: an element's digit
     // along it is `digit` plus weight[k] times its value of layout[k], its
     // index in the operand `rest` plus `unit` times that digit, the step and
     // the coordinates of weight 0, and the digit is a position of the operand
@@ -925,7 +922,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     }
     return at;
   };
-  auto tile_of = [&](const Bases &operand, long long step_coef) {
+  auto tile_of = [&](const SharedOperand &operand) {
     const std::vector<Index> &bases = operand.at;
     Tile tile;
     std::vector<long long> offsets;
@@ -936,7 +933,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
           !std::equal(a.begin(), a.end(), b.begin(), [](const Term &x, const Term &y) {
             return x.coef == y.coef && x.var == y.var && x.stride == y.stride && x.extent == y.extent;
           }))
-        throw std::invalid_argument("shared matmul lanes must read one operand tile");
+        throw std::invalid_argument("shared lanes must read one operand tile");
     }
     std::vector<long long> distinct = offsets;
     std::sort(distinct.begin(), distinct.end());
@@ -944,7 +941,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     const long long spacing = distinct.size() > 1 ? distinct[1] - distinct[0] : 0;
     for (size_t u = 0; u < distinct.size(); u++)
       if (distinct[u] != distinct[0] + static_cast<long long>(u) * spacing)
-        throw std::invalid_argument("shared matmul lanes must step an operand evenly");
+        throw std::invalid_argument("shared lanes must step an operand evenly");
     for (long long offset : offsets)
       tile.lane.push_back(spacing ? static_cast<int>((offset - distinct[0]) / spacing) : 0);
     tile.invariant.offset = distinct[0];
@@ -954,7 +951,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       // the block without being one of its coordinates.
       if (vars[static_cast<size_t>(term.var)].ordinal < 0)
         throw std::invalid_argument(
-            "a shared matmul's blocks must divide the operand axes they run along");
+            "a shared chunk's blocks must divide the operand axes they run along");
       if (block_vars.count(term.var))
         tile.layout.push_back({term.coef, term.extent, term.var, term.stride});
       else
@@ -962,7 +959,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     }
     if (distinct.size() > 1)
       tile.layout.push_back({spacing, static_cast<int>(distinct.size()), lane_var, 0});
-    tile.layout.push_back({step_coef, share, step_var, 0});
+    tile.layout.push_back({operand.step, share, step_var, 0});
     std::stable_sort(tile.layout.begin(), tile.layout.end(),
                      [](const Coordinate &x, const Coordinate &y) { return x.coef > y.coef; });
     long long size = 1, apart = 1;
@@ -974,7 +971,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
       size *= c.extent;
     }
     if (size > std::numeric_limits<int>::max())
-      throw std::invalid_argument("shared matmul tile exceeds the int index range");
+      throw std::invalid_argument("shared tile exceeds the int index range");
     tile.shared = emit(Op::DEFINE_SHARED, Dtype::FLOAT, static_cast<int>(size));
     stage_shared += static_cast<size_t>(size);
     if (operand.padded == operand.real)
@@ -1003,11 +1000,9 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   auto stored = [&](const IOpPtr &source) {
     return (source->op == Op::ARRAY ? cache : stage_global).count(source.get()) != 0;
   };
-  std::optional<Tile> tile_a, tile_b;
-  if (stored(lhs.source))
-    tile_a = tile_of(bases_a, a_step);
-  if (stored(rhs.source))
-    tile_b = tile_of(bases_b, b_step);
+  std::vector<std::optional<Tile>> tiles;
+  for (const SharedOperand &operand : operands)
+    tiles.push_back(stored(operand.source) ? std::optional<Tile>(tile_of(operand)) : std::nullopt);
   // Copies the tile of the `steps` steps from first_step on. The block's T
   // threads deal its elements among themselves, thread t taking elements t,
   // t + T, ...: when T divides their count, as the thread's own few copies,
@@ -1057,8 +1052,8 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
         }
         compact *= extent;
       }
-      // Past the operand's rows or columns the copy takes row or column 0:
-      // only lanes that store nothing read that element.
+      // Past the end of the operand's padded axis the copy takes its
+      // position 0: only lanes that store nothing read that element.
       if (tile.crop) {
         const IOpPtr padded = lower(digit), zero = iconst(0);
         auto select = emit(Op::INDEX, Dtype::INT, tile.crop->real);
@@ -1081,45 +1076,45 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     close_nest(f);
   };
   auto chunk = [&](const Index &first_step, int steps) {
-    if (tile_a)
-      fill(*tile_a, lhs.source, first_step, a_step, steps);
-    if (tile_b)
-      fill(*tile_b, rhs.source, first_step, b_step, steps);
+    for (size_t o = 0; o < operands.size(); o++)
+      if (tiles[o])
+        fill(*tiles[o], operands[o].source, first_step, operands[o].step, steps);
     emit(Op::BARRIER, Dtype::FLOAT);
     const int p = open_nest(steps);
     stage_shared_steps.push_back(vars[static_cast<size_t>(p)].nest[0]);
     const Index step = digit(p, 1, steps);
     // Lanes that read one element of a tile share its LOAD.
-    std::map<int, IOpPtr> loaded_a, loaded_b;
-    auto term = [&](const std::optional<Tile> &tile, std::map<int, IOpPtr> &loaded,
-                    const IOpPtr &source, const Index &base, long long step_coef, size_t l) {
-      if (!tile)
-        return read(source, lower(add(base, times(add(first_step, step), step_coef))));
-      IOpPtr &load = loaded[tile->lane[l]];
+    std::vector<std::map<int, IOpPtr>> loaded(operands.size());
+    auto term = [&](size_t o, size_t l) {
+      const SharedOperand &operand = operands[o];
+      if (!tiles[o])
+        return read(operand.source,
+                    lower(add(operand.at[l], times(add(first_step, step), operand.step))));
+      const Tile &tile = *tiles[o];
+      IOpPtr &load = loaded[o][tile.lane[l]];
       if (load)
         return load;
       std::vector<Index> values;
-      for (const Coordinate &c : tile->layout)
-        values.push_back(c.var == lane_var   ? Index{{}, tile->lane[l]}
+      for (const Coordinate &c : tile.layout)
+        values.push_back(c.var == lane_var   ? Index{{}, tile.lane[l]}
                          : c.var == step_var ? step
                                              : digit(c.var, c.stride, c.extent));
-      const IOpPtr index = lower(slot(*tile, values));
+      const IOpPtr index = lower(slot(tile, values));
       load = emit(Op::LOAD, Dtype::FLOAT);
-      load->src = {tile->shared, index};
+      load->src = {tile.shared, index};
       return load;
     };
-    for (size_t l = 0; l < lanes.size(); l++) {
-      IOpPtr x = term(tile_a, loaded_a, lhs.source, bases_a.at[l], a_step, l);
-      IOpPtr y = term(tile_b, loaded_b, rhs.source, bases_b.at[l], b_step, l);
-      auto product = emit(Op::MUL, Dtype::FLOAT);
-      product->src = {x, y};
-      accumulate(Op::ADD, accs[l], product);
+    for (size_t l = 0; l < operands[0].at.size(); l++) {
+      std::vector<IOpPtr> terms;
+      for (size_t o = 0; o < operands.size(); o++)
+        terms.push_back(term(o, l));
+      body(l, terms);
     }
     close_nest(p);
     // The next chunk's copy must not overtake a thread still reading this one.
     emit(Op::BARRIER, Dtype::FLOAT);
   };
-  const int chunks = k / share, rest = k % share;
+  const int chunks = steps / share, rest = steps % share;
   if (chunks) {
     const int c = open_nest(chunks);
     chunk(times(digit(c, 1, chunks), share), share);
@@ -1127,8 +1122,64 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   }
   if (rest)
     chunk(Index{{}, static_cast<long long>(chunks) * share}, rest);
-  for (auto &acc : accs)
+}
+
+// Every lane adds its terms in the order of emit_reduce's loop, so a sum or
+// mean keeps its bits. A min or max starts from the infinity that yields to
+// any first term, a NaN too, where emit_reduce starts from the first term:
+// after step 0 the two hold the same value.
+// validate_plan admits the reductions whose operand holds each output's terms
+// side by side, so a lane reads it at its output position times the terms,
+// plus the step, and at most one padded digit of the position.
+std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
+                                                   const std::vector<Index> &positions, int share,
+                                                   const std::vector<PaddedDigit> &pads) {
+  const ReduceKind kind = node->reduction.kind;
+  const int count = reduction_size(node->src[0]->shape, node->reduction.axes);
+  SharedOperand operand{node->src[0], 1, {}, {}, {}, count, 0, 0};
+  if (!pads.empty()) {
+    operand.unit = static_cast<long long>(count) * pads[0].stride;
+    operand.real = pads[0].real;
+    operand.padded = pads[0].extent;
+  }
+  for (const Index &position : positions) {
+    Index digit = position, rest;
+    if (!pads.empty()) {
+      const PaddedDigit &pad = pads[0];
+      // The output position keeps the digits below and above the padded one.
+      const long long above = static_cast<long long>(pad.stride) * pad.extent;
+      digit = mod(div(position, pad.stride), pad.extent);
+      rest = times(add(mod(position, pad.stride),
+                       times(div(position, above), static_cast<long long>(pad.stride) * pad.real)),
+                   count);
+    }
+    // One rest serves the block: the copies of a tile rebuild a lane's index
+    // from it and the lane's padded digit.
+    if (!operand.at.empty() && rest != operand.rest)
+      throw std::invalid_argument("a padded reduction's lanes must lie along its padded axis");
+    operand.rest = rest;
+    operand.at.push_back(add(rest, times(digit, operand.unit)));
+    operand.digit.push_back(std::move(digit));
+  }
+  const bool sums = kind == ReduceKind::Sum || kind == ReduceKind::Mean;
+  const Op op = sums ? Op::ADD : kind == ReduceKind::Min ? Op::MINIMUM : Op::MAXIMUM;
+  const float infinity = std::numeric_limits<float>::infinity();
+  std::vector<IOpPtr> accs;
+  for (size_t l = 0; l < positions.size(); l++)
+    accs.push_back(define_acc(emit(Op::CONST, Dtype::FLOAT,
+                                   sums ? 0.0f : kind == ReduceKind::Min ? infinity : -infinity)));
+  emit_shared({operand}, count, share, [&](size_t l, const std::vector<IOpPtr> &terms) {
+    accumulate(op, accs[l], terms[0]);
+  });
+  for (auto &acc : accs) {
     acc = read_acc(acc);
+    if (kind == ReduceKind::Mean) {
+      auto divisor = emit(Op::CONST, Dtype::FLOAT, static_cast<float>(count));
+      auto mean = emit(Op::DIV, Dtype::FLOAT);
+      mean->src = {acc, divisor};
+      acc = mean;
+    }
+  }
   return accs;
 }
 
@@ -1370,7 +1421,12 @@ void Linearizer::emit_stage(const StagePlan &plan, const IOpPtr &global) {
       results = padded && nest.shared_steps()
                     ? emit_matmul(plan.compute, unselected, nest.shared_steps(), nest.pads)
                     : emit_matmul(plan.compute, outputs, nest.shared_steps());
-    if (plan.compute && plan.compute->op == Op::REDUCE) {
+    if (plan.compute && plan.compute->op == Op::REDUCE && nest.shared_steps()) {
+      std::vector<Index> at;
+      for (const IndexContext &lane : padded ? unselected : outputs)
+        at.push_back(lane.index);
+      results = emit_shared_reduce(plan.compute, at, nest.shared_steps(), nest.pads);
+    } else if (plan.compute && plan.compute->op == Op::REDUCE) {
       std::vector<Index> bases(static_cast<size_t>(lanes));
       for (int l = 0; l < lanes; l++)
         in_lane(l, [&] { bases[static_cast<size_t>(l)] = reduce_base(*plan.compute); });

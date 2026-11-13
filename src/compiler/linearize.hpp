@@ -2,6 +2,7 @@
 #define LINEARIZE_HPP
 
 #include <cassert>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -118,12 +119,14 @@ private:
   struct Term {
     long long coef;
     int var, stride, extent;
+    bool operator==(const Term &) const = default;
   };
   // offset + the sum of terms, sorted by var, so the part of an index that a
   // reduction step does not change lowers first.
   struct Index {
     std::vector<Term> terms;
     long long offset = 0;
+    bool operator==(const Index &) const = default;
   };
   // Indexed by Var::ordinal.
   using StageCuts = std::vector<std::vector<int>>;
@@ -217,6 +220,35 @@ private:
   // are positions of the padded nest: a shared matmul's.
   std::vector<IOpPtr> emit_matmul(const IOpPtr &node, std::vector<IndexContext> &lanes,
                                   int share = 0, const std::vector<PaddedDigit> &pads = {});
+  // The outputs of an unfused REDUCE over trailing axes whose steps run in
+  // chunks of `share` (see emit_shared), one per lane. positions are the
+  // lanes' positions in the stage's nest, which pads may pad.
+  std::vector<IOpPtr> emit_shared_reduce(const IOpPtr &node, const std::vector<Index> &positions,
+                                         int share, const std::vector<PaddedDigit> &pads);
+  // One operand of a stage whose steps run in shared chunks: lane l reads it
+  // at at[l] plus `step` times the step. For an operand read along a padded
+  // axis, padded is not real: at[l] is then rest plus unit times digit[l],
+  // the lane's digit along that axis, whose values below `real` are
+  // positions of the operand.
+  struct SharedOperand {
+    IOpPtr source;
+    long long step;
+    std::vector<Index> at, digit;
+    Index rest;
+    long long unit;
+    int real, padded;
+  };
+  // Runs `steps` steps in chunks of `share` (see AxisKind::Shared), the last
+  // of them short when share does not divide steps. For each operand, the
+  // elements a block reads in a chunk are a tile: its coordinates are the
+  // block's Local digits and lanes that the operand's index depends on, and
+  // the chunk's step, ordered by falling stride in the operand, so the tile's
+  // neighbors are the operand's. Before a chunk, a loop the block's threads
+  // deal among themselves copies each tile into a DEFINE_SHARED array, and
+  // after a BARRIER each step calls body(lane, terms) for every lane with
+  // the operands' terms, which it reads there.
+  void emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
+                   const std::function<void(size_t, const std::vector<IOpPtr> &)> &body);
   // The output position of position `at` of a padded nest: each padded digit
   // goes through an INDEX that keeps it where it is a position of the output
   // and selects 0 elsewhere, so the result always is one. `inside` gets those

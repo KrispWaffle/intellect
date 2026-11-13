@@ -245,6 +245,17 @@ StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
 // rank 2 or more with a nonempty output of at least 2 rows and 2 columns and
 // K of at least 1.
 StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
+// A CUDA reduction tile as transformations of an unfused reduction over
+// trailing axes, whose operand holds each output's terms side by side:
+// `outputs` neighboring outputs are a block's threads (Local), and the terms
+// run in chunks of `steps` steps whose tile, outputs by steps, the block
+// first copies to shared memory, a warp loading neighbors (Share). Each
+// thread then adds its own output's terms in the scalar order, so the tile
+// keeps Baseline's bits for every kind. An output count that `outputs` does
+// not divide is padded up to a multiple of it (Pad). Throws
+// std::invalid_argument for another stage, an empty output or domain, or
+// fewer than 2 outputs to a block.
+StageSchedule reduction_tile(const StagePlan &stage, int outputs = 32, int steps = 32);
 // The schedule that computes `width` neighbors of a stage's flat output side
 // by side, {Unroll, 0, width}, with a tail when width does not divide the
 // output. Where width divides the last output axis the lanes lie along it and

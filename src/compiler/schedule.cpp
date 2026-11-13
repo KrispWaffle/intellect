@@ -975,10 +975,19 @@ void validate_schedule(const StagePlan &stage, genType backend) {
     // A grouped reduction's block is its partials' threads.
     if (nest.threads() && nest.partials() > 1)
       throw std::invalid_argument("a grouped reduction takes no block-local axes");
-    // A chunk's tiles are shared by the threads of a block, and only a
-    // matmul's operands are copied into them.
-    if (nest.shared_steps() && (!nest.threads() || stage.compute->op != Op::MATMUL))
-      throw std::invalid_argument("a shared chunk needs a matmul stage with block-local axes");
+    // A chunk's tiles are shared by the threads of a block. They are copied
+    // from a matmul's operands, or from a reduction's operand where the stage
+    // stores the reduction itself and the operand holds each output's terms
+    // side by side: an output's position then is its row of the operand.
+    if (nest.shared_steps()) {
+      const IOp &compute = *stage.compute;
+      const bool rows = compute.op == Op::REDUCE && stage.compute == stage.value &&
+                        contiguous_reduction(compute) && nest.pads.size() <= 1;
+      if (!nest.threads() || (compute.op != Op::MATMUL && !rows))
+        throw std::invalid_argument(
+            "a shared chunk needs block-local axes and a matmul, or an unfused reduction over "
+            "trailing axes with at most one padded axis");
+    }
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
     const auto &s = stage.schedule;
@@ -1339,6 +1348,26 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   apply(TransformKind::Local, 1, 16);
   if (lanes > 1)
     apply(TransformKind::Unroll, 16, lanes);
+  const LoopNest nest = loop_nest(staged);
+  for (size_t a = 0; a < nest.axes.size(); a++)
+    if (nest.axes[a].kind == AxisKind::Reduce)
+      staged.schedule.transforms.push_back({TransformKind::Share, static_cast<int>(a), steps});
+  loop_nest(staged);
+  return staged.schedule;
+}
+
+StageSchedule reduction_tile(const StagePlan &stage, int outputs, int steps) {
+  const IOp *reduce = stage.compute.get();
+  if (!reduce || stage.compute != stage.value || reduce->op != Op::REDUCE ||
+      !contiguous_reduction(*reduce) || outputs < 2 || checked_numel(stage.value->shape) == 0 ||
+      reduction_size(reduce->src[0]->shape, reduce->reduction.axes) == 0)
+    throw std::invalid_argument("reduction tile: needs 2 or more outputs to a block and an unfused "
+                                "reduction over trailing axes with a nonempty output and domain");
+  StagePlan staged = stage;
+  staged.schedule = {};
+  if (checked_numel(stage.value->shape) % outputs)
+    staged.schedule.transforms.push_back({TransformKind::Pad, 0, outputs});
+  staged.schedule.transforms.push_back({TransformKind::Local, 0, outputs});
   const LoopNest nest = loop_nest(staged);
   for (size_t a = 0; a < nest.axes.size(); a++)
     if (nest.axes[a].kind == AxisKind::Reduce)
@@ -1721,6 +1750,11 @@ void validate_plan(const KernelPlan &plan, genType backend, SumOrder order) {
       }
       if (prologues.count(stage.compute.get()) && stage.schedule.kind != ScheduleKind::Scalar)
         throw std::invalid_argument("reduction prologue needs a scalar schedule");
+      // A shared chunk copies stored elements; it evaluates no producer.
+      if (prologues.count(stage.compute.get()) &&
+          std::any_of(stage.schedule.transforms.begin(), stage.schedule.transforms.end(),
+                      [](const Transform &t) { return t.kind == TransformKind::Share; }))
+        throw std::invalid_argument("a shared chunk needs a stored reduction operand");
     }
     const auto expected_reads = stage_reads(stage, bindings);
     if (stage.read_buffers != expected_reads)
@@ -1820,6 +1854,12 @@ std::vector<StageSchedule> schedule_candidates(const KernelPlan &plan, size_t in
     if (cuda) {
       for (const auto &layout : cuda_reduction_layouts)
         menu.push_back({ScheduleKind::CudaReduction, layout.output_block, layout.reduction_chunk});
+      StagePlan scalar = stage;
+      scalar.schedule = {};
+      try {
+        menu.push_back(reduction_tile(scalar));
+      } catch (const std::invalid_argument &) {
+      }
       menu.push_back(thread_blocks(cuda_sum_block_threads));
       for (auto [threads, blocks] : {std::pair{32, 1}, {256, 1}, {1024, 1}, {1024, 8}, {1024, 32}})
         menu.push_back(tree_reduction_schedule(threads, blocks));
