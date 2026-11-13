@@ -364,6 +364,8 @@ void CodegenC::emit_op(const KernelInfo &info, const IOp &u) {
   }
 
   case Op::STORE:
+    if (u.src.size() != 3)
+      throw std::invalid_argument("C: a masked STORE belongs to a CUDA stage with padded axes");
     emit(val(u.src[0]) + "[" + val(u.src[1]) + "] = " + val(u.src[2]) +
          ";");
     break;

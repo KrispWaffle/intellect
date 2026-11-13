@@ -55,7 +55,7 @@ SumOrder sum_order(ScheduleMode mode, genType backend);
 // and adds (or writes) each position whose id names the row, in ascending
 // order, skipping the rest. Its linearized stage stays the scalar per-element
 // program.
-enum class ScheduleKind { Scalar, CudaMatmul, CudaReduction, CudaTreeRow, CpuScatter, CudaScatter };
+enum class ScheduleKind { Scalar, CudaReduction, CudaTreeRow, CpuScatter, CudaScatter };
 inline constexpr int cpu_split_sum_lanes = 8;
 // Every partial sum of a C or LLVM stage repeats the stage's body in its source.
 inline constexpr int max_cpu_partial_sums = 64;
@@ -63,23 +63,12 @@ inline constexpr int max_cpu_partial_sums = 64;
 
 struct StageSchedule {
   ScheduleKind kind = ScheduleKind::Scalar;
-  int tile_m = 0;
-  int tile_n = 0;
-  int tile_k = 0;
   int output_block = 0;
   int reduction_chunk = 0; // CudaTreeRow: threads per block
   // Applied in order to the stage's loop nest; see loop_nest(const StagePlan &).
   std::vector<Transform> transforms;
   bool operator==(const StageSchedule &) const = default;
 };
-
-// The edge of a CudaMatmul output tile: 16, or 64 with each thread keeping
-// 4x4 outputs in registers. Both step K by 16. 0 marks an unsupported tile.
-inline int cuda_matmul_tile(const StageSchedule &s) {
-  const bool legal = s.kind == ScheduleKind::CudaMatmul && s.tile_m == s.tile_n &&
-                     (s.tile_m == 16 || s.tile_m == 64) && s.tile_k == 16;
-  return legal ? s.tile_m : 0;
-}
 
 // The layouts a CudaReduction schedule may name by output_block and
 // reduction_chunk. There is one, the 32x32 tile: a block of 256 threads loads
@@ -250,9 +239,11 @@ StageSchedule unroll_axis(const StagePlan &stage, int axis, int lanes);
 // block's 256 threads (Local), each thread computes lanes x lanes outputs 16
 // rows and 16 columns apart (Unroll), and K runs in chunks of `steps` steps
 // whose operand tiles the block first copies to shared memory (Share). With
-// 1 lane this is the 16x16 tile, with 4 the 64x64 register tile. Throws
-// std::invalid_argument unless the stage is a matmul of rank 2 or more whose
-// M and N are multiples of 16 * lanes.
+// 1 lane this is the 16x16 tile, with 4 the 64x64 register tile. M or N that
+// 16 * lanes does not divide is padded up to a multiple of it (Pad). Throws
+// std::invalid_argument unless lanes is 1 to 8 and the stage a matmul of
+// rank 2 or more with a nonempty output of at least 2 rows and 2 columns and
+// K of at least 1.
 StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps = 16);
 // The schedule that computes `width` neighbors of a stage's flat output side
 // by side, {Unroll, 0, width}, with a tail when width does not divide the

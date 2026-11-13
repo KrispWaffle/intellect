@@ -453,11 +453,6 @@ struct KernelRecord {
       out += std::to_string(s.compute ? node_of(s.compute) : -1);
       put_key(out, "schedule");
       put_string(out, schedule_text(s.schedule));
-      if (s.schedule.tile_m || s.schedule.tile_n || s.schedule.tile_k) {
-        put_key(out, "tile");
-        put_ints(out, std::vector<int>{s.schedule.tile_m, s.schedule.tile_n,
-                                       s.schedule.tile_k});
-      }
       if (s.schedule.output_block) {
         put_key(out, "block");
         out += std::to_string(s.schedule.output_block);
@@ -530,10 +525,6 @@ struct KernelRecord {
       Node node;
       node.op = "STAGE";
       node.arg = "S" + std::to_string(i) + " " + schedule_text(s.schedule);
-      if (s.schedule.kind == ScheduleKind::CudaMatmul)
-        node.arg += " " + std::to_string(s.schedule.tile_m) + "x" +
-                    std::to_string(s.schedule.tile_n) + "x" +
-                    std::to_string(s.schedule.tile_k);
       const IOpPtr &op = s.compute ? s.compute : s.value;
       if (op)
         node.tint = op_to_str(op->op);

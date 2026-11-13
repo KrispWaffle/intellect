@@ -1,0 +1,71 @@
+132 shapes in all 2 passes
+largest difference between the first two passes: 0.9%
+shared16 / tile16
+  every shape: n=132 median 0.99 range 0.66 to 1.04; more than 2% slower: 3
+      2x64x784x250: 0.0371 ms against 0.0357, 1.04
+      2x64x784x256: 0.0366 ms against 0.0354, 1.03
+      2x65x784x256: 0.0471 ms against 0.0461, 1.02
+  where Default picks tile16: n=58 median 0.97 range 0.66 to 1.04; more than 2% slower: 3
+      2x64x784x250: 0.0371 ms against 0.0357, 1.04
+      2x64x784x256: 0.0366 ms against 0.0354, 1.03
+      2x65x784x256: 0.0471 ms against 0.0461, 1.02
+  the tile does not divide M only: n=26 median 1.00 range 0.97 to 1.02; more than 2% slower: 1
+      2x65x784x256: 0.0471 ms against 0.0461, 1.02
+  the tile does not divide N only: n=14 median 1.00 range 1.00 to 1.04; more than 2% slower: 1
+      2x64x784x250: 0.0371 ms against 0.0357, 1.04
+  the tile does not divide M and N: n=79 median 0.99 range 0.66 to 1.01; more than 2% slower: 0
+  the tile does not divide neither: n=13 median 0.96 range 0.67 to 1.03; more than 2% slower: 1
+      2x64x784x256: 0.0366 ms against 0.0354, 1.03
+  small shapes: n=19 median 0.97 range 0.74 to 1.01; more than 2% slower: 0
+  edges shapes: n=36 median 1.00 range 1.00 to 1.01; more than 2% slower: 0
+  large shapes: n=10 median 0.99 range 0.98 to 1.00; more than 2% slower: 0
+  batched shapes: n=36 median 0.99 range 0.97 to 1.04; more than 2% slower: 2
+      2x64x784x250: 0.0371 ms against 0.0357, 1.04
+      2x65x784x256: 0.0471 ms against 0.0461, 1.02
+  cited shapes: n=5 median 0.98 range 0.78 to 1.03; more than 2% slower: 1
+      2x64x784x256: 0.0366 ms against 0.0354, 1.03
+  chunks shapes: n=30 median 0.94 range 0.66 to 1.00; more than 2% slower: 0
+  2D operands: n=88 median 1.00 range 0.66 to 1.01; more than 2% slower: 0
+  batched operands: n=44 median 0.99 range 0.95 to 1.04; more than 2% slower: 3
+      2x64x784x250: 0.0371 ms against 0.0357, 1.04
+      2x64x784x256: 0.0366 ms against 0.0354, 1.03
+      2x65x784x256: 0.0471 ms against 0.0461, 1.02
+shared64 / tile64
+  every shape: n=132 median 0.96 range 0.73 to 1.09; more than 2% slower: 2
+      319x256x319: 0.0202 ms against 0.0185, 1.09
+      90x33x150: 0.0039 ms against 0.0036, 1.08
+  where Default picks tile64: n=73 median 0.97 range 0.75 to 0.99; more than 2% slower: 0
+  the tile does not divide M only: n=21 median 0.96 range 0.85 to 0.98; more than 2% slower: 0
+  the tile does not divide N only: n=24 median 0.93 range 0.74 to 0.98; more than 2% slower: 0
+  the tile does not divide M and N: n=86 median 0.96 range 0.73 to 1.09; more than 2% slower: 2
+      319x256x319: 0.0202 ms against 0.0185, 1.09
+      90x33x150: 0.0039 ms against 0.0036, 1.08
+  the tile does not divide neither: n=1 median 0.97 range 0.97 to 0.97; more than 2% slower: 0
+  small shapes: n=19 median 0.92 range 0.73 to 1.08; more than 2% slower: 1
+      90x33x150: 0.0039 ms against 0.0036, 1.08
+  edges shapes: n=36 median 0.96 range 0.91 to 1.09; more than 2% slower: 1
+      319x256x319: 0.0202 ms against 0.0185, 1.09
+  large shapes: n=10 median 0.97 range 0.90 to 0.98; more than 2% slower: 0
+  batched shapes: n=36 median 0.97 range 0.75 to 0.99; more than 2% slower: 0
+  cited shapes: n=5 median 0.92 range 0.87 to 0.97; more than 2% slower: 0
+  chunks shapes: n=30 median 0.89 range 0.74 to 0.98; more than 2% slower: 0
+  2D operands: n=88 median 0.93 range 0.73 to 1.09; more than 2% slower: 2
+      319x256x319: 0.0202 ms against 0.0185, 1.09
+      90x33x150: 0.0039 ms against 0.0036, 1.08
+  batched operands: n=44 median 0.97 range 0.75 to 0.99; more than 2% slower: 0
+ms, the means of the passes:
+  shape | scalar | tile16 | tile64 | shared16 | shared64
+  127x65x129 | 0.0024 | 0.0033 | 0.0060 | 0.0026 | 0.0052
+  300x300x300 | 0.0346 | 0.0347 | 0.0215 | 0.0339 | 0.0195
+  1000x64x1000 | 0.0627 | 0.0714 | 0.0228 | 0.0704 | 0.0224
+  520x500x517 | 0.1691 | 0.1559 | 0.0595 | 0.1532 | 0.0571
+  300x3000x300 | 0.3669 | 0.3340 | 0.2044 | 0.3307 | 0.1845
+  1500x300x700 | 0.3901 | 0.3446 | 0.1009 | 0.3412 | 0.0974
+  700x300x1500 | 0.3922 | 0.3445 | 0.1007 | 0.3410 | 0.0972
+  777x777x777 | 0.6218 | 0.5213 | 0.1765 | 0.5160 | 0.1688
+  1030x512x1030 | 0.6931 | 0.5911 | 0.1954 | 0.5915 | 0.1902
+  1000x1000x1000 | 1.1742 | 1.0854 | 0.3286 | 1.0791 | 0.3182
+  4000x64x4000 | 1.0815 | 1.0937 | 0.2934 | 1.0947 | 0.2875
+  2000x2000x2000 | 9.4645 | 8.3782 | 2.3366 | 8.3877 | 2.2909
+  16x300x17x300 | 0.0251 | 0.0320 | 0.0116 | 0.0322 | 0.0106
+  2x64x784x256 | 0.0307 | 0.0354 | 0.0510 | 0.0366 | 0.0493

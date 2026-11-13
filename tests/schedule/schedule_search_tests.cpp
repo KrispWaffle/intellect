@@ -106,10 +106,32 @@ void candidates() {
         "the stage's own schedule comes first");
 
   const auto cuda = generate(matmul(a, b), options(Backend::CUDA, ScheduleMode::Baseline));
+  using T = TransformKind;
   check(schedule_candidates(cuda.plan, 0, Backend::CUDA) ==
-            std::vector<StageSchedule>{{}, {ScheduleKind::CudaMatmul, 16, 16, 16},
-                                       {ScheduleKind::CudaMatmul, 64, 64, 16}},
+            std::vector<StageSchedule>{
+                {},
+                {ScheduleKind::Scalar, 0, 0,
+                 {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Share, 4, 16}}},
+                {ScheduleKind::Scalar, 0, 0,
+                 {{T::Split, 0, 64}, {T::Local, 0, 16}, {T::Unroll, 0, 4}, {T::Local, 2, 16}, {T::Unroll, 2, 4},
+                  {T::Share, 4, 16}}}},
         "a CUDA matmul may be scalar or either tile");
+  // Tiles pad a 17x33 output; a product with one row has none.
+  const auto ragged = generate(matmul(random(rng, {17, 9}), random(rng, {9, 33})),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  const auto ragged_candidates = schedule_candidates(ragged.plan, 0, Backend::CUDA);
+  check(ragged_candidates.size() == 3 &&
+            ragged_candidates[1].transforms ==
+                std::vector<Transform>{{T::Split, 0, 33}, {T::Pad, 1, 16}, {T::Pad, 0, 16}, {T::Local, 0, 16},
+                                       {T::Local, 2, 16}, {T::Share, 4, 16}} &&
+            ragged_candidates[2].transforms ==
+                std::vector<Transform>{{T::Split, 0, 33}, {T::Pad, 1, 64}, {T::Pad, 0, 64}, {T::Local, 0, 16},
+                                       {T::Unroll, 0, 4}, {T::Local, 2, 16}, {T::Unroll, 2, 4}, {T::Share, 4, 16}},
+        "a CUDA matmul's tiles pad the rows and columns they do not divide");
+  const auto one_row = generate(matmul(random(rng, {1, 9}), random(rng, {9, 33})),
+                                options(Backend::CUDA, ScheduleMode::Baseline));
+  check(schedule_candidates(one_row.plan, 0, Backend::CUDA) == std::vector<StageSchedule>{{}},
+        "a CUDA matmul of one row has only the scalar schedule");
   const auto wgsl = generate(matmul(a, b), options(Backend::WGSL, ScheduleMode::Default));
   check(schedule_candidates(wgsl.plan, 0, Backend::WGSL).size() == 1, "WGSL stages have no other candidate");
   rejects<std::out_of_range>([&] { schedule_candidates(c.plan, 1, Backend::C); }, "a stage past the plan");
@@ -124,7 +146,7 @@ void candidates() {
   // The reordered order offers the split to a strict sum, and to a split sum
   // its strict schedules.
   auto x = random(rng, {8, 64});
-  const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Group, 1, 8}}};
+  const StageSchedule split_sum{ScheduleKind::Scalar, 0, 0, {{TransformKind::Group, 1, 8}}};
   const auto split = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Default));
   check(split.plan.stages[0].schedule == split_sum && reassociates(split.plan.stages[0]),
         "Default splits this sum");
@@ -160,8 +182,8 @@ void candidates() {
     for (int amount : groups) s.transforms.push_back({TransformKind::Group, 1, amount});
     return s;
   };
-  const StageSchedule tile{ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
-  const StageSchedule blocks32{ScheduleKind::Scalar, 0, 0, 0, 0, 0, {{TransformKind::Local, 0, 32}}};
+  const StageSchedule tile{ScheduleKind::CudaReduction, 32, 32};
+  const StageSchedule blocks32{ScheduleKind::Scalar, 0, 0, {{TransformKind::Local, 0, 32}}};
   using List = std::vector<StageSchedule>;
   auto with_trees = [&](List list, bool own_tree = false) {
     for (const auto &groups : {std::vector<int>{32}, {32, 8}, {32, 32}, {32, 32, 8}, {32, 32, 32}})
@@ -192,7 +214,7 @@ void candidates() {
         "a CUDA sum in 32-thread blocks may leave them under either order");
   // A row group adds its sums across the block at every thread count.
   const auto rows = generate(nn::softmax(random(rng, {16, 64}), 1), options(Backend::CUDA, ScheduleMode::Default));
-  auto row = [](int threads) { return StageSchedule{ScheduleKind::CudaTreeRow, 0, 0, 0, 0, threads}; };
+  auto row = [](int threads) { return StageSchedule{ScheduleKind::CudaTreeRow, 0, threads}; };
   check(rows.plan.stages.size() == 1 && schedule_candidates(rows.plan, 0, Backend::CUDA) == List{row(64)} &&
             schedule_candidates(rows.plan, 0, Backend::CUDA, SumOrder::Reordered) ==
                 List{row(64), row(32), row(128), row(256)},
@@ -685,10 +707,10 @@ void end_to_end(const GeneratedKernel &kernel, const CompileOptions &compile, co
   // A record is applied only if each line is a candidate of its stage.
   const auto record = records(cache).at(0);
   const auto key = record.filename().string();
-  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0\n";
+  const std::string own = schedule_name(ScheduleKind::Scalar) + " 0 0\n";
   const std::pair<const char *, std::string> unusable[] = {
-      {"a record with a schedule that is no candidate", "scalar 0 0 0 0 0 group(1,8)\n"},
-      {"a record with an unknown schedule", "warp_drive 0 0 0 0 0\n"},
+      {"a record with a schedule that is no candidate", "scalar 0 0 group(1,8)\n"},
+      {"a record with an unknown schedule", "warp_drive 0 0\n"},
       {"a record with too many stages", own + own},
       {"a record with no stage", "\n"},
   };
@@ -789,7 +811,7 @@ void sum_order_searches(Backend backend, const CompileOptions &compile, const fs
       reordered_key = record.filename().string();
 
   // A Default record that selects the split sum is a hit for Default only.
-  const std::string split = schedule_name(ScheduleKind::Scalar) + " 0 0 0 0 0 group(1,8)\n";
+  const std::string split = schedule_name(ScheduleKind::Scalar) + " 0 0 group(1,8)\n";
   module_cache::store_bytes(cache, reordered_key, split);
   const auto hit = search_schedule(selected, compile, search);
   check(hit.cache_hit && reorders(hit.kernel), tag + ": a Default search takes its cached split sum");
@@ -913,7 +935,7 @@ int cuda(bool required, const fs::path &work_root) {
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(kernel, {}, "CUDA");
   end_to_end(kernel, {}, work_root / "schedule-cache",
-             [](const StageSchedule &s) { return s.kind == ScheduleKind::CudaMatmul; }, "CUDA", run);
+             [](const StageSchedule &s) { return tiled_schedule(s); }, "CUDA", run);
   reordering_bench(Backend::CUDA, {}, "CUDA", run);
   cuda_sum_search(work_root / "sum-order-cache", run);
   return 0;

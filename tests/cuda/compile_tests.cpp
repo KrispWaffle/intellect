@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
         auto generated = force_test_tiles(generate(c.numeric.build(inputs), options));
         size_t tiles = 0;
         for (const auto &launch : generated.launches)
-          tiles += launch.schedule.kind == ScheduleKind::CudaMatmul;
+          tiles += tiled_schedule(launch.schedule);
         if (tiles != c.tiled_stages) throw std::runtime_error(c.numeric.name + ": did not compile expected tile path");
         tiled += tiles;
         compile_source(generated);

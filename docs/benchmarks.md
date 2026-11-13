@@ -987,7 +987,8 @@ cmake --build build/cuda-msvc --config Release --target example_cuda_bench --par
 build/cuda-msvc/examples/Release/cuda_bench.exe --require --schedule reductions --output-dir build/cuda-reduction-results
 ```
 
-Explicit tile16 covers legal batched and broadcast matmuls of any size;
+Explicit tile16 covers batched and broadcast matmuls of any size with at
+least 2 output rows and 2 columns;
 `Default` tiles them above the
 [batched threshold](performance.md#batched-matmuls). The 32x32 shared
 tile remains an explicit plan choice. `Default` reduces 32 or more terms as a

@@ -16,6 +16,9 @@ enum class Op {
   DIV,
   MUL,
   CONST,
+  // Kernel IR: STORE(buffer, index, value). In a CUDA stage with padded axes
+  // it may name INDEX(d, 0) instructions after the value, and then runs only
+  // where each d is below its INDEX's bound.
   STORE,
   BUFFER,
   ARRAY,

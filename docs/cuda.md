@@ -313,8 +313,10 @@ If verification is not possible, for example a valid plan with modified source,
 or metadata-only source without a plan, slots stay distinct, `verified_access`
 is false, and the source still compiles unchanged. This is an optimization
 fallback, not a sandbox; invalid metadata is still an error. Planless `Scalar`
-and `CudaMatmul` programs keep their compatibility path. `CudaReduction` always
-requires a complete plan.
+programs without transformations that set their blocks keep their
+compatibility path. A stage with `Local` axes or a padded axis, a matmul tile
+among them, takes its blocks and threads from its plan, and `CudaReduction`
+always requires a complete plan.
 
 `kernel.scratch_info()` reports:
 
@@ -409,9 +411,8 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
 
 Off by default. Set `CudaJitOptions::tune.enabled = true` to compare the strict
 scalar and tiled schedules for eligible matmul stages on the first run (tile16,
-or the 64x64 tile or the tile of
-[transformations](performance.md#blocks-and-shared-tiles) where the requested
-plan has it). The
+or the [blocks](performance.md#blocks-and-shared-tiles) the requested plan
+gives a stage). The
 requested plan is the fallback. Tuning is not a `GenerateOptions` setting and does
 not change fusion, stage partitioning, fixed reduction schedules, shape
 specialization, numerical policy, or `Baseline` and `Default` behavior.
@@ -578,8 +579,7 @@ identity, measurement order and resource bounds.
 A kernel named `stem` has entries `stem_stage_0`, `stem_stage_1`, and so on.
 
 - `launches` lists them in order with grid, block, output count, destination and
-  read buffers, stage schedule, matmul operand buffers and shapes, and dynamic
-  shared bytes.
+  read buffers, stage schedule and dynamic shared bytes.
 - `plan` is the `KernelPlan` they came from.
 - Every entry takes every binding in the original order: inputs, scratch, then
   output. Source-only callers must allocate those buffers and follow the launch
@@ -612,14 +612,14 @@ sums, means, minima and maxima across its threads as a
 for bit and its sums and means round differently. Tiles accumulate each output
 in ascending K, so they match scalar results bit for
 bit. Explicit tile plans also accept batched and broadcast matmuls with rank
->= 2 operands, positive K and a nonempty output; `Default` selects them for
+>= 2 operands, positive K and a nonempty output of at least 2 rows and 2
+columns; `Default` selects them for
 [batched matmuls](performance.md#batched-matmuls) of at least 2^24 products
-with 16 or more output rows and columns. A tile reads a transposed or reshaped operand in
-place from its source buffer, which the launch names as its matmul operand
-buffer next to the operand's shape; a transposed operand swaps which thread
-loads each tile element so neighboring threads still load neighboring
-addresses. A planless launch without operand shapes reads each buffer in its
-own shape.
+with 16 or more output rows and columns. A tile reads a transposed or reshaped
+operand in place from its source buffer, which the stage's `read_buffers`
+name; a tile of a transposed right operand keeps the thread's column
+innermost in shared memory so that neighboring threads read neighboring
+elements.
 
 A `Default` sum or mean that is not a tree, because it has fewer than 32 terms
 or runs over other than trailing axes with more than 1,024 outputs, keeps the
@@ -694,9 +694,13 @@ iteration of its `Local` axes, up to 1024. A `Share` transformation on such a
 matmul stage copies each chunk's operand tiles into dynamic shared memory,
 at most 48 KiB a block, between `__syncthreads()` barriers.
 `shared_tile(stage, lanes)` writes the 16x16 tile and the register tiles this
-way, and `Default` picks them where the tile divides M and N; [performance](performance.md#blocks-and-shared-tiles) has the model and
-the measurements against the handwritten tiles. The runtime requires the plan
-and checks the launch against the stage's nest.
+way, and `Default` picks them for every matmul it tiles. A `Pad`
+transformation rounds an axis up to whole blocks, lanes or tiles: a tile of
+an output it does not divide launches a block per tile of the padded output,
+whose threads past the output store nothing and read row or column 0 of
+their operands instead of memory past them. [Performance](performance.md#padded-axes) has the model and
+the measurements against handwritten kernels of the same tiles. The runtime
+requires the plan and checks the launch against the stage's nest.
 
 ## Tree reductions
 

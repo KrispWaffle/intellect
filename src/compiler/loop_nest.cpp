@@ -1,5 +1,6 @@
 #include "compiler/loop_nest.hpp"
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -15,6 +16,8 @@ const char *transform_name(TransformKind kind) {
     return "local";
   case TransformKind::Share:
     return "share";
+  case TransformKind::Pad:
+    return "pad";
   }
   throw std::invalid_argument("unknown loop transformation");
 }
@@ -50,6 +53,35 @@ void apply(LoopNest &nest, const Transform &t) {
     }
     *at = {AxisKind::Loop, axis.stride * t.amount, axis.extent / t.amount};
     nest.axes.insert(at + 1, inner);
+    return;
+  }
+  case TransformKind::Pad: {
+    if (axis.kind != AxisKind::Loop)
+      reject("needs a loop axis over output positions");
+    if (nest.tail)
+      reject("a nest with a tail takes no padded axis");
+    if (t.amount < 2 || axis.extent % t.amount == 0)
+      reject("needs a multiple of 2 or more that does not divide the axis's " +
+             std::to_string(axis.extent) + " positions already");
+    const long long end = static_cast<long long>(axis.stride) * axis.extent;
+    for (const PaddedDigit &pad : nest.pads)
+      if (axis.stride < static_cast<long long>(pad.stride) * pad.extent && pad.stride < end)
+        reject("the axis is part of a padded digit already");
+    const long long padded = (axis.extent / t.amount + 1LL) * t.amount;
+    if (nest.positions / axis.extent * padded > std::numeric_limits<int>::max())
+      reject("pads the nest beyond the int index range");
+    // Every digit above the axis moves up with it.
+    auto above = [&](int stride) { return static_cast<int>(stride / axis.extent * padded); };
+    for (auto outer = nest.axes.begin(); outer != at; ++outer)
+      outer->stride = above(outer->stride);
+    for (PaddedDigit &pad : nest.pads)
+      if (pad.stride > axis.stride)
+        pad.stride = above(pad.stride);
+    nest.positions = above(nest.positions);
+    nest.pads.insert(std::find_if(nest.pads.begin(), nest.pads.end(),
+                                  [&](const PaddedDigit &pad) { return pad.stride > axis.stride; }),
+                     {axis.stride, static_cast<int>(padded), axis.extent});
+    at->extent = static_cast<int>(padded);
     return;
   }
   case TransformKind::Share:
@@ -148,6 +180,7 @@ std::vector<int> LoopNest::groups() const {
 
 LoopNest loop_nest(int outputs, int steps, const std::vector<Transform> &transforms) {
   LoopNest nest{{{AxisKind::Loop, 1, outputs}}, outputs, steps};
+  nest.positions = outputs;
   if (steps)
     nest.axes.push_back({AxisKind::Reduce, 1, steps});
   for (const Transform &t : transforms)

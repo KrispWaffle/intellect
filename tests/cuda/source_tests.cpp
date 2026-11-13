@@ -107,14 +107,10 @@ static void scheduled_sources() {
       input_qualifiers(generated);
       size_t tiles = 0;
       for (const auto &launch : generated.launches) {
-        if (launch.schedule.kind != ScheduleKind::CudaMatmul) continue;
+        if (!tiled_schedule(launch.schedule)) continue;
         ++tiles;
-        check(launch.schedule.tile_m == 16 && launch.schedule.tile_n == 16 &&
-              launch.schedule.tile_k == 16, c.numeric.name + " tile dimensions");
         check(launch.block_x == 256 && launch.shared_bytes == 2 * 16 * 16 * sizeof(float),
               c.numeric.name + " tile resources");
-        check(launch.lhs_buffer < generated.bindings.size() &&
-              launch.rhs_buffer < generated.bindings.size(), c.numeric.name + " operand bindings");
       }
       check(tiles == c.tiled_stages, c.numeric.name + " expected tiled path");
       if (tiles) check(generated.source.find("__syncthreads") != std::string::npos,
@@ -179,12 +175,12 @@ static void reduction_sources() {
               l.destination_buffer == old.destination_buffer && l.read_buffers == old.read_buffers,
               name + " launch identity");
         if (l.schedule.kind != ScheduleKind::CudaReduction) {
-          check(l.schedule.kind == old.schedule.kind && l.grid_x == old.grid_x &&
+          check(l.schedule == old.schedule && l.grid_x == old.grid_x &&
                 l.block_x == old.block_x && l.shared_bytes == old.shared_bytes, name + " other launches");
           continue;
         }
         ++seen;
-        check(l.schedule == tile && !l.lhs_buffer && !l.rhs_buffer, name + " reduction schedule fields");
+        check(l.schedule == tile, name + " reduction schedule fields");
         const auto geometry = expected_reduction_geometry(l.output_numel);
         check(l.block_x == geometry.block_x && l.shared_bytes == geometry.shared_bytes &&
               l.grid_x == geometry.grid_x, name + " reduction geometry");

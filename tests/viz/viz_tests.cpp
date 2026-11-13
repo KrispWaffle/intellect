@@ -119,8 +119,8 @@ int main(int argc, char **argv) {
       generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
     }
     {
-      // 520x517 outputs are no whole tiles, so this matmul keeps the handwritten tile.
-      viz::Scope scope("cuda template");
+      // 520x517 outputs are no whole tiles, so this matmul's tile pads its rows and columns.
+      viz::Scope scope("cuda ragged");
       GenerateOptions options;
       options.backend = genType::CUDA;
       generate(matmul(nn::rand({520, 500}), nn::rand({500, 517})), options);

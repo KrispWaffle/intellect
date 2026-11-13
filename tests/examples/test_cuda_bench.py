@@ -157,9 +157,10 @@ def must_tile(stage, policy):
     a, b = stage['lhs_shape'], stage['rhs_shape']
     if len(a) < 2 or len(b) < 2 or a[-1] == 0 or elements(stage['output_shape']) == 0:
         return False
-    if policy == 'tile16':
-        return True
     m, k, n = a[-2], a[-1], b[-1]
+    # A tile blocks and pads the row and the column axis, so it needs both.
+    if policy == 'tile16':
+        return m >= 2 and n >= 2
     if len(a) > 2 or len(b) > 2:
         return m >= 16 and n >= 16 and elements(stage['output_shape']) * k >= 2 ** 24
     return m >= 16 and n >= 16 and k >= 128 and m * n * k >= 2 ** 27
@@ -1258,6 +1259,23 @@ class ScheduleArtifactTests(ArtifactTests):
             item.update(schedule='scalar', tile=[0, 0, 0])
         with self.assertRaisesRegex(AssertionError, 'does not match its policy'):
             validate_plan(plan, 'default')
+
+    def test_tile16_policy_needs_two_rows_and_columns(self):
+        for a, b, out, tiled in (([2, 512], [512, 2], [2, 2], True),
+                                 ([17, 31], [31, 33], [17, 33], True),
+                                 ([1, 512], [512, 512], [1, 512], False),
+                                 ([512, 512], [512, 1], [512, 1], False),
+                                 ([4, 1, 64], [4, 64, 32], [4, 1, 32], False)):
+            stage = {'compute_op': 'MATMUL', 'lhs_shape': a, 'rhs_shape': b, 'output_shape': out}
+            self.assertEqual(must_tile(stage, 'tile16'), tiled, (a, b))
+        plan = schedule_plan('row', 'tile16', [1, 512], [512, 512])
+        validate_plan(plan, 'tile16')
+        for item in (plan['stages'][0], plan['launches'][0]):
+            item.update(schedule='cuda_matmul', tile=[16, 16, 16])
+        plan['launches'][0].update(rhs=1, shared_bytes=2048)
+        plan['tiled_stages'] = 1
+        with self.assertRaisesRegex(AssertionError, 'does not match its policy'):
+            validate_plan(plan, 'tile16')
 
     def test_fallback_and_fusion_reasons(self):
         self.rejects('without a recorded reason', lambda c, s, r, k:
