@@ -269,6 +269,8 @@ std::string CodegenX86::generate(const Linearizer &lin, const std::string &kerne
     }
 
     case Op::STORE: {
+      if (u->src.size() != 3)
+        throw std::invalid_argument("x86: a masked STORE belongs to a CUDA stage with padded axes");
       std::string elem = element(*u->src[0], *u->src[1]);
       emit("movl " + slot(slots.at(u->src[2]->id)) + ", %edx");
       emit("movl %edx, " + elem);

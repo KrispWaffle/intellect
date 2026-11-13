@@ -1150,7 +1150,6 @@ void CudaJitKernel::Impl::maybe_tune(ContextOperation &op,
   if (completed) {
     cuda_detail::CudaTuneDecision decision{
         winner ? CudaTuneCandidate::Tile16 : CudaTuneCandidate::Scalar,
-        winner ? StageSchedule{ScheduleKind::CudaMatmul,16,16,16,0,0} : StageSchedule{},
         cuda_detail::cuda_key_numerical_version, scalar_ms, tile_ms};
     tune.elapsed_ms = budget.duration();
     if (reuse_requested[winner]) {

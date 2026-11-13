@@ -15,8 +15,8 @@
 static std::vector<StageSchedule> reduction_layouts(int outputs) {
   std::vector<StageSchedule> layouts;
   for (const auto &l : cuda_reduction_layouts)
-    layouts.push_back({ScheduleKind::CudaReduction,0,0,0,l.output_block,l.reduction_chunk});
-  layouts.push_back({ScheduleKind::Scalar,0,0,0,0,0,{{TransformKind::Local,0,outputs}}});
+    layouts.push_back({ScheduleKind::CudaReduction,l.output_block,l.reduction_chunk});
+  layouts.push_back({ScheduleKind::Scalar,0,0,{{TransformKind::Local,0,outputs}}});
   return layouts;
 }
 
@@ -34,16 +34,10 @@ static void render(GeneratedKernel &g) {
   auto code = generate_cuda(g.plan, g.kernel_name);
   g.source = std::move(code.source); g.launches = std::move(code.launches);
 }
-static bool same_schedule(const StageSchedule &a, const StageSchedule &b) {
-  return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n &&
-         a.tile_k == b.tile_k && a.output_block == b.output_block &&
-         a.reduction_chunk == b.reduction_chunk;
-}
 static bool same_launch(const KernelLaunch &a, const KernelLaunch &b) {
   return a.entry_name == b.entry_name && a.grid_x == b.grid_x && a.block_x == b.block_x &&
          a.output_numel == b.output_numel && a.destination_buffer == b.destination_buffer &&
-         a.read_buffers == b.read_buffers && same_schedule(a.schedule, b.schedule) &&
-         a.lhs_buffer == b.lhs_buffer && a.rhs_buffer == b.rhs_buffer &&
+         a.read_buffers == b.read_buffers && a.schedule == b.schedule &&
          a.shared_bytes == b.shared_bytes;
 }
 static CudaTuneIdentity identity() {
@@ -123,7 +117,7 @@ static void verification() {
   check(gs.matches_requested, "scalar candidate keeps the gather axis and source");
   paired(gs);
   auto tiled = kernel(matmul(input({3,17}),input({17,5})));
-  tiled.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(tiled);
+  tiled.plan.stages[0].schedule = shared_tile(tiled.plan.stages[0], 1); render(tiled);
   auto back = prepare_cuda_access(tiled, CudaAccessRequest{false,true})->candidate(CudaTuneCandidate::Scalar,"s",false);
   check(back.generated.plan.stages[0].reason == "tuning candidate scalar", "unfused scalar candidate reason");
   // A tile requested as transformations is the tiled candidate as it is; the scalar one drops it.
@@ -189,21 +183,23 @@ static void frozen() {
 }
 static void legality() {
   struct Shapes { std::vector<int> a,b; bool eligible; };
-  for (const auto &v : {Shapes{{1,1},{1,1},true}, {{3,5},{5,7},true},
+  // A tile needs at least 2 rows and 2 columns.
+  for (const auto &v : {Shapes{{1,1},{1,1},false}, {{2,5},{5,2},true}, {{1,5},{5,7},false},
+       {{3,5},{5,1},false}, {{4,1,5},{5,7},false}, {{3,5},{5,7},true},
        {{2,3,5},{5,7},true}, {{3,5},{4,5,7},true},
        {{2,1,3,5},{1,4,5,7},true}, {{5},{5,7},false},
        {{3,5},{5},false}, {{5},{5},false}, {{3,0},{0,7},false},
        {{0,5},{5,7},false}, {{3,5},{5,0},false}, {{0,3,5},{5,7},false}}) {
     auto g = kernel(matmul(input(v.a),input(v.b)));
     auto p = prepare_cuda_access(g,CudaAccessRequest{false,true});
-    check(p->tuning_eligible() == v.eligible && p->verified_access(), "explicit tile legality including small/batched/vector/empty/K0");
+    check(p->tuning_eligible() == v.eligible && p->verified_access(), "explicit tile legality including small/batched/vector/empty/K0/one row");
     if (!v.eligible) {
       check(!p->tuning_key(identity()), "unsupported graph has no key");
       rejects<std::invalid_argument>([&] { p->candidate(CudaTuneCandidate::Tile16,"no",false); }, "unsupported candidate");
       continue;
     }
     auto t = p->candidate(CudaTuneCandidate::Tile16,"legal",true); paired(t);
-    check(t.generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul, "all explicit legal tiles qualify");
+    check(block_local(t.generated.launches[0].schedule), "all explicit legal tiles qualify");
   }
   for (bool left : {false,true}) for (bool constant : {false,true}) {
     auto mm = matmul(input({2,1,3,5}),input({1,4,5,7}));
@@ -225,18 +221,18 @@ static void legality() {
     auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
     for (auto choice : {CudaTuneCandidate::Scalar,CudaTuneCandidate::Tile16}) {
       auto c = p->candidate(choice,"fixed",true);
-      check(same_schedule(c.generated.plan.stages.back().schedule,g.plan.stages.back().schedule),
+      check(c.generated.plan.stages.back().schedule == g.plan.stages.back().schedule,
             "reduction schedule " + schedule_text(layout) + " fixed byte-for-byte");
       paired(c);
     }
   }
   auto a = input({2,2}), b = input({2,2}), c = input({2,2});
   auto g = kernel(matmul(matmul(a,b),c));
-  g.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(g);
+  g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1); render(g);
   auto p = prepare_cuda_access(g,CudaAccessRequest{true,true});
   check(!p->candidate(CudaTuneCandidate::Scalar,"mixed",true).matches_requested &&
         !p->candidate(CudaTuneCandidate::Tile16,"mixed",true).matches_requested, "mixed requested fallback is neither candidate");
-  g.plan.stages[1].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(g);
+  g.plan.stages[1].schedule = shared_tile(g.plan.stages[1], 1); render(g);
   p = prepare_cuda_access(g,CudaAccessRequest{true,true});
   check(p->candidate(CudaTuneCandidate::Tile16,"tile_request",false).matches_requested &&
         !p->candidate(CudaTuneCandidate::Scalar,"tile_request",false).matches_requested,
@@ -281,60 +277,50 @@ R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0,
 }
 )CUDA",
 R"CUDA(extern "C" __global__ void golden_stage_0(const float *__restrict__ buf0, const float *__restrict__ buf1, float *output) {
-  extern __shared__ float tile[];
-  float *a_tile = tile, *b_tile = tile + 256;
-  const unsigned tx = threadIdx.x % 16, ty = threadIdx.x / 16;
-  const unsigned long long block = (unsigned long long)blockIdx.x;
-  const unsigned long long batch = block / 1ull;
-  const unsigned long long row0 = (block / 1ull % 1ull) * 16ull;
-  const unsigned long long col0 = (block % 1ull) * 16ull;
-  const unsigned long long a_base = 0ull;
-  const unsigned long long b_base = 0ull;
-  float acc[1][1];
-#pragma unroll
-  for (int i = 0; i < 1; i++)
-#pragma unroll
-    for (int j = 0; j < 1; j++)
-      acc[i][j] = __uint_as_float(0u);
-  for (unsigned long long base = 0; base < 3ull; base += 16ull) {
-#pragma unroll
-    for (int i = 0; i < 1; i++) {
-      const unsigned long long row = row0 + 16 * i + ty;
-      a_tile[(16 * i + ty) * 16 + tx] = (row < 2ull && base + tx < 3ull) ? buf0[a_base + row * 3ull + base + tx] : __uint_as_float(0u);
-      const unsigned long long col = col0 + 16 * i + tx;
-      b_tile[ty * 16 + 16 * i + tx] = (col < 4ull && base + ty < 3ull) ? buf1[b_base + (base + ty) * 4ull + col] : __uint_as_float(0u);
-    }
-    __syncthreads();
-    const int valid = (3ull - base < 16ull) ? (int)(3ull - base) : 16;
-    for (int p = 0; p < valid; p++) {
-      float a[1], b[1];
-#pragma unroll
-      for (int i = 0; i < 1; i++) {
-        a[i] = a_tile[(16 * i + ty) * 16 + p];
-        b[i] = b_tile[p * 16 + 16 * i + tx];
-      }
-#pragma unroll
-      for (int i = 0; i < 1; i++)
-#pragma unroll
-        for (int j = 0; j < 1; j++)
-          acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));
-    }
-    __syncthreads();
+  extern __shared__ float shared[];
+  const unsigned long long tid = blockIdx.x, lid = threadIdx.x;
+  int i4 = (int)(lid / 16ull);
+  int i5 = (int)(lid % 16ull);
+  int v7 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
+  int v8 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
+  int v10 = v8 * 4;
+  int v11 = v7 + v10;
+  float v13 = __uint_as_float(0x00000000u);
+  int v16 = (unsigned)(i5 - 0) < 3u ? (i5 - 0) : 0;
+  int v17 = (unsigned)(i4 - 0) < 2u ? (i4 - 0) : 0;
+  int v18 = i4 * 16;
+  int v19 = v18 + i5;
+  int v21 = v17 * 3;
+  int v22 = v16 + v21;
+  float v23 = buf0[v22];
+  (shared + 0)[v19] = v23;
+  int v25 = (unsigned)(i4 - 0) < 3u ? (i4 - 0) : 0;
+  int v26 = (unsigned)(i5 - 0) < 4u ? (i5 - 0) : 0;
+  int v27 = v25 * 4;
+  int v28 = v27 + v26;
+  float v29 = buf1[v28];
+  (shared + 256)[v19] = v29;
+  __syncthreads();
+  #pragma unroll 16
+  for (int i32 = 0; i32 < 3; i32++) {
+    int v33 = v18 + i32;
+    float v34 = (shared + 0)[v33];
+    int v35 = i32 * 16;
+    int v36 = i5 + v35;
+    float v37 = (shared + 256)[v36];
+    float v38 = __fmul_rn(v34, v37);
+    float v39 = v13;
+    float v40 = __fadd_rn(v39, v38);
+    v13 = v40;
   }
-#pragma unroll
-  for (int i = 0; i < 1; i++)
-#pragma unroll
-    for (int j = 0; j < 1; j++) {
-      const unsigned long long row = row0 + 16 * i + ty, col = col0 + 16 * j + tx;
-      if (row >= 2ull || col >= 4ull) continue;
-      const int o = (int)((batch * 2ull + row) * 4ull + col);
-      output[o] = acc[i][j];
-    }
+  __syncthreads();
+  float v44 = v13;
+  if (i5 < 4 && i4 < 2) output[v11] = v44;
 }
 )CUDA"};
   for (int i = 0; i < 2; ++i) {
     auto g = kernel(i == 0 ? a + tensor(-0.0f) : matmul(a,b));
-    if (i) g.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0};
+    if (i) g.plan.stages[0].schedule = shared_tile(g.plan.stages[0], 1);
     auto code = generate_cuda(g.plan,"golden");
     check(code.source == expected[i], "exact uncapped source");
     check(generate_cuda(g.plan,"golden",expected[i].size()).source == expected[i],
@@ -373,7 +359,7 @@ static void limits() {
     rejects<CudaSourceLimit>([&] { p->candidate(CudaTuneCandidate::Tile16,std::string(2*1024*1024,'x'),false); }, "candidate source cap");
   }
   g = chain();
-  auto bad = g; bad.plan.stages[0].schedule.tile_m = 7;
+  auto bad = g; bad.plan.stages[0].schedule.output_block = 7;
   rejects<std::invalid_argument>([&] { generate_cuda(bad.plan,"bad",0); }, "invalid metadata is not a source limit skip");
   rejects<std::runtime_error>([&] { generate_cuda(g.plan,"bad name",0); }, "bad name is not a source limit skip");
   rejects<CudaSourceLimit>([&] { generate_cuda(g.plan,std::string(65536,'x'),10); }, "entry helper bounded before growth");
@@ -432,11 +418,11 @@ static void compatibility() {
     check(!p->verified_access() && !p->tuning_eligible(), "planless scalar remains supported");
   }
   auto tile = kernel(matmul(input({2,3}),input({3,4})));
-  tile.plan.stages[0].schedule = {ScheduleKind::CudaMatmul,16,16,16,0,0}; render(tile);
+  tile.plan.stages[0].schedule = shared_tile(tile.plan.stages[0], 1); render(tile);
   tile.plan = {};
-  check(!prepare_cuda_access(tile,CudaAccessRequest{true,true})->tuning_eligible(), "planless tiled compatibility");
+  rejects<std::invalid_argument>([&] { prepare_cuda_access(tile,CudaAccessRequest{true,true}); }, "planless tile rejection");
   auto reduction = kernel(sum(input({2,37}),{1},true));
-  reduction.plan.stages[0].schedule = {ScheduleKind::CudaReduction,0,0,0,32,32}; render(reduction);
+  reduction.plan.stages[0].schedule = {ScheduleKind::CudaReduction,32,32}; render(reduction);
   reduction.plan = {};
   rejects<std::invalid_argument>([&] { prepare_cuda_access(reduction,CudaAccessRequest{true,true}); }, "planless CudaReduction rejection");
   for (int n = 0; n < 5; ++n) {

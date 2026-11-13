@@ -17,6 +17,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -310,7 +311,7 @@ static void scheduled_case(const ScheduleCase &test, bool optimize, ScheduleMode
   go.optimize = optimize; go.schedule = mode; go.kernel_name = "test_" + c.name;
   auto generated = force_test_tiles(generate(c.build(inputs), go), tile);
   size_t tiles = 0;
-  for (const auto &launch : generated.launches) tiles += launch.schedule.kind == ScheduleKind::CudaMatmul;
+  for (const auto &launch : generated.launches) tiles += tiled_schedule(launch.schedule);
   check(tiles == test.tiled_stages, c.name + " actual tile dispatch");
   if (test.fewer_stages && mode == ScheduleMode::Default) {
     auto baseline_options = go; baseline_options.schedule = ScheduleMode::Baseline;
@@ -658,13 +659,11 @@ static void reduction_metadata() {
        g.plan.stages[1].schedule = g.launches[1].schedule = cuda_reduction_schedule();
        g.launches[1].block_x = 256; g.launches[1].shared_bytes = 4224; }},
     {"launch kind scalar", [](auto &g) { g.launches[0].schedule.kind = ScheduleKind::Scalar; }},
-    {"launch kind tile", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CudaMatmul; }},
     {"launch kind CPU", [](auto &g) { g.launches[1].schedule.kind = ScheduleKind::CpuScatter; }},
     {"launch fields zero", [](auto &g) { g.launches[0].schedule = {}; }},
     {"tile chunk 0", [](auto &g) { g.launches[0].schedule.reduction_chunk = 0; }},
     {"thread blocks chunk 32", [](auto &g) { g.launches[1].schedule.reduction_chunk = 32; }},
     {"output block 64", [](auto &g) { g.launches[0].schedule.output_block = 64; }},
-    {"thread blocks tile field", [](auto &g) { g.launches[1].schedule.tile_n = 16; }},
     {"scalar output block", [](auto &g) { g.launches[2].schedule.output_block = 32; }},
     {"scalar chunk", [](auto &g) { g.launches[2].schedule.reduction_chunk = 32; }},
     {"tile grid +1", [](auto &g) { ++g.launches[0].grid_x; }},
@@ -676,8 +675,6 @@ static void reduction_metadata() {
     {"tile shared 0", [](auto &g) { g.launches[0].shared_bytes = 0; }},
     {"tile shared 4228", [](auto &g) { g.launches[0].shared_bytes = 4228; }},
     {"thread blocks shared", [](auto &g) { g.launches[1].shared_bytes = 4224; }},
-    {"tile lhs", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
-    {"thread blocks rhs", [](auto &g) { g.launches[1].rhs_buffer = 1; }},
     {"tile missing read", [](auto &g) { g.launches[0].read_buffers.clear(); }},
     {"thread blocks extra read", [](auto &g) { g.launches[1].read_buffers.insert(g.launches[1].read_buffers.begin(), 0); }},
     {"tile destination", [](auto &g) { g.launches[0].destination_buffer = g.launches[1].destination_buffer; }},
@@ -699,11 +696,11 @@ static void reduction_metadata() {
   {
     auto a = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 1.0f));
     auto legacy = force_test_tiles(generate(matmul(a, a) + tensor(0.5f), scalar_cuda));
-    check(legacy.launches.size() == 2 && legacy.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
+    check(legacy.launches.size() == 2 && tiled_schedule(legacy.launches[0].schedule) &&
           legacy.launches[1].schedule.kind == ScheduleKind::Scalar, "legacy metadata fixture");
+    // A tile's blocks and threads follow its stage's nest, so it needs its plan.
     legacy.plan = {};
-    equal_bits(CudaJitKernel::compile(std::move(legacy), shared_options(true)).run(), std::vector<float>(17 * 17, 17.5f),
-               "metadata-only Scalar and tiled launches");
+    rejects([&] { CudaJitKernel::compile(legacy, shared_options(true)); }, "metadata-only tiled launch");
   }
   // Loaded-function limits are checked at compile, before any launch.
   auto limited = [&](size_t launch, const std::string &insert, const std::string &after_anchor) {
@@ -899,33 +896,93 @@ static void tree_sum_order(bool reuse) {
 static void shared_tiles(bool reuse) {
   HostRandom rng(293);
   auto random = [&](std::vector<int> shape) { return host_random(rng, std::move(shape)); };
-  struct Case { const char *name; std::vector<int> a, b; int lanes, steps; bool epilogue = false; };
+  // blocks is the launch's grid: a block per tile of the output, of the
+  // output padded to whole tiles where the tile does not divide M or N.
+  struct Case { const char *name; std::vector<int> a, b; int lanes, steps; uint32_t blocks; bool epilogue = false; };
   const Case cases[] = {
-    {"16x16 tile", {32, 48}, {48, 64}, 1, 16},
-    {"16x16 tile, K below one chunk", {16, 5}, {5, 32}, 1, 16},
-    {"16x16 tile, ragged K", {48, 37}, {37, 16}, 1, 16},
-    {"32x32 register tile", {64, 40}, {40, 96}, 2, 16},
-    {"64x64 register tile", {128, 50}, {50, 64}, 4, 16},
-    {"64x64 register tile, chunks of 5", {64, 23}, {23, 128}, 4, 5},
-    {"64x64 register tile, chunks of 64", {64, 100}, {100, 64}, 4, 64},
-    {"batched 32x32 register tile", {3, 64, 24}, {3, 24, 32}, 2, 16},
-    {"batch broadcast over one matrix", {5, 32, 20}, {20, 48}, 1, 8},
-    {"tile under bias and relu", {64, 30}, {30, 64}, 4, 16, true},
+    {"16x16 tile", {32, 48}, {48, 64}, 1, 16, 8},
+    {"16x16 tile, K below one chunk", {16, 5}, {5, 32}, 1, 16, 2},
+    {"16x16 tile, ragged K", {48, 37}, {37, 16}, 1, 16, 3},
+    {"32x32 register tile", {64, 40}, {40, 96}, 2, 16, 6},
+    {"64x64 register tile", {128, 50}, {50, 64}, 4, 16, 2},
+    {"64x64 register tile, chunks of 5", {64, 23}, {23, 128}, 4, 5, 2},
+    {"64x64 register tile, chunks of 64", {64, 100}, {100, 64}, 4, 64, 1},
+    {"batched 32x32 register tile", {3, 64, 24}, {3, 24, 32}, 2, 16, 6},
+    {"batch broadcast over one matrix", {5, 32, 20}, {20, 48}, 1, 8, 30},
+    {"tile under bias and relu", {64, 30}, {30, 64}, 4, 16, 1, true},
+    {"16x16 tile, ragged M", {20, 48}, {48, 32}, 1, 16, 4},
+    {"64x64 register tile, ragged N", {64, 40}, {40, 70}, 4, 16, 2},
+    {"64x64 register tile, ragged M and N", {100, 50}, {50, 130}, 4, 16, 6},
+    {"16x16 tile, ragged M and N, K below one chunk", {33, 5}, {5, 17}, 1, 16, 6},
+    {"32x32 register tile, ragged M, N and K", {65, 37}, {37, 81}, 2, 16, 9},
+    {"16x16 tile, ragged, one step in the last chunk", {65, 65}, {65, 81}, 1, 16, 30},
+    {"16x16 tile, ragged, K of one step", {65, 1}, {1, 81}, 1, 16, 30},
+    {"32x32 register tile, ragged, chunks of 5", {40, 23}, {23, 70}, 2, 5, 6},
+    {"64x64 register tile, output smaller than one tile", {5, 3}, {3, 2}, 4, 16, 1},
+    {"3 lanes, ragged", {50, 20}, {20, 100}, 3, 16, 6},
+    {"5 lanes, ragged", {70, 9}, {9, 90}, 5, 16, 2},
+    {"6 lanes, ragged", {100, 9}, {9, 200}, 6, 16, 6},
+    {"7 lanes, ragged", {113, 9}, {9, 112}, 7, 16, 2},
+    {"8 lanes, an output of 2 rows", {2, 40}, {40, 300}, 8, 16, 3},
+    {"ragged batch", {3, 20, 7}, {3, 7, 70}, 1, 16, 30},
+    {"ragged batch broadcast over one matrix", {4, 33, 20}, {20, 50}, 2, 16, 16},
+    {"ragged tile under bias and relu", {65, 30}, {30, 81}, 4, 16, 4, true},
   };
   // Blocks need not be tiles: two rows of 128 columns each, and blocks of 16
   // outputs that cross the ends of rows of 100, without shared chunks there.
-  struct Free { const char *name; std::vector<int> a, b; std::vector<Transform> transforms; };
+  // Padded, the rows of 100 take blocks of 16 columns; lanes divide columns
+  // of 6 padded to 8; a pad alone only launches more threads; and a shared
+  // chunk serves blocks with lanes along padded columns only.
+  using T = TransformKind;
+  struct Free { const char *name; std::vector<int> a, b; std::vector<Transform> transforms; uint32_t grid, block, shared; };
   const Free free_blocks[] = {
-    {"blocks of two rows", {64, 40}, {40, 128}, {{TransformKind::Local, 0, 256}, {TransformKind::Share, 2, 16}}},
-    {"blocks across row ends", {48, 40}, {40, 100}, {{TransformKind::Local, 0, 16}}},
+    {"blocks of two rows", {64, 40}, {40, 128}, {{T::Local, 0, 256}, {T::Share, 2, 16}}, 32, 256, 4 * (32 + 2048)},
+    {"blocks across row ends", {48, 40}, {40, 100}, {{T::Local, 0, 16}}, 300, 16, 0},
+    {"padded blocks of 16 columns", {48, 40}, {40, 100}, {{T::Split, 0, 100}, {T::Pad, 1, 16}, {T::Local, 1, 16}},
+     336, 16, 0},
+    {"lanes along padded columns", {5, 7}, {7, 6}, {{T::Split, 0, 6}, {T::Pad, 1, 4}, {T::Unroll, 1, 4}}, 1, 256, 0},
+    {"a pad alone", {5, 7}, {7, 6}, {{T::Pad, 0, 256}}, 1, 256, 0},
+    {"a shared chunk with lanes along padded columns", {32, 40}, {40, 50},
+     {{T::Split, 0, 50}, {T::Pad, 1, 32}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Unroll, 2, 2}, {T::Share, 5, 16}},
+     4, 256, 4 * (256 + 512)},
   };
   for (const auto &c : free_blocks) {
     auto x = std::make_shared<Tensor>(c.a, random(c.a).values), y = std::make_shared<Tensor>(c.b, random(c.b).values);
     auto generated = generate(matmul(x, y), scalar_cuda), scalar = generated;
     generated.plan.stages.at(0).schedule.transforms = c.transforms;
     render_test_plan(generated);
+    const auto &launch = generated.launches.at(0);
+    check(launch.grid_x == c.grid && launch.block_x == c.block && launch.shared_bytes == c.shared,
+          std::string(c.name) + " launch");
     equal_bits(CudaJitKernel::compile(generated, shared_options(reuse)).run(),
                CudaJitKernel::compile(scalar, shared_options(reuse)).run(), c.name);
+  }
+  // A pad is a transformation of any stage: an elementwise stage in blocks of
+  // 4 rows by 16 columns of its padded [6, 10] output, a sum with 4 lanes
+  // along 9 columns padded to 12, and 32 sums in blocks of 5.
+  {
+    auto u = std::make_shared<Tensor>(std::vector<int>{6, 10}, random({6, 10}).values);
+    auto v = std::make_shared<Tensor>(std::vector<int>{6, 10}, random({6, 10}).values);
+    auto w = std::make_shared<Tensor>(std::vector<int>{7, 9, 5}, random({7, 9, 5}).values);
+    auto z = std::make_shared<Tensor>(std::vector<int>{32, 20}, random({32, 20}).values);
+    struct Padded { const char *name; TensorPtr out; std::vector<Transform> transforms; uint32_t grid, block; };
+    const Padded padded[] = {
+      {"padded elementwise blocks", u * v + u,
+       {{T::Split, 0, 10}, {T::Pad, 1, 16}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Local, 2, 16}}, 2, 64},
+      {"sum lanes along padded columns", sum(w, {2}), {{T::Split, 0, 9}, {T::Pad, 1, 4}, {T::Unroll, 1, 4}}, 1, 256},
+      {"sums in padded blocks of 5", sum(z, {1}), {{T::Pad, 0, 5}, {T::Local, 0, 5}}, 7, 5},
+    };
+    for (const auto &c : padded) {
+      auto generated = generate(c.out, scalar_cuda), scalar = generated;
+      check(generated.plan.stages.size() == 1, std::string(c.name) + " is one stage");
+      generated.plan.stages.at(0).schedule.transforms = c.transforms;
+      render_test_plan(generated);
+      const auto &launch = generated.launches.at(0);
+      check(launch.grid_x == c.grid && launch.block_x == c.block && launch.shared_bytes == 0,
+            std::string(c.name) + " launch");
+      equal_bits(CudaJitKernel::compile(generated, shared_options(reuse)).run(),
+                 CudaJitKernel::compile(scalar, shared_options(reuse)).run(), c.name);
+    }
   }
   for (const auto &c : cases) {
     const HostTensor a[2] = {random(c.a), random(c.a)}, b[2] = {random(c.b), random(c.b)};
@@ -951,8 +1008,7 @@ static void shared_tiles(bool reuse) {
     render_test_plan(generated);
     render_test_plan(scalar);
     const auto &launch = generated.launches.at(0);
-    check(launch.block_x == 256 && launch.shared_bytes != 0 &&
-              launch.grid_x * 256ull * c.lanes * c.lanes == launch.output_numel,
+    check(launch.block_x == 256 && launch.shared_bytes != 0 && launch.grid_x == c.blocks,
           std::string(c.name) + " launches one block of 256 threads per tile");
     auto kernel = CudaJitKernel::compile(generated, shared_options(reuse));
     auto reference = CudaJitKernel::compile(scalar, shared_options(reuse));
@@ -984,6 +1040,10 @@ static void shared_tiles(bool reuse) {
     {"transposed left operand, 64x64 tile", {40, 128}, {40, 64}, true, false, 4, 16},
     {"both operands transposed", {37, 64}, {64, 37}, true, true, 4, 16},
     {"permuted right operand of a batch", {4, 256, 64}, {4, 256, 64}, false, true, 4, 16},
+    {"transposed right operand, ragged 64x64 tile", {100, 40}, {70, 40}, false, true, 4, 16},
+    {"transposed left operand, ragged 16x16 tile", {40, 33}, {40, 50}, true, false, 1, 16},
+    {"both operands transposed, ragged 32x32 tile", {37, 65}, {70, 37}, true, true, 2, 16},
+    {"permuted right operand of a ragged batch", {4, 250, 64}, {4, 270, 64}, false, true, 4, 16},
   };
   for (const auto &c : views) {
     const HostTensor a[2] = {random(c.a), random(c.a)}, b[2] = {random(c.b), random(c.b)};
@@ -1360,9 +1420,10 @@ static void automatic_view_tiles(bool reuse) {
       GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
       auto generated = generate(matmul(left ? transpose(x) : x, right ? transpose(y) : y), go);
       const std::string tag = std::string("automatic view tile") + (left ? " lhs" : "") + (right ? " rhs" : "");
-      check(generated.launches.size() == 1 &&
-            generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul &&
-            generated.source.find("(ty ^ tx)") != std::string::npos, tag + " reads in place");
+      // 9 by 9 tiles of 64x64 cover the padded output.
+      check(generated.launches.size() == 1 && tiled_schedule(generated.launches[0].schedule) &&
+            generated.launches[0].grid_x == 81 &&
+            generated.launches[0].read_buffers == std::vector<size_t>{0, 1}, tag + " reads in place");
       auto options = shared_options(reuse);
       auto kernel = CudaJitKernel::compile(std::move(generated), options);
       equal_bits(kernel.run(), expected, tag);
@@ -1391,10 +1452,11 @@ static void automatic_batched_tiles(bool reuse) {
     const std::string tag = "automatic batched tile " + c.name;
     GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
     auto g = generate(c.root, go);
-    // QK^T and PV read permuted views in place and keep the handwritten tile;
-    // the broadcast batch's 128x128 outputs are whole tiles of transformations.
+    // QK^T's 4 matrices of 260x260 pad to 5 by 5 tiles of 64 each; PV's
+    // 260x64 to 17 by 4 of 16; the broadcast batch's 6 of 128x128 are 8 by 8.
+    const uint32_t blocks = c.name == "QK^T" ? 100 : c.name == "PV" ? 272 : 384;
     check(g.launches.size() == 1 && cuda_tile_of(g.plan.stages.at(0)) == c.tile &&
-              block_local(g.launches[0].schedule) == (c.name == "broadcast"),
+              g.launches[0].grid_x == blocks && g.launches[0].block_x == 256,
           tag + " selects its tile without a copy");
     auto context = CudaContext::create();
     CudaJitOptions options; options.context = context; options.reuse_device_buffers = reuse;
@@ -1437,7 +1499,7 @@ static void small_view_tiles(bool reuse) {
       GenerateOptions go{genType::CUDA}; go.schedule = mode;
       auto generated = generate(left ? matmul(transpose(xt), yt) : matmul(x, transpose(y)), go);
       check(generated.launches.size() == (tile ? 1u : 2u) &&
-            (generated.launches.back().schedule.kind == ScheduleKind::CudaMatmul) == tile,
+            tiled_schedule(generated.launches.back().schedule) == tile,
             tag + " copies the transposed operand only in Baseline");
       auto options = shared_options(reuse);
       auto values = CudaJitKernel::compile(std::move(generated), options).run();
@@ -1455,9 +1517,6 @@ static void small_view_tiles(bool reuse) {
 // Explicit in-place plans of the small view cases, tiled whether or not the
 // automatic plan would tile them.
 static void view_tiles(bool reuse, int tile) {
-  const std::set<std::string> transposed{
-      "schedule_view_rhs_transpose", "schedule_view_lhs_transpose", "schedule_view_both_transpose",
-      "schedule_view_batch_permute", "schedule_view_of_matmul", "schedule_view_bias"};
   size_t cases = 0;
   for (const auto &c : schedule_cases()) {
     const auto &name = c.numeric.name;
@@ -1469,62 +1528,67 @@ static void view_tiles(bool reuse, int tile) {
         plan_stages(graph.lower(c.numeric.build(inputs)), genType::C, ScheduleMode::Baseline));
     size_t tiles = 0;
     for (auto &stage : plan.stages)
-      if (stage.compute && stage.compute->op == Op::MATMUL &&
-          stage.compute->src[0]->shape.size() >= 2 && stage.compute->src[1]->shape.size() >= 2) {
-        stage.schedule = {ScheduleKind::CudaMatmul, tile, tile, 16};
+      if (test_tile_legal(stage)) {
+        stage.schedule = shared_tile(stage, tile / 16);
         ++tiles;
       }
     check(tiles == c.tiled_stages, name + " view tile count");
     GenerateOptions go{genType::CUDA}; go.kernel_name = name;
     auto generated = kernel_detail::render_plan(std::move(plan), go);
-    check((generated.source.find("(ty ^ tx)") != std::string::npos) == transposed.count(name) > 0,
-          name + " transposed tile load");
     auto options = shared_options(reuse);
     auto kernel = CudaJitKernel::compile(std::move(generated), options);
     exercise_inputs(kernel, c.numeric, inputs, equal_bits, check);
   }
   check(cases == 10, "every view schedule case tiled");
 }
-static bool swap_arguments(std::string &source, const std::string &function) {
-  const auto open = source.find(function + "(");
-  if (open == std::string::npos) return false;
-  const auto first = open + function.size() + 1, comma = source.find(", ", first),
-             close = source.find(')', comma);
-  if (comma == std::string::npos || close == std::string::npos) return false;
-  const auto lhs = source.substr(first, comma - first), rhs = source.substr(comma + 2, close - comma - 2);
-  source.replace(first, close - first, rhs + ", " + lhs);
-  return true;
-}
 static void tile_negative_controls() {
   struct Mutant {
     const char *name;
     std::function<bool(std::string &)> mutate;
   };
-  auto replace = [](std::string before, std::string after) {
+  // Every match of a regular expression, rewritten; false without a match.
+  auto rewrite = [](std::string pattern, std::string format) {
     return [=](std::string &source) {
-      const auto pos = source.find(before);
-      if (pos == std::string::npos) return false;
-      source.replace(pos, before.size(), after);
+      const std::regex expression(pattern);
+      if (!std::regex_search(source, expression)) return false;
+      source = std::regex_replace(source, expression, format);
       return true;
     };
   };
-  // The first five mutate the K loop; the rest mutate a store step of the
-  // fused epilogue, which must run in the tile rather than in a separate stage.
+  // Every occurrence of `before` after the last barrier, where a thread
+  // finishes its outputs: the fused epilogue.
+  auto in_epilogue = [](std::string before, std::string after) {
+    return [=](std::string &source) {
+      auto pos = source.rfind("__syncthreads();");
+      if (pos == std::string::npos) return false;
+      bool found = false;
+      while ((pos = source.find(before, pos)) != std::string::npos) {
+        source.replace(pos, before.size(), after);
+        pos += after.size();
+        found = true;
+      }
+      return found;
+    };
+  };
+  // A step of a lane: its product, the accumulator's value and their sum.
+  const std::string product = R"(float (v\d+) = __fmul_rn\((v\d+), (v\d+)\);(\s+float (v\d+) = v\d+;\s+float v\d+ = ))";
+  // The loop over a chunk's steps.
+  const std::string steps = R"(#pragma unroll 16(\s+)for \(int (i\d+) = 0; \2 < (\d+); \2\+\+\))";
+  // The first four mutate the K loop; the rest mutate the fused epilogue,
+  // which must run in the tile rather than in a separate stage.
   const Mutant mutants[] = {
-    {"schedule_no_fma", replace("acc[i][j] = __fadd_rn(acc[i][j], __fmul_rn(a[i], b[j]));",
-                                "acc[i][j] = __fmaf_rn(a[i], b[j], acc[i][j]);")},
-    {"schedule_cancellation", replace("for (int p = 0; p < valid; p++)",
-                                      "for (int p = valid - 1; p >= 0; p--)")},
-    {"schedule_tile_17", replace("p < valid;", "p < valid - 1;")},
-    {"schedule_subnormal", replace("__fmul_rn(a[i], b[j])", "test_ftz(__fmul_rn(a[i], b[j]))")},
-    {"schedule_bias_1_right", replace("= __fadd_rn(acc[i][j], v", "= __fsub_rn(acc[i][j], v")},
-    {"schedule_signed_zero", replace("__fmul_rn(acc[i][j], __uint_as_float(0x80000000u))",
-                                     "__fmul_rn(acc[i][j], __uint_as_float(0u))")},
-    {"schedule_relu_signed_zero", replace(" > __uint_as_float(0x00000000u) || ",
-                                          " >= __uint_as_float(0x00000000u) || ")},
-    {"schedule_epilogue_order", [](std::string &source) { return swap_arguments(source, "__fsub_rn"); }},
-    {"schedule_leaky_relu", replace("? __uint_as_float(0x3f800000u) : __uint_as_float(0x3e000000u)",
-                                    "? __uint_as_float(0x3e000000u) : __uint_as_float(0x3f800000u)")},
+    {"schedule_no_fma", rewrite(product + R"(__fadd_rn\(\5, \1\);)",
+                                "float $1 = __fmul_rn($2, $3);$4__fmaf_rn($2, $3, $5);")},
+    {"schedule_cancellation", rewrite(steps, "#pragma unroll 16$1for (int $2 = $3 - 1; $2 >= 0; $2--)")},
+    {"schedule_tile_17", rewrite(steps, "#pragma unroll 16$1for (int $2 = 0; $2 < $3 - 1; $2++)")},
+    {"schedule_subnormal", rewrite(product, "float $1 = test_ftz(__fmul_rn($2, $3));$4")},
+    {"schedule_bias_1_right", in_epilogue("__fadd_rn(", "__fsub_rn(")},
+    {"schedule_signed_zero", in_epilogue("__uint_as_float(0x80000000u)", "__uint_as_float(0x00000000u)")},
+    {"schedule_relu_signed_zero", in_epilogue(" > __uint_as_float(0x00000000u) || ",
+                                              " >= __uint_as_float(0x00000000u) || ")},
+    {"schedule_epilogue_order", rewrite(R"(__fsub_rn\(([^(),]+), ([^(),]+)\))", "__fsub_rn($2, $1)")},
+    {"schedule_leaky_relu", in_epilogue("? __uint_as_float(0x3f800000u) : __uint_as_float(0x3e000000u)",
+                                        "? __uint_as_float(0x3e000000u) : __uint_as_float(0x3f800000u)")},
   };
   for (int tile : {16, 64}) for (const auto &mutation : mutants) {
     bool found = false;
@@ -1667,7 +1731,7 @@ static void tiled_epilogue_oracle(bool reuse) {
         GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
         auto generated = force_test_tiles(generate(output, go), tile);
         check(generated.launches.size() == 1 &&
-              generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul, tag + " one tiled launch");
+              tiled_schedule(generated.launches[0].schedule), tag + " one tiled launch");
         auto kernel = CudaJitKernel::compile(std::move(generated), options);
         equal_bits(run_poisoned(kernel, tag), expected, tag);
         ++runs;
@@ -1681,19 +1745,17 @@ static void tiled_metadata() {
   auto b = std::make_shared<Tensor>(std::vector<int>{17, 17}, std::vector<float>(17 * 17, 2.0f));
   GenerateOptions options{genType::CUDA}; options.schedule = ScheduleMode::Default;
   auto generated = force_test_tiles(generate(matmul(a, b) + tensor(0.5f), options));
-  check(generated.launches.size() == 1 && generated.launches[0].schedule.kind == ScheduleKind::CudaMatmul,
+  check(generated.launches.size() == 1 && tiled_schedule(generated.launches[0].schedule),
         "tiled metadata fixture");
   using Mutation = std::function<void(GeneratedKernel &)>;
   std::vector<std::pair<std::string, Mutation>> mutations = {
     {"unknown launch schedule", [](auto &g) { g.launches[0].schedule.kind = static_cast<ScheduleKind>(99); }},
-    {"invalid launch tile", [](auto &g) { g.launches[0].schedule.tile_k = 8; }},
+    {"launch output block", [](auto &g) { g.launches[0].schedule.output_block = 8; }},
     {"launch plan mismatch", [](auto &g) { g.launches[0].schedule = {}; }},
     {"shared memory bytes", [](auto &g) { ++g.launches[0].shared_bytes; }},
     {"missing shared memory", [](auto &g) { g.launches[0].shared_bytes = 0; }},
     {"tiled grid", [](auto &g) { ++g.launches[0].grid_x; }},
     {"tiled block", [](auto &g) { g.launches[0].block_x = 128; }},
-    {"forged lhs", [](auto &g) { g.launches[0].lhs_buffer = g.launches[0].rhs_buffer; }},
-    {"forged rhs", [](auto &g) { g.launches[0].rhs_buffer = g.launches[0].destination_buffer; }},
     {"tiled missing read", [](auto &g) { g.launches[0].read_buffers.pop_back(); }},
     {"tiled unsorted reads", [](auto &g) { std::reverse(g.launches[0].read_buffers.begin(), g.launches[0].read_buffers.end()); }},
     {"tiled output capacity", [](auto &g) { ++g.bindings.back().numel; }},

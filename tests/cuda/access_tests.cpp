@@ -211,8 +211,7 @@ static void verification() {
       {"a block more", [](auto &g) { ++g.launches[0].grid_x; }},
       {"shared bytes off a float", [](auto &g) { g.launches[0].shared_bytes += 2; }},
       {"shared bytes above 48 KiB", [](auto &g) { g.launches[0].shared_bytes = 64 * 1024; }},
-      {"an operand buffer", [](auto &g) { g.launches[0].lhs_buffer = 1; }},
-      {"a tile field", [](auto &g) { g.launches[0].schedule.tile_k = g.plan.stages[0].schedule.tile_k = 16; }},
+      {"a block field", [](auto &g) { g.launches[0].schedule.output_block = g.plan.stages[0].schedule.output_block = 16; }},
     };
     for (const auto &[name, mutate] : tampers) {
       auto bad = tile; mutate(bad);
@@ -242,14 +241,8 @@ static void verification() {
     {"output_numel", [](auto &k) { ++k.launches[0].output_numel; }},
     {"destination_buffer", [](auto &k) { k.launches[0].destination_buffer = 0; }},
     {"read_buffers", [](auto &k) { k.launches[0].read_buffers.clear(); }},
-    {"lhs_buffer", [](auto &k) { k.launches[0].lhs_buffer = 1; }},
-    {"rhs_buffer", [](auto &k) { k.launches[0].rhs_buffer = 1; }},
-    {"lhs_shape", [](auto &k) { k.launches[0].lhs_shape = {37}; }},
     {"shared_bytes", [](auto &k) { ++k.launches[0].shared_bytes; }},
     {"schedule kind", [](auto &k) { k.launches[0].schedule.kind = ScheduleKind::CpuScatter; }},
-    {"tile_m", [](auto &k) { k.launches[0].schedule.tile_m = 16; }},
-    {"tile_n", [](auto &k) { k.launches[0].schedule.tile_n = 16; }},
-    {"tile_k", [](auto &k) { k.launches[0].schedule.tile_k = 16; }},
     {"output_block", [](auto &k) { k.launches[0].schedule.output_block = 32; }},
     {"reduction_chunk", [](auto &k) { k.launches[0].schedule.reduction_chunk = 32; }},
     {"missing launch", [](auto &k) { k.launches.pop_back(); }},
@@ -338,24 +331,34 @@ static void verification() {
   }
   auto a = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,1));
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));
+  // A 16x16 tile of a 17x17 output: 2 by 2 blocks of its rows and columns padded to 32.
   auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));
-  check(prepare_cuda_access(tile,true)->verified_access(), "verified tiled source");
-  {
-    auto bad = tile; std::swap(bad.launches[0].lhs_buffer,bad.launches[0].rhs_buffer);
-    rejects([&] { prepare_cuda_access(bad,true); },"same-shape tiled operand identities");
-  }
-  for (int mutation = 0; mutation < 6; ++mutation) {
+  check(tile.launches.size() == 1 && tile.launches[0].grid_x == 4 && tile.launches[0].block_x == 256 &&
+        tile.launches[0].shared_bytes == 2048 && tile.launches[0].output_numel == 289 &&
+        prepare_cuda_access(tile,true)->verified_access(), "verified padded tile source");
+  for (int mutation = 0; mutation < 5; ++mutation) {
     auto bad = tile;
-    if (mutation == 0) bad.launches[0].schedule.tile_m = 8;
-    if (mutation == 1) bad.launches[0].schedule.tile_n = 8;
-    if (mutation == 2) bad.launches[0].schedule.tile_k = 8;
-    if (mutation == 3) bad.launches[0].lhs_buffer = bad.launches[0].rhs_buffer;
-    if (mutation == 4) bad.launches[0].rhs_buffer = bad.launches[0].lhs_buffer;
-    if (mutation == 5) ++bad.launches[0].shared_bytes;
+    if (mutation == 0) bad.launches[0].grid_x = 2;
+    if (mutation == 1) bad.launches[0].grid_x = 5;
+    if (mutation == 2) bad.launches[0].block_x = 289;
+    if (mutation == 3) ++bad.launches[0].shared_bytes;
+    if (mutation == 4) bad.plan = {};
     rejects([&] { prepare_cuda_access(bad,true); },"tiled launch agreement " + std::to_string(mutation));
   }
-  tile.plan = {};
-  check(!prepare_cuda_access(tile,true)->verified_access(), "planless tiled compatibility");
+  {
+    // Padded lanes without blocks: 5 rows by 2 groups of 4 lanes, one block.
+    GenerateOptions o{genType::CUDA}; o.schedule = ScheduleMode::Baseline;
+    auto lanes = generate(matmul(tensor({5,7},std::vector<float>(35,1.0f)),tensor({7,6},std::vector<float>(42,1.0f))),o);
+    lanes.plan.stages.at(0).schedule.transforms = {{TransformKind::Split,0,6},{TransformKind::Pad,1,4},
+                                                   {TransformKind::Unroll,1,4}};
+    render_test_plan(lanes);
+    check(lanes.launches.at(0).grid_x == 1 && lanes.launches[0].block_x == 256 &&
+          prepare_cuda_access(lanes,true)->verified_access(), "a padded launch without blocks");
+    auto more = lanes; more.launches[0].grid_x = 2;
+    rejects([&] { prepare_cuda_access(more,true); }, "a padded launch with a block too many");
+    auto planless = lanes; planless.plan = {};
+    rejects([&] { prepare_cuda_access(planless,true); }, "a padded launch without its plan");
+  }
 
   auto table = std::make_shared<Tensor>(std::vector<int>{300,8},std::vector<float>(2400,1));
   auto ids = std::make_shared<Tensor>(std::vector<int>{7},std::vector<float>{0,299,5,5,-1,2.5f,1});
@@ -403,22 +406,16 @@ static void verification() {
   auto y = std::make_shared<Tensor>(std::vector<int>{517,500},std::vector<float>(517*500,2));
   GenerateOptions tiled_default{genType::CUDA}; tiled_default.schedule = ScheduleMode::Default;
   auto view = generate(matmul(transpose(x),transpose(y)),tiled_default);
-  check(view.launches.size() == 1 && view.launches[0].lhs_shape == std::vector<int>{520,500} &&
-        view.launches[0].rhs_shape == std::vector<int>{500,517}, "tiled view declares operand shapes");
+  // 9 by 9 tiles of 64x64 cover its 520x517 output.
+  check(view.launches.size() == 1 && tiled_schedule(view.launches[0].schedule) && view.launches[0].grid_x == 81 &&
+        view.launches[0].read_buffers == std::vector<size_t>{0,1}, "tiled view reads its operands in place");
   check(prepare_cuda_access(view,true)->verified_access(), "verified tiled view");
-  for (bool planless : {false,true}) {
-    auto run = view;
-    if (planless) run.plan = {};
-    if (planless)
-      check(!prepare_cuda_access(run,true)->verified_access(), "planless tiled view compatibility");
-    for (int mutation = 0; mutation < 3; ++mutation) {
-      auto bad = run;
-      if (mutation == 0) bad.launches[0].lhs_shape = {520,499};
-      if (mutation == 1) bad.launches[0].rhs_shape = {517,500};
-      if (mutation == 2) bad.launches[0].lhs_shape.clear();
-      rejects([&] { prepare_cuda_access(bad,true); },
-              std::string(planless ? "planless" : "planned") + " tiled view shape " + std::to_string(mutation));
-    }
+  for (int mutation = 0; mutation < 3; ++mutation) {
+    auto bad = view;
+    if (mutation == 0) bad.launches[0].grid_x = 64;
+    if (mutation == 1) bad.launches[0].read_buffers = {0};
+    if (mutation == 2) bad.plan = {};
+    rejects([&] { prepare_cuda_access(bad,true); }, "tiled view launch " + std::to_string(mutation));
   }
 
   auto slots = shared->allocation().binding_slots;

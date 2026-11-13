@@ -105,13 +105,8 @@ struct Inputs {
 static std::vector<float> download(const CudaDeviceBuffer &b) {
   std::vector<float> v(b.numel()); b.download(v); return v;
 }
-static bool same_schedule(const StageSchedule &a, const StageSchedule &b) {
-  return a.kind == b.kind && a.tile_m == b.tile_m && a.tile_n == b.tile_n &&
-         a.tile_k == b.tile_k && a.output_block == b.output_block &&
-         a.reduction_chunk == b.reduction_chunk;
-}
 static bool tiled(const GeneratedKernel &g) {
-  for (const auto &l : g.launches) if (l.schedule.kind == ScheduleKind::CudaMatmul) return true;
+  for (const auto &l : g.launches) if (tiled_schedule(l.schedule)) return true;
   return false;
 }
 static void no_trials(const TuneCounters &c, const std::string &name, bool publication = false) {
@@ -368,10 +363,10 @@ static Fixture mixed(int tag) {
   // of the scalar path. Start from Baseline so row epilogues remain separate.
   Fixture f(std::move(c), ScheduleMode::Baseline); size_t mm = 0;
   for (auto &s : f.generated.plan.stages) {
-    if (s.compute && s.compute->op == Op::MATMUL && ++mm == 2) s.schedule = {ScheduleKind::CudaMatmul,16,16,16};
+    if (s.compute && s.compute->op == Op::MATMUL && ++mm == 2) s.schedule = shared_tile(s, 1);
     if (s.compute && s.compute->op == Op::REDUCE) {
       if (s.compute->reduction.kind == ReduceKind::Sum) s.schedule = cuda_reduction_schedule();
-      else s.schedule = {ScheduleKind::Scalar,0,0,0,0,0,{{TransformKind::Local,0,3}}};
+      else s.schedule = {ScheduleKind::Scalar,0,0,{{TransformKind::Local,0,3}}};
     }
   }
   check(mm == 2,"mixed fallback has two matmuls"); render_test_plan(f.generated); return f;
@@ -388,16 +383,22 @@ static void mixed_fallback() {
         check(k.tuning().state == CudaTuneState::Fallback && !tune.counters().publications &&
               tune.counters().forced_mismatches == 1,"mixed mismatch preserves original fallback");
         for (size_t i = 0; i < f.generated.launches.size(); ++i)
-          check(same_schedule(k.generated().launches[i].schedule,f.generated.launches[i].schedule),"mixed original tuples preserved");
+          check(k.generated().launches[i].schedule == f.generated.launches[i].schedule,"mixed original tuples preserved");
       } else {
         complete(k,tune.counters(),false,"mixed complete");
         check(tune.counters().candidate_compiles == 2 && tune.counters().peak_modules == 3,
               "mixed fallback needs exactly two extra compiles and three live modules");
       }
-      for (size_t i = 0; i < f.generated.launches.size(); ++i)
-        if (f.generated.launches[i].schedule.kind == ScheduleKind::CudaReduction ||
-            block_local(f.generated.launches[i].schedule))
-          check(same_schedule(k.generated().launches[i].schedule,f.generated.launches[i].schedule),"fixed reductions preserved");
+      // The tuner replaces only matmul schedules.
+      for (size_t i = 0; i < f.generated.launches.size(); ++i) {
+        const auto &launch = f.generated.launches[i];
+        const auto &stages = f.generated.plan.stages;
+        const auto stage = std::find_if(stages.begin(), stages.end(), [&](const StagePlan &s) {
+          return s.destination_buffer == launch.destination_buffer;
+        });
+        if (stage != stages.end() && stage->compute && stage->compute->op == Op::REDUCE)
+          check(k.generated().launches[i].schedule == launch.schedule,"fixed reductions preserved");
+      }
       terminal(k,tune,f.expected(),"mixed"); caller.preserved("mixed");
     }
     no_leaks(tune.counters(),d.counters(),"mixed"); caller.preserved("mixed destruction");

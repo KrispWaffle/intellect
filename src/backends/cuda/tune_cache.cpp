@@ -19,16 +19,10 @@ uint64_t key_hash(const CudaSemanticKey &key) {
   return h;
 }
 bool valid_decision(const CudaTuneDecision &d) {
-  const auto &s = d.eligible_schedule;
-  bool scalar = d.candidate == CudaTuneCandidate::Scalar;
-  if (!scalar && d.candidate != CudaTuneCandidate::Tile16) return false;
+  if (d.candidate != CudaTuneCandidate::Scalar && d.candidate != CudaTuneCandidate::Tile16) return false;
   return d.numerical_version == cuda_key_numerical_version &&
       std::isfinite(d.scalar_ms) && d.scalar_ms >= 0 &&
-      std::isfinite(d.tile16_ms) && d.tile16_ms >= 0 &&
-      s.kind == (scalar ? ScheduleKind::Scalar : ScheduleKind::CudaMatmul) &&
-      s.tile_m == (scalar ? 0 : 16) && s.tile_n == (scalar ? 0 : 16) &&
-      s.tile_k == (scalar ? 0 : 16) && !s.output_block && !s.reduction_chunk &&
-      s.transforms.empty();
+      std::isfinite(d.tile16_ms) && d.tile16_ms >= 0;
 }
 }
 struct CudaTuneLease::Impl {

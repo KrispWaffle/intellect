@@ -206,11 +206,11 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
   for (auto &p : s.generated.plan.stages) {
     if (p.compute && p.compute != p.value) ++fused;
     if (policy == "tile16" && p.compute && p.compute->op == Op::MATMUL) {
-      p.schedule = {ScheduleKind::CudaMatmul, 16, 16, 16};
+      p.schedule = shared_tile(p, 1);
       p.reason = "explicit strict tile16; fused matmul epilogue";
       ++tiled;
     } else if (policy == "staged32" && p.compute && p.compute->op == Op::REDUCE) {
-      p.schedule = {ScheduleKind::CudaReduction, 0, 0, 0, 32, 32};
+      p.schedule = {ScheduleKind::CudaReduction, 32, 32};
       p.reason = "explicit strict staged suffix reduction";
       ++reduced;
     } else {
@@ -233,9 +233,7 @@ Stage stage(const NumericCase &c, const std::string &policy, const std::string &
     const auto &launch = s.generated.launches.at(next++);
     const auto &a = p.schedule, &b = launch.schedule;
     if (p.destination_buffer != launch.destination_buffer || p.read_buffers != launch.read_buffers ||
-        a.kind != b.kind || a.tile_m != b.tile_m || a.tile_n != b.tile_n ||
-        a.tile_k != b.tile_k || a.output_block != b.output_block ||
-        a.reduction_chunk != b.reduction_chunk)
+        a != b)
       throw std::runtime_error(name + ": launch schedule differs from plan");
   }
   if (next != s.generated.launches.size()) throw std::runtime_error(name + ": extra launch");
@@ -582,8 +580,7 @@ int main(int argc, char **argv) {
           }
           for (const auto &l : p.generated.launches)
             plan << l.entry_name << " grid=" << l.grid_x << " block=" << l.block_x
-                 << " shared=" << l.shared_bytes << " schedule=" << schedule_name(l.schedule.kind)
-                 << " tile=" << l.schedule.tile_m << ',' << l.schedule.tile_n << ',' << l.schedule.tile_k
+                 << " shared=" << l.shared_bytes << " schedule=" << schedule_text(l.schedule)
                  << " output_block=" << l.schedule.output_block
                  << " reduction_chunk=" << l.schedule.reduction_chunk << '\n';
           for (const auto &life : lifetimes(p.generated))
