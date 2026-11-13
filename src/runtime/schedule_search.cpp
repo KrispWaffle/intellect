@@ -2,6 +2,7 @@
 #include "runtime/schedule_search_internal.hpp"
 #include "cli/source_capture.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "compiler/moves.hpp"
 #include "runtime/jit_internal.hpp"
 #include "runtime/module_cache.hpp"
 #include "support/cache_directory.hpp"
@@ -9,10 +10,13 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <numeric>
+#include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -27,6 +31,7 @@
 
 namespace fs = std::filesystem;
 using Clock = std::chrono::steady_clock;
+using schedule_search_detail::search_rounds;
 
 namespace {
 [[noreturn]] void reject(const std::string &message) {
@@ -41,8 +46,7 @@ std::string encode(const StageSchedule &s) {
   return out.str();
 }
 
-// One line per stage: the plan's identity among plans of one kernel, and its
-// cache record.
+// One line per stage: the plan's identity among plans of one kernel.
 std::string encode(const KernelPlan &plan) {
   std::string text;
   for (const auto &stage : plan.stages)
@@ -50,22 +54,124 @@ std::string encode(const KernelPlan &plan) {
   return text;
 }
 
-// The plan a cache record selects, or nullopt unless every line is a
-// candidate of its stage with the lines before it applied. A record therefore
-// cannot select a schedule the search would not have measured.
+// A cache record: this line, then encode(plan). A record without the line was
+// written by a search over another set of schedules.
+constexpr std::string_view record_format = "intellect-schedule-moves-1\n";
+
+// The schedule a record's line names, or nullopt unless encode() of a
+// schedule gives exactly that line.
+std::optional<StageSchedule> parse(const std::string &line) {
+  std::istringstream fields(line);
+  std::string kind, transforms;
+  StageSchedule schedule;
+  if (!(fields >> kind >> schedule.reduction_chunk))
+    return std::nullopt;
+  fields >> transforms;
+  bool known = false;
+  for (auto k : {ScheduleKind::Scalar, ScheduleKind::CudaTreeRow, ScheduleKind::CpuScatter,
+                 ScheduleKind::CudaScatter})
+    if (schedule_name(k) == kind) {
+      schedule.kind = k;
+      known = true;
+    }
+  for (size_t at = 0; known && at < transforms.size();) {
+    const size_t end = std::min(transforms.find('+', at), transforms.size());
+    const std::string piece = transforms.substr(at, end - at);
+    // "name(axis,amount)", accepted only as transforms_text writes it.
+    Transform t{};
+    const size_t open = piece.find('('), comma = piece.find(',');
+    const char *last = piece.data() + piece.size();
+    known = open != std::string::npos && comma != std::string::npos && comma > open &&
+            std::from_chars(piece.data() + open + 1, piece.data() + comma, t.axis).ec == std::errc() &&
+            std::from_chars(piece.data() + comma + 1, last, t.amount).ec == std::errc();
+    if (known) {
+      known = false;
+      for (auto k : {TransformKind::Split, TransformKind::Unroll, TransformKind::Group,
+                     TransformKind::Local, TransformKind::Share, TransformKind::Pad}) {
+        t.kind = k;
+        if (transforms_text({t}) == piece) {
+          known = true;
+          break;
+        }
+      }
+    }
+    schedule.transforms.push_back(t);
+    at = end + 1;
+  }
+  if (!known || encode(schedule) != line)
+    return std::nullopt;
+  return schedule;
+}
+
+// The transformations a and b start with in common.
+size_t shared_prefix(const StageSchedule &a, const StageSchedule &b) {
+  const auto ends = std::mismatch(a.transforms.begin(), a.transforms.end(), b.transforms.begin(),
+                                  b.transforms.end());
+  return static_cast<size_t>(ends.first - a.transforms.begin());
+}
+
+// Whether at most `steps` moves lead from the schedule plan gives `stage` to
+// target. Only moves toward the target are followed: one that agrees with it
+// further than the schedule it leaves, or, from a schedule the target does
+// not start with, a move back. Any other move would have to be undone.
+bool reaches(KernelPlan &plan, size_t stage, const StageSchedule &target, Backend backend,
+             SumOrder sums, int steps) {
+  const StageSchedule own = plan.stages[stage].schedule;
+  if (own == target)
+    return true;
+  if (steps == 0)
+    return false;
+  const size_t agreed = shared_prefix(own, target);
+  const auto toward = [&](const StageSchedule &move) {
+    return move == target || shared_prefix(move, target) > agreed ||
+           (agreed < own.transforms.size() && move.transforms.size() < own.transforms.size());
+  };
+  for (auto &move : schedule_moves(plan, stage, backend, sums, toward)) {
+    plan.stages[stage].schedule = std::move(move);
+    const bool found = reaches(plan, stage, target, backend, sums, steps - 1);
+    plan.stages[stage].schedule = own;
+    if (found)
+      return true;
+  }
+  return false;
+}
+
+// Under the strict sum order a stage whose schedule reorders a sum keeps it:
+// schedule_moves gives it no move, and neither the search nor a record may
+// start it over from the schedule without transformations, whose sums have
+// other bits. Only a plan edited by hand is in that state.
+bool frozen(const StagePlan &stage, SumOrder sums) {
+  return sums == SumOrder::Strict && reassociates(stage);
+}
+
+// The plan a cache record selects, or nullopt unless the search could have
+// measured it: each line names the stage's requested schedule or one that
+// search_rounds moves reach from it, or from the schedule without
+// transformations, where the first round also starts (see beam_search). The
+// moves are schedule_moves' under the kernel's sum order, so a record selects
+// nothing validate_plan rejects, no schedule built from another vocabulary,
+// and no reordered sum for a kernel that keeps its bits.
 std::optional<KernelPlan> decode(const std::string &record, KernelPlan plan, Backend backend,
                                  SumOrder sums) {
-  std::istringstream lines(record);
+  if (record.compare(0, record_format.size(), record_format) != 0)
+    return std::nullopt;
+  std::istringstream lines(record.substr(record_format.size()));
   std::string line;
   for (size_t stage = 0; stage < plan.stages.size(); ++stage) {
     if (!std::getline(lines, line))
       return std::nullopt;
-    if (line == encode(plan.stages[stage].schedule))
+    const StageSchedule requested = plan.stages[stage].schedule;
+    if (line == encode(requested))
       continue;
-    const auto candidates = schedule_candidates(plan, stage, backend, sums);
-    const auto selected = std::find_if(candidates.begin(), candidates.end(),
-                                       [&](const StageSchedule &s) { return encode(s) == line; });
-    if (selected == candidates.end())
+    const auto selected = parse(line);
+    if (!selected)
+      return std::nullopt;
+    bool reached = reaches(plan, stage, *selected, backend, sums, search_rounds);
+    if (!reached && !requested.transforms.empty() && !frozen(plan.stages[stage], sums)) {
+      plan.stages[stage].schedule = {};
+      reached = reaches(plan, stage, *selected, backend, sums, search_rounds);
+    }
+    if (!reached)
       return std::nullopt;
     plan.stages[stage].schedule = *selected;
     plan.stages[stage].reason = "schedule search";
@@ -133,7 +239,7 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
       digest.update(std::to_string(s.size()) + ":");
       digest.update(s);
     };
-    text("intellect-schedule-search-1");
+    text("intellect-schedule-search-2");
     text(INTELLECT_VERSION);
     text(std::to_string(static_cast<int>(requested.backend)));
     // The sum order decides which plans the search may select.
@@ -192,12 +298,29 @@ bool same_value(float a, float b) {
          (std::isnan(a) && std::isnan(b));
 }
 
-// 0 when plan adds every sum in the order requested does. Else 2 n u, for
-// the most terms n that a stage adds in another order (see reordered_terms).
-double reorder_tolerance(const KernelPlan &requested, const KernelPlan &plan) {
+// Whether two schedules of one stage add its sums in one order: the order
+// follows from the Group amounts, and in a row group from the threads of a
+// block. Lanes, blocks, pads and shared chunks leave it alone.
+bool same_sum_order(const StageSchedule &a, const StageSchedule &b) {
+  auto groups = [](const StageSchedule &s) {
+    std::vector<int> amounts;
+    for (const Transform &t : s.transforms)
+      if (t.kind == TransformKind::Group)
+        amounts.push_back(t.amount);
+    return amounts;
+  };
+  return a.kind == b.kind && a.reduction_chunk == b.reduction_chunk && groups(a) == groups(b);
+}
+
+// 0 when plan adds every sum in the order requested does, and always under
+// the strict sum order. Else 2 n u, for the most terms n that a stage adds in
+// another order (see reordered_terms).
+double reorder_tolerance(const KernelPlan &requested, const KernelPlan &plan, SumOrder sums) {
+  if (sums == SumOrder::Strict)
+    return 0;
   std::uint64_t terms = 0;
   for (size_t i = 0; i < plan.stages.size(); ++i)
-    if (!(requested.stages[i].schedule == plan.stages[i].schedule))
+    if (!same_sum_order(requested.stages[i].schedule, plan.stages[i].schedule))
       terms = std::max({terms, reordered_terms(requested, i), reordered_terms(plan, i)});
   return 2.0 * double(terms) * 0x1p-24;
 }
@@ -210,7 +333,7 @@ double median(std::vector<double> samples) {
 // Two values no run leaves in place by chance: an element a kernel does not
 // write differs between a run into each, so it cannot match one reference.
 constexpr std::uint32_t poison[] = {0xdeadbeefu, 0x5eedf00du};
-// A timed sample repeats the fastest plan's run until it lasts about this long.
+// A timed sample repeats a plan's run until it lasts about this long.
 constexpr double sample_ms = 2;
 constexpr size_t max_repetitions = 10000;
 constexpr int rounds = 3;
@@ -231,32 +354,22 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
   });
   Selection result{requested};
   std::vector<KernelPlan> kept{requested};
-  for (size_t stage : order) {
-    if (expired()) {
-      result.complete = false;
-      break;
-    }
+  // Every plan a batch held. One that was dropped lost to the plans kept
+  // then, so it is not measured again.
+  std::set<std::string> tried{encode(requested)};
+  // Measures the requested plan, the kept plans and `moved` together and
+  // keeps the `beam` fastest. False when the budget ran out: the batch is
+  // dropped and the selection so far stands.
+  auto keep_fastest = [&](std::span<KernelPlan> moved) {
     std::vector<KernelPlan> batch{requested};
-    bool expanded = false;
     for (const auto &plan : kept)
-      for (const auto &schedule : schedule_candidates(plan, stage, backend, sums)) {
-        KernelPlan next = plan;
-        if (!(schedule == plan.stages[stage].schedule)) {
-          next.stages[stage].schedule = schedule;
-          next.stages[stage].reason = "schedule search";
-          expanded = true;
-        }
-        if (std::none_of(batch.begin(), batch.end(),
-                         [&](const KernelPlan &seen) { return same_schedules(seen, next); }))
-          batch.push_back(std::move(next));
-      }
-    if (!expanded)
-      continue;
-    const auto times = measure(batch);
-    if (times.empty()) {
-      result.complete = false;
-      break;
-    }
+      if (!same_schedules(plan, requested))
+        batch.push_back(plan);
+    for (auto &plan : moved)
+      batch.push_back(std::move(plan));
+    const auto times = expired() ? std::vector<std::optional<double>>{} : measure(batch);
+    if (times.empty())
+      return false;
     if (times.size() != batch.size() || !times[0])
       throw std::logic_error("schedule search: the requested plan was not measured");
     std::vector<size_t> ranked;
@@ -272,6 +385,58 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
     kept.clear();
     for (size_t i : ranked)
       kept.push_back(std::move(batch[i]));
+    return true;
+  };
+  // One round: each stage in turn moves every kept plan one step. False when
+  // the budget ran out.
+  auto run_round = [&](bool first, bool &measured) {
+    for (size_t stage : order) {
+      std::vector<KernelPlan> moved;
+      auto expand = [&](const KernelPlan &from) {
+        for (auto &schedule : schedule_moves(from, stage, backend, sums)) {
+          KernelPlan plan = from;
+          const StagePlan &asked = requested.stages[stage];
+          plan.stages[stage].reason = schedule == asked.schedule ? asked.reason : "schedule search";
+          plan.stages[stage].schedule = std::move(schedule);
+          if (tried.insert(encode(plan)).second)
+            moved.push_back(std::move(plan));
+        }
+      };
+      for (const auto &plan : kept) {
+        expand(plan);
+        // The first round also starts the stage without transformations,
+        // where the seeds are: a requested recipe is one of them or near one,
+        // and the scalar stage between two recipes is rarely fast enough to
+        // be kept until the next round.
+        if (first && !plan.stages[stage].schedule.transforms.empty() &&
+            !frozen(plan.stages[stage], sums)) {
+          KernelPlan scratch = plan;
+          scratch.stages[stage].schedule = {};
+          expand(scratch);
+        }
+      }
+      // In batches, so that a budget that runs out among a stage's moves
+      // keeps what the batches before found.
+      for (size_t at = 0; at < moved.size(); at += batch_moves) {
+        if (!keep_fastest(std::span(moved).subspan(at, std::min(batch_moves, moved.size() - at))))
+          return false;
+        measured = true;
+      }
+    }
+    return true;
+  };
+  // The requested plan's time over the fastest plan's, after the last round.
+  double gain = 1;
+  for (int round = 0; round < search_rounds; ++round) {
+    bool measured = false;
+    result.complete = run_round(round == 0, measured);
+    result.rounds += measured;
+    if (!result.complete || !measured)
+      break;
+    const double now = result.requested_ms / result.selected_ms;
+    if (now < gain * 1.02)
+      break;
+    gain = now;
   }
   if (result.selected_ms > result.requested_ms * 0.98) {
     result.plan = requested;
@@ -353,10 +518,10 @@ struct Bench::Impl {
     prepared = true;
   }
 
-  // Whether a candidate's element agrees with the reference: in every bit, or,
+  // Whether a plan's element agrees with the reference: in every bit, or,
   // for a plan that reorders a sum, within tolerance of the larger of the
   // reference element and the output's largest magnitude. A sum whose terms
-  // cancel can round further apart than that; such a candidate is rejected.
+  // cancel can round further apart than that; such a plan is rejected.
   bool agrees(float value, float want, double tolerance) const {
     if (same_value(value, want))
       return true;
@@ -369,7 +534,8 @@ struct Bench::Impl {
                                 const std::function<GeneratedKernel(KernelPlan)> &render) {
     try {
       Kernel kernel = Kernel::compile(render(plan), options);
-      const double tolerance = reorder_tolerance(requested.plan, plan);
+      const double tolerance = reorder_tolerance(
+          requested.plan, plan, sum_order(requested.schedule, requested.backend));
       std::vector<float> first;
       for (std::uint32_t fill : poison) {
         run_poisoned(kernel, fill);
@@ -388,7 +554,7 @@ struct Bench::Impl {
       ++measured;
       return kernel;
     } catch (const std::exception &) {
-      // A candidate that fails says nothing about the requested kernel.
+      // A plan that fails says nothing about the requested kernel.
       ++rejected;
       return std::nullopt;
     }
@@ -448,11 +614,14 @@ std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> 
   for (const auto &trial : p.trials)
     if (trial.second)
       live.push_back(&*trial.second);
-  double fastest = p.time_once(*live[0]); // the requested plan, which prepare() admitted
-  for (size_t i = 1; i < live.size(); ++i)
-    fastest = std::min(fastest, p.time_once(*live[i]));
-  const size_t repetitions = static_cast<size_t>(
-      std::clamp(sample_ms / std::max(fastest, 1e-6), 1.0, double(max_repetitions)));
+  // live[0] is the requested plan, which prepare() admitted. Each plan
+  // repeats by its own time: a batch may hold a plan thousands of times
+  // slower than its fastest, and repeating that one as often would spend the
+  // budget.
+  std::vector<size_t> repetitions;
+  for (const Kernel *kernel : live)
+    repetitions.push_back(static_cast<size_t>(
+        std::clamp(sample_ms / std::max(p.time_once(*kernel), 1e-6), 1.0, double(max_repetitions))));
   std::vector<std::vector<double>> samples(live.size());
   for (int round = 0; round < rounds; ++round) {
     if (p.expired())
@@ -461,9 +630,9 @@ std::vector<std::optional<double>> Bench::measure(const std::vector<KernelPlan> 
     for (size_t position = 0; position < live.size(); ++position) {
       const size_t i = (position + round) % live.size();
       double total = 0;
-      for (size_t r = 0; r < repetitions; ++r)
+      for (size_t r = 0; r < repetitions[i]; ++r)
         total += p.time_once(*live[i]);
-      samples[i].push_back(total / double(repetitions));
+      samples[i].push_back(total / double(repetitions[i]));
     }
   }
   std::vector<std::optional<double>> times;
@@ -484,7 +653,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   if (given.graph)
     reject("options.graph applies only when compiling an expression");
   if (given.cuda.tune.enabled)
-    reject("options.cuda.tune.enabled would tune every candidate again; leave it off");
+    reject("options.cuda.tune.enabled would tune every plan again; leave it off");
   CompileOptions options = given;
   const Backend backend = requested.backend;
   const Device device = options.device.value_or(
@@ -495,7 +664,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   const SumOrder sums = sum_order(requested.schedule, backend);
   ScheduleSearch result;
   // Without a plan there is nothing to search, and an empty output has no
-  // element to check a candidate against.
+  // element to check a plan against.
   if (requested.plan.stages.empty() || requested.bindings.empty() ||
       requested.bindings.back().numel == 0) {
     result.kernel = std::move(requested);
@@ -536,8 +705,10 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   result.selected_ms = selection.selected_ms;
   result.measured = bench.measured();
   result.rejected = bench.rejected();
+  result.rounds = selection.rounds;
   result.complete = selection.complete;
   if (key && selection.complete && bench.measured())
-    module_cache::store_bytes(search.cache_directory, *key, encode(selection.plan));
+    module_cache::store_bytes(search.cache_directory, *key,
+                              std::string(record_format) + encode(selection.plan));
   return result;
 }

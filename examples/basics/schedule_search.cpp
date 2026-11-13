@@ -1,5 +1,7 @@
 // Searches the schedules of a kernel's stages for the fastest plan on this
-// CPU. The search measures; the results stay bit for bit the same.
+// CPU: each round gives a stage one more loop transformation and goes on from
+// the fastest plans measured. The search measures; the results stay bit for
+// bit the same.
 #include "intellect.hpp"
 #include <chrono>
 #include <iostream>
@@ -34,8 +36,8 @@ int main(int argc, char **argv) try {
   if (found.cache_hit)
     std::cout << "\nTaken from the cache; nothing was measured.\n";
   else
-    std::cout << "\nMeasured " << found.measured << " plans, rejected " << found.rejected
-              << (found.complete ? "" : ", stopped by the budget") << ": "
+    std::cout << "\nMeasured " << found.measured << " plans in " << found.rounds << " rounds, rejected "
+              << found.rejected << (found.complete ? "" : ", stopped by the budget") << ": "
               << found.requested_ms << " ms requested, " << found.selected_ms << " ms selected\n";
 
   // The selection is an ordinary GeneratedKernel.

@@ -417,8 +417,9 @@ requested plan is the fallback. Tuning is not a `GenerateOptions` setting and do
 not change fusion, stage partitioning, fixed reduction schedules, shape
 specialization, numerical policy, or `Baseline` and `Default` behavior.
 [Schedule search](performance.md#schedule-search) is the general tool: it runs
-before compilation, covers reductions, scatters and row groups as well as both
-matmul tiles, and keeps its selections on disk.
+before compilation, searches the loop transformations of matmuls and
+reductions a move at a time, tiles of 1 to 8 lanes among them, as well as
+scatters and row groups, and keeps its selections on disk.
 
 `kernel.tuning()` returns `CudaTuneInfo`. Its state is decided at compile time
 and, while `Pending`, by the first admitted run:

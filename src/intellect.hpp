@@ -4,6 +4,7 @@
 #include "frontend/tensor.hpp"
 #include "compiler/graph.hpp"
 #include "compiler/schedule.hpp"
+#include "compiler/moves.hpp"
 #include "compiler/linearize.hpp"
 #include "render/asm.hpp"
 #include "render/cstyle.hpp"
