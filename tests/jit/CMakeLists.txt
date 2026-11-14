@@ -6,7 +6,8 @@ intellect_add_test(jit TIMEOUT 600 LABELS jit
         --sleeper "$<TARGET_FILE:intellect_jit_sleeper>"
         ${intellect_llvm_args} ${intellect_default_compiler_args})
 # A process that cannot start threads (RLIMIT_NPROC 0) still runs split
-# kernels. Skips with 77 off Linux and where the limit does not apply (root).
+# kernels. Skips with 77 off Linux, on one CPU, and where the limit does not
+# apply (root).
 intellect_add_test_program(intellect_thread_limit_tests SOURCES thread_limit_tests.cpp)
 intellect_test_work_dir(thread_limit_work thread-limit-work)
 intellect_add_test(jit.thread_limit TIMEOUT 120 LABELS jit

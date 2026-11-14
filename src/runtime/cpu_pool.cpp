@@ -211,7 +211,7 @@ Pool &pool() {
 } // namespace
 
 void set_cpu_threads(unsigned threads) {
-  requested_threads.store(threads, std::memory_order_relaxed);
+  requested_threads.store(threads ? std::min(threads, available_cpus()) : 0, std::memory_order_relaxed);
 }
 
 unsigned cpu_threads() {

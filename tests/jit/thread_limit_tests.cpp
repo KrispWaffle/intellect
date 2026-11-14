@@ -39,6 +39,10 @@ int main(int argc, char **argv) {
       else throw std::runtime_error("unknown argument: " + option);
     }
     check(!root.empty() && !cc.empty(), "--work-root and --cc are required");
+    if (cpu_threads() < 2) {
+      std::cout << "skipped: on one CPU every stage runs whole\n";
+      return 77;
+    }
     std::filesystem::create_directories(root);
     JitOptions options;
     options.work_root = root;

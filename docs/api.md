@@ -458,7 +458,10 @@ unsigned n = cpu_threads();
 The default counts the CPUs in the process's affinity mask, as `taskset` or a
 cpuset sets it; on Linux that is the main thread's mask. On Linux a cgroup v2
 CPU quota, such as `docker --cpus 2.5`, caps it at the quota rounded up to
-whole CPUs. The default is fixed at its first use.
+whole CPUs. The default is fixed at its first use. `set_cpu_threads` caps a
+larger count at the CPUs the process may run on at the time of the call,
+counted the same way, so `set_cpu_threads(-1)` means all of them and
+`cpu_threads()` reports the capped count.
 
 The workers start on first use and stay for the life of the process. They run
 on the process's CPUs even when the thread that starts them is pinned to fewer.
