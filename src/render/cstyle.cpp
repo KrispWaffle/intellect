@@ -67,7 +67,7 @@ std::string CodegenC::int_literal(int val) {
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
-  return render(lin, info, kernel_name);
+  return render(lin, info, kernel_name).source;
 }
 
 static size_t nest_iterations(const std::vector<IOpPtr> &nest) {
@@ -112,7 +112,7 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   lin.linearize(plan, genType::C, true);
   KernelInfo info = validate_stages(lin, kernel_name);
   CodegenC codegen;
-  CCode code{codegen.render(lin, info, kernel_name), {}};
+  CCode code = codegen.render(lin, info, kernel_name);
   // GeneratedKernel keeps no stage destinations: cpu_stage_outputs finds them in
   // the bindings, so stage k must write the k-th nonempty scratch or output buffer.
   size_t next = 0;
@@ -129,13 +129,11 @@ CCode generate_c(const KernelPlan &plan, const std::string &kernel_name) {
   }
   if (next != lin.stage_specs.size())
     throw std::logic_error("C: a stage writes no nonempty scratch or output buffer");
-  for (const auto &stage : lin.stage_specs)
-    code.stages.push_back({stage_work(lin, stage), stage.iterations});
   return code;
 }
 
-std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
-                             const std::string &kernel_name) {
+CCode CodegenC::render(const Linearizer &lin, const KernelInfo &info,
+                       const std::string &kernel_name) {
   reset();
   next_tmp = 0;
 
@@ -149,46 +147,58 @@ std::string CodegenC::render(const Linearizer &lin, const KernelInfo &info,
       out << ");\n";
     }
 
-  for (size_t k = 0; k < lin.stage_specs.size(); k++)
-    emit_stage(lin, info, stage_name(kernel_name, k), lin.stage_specs[k]);
-
-  std::vector<size_t> iterations;
-  for (const auto &stage : lin.stage_specs)
-    iterations.push_back(stage.iterations);
-  out << c_entry_source(kernel_name, info.roles, iterations);
-  return out.str();
+  std::vector<CpuStage> stages;
+  for (size_t k = 0; k < lin.stage_specs.size(); k++) {
+    const auto &spec = lin.stage_specs[k];
+    // Validation keeps every read below the destination, so this ascends.
+    auto buffers = spec.read_buffers;
+    buffers.push_back(spec.destination_buffer);
+    stages.push_back({stage_work(lin, spec), spec.iterations, std::move(buffers)});
+    emit_stage(lin, info, stage_name(kernel_name, k), spec, stages.back().buffers);
+  }
+  out << c_entry_source(kernel_name, info.roles, stages);
+  return {out.str(), std::move(stages)};
 }
 
 std::string c_entry_source(const std::string &kernel_name, const std::vector<BufferRole> &roles,
-                           const std::vector<size_t> &stage_iterations) {
-  std::string parameters, arguments, body;
+                           const std::vector<CpuStage> &stages) {
+  std::vector<bool> passed(roles.size(), false);
+  std::string body;
+  for (size_t k = 0; k < stages.size(); k++) {
+    body += "  " + stage_name(kernel_name, k) + "(";
+    for (size_t b : stages[k].buffers) {
+      body += param_name(roles[b], b) + ", ";
+      passed[b] = true;
+    }
+    body += "0, " + std::to_string(stages[k].iterations) + ");\n";
+  }
+  std::string parameters, unused;
   for (size_t i = 0; i < roles.size(); i++) {
     const auto name = param_name(roles[i], i);
     parameters += (i ? ", float *" : "float *") + name;
-    arguments += name + ", ";
-    if (stage_iterations.empty())
-      body += "  (void)" + name + ";\n";
+    if (!passed[i])
+      unused += "  (void)" + name + ";\n";
   }
-  for (size_t k = 0; k < stage_iterations.size(); k++)
-    body += "  " + stage_name(kernel_name, k) + "(" + arguments + "0, " +
-            std::to_string(stage_iterations[k]) + ");\n";
-  return "void " + kernel_name + "(" + parameters + ") {\n" + body + "}\n";
+  return "void " + kernel_name + "(" + parameters + ") {\n" + unused + body + "}\n";
 }
 
 void CodegenC::emit_stage(const Linearizer &lin, const KernelInfo &info,
-                          const std::string &name, const StageDescriptor &spec) {
-  std::vector<bool> used(info.num_globals, false);
-  used[spec.destination_buffer] = true;
-  for (size_t b : spec.read_buffers)
-    used[b] = true;
+                          const std::string &name, const StageDescriptor &spec,
+                          const std::vector<size_t> &buffers) {
+  // GCC 15 at -O2 vectorizes powf(x, 0.5f) in a restrict loop as a vector
+  // sqrt, even without -funsafe-math-optimizations: -inf gives NaN instead of
+  // +inf, and the result can round differently from the scalar remainder's
+  // powf. Any other powf stays a scalar call that keeps the loop scalar, so a
+  // stage that calls powf loses nothing without restrict.
+  const bool calls_pow =
+      std::any_of(lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_begin),
+                  lin.iops.begin() + static_cast<std::ptrdiff_t>(spec.instruction_end),
+                  [](const IOpPtr &u) { return u->op == Op::POW; });
   out << "void " << name << "(";
-  for (size_t i = 0; i < info.num_globals; i++)
-    out << "float *" << param_name(info, i) << ", ";
+  for (size_t b : buffers)
+    out << (calls_pow ? "float *" : "float *restrict ") << param_name(info, b) << ", ";
   out << "int begin, int end) {\n";
   indent_level = 1;
-  for (size_t i = 0; i < info.num_globals; i++)
-    if (!used[i])
-      emit("(void)" + param_name(info, i) + ";");
   for (const auto &u : spec.external_dependencies)
     emit_op(info, *u);
 
