@@ -24,13 +24,26 @@ def main():
         # Discovery must not compile or execute a program, even with tracing enabled.
         env = dict(os.environ, PATH="", VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")))
 
+        # Dawn and the Vulkan drivers it loads print their own warnings, so stderr
+        # can be required empty only when Dawn cannot load. The loader searches for
+        # a bare name, so only a missing absolute path surely hides Dawn.
+        dawn = Path(os.environ.get("INTELLECT_DAWN", ""))
+        dawn_hidden = dawn.is_absolute() and not dawn.exists()
+
+        def own_lines(stderr):
+            return [line for line in stderr.splitlines() if line.startswith(("intellect:", "viz:"))]
+
         def run(subject, format="csv", before=(), after=(), environment=env, code=0):
             argv = [cli, "list", "--format", format, *before, subject, *after]
             result = subprocess.run(argv, cwd=directory, env=environment,
                                     capture_output=True, text=True, timeout=120)
             assert result.returncode == code, (argv, result.returncode, result.stdout, result.stderr)
-            assert not result.stderr, (argv, result.stderr)
+            assert not (result.stderr if dawn_hidden else own_lines(result.stderr)), (argv, result.stderr)
             return result.stdout
+
+        error = subprocess.run([cli, "list", "nothing"], cwd=directory, env=env,
+                               capture_output=True, text=True, timeout=120)
+        assert error.returncode and own_lines(error.stderr), "the stderr check must catch the CLI's errors"
 
         devices = list(csv.DictReader(io.StringIO(run("devices"))))
         cpu = [row for row in devices if row["device"] == "cpu"]
@@ -63,9 +76,12 @@ def main():
         # Derive the expected coverage independently, with the PATH used by probes.
         temporary = Path(directory, "probe-temp")
         temporary.mkdir()
+        # GPU drivers keep shader caches of their own beside intellect's.
+        cache = Path(directory, "cache")
+        cache.mkdir()
         normal = dict(os.environ, VIZ="1", VIZ_PATH=str(Path(directory, "unexpected.html")),
                       TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary),
-                      XDG_CACHE_HOME=str(temporary))
+                      XDG_CACHE_HOME=str(cache))
         inventory = list(csv.DictReader(io.StringIO(run("devices", environment=normal))))
         expected = {(row["device"], row["backend"]): row for row in inventory}
         available = {key for key, row in expected.items() if row["status"] != "unavailable"}
@@ -85,6 +101,7 @@ def main():
                     assert row["status"] in {"probe passed", "probe failed"}, row
                     assert "execution not probed" not in row["details"], row
             assert not list(temporary.iterdir()), "probes must remove their temporary native artifacts"
+            assert not Path(cache, "intellect").exists(), "probes must not use the module cache"
             assert not Path(directory, "unexpected.html").exists(), "probes must suppress inherited tracing"
             return keyed
 
@@ -92,7 +109,7 @@ def main():
                               (("--p",), ()), ((), ("--p",))):
             probed = probe_rows(before, after)
             assert all(probed[key]["status"] == "probe passed" for key in available), probed
-        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp"}, "probes must not write to cwd"
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "cache"}, "probes must not write to cwd"
 
         blocked = Path(directory, "not-a-directory")
         blocked.write_text("unchanged", encoding="utf-8")
@@ -101,7 +118,7 @@ def main():
         assert all(failed[key]["status"] == "probe failed" for key in native), failed
         assert all(re.search("temp|directory", failed[key]["details"], re.IGNORECASE) for key in native), failed
         assert blocked.read_text(encoding="utf-8") == "unchanged"
-        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "not-a-directory"}
+        assert {p.name for p in Path(directory).iterdir()} == {"probe-temp", "cache", "not-a-directory"}
     print("device discovery and execution probe checks passed")
 
 

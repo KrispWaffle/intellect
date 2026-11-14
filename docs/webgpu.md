@@ -62,6 +62,10 @@ intellect list devices --probe
 not load. `list devices` shows one `webgpu:N` row per adapter, and `--probe`
 runs `x * 2 + 1` on each.
 
+Dawn and the Vulkan drivers it loads may print their own warnings to stderr,
+such as a limit Dawn reduced or a device node the driver cannot open. intellect
+leaves them in place. Its own messages start with `intellect:` or `viz:`.
+
 ## Run a kernel
 
 Pass `Device::webgpu()` where you would pass `Device::cpu()` or
