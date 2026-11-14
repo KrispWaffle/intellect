@@ -299,6 +299,18 @@ int main(int argc, char **argv) {
         const float went[]{wrong(), wrong(), wrong()};
         check(std::isfinite(went[0]) && std::isnan(went[1]), "the diverging step turns NaN at its second call");
         viz::check_values(false);
+        // A schedule search, for the viewer's list of the plans it measured.
+        GenerateOptions baseline{Backend::C};
+        baseline.schedule = ScheduleMode::Baseline;
+        auto left = nn::uniform({48, 48}, -1.0f, 1.0f), right = nn::uniform({48, 48}, -1.0f, 1.0f);
+        ScheduleSearchOptions search;
+        search.budget = std::chrono::seconds(20);
+        search.cache_directory.clear();
+        const ScheduleSearch searched = search_schedule(generate(sum(matmul(left, right), {1}), baseline), options, search);
+        check(searched.measured > 1 && !searched.cache_hit, "the traced schedule search measured plans");
+        std::ofstream(out / "search.txt") << searched.measured << ' ' << searched.rejected << ' ' << searched.rounds << ' '
+                                          << searched.requested_ms << ' ' << searched.selected_ms << ' '
+                                          << searched.complete << '\n';
       }
       const std::vector<float> some{1, std::numeric_limits<float>::quiet_NaN(), 3,
                                     std::numeric_limits<float>::infinity()};

@@ -4,6 +4,7 @@
 // Recording hooks for generate() and Kernel; not part of intellect.hpp.
 #include "compiler/kernel.hpp"
 #include "viz/viz.hpp"
+#include <optional>
 #include <span>
 #include <cstdint>
 #include <memory>
@@ -64,6 +65,23 @@ struct ProfileRow {
 };
 // Replaces the trace's profile, which the viewer's Hotspots view ranks.
 void profiled(std::vector<ProfileRow> rows);
+
+// One plan of a batch a schedule search measured: each stage's schedule as
+// text, its time per run in ms (nothing for a rejected plan), and whether the
+// search kept it for the next batch.
+struct SearchPlan {
+  std::vector<std::string> schedules;
+  std::optional<double> ms;
+  bool kept = false;
+};
+// A schedule search of the kernel with this viz id: search_begin returns its
+// number, 0 when tracing is off; search_batch adds a measured batch, in round
+// `round` (from 1) for the moves of stage `stage`; search_end records how it
+// ended. The viewer lists them in the kernel's "schedule search" step.
+std::uint64_t search_begin(std::uint64_t kernel);
+void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans);
+void search_end(std::uint64_t search, double requested_ms, double selected_ms, std::size_t measured,
+                std::size_t rejected, int rounds, bool complete, bool cache_hit);
 
 // True while outputs are checked: tracing is on with VIZ_CHECK=1 or
 // viz::check_values(). check_output then records a kernel's output values.

@@ -7,6 +7,7 @@
 #include "runtime/module_cache.hpp"
 #include "support/cache_directory.hpp"
 #include "support/sha256.hpp"
+#include "viz/trace.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -346,7 +347,8 @@ fs::path default_schedule_cache_directory() {
 
 namespace schedule_search_detail {
 Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
-                      const Measure &measure, const std::function<bool()> &expired, SumOrder sums) {
+                      const Measure &measure, const std::function<bool()> &expired, SumOrder sums,
+                      const Observe &observe) {
   std::vector<size_t> order(requested.stages.size());
   std::iota(order.begin(), order.end(), size_t{0});
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
@@ -354,6 +356,9 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
   });
   Selection result{requested};
   std::vector<KernelPlan> kept{requested};
+  // The round and stage whose moves are being measured, for observe.
+  int round_now = 0;
+  size_t stage_now = 0;
   // Every plan a batch held. One that was dropped lost to the plans kept
   // then, so it is not measured again.
   std::set<std::string> tried{encode(requested)};
@@ -379,6 +384,8 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
     std::stable_sort(ranked.begin(), ranked.end(),
                      [&](size_t a, size_t b) { return *times[a] < *times[b]; });
     ranked.resize(std::min(ranked.size(), static_cast<size_t>(beam)));
+    if (observe)
+      observe(round_now, stage_now, batch, times, ranked);
     result.requested_ms = *times[0];
     result.selected_ms = *times[ranked[0]];
     result.plan = batch[ranked[0]];
@@ -391,6 +398,7 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
   // the budget ran out.
   auto run_round = [&](bool first, bool &measured) {
     for (size_t stage : order) {
+      stage_now = stage;
       std::vector<KernelPlan> moved;
       auto expand = [&](const KernelPlan &from) {
         for (auto &schedule : schedule_moves(from, stage, backend, sums)) {
@@ -428,6 +436,7 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
   // The requested plan's time over the fastest plan's, after the last round.
   double gain = 1;
   for (int round = 0; round < search_rounds; ++round) {
+    round_now = round + 1;
     bool measured = false;
     result.complete = run_round(round == 0, measured);
     result.rounds += measured;
@@ -675,6 +684,8 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   if (device.kind() == Device::Kind::CUDA && !options.cuda.context)
     options.cuda.context = CudaContext::create(device.ordinal());
 
+  // The viewer's "schedule search" step of this kernel lists what follows.
+  const std::uint64_t traced = viz::search_begin(requested.viz_id);
   QuietCapture quiet;
   const auto deadline = Clock::now() + search.budget;
   const auto expired = [deadline] { return Clock::now() >= deadline; };
@@ -691,6 +702,7 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
         if (const auto plan = decode(*record, requested.plan, backend, sums)) {
           result.kernel = selected(*plan);
           result.cache_hit = true;
+          viz::search_end(traced, 0, 0, 0, 0, 0, true, true);
           return result;
         }
       } catch (const std::exception &) {
@@ -699,7 +711,22 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
 
   const auto selection = beam_search(
       requested.plan, backend, search.beam,
-      [&](const std::vector<KernelPlan> &plans) { return bench.measure(plans); }, expired, sums);
+      [&](const std::vector<KernelPlan> &plans) { return bench.measure(plans); }, expired, sums,
+      [&](int round, size_t stage, const std::vector<KernelPlan> &plans,
+          const std::vector<std::optional<double>> &times, const std::vector<size_t> &kept) {
+        if (!traced)
+          return;
+        std::vector<viz::SearchPlan> rows;
+        for (size_t i = 0; i < plans.size(); ++i) {
+          viz::SearchPlan row;
+          for (const auto &planned : plans[i].stages)
+            row.schedules.push_back(schedule_text(planned.schedule));
+          row.ms = times[i];
+          row.kept = std::find(kept.begin(), kept.end(), i) != kept.end();
+          rows.push_back(std::move(row));
+        }
+        viz::search_batch(traced, round, stage, std::move(rows));
+      });
   result.kernel = selected(selection.plan);
   result.requested_ms = selection.requested_ms;
   result.selected_ms = selection.selected_ms;
@@ -707,6 +734,8 @@ ScheduleSearch search_schedule(GeneratedKernel requested, const CompileOptions &
   result.rejected = bench.rejected();
   result.rounds = selection.rounds;
   result.complete = selection.complete;
+  viz::search_end(traced, result.requested_ms, result.selected_ms, result.measured, result.rejected,
+                  result.rounds, result.complete, false);
   if (key && selection.complete && bench.measured())
     module_cache::store_bytes(search.cache_directory, *key,
                               std::string(record_format) + encode(selection.plan));

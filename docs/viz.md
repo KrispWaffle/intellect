@@ -289,6 +289,7 @@ one per [program](#stages-and-programs). Select a kernel to see its steps:
 | stage graph | Stages and input buffers as one graph, an edge per buffer a stage reads. |
 | linearized IR | The scalar program the renderers consume, grouped by stage. Hover an instruction to tint its operands and users; click a `%ref` to jump to it. |
 | *backend* source | The generated C, LLVM IR, assembly or CUDA, with argument bindings and CUDA launch dimensions. |
+| schedule search | For a kernel given to `search_schedule`: every plan the search measured. See [schedule search](#schedule-search). |
 
 When run through the CLI, entries also show **Kernel IDs** from `intellect inspect`
 and the **Source** line that compiled them, such as `train.cpp:12`; the kernel
@@ -460,6 +461,26 @@ that drops while steps per second does. These are read on Linux only; GPUs
 are read through NVML, the library NVIDIA's driver installs, and are numbered
 as it numbers them. A program that enables tracing with `viz::enable()`
 instead of `VIZ=1` is not sampled.
+
+### Schedule search
+
+A kernel that was given to
+[`search_schedule`](performance.md#schedule-search) has a **schedule search**
+step. It shows what the search did, where the search itself returns only its
+selection:
+
+- the requested plan's time and the selected plan's, the plans it measured
+  and rejected, its rounds, and whether it finished or its budget stopped it;
+- each batch in order, with the round and the stage whose moves it tried:
+  the requested plan, the plans kept from earlier batches, and the new ones.
+  A plan lists the stages it runs differently from the requested plan, its
+  time per run with a bar on the batch's scale, its change, and whether it
+  was kept, dropped, rejected or, in the last batch, selected.
+
+A plan's change is against the requested plan's time in the same batch. The
+search times the requested plan again with every batch because the machine
+drifts between them, so times of two batches do not compare. A search that
+took its selection from the schedule cache measured nothing and says so.
 
 ### Checked values
 
