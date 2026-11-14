@@ -965,6 +965,8 @@ static void test_element_limits() {
   expect_error<overflow_error>([&] { flatten(wide); }, "flatten into a dimension past INT_MAX");
   expect_error<std::invalid_argument>([&] { reshape(wide, {-1}); },
                                       "reshape infers a dimension past INT_MAX");
+  expect_error<overflow_error>([&] { reshape(wide, {INT_MAX, INT_MAX, INT_MAX, -1}); },
+                               "reshape's known dimensions past INT64_MAX");
   // An input is a stored buffer, even in IR built without a Tensor.
   auto input = std::make_shared<IOp>();
   input->op = Op::ARRAY;
