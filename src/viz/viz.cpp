@@ -20,6 +20,8 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -34,7 +36,14 @@ namespace {
 
 constexpr size_t max_kernels = 2000;
 constexpr size_t max_events = 250000;
-constexpr size_t max_metrics = 1000000;
+// A metric keeps this many buckets of steps, each twice as wide whenever it
+// fills them, so a run of any length keeps its whole curve.
+constexpr size_t max_metric_buckets = 4096;
+constexpr size_t max_metric_names = 256;
+// Events kept one by one per series; the rest of a series is only summarized.
+constexpr size_t max_series_events = 500;
+constexpr size_t max_series = 4096;
+constexpr std::uint32_t max_bins = 512;
 // Node entries all rewrite snapshots of one kernel may write; later rewrites
 // are listed without a graph.
 constexpr size_t snapshot_budget = 400000;
@@ -64,6 +73,38 @@ struct Event {
   std::uint64_t kernel = 0;
   bool failed = false;
   std::vector<std::pair<std::string, double>> details;
+};
+
+// Every event of one kind: one category, lane, kernel and label, such as one
+// kernel's runs. It counts all of them, however many are kept one by one, and
+// places them in time: bin i covers [i, i + 1) * State::bin_us.
+struct Series {
+  std::string category, lane, label;
+  std::uint64_t kernel = 0;
+  std::uint64_t count = 0, failed = 0;
+  double total = 0, min = 0, max = 0, end = 0;
+  std::vector<std::pair<std::string, double>> details; // summed over events
+  struct Bin {
+    std::uint32_t index;
+    std::uint32_t count; // events that start in the bin
+    double busy;         // time events spend in the bin
+    double max;          // longest event that starts in the bin
+  };
+  std::vector<Bin> bins; // by index; a bin nothing touched is left out
+  // A live run's relay lacks the numbers above, and the bins from
+  // first_unsent on, as they are now.
+  bool dirty = true;
+  std::uint32_t first_unsent = 0;
+
+  Bin &bin(std::uint32_t index) {
+    // Events arrive nearly in order, so the bin is usually the last.
+    auto at = bins.end();
+    while (at != bins.begin() && std::prev(at)->index >= index)
+      --at;
+    if (at == bins.end() || at->index != index)
+      at = bins.insert(at, {index, 0, 0, 0});
+    return *at;
+  }
 };
 
 std::string float_text(float value) {
@@ -898,20 +939,67 @@ struct State {
   std::vector<std::unique_ptr<KernelRecord>> kernels;
   std::vector<Event> events;
   std::vector<ProfileRow> profile;
-  // Training metrics in the order recorded; name indexes metric_names.
+  // A training metric: its steps in buckets of `stride` consecutive ones.
   struct Metric {
-    std::uint32_t name;
-    double ts, value;
+    std::string name;
+    std::uint64_t stride = 1, steps = 0;
+    struct Bucket {
+      double ts;                   // when its first step was recorded
+      double sum = 0, min = 0, max = 0;
+      std::uint32_t finite = 0, bad = 0; // steps with and without a finite value
+    };
+    std::vector<Bucket> buckets;
+    // A live run's relay lacks the buckets from first_unsent on.
+    size_t first_unsent = 0;
+
+    void add(double ts, double value) {
+      if (steps / stride == max_metric_buckets) {
+        // Full: each bucket takes the two it replaces.
+        for (size_t i = 0; i < buckets.size() / 2; i++) {
+          Bucket merged = buckets[2 * i];
+          const Bucket &second = buckets[2 * i + 1];
+          merged.sum += second.sum;
+          merged.min = !merged.finite ? second.min : !second.finite ? merged.min : std::min(merged.min, second.min);
+          merged.max = !merged.finite ? second.max : !second.finite ? merged.max : std::max(merged.max, second.max);
+          merged.finite += second.finite;
+          merged.bad += second.bad;
+          buckets[i] = merged;
+        }
+        buckets.resize(buckets.size() / 2);
+        stride *= 2;
+        first_unsent = 0;
+      }
+      const size_t at = static_cast<size_t>(steps / stride);
+      if (at == buckets.size())
+        buckets.push_back({ts});
+      Bucket &bucket = buckets[at];
+      if (std::isfinite(value)) {
+        bucket.min = bucket.finite ? std::min(bucket.min, value) : value;
+        bucket.max = bucket.finite ? std::max(bucket.max, value) : value;
+        bucket.sum += value;
+        bucket.finite++;
+      } else {
+        bucket.bad++;
+      }
+      steps++;
+      first_unsent = std::min(first_unsent, at);
+    }
   };
-  std::vector<std::string> metric_names;
-  std::unordered_map<std::string, std::uint32_t> metric_index;
   std::vector<Metric> metrics;
+  std::unordered_map<std::string, size_t> metric_index;
   int loss_series = 0; // training steps that named a loss curve
+  // A summary of every event recorded, by series, and the width of their
+  // time bins, which doubles whenever the run outgrows max_bins of them.
+  std::vector<Series> series;
+  std::unordered_map<std::string, size_t> series_index;
+  double bin_us = 1000;
+  std::uint64_t recorded_events = 0;
+  // dropped_events counts events neither kept nor summarized.
   size_t dropped_kernels = 0, dropped_events = 0, dropped_metrics = 0;
-  // What a live run's relay holds: the first sent_events events and
-  // sent_metrics metrics, the profile if profile_sent, and each kernel marked
-  // sent. cleared tells it to drop what it has, after clear().
-  size_t sent_events = 0, sent_metrics = 0;
+  // What a live run's relay holds: the first sent_events events, the profile
+  // if profile_sent, each kernel marked sent, and the series and metrics up
+  // to their own marks. cleared tells it to drop what it has, after clear().
+  size_t sent_events = 0;
   bool profile_sent = true, cleared = false;
   // VIZ=1: at exit, serve the page (like tinygrad) or, with VIZ_PATH, write it.
   bool at_exit = false;
@@ -939,10 +1027,93 @@ struct State {
   }
   ~State();
 
+  // Bins twice as wide: each takes the two it replaces.
+  void widen() {
+    bin_us *= 2;
+    for (Series &s : series) {
+      std::vector<Series::Bin> merged;
+      for (const Series::Bin &bin : s.bins) {
+        const std::uint32_t index = bin.index / 2;
+        if (merged.empty() || merged.back().index != index) {
+          merged.push_back({index, bin.count, bin.busy, bin.max});
+        } else {
+          merged.back().count += bin.count;
+          merged.back().busy += bin.busy;
+          merged.back().max = std::max(merged.back().max, bin.max);
+        }
+      }
+      s.bins = std::move(merged);
+      s.dirty = true;
+      s.first_unsent = 0;
+    }
+  }
+
+  // Adds the event to its series, or returns null when there are already
+  // max_series others.
+  Series *summarize(const Event &event) {
+    std::string key = event.category;
+    key += '\x1f';
+    key += event.lane;
+    key += '\x1f';
+    key += std::to_string(event.kernel);
+    key += '\x1f';
+    key += event.label;
+    auto found = series_index.find(key);
+    if (found == series_index.end()) {
+      if (series.size() >= max_series)
+        return nullptr;
+      found = series_index.emplace(std::move(key), series.size()).first;
+      Series added;
+      added.category = event.category;
+      added.lane = event.lane;
+      added.label = event.label;
+      added.kernel = event.kernel;
+      series.push_back(std::move(added));
+    }
+    Series &s = series[found->second];
+    s.min = s.count ? std::min(s.min, event.dur) : event.dur;
+    s.max = std::max(s.max, event.dur);
+    s.count++;
+    s.failed += event.failed;
+    s.total += event.dur;
+    for (const auto &[name, value] : event.details) {
+      auto sum = std::find_if(s.details.begin(), s.details.end(),
+                              [&](const auto &d) { return d.first == name; });
+      if (sum == s.details.end())
+        s.details.emplace_back(name, value);
+      else
+        sum->second += value;
+    }
+    const double start = std::max(0.0, event.ts), end = start + std::max(0.0, event.dur);
+    s.end = std::max(s.end, end);
+    while (end >= bin_us * max_bins)
+      widen();
+    const auto first = static_cast<std::uint32_t>(start / bin_us);
+    const auto last = std::max(first, static_cast<std::uint32_t>(end / bin_us));
+    for (std::uint32_t i = first; i <= last; i++) {
+      const double busy = std::min(end, (i + 1) * bin_us) - std::max(start, i * bin_us);
+      if (busy > 0 || i == first)
+        s.bin(i).busy += std::max(0.0, busy);
+    }
+    Series::Bin &bin = s.bin(first);
+    bin.count++;
+    bin.max = std::max(bin.max, event.dur);
+    s.dirty = true;
+    s.first_unsent = std::min(s.first_unsent, first);
+    return &s;
+  }
+
   void add(Event event) {
     std::lock_guard lock(mutex);
+    recorded_events++;
+    const Series *summary = summarize(event);
+    // A series keeps its first events one by one, and compiles and other
+    // rare events never reach the limit, so a long run keeps its detail
+    // where there is something to tell apart.
+    if (summary && summary->count > max_series_events)
+      return;
     if (events.size() >= max_events) {
-      dropped_events++;
+      dropped_events += summary == nullptr;
       return;
     }
     events.push_back(std::move(event));
@@ -974,10 +1145,11 @@ std::string scope_path() {
 std::string trace_json(State &s, bool delta = false) {
   std::lock_guard lock(s.mutex);
   const size_t first_event = delta ? s.sent_events : 0;
-  const size_t first_metric = delta ? s.sent_metrics : 0;
   const bool with_profile = delta ? !s.profile_sent : !s.profile.empty();
   if (delta && !s.cleared && !with_profile && first_event == s.events.size() &&
-      first_metric == s.metrics.size() &&
+      std::none_of(s.metrics.begin(), s.metrics.end(),
+                   [](const State::Metric &m) { return m.first_unsent < m.buckets.size(); }) &&
+      std::none_of(s.series.begin(), s.series.end(), [](const Series &r) { return r.dirty; }) &&
       std::all_of(s.kernels.begin(), s.kernels.end(), [](const auto &k) { return k->sent; }))
     return {};
   std::string out = "{\"version\":1";
@@ -1073,32 +1245,116 @@ std::string trace_json(State &s, bool delta = false) {
     out += '}';
   }
   out += ']';
-  if (first_metric < s.metrics.size()) {
-    // {"loss":[[ts,value],...]}: each name's points in the order recorded.
-    std::vector<std::string> series(s.metric_names.size());
-    for (size_t i = first_metric; i < s.metrics.size(); i++) {
-      const State::Metric &m = s.metrics[i];
-      std::string &points = series[m.name];
-      points += points.empty() ? "[" : ",[";
-      put_number(points, m.ts);
-      points += ',';
-      put_metric(points, m.value);
-      points += ']';
+  put_key(out, "event_count");
+  out += std::to_string(s.recorded_events);
+  put_key(out, "bin_us");
+  put_number(out, s.bin_us);
+  put_key(out, "rollups");
+  out += '[';
+  bool first_rollup = true;
+  for (Series &r : s.series) {
+    if (delta && !r.dirty)
+      continue;
+    out += first_rollup ? "{\"cat\":" : ",{\"cat\":";
+    first_rollup = false;
+    put_string(out, r.category);
+    put_key(out, "lane");
+    put_string(out, r.lane);
+    if (!r.label.empty()) {
+      put_key(out, "label");
+      put_string(out, r.label);
     }
-    put_key(out, "metrics");
-    out += '{';
-    bool first_series = true;
-    for (size_t n = 0; n < series.size(); n++) {
-      if (series[n].empty())
+    if (r.kernel) {
+      put_key(out, "kernel");
+      out += std::to_string(r.kernel);
+    }
+    put_key(out, "count");
+    out += std::to_string(r.count);
+    if (r.failed) {
+      put_key(out, "failed");
+      out += std::to_string(r.failed);
+    }
+    put_key(out, "total");
+    put_number(out, r.total);
+    put_key(out, "min");
+    put_number(out, r.min);
+    put_key(out, "max");
+    put_number(out, r.max);
+    put_key(out, "end");
+    put_number(out, r.end);
+    if (!r.details.empty()) {
+      put_key(out, "details");
+      out += '{';
+      for (size_t j = 0; j < r.details.size(); j++) {
+        if (j)
+          out += ',';
+        put_string(out, r.details[j].first);
+        out += ':';
+        put_number(out, r.details[j].second);
+      }
+      out += '}';
+    }
+    // [index, events, busy time, longest event]
+    put_key(out, "bins");
+    out += '[';
+    bool first_bin = true;
+    for (const Series::Bin &bin : r.bins) {
+      if (delta && bin.index < r.first_unsent)
         continue;
-      if (!first_series)
-        out += ',';
-      first_series = false;
-      put_string(out, s.metric_names[n]);
-      out += ":[" + series[n] + ']';
+      out += first_bin ? "[" : ",[";
+      first_bin = false;
+      out += std::to_string(bin.index) + ',' + std::to_string(bin.count) + ',';
+      put_number(out, bin.busy);
+      out += ',';
+      put_number(out, bin.max);
+      out += ']';
     }
-    out += '}';
+    out += "]}";
+    if (delta) {
+      r.dirty = false;
+      r.first_unsent = std::numeric_limits<std::uint32_t>::max();
+    }
   }
+  out += ']';
+  // {"loss":{"stride":1,"steps":3,"from":0,"points":[[ts,value],...]}}: from
+  // `from` on, each bucket of `stride` steps. A bucket of one step is
+  // [time, value]; a wider one is [time, mean, lowest, highest, steps that
+  // were not finite]. A value or mean with nothing finite behind it is null.
+  bool first_metric = true;
+  for (State::Metric &m : s.metrics) {
+    const size_t from = delta ? m.first_unsent : 0;
+    if (from >= m.buckets.size())
+      continue;
+    if (first_metric)
+      put_key(out, "metrics");
+    out += first_metric ? '{' : ',';
+    first_metric = false;
+    put_string(out, m.name);
+    out += ":{\"stride\":" + std::to_string(m.stride) + ",\"steps\":" + std::to_string(m.steps) +
+           ",\"from\":" + std::to_string(from) + ",\"points\":[";
+    for (size_t i = from; i < m.buckets.size(); i++) {
+      const State::Metric::Bucket &bucket = m.buckets[i];
+      out += i > from ? ",[" : "[";
+      put_number(out, bucket.ts);
+      out += ',';
+      const double none = std::numeric_limits<double>::quiet_NaN();
+      put_metric(out, bucket.finite ? bucket.sum / bucket.finite : none);
+      if (m.stride > 1) {
+        out += ',';
+        put_metric(out, bucket.finite ? bucket.min : none);
+        out += ',';
+        put_metric(out, bucket.finite ? bucket.max : none);
+        out += ',' + std::to_string(bucket.bad);
+      }
+      out += ']';
+    }
+    out += "]}";
+    // The last bucket may still gain steps, so it is sent again.
+    if (delta)
+      m.first_unsent = m.buckets.size();
+  }
+  if (!first_metric)
+    out += '}';
   if (s.dropped_metrics) {
     put_key(out, "dropped_metrics");
     out += std::to_string(s.dropped_metrics);
@@ -1106,7 +1362,6 @@ std::string trace_json(State &s, bool delta = false) {
   out += '}';
   if (delta) {
     s.sent_events = s.events.size();
-    s.sent_metrics = s.metrics.size();
     s.profile_sent = true;
     s.cleared = false;
   }
@@ -1138,7 +1393,10 @@ void RunSummary::add(const std::string &chunk) try {
   const json::Value root = json::parse(chunk);
   if (const json::Value *reset = root.find("reset"); reset && reset->boolean)
     *this = {};
-  if (const json::Value *list = root.find("events"); list)
+  // A chunk counts every event recorded so far, listed one by one or not.
+  if (const json::Value *count = root.find("event_count"); count)
+    events = static_cast<size_t>(count->number);
+  else if (const json::Value *list = root.find("events"); list)
     events += list->items.size();
   const json::Value *list = root.find("kernels");
   if (!list || !list->is(json::Value::Kind::Array))
@@ -1321,7 +1579,7 @@ void serve_trace(State &s, int port, bool browser) {
   {
     std::lock_guard lock(s.mutex);
     what = std::to_string(s.kernels.size()) + " kernels and " +
-           std::to_string(s.events.size()) + " events";
+           std::to_string(s.recorded_events) + " events";
   }
   if (s.live && finish_live(s, what))
     return;
@@ -1335,7 +1593,7 @@ State::~State() {
     if (!exit_path.empty()) {
       write_trace(*this, exit_path);
       std::cerr << "viz: wrote " << kernels.size() << " kernels and "
-                << events.size() << " events to "
+                << recorded_events << " events to "
                 << std::filesystem::absolute(exit_path).string() << "\n";
     } else if (kernels.empty() && events.empty()) {
       std::cerr << "viz: nothing was recorded\n";
@@ -1389,8 +1647,13 @@ void clear() {
   s.events.clear();
   s.profile.clear();
   s.metrics.clear();
+  s.metric_index.clear();
+  s.series.clear();
+  s.series_index.clear();
+  s.bin_us = 1000;
+  s.recorded_events = 0;
   s.dropped_kernels = s.dropped_events = s.dropped_metrics = 0;
-  s.sent_events = s.sent_metrics = 0;
+  s.sent_events = 0;
   s.profile_sent = true;
   s.cleared = true;
 }
@@ -1401,15 +1664,16 @@ void metric(std::string_view name, double value) {
   State &s = state();
   const double ts = now_us();
   std::lock_guard lock(s.mutex);
-  if (s.metrics.size() >= max_metrics) {
-    s.dropped_metrics++;
-    return;
+  auto found = s.metric_index.find(std::string(name));
+  if (found == s.metric_index.end()) {
+    if (s.metrics.size() >= max_metric_names) {
+      s.dropped_metrics++;
+      return;
+    }
+    found = s.metric_index.emplace(std::string(name), s.metrics.size()).first;
+    s.metrics.emplace_back().name = name;
   }
-  auto [it, added] = s.metric_index.try_emplace(
-      std::string(name), static_cast<std::uint32_t>(s.metric_names.size()));
-  if (added)
-    s.metric_names.emplace_back(name);
-  s.metrics.push_back({it->second, ts, value});
+  s.metrics[found->second].add(ts, value);
 }
 
 void loss(std::string &series, double value) {
