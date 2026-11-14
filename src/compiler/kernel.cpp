@@ -50,7 +50,7 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
     cg.optimize(root, trace.rewrites());
     trace.optimized();
   }
-  KernelPlan plan = plan_stages(root, options.backend, options.schedule);
+  KernelPlan plan = plan_stages(root, options.backend, options.schedule, trace.partitions(root));
   trace.planned(plan);
 
   auto kernel = kernel_detail::render_plan(std::move(plan), options);

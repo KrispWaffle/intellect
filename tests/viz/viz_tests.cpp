@@ -229,6 +229,12 @@ int main(int argc, char **argv) {
       generate(detach(product) + matmul(a, b));
     }
     {
+      // The planner starts from a stage for the matmul and one for the rest,
+      // and fuses them.
+      viz::Scope scope("fusion");
+      generate(maximum(matmul(nn::rand({8, 4}), nn::rand({4, 2})) + nn::rand({2}), tensor(0.0f)));
+    }
+    {
       // Thousands of rewrites: snapshots stop at the size budget.
       viz::Scope scope("deep");
       auto chain = tensor(0.0f);

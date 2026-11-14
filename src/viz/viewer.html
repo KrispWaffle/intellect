@@ -1068,7 +1068,7 @@ function stepLabel(k, st, i) {
     const n = k.steps.slice(0, i + 1).filter(x => x.kind === 'rewrite').length;
     return [`${n}. ${st.name}`, st.nodes ? String(st.nodes.length) : ''];
   }
-  if (st.kind === 'schedule') return [st.name, plural(st.stages.length, 'stage')];
+  if (st.kind === 'schedule' || st.kind === 'partition') return [st.name, plural(st.stages.length, 'stage')];
   if (st.kind === 'linear') return [st.name, String(st.lines.length)];
   if (st.kind === 'code') return [st.name, plural(st.source.split('\n').length - 1, 'line')];
   if (st.kind === 'search') return [st.name, plural(searchPlans(st.search).length, 'plan')];
@@ -1245,6 +1245,55 @@ function graphCode(k, g) {
   return g.nodes.map((id, i) => ({ id, text: `${calls[i].padEnd(30)}  // ${shapeText(k.nodes[id].shape)}` }));
 }
 
+// Appends now's entries to box as lines, marked against before's when it is
+// given. row(tag, entry) makes an entry's line; tag is '-', '+' or ' '.
+function appendMarked(box, before, now, row) {
+  if (!before) { for (const entry of now) box.append(row(' ', entry)); return; }
+  // The diff works on text; each of its lines takes the next entry of its side.
+  let a = 0, b = 0;
+  for (const [tag] of orderedDiff(before.map(e => e.text), now.map(e => e.text))) {
+    if (tag === '-') { box.append(row('-', before[a++])); continue; }
+    if (tag === ' ') a++;
+    box.append(row(tag, now[b++]));
+  }
+}
+
+// The stages of a partition or schedule step as code, a line per stage:
+// "%11 = STAGE(MUL %8, ADD %10, REDUCE %11)  // [2]", the value it stores and
+// the nodes it computes. A stage is named by its value, not its number, so
+// it keeps its line while it computes the same nodes, and the lines before
+// fusion and after it differ only where stages did. Returns [{ value, text }].
+function stageCode(k, st) {
+  const at = new Map(st.nodes.map((id, i) => [id, i]));
+  const name = id => `${k.nodes[id].op} %${k.nodes[id].id}`;
+  return st.stages.filter(stage => k.nodes[stage.value]).map(stage => {
+    const value = k.nodes[stage.value];
+    const members = [...stage.nodes].sort((a, b) => at.get(a) - at.get(b)).map(name);
+    return { value: stage.value, text: `${`%${value.id} = STAGE(${members.join(', ')})`.padEnd(30)}  // ${shapeText(value.shape)}` };
+  });
+}
+
+// A step's stages as code for the details panel; a schedule's are marked
+// against the partition the planner started from. Click a line to select the
+// node its stage stores.
+function stageListing(k, st) {
+  const now = stageCode(k, st);
+  const first = st.kind === 'schedule' ? k.steps.find(x => x.kind === 'partition') : null;
+  const before = first ? stageCode(k, first) : null;
+  const box = h('div', { class: 'diff graph-code' }, h('div', { class: 'lbl', text: before
+    ? `${plural(now.length, 'stage')} as code · - before fusion, + after`
+    : `${plural(now.length, 'stage')} as code` }));
+  appendMarked(box, before, now, (tag, entry) => {
+    const row = h('div', { class: tag === '+' ? 'add' : tag === '-' ? 'del' : null, text: `${tag} ${entry.text}` });
+    if (tag !== '-') {
+      row.dataset.id = entry.value;
+      row.addEventListener('click', () => { S.stage = null; S.node = entry.value; graph.applySelection(); graph.reveal(entry.value); renderDetails(); });
+    }
+    return row;
+  });
+  return box;
+}
+
 // The code of a graph step for the details panel. Click a line to select its
 // node in the diagram. For a rewrite and for lowering, the lines the step
 // removed and added are marked against the graph before it (see baseGraph).
@@ -1266,16 +1315,7 @@ function codeListing(k, st) {
     }
     return row;
   };
-  if (!compared) for (const entry of now) box.append(line(' ', entry));
-  else {
-    // lineDiff works on text; each of its lines takes the next entry of its side.
-    let a = 0, b = 0;
-    for (const [tag] of orderedDiff(before.map(e => e.text), now.map(e => e.text))) {
-      if (tag === '-') { box.append(line('-', before[a++])); continue; }
-      if (tag === ' ') a++;
-      box.append(line(tag, now[b++]));
-    }
-  }
+  appendMarked(box, compared ? before : null, now, line);
   // The panel is drawn again at each selection; keep the place in the listing.
   const key = `${k.id}/${k.steps.indexOf(st)}`;
   box.addEventListener('scroll', () => { codeListing.at = { key, top: box.scrollTop, left: box.scrollLeft }; });
@@ -1290,11 +1330,12 @@ function codeListing(k, st) {
 // Badges a schedule step puts on its nodes: the stages computing them.
 function stageBadges(st) {
   const badges = new Map();
-  if (st.kind !== 'schedule') return badges;
+  if (st.kind !== 'schedule' && st.kind !== 'partition') return badges;
   for (const stage of st.stages) {
     for (const id of stage.nodes) {
       const b = badges.get(id) || [];
-      b.push(stage.value === id ? `S${stage.index}→buf${stage.buffer}` : `S${stage.index}`);
+      // A partition's stages have no buffers yet.
+      b.push(stage.value === id && stage.buffer != null ? `S${stage.index}→buf${stage.buffer}` : `S${stage.index}`);
       badges.set(id, b);
     }
   }
@@ -1419,7 +1460,7 @@ function renderGraphStep(k, st, view, crumbs) {
   graph.attach({ svg, root, layout, nodeEls, edgesOf, preds, users, kernel: k.index, step: st, output: g.root });
   // Lowered, rewritten and scheduled graphs share most nodes, so stepping
   // through them keeps the zoom; other graphs start fitted.
-  const family = st.kind === 'rewrite' || st.kind === 'schedule' || st.name === 'lowered' ? 'iop' : st.name;
+  const family = st.kind === 'rewrite' || st.kind === 'schedule' || st.kind === 'partition' || st.name === 'lowered' ? 'iop' : st.name;
   if (S.view && S.view.kernel === k.index && S.view.family === family) graph.setTransform(S.view.t);
   else graph.fit(true);
   S.view = { kernel: k.index, family, t: graph.t };
@@ -2045,6 +2086,8 @@ function renderDetails() {
   // What a step changed leads the panel, above the kernel's own details.
   if (st && st.kind === 'rewrite') d.append(rewriteCard(k, st));
   if (lowering) d.append(loweringCard(k, st));
+  if (st && st.kind === 'partition') d.append(partitionCard(k, st));
+  if (st && st.kind === 'schedule' && k.steps.some(x => x.kind === 'partition')) d.append(fusionCard(k, st));
   d.append(kernelCard(k));
   if (!st) return;
   // Every other graph step lists its graph as code too.
@@ -2246,6 +2289,24 @@ function loweringCard(k, st) {
 }
 // A training graph can repeat one constant thousands of times.
 loweringCard.limit = 200;
+
+function partitionCard(k, st) {
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Partition' }));
+  box.append(h('p', { class: 'para', text: 'The stages the planner starts from: one for each operation that needs a loop of its own, and for each value several of them read. The schedule step shows what fusion makes of them.' }));
+  box.append(stageListing(k, st));
+  return box;
+}
+
+// What fusion made of the partition, for a schedule step that has one.
+function fusionCard(k, st) {
+  const first = k.steps.find(x => x.kind === 'partition');
+  const box = h('div', { class: 'card-block' });
+  box.append(h('h3', { text: 'Fusion' }));
+  box.append(h('p', { class: 'para', text: `The planner started from ${plural(first.stages.length, 'stage')} and stores ${st.stages.length} after fusion.` }));
+  box.append(stageListing(k, st));
+  return box;
+}
 
 function scheduleCard(k, st) {
   const box = h('div', { class: 'card-block' });
